@@ -456,14 +456,56 @@ def _phrase_states_basis(phrase: str, basis: Basis) -> bool:
     for count — not through a column's name; a denominator that mixes
     both aggregates states neither, as the submitted-SQL classifier
     treats it as unknown. One that does not parse
-    falls back to whole words in the denominator's text.
+    falls back to the denominator's text: its aggregate calls are read
+    by aggregate name, as the parsed one's are — a fallback mixing SUM
+    and COUNT states neither — and a text with no aggregate call is
+    read on whole words, where naming both bases states neither all
+    the same. When the fallback isolates no denominator, its calls are
+    not read: the whole phrase is read on whole words, as prose, since
+    a call in it may belong to the numerator.
     """
     if _FUNCTION_CALL.search(phrase):
         denominator = _parsed_denominator(phrase)
         if denominator is not None:
             return _denominator_aggregate_bases(denominator) == {basis}
-        phrase = _text_denominator_fallback(phrase)
+        denominator_text = _text_denominator_fallback(phrase)
+        calls = _fallback_aggregate_bases(denominator_text)
+        if calls and denominator_text is not phrase:
+            # A formula denominator is read at its aggregates, as the
+            # parsed one is: a denominator mixing SUM and COUNT calls
+            # states neither, and one naming a single aggregate states
+            # that aggregate's basis — a column called "total" inside
+            # a COUNT states no sum.
+            return calls == {basis}
+        phrase = denominator_text
+        # Otherwise the denominator is read on whole words: with no
+        # aggregate call in it, or when the fallback isolated no
+        # denominator at all — then a call in the text may belong to
+        # the numerator, so the whole phrase is read as prose. A
+        # prose denominator naming both bases states neither, as the
+        # parsed one does.
+        if _markers_match(phrase, _BASIS_MARKERS["sum"]) and _markers_match(
+            phrase, _BASIS_MARKERS["count"]
+        ):
+            return False
     return _markers_match(phrase, _BASIS_MARKERS[basis])
+
+
+def _fallback_aggregate_bases(phrase: str) -> set[str]:
+    """The bases the aggregate calls in *phrase* state, by name alone.
+
+    A SUM call states sum, a COUNT call states count. A SUM of 1s and
+    0s is a count idiom the text cannot tell from a total, so the text
+    reading is approximate where the parsed one is exact. Empty when
+    the text names no aggregate call at all — then the denominator is
+    prose, and marker words decide instead.
+    """
+    bases: set[str] = set()
+    if re.search(r"\bsum\s*\(", phrase):
+        bases.add("sum")
+    if re.search(r"\bcount\s*\(", phrase):
+        bases.add("count")
+    return bases
 
 
 def _denominator_aggregate_bases(node: exp.Expression) -> set[str]:
@@ -815,15 +857,14 @@ def _ratio_bases(statement: exp.Expression) -> list[str | None]:
     nothing — its ratios are not the statement's — and a body is read
     once even when two scopes reach it. A subquery in expression
     position is a scope of its own — a ratio inside one is that
-    subquery's, not the statement's. A scalar subquery in the projection
-    list is the exception for reachability only: it computes (part of)
-    the answer, so a CTE it reads is read by the statement — though the
-    ratios written inside the subquery itself are still its own. A
+    subquery's, not the statement's — except a scalar subquery in the
+    projection list: it computes (part of) the answer, so both the
+    ratios it writes and the CTEs it reads are the statement's. A
     predicate in the projection only filters, so a subquery inside one
-    is not followed. A denominator stating no basis (a constant) is not
-    a share and is left out; one the check cannot classify is kept as
-    ``None``, so it stands in the way of calling the query's ratios
-    unanimous.
+    is not followed. A denominator stating no basis
+    (a constant) is not a share and is left out; one the check cannot
+    classify is kept as ``None``, so it stands in the way of calling
+    the query's ratios unanimous.
     """
     bases: list[str | None] = []
     _collect_ratios(statement, {}, {}, bases, set())
@@ -851,6 +892,15 @@ def _collect_ratios(
                     out,
                     seen,
                 )
+        # A scalar subquery in the projection list computes (part of)
+        # the answer, so its ratios are this statement's: the walk
+        # below skips expression-position subqueries, so collect them
+        # here, each in its own scope. A subquery used only as a
+        # predicate is excluded by _projection_subqueries, as it is
+        # for reachability — it only filters, so it states no ratio.
+        for projection in node.expressions:
+            for body in _projection_subqueries(projection):
+                _collect_ratios(body, env, ctes, out, seen)
     elif isinstance(node, exp.SetOperation):
         # Each side of a set operation is a scope of its own, but both
         # are this submission's ratios. (UNION, EXCEPT and INTERSECT are
@@ -908,7 +958,9 @@ def _collect_ratios(
             # into its body, whose ratios are this statement's. Anywhere
             # else the subquery sits in expression position and is a
             # scope of its own — an average in a WHERE subquery neither
-            # makes nor blocks this statement's ratios.
+            # makes nor blocks this statement's ratios. (A scalar
+            # subquery in a projection list is the exception: the
+            # Select branch above collects its ratios.)
             if isinstance(node, (exp.From, exp.Join)) and child.this is not None:
                 # A derived table's body is read in the scope it was
                 # defined in, not the scope that reads it: a
@@ -968,6 +1020,29 @@ def _collect_ratios(
                     _collect_ratios(child.this, scoped, ctes, out, seen)
             continue
         _collect_ratios(child, env, ctes, out, seen)
+
+
+def _unaliased_derived_scope(
+    select: exp.Expression,
+    parent_env: dict[str, _NamedSource],
+    scoped_ctes: dict[str, _NamedSource],
+) -> tuple[dict[str, _NamedSource], dict[str, _NamedSource]]:
+    """The scope a derived table in *select* was defined in, without an alias.
+
+    The enclosing scope plus this select's CTEs — never a sibling
+    derived table or table alias: a non-LATERAL body cannot see the
+    other FROM items. An aliased derived table carries this scope on
+    its binding (see ``_scope_env``); an unaliased one has no binding
+    to carry it, so it is rebuilt here from the select's own WITH.
+    """
+    env = dict(parent_env)
+    with_clause = select.args.get("with_") or select.args.get("with")
+    if with_clause is not None:
+        for cte in with_clause.expressions:
+            alias = cte.args.get("alias")
+            if alias is not None and alias.name.lower() in scoped_ctes:
+                env[alias.name.lower()] = scoped_ctes[alias.name.lower()]
+    return env, scoped_ctes
 
 
 def _reachable_cte_bindings(
@@ -1031,7 +1106,33 @@ def _reachable_cte_bindings(
                             )
                         )
                 elif isinstance(source, exp.Subquery) and source.this is not None:
-                    stack.append((source.this, scoped_env, scoped_ctes))
+                    # A derived table's body is walked in the scope it
+                    # was defined in, not the scope that reads it: a
+                    # non-LATERAL body cannot see the other FROM items,
+                    # so a sibling alias must not leak into it — just
+                    # as the ratio collector does for aliased derived
+                    # tables. Without an alias there is no binding
+                    # carrying the definition scope, so it is rebuilt
+                    # from the enclosing scope plus this select's CTEs.
+                    alias = source.args.get("alias")
+                    binding = (
+                        scoped_env.get(alias.name.lower())
+                        if alias is not None
+                        else None
+                    )
+                    if binding is not None and binding.select is source.this:
+                        stack.append(
+                            (
+                                source.this,
+                                _definition_env(binding, scoped_env),
+                                _definition_ctes(binding, scoped_ctes),
+                            )
+                        )
+                    else:
+                        definition_env, definition_ctes = _unaliased_derived_scope(
+                            current, scope, scoped_ctes
+                        )
+                        stack.append((source.this, definition_env, definition_ctes))
             for projection in current.expressions:
                 for body in _projection_subqueries(projection):
                     stack.append((body, scoped_env, scoped_ctes))
@@ -1043,14 +1144,13 @@ def _projection_subqueries(expression: exp.Expression) -> list[exp.Expression]:
     """The subquery bodies inside *expression*, not descending into one.
 
     A scalar subquery in a projection list computes (part of) the
-    answer, so a CTE it reads is reachable. Only the CTEs it reads are
-    followed — the walk never collects ratios, so the subquery's own
-    ratios stay its own, as the module's scope rule requires. A
-    subquery used as a predicate — any predicate in the projection
+    answer, so a CTE it reads is reachable — and, for ratio
+    collection, so are the ratios it computes itself. A subquery
+    used as a predicate — any predicate in the projection
     (a comparison, an IN, a subquery predicate, a CASE condition or
     operand, a FILTER clause), a conjunction or negation of one —
     only filters, so it is not followed: a CTE read only there
-    contributes nothing.
+    contributes nothing, and neither do its ratios.
     """
     bodies: list[exp.Expression] = []
     stack = [expression]
@@ -1127,7 +1227,13 @@ class _NamedSource(NamedTuple):
     are found by name. ``cte_name`` is the CTE's own name when the
     source is one: only a CTE's own name can name it in a FROM clause,
     so a derived table's alias, or an alias copy made earlier in the
-    same FROM, never binds through it. ``definition_env`` is the scope
+    same FROM, never binds through it. ``row_source`` is whether this
+    scope reads from the source — a FROM item of this scope, or of an
+    enclosing one (a correlated read) — rather than merely seeing its
+    name: a CTE declared in a WITH is visible by name everywhere in
+    the query, but an unqualified column resolves only against row
+    sources, so an unread CTE must not stand as a candidate for one.
+    ``definition_env`` is the scope
     the source was defined in — the enclosing aliases plus the CTEs
     visible where its WITH or its FROM sits — so a projection it gives
     a column is resolved where the source was written, not where it
@@ -1147,6 +1253,7 @@ class _NamedSource(NamedTuple):
     cte_name: str | None = None
     definition_env: dict[str, _NamedSource] | None = None
     definition_ctes: dict[str, _NamedSource] | None = None
+    row_source: bool = False
 
 
 def _definition_env(
@@ -1219,23 +1326,45 @@ def _scope_env(
     ctes: dict[str, _NamedSource] = dict(parent_ctes)
     with_clause = select.args.get("with_") or select.args.get("with")
     if with_clause is not None:
-        for cte in with_clause.expressions:
-            alias = cte.args.get("alias")
-            if alias is not None and cte.this is not None:
-                # The snapshots are taken before this CTE is added: a
-                # CTE's body sees the enclosing scope and the CTEs
-                # defined before it in the same WITH, not itself or
-                # a later one — and never the FROM items of the query
-                # that defines it.
+        # Two passes: every CTE name is registered first, so a body
+        # can read a later declaration — the connector dialect
+        # (SQLite) resolves forward references — and each binding's
+        # definition snapshots are then filled in over the full WITH.
+        # The snapshots are filled in place, after every binding
+        # exists: a chain of forward references (a reads b, b reads
+        # c) sees the complete set, not the half-built one a
+        # one-at-a-time rebuild would leave. A CTE still never sees
+        # itself, and never the FROM items of the query that defines
+        # it. Mutual references terminate on the walk's `seen` set
+        # and the classifier's depth cap, not on a stale snapshot.
+        declared = [
+            (cte.args.get("alias"), cte.this) for cte in with_clause.expressions
+        ]
+        for alias, body in declared:
+            if alias is not None and body is not None:
                 binding = _NamedSource(
-                    cte.this,
+                    body,
                     _alias_columns(alias),
                     alias.name.lower(),
-                    dict(env),
-                    dict(ctes),
+                    {},
+                    {},
                 )
                 env[alias.name.lower()] = binding
                 ctes[alias.name.lower()] = binding
+        for alias, body in declared:
+            if alias is not None and body is not None:
+                name = alias.name.lower()
+                binding = env[name]
+                definition_env = binding.definition_env
+                definition_ctes = binding.definition_ctes
+                if definition_env is not None:
+                    definition_env.update(
+                        {key: value for key, value in env.items() if key != name}
+                    )
+                if definition_ctes is not None:
+                    definition_ctes.update(
+                        {key: value for key, value in ctes.items() if key != name}
+                    )
     # A derived table's definition scope is the enclosing scope plus
     # this select's CTEs — never a sibling derived table: a
     # non-LATERAL derived table cannot see the other FROM items. The
@@ -1250,7 +1379,12 @@ def _scope_env(
             alias = source.args.get("alias")
             if alias is not None:
                 env[alias.name.lower()] = _NamedSource(
-                    source.this, _alias_columns(alias), None, base_env, base_ctes
+                    source.this,
+                    _alias_columns(alias),
+                    None,
+                    base_env,
+                    base_ctes,
+                    row_source=True,
                 )
                 defined.add(alias.name.lower())
     for source in sources:
@@ -1273,8 +1407,9 @@ def _scope_env(
                     # FROM <cte> AS <alias>: the table names a CTE in
                     # scope, so the alias reads that CTE. A CTE cannot
                     # be schema-qualified, so a qualified name is a
-                    # physical table, not the CTE.
-                    env[name] = target
+                    # physical table, not the CTE. The alias reads it,
+                    # so the copy is a row source of this scope.
+                    env[name] = target._replace(row_source=True)
                 else:
                     env.pop(name, None)
             elif (
@@ -1295,7 +1430,8 @@ def _scope_env(
                 # in scope, so it is bound to it — not merely left
                 # alone: an enclosing scope may have lost the CTE to
                 # a qualified table, and this scope reads it again.
-                env[name] = ctes[name]
+                # It reads it, so the copy is a row source.
+                env[name] = ctes[name]._replace(row_source=True)
             elif name not in defined:
                 # An unqualified table that names no CTE is a physical
                 # table: it shadows any inherited binding of the same
@@ -1478,6 +1614,15 @@ def _column_basis(
     found: list[tuple[_NamedSource, exp.Expression]] = []
     seen: set[int] = set()
     for binding in env.values():
+        # A CTE the query merely declares is visible by name but is not
+        # a row source, so it must not stand as a candidate for an
+        # unqualified column — only the sources the query actually
+        # reads, here or in an enclosing scope, count. This runs
+        # before the dedup below: one source under two names — a CTE
+        # and its renamed alias — is the same projection, and the
+        # unread name must not consume the slot the read one needs.
+        if not binding.row_source:
+            continue
         # One source under two names — a CTE and its renamed alias — is
         # the same projection, not two candidates.
         if id(binding.select) in seen:
@@ -1487,7 +1632,7 @@ def _column_basis(
         if projection is not None:
             found.append((binding, projection))
     if len(found) != 1:
-        # Absent from every named source, or named by two of them: either
+        # Absent from every row source, or named by two of them: either
         # way the column's basis is not the check's to state.
         return _UNKNOWN
     binding, projection = found[0]
