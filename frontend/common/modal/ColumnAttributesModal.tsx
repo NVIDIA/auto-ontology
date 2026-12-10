@@ -88,7 +88,7 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 					<div className="flex items-center justify-between gap-2">
 						<Text text={row.name} fill />
 						{href != null && (
-							<Hint text={row.name}>
+							<Hint text={`Go to ${row.name}`}>
 								<NextLink
 									href={href}
 									className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
