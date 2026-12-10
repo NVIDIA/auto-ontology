@@ -24,14 +24,15 @@ Phase-2 LLM-driven exploration loop, so all live access inherits these guards.
 
 from __future__ import annotations
 
+import functools
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
 
 from auto_ontology.utils.sql_limits import with_row_limit
@@ -47,30 +48,83 @@ from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 
 logger = logging.getLogger(__name__)
 
-# Statement keywords that must never appear in a probe (mutations / side effects).
-_FORBIDDEN = re.compile(
-    r"\b(insert|update|delete|drop|alter|create|replace|truncate|grant|revoke|"
-    r"attach|detach|pragma|vacuum|reindex|merge|call|exec|execute|copy|into)\b",
-    re.IGNORECASE,
+# Nodes that make a statement more than a read, wherever they sit in the tree:
+# the Fabric connector's list, plus ``Lock`` for ``SELECT ... FOR UPDATE``.
+# ``Into`` is ``SELECT ... INTO new_table``, which parses as a SELECT.
+_WRITE_NODES: tuple[type[exp.Expression], ...] = (
+    exp.Insert,
+    exp.Update,
+    exp.Delete,
+    exp.Merge,
+    exp.Create,
+    exp.Drop,
+    exp.Alter,
+    exp.TruncateTable,
+    exp.Command,
+    exp.Into,
+    exp.Execute,
+    exp.Lock,
 )
 
 
-def is_read_only_select(sql: str) -> bool:
-    """Return ``True`` only for a single, side-effect-free ``SELECT``/``WITH`` query."""
-    if not sql:
+@functools.lru_cache(maxsize=None)
+def _tokenizers(dialect: Optional[str]) -> tuple[Dialect, tuple[type, type]]:
+    """*dialect*'s tokenizer, once without and once with ``\\`` as an escape.
+
+    The escape characters are a class attribute the tokenizer reads when the
+    class is built, so each reading needs a class of its own.
+    """
+    resolved = Dialect.get_or_raise(dialect)
+    base = resolved.tokenizer_class
+    plain = [e for e in base.STRING_ESCAPES if e != "\\"]
+    without, with_ = (
+        type("_Tokenizer", (base,), {"STRING_ESCAPES": escapes})
+        for escapes in (plain, [*plain, "\\"])
+    )
+    return resolved, (without, with_)
+
+
+def is_read_only_select(sql: str, dialect: object = None) -> bool:
+    """Return ``True`` only for a single, side-effect-free ``SELECT``/``WITH`` query.
+
+    The statement is parsed in *dialect*: it must be one query with no write
+    node anywhere in its tree. That leaves literals and quoted names out of the
+    check, so ``status = 'Update pending'`` or a column named ``"Delete Flag"``
+    is not read as a write, and ``REPLACE(...)`` is a function call.
+
+    The parse is only as good as sqlglot's agreement with the engine on where a
+    literal or comment ends, so the probe is refused when that could differ:
+
+    - the two readings of ``\\`` (MySQL's ``NO_BACKSLASH_ESCAPES``, Postgres's
+      ``standard_conforming_strings``) end a literal in different places;
+    - a comment is MySQL's executable ``/*! ... */``, which the parser drops;
+    - a comment contains ``/*`` or ``*/``: engines disagree on nesting.
+
+    SQL that does not tokenize or parse, and a *dialect* sqlglot does not know,
+    are refused too. A non-string *dialect* (a test double's attribute) reads
+    as no dialect. This check is the only guard for a connector without a
+    read-only account or flag.
+    """
+    name = dialect if isinstance(dialect, str) and dialect else None
+    try:
+        resolved, classes = _tokenizers(name)
+        readings = [tokenizer(dialect=resolved).tokenize(sql) for tokenizer in classes]
+        trees = [tree for tree in sqlglot.parse(sql, read=name) if tree is not None]
+    except (SqlglotError, ValueError):
         return False
-    stripped = sql.strip().rstrip(";").strip()
-    if not stripped:
+    without, with_ = (
+        [(token.token_type, token.start, token.end) for token in reading]
+        for reading in readings
+    )
+    if without != with_:
         return False
-    # Reject multi-statement payloads (anything with an interior ';').
-    if ";" in stripped:
+    for token in readings[0]:
+        for comment in token.comments:
+            if comment.lstrip().startswith("!") or "/*" in comment or "*/" in comment:
+                return False
+    if len(trees) != 1 or not isinstance(trees[0], exp.Query):
         return False
-    lowered = stripped.lower()
-    if not (lowered.startswith("select") or lowered.startswith("with")):
-        return False
-    if _FORBIDDEN.search(stripped):
-        return False
-    return True
+    return trees[0].find(*_WRITE_NODES) is None
 
 
 def _ensure_limit(sql: str, max_rows: int, dialect: object = None) -> str:
@@ -184,9 +238,11 @@ class ProbeExecutor:
             self.log.append(entry)
             return entry
 
-        if not is_read_only_select(sql):
+        dialect = getattr(self.connector, "dialect", None)
+        if not is_read_only_select(sql, dialect):
             entry["error"] = "rejected: not a single read-only SELECT"
-            logger.warning("Probe rejected (not read-only): %s", sql)
+            # Not the SQL itself: probes carry the user's filter values.
+            logger.warning("Probe rejected (not read-only, %d characters)", len(sql))
             self.log.append(entry)
             return entry
 
@@ -195,9 +251,7 @@ class ProbeExecutor:
 
         start = time.perf_counter()
         try:
-            bounded_sql = _ensure_limit(
-                sql, self.max_rows, getattr(self.connector, "dialect", None)
-            )
+            bounded_sql = _ensure_limit(sql, self.max_rows, dialect)
             entry["sql"] = bounded_sql
             df = execute_chat_sql(
                 self.connector,
