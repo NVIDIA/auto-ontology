@@ -156,6 +156,8 @@ export const RelationshipsModal = ({
 			key: 'focus',
 			header: 'Focus',
 			width: 'w-20',
+			headerClassName: 'px-0! text-center',
+			className: 'px-0! text-center',
 			cell: (row) => {
 				// The graph is capped at a fixed number of nodes, so a related
 				// entity can exist without being drawn — there is nothing on the
@@ -170,7 +172,7 @@ export const RelationshipsModal = ({
 						}
 					>
 						{/* A disabled button gets no pointer events, so the span carries the hint. */}
-						<span className="inline-flex">
+						<span className="flex justify-center">
 							<Button
 								theme={ButtonTheme.IconNeutral}
 								size={Size.SMALL}
