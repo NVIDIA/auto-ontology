@@ -294,6 +294,8 @@ export const TermsView = () => {
 	const [deletingSqlAttrBusy, setDeletingSqlAttrBusy] = useState(false);
 	const [deleteSqlAttrError, setDeleteSqlAttrError] = useState<string | null>(null);
 	const [termEditing, setTermEditing] = useState(false);
+	// Whether the list has scrolled, which is when the toolbar's divider shows.
+	const [bodyScrolled, setBodyScrolled] = useState(false);
 	const [sqlAttrEditing, setSqlAttrEditing] = useState(false);
 	const [sqlAttrEditError, setSqlAttrEditError] = useState<string | null>(null);
 	const [columnAttrEditing, setColumnAttrEditing] = useState(false);
@@ -1839,7 +1841,9 @@ export const TermsView = () => {
 		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
 			{/* The toolbar stays put while the list scrolls beneath it. */}
 			{hasLoadedTerms && (
-				<div className="sticky top-0 z-10 shrink-0 border-b border-divider bg-surface-system px-10 pt-6 ">
+				<div
+					className={`sticky top-0 z-10 shrink-0 border-b bg-surface-system px-10 pt-6 ${bodyScrolled ? 'border-divider' : 'border-transparent'}`}
+				>
 					<TermsToolbar
 						searchQuery={searchQuery}
 						onSearchChange={setSearchQuery}
@@ -1882,9 +1886,10 @@ export const TermsView = () => {
 				<InfiniteScroll
 					className={`min-h-0 flex-1 bg-surface-system ${
 						// The table view has the Settings pages' 40px all round.
-						viewMode === TermsViewMode.Table ? 'p-10' : 'px-10 py-6'
+						viewMode === TermsViewMode.Table ? 'px-10 pt-0 pb-10' : 'px-10 pt-0 pb-6'
 					} ${showNoResults ? 'flex flex-col' : ''}`}
 					onLoadMore={loadMoreTerms}
+					onScroll={(event) => setBodyScrolled(event.currentTarget.scrollTop > 0)}
 					isLoading={loadingMoreTerms}
 					hasMore={hasMoreTerms && viewMode !== TermsViewMode.Table}
 					// Only a failed *first* page is shown below — a failed later page

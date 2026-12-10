@@ -4,6 +4,7 @@
 
 'use client';
 
+import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { Icon, IconName } from '@/common/icons';
@@ -223,13 +224,15 @@ export const ThemesView = () => {
 	return (
 		// Same frame as the Configuration page: 40px padding around a 900px column.
 		<div className="h-full overflow-auto bg-surface-system p-10">
-			<div className="mx-auto max-w-[900px]">
-				<div className="mb-5 flex items-center gap-2">
+			<StickyPageHeader contentClassName="max-w-[900px]">
+				<div className="flex items-center gap-2">
 					<Icon name={IconName.Theme} className="h-6 w-6 shrink-0 text-body" />
 					<Text as="h1" variant={TextVariant.PageTitle}>
 						Themes
 					</Text>
 				</div>
+			</StickyPageHeader>
+			<div className="mx-auto max-w-[900px]">
 				<div role="radiogroup" aria-label="Accent color" className="grid grid-cols-3 gap-5">
 					{ACCENT_THEMES.map((theme) => (
 						<ThemeCard

@@ -5,6 +5,7 @@
 'use client';
 
 import { SettingsSection } from '@/components/settings/SettingsSection';
+import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { useEffect, useState } from 'react';
@@ -384,7 +385,7 @@ export const UsersManager = () => {
 	return (
 		<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
 			<div className="w-full">
-				<div className="mb-5">
+				<StickyPageHeader>
 					<div className="flex items-center gap-2">
 						<Icon
 							name={IconName.UserManagement}
@@ -394,7 +395,7 @@ export const UsersManager = () => {
 							Users
 						</Text>
 					</div>
-				</div>
+				</StickyPageHeader>
 
 				<div className="flex flex-col gap-5">
 					<SettingsSection

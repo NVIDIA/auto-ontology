@@ -9,6 +9,7 @@ import { InputsSearch } from '@/common/InputsSearch';
 import { SortMenu } from '@/common/SortMenu';
 import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
 import { MembersSelect } from '@/common/MembersSelect';
+import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import Image from 'next/image';
@@ -324,15 +325,6 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 
 	return (
 		<section className="flex flex-1 flex-col">
-			{!loading && !isEmpty && (
-				<div className="mb-5 flex items-center gap-2">
-					<Icon name={IconName.Users} className="h-6 w-6 shrink-0 text-body" />
-					<Text as="h1" variant={TextVariant.PageTitle}>
-						Groups
-					</Text>
-				</div>
-			)}
-
 			{loadError ? (
 				<p className="mb-3 text-xs text-error-text" role="alert">
 					{loadError}
@@ -381,32 +373,47 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 				</div>
 			) : (
 				<div className="flex flex-col gap-5">
-					<div className="flex items-center gap-3">
-						<InputsSearch
-							value={query}
-							onChange={setQuery}
-							placeholder="Search Groups…"
-							aria-label="Search groups"
-							className="min-w-0 flex-1"
-						/>
-						<SortMenu
-							bordered
-							options={SORT_OPTIONS}
-							sortBy="name"
-							direction={direction}
-							onChange={(_sortBy, nextDirection) => setDirection(nextDirection)}
-						/>
-						<Button
-							theme={ButtonTheme.Primary}
-							size={Size.REGULAR}
-							type="button"
-							onClick={openCreate}
-							iconPosition="left"
-						>
-							<Icon name={IconName.Users} className="h-6 w-6" />
-							Create New Group
-						</Button>
-					</div>
+					<StickyPageHeader className="-mb-5">
+						<div className="flex flex-col gap-5">
+							<div className="flex items-center gap-2">
+								<Icon
+									name={IconName.Users}
+									className="h-6 w-6 shrink-0 text-body"
+								/>
+								<Text as="h1" variant={TextVariant.PageTitle}>
+									Groups
+								</Text>
+							</div>
+							<div className="flex items-center gap-3">
+								<InputsSearch
+									value={query}
+									onChange={setQuery}
+									placeholder="Search Groups…"
+									aria-label="Search groups"
+									className="min-w-0 flex-1"
+								/>
+								<SortMenu
+									bordered
+									options={SORT_OPTIONS}
+									sortBy="name"
+									direction={direction}
+									onChange={(_sortBy, nextDirection) =>
+										setDirection(nextDirection)
+									}
+								/>
+								<Button
+									theme={ButtonTheme.Primary}
+									size={Size.REGULAR}
+									type="button"
+									onClick={openCreate}
+									iconPosition="left"
+								>
+									<Icon name={IconName.Users} className="h-6 w-6" />
+									Create New Group
+								</Button>
+							</div>
+						</div>
+					</StickyPageHeader>
 					{visibleGroups.length === 0 ? (
 						<p role="status" className="py-10 text-center text-sm text-secondary">
 							No groups match.

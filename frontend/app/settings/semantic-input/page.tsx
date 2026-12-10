@@ -6,6 +6,7 @@
 
 import { TextInput, Textarea } from '@/common/Input';
 import { SettingsSection } from '@/components/settings/SettingsSection';
+import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { useCallback, useEffect, useState } from 'react';
@@ -516,16 +517,20 @@ export default function SemanticInputSettingsPage() {
 						<ProductSpinner aria-label="Loading semantic input" />
 					</div>
 				)}
+				{ready ? (
+					<StickyPageHeader contentClassName="max-w-[900px]">
+						<div className="flex items-center gap-3">
+							<Icon
+								name={IconName.SemanticFabric}
+								className="h-6 w-6 shrink-0 text-body"
+							/>
+							<Text as="h1" variant={TextVariant.PageTitle}>
+								Semantic Input
+							</Text>
+						</div>
+					</StickyPageHeader>
+				) : null}
 				<div className={`mx-auto w-full max-w-[900px] space-y-5 ${ready ? '' : 'hidden'}`}>
-					<div className="flex items-center gap-3">
-						<Icon
-							name={IconName.SemanticFabric}
-							className="h-6 w-6 shrink-0 text-body"
-						/>
-						<Text as="h1" variant={TextVariant.PageTitle}>
-							Semantic Input
-						</Text>
-					</div>
 					<CustomPromptsSection
 						title="Custom Prompts"
 						subtitle="Default prompt prefixes automatically applied to all user prompts in this account"

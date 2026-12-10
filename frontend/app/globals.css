@@ -187,6 +187,15 @@
 	[role='button']:not([aria-disabled='true']) {
 		cursor: pointer;
 	}
+
+	/*
+	 * No rubber-band bounce at the ends of a scroll area: while a page bounced, its
+	 * sticky header was dragged along with the content and jumped back.
+	 */
+	.overflow-y-auto,
+	.overflow-auto {
+		overscroll-behavior: none;
+	}
 }
 
 /* User menu (AO-IL Dropdown Menus): Background/Default, Grey 100 – Headers, Grey 200 – Divider.

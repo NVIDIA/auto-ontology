@@ -5,6 +5,7 @@
 'use client';
 
 import { SettingsSection } from '@/components/settings/SettingsSection';
+import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { useEffect, useState } from 'react';
@@ -228,15 +229,17 @@ export const ImportExportView = () => {
 	};
 
 	return (
-		<div className="w-full">
-			<div className="mb-5 flex items-center gap-2">
-				<Icon name={IconName.Upload} className="h-6 w-6 shrink-0 text-body" />
-				<Text as="h1" variant={TextVariant.PageTitle}>
-					Import / Export
-				</Text>
-			</div>
+		<main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface-system p-10">
+			<StickyPageHeader contentClassName="max-w-[900px]">
+				<div className="flex items-center gap-2">
+					<Icon name={IconName.Upload} className="h-6 w-6 shrink-0 text-body" />
+					<Text as="h1" variant={TextVariant.PageTitle}>
+						Import / Export
+					</Text>
+				</div>
+			</StickyPageHeader>
 
-			<div className="flex flex-col gap-5">
+			<div className="mx-auto flex w-full max-w-[900px] flex-col gap-5">
 				<SettingsSection
 					title="Export Model"
 					bodyClassName="flex flex-col gap-3"
@@ -475,6 +478,6 @@ export const ImportExportView = () => {
 				variant={ToastVariant.Success}
 				onClose={() => setExportMessage(null)}
 			/>
-		</div>
+		</main>
 	);
 };
