@@ -1413,6 +1413,67 @@ def test_a_row_limit_that_cannot_be_written_skips_without_the_breaker(
     assert connector.calls == []
 
 
+class _LobConnector(_CappedConnector):
+    unsampled_column_types = frozenset({"BLOB", "LONG RAW"})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_large_object_columns_stay_out_of_the_sample(*_mocks: MagicMock) -> None:
+    connector = _LobConnector()
+    columns = [
+        {"name": "id", "data_type": "NUMBER"},
+        {"name": "photo", "data_type": "BLOB"},
+        {"name": "scan", "data_type": "long raw"},
+        {"name": "at", "data_type": "TIMESTAMP(6)"},
+    ]
+
+    _profile(TABLE, columns, connector)
+
+    sql = connector.calls[0][0]
+    assert sql.startswith("SELECT `id`, `at` FROM")
+    assert "photo" not in sql and "scan" not in sql
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_an_opted_in_connector_never_samples_with_a_wildcard(
+    *_mocks: MagicMock,
+) -> None:
+    # No catalog column is a LOB, but one added since ingestion would come
+    # back with SELECT *, so the projection lists the catalog columns.
+    connector = _LobConnector()
+
+    _profile(TABLE, [{"name": "id", "data_type": "NUMBER"}], connector)
+
+    assert connector.calls[0][0].startswith("SELECT `id` FROM")
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_table_of_only_large_objects_is_not_sampled(*_mocks: MagicMock) -> None:
+    connector = _LobConnector()
+
+    assert _profile(TABLE, [{"name": "photo", "data_type": "BLOB"}], connector) == {}
+    assert connector.calls == []
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_connectors_without_unsampled_types_sample_every_column(
+    *_mocks: MagicMock,
+) -> None:
+    connector = _CappedConnector()
+
+    _profile(TABLE, [{"name": "photo", "data_type": "BLOB"}], connector)
+
+    assert connector.calls[0][0].startswith("SELECT * FROM")
+
+
 def test_resetting_one_database_leaves_another_run_alone() -> None:
     """Compilations for two datasources overlap; one must not re-arm the other."""
     dead = _CappedConnector(TimeoutError("cancelled"))

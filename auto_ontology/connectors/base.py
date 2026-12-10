@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 import pandas as pd
 
@@ -127,6 +127,19 @@ class SQLDatabase(ABC):
     #: set; a parse-level check alone cannot see what a called function does.
     supports_read_only: bool = False
 
+    #: The type the semantic FK join check casts both columns to when their
+    #: own types will not compare. It goes to sqlglot, which spells it for
+    #: :attr:`dialect`, so ``TEXT`` is right wherever that spelling can be
+    #: compared with ``=``. Override it where it cannot: Oracle's spelling is
+    #: ``CLOB``, which ``=`` rejects.
+    text_cast_type: str = "TEXT"
+
+    #: Declared column types (upper case, without a length) that profiling
+    #: leaves out of its row sample. The sample is up to 1,000 rows, and a
+    #: driver that reads a large-object column in full would hold every value
+    #: in memory. Empty by default, so existing connectors sample as before.
+    unsampled_column_types: frozenset[str] = frozenset()
+
     #: Optional regex allow/deny filter over relation names, set from the
     #: connection by :func:`auto_ontology.connectors.registry.create_connector`.
     #: Connectors do not read it themselves — it is enforced centrally in
@@ -136,6 +149,26 @@ class SQLDatabase(ABC):
 
     @abstractmethod
     def __init__(self, connection_string: str) -> None: ...
+
+    @classmethod
+    def ingest_scope_terms(
+        cls, connection: Mapping[str, Any], schemas: list[str]
+    ) -> list[str]:
+        """Connection inputs beyond the allowlist that decide what is ingested.
+
+        The schema allowlist and the table filter are compared for every
+        connector when a connection is edited; a change to either re-ingests.
+        A connector whose scope also depends on another field returns that
+        field here as ``key=value`` terms, and a change to them re-ingests too.
+
+        Args:
+            connection: The stored connection, as the API saves it.
+            schemas: The cleaned allowlist, empty when there is none.
+
+        Returns:
+            Extra scope terms; none by default.
+        """
+        return []
 
     # ------------------------------------------------------------------
     # Execution

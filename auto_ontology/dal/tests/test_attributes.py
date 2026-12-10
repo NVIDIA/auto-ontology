@@ -208,6 +208,35 @@ def test_finds_one_hop_junctions_over_declared_and_semantic_fks(world) -> None:
     }
 
 
+def test_direct_join_edges_list_each_selected_key(world) -> None:
+    world.table("customers", pk=["id"])
+    world.column("customers", "id")
+    world.attribute("customer-id", owner="customers.id")
+    world.table("orders", pk=["id"])
+    world.column("orders", "billing_customer_id", 1)
+    world.column("orders", "shipping_customer_id", 2)
+    world.column("orders", "agent_id", 3)
+    _link(
+        s.column__foreign_key,
+        source_column_id=world.columns["orders.billing_customer_id"],
+        target_column_id=world.columns["customers.id"],
+    )
+    # Declared and inferred: still one join.
+    world.references("orders.billing_customer_id", "customer-id")
+    world.references("orders.shipping_customer_id", "customer-id")
+    world.references("orders.agent_id", "customer-id", use_in_join_paths=False)
+    tables = [world.tables["orders"], world.tables["customers"]]
+
+    def keys(edges):
+        return [(e["kind"], e["source_column"], e["target_column"]) for e in edges]
+
+    assert keys(a.fetch_direct_join_edges(tables)) == [
+        ("declared", "billing_customer_id", "id"),
+        ("semantic", "shipping_customer_id", "id"),
+    ]
+    assert a.fetch_direct_join_edges(tables[:1]) == []
+
+
 def test_connected_junctions_require_at_least_one_table() -> None:
     assert a.find_connected_junction_tables([]) == ([], [])
 

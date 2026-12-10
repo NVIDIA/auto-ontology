@@ -5,7 +5,7 @@
 """add incremental ontology reconciliation
 
 Revision ID: 10f48fc90a23
-Revises: 311a13241714
+Revises: a9e4c7d2b815
 Create Date: 2026-12-09 15:45:37.863741
 
 """
@@ -18,7 +18,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = "10f48fc90a23"
-down_revision: Union[str, Sequence[str], None] = "311a13241714"
+down_revision: Union[str, Sequence[str], None] = "a9e4c7d2b815"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
