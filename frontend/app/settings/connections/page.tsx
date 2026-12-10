@@ -16,9 +16,16 @@ export default async function ConnectionsSettingsPage() {
 			<div className="mx-auto flex w-full max-w-[900px] flex-1 flex-col">
 				<ConnectionsView
 					envSection={
-						// A list that could not be read is left out rather than shown as an error row.
-						envConnections && !envConnections.error ? (
-							<EnvConnectionsSection connectionStrings={envConnections.data} />
+						envConnections ? (
+							<EnvConnectionsSection
+								connectionStrings={envConnections.error ? [] : envConnections.data}
+								error={
+									envConnections.error
+										? (envConnections.message ??
+											'Failed to load connection strings.')
+										: null
+								}
+							/>
 						) : null
 					}
 				/>
