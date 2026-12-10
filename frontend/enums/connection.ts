@@ -14,6 +14,7 @@ export enum ConnectionType {
 	TRINO = 'trino',
 	CLICKHOUSE = 'clickhouse',
 	BIGQUERY = 'bigquery',
+	PINOT = 'pinot',
 	FABRIC = 'fabric',
 }
 
@@ -28,6 +29,7 @@ export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.TRINO]: 'Trino',
 	[ConnectionType.CLICKHOUSE]: 'ClickHouse',
 	[ConnectionType.BIGQUERY]: 'BigQuery',
+	[ConnectionType.PINOT]: 'Apache Pinot',
 	[ConnectionType.FABRIC]: 'Microsoft Fabric',
 };
 
@@ -54,6 +56,7 @@ export type ConnectionFieldKey =
 	| 'ssl_server_cert_dn'
 	| 'schema'
 	| 'http_scheme'
+	| 'controller'
 	| 'sso_federation'
 	| 'auth_mode'
 	| 'credentials_json'
@@ -374,6 +377,48 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			placeholder: 'US',
 			optional: true,
 			hint: 'Optional BigQuery processing location, for example US or EU.',
+		},
+	],
+	[ConnectionType.PINOT]: [
+		{
+			key: 'host',
+			label: 'Broker Host',
+			placeholder: 'pinot-broker.example.com',
+			hint: 'The broker runs queries. A pasted https:// is kept as the transport.',
+		},
+		{ key: 'port', label: 'Broker Port', placeholder: '8099', optional: true },
+		{
+			key: 'controller',
+			label: 'Controller URL',
+			placeholder: 'http://pinot-controller.example.com:9000',
+			optional: true,
+			hint: 'Table schemas are read from the controller. Leave empty to use the broker host on port 9000.',
+		},
+		{
+			key: 'user',
+			label: 'User',
+			optional: true,
+			hint: 'Leave empty for an unauthenticated cluster, or to send the password below as a bearer token.',
+		},
+		{
+			key: 'password',
+			label: 'Password or Token',
+			secret: true,
+			optional: true,
+			hint: 'With a user, sent as basic auth. Without one, sent as a bearer token, the shape of a managed Pinot API key.',
+		},
+		{
+			key: 'database',
+			label: 'Database',
+			placeholder: 'default',
+			hint: 'The Pinot database to ingest. Clusters without logical databases (before Pinot 1.1) keep every table in default.',
+		},
+		{
+			key: 'http_scheme',
+			label: 'Protocol',
+			placeholder: 'http',
+			optional: true,
+			hint: 'Leave empty for https when a password or token is set, or on ports 443 and 8443; http otherwise.',
 		},
 	],
 	[ConnectionType.FABRIC]: [
