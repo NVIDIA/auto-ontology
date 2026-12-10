@@ -102,6 +102,8 @@ export type ComposerDataTableSection = {
 	emptyMessage?: string;
 	/** Column sizing strategy. Defaults to `auto`. Use `fixed` with column `width`s to align tables. */
 	layout?: 'fixed' | 'auto';
+	/** Limits the Sort By menu to these column keys. Every column but tags is offered when unset. */
+	sortKeys?: string[];
 };
 
 export type ComposerLoadingPanelSection = {

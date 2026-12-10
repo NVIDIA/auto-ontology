@@ -274,7 +274,11 @@ const SortableCatalogTable = ({
 	onCertifyAll?: (certified: boolean) => void | Promise<void>;
 }) => {
 	const options = section.columns
-		.filter((col) => col.type !== ComposerColumnType.TAGS)
+		.filter(
+			(col) =>
+				col.type !== ComposerColumnType.TAGS &&
+				(section.sortKeys == null || section.sortKeys.includes(col.key)),
+		)
 		.map((col) => ({ key: col.key, label: col.label }));
 	// The name is the natural first order; a table without one starts on its first column.
 	const [sortBy, setSortBy] = useState(

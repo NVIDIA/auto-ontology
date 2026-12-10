@@ -1313,6 +1313,8 @@ export const TermsView = () => {
 						title: `Column Attributes (${termAttrs.length})`,
 						rowIdKey: 'id',
 						layout: 'auto',
+						// Attributes are ordered by name or certification only.
+						sortKeys: ['name', 'certification'],
 						columns: [
 							{ key: 'name', label: 'Name', width: 'w-1/4' },
 							{ key: 'description', label: 'Description', truncate: true },
@@ -1337,6 +1339,8 @@ export const TermsView = () => {
 						title: `SQL Attributes (${termSqlAttrs.length})`,
 						rowIdKey: 'id',
 						layout: 'auto',
+						// Attributes are ordered by name or certification only.
+						sortKeys: ['name', 'certification'],
 						columns: [
 							{ key: 'name', label: 'Name', width: 'w-1/4' },
 							{ key: 'description', label: 'Description', truncate: true },
