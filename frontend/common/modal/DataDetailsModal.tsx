@@ -174,7 +174,7 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 			cell: (row) =>
 				target != null ? (
 					<div className="flex justify-center">
-						<Hint text={`Open ${row.column_name} in Data`}>
+						<Hint text={row.column_name}>
 							<NextLink
 								href={catalogPathFromFocusId(
 									`${target.databaseId}|${target.schemaId}|${target.id}|${row.id}`,
@@ -229,7 +229,7 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 			className: 'px-0! text-center',
 			cell: (row) => (
 				<div className="flex justify-center">
-					<Hint text={`Open ${row.name} term`}>
+					<Hint text={row.name}>
 						<NextLink
 							href={`/terms?focus=${encodeURIComponent(row.id)}`}
 							className="flex h-6 w-6 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"

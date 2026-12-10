@@ -163,7 +163,7 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 							{table.layer === ExplorationLayer.Data &&
 								table.databaseId &&
 								table.schemaId && (
-									<Hint text={`Open ${table.name} in Data`}>
+									<Hint text={table.name}>
 										<NextLink
 											href={catalogPathFromFocusId(
 												`${table.databaseId}|${table.schemaId}|${table.id}`,
