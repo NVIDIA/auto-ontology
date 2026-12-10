@@ -85,9 +85,17 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 			truncate: true,
 		},
 		{
+			key: 'datatype',
+			header: 'Type',
+			width: 'w-32',
+			cell: (row) => row.datatype || '—',
+			title: (row) => row.datatype ?? '',
+			truncate: true,
+		},
+		{
 			key: 'sample_values',
 			header: 'Sample Values',
-			width: 'w-56',
+			width: 'w-80',
 			cell: (row) => <LabelList values={row.sample_values ?? []} />,
 		},
 	];
@@ -96,7 +104,7 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 		<Modal
 			open={term != null}
 			onClose={onClose}
-			className="w-full max-w-2xl overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
+			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
 		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
