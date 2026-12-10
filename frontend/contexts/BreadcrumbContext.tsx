@@ -19,8 +19,8 @@ import type { BreadcrumbItem, CrumbIconName } from '@/common/Breadcrumbs';
 const SECTION_LABELS: Record<string, string> = {
 	'/chat': 'Chat',
 	'/discovery': 'Discovery',
-	'/terms': 'Business Glossary',
-	'/analysis': 'Analysis',
+	'/terms': 'Glossary',
+	'/analysis': 'Analyses',
 	'/exploration': 'Exploration',
 	'/data': 'Data',
 	'/analytics': 'Analytics',
@@ -34,7 +34,7 @@ const SECTION_ICONS: Record<string, CrumbIconName> = {
 	'/chat': 'chat',
 	'/discovery': 'discovery',
 	'/terms': 'glossary',
-	'/analysis': 'analysis',
+	'/analysis': 'analytics',
 	'/exploration': 'exploration',
 	'/data': 'data',
 	'/analytics': 'analytics',
@@ -46,6 +46,7 @@ const SECTION_ICONS: Record<string, CrumbIconName> = {
 const SETTINGS_SECTION_LABELS: Record<string, string> = {
 	connections: 'Connections',
 	zones: 'Zones',
+	groups: 'Groups',
 	tags: 'Tags',
 	rules: 'Rules',
 	'semantic-input': 'Semantic Input',
@@ -60,6 +61,7 @@ const SETTINGS_SECTION_LABELS: Record<string, string> = {
 const SETTINGS_SECTION_ICONS: Record<string, CrumbIconName> = {
 	connections: 'connection',
 	zones: 'zone',
+	groups: 'groups',
 	tags: 'tag',
 	rules: 'rules',
 	'semantic-input': 'semantic-input',

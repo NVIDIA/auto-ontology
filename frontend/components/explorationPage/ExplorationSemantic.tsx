@@ -7,10 +7,8 @@
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
-import { DetailLinkButton } from '@/common/DetailLinkButton';
-import { PropertyRow } from '@/common/PropertyRow';
-import { Text } from '@/common/Text';
-import { TextVariant } from '@/enums/text';
+import { TermCertificationIcon } from './TermCertificationIcon';
+import { NodeInfoCard } from './NodeInfoCard';
 import { ExplorationLayer } from '@/enums/exploration';
 import type {
 	ExplorationGraph,
@@ -42,89 +40,78 @@ export const buildSemanticGraph = (graph: SemanticExplorationGraph): Exploration
 
 type ActiveTermCardProps = {
 	node: ExplorationTermNode;
-	onClose: () => void;
 	onView: () => void;
 	onShowRelationships: () => void;
 	onShowColumnAttributes: () => void;
 	onShowSqlAttributes: () => void;
+	/** Opens the Terms page filtered to this tag. */
+	onShowTag: (tagId: string) => void;
+	/** Opens the Tags settings page. */
+	onShowTags: () => void;
 };
 
 /** Detail card shown when a Term node is selected on the semantic graph. */
 export const ActiveTermCard = ({
 	node,
-	onClose,
 	onView,
 	onShowRelationships,
 	onShowColumnAttributes,
 	onShowSqlAttributes,
+	onShowTag,
+	onShowTags,
 }: ActiveTermCardProps) => (
-	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-divider bg-surface-default shadow-xl">
-		<header className="flex shrink-0 items-center justify-between border-b border-divider px-4 py-2.5">
-			<p className="text-xs font-semibold text-body">Showing info on this Semantic Object</p>
+	<NodeInfoCard
+		heading="Semantic Object"
+		icon={IconName.Terms}
+		name={node.name}
+		description={node.description ?? null}
+		extra={node.synonyms.length > 0 ? `Synonyms: ${node.synonyms.join(', ')}` : undefined}
+		stats={[
+			{
+				icon: IconName.Connection,
+				label: 'Related Terms',
+				value: node.relationshipCount,
+				onOpen: onShowRelationships,
+			},
+			{
+				icon: IconName.Attributes,
+				label: 'Attribute Columns',
+				value: node.columnAttributesCount,
+				onOpen: onShowColumnAttributes,
+			},
+			{
+				icon: IconName.CodeBracket,
+				label: 'SQL Attributes',
+				value: node.sqlAttributesCount,
+				onOpen: onShowSqlAttributes,
+			},
+		]}
+		tags={[
+			...node.zones
+				.filter((zone) => zone.enabled)
+				.map((zone) => ({
+					key: `zone:${zone.id}`,
+					label: zone.name,
+					onClick: onShowTags,
+				})),
+			...(node.tags ?? []).map((tag) => ({
+				key: `tag:${tag.id}`,
+				label: tag.name,
+				onClick: () => onShowTag(tag.id),
+			})),
+		]}
+		indicators={<TermCertificationIcon termId={node.id} focusable />}
+		actions={
 			<Button
-				theme={ButtonTheme.IconNeutral}
-				size={Size.SMALL}
-				iconOnly
+				theme={ButtonTheme.Primary}
+				size={Size.REGULAR}
 				type="button"
-				onClick={onClose}
-				aria-label="Close term details"
+				iconPosition="right"
+				onClick={onView}
 			>
-				<Icon name={IconName.Close} className="h-6 w-6" />
+				View Term
+				<Icon name={IconName.GoToLink} className="h-6 w-6" aria-hidden />
 			</Button>
-		</header>
-		<div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-			<div className="flex items-start gap-2">
-				<Icon name={IconName.Terms} className="mt-0.5 h-6 w-6 shrink-0 text-body" />
-				<div className="min-w-0 flex-1 space-y-1">
-					<Text as="h2" text={node.name} variant={TextVariant.Heading} />
-					{node.synonyms.length > 0 && (
-						<Text as="p" variant={TextVariant.Caption}>
-							Synonyms: {node.synonyms.join(', ')}
-						</Text>
-					)}
-				</div>
-			</div>
-			<div className="self-start">
-				<Button
-					theme={ButtonTheme.Primary}
-					size={Size.SMALL}
-					type="button"
-					onClick={onView}
-				>
-					View Term
-				</Button>
-			</div>
-			<div className="flex flex-col gap-2">
-				<PropertyRow label="Name" value={node.name} />
-				<PropertyRow label="Description" value={node.description ?? ''} />
-				<PropertyRow label="ID" value={node.id} monospace />
-			</div>
-			<div className="grid grid-cols-2 gap-2">
-				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-body">
-					Related Terms: {node.relationshipCount}
-					<DetailLinkButton
-						count={node.relationshipCount}
-						onClick={onShowRelationships}
-						label="View related Terms"
-					/>
-				</span>
-				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-body">
-					Attribute Columns: {node.columnAttributesCount}
-					<DetailLinkButton
-						count={node.columnAttributesCount}
-						onClick={onShowColumnAttributes}
-						label="View Attribute Columns"
-					/>
-				</span>
-				<span className="flex items-center justify-between gap-1.5 rounded-lg border border-divider px-2.5 py-1.5 text-xs text-body">
-					SQL Attributes: {node.sqlAttributesCount}
-					<DetailLinkButton
-						count={node.sqlAttributesCount}
-						onClick={onShowSqlAttributes}
-						label="View SQL attributes"
-					/>
-				</span>
-			</div>
-		</div>
-	</section>
+		}
+	/>
 );

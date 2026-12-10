@@ -94,6 +94,8 @@ export type ComposerDataTableSection = {
 	type: ComposerSectionKind.DATA_TABLE;
 	id: string;
 	title: string;
+	/** The card's title icon; the column icon when unset. */
+	icon?: IconName;
 	columns: ComposerDataTableColumn[];
 	rows: Record<string, string | string[]>[];
 	/** When set with `onDataTableRowClick`, rows become clickable using this field as id. */
@@ -102,6 +104,8 @@ export type ComposerDataTableSection = {
 	emptyMessage?: string;
 	/** Column sizing strategy. Defaults to `auto`. Use `fixed` with column `width`s to align tables. */
 	layout?: 'fixed' | 'auto';
+	/** Limits the Sort By menu to these column keys. Every column but tags is offered when unset. */
+	sortKeys?: string[];
 };
 
 export type ComposerLoadingPanelSection = {

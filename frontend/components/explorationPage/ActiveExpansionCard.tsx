@@ -27,7 +27,7 @@ const TYPE_ICON: Record<ExpansionEntityKind, IconName> = {
 	columnAttribute: IconName.Attributes,
 	sqlAttribute: IconName.ChartLine,
 	sql: IconName.CodeBracket,
-	customAnalysis: IconName.ChartBar,
+	customAnalysis: IconName.Analyses,
 	connection: IconName.Connection,
 };
 

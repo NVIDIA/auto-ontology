@@ -18,6 +18,8 @@ const openPopovers: symbol[] = [];
 
 /** Distance between the trigger and the panel, in pixels. */
 const GAP = 4;
+// The least space a panel keeps from the window's left and right edges.
+const EDGE_MARGIN = 8;
 
 type PanelPosition = {
 	top?: number;
@@ -240,6 +242,21 @@ export const Popover = ({
 			});
 		}
 	}, [placement, position, triggerRect]);
+
+	// A panel wider than the room beside its trigger would run off the window: slide it
+	// back in, to the window's edge. A panel that spans its trigger (Stretch) is left as is.
+	useLayoutEffect(() => {
+		const panel = panelRef.current;
+		if (position == null || position.width != null || panel == null) return;
+		const rect = panel.getBoundingClientRect();
+		// One that is wider than the window has nowhere better to go; moving it would only flip it.
+		if (rect.width > window.innerWidth - 2 * EDGE_MARGIN) return;
+		if (rect.left < EDGE_MARGIN && position.left == null) {
+			setPosition({ ...position, right: undefined, left: EDGE_MARGIN });
+		} else if (rect.right > window.innerWidth - EDGE_MARGIN && position.right == null) {
+			setPosition({ ...position, left: undefined, right: EDGE_MARGIN });
+		}
+	}, [position]);
 
 	// A panel that is open when the popover is disabled closes.
 	const [wasDisabled, setWasDisabled] = useState(disabled);

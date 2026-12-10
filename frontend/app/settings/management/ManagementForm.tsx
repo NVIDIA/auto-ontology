@@ -5,6 +5,7 @@
 'use client';
 
 import { SettingsSection } from '@/components/settings/SettingsSection';
+import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { useState } from 'react';
@@ -145,8 +146,8 @@ export const ManagementForm = ({
 
 	return (
 		<div className="h-full overflow-auto p-10">
-			<div className="mx-auto max-w-[900px]">
-				<div className="mb-5 flex items-center gap-2">
+			<StickyPageHeader contentClassName="max-w-[900px]">
+				<div className="flex items-center gap-2">
 					<Icon name={IconName.Settings} className="h-6 w-6 shrink-0 text-body" />
 					<Text as="h1" variant={TextVariant.PageTitle}>
 						Configurations
@@ -166,7 +167,8 @@ export const ManagementForm = ({
 						</button>
 					</Tooltip>
 				</div>
-
+			</StickyPageHeader>
+			<div className="mx-auto max-w-[900px]">
 				<div className="flex flex-col gap-5">
 					{GROUPS_BEFORE_COMPILATION.map(renderFlagGroup)}
 

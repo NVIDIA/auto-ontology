@@ -8,9 +8,15 @@ import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 
 import { datasources } from '@/api/datasources';
+import { termsApi } from '@/api/terms';
+import { CertificationBadge } from '@/common/CertificationBadge';
+import { TagOverflow } from '@/common/TagOverflow';
+import type { CertificationStatus } from '@/enums/certification';
+import type { TagChip } from '@/types/tags';
 import { explorationApi } from '@/api/exploration';
 import { Icon, IconName } from '@/common/icons';
-import { Button } from '@/common/Button';
+import { Button, CopyButton } from '@/common/Button';
+import { Hint } from '@/common/Hint';
 import { EmptyState } from '@/common/EmptyState';
 import { Size, ButtonTheme } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
@@ -19,12 +25,11 @@ import type { Column } from '@/types/datasources';
 import type { TableExplorationDetails } from '@/types/exploration';
 import type { TableColumn } from '@/types/table';
 import { SkeletonSqlBlocks, SkeletonTable } from '@/common/Skeleton';
-import { SqlBlock } from '@/common/SqlBlock';
-import { Table } from '@/common/Table';
-import { Text } from '@/common/Text';
-import { TextVariant } from '@/enums/text';
+import { Table, TablePager } from '@/common/Table';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from './Modal';
+
+const QUERIES_PAGE_SIZE = 1;
 
 export type DataDetailsType = 'columns' | 'queries' | 'terms';
 
@@ -51,6 +56,10 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 		terms_total: 0,
 	});
 	const [columnsTotal, setColumnsTotal] = useState(0);
+	// Certification and tags of the listed Terms, which the exploration details do not carry.
+	const [termMeta, setTermMeta] = useState<
+		Record<string, { certification: CertificationStatus; tags: TagChip[] }>
+	>({});
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	// Columns are read a page at a time, so `columns` already holds one page.
@@ -62,6 +71,13 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 	// Terms are read from the server one page at a time.
 	const termsPage = usePagination({
 		totalItems: details.terms_total,
+		resetKey: target?.id ?? null,
+	});
+
+	// Queries come back whole, so they are paged here, one card to a page.
+	const queriesPage = usePagination({
+		totalItems: details.queries.length,
+		pageSize: QUERIES_PAGE_SIZE,
 		resetKey: target?.id ?? null,
 	});
 
@@ -118,7 +134,46 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 		};
 	}, [type, target, termsPage.skip, termsPage.pageSize]);
 
+	// Term certification and tags are read afresh each time the pop-up opens, so a change
+	// made meanwhile shows when it is reopened.
+	const isOpen = target != null && type != null;
+	const [wasOpen, setWasOpen] = useState(isOpen);
+	if (wasOpen !== isOpen) {
+		setWasOpen(isOpen);
+		if (!isOpen) setTermMeta({});
+	}
+
+	useEffect(() => {
+		if (type !== 'terms') return undefined;
+		const missing = details.terms.filter((term) => termMeta[term.id] == null);
+		if (missing.length === 0) return undefined;
+		let cancelled = false;
+		void Promise.all(missing.map((term) => termsApi.get(term.id))).then((responses) => {
+			if (cancelled) return;
+			const next: typeof termMeta = {};
+			responses.forEach((response, index) => {
+				if (response.error || !response.data) return;
+				next[missing[index].id] = {
+					certification: response.data.certification,
+					tags: response.data.tags ?? [],
+				};
+			});
+			// Nothing new (every read failed) leaves the state alone, so the effect cannot loop.
+			if (Object.keys(next).length > 0) setTermMeta((current) => ({ ...current, ...next }));
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [type, details.terms, termMeta]);
+
 	const title = type === 'columns' ? 'Columns' : type === 'queries' ? 'SQL Queries' : 'Terms';
+
+	const titleCount =
+		type === 'columns'
+			? columnsTotal
+			: type === 'queries'
+				? details.queries.length
+				: details.terms_total;
 
 	const tableColumns: TableColumn<Column>[] = [
 		{
@@ -131,25 +186,30 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 		{
 			key: 'link',
 			header: '',
-			width: 'w-10',
+			width: 'w-14',
+			headerClassName: 'px-0!',
+			className: 'px-0! text-center',
 			cell: (row) =>
 				target != null ? (
-					<NextLink
-						href={catalogPathFromFocusId(
-							`${target.databaseId}|${target.schemaId}|${target.id}|${row.id}`,
-						)}
-						className="flex h-6 w-6 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
-						aria-label={`Open ${row.column_name} in Data`}
-						title={`Open ${row.column_name} in Data`}
-					>
-						<Icon name={IconName.ExternalLink} className="h-6 w-6" />
-					</NextLink>
+					<div className="flex justify-center">
+						<Hint text={`Go to ${row.column_name}`}>
+							<NextLink
+								href={catalogPathFromFocusId(
+									`${target.databaseId}|${target.schemaId}|${target.id}|${row.id}`,
+								)}
+								className="flex h-6 w-6 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
+								aria-label={`Open ${row.column_name} in Data`}
+							>
+								<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+							</NextLink>
+						</Hint>
+					</div>
 				) : null,
 		},
 	];
 
 	const termTableColumns: TableColumn<TableExplorationDetails['terms'][number]>[] = [
-		{ key: 'name', header: 'Name', width: 'w-48', cell: (row) => row.name },
+		{ key: 'name', header: 'Term', width: 'w-48', cell: (row) => row.name },
 		{
 			key: 'description',
 			header: 'Description',
@@ -158,18 +218,45 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 			truncate: true,
 		},
 		{
+			key: 'certification',
+			header: 'Certification',
+			width: 'w-32',
+			headerClassName: 'text-center',
+			className: 'text-center',
+			cell: (row) => {
+				const meta = termMeta[row.id];
+				return meta == null ? null : (
+					<CertificationBadge status={meta.certification} iconOnly focusable={false} />
+				);
+			},
+		},
+		{
+			key: 'tags',
+			header: 'Tags',
+			width: 'w-64',
+			className: 'max-w-0 whitespace-nowrap',
+			cell: (row) => (
+				<TagOverflow tags={(termMeta[row.id]?.tags ?? []).map((tag) => tag.name)} />
+			),
+		},
+		{
 			key: 'link',
 			header: '',
-			width: 'w-10',
+			width: 'w-14',
+			headerClassName: 'px-0!',
+			className: 'px-0! text-center',
 			cell: (row) => (
-				<NextLink
-					href={`/terms?focus=${encodeURIComponent(row.id)}`}
-					className="flex h-6 w-6 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
-					aria-label={`Open ${row.name} term`}
-					title={`Open ${row.name} term`}
-				>
-					<Icon name={IconName.ExternalLink} className="h-6 w-6" />
-				</NextLink>
+				<div className="flex justify-center">
+					<Hint text={`Go to ${row.name}`}>
+						<NextLink
+							href={`/terms?focus=${encodeURIComponent(row.id)}`}
+							className="flex h-6 w-6 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
+							aria-label={`Open ${row.name} term`}
+						>
+							<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+						</NextLink>
+					</Hint>
+				</div>
 			),
 		},
 	];
@@ -181,7 +268,6 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 					columns={tableColumns}
 					rows={columns}
 					rowKey={(row) => row.id}
-					pagination={columnsPage.pagination}
 					emptyMessage="No Columns"
 				/>
 			);
@@ -191,13 +277,34 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 			if (details.queries.length === 0) {
 				return <EmptyState variant={EmptyStateVariant.Inline} title="No SQL Queries" />;
 			}
+			// As in the SQL Attributes pop-up: each query is a card with its SQL in a code
+			// block and a copy button. The app has no usage or last-queried data for a query.
 			return (
 				<ul className="space-y-4">
-					{details.queries.map((query, index) => (
-						<li key={query.id || `${index}`}>
-							<SqlBlock sql={query.sql} label={`Query ${index + 1}`} />
-						</li>
-					))}
+					{details.queries
+						.slice(queriesPage.skip, queriesPage.skip + queriesPage.pageSize)
+						.map((query, offset) => {
+							const index = queriesPage.skip + offset;
+							return (
+								<li
+									key={query.id || index}
+									className="rounded-lg border border-divider bg-surface-default p-3"
+								>
+									<div className="flex items-center justify-between gap-2">
+										<h3 className="min-w-0 truncate text-sm font-semibold text-heading">
+											Query {index + 1}
+										</h3>
+										<CopyButton
+											className="rounded! border-0! p-0! opacity-100!"
+											text={query.sql}
+										/>
+									</div>
+									<pre className="mt-2 rounded-lg bg-surface-code p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
+										<code>{query.sql}</code>
+									</pre>
+								</li>
+							);
+						})}
 				</ul>
 			);
 		}
@@ -207,7 +314,6 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 				columns={termTableColumns}
 				rows={details.terms}
 				rowKey={(row) => row.id}
-				pagination={termsPage.pagination}
 				emptyMessage="No Terms"
 			/>
 		);
@@ -224,11 +330,20 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 		);
 	};
 
+	const footerPagination =
+		type === 'columns'
+			? columnsPage.pagination
+			: type === 'terms'
+				? termsPage.pagination
+				: details.queries.length > 0
+					? queriesPage.pagination
+					: null;
+
 	return (
 		<Modal
 			open={target != null && type != null}
 			onClose={onClose}
-			className="w-full max-w-4xl overflow-hidden"
+			className={`w-full ${type === 'queries' ? 'max-w-2xl' : 'max-w-[1100px]'} overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!`}
 		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
@@ -238,13 +353,13 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 								? IconName.Column
 								: type === 'terms'
 									? IconName.Terms
-									: IconName.Link
+									: IconName.CodeBracket
 						}
 						className="h-6 w-6 shrink-0 text-body"
 					/>
-					<Text as="h2" variant={TextVariant.Heading}>
-						{target?.name} ({title})
-					</Text>
+					<h2 className="truncate text-sm font-semibold text-heading">
+						{title} - {target?.name} ({titleCount})
+					</h2>
 				</div>
 				<Button
 					theme={ButtonTheme.Icon}
@@ -257,7 +372,7 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
-			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-5">
+			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-4">
 				{loading ? (
 					<div role="status" aria-label={`Loading ${title}`}>
 						{renderSkeleton()}
@@ -268,6 +383,11 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 					renderTable()
 				)}
 			</div>
+			{!loading && error == null && footerPagination != null && (
+				<footer className="border-t border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+					<TablePager pagination={footerPagination} />
+				</footer>
+			)}
 		</Modal>
 	);
 };

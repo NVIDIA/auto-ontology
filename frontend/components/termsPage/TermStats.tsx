@@ -8,8 +8,8 @@ import type { TermStatValues } from '@/types/termsListing';
 
 const STATS: { key: keyof TermStatValues; label: string; icon: IconName }[] = [
 	{ key: 'columnAttributes', label: 'Column Attributes', icon: IconName.Attributes },
-	{ key: 'sqlAttributes', label: 'SQL Attributes', icon: IconName.Attributes },
-	{ key: 'relatedTerms', label: 'Related Terms', icon: IconName.Terms },
+	{ key: 'sqlAttributes', label: 'SQL Attributes', icon: IconName.CodeBracket },
+	{ key: 'relatedTerms', label: 'Related Terms', icon: IconName.Connection },
 ];
 
 /**

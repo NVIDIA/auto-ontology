@@ -312,7 +312,7 @@ export const DatabaseSchemas = ({
 	};
 
 	return (
-		<div className="flex min-h-full flex-col gap-5 bg-surface-system px-10 pt-8 pb-10">
+		<div className="flex min-h-full shrink-0 flex-col gap-5 bg-surface-system px-10 pt-8 pb-10">
 			<CatalogToolbar
 				query={query}
 				onQueryChange={setQuery}
@@ -412,7 +412,7 @@ export const DatabaseSchemas = ({
 							)}
 						</div>
 					)}
-					<RangeFooter count={visible.length} />
+					{view === ConnectorView.List ? <RangeFooter count={visible.length} /> : null}
 				</div>
 			)}
 		</div>

@@ -20,13 +20,13 @@ export const ViewToggle = ({ layer, onToggle }: ViewToggleProps) => {
 	return (
 		<Button
 			theme={ButtonTheme.Primary}
-			size={Size.REGULAR}
+			size={Size.LARGE}
 			type="button"
 			onClick={onToggle}
 			iconPosition="left"
 			shadow
 		>
-			<Icon name={isSemantic ? IconName.Database : IconName.Terms} className="h-6 w-6" />
+			<Icon name={IconName.ArrowsSwitch} className="h-6 w-6" />
 			Switch to {isSemantic ? 'Data Objects' : 'Semantic Objects'}
 		</Button>
 	);

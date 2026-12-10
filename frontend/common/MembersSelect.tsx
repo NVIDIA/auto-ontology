@@ -17,6 +17,9 @@ import type { Owner } from '@/types/owners';
 const ROW_CLASS_NAME =
 	'flex w-full cursor-pointer items-center justify-between gap-1 py-1 pr-2 pl-3 text-left text-sm leading-5 text-body transition-colors hover:bg-action-light-hover hover:text-action-text';
 
+/** Tags a dropdown field shows before the rest are left to "...". */
+const FIELD_TAG_LIMIT = 2;
+
 const Divider = () => (
 	<div role="separator" className="py-1.5">
 		<div className="h-px w-full bg-[var(--color-menu-divider)]" />
@@ -32,12 +35,22 @@ export const MembersSelect = ({
 	value,
 	onChange,
 	id,
+	variant = 'tags',
+	placeholder = 'Select members',
 }: {
 	options: Owner[];
 	value: string[];
 	onChange: (value: string[]) => void;
 	id?: string;
+	/**
+	 * `tags` is the chips with a plus. `field` is a full-width dropdown field
+	 * like the other form dropdowns, its menu as wide as the field, the chosen
+	 * ones shown as tags inside it (the first two, then "...").
+	 */
+	variant?: 'tags' | 'field';
+	placeholder?: string;
 }) => {
+	const field = variant === 'field';
 	const [query, setQuery] = useState('');
 	const chosen = value
 		.map((memberId) => options.find((option) => option.id === memberId))
@@ -93,39 +106,74 @@ export const MembersSelect = ({
 		rows[next]?.focus();
 	};
 
+	const tags = chosen.map((member) => (
+		<Tag
+			key={member.id}
+			label={member.name}
+			onRemove={() => onChange(value.filter((memberId) => memberId !== member.id))}
+		/>
+	));
+
 	return (
-		<div id={id} className="flex flex-wrap items-center gap-2">
-			{chosen.map((member) => (
-				<Tag
-					key={member.id}
-					label={member.name}
-					onRemove={() => onChange(value.filter((memberId) => memberId !== member.id))}
-				/>
-			))}
+		<div
+			id={field ? undefined : id}
+			className={field ? 'flex flex-col gap-2' : 'flex flex-wrap items-center gap-2'}
+		>
+			{field ? null : tags}
 			<Popover
-				align={PopoverAlign.Left}
+				className={field ? 'w-full' : undefined}
+				align={field ? PopoverAlign.Stretch : PopoverAlign.Left}
 				placement="auto"
 				restoreFocus
-				panelClassName="w-80 p-0"
+				panelClassName={field ? 'p-0' : 'w-80 p-0'}
 				onOpenChange={(open) => {
 					if (!open) setQuery('');
 				}}
-				trigger={({ toggle }) => (
-					<Button
-						theme={ButtonTheme.Icon}
-						size={Size.SMALL}
-						iconOnly
-						type="button"
-						onClick={toggle}
-						aria-label="Add member"
-					>
-						<Icon name={IconName.AddPlus} className="h-6 w-6" aria-hidden />
-					</Button>
-				)}
+				trigger={({ open, toggle }) =>
+					field ? (
+						<button
+							id={id}
+							type="button"
+							onClick={toggle}
+							aria-haspopup="listbox"
+							aria-expanded={open}
+							// "AO-IL Inputs and Dropdowns": 36px, 8px radius, divider border.
+							className={`flex h-9 w-full items-center justify-between rounded-lg border border-divider bg-surface-default py-1.5 pr-1 pl-3 text-sm leading-5 transition-colors focus-visible:ring-2 focus-visible:ring-action/40 focus-visible:outline-none ${
+								open
+									? 'text-body'
+									: 'text-body hover:bg-action-light-hover hover:text-action-text'
+							}`}
+						>
+							{chosen.length === 0 ? (
+								<span className="truncate text-secondary">{placeholder}</span>
+							) : (
+								// The design's field: the chosen ones as tags inside it, then "..." for the rest.
+								<span className="flex min-w-0 items-center gap-1">
+									{chosen.slice(0, FIELD_TAG_LIMIT).map((member) => (
+										<Tag key={member.id} label={member.name} />
+									))}
+									{chosen.length > FIELD_TAG_LIMIT ? <span>...</span> : null}
+								</span>
+							)}
+							<Icon name={IconName.ChevronDown} className="h-6 w-6 shrink-0" />
+						</button>
+					) : (
+						<Button
+							theme={ButtonTheme.Icon}
+							size={Size.SMALL}
+							iconOnly
+							type="button"
+							onClick={toggle}
+							aria-label="Add member"
+						>
+							<Icon name={IconName.AddPlus} className="h-6 w-6" aria-hidden />
+						</Button>
+					)
+				}
 			>
 				{() => (
 					<div className="flex flex-col">
-						<div className="flex items-center gap-2 border-b border-[var(--color-menu-divider)] py-1 pr-2 pl-4 focus-within:ring-2 focus-within:ring-[var(--color-action)] focus-within:ring-inset">
+						<div className="flex items-center gap-2 border-b border-[var(--color-menu-divider)] py-1 pr-2 pl-4">
 							<input
 								value={query}
 								onChange={(event) => setQuery(event.target.value)}
@@ -154,10 +202,14 @@ export const MembersSelect = ({
 								sections.map((section, index) => (
 									<div key={section.kind}>
 										{index > 0 ? <Divider /> : null}
-										<p className="px-4 py-1.5 text-sm leading-5 text-secondary">
-											{section.title}
-										</p>
-										<Divider />
+										{field ? null : (
+											<>
+												<p className="px-4 py-1.5 text-sm leading-5 text-secondary">
+													{section.title}
+												</p>
+												<Divider />
+											</>
+										)}
 										<button
 											type="button"
 											onClick={() => toggleAll(section.rows)}

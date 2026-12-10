@@ -12,11 +12,13 @@ import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import type { ColumnAttribute } from '@/types/terms';
 import type { TableColumn } from '@/types/table';
-import { LabelList } from '@/common/SinglePageComposer';
-import { SkeletonTable } from '@/common/Skeleton';
-import { Table } from '@/common/Table';
+import NextLink from 'next/link';
+import { Hint } from '@/common/Hint';
 import { Text } from '@/common/Text';
-import { TextVariant } from '@/enums/text';
+import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
+import { TagOverflow } from '@/common/TagOverflow';
+import { SkeletonTable } from '@/common/Skeleton';
+import { Table, TablePager } from '@/common/Table';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from './Modal';
 
@@ -74,10 +76,32 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 		{
 			key: 'name',
 			header: 'Attribute Name',
-			cell: (row) => row.name,
-			title: (row) => row.name,
-			truncate: true,
-			width: 'w-40',
+			cell: (row) => {
+				const column = row.primary_column;
+				const href =
+					column == null
+						? null
+						: catalogPathFromFocusId(
+								`${column.db_id}|${column.schema_id}|${column.table_id}|${column.id}`,
+							);
+				return (
+					<div className="flex items-center justify-between gap-2">
+						<Text text={row.name} fill />
+						{href != null && (
+							<Hint text={`Go to ${row.name}`}>
+								<NextLink
+									href={href}
+									className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
+									aria-label={`Open ${row.name}`}
+								>
+									<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+								</NextLink>
+							</Hint>
+						)}
+					</div>
+				);
+			},
+			width: 'w-56',
 		},
 		{
 			key: 'description',
@@ -87,21 +111,34 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 			truncate: true,
 		},
 		{
+			key: 'datatype',
+			header: 'Type',
+			width: 'w-32',
+			cell: (row) => row.datatype || '—',
+			title: (row) => row.datatype ?? '',
+			truncate: true,
+		},
+		{
 			key: 'sample_values',
 			header: 'Sample Values',
-			width: 'w-56',
-			cell: (row) => <LabelList values={row.sample_values ?? []} />,
+			width: 'w-80',
+			className: 'max-w-0 whitespace-nowrap',
+			cell: (row) => <TagOverflow tags={row.sample_values ?? []} />,
 		},
 	];
 
 	return (
-		<Modal open={term != null} onClose={onClose} className="w-full max-w-2xl overflow-hidden">
+		<Modal
+			open={term != null}
+			onClose={onClose}
+			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
+		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
 					<Icon name={IconName.Column} className="h-6 w-6 shrink-0 text-body" />
-					<Text as="h2" variant={TextVariant.Heading}>
-						{term?.name} — Attribute Columns ({total})
-					</Text>
+					<h2 className="truncate text-sm font-semibold text-heading">
+						Attribute Columns - {term?.name} ({total})
+					</h2>
 				</div>
 				<Button
 					theme={ButtonTheme.Icon}
@@ -114,7 +151,7 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
-			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-5">
+			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-4">
 				{loading ? (
 					<div role="status" aria-label="Loading attribute columns">
 						<SkeletonTable columns={columns.length} rows={pageRowCount} />
@@ -126,11 +163,15 @@ export const ColumnAttributesModal = ({ term, onClose }: ColumnAttributesModalPr
 						columns={columns}
 						rows={attributes}
 						rowKey={(row) => row.id}
-						pagination={pagination}
 						emptyMessage="No Attribute Columns"
 					/>
 				)}
 			</div>
+			{!loading && error == null && pagination && (
+				<footer className="border-t border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+					<TablePager pagination={pagination} />
+				</footer>
+			)}
 		</Modal>
 	);
 };

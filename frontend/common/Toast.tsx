@@ -59,7 +59,7 @@ const defaultTitle: Record<ToastVariant, string | undefined> = {
 const capitalizeFirst = (value: string): string =>
 	value.length === 0 ? value : value.charAt(0).toUpperCase() + value.slice(1);
 
-/** A toast closes itself after this long. A loading or long toast stays until closed. */
+/** A toast closes itself after this long. A loading, error or long toast stays until closed. */
 const AUTO_DISMISS_MS = 4000;
 
 /** A toast with more text than this stays until it is closed, so there is time to read it. */
@@ -95,7 +95,8 @@ export const Toast = ({
 
 	// Restarts when a new message replaces the one shown.
 	useEffect(() => {
-		if (!open || variant === ToastVariant.Loading || isLong) return;
+		if (!open || variant === ToastVariant.Loading || variant === ToastVariant.Error || isLong)
+			return;
 		const timer = window.setTimeout(() => onCloseRef.current(), AUTO_DISMISS_MS);
 		return () => window.clearTimeout(timer);
 	}, [open, message, isLong, variant]);

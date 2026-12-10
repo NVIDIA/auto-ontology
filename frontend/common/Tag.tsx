@@ -14,7 +14,9 @@ const TAG_BASE =
 // Action-fill green on the tint, not the bright action green: that one reads at
 // about 2:1 on the light tint.
 const TAG_ACTION = 'bg-[var(--color-action-selected)] text-[var(--color-action-fill)]';
-const TAG_ACTION_HOVER = 'hover:bg-action-light-hover hover:text-action-text';
+// Figma "Tags": a clickable tag fills with the button green and turns its text to on-button on hover.
+const TAG_ACTION_HOVER =
+	'hover:bg-[var(--color-action-button)] hover:text-[var(--color-on-button)]';
 const TAG_OUTLINE = 'border border-[var(--color-action)] bg-transparent text-[var(--color-action)]';
 const TAG_MUTED = 'bg-[var(--color-menu-divider)] text-secondary';
 

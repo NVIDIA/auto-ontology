@@ -89,7 +89,7 @@ const termFocusTrail = ({
 		href: `/terms?focus=${encodeURIComponent(focusId)}`,
 		icon: 'term',
 	};
-	if (sqlAttrId != null) return [term, { label: sqlAttrName ?? sqlAttrId, icon: 'attributes' }];
+	if (sqlAttrId != null) return [term, { label: sqlAttrName ?? sqlAttrId, icon: 'code-bracket' }];
 	if (colAttrId != null) return [term, { label: colAttrName ?? colAttrId, icon: 'attributes' }];
 	return [term];
 };
@@ -205,6 +205,8 @@ export const TermsView = () => {
 	const focusId = searchParams.get('focus');
 	const sqlAttrId = searchParams.get('sqlAttr');
 	const colAttrId = searchParams.get('colAttr');
+	// Opened from a tag on an Exploration card: start filtered to that tag.
+	const initialTagId = searchParams.get('tag');
 
 	const [sqlAttrs, setSqlAttrs] = useState<SqlAttribute[]>([]);
 	const [columnAttrs, setColumnAttrs] = useState<ColumnAttribute[]>([]);
@@ -212,7 +214,11 @@ export const TermsView = () => {
 	const [hasLoadedTerms, setHasLoadedTerms] = useState(false);
 	const [searchQuery, setSearchQuery] = useState('');
 	const [viewMode, setViewMode] = useState<TermsViewMode>(TermsViewMode.Card);
-	const [filters, setFilters] = useState<TermFilters>(EMPTY_TERM_FILTERS);
+	const [filters, setFilters] = useState<TermFilters>(
+		initialTagId == null
+			? EMPTY_TERM_FILTERS
+			: { ...EMPTY_TERM_FILTERS, tagIds: [initialTagId] },
+	);
 	const [sortBy, setSortBy] = useState<TermSortKey>(TermSortKey.Name);
 	const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 	const [listEditing, setListEditing] = useState(false);
@@ -288,6 +294,8 @@ export const TermsView = () => {
 	const [deletingSqlAttrBusy, setDeletingSqlAttrBusy] = useState(false);
 	const [deleteSqlAttrError, setDeleteSqlAttrError] = useState<string | null>(null);
 	const [termEditing, setTermEditing] = useState(false);
+	// Whether the list has scrolled, which is when the toolbar's divider shows.
+	const [bodyScrolled, setBodyScrolled] = useState(false);
 	const [sqlAttrEditing, setSqlAttrEditing] = useState(false);
 	const [sqlAttrEditError, setSqlAttrEditError] = useState<string | null>(null);
 	const [columnAttrEditing, setColumnAttrEditing] = useState(false);
@@ -868,14 +876,14 @@ export const TermsView = () => {
 		sectionId: string,
 		rowId: string,
 		certified: boolean,
-	) => {
+	): Promise<boolean> => {
 		if (sectionId === 'column_attributes') {
-			if (focusId == null) return;
+			if (focusId == null) return false;
 			const record = celebrate.begin();
 			const res = await termsApi.updateColumnAttribute(focusId, rowId, { certified });
 			if (res.error) {
 				setWriteError(res.message ?? 'Failed to update certification');
-				return;
+				return false;
 			}
 			setWriteError(null);
 			record(
@@ -895,7 +903,7 @@ export const TermsView = () => {
 			const res = await sqlAttributesApi.patch(rowId, { certified });
 			if (res.error) {
 				setWriteError(res.message ?? 'Failed to update certification');
-				return;
+				return false;
 			}
 			setWriteError(null);
 			record(
@@ -907,6 +915,7 @@ export const TermsView = () => {
 			applyTermCertification(res.data.term_id, res.term_certification);
 			setSqlAttrsEpoch((prev) => prev + 1);
 		}
+		return true;
 	};
 
 	const trimmedSqlEditValue = sqlEditValue.trim();
@@ -1149,7 +1158,7 @@ export const TermsView = () => {
 				header: {
 					header: {
 						title: attr.name,
-						icon: IconName.ChartLine,
+						icon: IconName.CodeBracket,
 						titleEditable: true,
 						certification: { certified: attr.certified, showLabel: true },
 						status: fieldStatus(attr.certified),
@@ -1169,7 +1178,7 @@ export const TermsView = () => {
 								{
 									id: 'name',
 									label: 'SQL Attribute',
-									icon: IconName.ChartLine,
+									icon: IconName.CodeBracket,
 									status: fieldStatus(attr.certified),
 								},
 							],
@@ -1304,8 +1313,11 @@ export const TermsView = () => {
 						type: ComposerSectionKind.DATA_TABLE,
 						id: 'column_attributes',
 						title: `Column Attributes (${termAttrs.length})`,
+						icon: IconName.Attributes,
 						rowIdKey: 'id',
 						layout: 'auto',
+						// Attributes are ordered by name or certification only.
+						sortKeys: ['name', 'certification'],
 						columns: [
 							{ key: 'name', label: 'Name', width: 'w-1/4' },
 							{ key: 'description', label: 'Description', truncate: true },
@@ -1328,8 +1340,11 @@ export const TermsView = () => {
 						type: ComposerSectionKind.DATA_TABLE,
 						id: 'sql_attributes',
 						title: `SQL Attributes (${termSqlAttrs.length})`,
+						icon: IconName.CodeBracket,
 						rowIdKey: 'id',
 						layout: 'auto',
+						// Attributes are ordered by name or certification only.
+						sortKeys: ['name', 'certification'],
 						columns: [
 							{ key: 'name', label: 'Name', width: 'w-1/4' },
 							{ key: 'description', label: 'Description', truncate: true },
@@ -1425,6 +1440,13 @@ export const TermsView = () => {
 				);
 				continue;
 			}
+			// A blank name is rejected locally, so check it before any write: otherwise
+			// the tags would already be saved when Save reports the failure.
+			if (draft.name !== undefined && draft.name.trim() === '') {
+				failed[termId] = draft;
+				messages.push(`${term.name}: Term name cannot be blank`);
+				continue;
+			}
 			// Tags go first: attaching or detaching one is authorised by the term's current
 			// owner, so writing the owner change first could lock the editor out of the
 			// tag change it started with.
@@ -1444,11 +1466,6 @@ export const TermsView = () => {
 				}
 			}
 			const patch: { name?: string; description?: string; owner_id?: string | null } = {};
-			if (draft.name !== undefined && draft.name.trim() === '') {
-				failed[termId] = tagsFailed ? draft : { ...draft, tags: undefined };
-				messages.push(`${term.name}: Term name cannot be blank`);
-				continue;
-			}
 			if (draft.name !== undefined && draft.name.trim() !== term.name.trim()) {
 				patch.name = draft.name.trim();
 			}
@@ -1722,7 +1739,7 @@ export const TermsView = () => {
 										onClick={() => setCreateSqlAttrModalOpen(true)}
 										iconPosition="left"
 									>
-										<Icon name={IconName.Attributes} className="h-6 w-6" />
+										<Icon name={IconName.CodeBracket} className="h-6 w-6" />
 										Create New SQL Attribute
 									</Button>
 								) : null}
@@ -1768,7 +1785,7 @@ export const TermsView = () => {
 					open={createSqlAttrModalOpen}
 					onClose={handleCreateSqlAttrClose}
 					error={sqlAttrSubmitError}
-					icon={IconName.Attributes}
+					icon={IconName.CodeBracket}
 					title="Create New SQL Attribute"
 					submitLabel={sqlAttrSubmitting ? 'Creating…' : 'Create'}
 					onSubmit={handleCreateSqlAttr}
@@ -1824,7 +1841,9 @@ export const TermsView = () => {
 		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
 			{/* The toolbar stays put while the list scrolls beneath it. */}
 			{hasLoadedTerms && (
-				<div className="sticky top-0 z-10 shrink-0 border-b border-divider bg-surface-system px-10 pt-6 ">
+				<div
+					className={`sticky top-0 z-10 shrink-0 border-b bg-surface-system px-10 pt-6 ${bodyScrolled ? 'border-divider' : 'border-transparent'}`}
+				>
 					<TermsToolbar
 						searchQuery={searchQuery}
 						onSearchChange={setSearchQuery}
@@ -1867,9 +1886,10 @@ export const TermsView = () => {
 				<InfiniteScroll
 					className={`min-h-0 flex-1 bg-surface-system ${
 						// The table view has the Settings pages' 40px all round.
-						viewMode === TermsViewMode.Table ? 'p-10' : 'px-10 py-6'
+						viewMode === TermsViewMode.Table ? 'px-10 pt-0 pb-10' : 'px-10 pt-0 pb-6'
 					} ${showNoResults ? 'flex flex-col' : ''}`}
 					onLoadMore={loadMoreTerms}
+					onScroll={(event) => setBodyScrolled(event.currentTarget.scrollTop > 0)}
 					isLoading={loadingMoreTerms}
 					hasMore={hasMoreTerms && viewMode !== TermsViewMode.Table}
 					// Only a failed *first* page is shown below — a failed later page

@@ -40,6 +40,7 @@ from auto_ontology.dal.datasources import _count_of, _terms_count
 from auto_ontology.dal.session import store
 from auto_ontology.dal.sql_attributes import fetch_sql_attribute_counts
 from auto_ontology.dal.sql_fragments import table_description_expr
+from auto_ontology.dal.tags import TARGET_TABLE, fetch_tags_map
 from auto_ontology.dal.terms import (
     build_term_table_maps,
     fetch_all_terms,
@@ -1201,6 +1202,9 @@ def fetch_data_exploration_graph(
     nodes = [dict(r) for r in store().query_read(statement)]
     node_ids = {row["id"] for row in nodes}
     zones_by_table = fetch_table_zones_map(zone_ids, data_ids_by_zone=resolved)
+    # Only the tables drawn, so the client can filter by tag without reading a tag's
+    # (admin-only, unscoped) target list.
+    tags_by_table = fetch_tags_map(TARGET_TABLE, sorted(node_ids))
     edges = fetch_data_exploration_edges(zone_ids=zone_ids, data_ids_by_zone=resolved)
 
     degree: Counter[str] = Counter()
@@ -1213,6 +1217,7 @@ def fetch_data_exploration_graph(
             {
                 **row,
                 "zones": zones_by_table.get(row["id"], []),
+                "tag_ids": [tag["id"] for tag in tags_by_table.get(row["id"], [])],
                 "relationship_count": degree[row["id"]],
             }
             for row in nodes

@@ -769,6 +769,7 @@ class DataGraphNode(ApiModel):
     sql_count: int | None = None
     terms_count: int | None = None
     zones: list[ZoneChip] = Field(default_factory=list)
+    tag_ids: list[str] = Field(default_factory=list)
     relationship_count: int | None = None
 
 

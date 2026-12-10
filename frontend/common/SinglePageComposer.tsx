@@ -150,7 +150,10 @@ export type SinglePageComposerProps = {
 	 * dropdown instead of a read-only badge. A returned promise drives the
 	 * dropdown's saving spinner.
 	 */
-	onCertificationChange?: (id: string, certified: boolean) => void | Promise<void>;
+	onCertificationChange?: (
+		id: string,
+		certified: boolean,
+	) => void | boolean | Promise<void | boolean>;
 	/**
 	 * Called when a certification dropdown inside a DATA_TABLE row changes.
 	 * `rowId` is the row's `rowIdKey` value. A returned promise drives the
@@ -166,7 +169,7 @@ export type SinglePageComposerProps = {
 		sectionId: string,
 		rowId: string,
 		certified: boolean,
-	) => void | Promise<void>;
+	) => void | boolean | Promise<void | boolean>;
 	/**
 	 * Whether this row's certification dropdown is offered. `ownerId` is the
 	 * row's `owner_id`, or null when that cell is empty.
@@ -271,7 +274,11 @@ const SortableCatalogTable = ({
 	onCertifyAll?: (certified: boolean) => void | Promise<void>;
 }) => {
 	const options = section.columns
-		.filter((col) => col.type !== ComposerColumnType.TAGS)
+		.filter(
+			(col) =>
+				col.type !== ComposerColumnType.TAGS &&
+				(section.sortKeys == null || section.sortKeys.includes(col.key)),
+		)
 		.map((col) => ({ key: col.key, label: col.label }));
 	// The name is the natural first order; a table without one starts on its first column.
 	const [sortBy, setSortBy] = useState(
@@ -303,7 +310,7 @@ const SortableCatalogTable = ({
 	return (
 		<CatalogCard
 			title={section.title}
-			icon={IconName.Column}
+			icon={section.icon ?? IconName.Column}
 			// Nothing to sort or certify in an empty table.
 			trailing={
 				section.rows.length === 0 ? undefined : (
@@ -329,7 +336,8 @@ const SortableCatalogTable = ({
 
 /**
  * The catalog page's Certification card with one cell per certifiable part. Each cell is an
- * icon-only badge; in edit mode a cell that names an id is the Certified / Pending Approval dropdown.
+ * icon-only badge; in edit mode a cell that names an id is the Certified / Pending Approval dropdown, unless it
+ * is partly certified: that is a state no choice sets, so it stays a badge outside the dropdown.
  */
 const CertificationCellsCard = ({
 	cells,
@@ -338,7 +346,7 @@ const CertificationCellsCard = ({
 }: {
 	cells: NonNullable<ComposerCertification['cells']>;
 	editing: boolean;
-	onChange?: (id: string, certified: boolean) => void | Promise<void>;
+	onChange?: (id: string, certified: boolean) => void | boolean | Promise<void | boolean>;
 }) => (
 	<CatalogCard title="Certification" icon={IconName.CertificationMark}>
 		<ul className="grid auto-cols-fr grid-flow-col divide-x divide-divider">
@@ -351,7 +359,10 @@ const CertificationCellsCard = ({
 						<Icon name={cell.icon} className="h-6 w-6 shrink-0" />
 						<span className="truncate">{cell.label}</span>
 					</span>
-					{editing && onChange != null && cell.id != null ? (
+					{editing &&
+					onChange != null &&
+					cell.id != null &&
+					cell.status !== CertificationStatus.Partial ? (
 						<CertificationSelect
 							certified={cell.status === CertificationStatus.Certified}
 							onChange={(next) => onChange(cell.id as string, next)}
@@ -394,7 +405,9 @@ const SideChipsCard = ({
 		<CatalogCard
 			title={`${section.title} (${chips.length})`}
 			icon={
-				section.type === ComposerSectionKind.ENTITY_CHIPS ? IconName.Table : IconName.Terms
+				section.type === ComposerSectionKind.ENTITY_CHIPS
+					? IconName.DataObjects
+					: IconName.Connection
 			}
 		>
 			<ul className="flex flex-wrap gap-2 p-3">
@@ -702,7 +715,13 @@ const EditableTagListCard = ({
 			<CatalogCard
 				id={section.id === 'sample_values' ? 'sample-values-section' : undefined}
 				title={section.title}
-				icon={section.id === 'sample_values' ? IconName.SampleValues : IconName.Tag}
+				icon={
+					section.id === 'sample_values'
+						? IconName.SampleValues
+						: section.id === 'synonyms'
+							? IconName.Alias
+							: IconName.Tag
+				}
 			>
 				<div className="rounded-b-[7px] border border-dashed border-link bg-[var(--color-surface-text-edit)] p-3 focus-within:ring-1 focus-within:ring-link">
 					<TagInput
@@ -973,7 +992,7 @@ function renderComposerSection(
 		sectionId: string,
 		rowId: string,
 		certified: boolean,
-	) => void | Promise<void>,
+	) => void | boolean | Promise<void | boolean>,
 	canCertifyDataTableRow?: (sectionId: string, rowId: string, ownerId: string | null) => boolean,
 	catalog = false,
 ): ReactNode {
@@ -1065,7 +1084,13 @@ function renderComposerSection(
 					<CatalogCard
 						id={section.id === 'sample_values' ? 'sample-values-section' : undefined}
 						title={section.title}
-						icon={section.id === 'sample_values' ? IconName.SampleValues : IconName.Tag}
+						icon={
+							section.id === 'sample_values'
+								? IconName.SampleValues
+								: section.id === 'synonyms'
+									? IconName.Alias
+									: IconName.Tag
+						}
 						info={section.editable !== true ? section.hint : undefined}
 					>
 						<div className="px-2 py-1.5 text-sm text-body">
@@ -1317,6 +1342,8 @@ function renderComposerSection(
 								const target = certified
 									? CertificationStatus.Certified
 									: CertificationStatus.Pending;
+								let attempted = 0;
+								let failed = 0;
 								for (const row of section.rows) {
 									const rowId = row[section.rowIdKey as string];
 									if (typeof rowId !== 'string' || rowId === '') continue;
@@ -1337,10 +1364,17 @@ function renderComposerSection(
 										certificationColumn.key
 									] as CertificationStatus;
 									if (status === target) continue;
-									await onDataTableCertificationChange(
+									attempted += 1;
+									const saved = await onDataTableCertificationChange(
 										section.id,
 										rowId,
 										certified,
+									);
+									if (saved === false) failed += 1;
+								}
+								if (failed > 0) {
+									throw new Error(
+										`Could not update the certification of ${failed} of ${attempted} rows.`,
 									);
 								}
 							}
@@ -1882,7 +1916,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				{isEditingActive && titleEditable && catalogStyle ? (
 					// "Background/Text Edit" with a dashed "Text/Text Edit" border; the field inside
 					// draws no box of its own and keeps the title's type.
-					<div className="flex min-h-9 min-w-0 flex-1 items-center rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-3 focus-within:ring-1 focus-within:ring-link">
+					<div className="flex min-h-9 max-w-full min-w-0 items-center rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-4">
 						<TextInput
 							ref={titleInputRef}
 							key={title}
@@ -1893,8 +1927,9 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 								pendingEditsRef.current.name = e.target.value;
 							}}
 							aria-label="Name"
-							className="min-w-0 flex-1"
-							fieldClassName="h-auto! border-transparent! bg-transparent! px-0! py-0.5! text-xl! font-semibold text-heading focus:border-transparent! focus:ring-0!"
+							className="min-w-0"
+							// The box hugs the name: the field is as wide as its text.
+							fieldClassName="h-auto! field-sizing-content min-w-24 border-transparent! bg-transparent! px-0! py-0.5! text-sm! font-normal text-body focus:border-transparent! focus:ring-0!"
 						/>
 					</div>
 				) : isEditingActive && titleEditable ? (

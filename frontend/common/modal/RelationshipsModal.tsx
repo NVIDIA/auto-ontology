@@ -15,11 +15,11 @@ import type { ExplorationNode } from '@/types/exploration';
 import type { TableColumn } from '@/types/table';
 import { Icon, IconName } from '@/common/icons';
 import { Button } from '@/common/Button';
+import { Text } from '@/common/Text';
+import { Hint } from '@/common/Hint';
 import { Size, ButtonTheme } from '@/enums/button';
 import { SkeletonTable } from '@/common/Skeleton';
-import { Table } from '@/common/Table';
-import { Text } from '@/common/Text';
-import { TextVariant } from '@/enums/text';
+import { Table, TablePager } from '@/common/Table';
 import { usePagination } from '@/hooks/usePagination';
 import { Modal } from './Modal';
 
@@ -95,101 +95,118 @@ export const RelationshipsModal = ({
 		{
 			key: 'type',
 			header: 'Type',
-			width: 'w-24',
-			cell: (row) => (
-				<div className="flex items-center gap-1.5 capitalize">
-					<Icon
-						name={
-							row.layer === ExplorationLayer.Semantic
-								? IconName.Terms
-								: catalogNodeInfo[row.nodeType].icon
-						}
-						className="h-6 w-6 text-body"
-					/>
-					{row.layer === ExplorationLayer.Semantic
+			width: 'w-16',
+			cell: (row) => {
+				const typeLabel =
+					row.layer === ExplorationLayer.Semantic
 						? 'Term'
-						: catalogNodeInfo[row.nodeType].title}
-				</div>
-			),
+						: catalogNodeInfo[row.nodeType].title;
+				return (
+					<Hint text={typeLabel}>
+						<span className="inline-flex" aria-label={typeLabel}>
+							<Icon
+								name={
+									row.layer === ExplorationLayer.Semantic
+										? IconName.Terms
+										: catalogNodeInfo[row.nodeType].icon
+								}
+								className="h-6 w-6 text-body"
+							/>
+						</span>
+					</Hint>
+				);
+			},
 		},
 		{
 			key: 'name',
 			header: 'Name',
-			cell: (row) => row.name,
-			title: (row) => row.name,
-			truncate: true,
+			cell: (row) => {
+				const href = nodeHref(row);
+				return (
+					<div className="flex items-center justify-between gap-2">
+						<Text text={row.name} fill />
+						{href == null ? (
+							<Hint text={`${row.name} has no catalog location to open`}>
+								<span className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-disabled">
+									<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+								</span>
+							</Hint>
+						) : (
+							<Hint text={`Go to ${row.name}`}>
+								<NextLink
+									href={href}
+									className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
+									aria-label={`Open ${row.name}`}
+								>
+									<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+								</NextLink>
+							</Hint>
+						)}
+					</div>
+				);
+			},
 		},
 		{
 			key: 'relationships',
 			header: 'Relationships',
 			width: 'w-32',
+			headerClassName: 'text-center!',
+			className: 'text-center',
 			cell: (row) => row.relationshipCount,
 		},
 		{
-			key: 'link',
-			header: '',
-			width: 'w-10',
-			cell: (row) => {
-				const href = nodeHref(row);
-				if (href == null) {
-					return (
-						<span
-							className="flex h-6 w-6 items-center justify-center rounded text-disabled"
-							title={`${row.name} has no catalog location to open`}
-						>
-							<Icon name={IconName.ExternalLink} className="h-6 w-6" />
-						</span>
-					);
-				}
-				return (
-					<NextLink
-						href={href}
-						className="flex h-6 w-6 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
-						aria-label={`Open ${row.name}`}
-						title={`Open ${row.name}`}
-					>
-						<Icon name={IconName.ExternalLink} className="h-6 w-6" />
-					</NextLink>
-				);
-			},
-		},
-		{
 			key: 'focus',
-			header: 'Focus',
-			width: 'w-20',
+			header: 'Focus on graph',
+			width: 'w-36',
+			headerClassName: 'px-0! text-center!',
+			className: 'px-0! text-center',
 			cell: (row) => {
 				// The graph is capped at a fixed number of nodes, so a related
 				// entity can exist without being drawn — there is nothing on the
 				// canvas to focus in that case.
 				const focusable = focusableNodeIds.has(row.id);
 				return (
-					<Button
-						theme={ButtonTheme.Secondary}
-						size={Size.SMALL}
-						type="button"
-						onClick={() => onFocus(row.id)}
-						disabled={!focusable}
-						title={
+					<Hint
+						text={
 							focusable
 								? `Focus ${row.name} on the graph`
 								: `${row.name} is not shown on the current graph`
 						}
 					>
-						Focus
-					</Button>
+						{/* A disabled button gets no pointer events, so the span carries the hint. */}
+						<span className="flex justify-center">
+							<Button
+								theme={ButtonTheme.IconNeutral}
+								size={Size.SMALL}
+								iconOnly
+								type="button"
+								onClick={() => onFocus(row.id)}
+								disabled={!focusable}
+								aria-label={`Focus ${row.name} on the graph`}
+							>
+								<Icon name={IconName.Focus} className="h-6 w-6" />
+							</Button>
+						</span>
+					</Hint>
 				);
 			},
 		},
 	];
 
+	// Named for what the layer relates: terms, or tables and views.
+	const related = node?.layer === ExplorationLayer.Semantic ? 'Related Terms' : 'Related Tables';
 	return (
-		<Modal open={node != null} onClose={onClose} className="w-full max-w-3xl overflow-hidden">
+		<Modal
+			open={node != null}
+			onClose={onClose}
+			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
+		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
-					<Icon name={IconName.Link} className="h-6 w-6 shrink-0 text-body" />
-					<Text as="h2" variant={TextVariant.Heading}>
-						{node?.name} — Related Entities ({total})
-					</Text>
+					<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
+					<h2 className="truncate text-sm font-semibold text-heading">
+						{related} - {node?.name} ({total})
+					</h2>
 				</div>
 				<Button
 					theme={ButtonTheme.Icon}
@@ -197,14 +214,14 @@ export const RelationshipsModal = ({
 					iconOnly
 					type="button"
 					onClick={onClose}
-					aria-label="Close related entities"
+					aria-label={`Close ${related.toLowerCase()}`}
 				>
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
-			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-5">
+			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-4">
 				{loading ? (
-					<div role="status" aria-label="Loading related entities">
+					<div role="status" aria-label={`Loading ${related.toLowerCase()}`}>
 						<SkeletonTable columns={columns.length} rows={pageRowCount} />
 					</div>
 				) : error != null ? (
@@ -214,11 +231,15 @@ export const RelationshipsModal = ({
 						columns={columns}
 						rows={rows}
 						rowKey={(row) => row.id}
-						pagination={pagination}
-						emptyMessage="No Related Entities"
+						emptyMessage={`No ${related}`}
 					/>
 				)}
 			</div>
+			{!loading && error == null && pagination && (
+				<footer className="border-t border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+					<TablePager pagination={pagination} />
+				</footer>
+			)}
 		</Modal>
 	);
 };

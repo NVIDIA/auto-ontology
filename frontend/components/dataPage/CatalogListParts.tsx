@@ -9,6 +9,7 @@ import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
+import { useScrolled } from '@/hooks/useScrolled';
 import type { TagChip } from '@/types/tags';
 import { Spinner } from '@/common/Spinner';
 import { ConnectorView } from '@/enums/connectorList';
@@ -126,43 +127,52 @@ export const CatalogToolbar = ({
 	downloadDisabled,
 	onEdit,
 	editing,
-}: CatalogToolbarProps) => (
-	<div className="flex items-center gap-3">
-		<InputsSearch
-			value={query}
-			onChange={onQueryChange}
-			placeholder={searchPlaceholder}
-			aria-label={searchLabel}
-			className="min-w-0 flex-1"
-		/>
-		<div className="flex shrink-0 items-center gap-2">
-			{/* The button shows the view it switches to, not the one on screen. */}
-			<ToolbarIconButton
-				disabled={editing != null}
-				icon={view === ConnectorView.Card ? IconName.ViewList : IconName.ViewCard}
-				label={view === ConnectorView.Card ? 'Switch to list view' : 'Switch to card view'}
-				onClick={() =>
-					onViewChange(
-						view === ConnectorView.Card ? ConnectorView.List : ConnectorView.Card,
-					)
-				}
+}: CatalogToolbarProps) => {
+	const [ref, scrolled] = useScrolled<HTMLDivElement>();
+	return (
+		<div
+			ref={ref}
+			// -mb-5 cancels the page's gap beneath it, so the cards start right under the line.
+			className={`sticky top-0 z-10 -mx-10 -mt-8 -mb-5 flex items-center gap-3 border-b bg-surface-system px-10 pt-8 pb-5 ${scrolled ? 'border-divider' : 'border-transparent'}`}
+		>
+			<InputsSearch
+				value={query}
+				onChange={onQueryChange}
+				placeholder={searchPlaceholder}
+				aria-label={searchLabel}
+				className="min-w-0 flex-1"
 			/>
-			{onDownload ? (
-				/* "Green Outline" from the design system's Buttons page. */
-				<Button
-					theme={ButtonTheme.Outline}
-					iconPosition="left"
-					disabled={downloadDisabled}
-					onClick={onDownload}
-				>
-					<Icon name={IconName.Excel} className="h-6 w-6" />
-					Download
-				</Button>
-			) : null}
-			<EditActions onEdit={onEdit} editing={editing} />
+			<div className="flex shrink-0 items-center gap-2">
+				{/* The button shows the view it switches to, not the one on screen. */}
+				<ToolbarIconButton
+					disabled={editing != null}
+					icon={view === ConnectorView.Card ? IconName.ViewList : IconName.ViewCard}
+					label={
+						view === ConnectorView.Card ? 'Switch to list view' : 'Switch to card view'
+					}
+					onClick={() =>
+						onViewChange(
+							view === ConnectorView.Card ? ConnectorView.List : ConnectorView.Card,
+						)
+					}
+				/>
+				{onDownload ? (
+					/* "Green Outline" from the design system's Buttons page. */
+					<Button
+						theme={ButtonTheme.Outline}
+						iconPosition="left"
+						disabled={downloadDisabled}
+						onClick={onDownload}
+					>
+						<Icon name={IconName.Excel} className="h-6 w-6" />
+						Download
+					</Button>
+				) : null}
+				<EditActions onEdit={onEdit} editing={editing} />
+			</div>
 		</div>
-	</div>
-);
+	);
+};
 
 /** "AO-IL Pagination": the range text, pinned to the bottom of the page. */
 export const RangeFooter = ({ count }: { count: number }) => (

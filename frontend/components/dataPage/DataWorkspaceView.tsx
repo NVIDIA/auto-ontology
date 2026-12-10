@@ -442,18 +442,19 @@ export function DataWorkspaceView() {
 	);
 
 	const handleChildCertificationChange = useCallback(
-		async (_sectionId: string, rowId: string, certified: boolean) => {
+		async (_sectionId: string, rowId: string, certified: boolean): Promise<boolean> => {
 			const record = beginCelebration();
 			const res = await datasources.updateNode(rowId, {
 				description_certified: certified,
 			});
 			if (res.error) {
 				setCertError(res.message ?? 'Failed to update certification');
-				return;
+				return false;
 			}
 			setCertError(null);
 			record(rowId, certified);
 			applyNodePatch(rowId, { description_certified: certified });
+			return true;
 		},
 		[applyNodePatch, beginCelebration],
 	);
@@ -567,7 +568,7 @@ export function DataWorkspaceView() {
 				/>
 			}
 		>
-			<main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+			<main className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system">
 				{treeFocusId == null ? (
 					<DataConnectorCards databases={treeDatabases} owners={owners} />
 				) : focusedDatabase != null ? (

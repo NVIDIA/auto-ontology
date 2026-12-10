@@ -4,19 +4,71 @@
 
 'use client';
 
+import { TermCertificationIcon } from './TermCertificationIcon';
 import { Icon, IconName } from '@/common/icons';
+import { Tag } from '@/common/Tag';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { ExplorationLayer } from '@/enums/exploration';
 import type { ExplorationNode } from '@/types/exploration';
+
 type HoverNodeCardProps = {
 	node: ExplorationNode;
 	x: number;
 	y: number;
 };
 
-/** Read-only preview card that follows the cursor while hovering a graph node. */
+type StatChip = { icon: IconName; label: string; value: number };
+
+/** One bordered count: a 24px icon and the number (Figma "Exploration / Tooltips"). */
+const StatBox = ({ icon, label, value }: StatChip) => (
+	<div
+		className="flex h-8 min-w-0 flex-1 items-center gap-0.5 rounded-lg border border-divider px-2 text-xs text-body"
+		title={label}
+	>
+		<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
+		<span aria-label={label}>{value}</span>
+	</div>
+);
+
+/**
+ * Read-only preview card that follows the cursor while hovering a graph node.
+ * Laid out as the Figma "Exploration / Tooltips" card: type icon and name on the
+ * first row, the description under it, then bordered counts, then tags.
+ */
 export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 	const isSemantic = node.layer === ExplorationLayer.Semantic;
+
+	const stats: StatChip[] = isSemantic
+		? [
+				{
+					icon: IconName.Connection,
+					label: 'Related terms',
+					value: node.relationshipCount,
+				},
+				{
+					icon: IconName.Attributes,
+					label: 'Column attributes',
+					value: node.columnAttributesCount,
+				},
+				{
+					icon: IconName.SystemMetric,
+					label: 'SQL attributes',
+					value: node.sqlAttributesCount,
+				},
+			]
+		: [
+				{
+					icon: IconName.Connection,
+					label: 'Related tables',
+					value: node.relationshipCount,
+				},
+				{ icon: IconName.Column, label: 'Columns', value: node.columnsCount },
+				{ icon: IconName.CodeBracket, label: 'SQL queries', value: node.sqlCount },
+				{ icon: IconName.Terms, label: 'Terms', value: node.termsCount },
+			];
+
+	const zones = node.zones.filter((zone) => zone.enabled);
+	const tags = isSemantic ? (node.tags ?? []) : [];
 
 	return (
 		<aside
@@ -24,79 +76,52 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 			// Read-only preview: pointer-events-none so it never intercepts hover/click
 			// on the graph beneath it. Actionable links only live in the click card.
 			style={{ left: x, top: y }}
-			className="pointer-events-none absolute z-30 w-[min(25rem,calc(100%-2rem))] rounded-lg border border-divider bg-surface-default p-3 shadow-xl"
+			className="pointer-events-none absolute z-30 flex w-[327px] max-w-[calc(100%-2rem)] flex-col gap-2 rounded-lg bg-surface-default p-2 shadow-menu"
 		>
-			<div className="flex items-start gap-2">
-				<Icon
-					name={
-						node.layer === ExplorationLayer.Semantic
-							? IconName.Terms
-							: catalogNodeInfo[node.nodeType].icon
-					}
-					className={`mt-0.5 h-6 w-6 shrink-0 ${
-						isSemantic ? 'text-obj-term' : 'text-obj-term'
-					}`}
-				/>
-				<div className="min-w-0 flex-1">
-					<div className="flex items-center gap-2">
-						<h2 className="truncate text-sm font-semibold text-heading">{node.name}</h2>
-						<span className="shrink-0 text-xs capitalize text-secondary">
-							{node.layer === ExplorationLayer.Semantic
-								? 'Term'
-								: catalogNodeInfo[node.nodeType].title}
-						</span>
+			<div className="flex flex-col">
+				<div className="flex items-center gap-0 text-body">
+					<Icon
+						name={isSemantic ? IconName.Terms : catalogNodeInfo[node.nodeType].icon}
+						className="h-6 w-6 shrink-0"
+						aria-hidden
+					/>
+					<div className="flex min-w-0 items-baseline gap-1">
+						<h2 className="truncate text-sm font-semibold">{node.name}</h2>
+						{!isSemantic && (
+							<span className="shrink-0 truncate text-xs text-secondary">
+								{node.databaseName} • {node.schemaName}
+							</span>
+						)}
 					</div>
-					{node.layer === ExplorationLayer.Data && (
-						<p className="mt-0.5 truncate text-xs text-secondary">
-							{node.databaseName} • {node.schemaName}
-						</p>
+					{isSemantic && (
+						<span className="ml-auto shrink-0 pl-2">
+							<TermCertificationIcon termId={node.id} />
+						</span>
 					)}
-					{node.layer === ExplorationLayer.Semantic && node.synonyms.length > 0 && (
-						<p className="mt-0.5 truncate text-xs text-secondary">
-							Synonyms: {node.synonyms.join(', ')}
-						</p>
-					)}
-					<p className="mt-1 line-clamp-2 text-xs text-secondary">
-						{node.description || 'No Description'}
-					</p>
 				</div>
+				<p className="line-clamp-2 pl-1 text-xs text-secondary">
+					{node.description || 'No description'}
+				</p>
 			</div>
 
-			{node.layer === ExplorationLayer.Data ? (
-				<dl className="mt-3 grid grid-cols-2 overflow-hidden rounded-md border border-divider text-xs">
-					{[
-						{ label: 'Columns', value: node.columnsCount },
-						{ label: 'SQL Queries', value: node.sqlCount },
-						{ label: 'Terms', value: node.termsCount },
-						{ label: 'Related Tables', value: node.relationshipCount },
-					].map((item, index) => (
-						<div
-							key={item.label}
-							className={`px-3 py-2 ${
-								index % 2 === 0 ? 'border-r border-divider' : ''
-							} ${index < 2 ? 'border-b border-divider' : ''}`}
-						>
-							<dt className="text-secondary">{item.label}</dt>
-							<dd className="mt-0.5 font-semibold text-body">{item.value}</dd>
-						</div>
-					))}
-				</dl>
-			) : (
-				<dl className="mt-3 grid grid-cols-3 overflow-hidden rounded-md border border-divider text-xs">
-					{[
-						{ label: 'Related Terms', value: node.relationshipCount },
-						{ label: 'Attribute Columns', value: node.columnAttributesCount },
-						{ label: 'SQL Attributes', value: node.sqlAttributesCount },
-					].map((item, index) => (
-						<div
-							key={item.label}
-							className={`px-3 py-2 ${index < 2 ? 'border-r border-divider' : ''}`}
-						>
-							<dt className="text-secondary">{item.label}</dt>
-							<dd className="mt-0.5 font-semibold text-body">{item.value}</dd>
-						</div>
-					))}
-				</dl>
+			<div className="flex gap-1">
+				{stats.map((stat) => (
+					<StatBox key={stat.label} {...stat} />
+				))}
+			</div>
+
+			{(zones.length > 0 || tags.length > 0) && (
+				<div className="flex items-center gap-1 rounded-lg border border-divider px-1 py-1 text-body">
+					<Icon name={IconName.Tag} className="h-6 w-6 shrink-0" aria-hidden />
+					<div className="flex min-w-0 flex-wrap gap-1">
+						{zones.map((zone) => (
+							<Tag key={zone.id} label={zone.name} />
+						))}
+						{tags.map((tag) => (
+							<Tag key={tag.id} label={tag.name} />
+						))}
+					</div>
+				</div>
 			)}
 		</aside>
 	);

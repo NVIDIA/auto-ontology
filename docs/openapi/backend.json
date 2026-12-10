@@ -1185,6 +1185,13 @@
             ],
             "title": "Table Type"
           },
+          "tag_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tag Ids",
+            "type": "array"
+          },
           "terms_count": {
             "anyOf": [
               {

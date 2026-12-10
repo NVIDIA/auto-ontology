@@ -5,8 +5,11 @@
 'use client';
 
 import { Dropdown, TextInput, Textarea } from '@/common/Input';
-import { SettingsSection } from '@/components/settings/SettingsSection';
-import { Checkbox } from '@/common/Checkbox';
+import { InputsSearch } from '@/common/InputsSearch';
+import { SortMenu } from '@/common/SortMenu';
+import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
+import { MembersSelect } from '@/common/MembersSelect';
+import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import Image from 'next/image';
@@ -18,14 +21,17 @@ import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { ProductSpinner } from '@/common/Spinner';
-import { Table } from '@/common/Table';
 import { ColorPicker } from '@/components/settings/ColorPicker';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Role } from '@/enums/auth';
 import type { User } from '@/types/auth';
+import type { Owner } from '@/types/owners';
 import { MAX_GROUP_NAME_LENGTH, type Group } from '@/types/groups';
-import type { TableColumn } from '@/types/table';
+import { UserAvatar } from '@/common/UserAvatar';
+import { initials } from '@/lib/initials';
 import { invalidateOwners } from '@/lib/queries/owners';
+
+const SORT_OPTIONS: SortMenuOption<'name'>[] = [{ key: 'name', label: 'Name' }];
 
 const DEFAULT_GROUP_COLOR = '#6bacdb';
 
@@ -56,15 +62,101 @@ const ROLE_OPTIONS = [
 
 const asRole = (role: string): Role => (role === Role.Admin ? Role.Admin : Role.Viewer);
 
-const memberNames = (group: Group): string => {
-	const names = group.users.map((user) => user.name || user.email || user.id);
-	if (names.length === 0) return '—';
-	if (names.length <= 3) return names.join(', ');
-	return `${names.slice(0, 3).join(', ')} +${names.length - 3}`;
-};
-
 const messageOf = (result: { error?: boolean; message?: string }, fallback: string): string =>
 	result.message || fallback;
+
+/** Member avatars drawn in a group card's stack before the rest are left to the count. */
+const MEMBER_STACK_LIMIT = 3;
+
+// "Zone Card" in the design: Background/Default, a Grey 200 border, 12px corners and 20px padding.
+const GroupCard = ({
+	group,
+	onEdit,
+	onDelete,
+}: {
+	group: Group;
+	onEdit: (group: Group) => void;
+	onDelete: (group: Group) => void;
+}) => {
+	const count = group.users.length;
+	return (
+		<li className="flex flex-col gap-4 rounded-xl border border-[var(--color-menu-divider)] bg-surface-default p-5">
+			<div className="flex items-center gap-3.5">
+				{/* The group's colour at 16%, the way the design tints its icon tile. */}
+				<span
+					aria-hidden
+					className="flex size-11 shrink-0 items-center justify-center rounded-xl"
+					style={{
+						backgroundColor: `color-mix(in srgb, ${group.color} 16%, transparent)`,
+						color: group.color,
+					}}
+				>
+					<Icon name={IconName.Users} className="h-6 w-6" />
+				</span>
+				<div className="flex min-w-0 flex-1 flex-col">
+					<div className="flex min-w-0 items-baseline gap-2">
+						<h2 className="min-w-0 truncate text-base leading-6 font-semibold text-heading">
+							{group.name}
+						</h2>
+						<span className="shrink-0 text-sm leading-5 text-secondary">
+							{group.role === Role.Admin ? 'Admin' : 'Viewer'}
+						</span>
+					</div>
+					<p className="truncate text-sm leading-5 text-secondary">
+						{group.description?.trim() ? group.description : 'No description'}
+					</p>
+				</div>
+				<PopoverMenu
+					items={[
+						{
+							label: 'Edit',
+							icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
+							onClick: () => onEdit(group),
+						},
+						{
+							label: 'Delete',
+							icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
+							onClick: () => onDelete(group),
+							danger: true,
+						},
+					]}
+					trigger={({ toggle }) => (
+						<Button
+							theme={ButtonTheme.Icon}
+							size={Size.SMALL}
+							iconOnly
+							type="button"
+							onClick={toggle}
+							aria-label={`Actions for ${group.name}`}
+						>
+							<Icon name={IconName.DotsVertical} className="h-6 w-6" />
+						</Button>
+					)}
+				/>
+			</div>
+			<div className="h-px w-full bg-[var(--color-menu-divider)]" />
+			<div className="flex min-w-0 items-center gap-2 text-sm leading-5">
+				{count > 0 ? (
+					<span className="flex shrink-0 items-center">
+						{group.users.slice(0, MEMBER_STACK_LIMIT).map((user, index) => (
+							<span
+								key={user.id}
+								className={`rounded-full ring-2 ring-surface-default ${index > 0 ? '-ml-1' : ''}`}
+							>
+								<UserAvatar size="md">
+									{initials(user.name || user.email)}
+								</UserAvatar>
+							</span>
+						))}
+					</span>
+				) : null}
+				<span className={`truncate ${count === 0 ? 'text-body' : 'text-secondary'}`}>
+					{count === 0 ? 'No members' : `${count} ${count === 1 ? 'member' : 'members'}`}
+				</span>
+			</div>
+		</li>
+	);
+};
 
 type GroupsSectionProps = {
 	/** Accounts already loaded for the users table, offered as members. */
@@ -78,6 +170,8 @@ type GroupsSectionProps = {
 export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSectionProps) => {
 	const queryClient = useQueryClient();
 	const [groups, setGroups] = useState<Group[]>([]);
+	const [query, setQuery] = useState('');
+	const [direction, setDirection] = useState<SortDirection>('asc');
 	const [loading, setLoading] = useState(true);
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [draft, setDraft] = useState<Draft | null>(null);
@@ -120,6 +214,21 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 		[users],
 	);
 
+	// The accounts, shaped for the shared members picker.
+	const memberOptions = useMemo<Owner[]>(
+		() =>
+			sortedUsers.map((user) => ({
+				id: user.id,
+				name: user.name || user.email,
+				kind: 'user',
+				color: null,
+				image: null,
+				permissions: [],
+				member_ids: [],
+			})),
+		[sortedUsers],
+	);
+
 	const openCreate = () => {
 		setSubmitError(null);
 		setDraft(emptyDraft());
@@ -141,16 +250,6 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 		if (saving) return;
 		setDraft(null);
 		setSubmitError(null);
-	};
-
-	const toggleMember = (userId: string) => {
-		setDraft((current) => {
-			if (current == null) return current;
-			const userIds = current.userIds.includes(userId)
-				? current.userIds.filter((id) => id !== userId)
-				: [...current.userIds, userId];
-			return { ...current, userIds };
-		});
 	};
 
 	const save = async () => {
@@ -207,92 +306,18 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 		await invalidateOwners(queryClient);
 	};
 
-	const columns: TableColumn<Group>[] = [
-		{
-			key: 'name',
-			header: 'Group',
-			cell: (group) => (
-				<div className="flex items-center gap-2">
-					<span
-						className="inline-block h-3 w-3 shrink-0 rounded-full"
-						// The colour is user data, so it cannot be a Tailwind class.
-						style={{ backgroundColor: group.color }}
-						title={group.color}
-					/>
-					<span className="min-w-0 truncate font-semibold">{group.name}</span>
-				</div>
-			),
-		},
-		{
-			// Its own column: stacked under the name it would make the row taller than the others.
-			key: 'description',
-			header: 'Description',
-			cell: (group) => (
-				<span className="block truncate text-secondary" title={group.description}>
-					{group.description || '—'}
-				</span>
-			),
-		},
-		{
-			key: 'role',
-			header: 'Role',
-			width: 'w-28',
-			nowrap: true,
-			cell: (group) => (group.role === Role.Admin ? 'Admin' : 'Viewer'),
-		},
-		{
-			key: 'members',
-			header: 'Members',
-			cell: (group) => (
-				<span className="text-secondary" title={memberNames(group)}>
-					{memberNames(group)}
-				</span>
-			),
-		},
-		{
-			key: 'actions',
-			header: <span className="sr-only">Actions</span>,
-			width: 'w-px',
-			nowrap: true,
-			// Hugs its button: tighter side padding than the other columns.
-			headerClassName: 'px-2!',
-			className: 'px-2!',
-			cell: (group) => (
-				<div className="flex justify-end">
-					<PopoverMenu
-						items={[
-							{
-								label: 'Edit',
-								icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
-								onClick: () => openEdit(group),
-							},
-							{
-								label: 'Delete',
-								icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
-								onClick: () => {
-									setDeleteError(null);
-									setPendingDelete(group);
-								},
-								danger: true,
-							},
-						]}
-						trigger={({ toggle }) => (
-							<Button
-								theme={ButtonTheme.Icon}
-								size={Size.SMALL}
-								iconOnly
-								type="button"
-								onClick={toggle}
-								aria-label={`Actions for ${group.name}`}
-							>
-								<Icon name={IconName.DotsVertical} className="h-6 w-6" />
-							</Button>
-						)}
-					/>
-				</div>
-			),
-		},
-	];
+	const needle = query.trim().toLowerCase();
+	const visibleGroups = groups
+		.filter(
+			(group) =>
+				needle === '' ||
+				group.name.toLowerCase().includes(needle) ||
+				group.description.toLowerCase().includes(needle),
+		)
+		.sort((left, right) => {
+			const order = left.name.localeCompare(right.name);
+			return direction === 'asc' ? order : -order;
+		});
 
 	const isEmpty = !loading && !loadError && groups.length === 0;
 
@@ -300,15 +325,6 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 
 	return (
 		<section className="flex flex-1 flex-col">
-			{!loading && !isEmpty && (
-				<div className="mb-5 flex items-center gap-2">
-					<Icon name={IconName.Users} className="h-6 w-6 shrink-0 text-body" />
-					<Text as="h1" variant={TextVariant.PageTitle}>
-						Groups
-					</Text>
-				</div>
-			)}
-
 			{loadError ? (
 				<p className="mb-3 text-xs text-error-text" role="alert">
 					{loadError}
@@ -356,31 +372,68 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 					</Button>
 				</div>
 			) : (
-				<SettingsSection
-					title="Groups"
-					hint="A group has its own role. Members keep the role on their account."
-					action={
-						<Button
-							theme={ButtonTheme.Primary}
-							size={Size.REGULAR}
-							type="button"
-							onClick={openCreate}
-							iconPosition="left"
-						>
-							<Icon name={IconName.Users} className="h-6 w-6" />
-							Create Group
-						</Button>
-					}
-				>
-					<Table
-						columns={columns}
-						rows={groups}
-						rowKey={(group) => group.id}
-						layout="auto"
-						emptyMessage="No Groups Found"
-						emptyIcon={IconName.Users}
-					/>
-				</SettingsSection>
+				<div className="flex flex-col gap-5">
+					<StickyPageHeader className="-mb-5">
+						<div className="flex flex-col gap-5">
+							<div className="flex items-center gap-2">
+								<Icon
+									name={IconName.Users}
+									className="h-6 w-6 shrink-0 text-body"
+								/>
+								<Text as="h1" variant={TextVariant.PageTitle}>
+									Groups
+								</Text>
+							</div>
+							<div className="flex items-center gap-3">
+								<InputsSearch
+									value={query}
+									onChange={setQuery}
+									placeholder="Search Groups…"
+									aria-label="Search groups"
+									className="min-w-0 flex-1"
+								/>
+								<SortMenu
+									bordered
+									options={SORT_OPTIONS}
+									sortBy="name"
+									direction={direction}
+									onChange={(_sortBy, nextDirection) =>
+										setDirection(nextDirection)
+									}
+								/>
+								<Button
+									theme={ButtonTheme.Primary}
+									size={Size.REGULAR}
+									type="button"
+									onClick={openCreate}
+									iconPosition="left"
+								>
+									<Icon name={IconName.Users} className="h-6 w-6" />
+									Create New Group
+								</Button>
+							</div>
+						</div>
+					</StickyPageHeader>
+					{visibleGroups.length === 0 ? (
+						<p role="status" className="py-10 text-center text-sm text-secondary">
+							No groups match.
+						</p>
+					) : (
+						<ul className="flex flex-col gap-4">
+							{visibleGroups.map((group) => (
+								<GroupCard
+									key={group.id}
+									group={group}
+									onEdit={openEdit}
+									onDelete={(target) => {
+										setDeleteError(null);
+										setPendingDelete(target);
+									}}
+								/>
+							))}
+						</ul>
+					)}
+				</div>
 			)}
 
 			<ModalCreateNewItem
@@ -395,24 +448,30 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 			>
 				{draft ? (
 					<>
-						<div>
-							<label htmlFor="group-name" className={labelClassName}>
-								Name
-								<span className="ml-2 font-normal text-secondary">
-									(Max. {MAX_GROUP_NAME_LENGTH})
-								</span>
-							</label>
-							<TextInput
-								id="group-name"
-								type="text"
-								value={draft.name}
-								maxLength={MAX_GROUP_NAME_LENGTH}
-								onChange={(event) => {
-									setDraft({ ...draft, name: event.target.value });
-									setSubmitError(null);
-								}}
-								placeholder="Finance"
-							/>
+						<div className="flex items-end gap-2">
+							<div className="min-w-0 flex-1">
+								<label htmlFor="group-name" className={labelClassName}>
+									Name
+								</label>
+								<TextInput
+									id="group-name"
+									type="text"
+									value={draft.name}
+									maxLength={MAX_GROUP_NAME_LENGTH}
+									onChange={(event) => {
+										setDraft({ ...draft, name: event.target.value });
+										setSubmitError(null);
+									}}
+									placeholder="Finance"
+								/>
+							</div>
+							<div>
+								<span className="sr-only">Color</span>
+								<ColorPicker
+									value={draft.color}
+									onChange={(color) => setDraft({ ...draft, color })}
+								/>
+							</div>
 						</div>
 						<div>
 							<label htmlFor="group-description" className={labelClassName}>
@@ -428,13 +487,6 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 							/>
 						</div>
 						<div className="flex items-end gap-4">
-							<div>
-								<span className={labelClassName}>Color</span>
-								<ColorPicker
-									value={draft.color}
-									onChange={(color) => setDraft({ ...draft, color })}
-								/>
-							</div>
 							<div className="min-w-0 flex-1">
 								<label htmlFor="group-role" className={labelClassName}>
 									Role
@@ -448,38 +500,21 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 							</div>
 						</div>
 						<div>
-							<span className={labelClassName}>Members</span>
+							<label htmlFor="group-members" className={labelClassName}>
+								Members
+							</label>
 							{usersLoading ? (
 								<p className="text-xs text-secondary">Loading users…</p>
-							) : sortedUsers.length === 0 ? (
+							) : memberOptions.length === 0 ? (
 								<p className="text-xs text-secondary">No users to add.</p>
 							) : (
-								<ul className="max-h-48 space-y-1 overflow-y-auto rounded-lg border border-[var(--color-menu-divider)] p-2">
-									{sortedUsers.map((user) => {
-										const checked = draft.userIds.includes(user.id);
-										const label = user.name || user.email;
-										const showEmail =
-											Boolean(user.name) && user.name !== user.email;
-										return (
-											<li key={user.id}>
-												<label className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-surface-system">
-													<Checkbox
-														checked={checked}
-														onChange={() => toggleMember(user.id)}
-													/>
-													<span className="min-w-0 truncate text-heading">
-														{label}
-													</span>
-													{showEmail ? (
-														<span className="truncate text-xs text-secondary">
-															{user.email}
-														</span>
-													) : null}
-												</label>
-											</li>
-										);
-									})}
-								</ul>
+								<MembersSelect
+									id="group-members"
+									variant="field"
+									options={memberOptions}
+									value={draft.userIds}
+									onChange={(userIds) => setDraft({ ...draft, userIds })}
+								/>
 							)}
 						</div>
 					</>
