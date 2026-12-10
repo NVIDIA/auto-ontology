@@ -10,6 +10,7 @@ import logging
 from datetime import date, datetime
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from auto_ontology.retrieval.text_to_sql.visualization.helpers import map_column
@@ -54,6 +55,17 @@ def _format_kpi_value(value: Any) -> str:
     if isinstance(cell, float):
         if cell == int(cell):
             return f"{int(cell):,}"
+        if round(cell, 2) == 0:
+            # Below a millionth a float is almost always residue from a sum
+            # that should cancel out (0.1 + 0.2 - 0.3), so it reads as zero,
+            # without a sign that would suggest a real negative.
+            if abs(cell) < 1e-6:
+                return "0.00"
+            # Two decimals would show a real rate such as 0.0042 as 0.00;
+            # keep three significant digits instead.
+            return np.format_float_positional(
+                cell, precision=3, fractional=False, trim="-"
+            )
         return f"{cell:,.2f}"
     if isinstance(cell, int):
         return f"{cell:,}"

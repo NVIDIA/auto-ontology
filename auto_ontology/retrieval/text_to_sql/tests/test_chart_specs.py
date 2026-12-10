@@ -247,6 +247,31 @@ def test_kpi_tiles_a_single_row_result() -> None:
     }
 
 
+def test_kpi_keeps_a_small_value_that_two_decimals_would_round_to_zero() -> None:
+    df = pd.DataFrame(
+        {"conversion_rate": [0.0042], "avg_delta": [-0.004], "share": [0.5]}
+    )
+    spec = build_chart_spec(df, _plot(plot_type="kpi", title="Rates"))
+
+    assert spec["kpis"] == [
+        {"label": "conversion_rate", "value": "0.0042"},
+        {"label": "avg_delta", "value": "-0.004"},
+        {"label": "share", "value": "0.50"},
+    ]
+
+
+def test_kpi_shows_float_residue_as_an_unsigned_zero() -> None:
+    # A float SUM that should cancel out leaves residue like 5.55e-17. It reads
+    # as zero, and never as "-0.00", which would suggest a real negative.
+    df = pd.DataFrame({"balance": [0.1 + 0.2 - 0.3], "net": [-5e-7]})
+    spec = build_chart_spec(df, _plot(plot_type="kpi", title="Balance"))
+
+    assert spec["kpis"] == [
+        {"label": "balance", "value": "0.00"},
+        {"label": "net", "value": "0.00"},
+    ]
+
+
 def test_kpi_captions_the_grouping_column_instead_of_tiling_it() -> None:
     """A one-sided comparison must not present its group label as a metric.
 
