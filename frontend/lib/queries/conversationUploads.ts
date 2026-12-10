@@ -25,7 +25,8 @@ export const isProcessing = (upload: ConversationUpload): boolean =>
 	upload.status === ConversationUploadStatus.Ingesting ||
 	upload.status === ConversationUploadStatus.Ingested ||
 	upload.status === ConversationUploadStatus.Building ||
-	upload.status === ConversationUploadStatus.Deleting;
+	// A delete that recorded an error has stopped; it waits to be deleted again.
+	(upload.status === ConversationUploadStatus.Deleting && !upload.error);
 
 const readUploads = async (): Promise<ConversationUpload[]> => {
 	const res = await conversationUploadsApi.list();

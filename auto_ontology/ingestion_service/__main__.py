@@ -117,6 +117,18 @@ def main() -> None:
         port=int(os.environ.get("INGESTION_PORT", "3002")),
         log_config=None,
     )
+    graphs = getattr(app.state, "conversation_graph_scheduler", None)
+    if graphs is not None and graphs.builds_running:
+        # The interpreter joins every thread before it exits, a build's and its
+        # pool's alike, which would hold the restart for the rest of the build.
+        # Its lease lapses once this process is gone, and the next one builds it
+        # again.
+        logger.info(
+            "ingestion_service: exiting without %d graph build(s) in flight",
+            graphs.builds_running,
+        )
+        logging.shutdown()
+        os._exit(0)
 
 
 if __name__ == "__main__":

@@ -229,6 +229,16 @@ def test_an_inline_image_in_the_text_is_sent_as_text(endpoint) -> None:
     assert sent[1] == "data: plain"
 
 
+def test_an_inline_image_is_dropped_and_the_words_around_it_kept(endpoint) -> None:
+    """Embedded as text, its base64 would push the question past truncation."""
+    seen = endpoint(_ok)
+    turn = f"See ![chart](data:image/png;base64,{'iVBORw0KGgo' * 2000}==) why so low?"
+
+    embed_texts([turn], _params(), "passage")
+
+    assert json.loads(seen[0].content)["input"] == ["See ![chart]([image]) why so low?"]
+
+
 def test_nothing_to_send_makes_no_request(endpoint) -> None:
     seen = endpoint(_ok)
     assert embed_texts(["", " "], _params(), "passage") == [None, None]

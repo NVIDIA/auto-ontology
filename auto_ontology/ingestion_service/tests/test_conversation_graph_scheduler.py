@@ -329,22 +329,32 @@ def test_stopping_does_not_wait_for_a_build_in_flight(
 ) -> None:
     _Queue("c1").install(monkeypatch)
     release = threading.Event()
+    done = threading.Event()
 
-    async def scenario() -> float:
-        scheduler = mod.ConversationGraphScheduler(
-            heartbeat=timedelta(seconds=30), build=lambda _u: release.wait(5)
-        )
+    def build(_upload: Any) -> None:
+        release.wait(5)
+        done.set()
+
+    scheduler = mod.ConversationGraphScheduler(
+        heartbeat=timedelta(seconds=30), build=build
+    )
+
+    async def scenario() -> tuple[float, int]:
         scheduler.start()
         await asyncio.sleep(0.05)
         started = time.monotonic()
         try:
             await scheduler.stop()
-            return time.monotonic() - started
+            return time.monotonic() - started, scheduler.builds_running
         finally:
             # The loop's executor is joined on exit; let the build end first.
             release.set()
 
-    assert asyncio.run(scenario()) < 1
+    elapsed, abandoned = asyncio.run(scenario())
+    assert elapsed < 1
+    assert abandoned == 1
+    assert done.wait(5)
+    assert scheduler.builds_running == 0
 
 
 class _FakeScheduler:

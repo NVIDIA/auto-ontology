@@ -35,6 +35,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import timedelta
@@ -105,6 +106,14 @@ class ConversationGraphScheduler(IntervalScheduler):
         self._max_inflight = max_inflight
         self._idle = 0
         self._drained = asyncio.Event()
+        self._build_threads = 0
+        self._builds_lock = threading.Lock()
+
+    @property
+    def builds_running(self) -> int:
+        """Build threads still running, including any abandoned by :meth:`stop`."""
+        with self._builds_lock:
+            return self._build_threads
 
     async def stop(self) -> None:
         """Stop without waiting for a build in flight.
@@ -112,6 +121,8 @@ class ConversationGraphScheduler(IntervalScheduler):
         A build runs for tens of minutes in a thread that cannot be
         interrupted, and waiting for it would hold shutdown just as long. Its
         heartbeat stops with this task, so the next process takes it again.
+        The interpreter would still wait for the thread at exit, so the
+        service exits without it while :attr:`builds_running` is not zero.
         """
         self._stop.set()
         if self._task is not None:
@@ -192,7 +203,7 @@ class ConversationGraphScheduler(IntervalScheduler):
         """Build *upload*'s graph and record how it went. Returns whether it did."""
         label = f"{upload['database_name']}/{upload['conversation_id']}"
         logger.info("%s: building %s", self.name, label)
-        work = asyncio.ensure_future(asyncio.to_thread(self._build, upload))
+        work = asyncio.ensure_future(asyncio.to_thread(self._run_build, upload))
         alive = True
         try:
             while not (await asyncio.wait({work}, timeout=self._heartbeat))[0]:
@@ -214,6 +225,15 @@ class ConversationGraphScheduler(IntervalScheduler):
         await self._record(uploads_dal.finish_build, upload)
         logger.info("%s: built %s", self.name, label)
         return True
+
+    def _run_build(self, upload: Mapping[str, Any]) -> None:
+        with self._builds_lock:
+            self._build_threads += 1
+        try:
+            self._build(upload)
+        finally:
+            with self._builds_lock:
+                self._build_threads -= 1
 
     async def _record(
         self, write: Callable[..., Any], upload: Mapping[str, Any], **values: Any

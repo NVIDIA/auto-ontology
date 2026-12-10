@@ -60,9 +60,18 @@ def trigger_conversation_graph_build() -> None:
     upload response. The waiting builds are rows in the store, so a missed
     trigger only delays them: the service also looks for them on a timer.
     """
-    threading.Thread(
-        target=_post_conversation_graph_build, name="graph-build-trigger", daemon=True
-    ).start()
+    try:
+        threading.Thread(
+            target=_post_conversation_graph_build,
+            name="graph-build-trigger",
+            daemon=True,
+        ).start()
+    except RuntimeError as exc:
+        logger.warning(
+            "Could not start the conversation graph build trigger (%s); "
+            "the ingestion service's timer will pick it up",
+            exc,
+        )
 
 
 def _post_conversation_graph_build() -> None:

@@ -356,7 +356,7 @@ def _ingest(
 def _discard(upload: Mapping[str, Any]) -> None:
     """Delete what a failed ingest wrote; on failure the failed row stays listed."""
     try:
-        delete_conversation_upload(str(upload["id"]))
+        delete_conversation_upload(str(upload["id"]), attempt=upload)
     except Exception:
         logger.exception(
             "Could not clear the failed upload %s/%s; it is kept so it can be deleted",
@@ -397,27 +397,33 @@ def _forget_graph(database_name: str, conversation_id: str) -> None:
     )
 
 
-def delete_conversation_upload(upload_id: str) -> DeletedUpload | None:
+def delete_conversation_upload(
+    upload_id: str, *, attempt: Mapping[str, Any] | None = None
+) -> DeletedUpload | None:
     """Delete an upload, its turns, its graph and their vectors.
+
+    With *attempt*, only while the row is still that attempt: ``None`` once a
+    later one, such as a replace, has taken it.
 
     The row is held first, so a replace cannot take it between the vectors and
     the rows and lose its own vectors to this delete, and the scope is shared
     throughout, so a reset cannot remove the row and let a new upload's vectors
     be the ones cleared. Vectors next. Clearing them twice is harmless, so a
-    delete that fails part way marks the upload failed and is retried by
-    deleting again -- which needs the upload row, the only record of which
-    transcript the vectors belong to, to still be there.
+    delete that fails part way leaves the upload ``deleting`` with its error,
+    never rebuilt from what is left, and is retried by deleting again -- which
+    needs the upload row, the only record of which transcript the vectors
+    belong to, to still be there.
     """
     upload = uploads_dal.get_upload(upload_id)
     if upload is None:
         return None
     with share_scope(upload["database_name"]):
-        return _delete(upload_id)
+        return _delete(upload_id, attempt)
 
 
-def _delete(upload_id: str) -> DeletedUpload | None:
+def _delete(upload_id: str, attempt: Mapping[str, Any] | None) -> DeletedUpload | None:
     try:
-        held = uploads_dal.hold_for_delete(upload_id)
+        held = uploads_dal.hold_for_delete(upload_id, attempt=attempt)
     except UploadConflictError as exc:
         raise _conflict(exc) from exc
     if held is None:
@@ -427,7 +433,7 @@ def _delete(upload_id: str) -> DeletedUpload | None:
             held["database_name"], held["conversation_id"], include_turns=True
         )
     except VectorCleanupError as exc:
-        uploads_dal.fail_upload(held, error=str(exc)[:_MAX_ERROR_CHARS])
+        uploads_dal.fail_delete(held, error=str(exc)[:_MAX_ERROR_CHARS])
         raise
     deleted = uploads_dal.delete_upload(held)
     if deleted is None:

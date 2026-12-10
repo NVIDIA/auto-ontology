@@ -64,6 +64,7 @@ __all__ = [
     "delete_conversation_graph",
     "delete_upload",
     "fail_build",
+    "fail_delete",
     "fail_upload",
     "find_database_name",
     "finish_build",
@@ -159,11 +160,16 @@ class NotBuildableError(Exception):
 
 
 def in_progress(upload: Mapping[str, Any]) -> bool:
-    """Whether *upload* is an ingest, a build or a delete still inside its lease."""
+    """Whether *upload* is an ingest, a build or a delete still inside its lease.
+
+    A delete that recorded an error has stopped: deleting it again may start now.
+    """
     now = datetime.now(timezone.utc)
     if upload["status"] == ConversationUploadStatus.BUILDING.value:
         heartbeat = upload["build_heartbeat_at"]
         return heartbeat is not None and bool(heartbeat > now - BUILD_LEASE)
+    if upload["status"] == ConversationUploadStatus.DELETING.value and upload["error"]:
+        return False
     lease = _LEASES.get(upload["status"])
     if lease is None:
         return False
@@ -310,6 +316,7 @@ _ATTEMPT = (
     s.conversation_upload.c.turns,
     s.conversation_upload.c.uploaded_at,
     s.conversation_upload.c.build_heartbeat_at,
+    s.conversation_upload.c.error,
 )
 
 
@@ -377,6 +384,16 @@ def fail_upload(upload: Mapping[str, Any], *, error: str) -> dict[str, Any] | No
     """Mark the upload failed, keeping the row so it can be seen and retried."""
     return _set_status(
         upload, status=ConversationUploadStatus.FAILED.value, error=error
+    )
+
+
+def fail_delete(held: Mapping[str, Any], *, error: str) -> dict[str, Any] | None:
+    """Record why the delete of *held* stopped, leaving the row ``deleting``.
+
+    Some of its vectors may be gone, so it is not rebuilt; it is deleted again.
+    """
+    return _set_status(
+        held, status=ConversationUploadStatus.DELETING.value, error=error
     )
 
 
@@ -504,8 +521,9 @@ def request_rebuild(upload_id: str) -> dict[str, Any] | None:
             )
         if locked["status"] == ConversationUploadStatus.INGESTED.value:
             return current
-        # A delete that died part way has cleared some of the turns' vectors;
-        # what is left is not this transcript, so finish deleting it instead.
+        # A delete that stopped or died part way may have cleared some of the
+        # turns' vectors; what is left is not this transcript, so finish
+        # deleting it instead.
         if locked["status"] == ConversationUploadStatus.DELETING.value:
             raise NotBuildableError(
                 f"Conversation {current['conversation_id']!r} was being deleted "
@@ -571,7 +589,9 @@ def delete_conversation_graph(database_name: str, conversation_id: str) -> int:
     return len(rows)
 
 
-def hold_for_delete(upload_id: str) -> dict[str, Any] | None:
+def hold_for_delete(
+    upload_id: str, *, attempt: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
     """Reserve an upload for deletion, so no replace can take it meanwhile.
 
     Returns the held row, which :func:`delete_upload` takes, or ``None`` when
@@ -579,6 +599,9 @@ def hold_for_delete(upload_id: str) -> dict[str, Any] | None:
     attempt holds it. The hold is a new attempt, as a replace is: a delete that
     dies leaves a row any later delete or replace can take once
     :data:`DELETE_LEASE` runs out.
+
+    With *attempt*, only that attempt's row is held, as it was written: ``None``
+    once a later attempt has the row, whose turns are not the ones to delete.
     """
     with write_transaction():
         rows = store().query_read(
@@ -587,6 +610,11 @@ def hold_for_delete(upload_id: str) -> dict[str, Any] | None:
             .with_for_update(of=s.conversation_upload)
         )
         if not rows:
+            return None
+        if attempt is not None and (
+            rows[0]["uploaded_at"] != attempt["uploaded_at"]
+            or rows[0]["status"] != attempt["status"]
+        ):
             return None
         if in_progress(rows[0]):
             raise UploadConflictError(

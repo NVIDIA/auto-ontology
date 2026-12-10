@@ -47,8 +47,9 @@ export const STATUS_LABEL: Record<ConversationUploadStatus, string> = {
 	[ConversationUploadStatus.Deleting]: 'Deleting',
 };
 
-/** A failed build kept its turns; a failed ingest has none. */
+/** A failed build kept its turns; a failed ingest has none. A failed delete stays deleting. */
 export const statusLabel = (upload: ConversationUpload): string => {
+	if (upload.status === ConversationUploadStatus.Deleting && upload.error) return 'Delete failed';
 	if (upload.status !== ConversationUploadStatus.Failed) return STATUS_LABEL[upload.status];
 	return upload.turns > 0 ? 'Graph build failed' : 'Ingest failed';
 };

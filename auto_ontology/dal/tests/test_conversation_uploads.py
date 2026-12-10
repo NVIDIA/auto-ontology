@@ -463,6 +463,31 @@ def test_a_delete_that_stopped_part_way_is_not_rebuilt(scope: str) -> None:
     assert dal.get_upload(upload["id"])["status"] == "deleting"
 
 
+def test_a_hold_for_one_attempt_leaves_a_later_one_alone(scope: str) -> None:
+    upload = _ingested(scope)
+    failed = dal.fail_upload(upload, error="embedding down")
+    replaced = _backdate(failed, timedelta(seconds=-1))
+
+    assert dal.hold_for_delete(upload["id"], attempt=failed) is None
+    assert dal.get_upload(upload["id"])["uploaded_at"] == replaced["uploaded_at"]
+    assert dal.hold_for_delete(upload["id"], attempt=replaced)["status"] == "deleting"
+
+
+def test_a_delete_that_failed_is_kept_to_be_deleted_again_at_once(scope: str) -> None:
+    upload = _ingested(scope)
+    held = dal.hold_for_delete(upload["id"])
+
+    stopped = dal.fail_delete(held, error="pgvector down")
+
+    assert (stopped["status"], stopped["error"]) == ("deleting", "pgvector down")
+    assert not dal.in_progress(stopped)
+    with pytest.raises(dal.NotBuildableError, match="delete it again"):
+        dal.request_rebuild(upload["id"])
+    again = dal.hold_for_delete(upload["id"])
+    assert (again["status"], again["error"]) == ("deleting", None)
+    assert dal.in_progress(again)
+
+
 def test_a_build_left_by_a_dead_worker_can_be_queued_again(scope: str) -> None:
     _waiting(scope)
     dead = _lapse(_claim())

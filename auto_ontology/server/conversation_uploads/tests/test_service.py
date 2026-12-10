@@ -265,7 +265,8 @@ class _Store:
         self.calls.append(("fail", error))
         return {"id": upload["id"], "status": "failed", "error": error}
 
-    def discard(self, upload_id: str) -> None:
+    def discard(self, upload_id: str, *, attempt: dict[str, Any]) -> None:
+        assert attempt["status"] == "failed"
         self.calls.append(("discard", upload_id))
         if self.discard_fails:
             raise service.VectorCleanupError("pgvector down")
@@ -510,7 +511,7 @@ HELD = {
 
 
 def _held(monkeypatch: pytest.MonkeyPatch, order: list[str] | None = None) -> None:
-    def hold(upload_id: str) -> dict[str, Any]:
+    def hold(upload_id: str, **_k: Any) -> dict[str, Any]:
         if order is not None:
             order.append(f"hold:{upload_id}")
         return HELD
@@ -557,7 +558,7 @@ def test_a_failed_vector_cleanup_keeps_the_rows_for_a_retry(
     monkeypatch.setattr(service, "_forget_vectors", broken)
     monkeypatch.setattr(
         service.uploads_dal,
-        "fail_upload",
+        "fail_delete",
         lambda held, *, error: failed.append(error),
     )
     monkeypatch.setattr(
@@ -572,7 +573,7 @@ def test_a_failed_vector_cleanup_keeps_the_rows_for_a_retry(
 def test_an_upload_still_held_is_not_deleted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def taken(_upload_id: str) -> None:
+    def taken(_upload_id: str, **_k: Any) -> None:
         raise service.UploadConflictError("scope", "c1", in_progress=True)
 
     monkeypatch.setattr(service.uploads_dal, "hold_for_delete", taken)
@@ -601,7 +602,7 @@ def test_deleting_a_missing_upload_touches_no_vectors(
 ) -> None:
     if gone == "before":
         monkeypatch.setattr(service.uploads_dal, "get_upload", lambda _id: None)
-    monkeypatch.setattr(service.uploads_dal, "hold_for_delete", lambda _id: None)
+    monkeypatch.setattr(service.uploads_dal, "hold_for_delete", lambda _id, **_k: None)
     monkeypatch.setattr(
         service, "_forget_vectors", lambda *_a, **_k: pytest.fail("vectors touched")
     )

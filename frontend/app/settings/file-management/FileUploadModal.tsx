@@ -56,11 +56,12 @@ const hasSupportedExtension = (file: File): boolean => {
 	return SUPPORTED_EXTENSIONS.includes(file.name.slice(dot + 1).toLowerCase());
 };
 
-/** The scope sent with the file: the chosen database, or the new name, or the file's. */
+/**
+ * The scope sent with the file: the chosen database, or the new name, or the file's.
+ * The file's name goes as it is: the backend matches it to a database before normalizing it.
+ */
 const targetScope = (item: QueuedFile): string =>
-	item.scope !== NEW_SCOPE
-		? item.scope
-		: item.newScope.trim() || scopeName(fileStem(item.file.name));
+	item.scope !== NEW_SCOPE ? item.scope : item.newScope.trim() || fileStem(item.file.name);
 
 export type FileUploadModalProps = {
 	open: boolean;

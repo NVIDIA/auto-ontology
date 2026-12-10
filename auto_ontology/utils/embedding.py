@@ -192,10 +192,16 @@ def _text_prefix(model_name: str, input_type: InputType) -> str:
 #: stored vector is of the rewritten text and a query must be embedded here too.
 _INLINE_IMAGE = re.compile(r"data:(?=image/)", re.IGNORECASE)
 
+#: A whole inline image: its base64 would fill the input as text, and
+#: ``truncate="END"`` would cut the words after it -- often the question.
+_IMAGE_PAYLOAD = re.compile(
+    r"data:image/[\w.+-]+;base64,[A-Za-z0-9+/]{64,}={0,2}", re.IGNORECASE
+)
+
 
 def _no_inline_images(text: str) -> str:
-    """*text* with every inline-image prefix broken, so it is embedded as text."""
-    return _INLINE_IMAGE.sub("data: ", text)
+    """*text* with every inline image dropped and every inline-image prefix broken."""
+    return _INLINE_IMAGE.sub("data: ", _IMAGE_PAYLOAD.sub("[image]", text))
 
 
 def embed_texts(
