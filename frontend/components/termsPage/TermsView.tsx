@@ -105,17 +105,20 @@ const LOADING_SKELETON_CLASSNAMES = [
 	'hidden [@media(min-height:960px)]:block',
 ] as const;
 
-export const TermsLoadingSkeleton = () => (
-	<div
-		className="flex min-h-[calc(100dvh-11rem)] flex-col gap-4"
-		role="status"
-		aria-label="Loading terms"
-	>
-		{LOADING_SKELETON_CLASSNAMES.map((className, index) => (
-			<SkeletonCard key={index} className={className} rows={4} />
-		))}
-	</div>
-);
+export const TermsLoadingSkeleton = () => {
+	const t = useTranslate();
+	return (
+		<div
+			className="flex min-h-[calc(100dvh-11rem)] flex-col gap-4"
+			role="status"
+			aria-label={t('pagesTerms.loadingTerms')}
+		>
+			{LOADING_SKELETON_CLASSNAMES.map((className, index) => (
+				<SkeletonCard key={index} className={className} rows={4} />
+			))}
+		</div>
+	);
+};
 
 const TermCard = ({
 	term,
@@ -126,6 +129,7 @@ const TermCard = ({
 	certificationStatus,
 	onClick,
 }: TermCardProps) => {
+	const t = useTranslate();
 	const tags = term.tags ?? [];
 	const shownTags = tags.slice(0, CARD_TAG_LIMIT);
 	const hiddenTagCount = tags.length - shownTags.length;
@@ -158,10 +162,10 @@ const TermCard = ({
 				<div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
 					<span className="inline-flex items-center gap-1 text-sm font-semibold text-heading dark:text-zinc-100">
 						<Icon name={IconName.Tag} className="h-4 w-4" />
-						Tags
+						{t('pagesTerms.cardTags')}
 					</span>
 					{shownTags.length === 0 ? (
-						<span className="text-sm text-[#B3B4B7]">None</span>
+						<span className="text-sm text-[#B3B4B7]">{t('pagesTerms.cardNone')}</span>
 					) : (
 						shownTags.map((tag) => <Label key={tag.id} label={tag.name} />)
 					)}
@@ -180,7 +184,7 @@ const TermCard = ({
 					<Text as="p" text={term.description} lines={3} variant={TextVariant.Body} />
 				) : (
 					<p className="text-sm italic text-secondary dark:text-zinc-500">
-						No Description Available
+						{t('pagesTerms.cardNoDescription')}
 					</p>
 				)}
 			</div>
@@ -191,12 +195,12 @@ const TermCard = ({
 				<div className="border-r border-zinc-200 dark:border-zinc-700">
 					<div className="border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
 						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
-							Column Attributes
+							{t('pagesTerms.cardColumnAttributes')}
 						</span>
 					</div>
 					<div className="flex items-center">
 						<span className="flex w-full items-center justify-between px-4 py-3 text-sm text-body dark:text-zinc-300">
-							<span>Column Attributes</span>
+							<span>{t('pagesTerms.cardColumnAttributes')}</span>
 							<span className="ml-1.5 font-medium text-heading dark:text-zinc-100">
 								{columnAttributeCount}
 							</span>
@@ -208,12 +212,12 @@ const TermCard = ({
 				<div className="border-r border-zinc-200 dark:border-zinc-700">
 					<div className="border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
 						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
-							SQL Attributes
+							{t('pagesTerms.cardSqlAttributes')}
 						</span>
 					</div>
 					<div className="flex items-center">
 						<span className="flex w-full items-center justify-between px-4 py-3 text-sm text-body dark:text-zinc-300">
-							<span>SQL Attributes</span>
+							<span>{t('pagesTerms.cardSqlAttributes')}</span>
 							<span className="ml-1.5 font-medium text-heading dark:text-zinc-100">
 								{sqlAttributeCount}
 							</span>
@@ -225,11 +229,11 @@ const TermCard = ({
 				<div className="border-r border-zinc-200 dark:border-zinc-700">
 					<div className="border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
 						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
-							Related Terms
+							{t('pagesTerms.cardRelatedTerms')}
 						</span>
 					</div>
 					<div className="flex items-center justify-between px-4 py-3 text-sm text-body dark:text-zinc-300">
-						<span>Related Terms</span>
+						<span>{t('pagesTerms.cardRelatedTerms')}</span>
 						<span className="font-medium text-heading dark:text-zinc-100">
 							{relatedCount}
 						</span>
@@ -240,7 +244,7 @@ const TermCard = ({
 				<div>
 					<div className="border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
 						<span className="text-xs font-semibold text-secondary dark:text-zinc-400">
-							Zones
+							{t('pagesTerms.cardZones')}
 						</span>
 					</div>
 					<div className="flex flex-wrap items-center gap-1.5 px-4 py-3">
@@ -297,6 +301,7 @@ export const TermsView = () => {
 	// this page's own, so opening a term after a column attribute doesn't ask
 	// for the vocabulary twice.
 	const queryClient = useQueryClient();
+	const t = useTranslate();
 	const { data: session } = useSession();
 	const { data: owners = [] } = useQuery(ownerQueries.all());
 	const searchParams = useSearchParams();
@@ -400,7 +405,7 @@ export const TermsView = () => {
 				skip,
 				limit,
 			});
-			if (res.error) return { error: res.message ?? 'Failed to load terms' };
+			if (res.error) return { error: res.message ?? t('pagesTerms.failedToLoadTermsShort') };
 
 			// A newer search may have started while this request was in flight.
 			// `useInfiniteList` already drops a late `items`/`total` response by
@@ -423,7 +428,7 @@ export const TermsView = () => {
 			setHasLoadedTerms(true);
 			return { items: res.terms ?? [], total: res.total ?? 0 };
 		},
-		[debouncedSearchQuery],
+		[debouncedSearchQuery, t],
 	);
 
 	const {
@@ -508,12 +513,14 @@ export const TermsView = () => {
 		});
 		setSqlAttrValidating(false);
 		if (res.error) {
-			setSqlAttrValidationMessage(res.message ?? 'SQL validation failed');
+			setSqlAttrValidationMessage(res.message ?? t('pagesTerms.sqlValidationFailed'));
 			return;
 		}
 		const isValid = res.data.valid === true;
 		setSqlAttrSqlValidated(isValid);
-		setSqlAttrValidationMessage(isValid ? 'SQL is valid.' : 'SQL validation failed');
+		setSqlAttrValidationMessage(
+			isValid ? t('pagesTerms.sqlIsValid') : t('pagesTerms.sqlValidationFailed'),
+		);
 	};
 
 	const handleCreateSqlAttr = async () => {
@@ -529,7 +536,7 @@ export const TermsView = () => {
 		});
 		setSqlAttrSubmitting(false);
 		if (res.error) {
-			setSqlAttrSubmitError(res.message ?? 'Failed to create SQL attribute');
+			setSqlAttrSubmitError(res.message ?? t('pagesTerms.failedToCreateSqlAttr'));
 			return;
 		}
 		handleSqlAttrCreated(res.data);
@@ -550,7 +557,7 @@ export const TermsView = () => {
 		const res = await sqlAttributesApi.delete(deletingSqlAttr.id);
 		setDeletingSqlAttrBusy(false);
 		if (res.error) {
-			setDeleteSqlAttrError(res.message ?? 'Failed to delete SQL attribute');
+			setDeleteSqlAttrError(res.message ?? t('pagesTerms.failedToDeleteSqlAttr'));
 			return;
 		}
 		setSqlAttrs((prev) => prev.filter((attr) => attr.id !== deletingSqlAttr.id));
@@ -589,7 +596,7 @@ export const TermsView = () => {
 
 	const handleSqlAttrEditSave = async (payload: Record<string, ComposerEditValue>) => {
 		if (focusedSqlAttr == null || focusId == null) {
-			return { error: true, message: 'SQL attribute not found' };
+			return { error: true, message: t('pagesTerms.sqlAttrNotFound') };
 		}
 		setSqlAttrEditError(null);
 		const description =
@@ -598,7 +605,7 @@ export const TermsView = () => {
 				: (focusedSqlAttr.description ?? '');
 		const name = typeof payload.name === 'string' ? payload.name.trim() : focusedSqlAttr.name;
 		if (!name) {
-			return { error: true, message: 'SQL attribute name cannot be blank' };
+			return { error: true, message: t('pagesTerms.sqlAttrNameBlank') };
 		}
 
 		const patch: { name?: string; description?: string } = {};
@@ -616,7 +623,10 @@ export const TermsView = () => {
 		if (Object.keys(patch).length > 0) {
 			const res = await sqlAttributesApi.patch(focusedSqlAttr.id, patch);
 			if (res.error) {
-				return { error: true, message: res.message ?? 'Failed to update SQL attribute' };
+				return {
+					error: true,
+					message: res.message ?? t('pagesTerms.failedToUpdateSqlAttr'),
+				};
 			}
 			setSqlAttrs((prev) =>
 				prev.map((attr) => (attr.id === focusedSqlAttr.id ? res.data : attr)),
@@ -651,7 +661,7 @@ export const TermsView = () => {
 
 	const handleColumnAttrEditSave = async (payload: Record<string, ComposerEditValue>) => {
 		if (focusedColAttr == null || focusId == null) {
-			return { error: true, message: 'Column attribute not found' };
+			return { error: true, message: t('pagesTerms.colAttrNotFound') };
 		}
 		setColumnAttrEditError(null);
 		const description =
@@ -661,7 +671,7 @@ export const TermsView = () => {
 		const name =
 			typeof payload.name === 'string' ? payload.name.trim() : focusedColAttr.name.trim();
 		if (!name) {
-			return { error: true, message: 'Column attribute name cannot be blank' };
+			return { error: true, message: t('pagesTerms.colAttrNameBlank') };
 		}
 		const sampleValues = Array.isArray(payload.sample_values)
 			? payload.sample_values.map((value) => String(value))
@@ -693,7 +703,10 @@ export const TermsView = () => {
 		if (Object.keys(patch).length > 0) {
 			const res = await termsApi.updateColumnAttribute(focusId, focusedColAttr.id, patch);
 			if (res.error) {
-				return { error: true, message: res.message ?? 'Failed to update column attribute' };
+				return {
+					error: true,
+					message: res.message ?? t('pagesTerms.failedToUpdateColAttr'),
+				};
 			}
 			setColumnAttrs((prev) =>
 				prev.map((attr) =>
@@ -733,13 +746,13 @@ export const TermsView = () => {
 
 	const handleTermEditSave = async (payload: Record<string, ComposerEditValue>) => {
 		if (focusedTerm == null || focusId == null) {
-			return { error: true, message: 'Term not found' };
+			return { error: true, message: t('pagesTerms.termNotFound') };
 		}
 
 		const name =
 			typeof payload.name === 'string' ? payload.name.trim() : focusedTerm.name.trim();
 		if (!name) {
-			return { error: true, message: 'Term name cannot be blank' };
+			return { error: true, message: t('pagesTerms.termNameBlank') };
 		}
 
 		const description =
@@ -764,7 +777,7 @@ export const TermsView = () => {
 		if (Object.keys(patch).length > 0) {
 			const res = await termsApi.update(focusId, patch);
 			if (res.error) {
-				return { error: true, message: res.message ?? 'Failed to update term' };
+				return { error: true, message: res.message ?? t('pagesTerms.failedToUpdate') };
 			}
 			patchTerm(focusId, {
 				name: res.data.name,
@@ -811,7 +824,7 @@ export const TermsView = () => {
 			id === 'name' ? { name_certified: certified } : { description_certified: certified };
 		const res = await termsApi.update(focusId, payload);
 		if (res.error) {
-			setWriteError(res.message ?? 'Failed to update certification');
+			setWriteError(res.message ?? t('pagesTerms.failedToUpdateCertification'));
 			return;
 		}
 		setWriteError(null);
@@ -831,7 +844,7 @@ export const TermsView = () => {
 			certified,
 		});
 		if (res.error) {
-			setWriteError(res.message ?? 'Failed to update certification');
+			setWriteError(res.message ?? t('pagesTerms.failedToUpdateCertification'));
 			return;
 		}
 		setWriteError(null);
@@ -853,7 +866,7 @@ export const TermsView = () => {
 		if (focusedSqlAttr == null) return;
 		const res = await sqlAttributesApi.patch(focusedSqlAttr.id, { certified });
 		if (res.error) {
-			setWriteError(res.message ?? 'Failed to update certification');
+			setWriteError(res.message ?? t('pagesTerms.failedToUpdateCertification'));
 			return;
 		}
 		setWriteError(null);
@@ -876,7 +889,7 @@ export const TermsView = () => {
 			if (focusId == null) return;
 			const res = await termsApi.updateColumnAttribute(focusId, rowId, { certified });
 			if (res.error) {
-				setWriteError(res.message ?? 'Failed to update certification');
+				setWriteError(res.message ?? t('pagesTerms.failedToUpdateCertification'));
 				return;
 			}
 			setWriteError(null);
@@ -890,7 +903,7 @@ export const TermsView = () => {
 		} else if (sectionId === 'sql_attributes') {
 			const res = await sqlAttributesApi.patch(rowId, { certified });
 			if (res.error) {
-				setWriteError(res.message ?? 'Failed to update certification');
+				setWriteError(res.message ?? t('pagesTerms.failedToUpdateCertification'));
 				return;
 			}
 			setWriteError(null);
@@ -943,12 +956,14 @@ export const TermsView = () => {
 		});
 		setSqlEditValidating(false);
 		if (res.error) {
-			setSqlEditValidationMessage(res.message ?? 'SQL validation failed');
+			setSqlEditValidationMessage(res.message ?? t('pagesTerms.sqlValidationFailed'));
 			return;
 		}
 		const isValid = res.data.valid === true;
 		setSqlEditValidated(isValid);
-		setSqlEditValidationMessage(isValid ? 'SQL is valid.' : 'SQL validation failed');
+		setSqlEditValidationMessage(
+			isValid ? t('pagesTerms.sqlIsValid') : t('pagesTerms.sqlValidationFailed'),
+		);
 	};
 
 	const handleSaveSqlEdit = async () => {
@@ -964,7 +979,7 @@ export const TermsView = () => {
 		});
 		setSqlEditSubmitting(false);
 		if (res.error) {
-			setSqlEditError(res.message ?? 'Failed to save SQL');
+			setSqlEditError(res.message ?? t('pagesTerms.failedToSaveSql'));
 			return;
 		}
 		resetSqlEditModal();
@@ -1687,7 +1702,6 @@ export const TermsView = () => {
 		);
 	}
 
-	const t = useTranslate();
 	return (
 		<div className="flex h-full w-full flex-col bg-white dark:bg-zinc-950">
 			<header className="flex items-center gap-3 border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
@@ -1722,7 +1736,7 @@ export const TermsView = () => {
 				{!loading && error != null && terms.length === 0 && (
 					<div className="mx-auto max-w-lg rounded-2xl border border-red-200/80 bg-white/90 px-8 py-10 text-center shadow-xl shadow-red-100/50 dark:border-red-900/50 dark:bg-zinc-950/80 dark:shadow-none">
 						<h2 className="text-lg font-semibold tracking-tight text-red-800 dark:text-red-300">
-							Couldn&apos;t load terms
+							{t('pagesTerms.couldntLoadTerms')}
 						</h2>
 						<pre className="mt-4 max-w-full overflow-x-auto rounded-lg border border-red-100 bg-red-50/80 p-3 text-left text-xs text-red-900/80 dark:border-red-900/40 dark:bg-red-950/40 dark:text-red-200">
 							{error}
@@ -1737,7 +1751,7 @@ export const TermsView = () => {
 								type="button"
 								onClick={reloadTerms}
 							>
-								Retry
+								{t('pagesTerms.retry')}
 							</Button>
 						</div>
 					</div>
@@ -1748,8 +1762,8 @@ export const TermsView = () => {
 						illustration={<Placeholders.NoTerms />}
 						title={
 							debouncedSearchQuery
-								? 'No Terms Match Your Search'
-								: 'No Terms Created Yet'
+								? t('pagesTerms.noTermsMatch')
+								: t('pagesTerms.noTermsYet')
 						}
 					/>
 				)}
