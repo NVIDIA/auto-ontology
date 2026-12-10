@@ -2,6 +2,8 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+'use client';
+
 import { Tooltip } from '@nvidia/foundations-react-core';
 
 import { Icon, IconName } from '@/common/icons';
