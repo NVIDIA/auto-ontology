@@ -412,8 +412,7 @@ def validate_description_literals(
             (
                 candidate
                 for candidate in get_connectors()
-                if str(getattr(candidate, "database_name", "") or "").strip()
-                == database_name
+                if getattr(candidate, "database_name", None) == database_name
             ),
             None,
         )
@@ -422,7 +421,7 @@ def validate_description_literals(
         # connector with no database_name at all (a test double) passes
         # unchanged.
         connector_name = getattr(connector, "database_name", None)
-        if connector_name is not None and str(connector_name).strip() != database_name:
+        if connector_name is not None and connector_name != database_name:
             logger.warning(
                 "Description-literal check for database %r was handed a "
                 "connector for %r — not probing through a case-folded match",
@@ -587,6 +586,8 @@ def validate_description_literals(
                         if column_row.get("column_name") in now_pii:
                             skip_group = not checked
                             break
+                    if stopped():
+                        break
                     chunk = union[start : start + MAX_LITERALS_PER_PROBE]
                     probes_left -= 1
                     found = _probe_column(

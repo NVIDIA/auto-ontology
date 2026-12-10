@@ -822,17 +822,15 @@ class _TwoStatusTablesWarehouse(_SqliteWarehouse):
 def test_cancellation_mid_pass_leaves_the_rest_unchecked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = {"count": 0}
+    warehouse = _TwoStatusTablesWarehouse()
 
     def _cancelled_after_first() -> bool:
-        calls["count"] += 1
-        return calls["count"] > 1
+        return bool(warehouse.statements)
 
     monkeypatch.setattr(
         "auto_ontology.semantic.literal_validation.is_cancelled",
         _cancelled_after_first,
     )
-    warehouse = _TwoStatusTablesWarehouse()
     first = _column("Status, e.g. 'Active'.", name="status", table="t1")
     second = _column("Status, e.g. 'Active'.", name="status", table="t2")
     report = validate_description_literals(
@@ -1146,3 +1144,16 @@ def test_pii_tag_landing_between_chunks_stops_the_rest(
     assert _statuses(report) == {"Active": OBSERVED, "Banned": UNCHECKED}
     assert report.skipped_columns == 0
     assert len(warehouse.statements) == 1
+
+
+def test_whitespace_padded_connector_name_is_not_probed() -> None:
+    """Exact means exact: a connector name with surrounding whitespace
+    is a different name and is never probed through."""
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.database_name = " bird_mini_dev "
+    column = _column("Status, e.g. 'Active'.", distinct_values='["Active"]')
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert warehouse.statements == []
+    assert _statuses(report) == {"Active": OBSERVED}
