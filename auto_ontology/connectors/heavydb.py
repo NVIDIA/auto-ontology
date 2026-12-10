@@ -39,7 +39,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import heavydb
 import pandas as pd
+import sqlglot
 from heavydb.common.ttypes import TDatumType
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
+
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
 if TYPE_CHECKING:
@@ -126,16 +130,10 @@ _COLUMN_SCHEMA = [
 #     the agent qualifies with the database name, rejected with
 #     "Object '<table>' not found".
 # Strip both so the query resolves to the default namespace.
-#
-# The negative lookbehind keeps us from touching string literals
-# (``'public.html'``), dotted identifiers, or table aliases (``f.col``). The
-# pattern removes one qualifier segment per pass; applied as a fixpoint (see
-# ``_strip_schema_qualifiers``) a multi-part chain like ``flights.flights.flights``
-# collapses to the bare ``flights`` over successive passes.
 
 
 def _build_schema_qualifier_re(database_name: str) -> "re.Pattern[str]":
-    """Compile the schema/catalog-qualifier strip regex for *database_name*."""
+    """Compile the fallback qualifier-strip regex for *database_name*."""
     names = "|".join(re.escape(n) for n in ("public", database_name))
     return re.compile(
         rf"""(?<![\w."'.])("?)(?:{names})\1\s*\.\s*(?=["\w])""",
@@ -143,8 +141,8 @@ def _build_schema_qualifier_re(database_name: str) -> "re.Pattern[str]":
     )
 
 
-def _strip_schema_qualifiers(sql: str, pattern: "re.Pattern[str]") -> str:
-    """Remove unsupported ``public.`` / ``<database>.`` qualifiers from *sql*.
+def _strip_schema_qualifiers_regex(sql: str, pattern: "re.Pattern[str]") -> str:
+    """Fallback regex strip for statements sqlglot cannot parse as SQL.
 
     Runs *pattern* to a fixpoint so multi-part qualifier chains (e.g.
     ``flights.flights.flights``) are fully stripped, not just their first
@@ -154,6 +152,78 @@ def _strip_schema_qualifiers(sql: str, pattern: "re.Pattern[str]") -> str:
     while previous != sql:
         previous = sql
         sql = pattern.sub("", sql)
+    return sql
+
+
+def _qualifier_cut_span(sql: str, ident: exp.Identifier) -> tuple[int, int] | None:
+    """Return ``(start, stop)`` covering *ident*, its ``.``, and following spaces."""
+    start = ident.meta.get("start")
+    end = ident.meta.get("end")
+    if not isinstance(start, int) or not isinstance(end, int):
+        return None
+    dot = end + 1
+    while dot < len(sql) and sql[dot].isspace():
+        dot += 1
+    if dot >= len(sql) or sql[dot] != ".":
+        return None
+    stop = dot + 1
+    while stop < len(sql) and sql[stop].isspace():
+        stop += 1
+    return (start, stop)
+
+
+def _strip_schema_qualifiers(
+    sql: str, database_name: str, fallback: "re.Pattern[str]"
+) -> str:
+    """Remove unsupported ``public.`` / ``<database>.`` qualifiers from *sql*.
+
+    sqlglot only *locates* the ``catalog``/``db`` parts of ``Table`` and
+    ``Column`` references; those spans are cut out of the original text,
+    which is never regenerated. String literals, comments, ``:name``
+    parameters, and table qualifiers on columns (``flights.id``) are left as
+    written. Statements sqlglot cannot parse, or only parses as an opaque
+    ``Command`` (e.g. ``SHOW ...``), fall back to the regex stripper.
+    """
+    names = {"public"}
+    if database_name:
+        names.add(database_name.lower())
+
+    try:
+        statements = sqlglot.parse(sql, read="postgres")
+    except (SqlglotError, ValueError):
+        return _strip_schema_qualifiers_regex(sql, fallback)
+
+    parsed = [stmt for stmt in statements if stmt is not None]
+    if not parsed:
+        return sql
+    if any(isinstance(stmt, exp.Command) for stmt in parsed):
+        return _strip_schema_qualifiers_regex(sql, fallback)
+
+    cuts: set[tuple[int, int]] = set()
+    for statement in parsed:
+        for node in statement.find_all(exp.Table, exp.Column):
+            for part in ("catalog", "db"):
+                ident = node.args.get(part)
+                if not isinstance(ident, exp.Identifier):
+                    continue
+                if ident.name.lower() not in names:
+                    continue
+                span = _qualifier_cut_span(sql, ident)
+                if span is not None:
+                    cuts.add(span)
+
+    if not cuts:
+        return sql
+
+    merged: list[tuple[int, int]] = []
+    for start, stop in sorted(cuts):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], stop))
+        else:
+            merged.append((start, stop))
+
+    for start, stop in reversed(merged):
+        sql = sql[:start] + sql[stop:]
     return sql
 
 
@@ -296,7 +366,9 @@ class HeavyDBDatabase(SQLDatabase):
         from a second session -- best effort, since the server only honours it
         when started with ``enable-runtime-query-interrupt``.
         """
-        sql = _strip_schema_qualifiers(sql, self._schema_qualifier_re)
+        sql = _strip_schema_qualifiers(
+            sql, self._database_name, self._schema_qualifier_re
+        )
         if timeout_s is None:
             with self._connect() as conn:
                 return _fetch_frame(conn, sql, parameters)
