@@ -96,12 +96,54 @@ def _redact_query(query: str) -> str:
         name, separator, value = pair.partition("=")
         decoded = unquote_plus(name)
         if separator and value:
-            if decoded == "truststore_data":
+            if decoded.lower() == "truststore_data":
                 pair = f"{name}=<keystore>"
             elif _SECRET_QUERY_NAME.search(decoded):
                 pair = f"{name}=***"
         pairs.append(pair)
     return "&".join(pairs)
+
+
+def _redact_query_and_fragment(text: str) -> str:
+    """Mask secret query parameter values in *text*, preserving any fragment."""
+    base, question, query_and_fragment = text.partition("?")
+    if not question:
+        return text
+    query, hash_sep, fragment = query_and_fragment.partition("#")
+    return base + question + _redact_query(query) + hash_sep + fragment
+
+
+def _find_userinfo_separator(rest: str) -> int:
+    """Return the index of the ``@`` separating userinfo from host, or ``-1``.
+
+    Scans ``@`` positions from right to left so passwords containing unencoded
+    ``/``, ``?``, ``#``, or ``@`` stay inside the userinfo span, while an ``@``
+    inside a trailing ``?query`` value (such as an email address) is skipped.
+    """
+    end = len(rest)
+    while True:
+        at = rest.rfind("@", 0, end)
+        if at == -1:
+            return -1
+
+        after = rest[at + 1 :]
+        host_end = min(
+            (i for ch in "/?#" if (i := after.find(ch)) != -1),
+            default=len(after),
+        )
+        hostport = after[:host_end]
+        if any(ch in hostport for ch in "&= \t\r\n"):
+            end = at
+            continue
+
+        q = rest.rfind("?", 0, at)
+        if q != -1 and "=" in rest[q + 1 : at] and "/" not in after:
+            before_q = rest[:q]
+            if "@" in before_q or ":" not in before_q:
+                end = at
+                continue
+
+        return at
 
 
 def redact_connection_string(connection_string: str) -> str:
@@ -110,20 +152,36 @@ def redact_connection_string(connection_string: str) -> str:
     Connection strings carry a PAT (or, with per-user auth, a caller's exchanged
     Databricks token), so the raw value must never reach the logs or the UI.
 
+    Userinfo is masked by position (between ``://`` and the ``@`` preceding the
+    host) rather than via ``urlparse(...).password`` so passwords containing
+    unencoded URL delimiters (``/``, ``?``, ``#``, ``@``) or characters rejected
+    by ``urlparse`` are still redacted without raising.
+
     An uploaded Kyuubi truststore is also collapsed: it is base64 keystore bytes
     and runs to hundreds of kilobytes, which would otherwise be emitted verbatim
     on every connector failure. Secrets that travel in the query string rather
     than the password slot — a BigQuery service-account key, a Snowflake private
     key and its passphrase, a Kyuubi truststore password — are masked by name.
     """
-    base, question, query = connection_string.partition("?")
-    connection_string = base + question + _redact_query(query)
-    parsed = urlparse(connection_string)
-    if not parsed.password:
-        return connection_string
-    userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
-    username = userinfo.split(":", 1)[0]
-    return parsed._replace(netloc=f"{username}:***@{hostinfo}").geturl()
+    scheme_sep = connection_string.find("://")
+    if scheme_sep == -1:
+        return _redact_query_and_fragment(connection_string)
+
+    prefix = connection_string[: scheme_sep + 3]
+    rest = connection_string[scheme_sep + 3 :]
+    if rest.startswith("/"):
+        return prefix + _redact_query_and_fragment(rest)
+
+    at = _find_userinfo_separator(rest)
+    if at == -1:
+        return prefix + _redact_query_and_fragment(rest)
+
+    userinfo = rest[:at]
+    host_and_tail = rest[at + 1 :]
+    username, colon, password = userinfo.partition(":")
+    if colon and password:
+        userinfo = f"{username}:***"
+    return f"{prefix}{userinfo}@{_redact_query_and_fragment(host_and_tail)}"
 
 
 def schema_filter(connection: Mapping[str, Any]) -> list[str] | None:
@@ -187,7 +245,15 @@ def create_connector(
     down into each driver's introspection query.
     """
     try:
-        parsed = urlparse(connection_string)
+        try:
+            parsed = urlparse(connection_string)
+        except ValueError:
+            # ``urlparse`` quotes the unredacted netloc (e.g. on NFKC-invalid
+            # characters or malformed IPv6 brackets). Replace it before logging
+            # or re-raising so callers that log the exception never emit raw
+            # credentials.
+            redacted = redact_connection_string(connection_string)
+            raise ValueError(f"Invalid connection string: {redacted}") from None
         scheme = parsed.scheme
 
         if not scheme:
@@ -199,18 +265,27 @@ def create_connector(
         if connector_class is None:
             raise ValueError(f"Unsupported database type: {connector_type!r}")
 
-        if schemas and connector_class in (
-            DatabricksDatabase,
-            SnowflakeDatabase,
-            KyuubiDatabase,
-            TrinoDatabase,
-            BigQueryDatabase,
-            FabricDatabase,
-            OracleDatabase,
-        ):
-            connector = connector_class(connection_string, schemas=schemas)
-        else:
-            connector = connector_class(connection_string)
+        try:
+            if schemas and connector_class in (
+                DatabricksDatabase,
+                SnowflakeDatabase,
+                KyuubiDatabase,
+                TrinoDatabase,
+                BigQueryDatabase,
+                FabricDatabase,
+                OracleDatabase,
+            ):
+                connector = connector_class(connection_string, schemas=schemas)
+            else:
+                connector = connector_class(connection_string)
+        except ValueError as exc:
+            if str(exc).startswith("Port could not be cast to integer value as "):
+                # When a password contains an unencoded ``/``, ``?``, or ``#``,
+                # ``urlparse`` treats the prefix before that character as a
+                # port and quotes it in this error.
+                redacted = redact_connection_string(connection_string)
+                raise ValueError(f"Invalid connection string: {redacted}") from None
+            raise
 
         # Carried on the instance rather than passed to __init__: every
         # connector must honour it, and none of them should have to accept a
