@@ -244,6 +244,15 @@ class ReactSQLAgent(BaseAgent):
             note = evidence_conflict.answer_note(ctx.evidence_conflicts_applied)
             answer = f"{answer}\n\n{note}"
             assumptions = f"{assumptions}\n{note}".strip()
+        if ctx.evidence_conflicts_mixed:
+            # Same reason, neutrally: one ratio follows the evidence's
+            # basis and another follows the question's, so the answer
+            # must not claim it follows either side — but it must say
+            # the two conflict, or the user gets the conflicting
+            # number with no disclosure at all.
+            note = evidence_conflict.mixed_basis_note(ctx.evidence_conflicts_mixed)
+            answer = f"{answer}\n\n{note}"
+            assumptions = f"{assumptions}\n{note}".strip()
         population_conflicts = evidence_conflict.episode_population_conflicts(ctx)
         if population_conflicts:
             # Same reason again, and the note is neutral — both phrases

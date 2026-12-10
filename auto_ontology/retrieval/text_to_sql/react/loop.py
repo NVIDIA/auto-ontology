@@ -225,6 +225,9 @@ def submit(
                 ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
                     ctx, check.statement
                 )
+                ctx.evidence_conflicts_mixed = evidence_conflict.mixed_conflicts(
+                    ctx, check.statement
+                )
                 submission = Submission(
                     sql, (response or "").strip(), assumptions, unrun, snapshot
                 )
@@ -261,6 +264,9 @@ def submit(
         return rejection, None
     response = (response or "").strip()
     ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
+        ctx, check.statement
+    )
+    ctx.evidence_conflicts_mixed = evidence_conflict.mixed_conflicts(
         ctx, check.statement
     )
     submission = Submission(sql, response, assumptions, db_response, snapshot)
@@ -428,6 +434,7 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.evidence_denominator_refused.clear()
     ctx.evidence_population_refused.clear()
     ctx.evidence_conflicts_applied.clear()
+    ctx.evidence_conflicts_mixed.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
     ctx.snapshot_checked.clear()

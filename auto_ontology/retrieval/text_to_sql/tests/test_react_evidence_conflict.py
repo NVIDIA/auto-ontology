@@ -127,6 +127,14 @@ SQL_MIXED_DEN = (
     "END) / COUNT(*) AS share, SUM(amount) / MAX(amount) AS per_peak "
     "FROM budget WHERE event = 'gala'"
 )
+# The finding's mixed shape: the share divides by the count and an extra
+# column by the total — one ratio on the evidence's basis, one on the
+# question's.
+SQL_MIXED_SUM_DEN = (
+    "SELECT 100 * SUM(CASE WHEN category = 'Parking' THEN amount ELSE 0 "
+    "END) / COUNT(*) AS share, SUM(amount) / SUM(amount) AS whole "
+    "FROM budget WHERE event = 'gala'"
+)
 SQL_IIF_IDIOM = (
     "SELECT SUM(CASE WHEN category = 'Parking' THEN amount ELSE 0 END) "
     "/ SUM(IIF(category = 'Parking', 1, 0)) AS per_row "
@@ -566,6 +574,125 @@ def test_the_answer_names_the_conflict_it_follows(
     assert "Note: the supplied evidence conflicts" in generation.thought
 
 
+def _agent_state(
+    monkeypatch: pytest.MonkeyPatch, model: ScriptedModel
+) -> dict[str, Any]:
+    """State for a full agent run over the gala fixture.
+
+    The model retrieves the budget table first — a submit before any
+    retrieve is refused for the table not being in view — and the
+    retrieve shows the table, as the real one does. The episode model
+    is also the prediction llm: extraction is patched in these tests,
+    but the attribute must exist for the extraction to run at all.
+    """
+    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: FakeCatalog(CATALOG))
+
+    def _retrieve(ctx: ToolContext, query: str, kinds: Any = None) -> str:
+        ctx.show_table(None, "budget")
+        return "TABLE budget (for query)"
+
+    monkeypatch.setattr(loop, "retrieve", _retrieve)
+    monkeypatch.setattr(
+        loop, "information", lambda _ctx, query, kinds=None: f"TERM {query}"
+    )
+    model.with_structured_output = lambda *_a: None
+    return {
+        "initial_question": QUESTION_DEN,
+        "evidence": EVIDENCE_DEN,
+        "llm": model,
+        "connectors": [SQLiteConnector(SCRIPT)],
+        "semantic_retriever": object(),
+        "path_state": {},
+    }
+
+
+def _agent_share(result: dict[str, Any]) -> float:
+    return json.loads(result["path_state"]["sql_response_from_db"][0])[0]["share"]
+
+
+def test_a_conflict_is_held_back_and_answered_through_the_agent(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # The caller-level path: the gala Parking question and its
+    # row-count evidence go through the agent — the entry point the
+    # chat worker runs — not a direct submit. The first query is held
+    # back with the conflict message, the rewrite answers the question
+    # as asked, and the final result is the share on the question's
+    # basis, with no conflict note on a faithful answer.
+    extracted[0] = [_denominator_conflict()]
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "0", query="budget")),
+            _reply(call("submit", "1", sql=SQL_EVIDENCE_DEN, response="250%.")),
+            _reply(call("submit", "2", sql=SQL_QUESTION_DEN, response="3.846%.")),
+        ]
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_agent_state(monkeypatch, model))
+
+    assert result["decision"] == "valid_sql"
+    generation = result["path_state"]["sql_generation_result"]
+    assert generation.sql_code == SQL_QUESTION_DEN
+    assert _agent_share(result) == pytest.approx(100 * 5 / 130)
+    observations = [m.content for m in model.seen[-1] if isinstance(m, ToolMessage)]
+    assert any("conflicts with the question" in text for text in observations)
+    assert generation.response == "3.846%."
+    assert "conflicts with the question" not in generation.response
+
+
+def test_an_insistent_answer_names_the_conflict_through_the_agent(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # The same caller-level path, with the model insisting on the
+    # evidence's formula: the final result is the evidence's 250, and
+    # the answer names the conflict it follows.
+    extracted[0] = [_denominator_conflict()]
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "0", query="budget")),
+            _reply(call("submit", "1", sql=SQL_EVIDENCE_DEN, response="250%.")),
+            _reply(call("submit", "2", sql=SQL_EVIDENCE_DEN, response="250%.")),
+        ]
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_agent_state(monkeypatch, model))
+
+    assert result["decision"] == "valid_sql"
+    generation = result["path_state"]["sql_generation_result"]
+    assert generation.sql_code == SQL_EVIDENCE_DEN
+    assert _agent_share(result) == pytest.approx(250.0)
+    assert "Note: the supplied evidence conflicts with the question" in (
+        generation.response
+    )
+    assert "This answer follows the evidence" in generation.response
+
+
+def test_a_mixed_answer_carries_a_neutral_note_through_the_agent(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # And the mixed case through the same path: the share divides by
+    # the count and an extra column by the total, so the answer names
+    # the conflict neutrally — it must not claim the answer follows
+    # the evidence.
+    extracted[0] = [_denominator_conflict()]
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "0", query="budget")),
+            _reply(call("submit", "1", sql=SQL_MIXED_SUM_DEN, response="250%.")),
+            _reply(call("submit", "2", sql=SQL_MIXED_SUM_DEN, response="250%.")),
+        ]
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_agent_state(monkeypatch, model))
+
+    assert result["decision"] == "valid_sql"
+    generation = result["path_state"]["sql_generation_result"]
+    assert generation.sql_code == SQL_MIXED_SUM_DEN
+    assert _agent_share(result) == pytest.approx(250.0)
+    assert "Check which basis this answer uses" in generation.response
+    assert "This answer follows the evidence" not in generation.response
+
+
 def test_a_cte_denominator_is_held_back_once(
     monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
 ) -> None:
@@ -630,15 +757,18 @@ def test_an_average_form_is_held_back_once(
     assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
 
 
-def test_a_faithful_query_with_an_average_column_is_not_noted(
+def test_a_faithful_query_with_an_average_column_is_noted_neutrally(
     monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
 ) -> None:
     # The share itself divides by the total, as the question asks; the
     # extra per-row column divides by a count, which earns the query one
     # hold-back — a classified ratio on the evidence's basis is enough
     # for that, and a hold-back is cheap. But the query is not recorded
-    # as following the evidence: not every ratio agrees, so its answer
-    # carries no note. A false note is worse than none.
+    # as following the evidence: not every ratio agrees. Its answer
+    # still carries the neutral note — one ratio follows the evidence's
+    # basis, so the conflict must be disclosed without claiming a side
+    # was followed. A false note is worse than none; no note is worse
+    # than a neutral one.
     extracted[0] = [_denominator_conflict()]
     ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
 
@@ -654,6 +784,7 @@ def test_a_faithful_query_with_an_average_column_is_not_noted(
     assert submission is not None
     assert _share(submission) == pytest.approx(100 * 5 / 130)
     assert ctx.evidence_conflicts_applied == []
+    assert ctx.evidence_conflicts_mixed == [_denominator_conflict()]
 
 
 def test_a_nested_count_in_the_denominator_subquery_is_not_its_basis(
@@ -858,9 +989,11 @@ def test_an_unreadable_ratio_does_not_hide_an_evidence_denominator(
 
     assert submission is None
     assert "conflicts with the question" in observation
-    # No note can be promised for this query: the refusal asks the model
-    # to say the two conflict itself.
-    assert "say in your answer that the two conflict" in observation
+    # The resubmission is recorded for the neutral mixed note — one
+    # ratio agrees, not all — so the closing promises the answer will
+    # say the two conflict.
+    assert "the answer will say the two conflict" in observation
+    assert "say in your answer that the two conflict" not in observation
     assert ctx.connectors[0].executed == []
 
     observation, submission = loop.submit(ctx, SQL_MIXED_DEN)
@@ -869,6 +1002,7 @@ def test_an_unreadable_ratio_does_not_hide_an_evidence_denominator(
     assert submission is not None
     assert _share(submission) == pytest.approx(250.0)
     assert ctx.evidence_conflicts_applied == []
+    assert ctx.evidence_conflicts_mixed == [_denominator_conflict()]
 
 
 def test_an_iif_count_idiom_denominator_is_not_the_sum_basis(
@@ -1237,6 +1371,142 @@ def test_a_ratio_inside_a_derived_table_body_is_held_back_once(
     assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
 
 
+def test_a_ratio_inside_a_scalar_subquery_cte_is_held_back_once(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # The division sits in a CTE's body and the outer query only reads
+    # it through a scalar subquery in the projection list: the subquery
+    # computes (part of) the answer, so the CTE it reads is read by the
+    # statement, and the ratio is held back once like a FROM read.
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    sql = (
+        "WITH c AS (SELECT 100.0 * SUM(CASE WHEN category = 'Parking' THEN "
+        "amount ELSE 0 END) / COUNT(*) AS share FROM budget "
+        "WHERE event = 'gala') SELECT (SELECT share FROM c) AS share"
+    )
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert submission is None
+    assert "conflicts with the question" in observation
+    assert ctx.connectors[0].executed == []
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert _share(submission) == pytest.approx(250.0)
+    assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
+
+
+def test_a_cte_read_only_in_a_where_subquery_contributes_nothing() -> None:
+    # A subquery in a WHERE only filters: the CTE it reads contributes
+    # no ratio, so the statement's one ratio is the outer query's own.
+    # (If the CTE were wrongly read, the ratios would be two counts.)
+    statement = sqlglot.parse_one(
+        "WITH c AS (SELECT 100.0 * SUM(CASE WHEN category = 'Parking' THEN "
+        "amount ELSE 0 END) / COUNT(*) AS share FROM budget "
+        "WHERE event = 'gala') "
+        "SELECT 100.0 * SUM(CASE WHEN category = 'Parking' THEN "
+        "amount ELSE 0 END) / COUNT(*) AS share FROM budget "
+        "WHERE event = 'gala' AND EXISTS (SELECT share FROM c)",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+
+
+def test_a_cte_read_only_as_a_projection_predicate_contributes_nothing() -> None:
+    # A subquery used as a predicate in the projection list only
+    # filters, as one in a WHERE does: an EXISTS, an IN, or a CASE
+    # condition reading the CTE contributes no ratio, so the
+    # statement's one ratio is the outer query's own. (If the CTE
+    # were wrongly read, the ratios would be two counts.)
+    share = (
+        "100.0 * SUM(CASE WHEN category = 'Parking' THEN amount ELSE 0 END) / COUNT(*)"
+    )
+    cte = "WITH c AS (SELECT " + share + " AS share FROM budget WHERE event = 'gala') "
+    outer = (
+        "SELECT CASE WHEN {condition} THEN " + share + " ELSE 0 END AS share "
+        "FROM budget WHERE event = 'gala'"
+    )
+    for condition in (
+        "EXISTS (SELECT 1 FROM c)",
+        "250 IN (SELECT share FROM c)",
+        "(SELECT share FROM c) > 0",
+    ):
+        statement = sqlglot.parse_one(
+            cte + outer.format(condition=condition), read="sqlite"
+        )
+        assert evidence_conflict._ratio_bases(statement) == ["count"], condition
+    # And the same predicates standing alone in the projection list,
+    # where no CASE condition skips them: each skip below is what
+    # keeps the CTE out, so each shape pins its own skip.
+    for projection in (
+        "EXISTS (SELECT 1 FROM c) AS hit",
+        "250 IN (SELECT share FROM c) AS hit",
+        "250 = ANY (SELECT share FROM c) AS hit",
+        "250 > ALL (SELECT share FROM c) AS hit",
+        "(SELECT share FROM c) > 0 AS flag",
+        "CASE (SELECT share FROM c) WHEN 250 THEN 1 ELSE 0 END AS hit",
+        "SUM(amount) FILTER (WHERE amount > (SELECT share FROM c)) AS total",
+    ):
+        statement = sqlglot.parse_one(
+            cte + "SELECT " + projection + ", " + share + " AS share "
+            "FROM budget WHERE event = 'gala'",
+            read="sqlite",
+        )
+        assert evidence_conflict._ratio_bases(statement) == ["count"], projection
+
+
+def test_a_shadowed_cte_name_does_not_hide_the_outer_cte() -> None:
+    # Two projection subqueries read two different CTEs both named c:
+    # the second defines an inner WITH c that shadows the outer one.
+    # Reachability is tracked per CTE body, not per name, so the
+    # outer c's ratio is still collected. (Keyed by name, whichever
+    # subquery the walk popped first would take "c" and the other's
+    # ratio would be lost.)
+    statement = sqlglot.parse_one(
+        "WITH c AS (SELECT 100.0 * SUM(CASE WHEN category = 'Parking' THEN "
+        "amount ELSE 0 END) / COUNT(*) AS share FROM budget "
+        "WHERE event = 'gala') "
+        "SELECT (SELECT share FROM c) AS s2, "
+        "(SELECT share FROM (WITH c AS (SELECT 1 AS share) "
+        "SELECT share FROM c) d) AS s1",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+
+
+def test_a_ratio_inside_a_cte_read_through_a_derived_table_is_held_back_once(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # The division sits in a CTE's body and the outer query reads it
+    # through a derived table's body: the CTE is read all the same, so
+    # the ratio is held back once and recorded as following the
+    # evidence.
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    sql = (
+        "WITH c AS (SELECT 100.0 * SUM(CASE WHEN category = 'Parking' THEN "
+        "amount ELSE 0 END) / COUNT(*) AS share FROM budget "
+        "WHERE event = 'gala') SELECT share FROM (SELECT share FROM c) AS d"
+    )
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert submission is None
+    assert "conflicts with the question" in observation
+    assert ctx.connectors[0].executed == []
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert _share(submission) == pytest.approx(250.0)
+    assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
+
+
 def test_set_operation_branches_contribute_their_ratios() -> None:
     # EXCEPT and INTERSECT are set operations alongside UNION: both
     # branches are this submission's ratios.
@@ -1269,6 +1539,258 @@ def test_a_set_operation_branch_reading_a_cte_contributes_its_ratio() -> None:
         read="sqlite",
     )
     assert evidence_conflict._ratio_bases(statement) == ["count", "sum"]
+
+
+def test_an_unused_cte_does_not_contribute_its_ratio(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # A UNION ALL of two count-based shares stays unanimous when its
+    # WITH declares a sum-based share no branch reads: the unused CTE
+    # contributes nothing, so the query is held back once and then
+    # recorded as following the evidence. The same holds for a plain
+    # select with an unused CTE.
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    sql = (
+        "WITH extra AS (SELECT SUM(amount) / SUM(amount) AS s FROM budget) "
+        "SELECT 100.0 * 5 / COUNT(*) AS share FROM budget WHERE event = 'gala' "
+        "UNION ALL SELECT 100.0 * 3 / COUNT(*) AS share FROM budget "
+        "WHERE event = 'gala'"
+    )
+    assert evidence_conflict._ratio_bases(sqlglot.parse_one(sql, read="sqlite")) == [
+        "count",
+        "count",
+    ]
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert submission is None
+    assert "conflicts with the question" in observation
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert _share(submission) == pytest.approx(250.0)
+    assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
+
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    sql = (
+        "WITH extra AS (SELECT SUM(amount) / SUM(amount) AS s FROM budget) "
+        "SELECT 100.0 * 5 / COUNT(*) AS share FROM budget WHERE event = 'gala'"
+    )
+    assert evidence_conflict._ratio_bases(sqlglot.parse_one(sql, read="sqlite")) == [
+        "count"
+    ]
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert submission is None
+    assert "conflicts with the question" in observation
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
+
+
+def test_a_cte_read_through_another_cte_contributes_its_ratio(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # A branch that reads a CTE whose body reads another reads both:
+    # the sum inside the second CTE makes the query mixed, so the
+    # resubmission is recorded for the neutral note, not as following
+    # the evidence.
+    sql = (
+        "WITH c2 AS (SELECT SUM(amount) / SUM(amount) AS s FROM budget), "
+        "c1 AS (SELECT s FROM c2) "
+        "SELECT 100.0 * 5 / COUNT(*) AS share FROM budget WHERE event = 'gala' "
+        "UNION ALL SELECT s FROM c1"
+    )
+    assert evidence_conflict._ratio_bases(sqlglot.parse_one(sql, read="sqlite")) == [
+        "sum",
+        "count",
+    ]
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert submission is None
+    assert "conflicts with the question" in observation
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert ctx.evidence_conflicts_applied == []
+    assert ctx.evidence_conflicts_mixed == [_denominator_conflict()]
+
+
+def test_a_qualified_table_does_not_read_the_cte() -> None:
+    # "FROM main.totals" is the physical table, never the CTE: the
+    # qualifier reads no basis the check can name, whether the table
+    # is written bare, "AS totals", or "AS t". An unqualified
+    # "FROM totals" still reads the CTE.
+    cases = (
+        (
+            "WITH totals AS (SELECT COUNT(*) AS n FROM budget) "
+            "SELECT 5.0 / totals.n FROM main.totals",
+            [None],
+        ),
+        (
+            "WITH totals AS (SELECT COUNT(*) AS n FROM budget) "
+            "SELECT 5.0 / totals.n FROM main.totals AS totals",
+            [None],
+        ),
+        (
+            "WITH totals AS (SELECT COUNT(*) AS n FROM budget) "
+            "SELECT 5.0 / t.n FROM main.totals AS t",
+            [None],
+        ),
+        (
+            "WITH totals AS (SELECT COUNT(*) AS n FROM budget) "
+            "SELECT 5.0 / totals.n FROM totals",
+            ["count"],
+        ),
+    )
+    for sql, expected in cases:
+        statement = sqlglot.parse_one(sql, read="sqlite")
+        assert evidence_conflict._ratio_bases(statement) == expected, sql
+
+
+def test_a_consumer_alias_does_not_overwrite_a_cte_binding(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # CTE a projects a count and CTE b selects a.n; an outer derived
+    # table also named a projects a sum. The consumer's alias must not
+    # overwrite the binding b's definition used: the query divides by
+    # the count, so it is held back once and recorded as following
+    # the evidence. Renaming the derived table changes nothing.
+    sql = (
+        "WITH a AS (SELECT COUNT(*) AS n FROM budget), "
+        "b AS (SELECT a.n AS n FROM a) "
+        "SELECT 5.0 / x.n FROM b AS x, "
+        "(SELECT SUM(amount) AS n FROM budget) AS a"
+    )
+    assert evidence_conflict._ratio_bases(sqlglot.parse_one(sql, read="sqlite")) == [
+        "count"
+    ]
+    renamed = sql.replace(") AS a", ") AS z")
+    assert evidence_conflict._ratio_bases(
+        sqlglot.parse_one(renamed, read="sqlite")
+    ) == ["count"]
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert submission is None
+    assert "conflicts with the question" in observation
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
+
+
+def test_a_derived_table_does_not_see_a_sibling_derived_alias() -> None:
+    # A non-LATERAL derived table cannot see the other FROM items: the
+    # second derived table reads the CTE a, not a sibling derived
+    # table, so the query divides by the count whichever order the
+    # FROM lists them in. The sibling is named z, not a, on purpose:
+    # with a sibling also named a, the unqualified FROM a inside the
+    # second table's body would re-bind a to the CTE, and the test
+    # would pass even with the leak it is meant to pin.
+    first = (
+        "WITH a AS (SELECT COUNT(*) AS n FROM budget) "
+        "SELECT 5.0 / x.n FROM (SELECT SUM(amount) AS n FROM budget) AS z, "
+        "(SELECT n FROM a) AS x"
+    )
+    second = (
+        "WITH a AS (SELECT COUNT(*) AS n FROM budget) "
+        "SELECT 5.0 / x.n FROM (SELECT n FROM a) AS x, "
+        "(SELECT SUM(amount) AS n FROM budget) AS z"
+    )
+    for sql in (first, second):
+        statement = sqlglot.parse_one(sql, read="sqlite")
+        assert evidence_conflict._ratio_bases(statement) == ["count"], sql
+
+
+def test_an_unaliased_derived_table_does_not_see_a_sibling() -> None:
+    # A derived table without an alias still cannot see its siblings:
+    # the unqualified n reads no source the body can name, so the
+    # ratio is unreadable rather than the sibling's sum. A body that
+    # reads an outer CTE instead still divides by the count.
+    statement = sqlglot.parse_one(
+        "SELECT share FROM (SELECT SUM(amount) AS n FROM budget) AS z, "
+        "(SELECT 100.0 * 5 / n AS share FROM budget)",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == [None]
+    statement = sqlglot.parse_one(
+        "WITH a AS (SELECT COUNT(*) AS n FROM budget) "
+        "SELECT share FROM (SELECT 100.0 * 5 / n AS share FROM a)",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+
+
+def test_a_derived_tables_body_is_read_in_its_own_scope() -> None:
+    # The same rule for ratios written inside a derived table's body:
+    # the body cannot see its sibling's alias, so the unqualified n
+    # reads the CTE a and the query divides by the count. (Without
+    # the definition scope, n matches both the sibling and the CTE
+    # and the ratio is unreadable.)
+    statement = sqlglot.parse_one(
+        "WITH a AS (SELECT COUNT(*) AS n FROM budget) "
+        "SELECT x.share FROM (SELECT SUM(amount) AS n FROM budget) AS z, "
+        "(SELECT 100.0 * 5 / n AS share FROM a) AS x",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+
+
+def test_a_nested_scope_still_reads_a_cte_a_qualified_table_shadows() -> None:
+    # The outer query reads the physical table main.totals, so its
+    # qualifier states no basis — but the scalar subquery reads the
+    # CTE totals by its unqualified name, and that scope binds the CTE
+    # again: the query divides by the count.
+    statement = sqlglot.parse_one(
+        "WITH totals AS (SELECT COUNT(*) AS n FROM budget) "
+        "SELECT 5.0 / (SELECT n FROM totals) FROM main.totals",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+
+
+def test_an_unqualified_physical_table_shadows_an_inherited_alias() -> None:
+    # A scalar subquery in the denominator reads t.n with its own
+    # FROM t: that FROM names a physical table, not the outer derived
+    # alias t, so the qualifier states no basis the check can name.
+    # Without its own FROM the correlated read is legal and divides
+    # by the count, as is a FROM that names the CTE.
+    cases = (
+        (
+            "SELECT 100.0 * 5 / (SELECT t.n FROM t) "
+            "FROM (SELECT COUNT(*) AS n FROM budget) AS t",
+            [None],
+        ),
+        (
+            "SELECT 100.0 * 5 / (SELECT t.n) "
+            "FROM (SELECT COUNT(*) AS n FROM budget) AS t",
+            ["count"],
+        ),
+        (
+            "WITH t AS (SELECT COUNT(*) AS n FROM budget) "
+            "SELECT 100.0 * 5 / (SELECT t.n FROM t) FROM budget",
+            ["count"],
+        ),
+    )
+    for sql, expected in cases:
+        statement = sqlglot.parse_one(sql, read="sqlite")
+        assert evidence_conflict._ratio_bases(statement) == expected, sql
 
 
 def test_a_formula_phrase_is_checked_against_its_denominator(
@@ -1320,6 +1842,63 @@ def test_a_discount_denominator_is_not_the_count_basis() -> None:
     assert not evidence_conflict._phrase_states_basis(
         "sum(amount) / count(event)", "sum"
     )
+
+
+def test_a_mixed_formula_denominator_states_neither_basis() -> None:
+    # A denominator that mixes both aggregates — SUM(amount) + COUNT(*)
+    # — classifies as neither basis, so opposite model labels cannot
+    # both pass grounding on it and produce a false conflict. The plain
+    # cases still classify.
+    phrase = "divide(sum(amount), sum(amount) + count(*))"
+    assert not evidence_conflict._phrase_states_basis(phrase, "count")
+    assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+    assert evidence_conflict._phrase_states_basis(
+        "divide(sum(amount), count(*))", "count"
+    )
+    assert evidence_conflict._phrase_states_basis(
+        "divide(sum(amount), sum(amount))", "sum"
+    )
+
+
+def test_a_quoted_slash_does_not_override_a_divide_call() -> None:
+    # A slash inside quotes is data, not a division: the fallback
+    # reaches the DIVIDE call's last argument, the count, instead of
+    # the text after the quoted slash. A real infix division still
+    # reads its denominator, quoted slash in the numerator included.
+    phrase = "divide(sum(amount), count(case when name = 'a/b' then 1 end)) * 100"
+    assert evidence_conflict._text_denominator_fallback(phrase) == (
+        " count(case when name = 'a/b' then 1 end)"
+    )
+    assert evidence_conflict._phrase_states_basis(phrase, "count")
+    assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+    assert evidence_conflict._phrase_states_basis(
+        "sum(amount) / count(case when name = 'a/b' then 1 end)", "count"
+    )
+
+
+def test_a_slash_inside_a_divide_call_does_not_name_the_denominator() -> None:
+    # A slash inside a DIVIDE call's own arguments divides an
+    # argument, not the formula: the fallback returns the call's last
+    # argument, the sum, instead of the text after that slash. A real
+    # infix division outside any call still reads its denominator.
+    phrase = "divide(sum(x) / count(y), sum(z)) * 100"
+    assert evidence_conflict._text_denominator_fallback(phrase) == " sum(z)"
+    assert evidence_conflict._phrase_states_basis(phrase, "sum")
+    assert not evidence_conflict._phrase_states_basis(phrase, "count")
+    assert evidence_conflict._phrase_states_basis("sum(x) / count(y)", "count")
+
+
+def test_a_closed_prefixed_literal_is_not_a_possessive() -> None:
+    # "n's)'" is the prefixed literal 's)', not the possessive of n:
+    # the arguments still split, so the denominator is the count, not
+    # the numerator's sum. An ordinary possessive stays prose.
+    phrase = "divide(sum(case when name = n's)' then amount end), count(*)) * 100"
+    assert evidence_conflict._text_denominator_fallback(phrase) == " count(*)"
+    assert evidence_conflict._phrase_states_basis(phrase, "count")
+    assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+    assert evidence_conflict._split_arguments(
+        "sum(the date's cost), count(the members' events))"
+    ) == ["sum(the date's cost)", " count(the members' events)"]
 
 
 def test_a_quoted_delimiter_does_not_end_a_formula_argument() -> None:
@@ -1459,16 +2038,16 @@ def test_an_any_ratio_hold_back_fires_once_per_conflict(
         assert ctx.evidence_conflicts_applied == []
 
 
-def test_a_mixed_hold_back_promises_a_note_only_when_every_conflict_is_noted(
+def test_a_mixed_hold_back_promises_the_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The hold-back names a population conflict and a denominator
     # conflict the query does not unanimously apply. The population
-    # note is certain; the denominator note is not — the query's ratios
-    # do not all agree — so the closing cannot promise the answer will
-    # say the two conflict: it asks the model to say so itself. (The
-    # conflicts are set on the context directly: no single question
-    # states both extractions' phrases.)
+    # note is certain, and so is the denominator note now: a resubmitted
+    # query that matches at least one ratio is recorded for the neutral
+    # mixed note, so the closing promises the answer will say the two
+    # conflict. (The conflicts are set on the context directly: no
+    # single question states both extractions' phrases.)
     ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
     ctx.evidence_conflicts = [_denominator_conflict(), _population_conflict()]
 
@@ -1477,8 +2056,8 @@ def test_a_mixed_hold_back_promises_a_note_only_when_every_conflict_is_noted(
     assert submission is None
     assert "the number of budget rows for the event" in observation
     assert "within the gala event only" in observation
-    assert "the answer will say the two conflict" not in observation
-    assert "say in your answer that the two conflict" in observation
+    assert "the answer will say the two conflict" in observation
+    assert "say in your answer that the two conflict" not in observation
     assert ctx.connectors[0].executed == []
 
     observation, submission = loop.submit(ctx, SQL_MIXED_DEN)
@@ -1486,6 +2065,65 @@ def test_a_mixed_hold_back_promises_a_note_only_when_every_conflict_is_noted(
     assert observation == "Accepted."
     assert submission is not None
     assert ctx.evidence_conflicts_applied == []
+    assert ctx.evidence_conflicts_mixed == [_denominator_conflict()]
+
+
+def test_a_mixed_query_that_insists_is_noted_neutrally(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # The share divides by the count and an extra column by the total:
+    # the resubmission is accepted, and it is not recorded as following
+    # the evidence — not every ratio agrees — but it is recorded for
+    # the neutral note, so the user is not handed the conflicting
+    # number with no disclosure.
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+
+    observation, submission = loop.submit(ctx, SQL_MIXED_SUM_DEN)
+
+    assert submission is None
+    assert "conflicts with the question" in observation
+
+    observation, submission = loop.submit(ctx, SQL_MIXED_SUM_DEN)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert _share(submission) == pytest.approx(250.0)
+    assert ctx.evidence_conflicts_applied == []
+    assert ctx.evidence_conflicts_mixed == [_denominator_conflict()]
+
+
+def test_a_mixed_query_on_the_last_attempt_is_still_noted(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # The last attempt is never held back, so the model gets no refusal
+    # prompt — but the accepted query is still recorded for the
+    # neutral note.
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    ctx.last_answer_attempt = True
+
+    observation, submission = loop.submit(ctx, SQL_MIXED_SUM_DEN)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert ctx.evidence_conflicts_applied == []
+    assert ctx.evidence_conflicts_mixed == [_denominator_conflict()]
+
+
+def test_a_faithful_query_records_no_mixed_conflict(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # No ratio on the evidence's basis, no note of either kind.
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+
+    observation, submission = loop.submit(ctx, SQL_QUESTION_DEN)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert ctx.evidence_conflicts_applied == []
+    assert ctx.evidence_conflicts_mixed == []
 
 
 def test_an_and_sum_denominator_is_not_the_sum_basis(

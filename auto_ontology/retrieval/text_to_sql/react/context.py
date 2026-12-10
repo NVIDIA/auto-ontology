@@ -189,7 +189,11 @@ class ToolContext:
     uses.
     ``evidence_conflicts_applied`` holds the denominator conflicts the
     accepted query still applies, which the answer names
-    (:mod:`.evidence_conflict`).
+    (:mod:`.evidence_conflict`). ``evidence_conflicts_mixed`` holds
+    the denominator conflicts the accepted query only partly applies
+    — one ratio on the evidence's basis, another on the question's or
+    unreadable — which the answer names neutrally, without claiming a
+    side was followed.
 
     ``shown`` and ``received`` are what the episode has been given to read, as
     evidence references. ``shown`` is everything a search printed, the turns
@@ -283,6 +287,7 @@ class ToolContext:
     evidence_denominator_refused: set[int] = field(default_factory=set)
     evidence_population_refused: set[int] = field(default_factory=set)
     evidence_conflicts_applied: list[Any] = field(default_factory=list)
+    evidence_conflicts_mixed: list[Any] = field(default_factory=list)
     saw_empty_source_probe: bool = False
     snapshot_checked: set[str] = field(default_factory=set)
     value_anchors_shown: bool = False
