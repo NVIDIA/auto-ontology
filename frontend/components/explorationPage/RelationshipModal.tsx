@@ -4,13 +4,17 @@
 
 'use client';
 
+import NextLink from 'next/link';
+
 import { Button } from '@/common/Button';
+import { Hint } from '@/common/Hint';
 import { EmptyState } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
 import { Modal } from '@/common/modal';
 import { Table } from '@/common/Table';
 import { Text } from '@/common/Text';
 import { Size, ButtonTheme } from '@/enums/button';
+import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import type { TableColumn } from '@/types/table';
 import type {
@@ -34,16 +38,58 @@ const NODE_LABEL: Record<string, string> = {
 	columnAttribute: 'Column Attribute',
 };
 
-const NodeCell = ({ node }: { node: ExplorationLinkPathNodeDto }) => (
-	<div className="flex min-w-0 items-center gap-2">
-		<Icon
-			name={NODE_ICON[node.type] ?? IconName.Connection}
-			className="h-6 w-6 shrink-0 text-body"
-			aria-label={NODE_LABEL[node.type] ?? node.type}
-		/>
-		<Text text={node.name ?? node.id} fill />
-	</div>
-);
+/** The page a hop's node lives on; a column attribute has no page of its own. */
+const nodeHref = (node: ExplorationLinkPathNodeDto): string | null => {
+	if (node.type === 'term') return `/terms?focus=${encodeURIComponent(node.id)}`;
+	if (node.type === 'table' && node.database_id != null && node.schema_id != null) {
+		return catalogPathFromFocusId(`${node.database_id}|${node.schema_id}|${node.id}`);
+	}
+	if (
+		node.type === 'column' &&
+		node.database_id != null &&
+		node.schema_id != null &&
+		node.table_id != null
+	) {
+		return catalogPathFromFocusId(
+			`${node.database_id}|${node.schema_id}|${node.table_id}|${node.id}`,
+		);
+	}
+	return null;
+};
+
+const NodeCell = ({ node }: { node: ExplorationLinkPathNodeDto }) => {
+	const name = node.name ?? node.id;
+	const href = nodeHref(node);
+	return (
+		<div className="flex items-center justify-between gap-2">
+			<div className="flex min-w-0 flex-1 items-center gap-2">
+				<Icon
+					name={NODE_ICON[node.type] ?? IconName.Connection}
+					className="h-6 w-6 shrink-0 text-body"
+					aria-label={NODE_LABEL[node.type] ?? node.type}
+				/>
+				<Text text={name} fill />
+			</div>
+			{href == null ? (
+				<Hint text={`${name} has no page to go to`}>
+					<span className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-disabled">
+						<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+					</span>
+				</Hint>
+			) : (
+				<Hint text={`Go to ${name}`}>
+					<NextLink
+						href={href}
+						className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
+						aria-label={`Go to ${name}`}
+					>
+						<Icon name={IconName.ExternalLink} className="h-6 w-6" />
+					</NextLink>
+				</Hint>
+			)}
+		</div>
+	);
+};
 
 const COLUMNS: TableColumn<ExplorationLinkPathHopDto>[] = [
 	{
