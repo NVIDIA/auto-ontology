@@ -566,3 +566,82 @@ def test_every_collection_is_tried_and_a_failure_is_raised(
         "get_conversation_semantic_vdb",
         "get_one_hop_path_vdb",
     ]
+
+
+def test_invalid_embedding_dimensions_do_not_block_transcript_vector_cleanup(
+    monkeypatch: pytest.MonkeyPatch, shared: list[str]
+) -> None:
+    """Metadata-only deletes remain retryable when embedding config is broken."""
+    import auto_ontology.vdb as vdb
+    import auto_ontology.vdb.postgres as postgres
+
+    monkeypatch.setenv("EMBEDDING_DIMENSIONS", "invalid")
+    monkeypatch.setattr(
+        vdb, "get_postgres_connection_string", lambda: "postgresql://test/db"
+    )
+    order: list[str] = []
+    queries: list[object] = []
+    _held(monkeypatch, order)
+    monkeypatch.setattr(
+        service.uploads_dal,
+        "delete_upload",
+        lambda held: (
+            order.append(f"rows:{held['id']}")
+            or service.DeletedUpload(
+                database_name="scope", conversation_id="c1", scope_removed=False
+            )
+        ),
+    )
+
+    original_delete = postgres.PostgresVDB.delete_by_conversation
+
+    def record_delete(
+        store: postgres.PostgresVDB, database_name: str, conversation_id: str
+    ) -> int:
+        order.append(f"vectors:{store.collection_name}")
+        return original_delete(store, database_name, conversation_id)
+
+    monkeypatch.setattr(postgres.PostgresVDB, "delete_by_conversation", record_delete)
+
+    class Cursor:
+        rowcount = 1
+
+        def __enter__(self) -> "Cursor":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def execute(self, *_: object) -> None:
+            queries.append(_[0])
+
+        def fetchone(self) -> tuple[int]:
+            return (1,)
+
+    class Connection:
+        def __enter__(self) -> "Connection":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def cursor(self) -> Cursor:
+            return Cursor()
+
+    def connect(_connection_string: str) -> Connection:
+        return Connection()
+
+    monkeypatch.setattr(postgres.psycopg, "connect", connect)
+
+    deleted = service.delete_conversation_upload("u1")
+
+    assert deleted is not None
+    assert order == [
+        "hold:u1",
+        "vectors:conversation",
+        "vectors:conversation_semantic",
+        "vectors:1hop_pathes",
+        "rows:u1",
+    ]
+    assert len(queries) == 6
+    assert shared == ["scope", "/scope"]

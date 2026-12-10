@@ -193,21 +193,30 @@ class PostgresVDB:
 
         self._engine: Optional[PGEngine] = None
         self._store: Optional[PGVectorStore] = None
-        dimension_setting = (
+        self._dimension_setting = (
             "vector_size" if "vector_size" in kwargs else "EMBEDDING_DIMENSIONS"
         )
-        configured_vector_size = kwargs.get(
+        self._configured_vector_size = kwargs.get(
             "vector_size", os.environ.get("EMBEDDING_DIMENSIONS", "2048")
         )
-        error = (
-            f"{dimension_setting} must be an integer between 1 and {_MAX_VECTOR_SIZE}"
-        )
-        try:
-            self.vector_size = int(str(configured_vector_size))
-        except ValueError as exc:
-            raise ValueError(error) from exc
-        if not 1 <= self.vector_size <= _MAX_VECTOR_SIZE:
-            raise ValueError(error)
+        self._vector_size: int | None = None
+
+    @property
+    def vector_size(self) -> int:
+        """The validated embedding dimension, resolved only by vector operations."""
+        if self._vector_size is None:
+            error = (
+                f"{self._dimension_setting} must be an integer between "
+                f"1 and {_MAX_VECTOR_SIZE}"
+            )
+            try:
+                vector_size = int(str(self._configured_vector_size))
+            except ValueError as exc:
+                raise ValueError(error) from exc
+            if not 1 <= vector_size <= _MAX_VECTOR_SIZE:
+                raise ValueError(error)
+            self._vector_size = vector_size
+        return self._vector_size
 
     # ------------------------------------------------------------------
     # Engine / store lifecycle
@@ -253,6 +262,7 @@ class PostgresVDB:
 
     def validate_collection_dimensions(self) -> bool:
         """Check the fixed pgvector column size; return false for a missing collection."""
+        vector_size = self.vector_size
         # pgvector stores the declared dimension directly in atttypmod.
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
@@ -279,7 +289,7 @@ class PostgresVDB:
             raise ValueError(
                 f"Collection {collection} has no fixed-size pgvector embedding column"
             )
-        if stored_size != self.vector_size:
+        if stored_size != vector_size:
             raise ValueError(
                 f"Embedding dimensions for {collection} differ: stored {stored_size}, "
                 f"configured {self.vector_size}. Use the matching embedding model and "
@@ -310,6 +320,7 @@ class PostgresVDB:
         if self._store is not None:
             return self._store
 
+        vector_size = self.vector_size
         exists = self.validate_collection_dimensions()
         if not exists and not create_if_missing:
             return None
@@ -318,7 +329,7 @@ class PostgresVDB:
             self._ensure_schema()
             engine.init_vectorstore_table(
                 table_name=self.collection_name,
-                vector_size=self.vector_size,
+                vector_size=vector_size,
                 schema_name=self.schema_name,
                 metadata_columns=[
                     Column(_DATABASE_METADATA_COLUMN, "VARCHAR(100)", nullable=True),
@@ -427,6 +438,7 @@ class PostgresVDB:
         A *reset_conversation* clears the given database and conversation scope
         once the replacement batch and the collection dimensions are checked.
         """
+        vector_size = self.vector_size
         documents: list[Document] = []
         embeddings: list[list[float]] = []
         skipped = 0
@@ -445,10 +457,10 @@ class PostgresVDB:
                 "document_type": record.get("document_type"),
                 **{k: v for k, v in metadata.items() if k != "embedding"},
             }
-            if len(embedding) != self.vector_size:
+            if len(embedding) != vector_size:
                 raise ValueError(
                     f"Embedding for {self.schema_name}.{self.collection_name} has "
-                    f"{len(embedding)} dimensions, configured {self.vector_size}"
+                    f"{len(embedding)} dimensions, configured {vector_size}"
                 )
             documents.append(Document(page_content=text, metadata=doc_metadata))
             embeddings.append([float(v) for v in embedding])
