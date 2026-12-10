@@ -277,8 +277,8 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         logger.info("Resolving semantic FK edges…")
         logger.info("=" * 60)
-        # A retained plain attribute is an exception for tables rebuilt after
-        # catalog drift, not for untouched tables or a first compilation.
+        # Retained plain attributes do not block declared FKs whose source
+        # or target was rebuilt after catalog drift.
         fk_count = resolve_semantic_fks(
             database_name,
             reconciled_table_ids=_reconciled_table_ids(refreshes),

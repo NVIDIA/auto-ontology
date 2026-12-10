@@ -555,9 +555,11 @@ def find_unlinked_fk_columns(
     foreign key still appears with ``None`` — those are exactly the ones the
     semantic resolver is for.
 
-    For source tables in ``reconciled_table_ids``, a retained plain attribute
-    must not block a declared edge. Only the FK resolver opts in;
-    unmatched-FK attachment still ignores columns with an attribute.
+    A retained plain attribute must not block a declared edge if its source
+    or target table is in ``reconciled_table_ids``. Replacing the target
+    attribute may cascade the edge even when the source table is unchanged.
+    Only the FK resolver opts in; unmatched-FK attachment still ignores
+    columns with an attribute.
     """
     has_attribute = (
         select(s.column__has_attribute.c.attribute_id)
@@ -569,9 +571,19 @@ def find_unlinked_fk_columns(
         reconciled = any_(
             literal(sorted(reconciled_table_ids), ARRAY(s.catalog_table.c.id.type))
         )
+        target = s.catalog_column.alias("reconciled_fk_target")
+        reconciled_target = (
+            select(1)
+            .where(
+                target.c.id == s.column__foreign_key.c.target_column_id,
+                target.c.table_id == reconciled,
+            )
+            .correlate(s.column__foreign_key)
+            .exists()
+        )
         can_resolve |= and_(
-            s.catalog_table.c.id == reconciled,
             s.column__foreign_key.c.target_column_id.is_not(None),
+            or_(s.catalog_table.c.id == reconciled, reconciled_target),
         )
     statement = (
         select(

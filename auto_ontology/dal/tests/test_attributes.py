@@ -1276,8 +1276,10 @@ def test_unlinked_reports_a_declared_fk_target_when_there_is_one(world) -> None:
     assert rows["id"]["fk_target_col_id"] is None
 
 
-def test_declared_fk_with_plain_attribute_only_resolves_for_reconciled_source(
+@pytest.mark.parametrize("reconcile_target", [False, True], ids=["source", "target"])
+def test_declared_fk_with_plain_attribute_requires_a_reconciled_endpoint(
     world: World,
+    reconcile_target: bool,
 ) -> None:
     from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
 
@@ -1296,19 +1298,33 @@ def test_declared_fk_with_plain_attribute_only_resolves_for_reconciled_source(
         )
     world.column("changed_orders", "external_id", position=2)
     world.attribute("external-id", owner="changed_orders.external_id")
+    world.table("unrelated_target")
+    other_target = world.column("unrelated_target", "id")
+    world.attribute("other-id", owner="unrelated_target.id")
+    unrelated = world.column("unchanged_orders", "unrelated_ref", position=2)
+    world.attribute("unrelated-ref", owner="unchanged_orders.unrelated_ref")
+    _link(
+        s.column__foreign_key, source_column_id=unrelated, target_column_id=other_target
+    )
 
     database = f"{world.prefix}-shopdb"
     changed = world.columns["changed_orders.buyer_id"]
     ordinary = world.columns["new_orders.buyer_id"]
-    scope = frozenset({world.tables["changed_orders"], target_table})
+    scope = frozenset(
+        {target_table if reconcile_target else world.tables["changed_orders"]}
+    )
+    expected = {changed}
+    if reconcile_target:
+        expected.add(world.columns["unchanged_orders.buyer_id"])
     assert {r["id"] for r in a.find_unlinked_fk_columns(database)} == {ordinary}
     rows = {
         r["id"]: r
         for r in a.find_unlinked_fk_columns(database, reconciled_table_ids=scope)
     }
-    assert set(rows) == {changed, ordinary}
-    assert rows[changed]["has_attribute"] is True
-    assert rows[changed]["fk_target_col_id"] == target
+    assert set(rows) == expected | {ordinary}
+    for col_id in expected:
+        assert rows[col_id]["has_attribute"] is True
+        assert rows[col_id]["fk_target_col_id"] == target
 
     assert resolve_semantic_fks(database) == 1
     assert (
@@ -1319,7 +1335,7 @@ def test_declared_fk_with_plain_attribute_only_resolves_for_reconciled_source(
         )
         == 0
     )
-    assert resolve_semantic_fks(database, reconciled_table_ids=scope) == 1
+    assert resolve_semantic_fks(database, reconciled_table_ids=scope) == len(expected)
     assert (
         a.find_column_attribute_by_column_id(changed)
         == world.attributes["changed_orders"]
@@ -1330,8 +1346,7 @@ def test_declared_fk_with_plain_attribute_only_resolves_for_reconciled_source(
         ).where(s.column__semantic_fk.c.column_id.in_(world.columns.values()))
     )
     assert {(edge["column_id"], edge["attribute_id"]) for edge in edges} == {
-        (changed, target_attribute),
-        (ordinary, target_attribute),
+        (column_id, target_attribute) for column_id in expected | {ordinary}
     }
 
 

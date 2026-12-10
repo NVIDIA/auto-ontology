@@ -242,7 +242,7 @@ def test_new_table_retries_after_term_persistence(
             )
 
 
-def test_retained_attributes_keep_unresolved_declared_fks_queued(
+def test_retained_attributes_allow_declared_fks_after_target_retry_and_rebuild(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if not os.environ.get("POSTGRES_USER"):
@@ -260,21 +260,46 @@ def test_retained_attributes_keep_unresolved_declared_fks_queued(
     vdb = PostgresVDB(connection_string=dsn, collection_name=prefix, vector_size=3)
     tag = create_tag(name=prefix)
     retrying_target = False
+    rebuilding_target = False
     visits: list[str] = []
 
     def extract(
         table: dict, _ctx: dict, specs: list[ColumnAttributeSpec], **_kwargs: object
     ) -> TableTermsResult:
         visits.append(table["name"])
+
+        def proposal(name: str, columns: list[ColumnAttributeSpec]) -> TermProposal:
+            return TermProposal(
+                name=f"{prefix} {name}",
+                description="One row",
+                attributes=[
+                    TermAttributeAssignment(
+                        source_column=spec.source_column, display_name=spec.name
+                    )
+                    for spec in columns
+                ],
+            )
+
+        if rebuilding_target and table["name"] == "new_target":
+            # Replace the target key's attribute by assigning it to a new Term.
+            return TableTermsResult(
+                terms=[
+                    proposal(
+                        "new_target",
+                        [spec for spec in specs if spec.source_column != "id"],
+                    ),
+                    proposal(
+                        "new_target_key",
+                        [spec for spec in specs if spec.source_column == "id"],
+                    ),
+                ]
+            )
         return TableTermsResult(
             terms=[
-                TermProposal(
-                    name=f"{prefix} {table['name']}",
-                    description="One row",
-                    attributes=[
-                        TermAttributeAssignment(
-                            source_column=spec.source_column, display_name=spec.name
-                        )
+                proposal(
+                    table["name"],
+                    [
+                        spec
                         for spec in specs
                         if spec.source_column != "late_key" or retrying_target
                     ],
@@ -375,6 +400,35 @@ def test_retained_attributes_keep_unresolved_declared_fks_queued(
         assert not pending_semantic_refreshes(database)
         [completed] = catalog_refreshes.list_refreshes(database, 1)
         assert completed["report"]["semantic_reconciliation"]["status"] == "completed"
+
+        before = {
+            edge["source_table_name"]: edge["target_attribute_id"]
+            for edge in fetch_semantic_fk_ends(database)
+        }
+        with sqlite3.connect(path) as connection:
+            connection.execute("ALTER TABLE new_target ADD COLUMN note TEXT")
+        ingest_catalog(source)
+        [job] = pending_semantic_refreshes(database)
+        assert job["name"] == "new_target" and job["previous_term_ids"]
+        visits.clear()
+        rebuilding_target = True
+        assert compiler.run_semantic_compilation(database) == 1
+        assert visits == ["new_target"]
+        _, target_attributes = fetch_terms_and_attributes_for_table(job["id"])
+        replacement = next(
+            attr["id"] for attr in target_attributes if attr["source_column"] == "id"
+        )
+        assert replacement != before["ready_source"]
+        assert not store().query_read(
+            select(s.column_attribute.c.id).where(
+                s.column_attribute.c.id == before["ready_source"]
+            )
+        )
+        assert {
+            edge["source_table_name"]: edge["target_attribute_id"]
+            for edge in fetch_semantic_fk_ends(database)
+        } == {**before, "ready_source": replacement}
+        assert not pending_semantic_refreshes(database)
         assert {
             row["column_attribute_id"]
             for row in store().query_read(
