@@ -1916,7 +1916,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				{isEditingActive && titleEditable && catalogStyle ? (
 					// "Background/Text Edit" with a dashed "Text/Text Edit" border; the field inside
 					// draws no box of its own and keeps the title's type.
-					<div className="flex min-h-9 min-w-0 flex-1 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-3 focus-within:ring-1 focus-within:ring-link">
+					<div className="flex min-h-9 max-w-full min-w-0 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-4">
 						<TextInput
 							ref={titleInputRef}
 							key={title}
@@ -1927,8 +1927,9 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 								pendingEditsRef.current.name = e.target.value;
 							}}
 							aria-label="Name"
-							className="min-w-0 flex-1"
-							fieldClassName="h-auto! border-transparent! bg-transparent! px-0! py-0.5! text-xl! font-semibold text-heading focus:border-transparent! focus:ring-0!"
+							className="min-w-0"
+							// The box hugs the name: the field is as wide as its text.
+							fieldClassName="h-auto! field-sizing-content min-w-24 border-transparent! bg-transparent! px-0! py-0.5! text-sm! font-normal text-body focus:border-transparent! focus:ring-0!"
 						/>
 					</div>
 				) : isEditingActive && titleEditable ? (
