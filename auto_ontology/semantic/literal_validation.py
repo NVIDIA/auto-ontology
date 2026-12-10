@@ -76,7 +76,13 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy import select
+
 from auto_ontology.dal.attributes import fetch_columns_for_literal_validation
+from auto_ontology.dal.rules import list_rules
+from auto_ontology.dal.session import store
+from auto_ontology.dal.tags import PII_TAG_NAME, TARGET_COLUMN
+from auto_ontology.server.rules.service import replay_search
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.visit_enter import (
     _PROFILING_QUERY_TIMEOUT_SECONDS,
@@ -326,6 +332,38 @@ def _probe_column(
     return found
 
 
+def _pii_rule_column_ids(column_ids: set[str]) -> set[str]:
+    """Which of *column_ids* a standing PII tagging rule matches.
+
+    Rules replay after compilation, so during compilation a newly ingested
+    column a PII rule matches carries no tag yet — checking only written
+    tags would probe it and send its description literals to the
+    datasource before the rule lands. Evaluating the PII rules' saved
+    searches read-only, the same search replay runs, closes that window;
+    the match is filtered to this pass's columns in SQL, so a broad rule
+    moves no other ids into Python. Raises when a rule cannot be
+    evaluated; the caller then skips the pass rather than probing on a
+    guess.
+    """
+    matched: set[str] = set()
+    if not column_ids:
+        return matched
+    for rule in list_rules():
+        if not any(tag.get("name") == PII_TAG_NAME for tag in rule.get("tags") or []):
+            continue
+        statement = replay_search(rule).get(TARGET_COLUMN)
+        if statement is None:
+            continue
+        subquery = statement.subquery()
+        matched.update(
+            str(row["id"])
+            for row in store().query_read(
+                select(subquery.c.id).where(subquery.c.id.in_(column_ids))
+            )
+        )
+    return matched
+
+
 def validate_description_literals(
     database_name: str,
     *,
@@ -339,9 +377,12 @@ def validate_description_literals(
     ``columns`` and ``connector`` are injectable for tests; by default the
     rows come from the catalog and the connector is the loaded one for
     *database_name*. PII-tagged columns are skipped whole — their values
-    are never sampled, so they are not probed either — and when the PII
-    tags cannot be read a table's columns are skipped rather than guessed
-    at; skipped columns are counted on the report either way.
+    are never sampled, so they are not probed either — as are columns a
+    standing PII tagging rule matches but has not tagged yet, since rules
+    replay after compilation. When the PII tags cannot be read a table's
+    columns are skipped rather than guessed at, and when the PII rules
+    cannot be evaluated the whole pass is skipped; skipped columns are
+    counted on the report either way.
     """
     rows = (
         fetch_columns_for_literal_validation(database_name)
@@ -358,6 +399,21 @@ def validate_description_literals(
     def stopped() -> bool:
         """Whether the pass should stop probing: cancelled, or out of time."""
         return is_cancelled() or (time.monotonic() - started) >= MAX_VALIDATION_SECONDS
+
+    try:
+        pii_rule_ids = _pii_rule_column_ids(
+            {str(row["column_id"]) for row in rows if row.get("column_id")}
+        )
+    except Exception:
+        logger.warning(
+            "Description-literal check skipped for database %r — could not "
+            "evaluate PII tagging rules",
+            database_name,
+            exc_info=True,
+        )
+        report.skipped_columns += len(rows)
+        _log_report(database_name, report)
+        return report
 
     rows_by_table: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -395,7 +451,10 @@ def validate_description_literals(
         # another column's probe.
         grouped: dict[Any, list[tuple[dict[str, Any], list[str]]]] = {}
         for index, row in enumerate(table_rows):
-            if row.get("column_name") in pii_names:
+            if (
+                row.get("column_name") in pii_names
+                or str(row.get("column_id") or "") in pii_rule_ids
+            ):
                 report.skipped_columns += 1
                 continue
             literals = extract_explicit_literals(row.get("description"))

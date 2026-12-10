@@ -42,7 +42,9 @@ def _reset_breaker() -> Any:
 
 
 @pytest.fixture(autouse=True)
-def _no_pii_columns(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_pii_columns(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
     """No column is PII-tagged unless a test says otherwise.
 
     The real lookup reads the catalog store; these tests hand the check its
@@ -52,6 +54,11 @@ def _no_pii_columns(monkeypatch: pytest.MonkeyPatch) -> None:
         "auto_ontology.semantic.literal_validation.pii_column_names",
         lambda columns: set(),
     )
+    if request.node.name != "test_pii_rule_column_ids_evaluates_only_pii_rules":
+        monkeypatch.setattr(
+            "auto_ontology.semantic.literal_validation._pii_rule_column_ids",
+            lambda column_ids: set(),
+        )
 
 
 class _SqliteWarehouse:
@@ -933,3 +940,83 @@ def test_skipped_probe_with_evidence_present_reports_unchecked(
     )
     assert _statuses(report) == {"Banned": UNCHECKED}
     assert warehouse.statements == []
+
+
+def test_column_matched_by_a_pii_rule_is_skipped_before_tagging(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rules replay after compilation, so a newly ingested column a PII
+    rule matches is untagged during the check; it is skipped whole rather
+    than probed."""
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation._pii_rule_column_ids",
+        lambda column_ids: {"c-schools-DOCType"},
+    )
+    warehouse = _SqliteWarehouse(["Active"])
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert report.findings == []
+    assert report.skipped_columns == 1
+    assert warehouse.statements == []
+
+
+def test_pii_rule_evaluation_failure_skips_the_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail closed: when the PII rules cannot be evaluated, nothing is
+    probed on a guess."""
+
+    def _boom(column_ids: set[str]) -> set[str]:
+        raise RuntimeError("rule store unreachable")
+
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation._pii_rule_column_ids", _boom
+    )
+    warehouse = _SqliteWarehouse(["Active"])
+    columns = [
+        _column("Status, e.g. 'Active'."),
+        _column("Status, e.g. 'Active'.", table="other"),
+    ]
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=columns
+    )
+    assert report.findings == []
+    assert report.skipped_columns == 2
+    assert warehouse.statements == []
+
+
+def test_pii_rule_column_ids_evaluates_only_pii_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The helper itself: non-PII rules are never replayed, a PII rule
+    with no column select is skipped, and matched ids come back as
+    strings filtered to the columns asked about."""
+    from sqlalchemy import literal, select
+
+    from auto_ontology.semantic import literal_validation
+
+    rules = [
+        {"id": "r1", "tags": [{"name": "PII"}]},
+        {"id": "r2", "tags": [{"name": "Finance"}]},
+        {"id": "r3", "tags": [{"name": "PII"}]},
+    ]
+    replayed: list[str] = []
+
+    def _replay(rule: dict[str, Any]) -> dict[str, Any]:
+        replayed.append(rule["id"])
+        if rule["id"] == "r3":
+            return {}
+        return {"column": select(literal("c1").label("id"))}
+
+    class _Store:
+        def query_read(self, statement: Any) -> list[dict[str, Any]]:
+            return [{"id": "c1"}]
+
+    monkeypatch.setattr(literal_validation, "list_rules", lambda: rules)
+    monkeypatch.setattr(literal_validation, "replay_search", _replay)
+    monkeypatch.setattr(literal_validation, "store", lambda: _Store())
+    assert literal_validation._pii_rule_column_ids({"c1", "c2"}) == {"c1"}
+    assert replayed == ["r1", "r3"]
+    assert literal_validation._pii_rule_column_ids(set()) == set()
