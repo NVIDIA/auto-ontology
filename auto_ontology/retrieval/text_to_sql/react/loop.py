@@ -41,6 +41,7 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     _run_sql,
     response_for_frame,
 )
+from auto_ontology.retrieval.text_to_sql.models import is_placeholder_string
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import (
     config,
@@ -179,6 +180,15 @@ def submit(
         response = (response or "").strip()
         if not response:
             return "Error: sql and response are both empty.", None
+        # A stub is no answer at all: without SQL the response is the
+        # final answer, and nothing downstream would catch it — so it
+        # is refused here, as an empty one is, and the model can retry
+        # with real words.
+        if is_placeholder_string(response):
+            return (
+                "Error: response must be real content, not an ellipsis placeholder.",
+                None,
+            )
         # Either source will do, and which one is not checked against what the
         # answer says: the rule is that the words were looked up, not that they
         # came from a particular place.

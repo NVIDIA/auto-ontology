@@ -18,7 +18,10 @@ from langchain_core.messages import AIMessage
 
 from auto_ontology.dal.sql_attribute_reviews import incompatible_reviewed_sql
 from auto_ontology.retrieval.text_to_sql.base import BaseAgent, record_thought
-from auto_ontology.retrieval.text_to_sql.models import SQLGenerationModel
+from auto_ontology.retrieval.text_to_sql.models import (
+    SQLGenerationModel,
+    is_placeholder_string,
+)
 from auto_ontology.retrieval.text_to_sql.react import evidence_conflict
 from auto_ontology.retrieval.text_to_sql.react.answer_synthesis import (
     synthesize_answer,
@@ -232,7 +235,16 @@ class ReactSQLAgent(BaseAgent):
             )
         else:
             # Off by default: the answer is what the model wrote at ``submit``.
-            answer = submission.response or "Here is the result of the query."
+            # A stub draft is no answer at all: it falls back to the result
+            # prose, as an empty one does, before any conflict note is
+            # appended — otherwise the note alone would let the ellipsis
+            # through as the answer.
+            answer = (
+                submission.response
+                if submission.response
+                and not is_placeholder_string(submission.response)
+                else "Here is the result of the query."
+            )
         assumptions = submission.assumptions
         if submission.snapshot:
             # Added here rather than asked of synthesis, which can drop it.

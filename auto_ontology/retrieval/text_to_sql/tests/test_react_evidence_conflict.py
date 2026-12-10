@@ -693,6 +693,31 @@ def test_a_mixed_answer_carries_a_neutral_note_through_the_agent(
     assert "This answer follows the evidence" not in generation.response
 
 
+def test_a_stub_draft_falls_back_to_answer_prose_before_the_mixed_note(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    # With synthesis off, a mixed-query submission that supplies only
+    # "..." must not reach the user as an ellipsis with a caveat: the
+    # stub falls back to the result prose, and the mixed note is
+    # appended to that as usual.
+    extracted[0] = [_denominator_conflict()]
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "0", query="budget")),
+            _reply(call("submit", "1", sql=SQL_MIXED_SUM_DEN, response="...")),
+            _reply(call("submit", "2", sql=SQL_MIXED_SUM_DEN, response="...")),
+        ]
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_agent_state(monkeypatch, model))
+
+    assert result["decision"] == "valid_sql"
+    generation = result["path_state"]["sql_generation_result"]
+    assert generation.response.startswith("Here is the result of the query.")
+    assert "Check which basis this answer uses" in generation.response
+    assert "This answer follows the evidence" not in generation.response
+
+
 def test_a_cte_denominator_is_held_back_once(
     monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
 ) -> None:
@@ -1659,6 +1684,147 @@ def test_a_qualified_table_does_not_read_the_cte() -> None:
         assert evidence_conflict._ratio_bases(statement) == expected, sql
 
 
+def test_a_derived_tables_definition_scope_is_used_in_cte_discovery() -> None:
+    # The scalar subquery reads sums AS t and a derived table d whose
+    # WITH defines c over t.n. SQLite resolves t.n in c to the outer
+    # count — renaming sums AS t leaves the result unchanged — so the
+    # query divides by the count: the discovery walk must use d's
+    # definition scope, not the scalar query's full alias map, or c
+    # captures the sibling sum alias and the conflict is suppressed.
+    statement = sqlglot.parse_one(
+        "WITH sums AS (SELECT SUM(amount) AS n FROM budget) "
+        "SELECT (SELECT share FROM sums AS t, "
+        "(WITH c AS (SELECT 5.0 / t.n AS share) SELECT share FROM c) AS d) "
+        "FROM (SELECT COUNT(*) AS n FROM budget) AS t",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+    # The same leak without the derived table's alias: SQLite accepts
+    # the unaliased derived table and still reads the outer count, so
+    # the discovery walk must rebuild the definition scope from the
+    # enclosing scope plus the select's CTEs, not fall back to the
+    # reading scope.
+    statement = sqlglot.parse_one(
+        "WITH sums AS (SELECT SUM(amount) AS n FROM budget) "
+        "SELECT (SELECT share FROM sums AS t, "
+        "(WITH c AS (SELECT 5.0 / t.n AS share) SELECT share FROM c)) "
+        "FROM (SELECT COUNT(*) AS n FROM budget) AS t",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+
+
+def test_a_scalar_projection_ratio_is_the_statements() -> None:
+    # The share is computed by a scalar subquery in the projection
+    # list and the whole by the outer projection: both ratios are the
+    # statement's, so a count-based share is not hidden behind the
+    # sum the outer projection states. A scalar subquery in a WHERE
+    # still only filters, so it contributes nothing.
+    statement = sqlglot.parse_one(
+        "SELECT (SELECT 500.0 / COUNT(*) FROM budget WHERE event = 'gala') AS share, "
+        "500.0 / SUM(amount) AS whole FROM budget WHERE event = 'gala'",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count", "sum"]
+    statement = sqlglot.parse_one(
+        "SELECT 100.0 * SUM(amount) / SUM(amount) AS share FROM budget "
+        "WHERE event = 'gala' "
+        "AND amount > (SELECT 500.0 / COUNT(*) FROM budget)",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["sum"]
+    # A correlated scalar subquery reads the outer select's own FROM
+    # items: its ratios are classified in that scope, qualified or
+    # unqualified, not in an enclosing one.
+    statement = sqlglot.parse_one(
+        "SELECT (SELECT 500.0 / d.n) AS share "
+        "FROM (SELECT COUNT(*) AS n FROM budget) d",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+    statement = sqlglot.parse_one(
+        "SELECT (SELECT 500.0 / n) AS share FROM (SELECT COUNT(*) AS n FROM budget) d",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+
+
+def test_a_cte_may_read_a_later_declaration() -> None:
+    # SQLite resolves a CTE reference to a later declaration in the
+    # same WITH, in either order: d reads later's count, so the query
+    # divides by the count. A CTE still never sees itself — a
+    # self-reference stays unreadable rather than looping.
+    statement = sqlglot.parse_one(
+        "WITH d AS (SELECT 5.0 / n AS share FROM later), "
+        "later AS (SELECT COUNT(*) AS n FROM budget) SELECT share FROM d",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+    statement = sqlglot.parse_one(
+        "WITH r AS (SELECT 5.0 / n AS share FROM r) SELECT share FROM r",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == [None]
+    # A chain of forward references: a reads b, b reads c, and c is
+    # the count — every body sees the complete set of siblings, not
+    # just the ones declared before it. Mutual references still
+    # terminate: the walk's `seen` set and the depth cap, not a stale
+    # snapshot, are what stop them, and the ratio stays unreadable.
+    statement = sqlglot.parse_one(
+        "WITH a AS (SELECT 5.0 / n AS share FROM b), "
+        "b AS (SELECT n FROM c), "
+        "c AS (SELECT COUNT(*) AS n FROM budget) SELECT share FROM a",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+    statement = sqlglot.parse_one(
+        "WITH a AS (SELECT 5.0 / n AS share FROM b), "
+        "b AS (SELECT n FROM a) SELECT share FROM a",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == [None]
+
+
+def test_an_unread_cte_is_no_candidate_for_an_unqualified_column() -> None:
+    # The query reads n only from the derived table d, a count: the
+    # CTE u declares the same column over a sum but no branch reads
+    # it, so it must not make the denominator unknown. A CTE the
+    # query does read — bare, or under an alias — still counts, and
+    # two genuine row sources naming the column stay ambiguous.
+    statement = sqlglot.parse_one(
+        "WITH u AS (SELECT SUM(amount) AS n FROM budget) "
+        "SELECT 5.0 / n AS share FROM (SELECT COUNT(*) AS n FROM budget) d",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["count"]
+    statement = sqlglot.parse_one(
+        "WITH u AS (SELECT SUM(amount) AS n FROM budget) "
+        "SELECT 5.0 / n AS share FROM u AS d",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["sum"]
+    statement = sqlglot.parse_one(
+        "WITH u AS (SELECT SUM(amount) AS n FROM budget) "
+        "SELECT 5.0 / n AS share FROM u",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["sum"]
+    statement = sqlglot.parse_one(
+        "WITH u AS (SELECT SUM(amount) AS n FROM budget) "
+        "SELECT 5.0 / n AS share FROM u, (SELECT COUNT(*) AS n FROM budget) d",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == [None]
+    # A CTE read only through a JOIN is a row source all the same.
+    statement = sqlglot.parse_one(
+        "WITH u AS (SELECT SUM(amount) AS n FROM budget) "
+        "SELECT 5.0 / n AS share FROM (SELECT COUNT(*) AS m FROM budget) d "
+        "JOIN u ON 1 = 1",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["sum"]
+
+
 def test_a_consumer_alias_does_not_overwrite_a_cte_binding(
     monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
 ) -> None:
@@ -1852,6 +2018,53 @@ def test_a_mixed_formula_denominator_states_neither_basis() -> None:
     phrase = "divide(sum(amount), sum(amount) + count(*))"
     assert not evidence_conflict._phrase_states_basis(phrase, "count")
     assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+    # The same denominator with a trailing factor: the root is a
+    # multiplication, so the phrase does not parse to a denominator
+    # and falls back to text — but the fallback still names both
+    # aggregates, so it states neither basis either. The plain cases
+    # still classify through the fallback.
+    phrase = "divide(sum(amount), sum(amount) + count(*)) * 100"
+    assert evidence_conflict._text_denominator_fallback(phrase) == (
+        " sum(amount) + count(*)"
+    )
+    assert not evidence_conflict._phrase_states_basis(phrase, "count")
+    assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+    assert evidence_conflict._phrase_states_basis(
+        "divide(sum(amount), count(*)) * 100", "count"
+    )
+    assert evidence_conflict._phrase_states_basis(
+        "divide(sum(amount), sum(amount)) * 100", "sum"
+    )
+    # A column called "total" inside a COUNT states no sum: the
+    # fallback is read at its aggregate calls, as the parsed one is.
+    assert evidence_conflict._phrase_states_basis(
+        "divide(x, count(total)) * 100", "count"
+    )
+    assert not evidence_conflict._phrase_states_basis(
+        "divide(x, count(total)) * 100", "sum"
+    )
+    # A prose denominator the fallback cannot isolate: the whole phrase
+    # comes back, numerator included, so a SUM in the numerator must
+    # not speak for a denominator written in words — the whole phrase
+    # is read as prose, and its words name both bases, so it states
+    # neither.
+    assert not evidence_conflict._phrase_states_basis(
+        "sum(cost) divided by the number of events", "count"
+    )
+    assert not evidence_conflict._phrase_states_basis(
+        "sum(cost) divided by the number of events", "sum"
+    )
+    # A single-basis whole phrase still grounds: the calls are not
+    # read, but the words alone state count.
+    assert evidence_conflict._phrase_states_basis("count(event) per user", "count")
+    assert not evidence_conflict._phrase_states_basis("count(event) per user", "sum")
+    # A column called "total" inside a COUNT reads as a sum word in
+    # the whole-phrase prose reading, so the phrase states neither.
+    # Conservative: it drops a grounding, never invents one.
+    assert not evidence_conflict._phrase_states_basis(
+        "count(t.total) per user", "count"
+    )
+    assert not evidence_conflict._phrase_states_basis("count(t.total) per user", "sum")
     assert evidence_conflict._phrase_states_basis(
         "divide(sum(amount), count(*))", "count"
     )
