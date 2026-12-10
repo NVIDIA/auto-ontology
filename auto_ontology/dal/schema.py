@@ -475,6 +475,17 @@ class ConversationUploadStatus(StrEnum):
     DELETING = "deleting"
 
 
+class ConversationOrigin(StrEnum):
+    """How a transcript came to be in memory.
+
+    ``upload`` is a file someone uploaded. ``app`` is a chat asked in the app,
+    remembered once it went quiet and forgotten when the chat is deleted.
+    """
+
+    UPLOAD = "upload"
+    APP = "app"
+
+
 #: One row per transcript uploaded through the app, beside the turns it wrote.
 #:
 #: The turns themselves live in ``conversation`` and carry no record of how
@@ -524,11 +535,25 @@ conversation_upload = Table(
     # while it still ran is claimed again with a new one, so the first build
     # can neither keep the second's lease alive nor record its outcome.
     Column("build_claimed_at", DateTime(timezone=True), nullable=True),
+    # An app chat's row is kept in step with the chat by the ingestion
+    # service, so the page can say which rows a person put there.
+    Column(
+        "origin",
+        Text,
+        nullable=False,
+        server_default=text(f"'{ConversationOrigin.UPLOAD.value}'"),
+    ),
     CheckConstraint(
         "status IN ({})".format(
             ", ".join(f"'{status.value}'" for status in ConversationUploadStatus)
         ),
         name="status_value",
+    ),
+    CheckConstraint(
+        "origin IN ({})".format(
+            ", ".join(f"'{origin.value}'" for origin in ConversationOrigin)
+        ),
+        name="origin_value",
     ),
     UniqueConstraint(
         "database_id",

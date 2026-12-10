@@ -734,3 +734,24 @@ def test_a_row_deleted_between_the_conflict_and_the_lock_is_reserved_again(
 
     assert len(calls) == 2
     assert started.upload["file_name"] == "new.json"
+
+
+def test_an_upload_records_where_it_came_from(scope: str) -> None:
+    file = _start(scope, "c1")
+    chat = dal.start_upload(
+        database_name=scope,
+        conversation_id="app:c2",
+        file_name="Orders",
+        size_bytes=10,
+        uploaded_by=None,
+        replace=False,
+        origin="app",
+    ).upload
+
+    assert (file["origin"], chat["origin"]) == ("upload", "app")
+    assert {
+        row["origin"] for row in dal.list_uploads() if row["database_name"] == scope
+    } == {
+        "upload",
+        "app",
+    }

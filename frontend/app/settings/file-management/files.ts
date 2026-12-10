@@ -9,7 +9,9 @@ export type FileSortField = 'name' | 'scope' | 'status' | 'size' | 'uploadedBy' 
 
 /** What an upload's uploader renders as; no account reads as the rest of the app's authors do. */
 export const uploaderName = (upload: ConversationUpload): string =>
-	upload.uploaded_by_user?.name || upload.uploaded_by_user?.email || 'Auto Generated';
+	upload.origin === 'app'
+		? 'App chat'
+		: upload.uploaded_by_user?.name || upload.uploaded_by_user?.email || 'Auto Generated';
 
 const MAX_SCOPE_CHARS = 63;
 

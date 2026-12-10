@@ -25,6 +25,8 @@ export type ConversationUpload = {
 	uploaded_at: string;
 	/** ISO 8601 of the last graph that finished building. */
 	graph_built_at: string | null;
+	/** A file someone uploaded, or a chat from the app the ingestion service remembered. */
+	origin: 'upload' | 'app';
 };
 
 /** What a delete removed. `scope_removed` when the upload was the last thing in its scope. */

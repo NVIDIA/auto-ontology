@@ -32,6 +32,7 @@ const AGENT_FLAGS: FeatureFlagKey[] = [
 	'visualization_enabled',
 	'kumo_prediction_enabled',
 	'conversation_verify_enabled',
+	'app_chat_memory_enabled',
 ];
 
 // Groups in the order their first flag appears in the registry. Semantic

@@ -46,7 +46,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.connectors.vault import has_secret
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.schema import ConversationUploadStatus
+from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.dal.scope_lock import wait_for_reset
 from auto_ontology.dal.session import store, write_transaction
 
@@ -116,6 +116,7 @@ _COLUMNS = (
     s.conversation_upload.c.graph_built_at,
     s.conversation_upload.c.build_heartbeat_at,
     s.conversation_upload.c.build_claimed_at,
+    s.conversation_upload.c.origin,
 )
 
 
@@ -209,6 +210,7 @@ def start_upload(
     size_bytes: int,
     uploaded_by: str | None,
     replace: bool,
+    origin: str = ConversationOrigin.UPLOAD.value,
 ) -> StartedUpload:
     """Reserve the transcript as ``ingesting``, creating its scope if it is new.
 
@@ -233,6 +235,7 @@ def start_upload(
         "graph_built_at": None,
         "build_heartbeat_at": None,
         "build_claimed_at": None,
+        "origin": origin,
     }
     for _ in range(_RESERVE_ATTEMPTS):
         with write_transaction():

@@ -329,6 +329,26 @@ def test_data_scheduler_partial_failure_is_reported_as_such(
     assert "1 of 2 connection(s) succeeded, 1 failed" in text
 
 
+def test_every_ingest_pass_calls_back_when_it_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.ingestion_service.data_scheduler as mod
+
+    finished: list[bool] = []
+    scheduler = DataScheduler(on_finished=lambda: finished.append(True))
+    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: None)
+    asyncio.run(scheduler._run_once())
+
+    def _no_catalog() -> list[Any]:
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(mod, "get_connectors", _no_catalog)
+    with pytest.raises(RuntimeError):
+        asyncio.run(scheduler._run_once())
+
+    assert finished == [True, True]
+
+
 # --------------------------------------------------------------------------
 # Tagging rules, at the end of an ingest pass
 # --------------------------------------------------------------------------

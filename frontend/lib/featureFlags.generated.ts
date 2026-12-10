@@ -24,6 +24,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	visualization_enabled: true,
 	kumo_prediction_enabled: false,
 	conversation_verify_enabled: false,
+	app_chat_memory_enabled: false,
 };
 
 export type FeatureFlagKey = keyof typeof FEATURE_FLAG_DEFAULTS;
@@ -133,9 +134,15 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		description: "Predictive questions via KumoRFM.",
 	},
 	conversation_verify_enabled: {
-		name: "Verify Conversation Memory",
+		name: "Fact-check Conversation Memory",
 		group: "Retrieval",
 		category: "Conversations - population",
-		description: "Double-checks memory built from past conversations against the original turns. Slower builds.",
+		description: "Checks each fact in conversation memory against the turns it came from and drops the ones they contradict. Applies to uploads and app chats; builds take longer.",
+	},
+	app_chat_memory_enabled: {
+		name: "Learn from App Chats",
+		group: "Retrieval",
+		category: "Conversations - population",
+		description: "Turns app chats into conversation memory for their database once a chat has had no new answers for 30 minutes. Deleting a chat removes its memory.",
 	},
 };

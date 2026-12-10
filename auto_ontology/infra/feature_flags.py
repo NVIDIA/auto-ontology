@@ -150,6 +150,11 @@ PII_DETECTION_ENABLED_KEY = "pii_detection_enabled"
 # not ask for.
 CONVERSATION_VERIFY_ENABLED_KEY = "conversation_verify_enabled"
 
+# Whether the ingestion service remembers chats asked in the app, scoped by the
+# database that answered them. Opt-in: what users asked becomes memory every
+# later chat of that database can recall, which an admin should choose.
+APP_CHAT_MEMORY_ENABLED_KEY = "app_chat_memory_enabled"
+
 # Written by the SQL Query Timeout field on Settings > Management: how long
 # a statement the text-to-SQL agent issues may run before it is cancelled. An
 # instance without the frontend never writes the row and gets the default.

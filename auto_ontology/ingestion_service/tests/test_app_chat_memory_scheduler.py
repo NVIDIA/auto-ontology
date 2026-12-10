@@ -1,0 +1,184 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for :mod:`auto_ontology.ingestion_service.app_chat_memory_scheduler`.
+
+The chats, the upload rows and the service calls are faked; what is tested is
+which chats a pass remembers, which rows it forgets, and what it leaves alone.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+
+from auto_ontology.conversations.model import Turn
+from auto_ontology.conversations.sources.app import AnsweredChat
+from auto_ontology.ingestion_service import app_chat_memory_scheduler as mod
+
+_NOW = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+_QUIET = _NOW - mod.IDLE - timedelta(minutes=1)
+
+
+def _chat(cid: str, *, at: datetime = _QUIET, db: str = "sales") -> AnsweredChat:
+    return AnsweredChat(f"app:{cid}", db, f"chat {cid}", at)
+
+
+def _row(cid: str, *, at: datetime, db: str = "sales") -> dict[str, Any]:
+    return {
+        "id": f"row-{cid}",
+        "database_name": db,
+        "conversation_id": f"app:{cid}",
+        "uploaded_at": at,
+        "origin": "app",
+    }
+
+
+class _World:
+    def __init__(
+        self,
+        chats: list[AnsweredChat],
+        rows: list[dict[str, Any]] = (),  # type: ignore[assignment]
+        *,
+        catalog: tuple[str, ...] = ("Sales",),
+        failing: tuple[str, ...] = (),
+    ) -> None:
+        self.chats = chats
+        self.rows = list(rows)
+        self.catalog = catalog
+        self.failing = failing
+        self.remembered: list[tuple[str, str, str, int]] = []
+        self.forgotten: list[str] = []
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(mod, "list_answered_chats", lambda: self.chats)
+        monkeypatch.setattr(mod.uploads_dal, "list_uploads", lambda: self.rows)
+        monkeypatch.setattr(mod.uploads_dal, "find_database_name", self.find)
+        monkeypatch.setattr(
+            mod.AppChatSource, "get_turns", lambda source, cid: self.turns(source, cid)
+        )
+        monkeypatch.setattr(mod.uploads_service, "remember_conversation", self.remember)
+        monkeypatch.setattr(
+            mod.uploads_service, "delete_conversation_upload", self.forget
+        )
+
+    def find(self, name: str) -> str | None:
+        return next((db for db in self.catalog if db.lower() == name.lower()), None)
+
+    def turns(self, _source: Any, conversation_id: str) -> list[Turn]:
+        return [Turn(question=f"q {conversation_id}", answer="a", index=0)]
+
+    def remember(self, turns: list[Turn], **kw: Any) -> dict[str, Any]:
+        if kw["transcript"] in self.failing:
+            raise RuntimeError("embedding endpoint down")
+        assert kw["origin"] == "app"
+        self.remembered.append((kw["scope"], kw["transcript"], kw["label"], len(turns)))
+        return {}
+
+    def forget(self, upload_id: str) -> None:
+        self.forgotten.append(upload_id)
+
+
+def _sync() -> mod.SyncResult:
+    return mod.sync_app_chat_memory(now=_NOW)
+
+
+def test_a_quiet_chat_is_remembered_under_the_catalog_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("c1")])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult(remembered=1)
+    assert world.remembered == [("Sales", "app:c1", "chat c1", 1)]
+
+
+def test_a_chat_still_going_is_left_until_it_is_quiet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("c1", at=_NOW - timedelta(minutes=1))])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
+    assert world.remembered == []
+
+
+def test_a_chat_remembered_since_its_last_answer_is_not_written_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("c1")], [_row("c1", at=_QUIET + timedelta(seconds=1))])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
+
+
+def test_a_chat_with_answers_after_its_memory_is_written_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("c1")], [_row("c1", at=_QUIET - timedelta(hours=1))])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult(remembered=1)
+
+
+def test_a_deleted_chat_is_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = _World([], [_row("gone", at=_QUIET)])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult(forgotten=1)
+    assert world.forgotten == ["row-gone"]
+
+
+def test_uploaded_files_are_never_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = _World([], [{**_row("file", at=_QUIET), "origin": "upload"}])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
+    assert world.forgotten == []
+
+
+def test_a_database_no_longer_in_the_catalog_is_not_brought_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("c1", db="dropped")])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
+
+
+def test_a_chat_that_fails_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("c1"), _chat("c2")], failing=("app:c1",))
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult(remembered=1, failed=1)
+    assert [entry[1] for entry in world.remembered] == ["app:c2"]
+
+
+def test_nothing_runs_while_the_flag_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(
+        mod, "sync_app_chat_memory", lambda **_k: pytest.fail("synced while off")
+    )
+
+    asyncio.run(mod.AppChatMemoryScheduler()._run_once())
+
+
+def test_remembering_a_chat_starts_its_graph_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    triggered: list[bool] = []
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda _key: True)
+    monkeypatch.setattr(
+        mod, "sync_app_chat_memory", lambda **_k: mod.SyncResult(remembered=2)
+    )
+
+    scheduler = mod.AppChatMemoryScheduler(on_remembered=lambda: triggered.append(True))
+    asyncio.run(scheduler._run_once())
+
+    assert triggered == [True]

@@ -1,0 +1,162 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Keeps the memory of chats asked in the app in step with the chats.
+
+Off unless ``app_chat_memory_enabled`` is on. Each pass reads which chats have
+answers and from which database (:func:`list_answered_chats`), and brings the
+``conversation_upload`` rows of origin ``app`` level with them:
+
+* A chat with answers newer than its row is written again, whole, as an upload
+  replacing itself -- once it has been quiet for :data:`IDLE`. A chat has no end
+  the app is told of, and rebuilding the graph after every answer would repeat
+  minutes of model calls for one more turn.
+* A row whose chat no longer has answers from that database -- the chat was
+  deleted -- is deleted, turns, graph and vectors.
+
+The graph is built by :class:`ConversationGraphScheduler` from the rows this
+leaves ``ingested``, as an upload's is. Nothing is kept here between passes:
+what is remembered is the rows, so a pass that dies part way is finished by
+the next one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from auto_ontology.conversations.sources.app import (
+    AppChatSource,
+    list_answered_chats,
+)
+from auto_ontology.dal import conversation_uploads as uploads_dal
+from auto_ontology.dal.schema import ConversationOrigin
+from auto_ontology.infra.feature_flags import (
+    APP_CHAT_MEMORY_ENABLED_KEY,
+    is_flag_enabled,
+)
+from auto_ontology.ingestion_service.scheduler import IntervalScheduler
+from auto_ontology.server.conversation_uploads import service as uploads_service
+
+logger = logging.getLogger(__name__)
+
+#: How long a chat has had no new answer before it is remembered.
+IDLE = timedelta(minutes=int(os.environ.get("APP_CHAT_MEMORY_IDLE_MINUTES", "30")))
+
+#: How often a pass runs. A deleted chat is forgotten within this.
+SYNC_INTERVAL = timedelta(minutes=10)
+
+_APP = ConversationOrigin.APP.value
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    remembered: int = 0
+    forgotten: int = 0
+    failed: int = 0
+
+
+def _key(database_name: str, conversation_id: str) -> tuple[str, str]:
+    # The catalog matches database names ignoring case, as chat does.
+    return database_name.lower(), conversation_id
+
+
+def sync_app_chat_memory(
+    *, now: datetime | None = None, idle: timedelta = IDLE
+) -> SyncResult:
+    """Remember the quiet chats with new answers and forget the deleted ones."""
+    now = now or datetime.now(timezone.utc)
+    chats = list_answered_chats()
+    rows = {
+        _key(row["database_name"], row["conversation_id"]): row
+        for row in uploads_dal.list_uploads()
+        if row["origin"] == _APP
+    }
+    remembered = forgotten = failed = 0
+
+    for chat in chats:
+        if chat.last_answer_at > now - idle:
+            continue
+        row = rows.get(_key(chat.database_name, chat.conversation_id))
+        if row is not None and row["uploaded_at"] >= chat.last_answer_at:
+            continue
+        # Only a database the catalog still has: the memory is not a reason to
+        # bring back one that was removed.
+        scope = uploads_dal.find_database_name(chat.database_name)
+        if scope is None:
+            continue
+        try:
+            turns = AppChatSource(chat.database_name).get_turns(chat.conversation_id)
+            if not turns:
+                continue
+            uploads_service.remember_conversation(
+                turns,
+                scope=scope,
+                transcript=chat.conversation_id,
+                label=chat.title or "Untitled chat",
+                origin=_APP,
+            )
+            remembered += 1
+        except Exception:
+            # Left for the next pass: an ingest that failed leaves no row, and
+            # one refused while the graph builds is still behind the chat.
+            logger.warning(
+                "app-chat-memory: could not remember %s in %s",
+                chat.conversation_id,
+                chat.database_name,
+                exc_info=True,
+            )
+            failed += 1
+
+    present = {_key(chat.database_name, chat.conversation_id) for chat in chats}
+    for key, row in rows.items():
+        if key in present:
+            continue
+        try:
+            uploads_service.delete_conversation_upload(str(row["id"]))
+            forgotten += 1
+        except Exception:
+            logger.warning(
+                "app-chat-memory: could not forget %s in %s",
+                row["conversation_id"],
+                row["database_name"],
+                exc_info=True,
+            )
+            failed += 1
+
+    return SyncResult(remembered=remembered, forgotten=forgotten, failed=failed)
+
+
+class AppChatMemoryScheduler(IntervalScheduler):
+    """Runs :func:`sync_app_chat_memory` while the feature is on."""
+
+    name = "app-chat-memory"
+
+    def __init__(
+        self,
+        interval: timedelta = SYNC_INTERVAL,
+        *,
+        on_remembered: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(interval)
+        self._on_remembered = on_remembered
+
+    async def _run_once(self) -> None:
+        if not await asyncio.to_thread(is_flag_enabled, APP_CHAT_MEMORY_ENABLED_KEY):
+            return
+        result = await asyncio.to_thread(sync_app_chat_memory)
+        if result.remembered and self._on_remembered is not None:
+            self._on_remembered()
+        if result.remembered or result.forgotten or result.failed:
+            logger.info(
+                "%s: %d chat(s) remembered, %d forgotten, %d failed",
+                self.name,
+                result.remembered,
+                result.forgotten,
+                result.failed,
+            )

@@ -16,6 +16,9 @@ background schedulers via the app lifespan:
 * :class:`ConversationGraphScheduler` — builds the graphs of uploaded
   conversations, one at a time, triggerable via
   ``POST /conversations/graph/build``.
+* :class:`AppChatMemoryScheduler` — remembers the app's quiet chats and
+  forgets deleted ones, when ``app_chat_memory_enabled`` is on. Runs every
+  10 minutes and after every :class:`DataScheduler` pass.
 
 Each runs once at startup, then every 24h measured from the previous run —
 independent of how long each run takes. Connections are reloaded from the
@@ -41,6 +44,9 @@ load_env()
 
 from auto_ontology.dal.schema_version import require_current_schema  # noqa: E402
 from auto_ontology.infra.feature_flags import is_flag_enabled  # noqa: E402
+from auto_ontology.ingestion_service.app_chat_memory_scheduler import (  # noqa: E402
+    AppChatMemoryScheduler,
+)
 from auto_ontology.ingestion_service.conversation_graph_scheduler import (  # noqa: E402
     ConversationGraphScheduler,
 )
@@ -64,7 +70,16 @@ async def lifespan(app: FastAPI):
     # uvicorn owns SIGINT/SIGTERM; each scheduler exposes a stop() that unwinds
     # its in-flight wait promptly on shutdown. Schedulers are stored on
     # app.state so the router can trigger them on demand.
-    data_scheduler = DataScheduler()
+    # Always on: it only builds what an upload asked for, and its startup pass
+    # is what takes back a build the previous process died during.
+    conversation_graph_scheduler = ConversationGraphScheduler()
+    app.state.conversation_graph_scheduler = conversation_graph_scheduler
+    # Always started, and idle while its flag is off: it reads the flag on
+    # every pass, so turning it on needs no restart. Each ingest also runs it.
+    app_chat_memory_scheduler = AppChatMemoryScheduler(
+        on_remembered=conversation_graph_scheduler.trigger
+    )
+    data_scheduler = DataScheduler(on_finished=app_chat_memory_scheduler.trigger)
     # Waits for the ingest scheduler's first pass before compiling (see
     # semantic_scheduler.py) so the two starting at the same moment on boot
     # can't race — otherwise the very first compile could run against a
@@ -72,13 +87,10 @@ async def lifespan(app: FastAPI):
     semantic_scheduler = SemanticScheduler(depends_on=data_scheduler)
     app.state.data_scheduler = data_scheduler
     app.state.semantic_scheduler = semantic_scheduler
-    # Always on: it only builds what an upload asked for, and its startup pass
-    # is what takes back a build the previous process died during.
-    conversation_graph_scheduler = ConversationGraphScheduler()
-    app.state.conversation_graph_scheduler = conversation_graph_scheduler
 
     data_scheduler.start()
     conversation_graph_scheduler.start()
+    app_chat_memory_scheduler.start()
     # Only start semantic compilation if it's enabled in settings. When a user
     # enables it later, the POST /semantic/compile trigger starts the scheduler
     # on demand, so no restart is needed.
@@ -95,6 +107,7 @@ async def lifespan(app: FastAPI):
     finally:
         await data_scheduler.stop()
         await semantic_scheduler.stop()
+        await app_chat_memory_scheduler.stop()
         await conversation_graph_scheduler.stop()
         logger.info("ingestion_service: shutting down")
 

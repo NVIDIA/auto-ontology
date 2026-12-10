@@ -45,8 +45,9 @@ const COLUMNS: TableColumn<ConversationAnalytics>[] = [
 	{
 		key: 'source',
 		header: 'Source',
-		width: 'w-24',
+		width: 'w-40',
 		nowrap: true,
+		truncate: true,
 		className: 'text-body uppercase',
 		cell: (row) => row.source ?? '—',
 		title: (row) => row.source ?? '',

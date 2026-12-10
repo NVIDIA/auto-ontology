@@ -556,7 +556,8 @@ class ConversationUpload(ApiModel):
     ``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already
     means turn search answers from it, and ``error`` says why a ``failed`` one
     stopped. ``uploaded_by`` is the uploader's user id from the gateway header,
-    null when the request carried none.
+    null when the request carried none. ``origin`` is ``upload`` for a file, or
+    ``app`` for a chat from the app remembered by the ingestion service.
     """
 
     id: str
@@ -572,6 +573,7 @@ class ConversationUpload(ApiModel):
     graph_built_at: datetime | None = None
     build_heartbeat_at: datetime | None = None
     build_claimed_at: datetime | None = None
+    origin: str = "upload"
 
 
 class DeletedConversationUpload(ApiModel):

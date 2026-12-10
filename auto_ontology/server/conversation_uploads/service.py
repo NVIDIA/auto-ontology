@@ -48,7 +48,7 @@ from auto_ontology.dal.conversation_uploads import (
     NotBuildableError,
     UploadConflictError,
 )
-from auto_ontology.dal.schema import ConversationUploadStatus
+from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.dal.scope_lock import share_scope
 from auto_ontology.server.ingestion import proxy as ingestion
 
@@ -296,6 +296,35 @@ def upload_conversation(
     return upload
 
 
+def remember_conversation(
+    turns: list[Turn],
+    *,
+    scope: str,
+    transcript: str,
+    label: str,
+    origin: str,
+) -> dict[str, Any]:
+    """Write a transcript the app produced itself, replacing the copy it had.
+
+    For an app chat, whose turns grow as it goes on: each call takes the whole
+    transcript again, and the graph is queued as an upload's is. Starting its
+    build is the caller's, which may be remembering several at once. Refused
+    as an upload would be while the transcript is being ingested, built or
+    deleted.
+    """
+    with share_scope(scope):
+        return _ingest(
+            turns,
+            scope=scope,
+            transcript=transcript,
+            file_name=label,
+            size_bytes=sum(len(turn.question) + len(turn.answer) for turn in turns),
+            uploaded_by=None,
+            replace=True,
+            origin=origin,
+        )
+
+
 def _ingest(
     turns: list[Turn],
     *,
@@ -305,6 +334,7 @@ def _ingest(
     size_bytes: int,
     uploaded_by: str | None,
     replace: bool,
+    origin: str = ConversationOrigin.UPLOAD.value,
 ) -> dict[str, Any]:
     try:
         started = uploads_dal.start_upload(
@@ -314,6 +344,7 @@ def _ingest(
             size_bytes=size_bytes,
             uploaded_by=uploaded_by,
             replace=replace,
+            origin=origin,
         )
     except UploadConflictError as exc:
         raise _conflict(exc) from exc

@@ -640,3 +640,29 @@ def test_every_collection_is_tried_and_a_failure_is_raised(
         "get_conversation_semantic_vdb",
         "get_one_hop_path_vdb",
     ]
+
+
+def test_an_app_chat_is_remembered_over_its_last_copy(
+    monkeypatch: pytest.MonkeyPatch, shared: list[str]
+) -> None:
+    store = _Store(exists=True)
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda *_a, **_k: 2)
+    turns = [
+        service.Turn(question="How many orders?", answer="12", index=0),
+        service.Turn(question="And last week?", answer="9", index=1),
+    ]
+
+    row = service.remember_conversation(
+        turns, scope="sales", transcript="app:c1", label="Orders", origin="app"
+    )
+
+    assert row["status"] == "ingested"
+    start = dict(store.calls)["start"]
+    assert (start["file_name"], start["origin"], start["uploaded_by"]) == (
+        "Orders",
+        "app",
+        None,
+    )
+    assert "trigger_build" not in store.names()
+    assert shared == ["sales", "/sales"]
