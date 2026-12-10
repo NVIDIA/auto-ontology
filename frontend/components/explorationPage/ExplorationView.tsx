@@ -675,7 +675,13 @@ export const ExplorationView = () => {
 	const mergeExpandedNodes = useCallback((newEntities: Map<string, ExpansionEntity>) => {
 		setExpandedNodesById((previous) => {
 			const next = new Map(previous);
-			newEntities.forEach((value, key) => next.set(key, value));
+			newEntities.forEach((value, key) => {
+				// A later expansion can re-emit an entity (e.g. a column re-emitting its
+				// table) without the tag ids an earlier one fetched; keep those so the
+				// tag filter doesn't start hiding the node.
+				const tagIds = value.tagIds ?? previous.get(key)?.tagIds;
+				next.set(key, tagIds === undefined ? value : { ...value, tagIds });
+			});
 			return next;
 		});
 	}, []);
