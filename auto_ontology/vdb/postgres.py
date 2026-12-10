@@ -294,6 +294,11 @@ class PostgresVDB:
     The metadata field ``database_name`` is promoted to a real column on the
     underlying table so it can be used as a filter for bulk deletes and
     similarity searches.
+
+    COPY writes use dedicated short-lived ``psycopg`` sessions rather than the
+    retrieval-side ``PGEngine`` pool. Each session closes when its write exits,
+    but concurrent writers can add connections outside that pool. Shared write
+    connection budgeting is tracked separately in #553 and #576.
     """
 
     # Tells upstream ``search_semantic_index`` to build per-query metadata
@@ -497,6 +502,10 @@ class PostgresVDB:
         With *upsert*, each row's id is derived from its metadata ``id``, so
         writing a record again replaces its vector rather than adding a copy
         beside it. Off by default: it relies on that ``id`` naming one row.
+
+        Duplicate metadata ids in one upsert batch use last-row-wins semantics.
+        The returned count is the number of rows written after deduplication,
+        so it can be smaller than the number of input records.
 
         All COPY chunks in one call share one transaction and commit together.
         A failure rolls back every row written by this call. Callers that need
