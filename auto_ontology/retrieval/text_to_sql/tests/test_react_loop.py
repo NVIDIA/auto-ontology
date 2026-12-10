@@ -630,6 +630,21 @@ def test_information_answers_still_need_a_response(ctx: ToolContext) -> None:
     assert observation == "Error: sql and response are both empty."
 
 
+def test_an_information_answer_must_not_be_a_placeholder(
+    ctx: ToolContext,
+) -> None:
+    # A stub draft is no answer at all: without SQL the response is
+    # the final answer, and nothing downstream would catch it — so it
+    # is refused here, as an empty one is, and the model can retry
+    # with real words.
+    observation, submission = loop.submit(_information_ctx(ctx), "", response="...")
+
+    assert submission is None
+    assert observation == (
+        "Error: response must be real content, not an ellipsis placeholder."
+    )
+
+
 def test_a_query_is_still_run_when_information_answers_are_allowed(
     ctx: ToolContext,
 ) -> None:
