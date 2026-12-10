@@ -97,11 +97,9 @@ def _parse_connection_string(
     """
     parsed = urlparse(connection_string)
     if parsed.scheme.split("+", 1)[0].lower() != "snowflake":
-        raise ValueError(f"Not a Snowflake URL: {connection_string}")
+        raise ValueError(f"Not a Snowflake URL (scheme {parsed.scheme!r})")
     if not parsed.hostname:
-        raise ValueError(
-            f"Invalid Snowflake connection string (missing account): {connection_string}"
-        )
+        raise ValueError("Invalid Snowflake connection string (missing account)")
 
     user = unquote(parsed.username or "")
     if not user:
