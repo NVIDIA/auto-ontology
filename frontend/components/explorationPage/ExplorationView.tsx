@@ -28,6 +28,7 @@ import { EmptyState } from '@/common/EmptyState';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { Icon, IconName } from '@/common/icons';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
+import { HighlightedMatch } from '@/common/HighlightedMatch';
 import { InputsSearch } from '@/common/InputsSearch';
 import {
 	ColumnAttributesModal,
@@ -2443,7 +2444,7 @@ export const ExplorationView = () => {
 				<div className="pointer-events-auto flex items-start gap-2">
 					<div className="relative w-[262px]">
 						<InputsSearch
-							className="h-10!"
+							className="h-10! shadow-menu"
 							value={search}
 							onChange={(next) => {
 								const wasPicked = pickedSearchNodeId != null;
@@ -2485,7 +2486,9 @@ export const ExplorationView = () => {
 												}
 												className="h-6 w-6 shrink-0"
 											/>
-											<span className="min-w-0 truncate">{node.name}</span>
+											<span className="min-w-0 truncate">
+												<HighlightedMatch text={node.name} query={search} />
+											</span>
 										</button>
 									</li>
 								))}
