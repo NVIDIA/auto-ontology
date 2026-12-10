@@ -89,7 +89,7 @@ const termFocusTrail = ({
 		href: `/terms?focus=${encodeURIComponent(focusId)}`,
 		icon: 'term',
 	};
-	if (sqlAttrId != null) return [term, { label: sqlAttrName ?? sqlAttrId, icon: 'attributes' }];
+	if (sqlAttrId != null) return [term, { label: sqlAttrName ?? sqlAttrId, icon: 'code-bracket' }];
 	if (colAttrId != null) return [term, { label: colAttrName ?? colAttrId, icon: 'attributes' }];
 	return [term];
 };
@@ -1156,7 +1156,7 @@ export const TermsView = () => {
 				header: {
 					header: {
 						title: attr.name,
-						icon: IconName.ChartLine,
+						icon: IconName.CodeBracket,
 						titleEditable: true,
 						certification: { certified: attr.certified, showLabel: true },
 						status: fieldStatus(attr.certified),
@@ -1176,7 +1176,7 @@ export const TermsView = () => {
 								{
 									id: 'name',
 									label: 'SQL Attribute',
-									icon: IconName.ChartLine,
+									icon: IconName.CodeBracket,
 									status: fieldStatus(attr.certified),
 								},
 							],
@@ -1311,6 +1311,7 @@ export const TermsView = () => {
 						type: ComposerSectionKind.DATA_TABLE,
 						id: 'column_attributes',
 						title: `Column Attributes (${termAttrs.length})`,
+						icon: IconName.Attributes,
 						rowIdKey: 'id',
 						layout: 'auto',
 						// Attributes are ordered by name or certification only.
@@ -1337,6 +1338,7 @@ export const TermsView = () => {
 						type: ComposerSectionKind.DATA_TABLE,
 						id: 'sql_attributes',
 						title: `SQL Attributes (${termSqlAttrs.length})`,
+						icon: IconName.CodeBracket,
 						rowIdKey: 'id',
 						layout: 'auto',
 						// Attributes are ordered by name or certification only.
@@ -1733,7 +1735,7 @@ export const TermsView = () => {
 										onClick={() => setCreateSqlAttrModalOpen(true)}
 										iconPosition="left"
 									>
-										<Icon name={IconName.Attributes} className="h-6 w-6" />
+										<Icon name={IconName.CodeBracket} className="h-6 w-6" />
 										Create New SQL Attribute
 									</Button>
 								) : null}
@@ -1779,7 +1781,7 @@ export const TermsView = () => {
 					open={createSqlAttrModalOpen}
 					onClose={handleCreateSqlAttrClose}
 					error={sqlAttrSubmitError}
-					icon={IconName.Attributes}
+					icon={IconName.CodeBracket}
 					title="Create New SQL Attribute"
 					submitLabel={sqlAttrSubmitting ? 'Creating…' : 'Create'}
 					onSubmit={handleCreateSqlAttr}

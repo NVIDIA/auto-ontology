@@ -25,6 +25,7 @@ export type CrumbIconName =
 	| 'column'
 	| 'tag'
 	| 'zone'
+	| 'groups'
 	| 'rules'
 	| 'semantic-input'
 	| 'connection'
@@ -34,6 +35,7 @@ export type CrumbIconName =
 	| 'import-export'
 	| 'user'
 	| 'attributes'
+	| 'code-bracket'
 	| 'term'
 	| 'key';
 
@@ -78,6 +80,7 @@ const ICON_CLASS: Record<CrumbIconName, string> = {
 	rules: 'size-6 [mask-image:url(/icons/rules.svg)]',
 	'semantic-input': 'size-6 [mask-image:url(/icons/semantic-input.svg)]',
 	connection: 'size-6 [mask-image:url(/icons/connection.svg)]',
+	groups: 'size-6 [mask-image:url(/icons/groups.svg)]',
 	users: 'size-6 [mask-image:url(/icons/users.svg)]',
 	sso: 'size-6 [mask-image:url(/icons/sso.svg)]',
 	theme: 'size-6 [mask-image:url(/icons/theme.svg)]',
@@ -86,6 +89,7 @@ const ICON_CLASS: Record<CrumbIconName, string> = {
 	user: 'size-6 [mask-image:url(/icons/user-role.svg)]',
 	term: 'size-6 [mask-image:url(/icons/term.svg)]',
 	attributes: 'size-6 [mask-image:url(/icons/attributes.svg)]',
+	'code-bracket': 'size-6 [mask-image:url(/icons/code-bracket.svg)]',
 	key: 'size-6 [mask-image:url(/icons/key.svg)] [mask-size:100%_100%]',
 };
 

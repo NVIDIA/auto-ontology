@@ -48,6 +48,8 @@ import DownloadSvg from './svg/download.svg';
 import UploadSvg from './svg/upload.svg';
 import FileSvg from './svg/file.svg';
 import CodeBracketSvg from './svg/code-bracket.svg';
+import AliasSvg from './svg/alias.svg';
+import DataObjectsSvg from './svg/data-objects.svg';
 import LightningSvg from './svg/lightning.svg';
 import DiscoverySvg from './svg/discovery.svg';
 import FilterSvg from './svg/filter.svg';
@@ -168,6 +170,8 @@ export enum IconName {
 	Upload = 'upload',
 	File = 'file',
 	CodeBracket = 'code-bracket',
+	Alias = 'alias',
+	DataObjects = 'data-objects',
 	Lightning = 'lightning',
 	Discovery = 'discovery',
 	Filter = 'filter',
@@ -305,6 +309,8 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Upload]: UploadSvg,
 	[IconName.File]: FileSvg,
 	[IconName.CodeBracket]: CodeBracketSvg,
+	[IconName.Alias]: AliasSvg,
+	[IconName.DataObjects]: DataObjectsSvg,
 	[IconName.Lightning]: LightningSvg,
 	[IconName.Discovery]: DiscoverySvg,
 	[IconName.Filter]: FilterSvg,

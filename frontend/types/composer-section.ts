@@ -94,6 +94,8 @@ export type ComposerDataTableSection = {
 	type: ComposerSectionKind.DATA_TABLE;
 	id: string;
 	title: string;
+	/** The card's title icon; the column icon when unset. */
+	icon?: IconName;
 	columns: ComposerDataTableColumn[];
 	rows: Record<string, string | string[]>[];
 	/** When set with `onDataTableRowClick`, rows become clickable using this field as id. */

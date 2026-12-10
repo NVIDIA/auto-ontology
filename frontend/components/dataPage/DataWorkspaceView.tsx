@@ -568,7 +568,7 @@ export function DataWorkspaceView() {
 				/>
 			}
 		>
-			<main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+			<main className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system">
 				{treeFocusId == null ? (
 					<DataConnectorCards databases={treeDatabases} owners={owners} />
 				) : focusedDatabase != null ? (

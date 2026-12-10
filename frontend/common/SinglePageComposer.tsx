@@ -310,7 +310,7 @@ const SortableCatalogTable = ({
 	return (
 		<CatalogCard
 			title={section.title}
-			icon={IconName.Column}
+			icon={section.icon ?? IconName.Column}
 			// Nothing to sort or certify in an empty table.
 			trailing={
 				section.rows.length === 0 ? undefined : (
@@ -405,7 +405,9 @@ const SideChipsCard = ({
 		<CatalogCard
 			title={`${section.title} (${chips.length})`}
 			icon={
-				section.type === ComposerSectionKind.ENTITY_CHIPS ? IconName.Table : IconName.Terms
+				section.type === ComposerSectionKind.ENTITY_CHIPS
+					? IconName.DataObjects
+					: IconName.Connection
 			}
 		>
 			<ul className="flex flex-wrap gap-2 p-3">
@@ -713,7 +715,13 @@ const EditableTagListCard = ({
 			<CatalogCard
 				id={section.id === 'sample_values' ? 'sample-values-section' : undefined}
 				title={section.title}
-				icon={section.id === 'sample_values' ? IconName.SampleValues : IconName.Tag}
+				icon={
+					section.id === 'sample_values'
+						? IconName.SampleValues
+						: section.id === 'synonyms'
+							? IconName.Alias
+							: IconName.Tag
+				}
 			>
 				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3 focus-within:ring-1 focus-within:ring-link">
 					<TagInput
@@ -1076,7 +1084,13 @@ function renderComposerSection(
 					<CatalogCard
 						id={section.id === 'sample_values' ? 'sample-values-section' : undefined}
 						title={section.title}
-						icon={section.id === 'sample_values' ? IconName.SampleValues : IconName.Tag}
+						icon={
+							section.id === 'sample_values'
+								? IconName.SampleValues
+								: section.id === 'synonyms'
+									? IconName.Alias
+									: IconName.Tag
+						}
 						info={section.editable !== true ? section.hint : undefined}
 					>
 						<div className="px-2 py-1.5 text-sm text-body">
