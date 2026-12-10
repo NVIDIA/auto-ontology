@@ -307,16 +307,13 @@ export const ExplorationView = () => {
 	}, [activeNodeId]);
 	const [hoveredNodePosition, setHoveredNodePosition] = useState<HoveredNode | null>(null);
 	const [selectedSemanticEdgeId, setSelectedSemanticEdgeId] = useState<string | null>(null);
-	// The real hop chain behind each currently-expanded connection (see
-	// `expandSemanticConnection`), keyed by edge id — fetched from
+	// The real hop chain behind each clicked Term↔Term line (see
+	// `loadSemanticLinkPath`), keyed by edge id — fetched from
 	// `explorationApi.getSemanticLinkPath`. A missing key means that edge's
-	// request is still in flight (`ConnectionDetails` in
-	// `ActiveExpansionCard.tsx` treats `undefined` the same as `null`,
-	// distinct from `[]`, an edge whose two terms genuinely share no path),
+	// request is still in flight (`RelationshipModal` treats `undefined` the
+	// same as `null`, distinct from `[]`, an edge whose two terms genuinely
+	// share no path),
 	// read via `activeSemanticConnectionEntity`'s `connectionHops` below.
-	// Kept as one map (rather than a single "current" value) so multiple
-	// connections can be expanded at once, each remembering its own hops —
-	// same rationale as `expandedNodesById` below for node expansions.
 	const [connectionHopsByEdgeId, setConnectionHopsByEdgeId] = useState<
 		Map<string, ExplorationLinkPathHopDto[]>
 	>(new Map());
@@ -376,11 +373,7 @@ export const ExplorationView = () => {
 	// grafted on by a Sql node's own expansion — see
 	// `expandSqlNode`/`collapseSqlNode`.
 	const expandedSqlIdsRef = useRef<Set<string>>(new Set());
-	// Mirrors `expandedSqlIdsRef` above, for semantic edges (Term↔Term
-	// "connections") whose real hop chain is currently grafted onto the
-	// graph — see `expandSemanticConnection`/`collapseSemanticConnection`.
-	const expandedConnectionIdsRef = useRef<Set<string>>(new Set());
-	// Tables/terms/schemas/columnAttributes/columns/connections double-clicked to
+	// Tables/terms/schemas/columnAttributes/columns double-clicked to
 	// collapse *while* their own expand fetch was still in flight —
 	// `controller.removeExpansion` has nothing to remove yet in that case
 	// (`addExpansion` hasn't run), so every `expandXNode` below checks this
@@ -551,22 +544,14 @@ export const ExplorationView = () => {
 		expandedColumnIdsRef,
 		expandedSqlAttributeIdsRef,
 		expandedSqlIdsRef,
-		expandedConnectionIdsRef,
 	]);
 
-	// Shared tail of every `collapseXNode`/`collapseSemanticConnection`
-	// below: drop `trackingId` from that kind's own expansion-tracking ref
-	// set, ask the controller to remove the graft, and — if it hasn't
-	// grafted anything yet because its `expandXNode` fetch is still in
-	// flight — flag it as pending instead so that fetch cancels itself
-	// rather than grafting nodes on right after this collapse. `graphId`
-	// defaults to `trackingId` for every caller except
-	// `collapseSemanticConnection`, whose graft lives under a derived
-	// origin id (see `linkPathOriginId`) rather than the raw edge id its
-	// own ref set is keyed by. Returns whether the graft was actually
-	// resolved (i.e. neither of the two guards above short-circuited it) —
-	// `collapseSemanticConnection` uses this to decide whether it's safe to
-	// drop this connection's own cached hops too.
+	// Shared tail of every `collapseXNode` below: drop `trackingId` from that
+	// kind's own expansion-tracking ref set, ask the controller to remove the
+	// graft, and — if it hasn't grafted anything yet because its `expandXNode`
+	// fetch is still in flight — flag it as pending instead so that fetch cancels
+	// itself rather than grafting nodes on right after this collapse. Returns
+	// whether the graft was actually resolved (i.e. neither guard short-circuited it).
 	const collapseExpansion = useCallback(
 		(expandedIdsRef: RefObject<Set<string>>, trackingId: string, graphId = trackingId) => {
 			const activeController = controllerRef.current;
@@ -596,7 +581,7 @@ export const ExplorationView = () => {
 		[],
 	);
 
-	// Shared tail of every `expandXNode`/`expandSemanticConnection` below:
+	// Shared tail of every `expandXNode` below:
 	// merges the entities it just fetched into `expandedNodesById` without
 	// touching any entity some other expansion already put there.
 	const mergeExpandedNodes = useCallback((newEntities: Map<string, ExpansionEntity>) => {
@@ -1268,7 +1253,7 @@ export const ExplorationView = () => {
 				: (detailsResponse.data?.foreign_key_column ?? null);
 			if (foreignKeyColumn != null) {
 				// Reuses the `column:${id}` node id `expandTableNode` gives every
-				// Column node (see `pathNodeGraphId`'s own comment above), so a
+				// Column node so a
 				// target column already grafted on by some other expansion is
 				// shared instead of duplicated.
 				const fkColumnNodeId = `column:${foreignKeyColumn.id}`;

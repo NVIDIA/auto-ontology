@@ -1368,7 +1368,7 @@ export const GraphCanvas = ({
 			// expansion first grafted this node would rip it out from under
 			// its own still-live children, orphaning them even though the
 			// node they're rooted on is still very much in active use. Never
-			// applies to a virtual origin like `LINK_PATH_ORIGIN_ID` (no real
+			// applies to a virtual origin (no real
 			// node exists for it) or a base-graph origin (already exempt from
 			// `nodeRefCount` entirely). Released in `removeExpansion` below.
 			if (origin != null && !baseNodeIds.has(originNodeId)) {
