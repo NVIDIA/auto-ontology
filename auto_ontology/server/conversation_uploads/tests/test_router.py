@@ -215,6 +215,59 @@ def test_a_delete_that_cannot_happen_yet_says_why(
     assert response.json()["detail"] == str(error)
 
 
+def _rebuild(client: TestClient, user: str = "admin-1"):
+    return client.post(
+        "/api/conversation-uploads/u1/rebuild", headers={_USER_HEADER: user}
+    )
+
+
+def test_a_rebuild_is_accepted_and_returns_the_queued_upload(
+    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queued = {**UPLOAD, "status": "ingested"}
+    monkeypatch.setattr(service, "rebuild_conversation_graph", lambda _id: queued)
+
+    response = _rebuild(client)
+
+    assert response.status_code == 202
+    assert response.json()["data"]["status"] == "ingested"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        (service.UploadInProgressError("scope", "c1"), 409),
+        (service.NotBuildableError("no ingested turns"), 409),
+        (None, 404),
+    ],
+)
+def test_a_rebuild_that_cannot_happen_says_why(
+    client: TestClient,
+    role: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: Exception | None,
+    status: int,
+) -> None:
+    monkeypatch.setattr(
+        service,
+        "rebuild_conversation_graph",
+        MagicMock(side_effect=outcome) if outcome else MagicMock(return_value=None),
+    )
+
+    assert _rebuild(client).status_code == status
+
+
+def test_a_viewer_cannot_rebuild(
+    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    role[0] = "viewer"
+    rebuild = MagicMock()
+    monkeypatch.setattr(service, "rebuild_conversation_graph", rebuild)
+
+    assert _rebuild(client, "viewer-1").status_code == 403
+    rebuild.assert_not_called()
+
+
 def test_deleting_a_missing_upload_is_404(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

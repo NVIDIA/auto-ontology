@@ -43,13 +43,13 @@ _READ = EditSubject(permission="conversationUpload:read", owner_id=None)
         409: {
             "description": (
                 "The conversation exists and replace was not set, it is still "
-                "being ingested or deleted, or it was replaced, deleted or reset "
-                "while this upload ingested"
+                "being ingested, built or deleted, or it was replaced, deleted or "
+                "reset while this upload ingested"
             )
         },
         413: {"description": "The file is larger than the upload limit"},
         422: {"description": "The file is not a readable transcript"},
-        502: {"description": "The upload was recorded and its ingest failed"},
+        502: {"description": "Ingesting failed and the upload was not kept"},
     },
 )
 def upload_conversation(
@@ -77,6 +77,8 @@ def upload_conversation(
     ``{"messages": [...]}`` / ``[...]`` list, where each message has ``role``
     and ``content``. Returns once every turn is written and embedded, with the
     upload in status ``ingested``; turn search answers from it from then on.
+    Its graph is then built in the background, through ``building`` to
+    ``ready``, or ``failed`` with the error.
     """
     enforce_edit(request, _MANAGE)
     raw = file.file.read(service.MAX_UPLOAD_BYTES + 1)
@@ -129,12 +131,46 @@ def get_conversation_upload(request: Request, upload_id: str) -> dict[str, Any]:
     return {"data": upload}
 
 
+@router.post(
+    "/conversation-uploads/{upload_id}/rebuild",
+    status_code=202,
+    response_model=ConversationUploadResponse,
+    responses={
+        404: {"description": "No such upload"},
+        409: {
+            "description": (
+                "The conversation is still being processed, or has no ingested "
+                "turns to build from"
+            )
+        },
+    },
+)
+def rebuild_conversation_graph(request: Request, upload_id: str) -> dict[str, Any]:
+    """Build an uploaded conversation's graph again, in the background.
+
+    For a build that failed, or a graph to refresh. Returns the upload back in
+    status ``ingested``, waiting for its build; one already waiting is
+    returned as it is. An upload whose ingest failed has no turns to build
+    from and must be uploaded again.
+    """
+    enforce_edit(request, _MANAGE)
+    try:
+        upload = service.rebuild_conversation_graph(upload_id)
+    except (service.UploadInProgressError, service.NotBuildableError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if upload is None:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    return {"data": upload}
+
+
 @router.delete(
     "/conversation-uploads/{upload_id}",
     response_model=DeletedConversationUploadResponse,
     responses={
         404: {"description": "No such upload"},
-        409: {"description": "The conversation is still being ingested or deleted"},
+        409: {
+            "description": "The conversation is still being ingested, built or deleted"
+        },
         502: {"description": "Its vectors could not be cleared; the upload is kept"},
     },
 )

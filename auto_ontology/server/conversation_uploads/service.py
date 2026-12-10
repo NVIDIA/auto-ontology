@@ -21,6 +21,9 @@ are skipped there.
 what chat searches them from. A name that matches an existing database,
 ignoring case, attaches to it; anything else becomes a new scope named by the
 same rule a conversation id is. With no name given, the file's name is used.
+
+**The graph** is built after the upload returns, by the ingestion service: an
+``ingested`` upload is waiting for it, and the service is nudged to start.
 """
 
 from __future__ import annotations
@@ -40,8 +43,14 @@ from auto_ontology.conversations import (
     turns_from_sessions,
 )
 from auto_ontology.dal import conversation_uploads as uploads_dal
-from auto_ontology.dal.conversation_uploads import DeletedUpload, UploadConflictError
+from auto_ontology.dal.conversation_uploads import (
+    DeletedUpload,
+    NotBuildableError,
+    UploadConflictError,
+)
+from auto_ontology.dal.schema import ConversationUploadStatus
 from auto_ontology.dal.scope_lock import share_scope
+from auto_ontology.server.ingestion import proxy as ingestion
 
 logger = logging.getLogger(__name__)
 
@@ -50,12 +59,14 @@ __all__ = [
     "ConversationExistsError",
     "IngestFailedError",
     "InvalidUploadError",
+    "NotBuildableError",
     "UploadInProgressError",
     "UploadLostError",
     "VectorCleanupError",
     "delete_conversation_upload",
     "name_from",
     "parse_transcript",
+    "rebuild_conversation_graph",
     "resolve_conversation_id",
     "resolve_scope",
     "upload_conversation",
@@ -93,14 +104,15 @@ class ConversationExistsError(Exception):
 
 
 class UploadInProgressError(Exception):
-    """The transcript is being ingested or deleted, so it cannot be taken."""
+    """The transcript is being ingested, built or deleted, so it cannot be taken."""
 
     def __init__(self, database_name: str, conversation_id: str) -> None:
         self.database_name = database_name
         self.conversation_id = conversation_id
         super().__init__(
             f"Conversation {conversation_id!r} in {database_name!r} is still "
-            "being ingested or deleted. Try again once it has finished."
+            "being ingested, having its graph built, or deleted. Try again once "
+            "it has finished."
         )
 
 
@@ -255,9 +267,10 @@ def upload_conversation(
     """Parse, record, and ingest one transcript. Returns the upload row.
 
     Everything that can be refused is refused before anything is written, so a
-    rejected file leaves no row and no scope behind. Once the row exists a
-    failure is recorded on it rather than unwinding it: the turns may be part
-    written, and a row saying so is what lets the upload be retried or deleted.
+    rejected file leaves no row and no scope behind. A failed ingest is undone
+    the same way: its turns, vectors and row are deleted, and the error is told
+    to the uploader only. The row is kept, as failed, only when that cleanup
+    fails -- it is the record of what is left to delete.
 
     Done means every turn with text has its vector. The embedder records a
     failed batch and carries on, so an ingest can return with turns written
@@ -270,7 +283,7 @@ def upload_conversation(
     scope = resolve_scope(database_name, file_name)
     transcript = resolve_conversation_id(conversation_id, file_name)
     with share_scope(scope):
-        return _ingest(
+        upload = _ingest(
             turns,
             scope=scope,
             transcript=transcript,
@@ -279,6 +292,8 @@ def upload_conversation(
             uploaded_by=uploaded_by,
             replace=replace,
         )
+    ingestion.trigger_conversation_graph_build()
+    return upload
 
 
 def _ingest(
@@ -323,13 +338,46 @@ def _ingest(
             "Ingesting uploaded conversation %s into %s failed", transcript, scope
         )
         error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
-        raise IngestFailedError(
-            uploads_dal.fail_upload(upload, error=error) or upload
-        ) from exc
+        failed = uploads_dal.fail_upload(upload, error=error)
+        if failed is None:
+            # Another attempt has the row now: what it describes is not ours.
+            status = ConversationUploadStatus.FAILED.value
+            raise IngestFailedError(
+                {**upload, "status": status, "error": error}
+            ) from exc
+        _discard(failed)
+        raise IngestFailedError(failed) from exc
     finished = uploads_dal.finish_ingest(upload, turns=len(turns))
     if finished is None:
         raise UploadLostError(scope, transcript)
     return finished
+
+
+def _discard(upload: Mapping[str, Any]) -> None:
+    """Delete what a failed ingest wrote; on failure the failed row stays listed."""
+    try:
+        delete_conversation_upload(str(upload["id"]), attempt=upload)
+    except Exception:
+        logger.exception(
+            "Could not clear the failed upload %s/%s; it is kept so it can be deleted",
+            upload.get("database_name"),
+            upload.get("conversation_id"),
+        )
+
+
+def rebuild_conversation_graph(upload_id: str) -> dict[str, Any] | None:
+    """Queue an upload's graph to be built again. ``None`` when there is no such upload.
+
+    For a build that failed, or a graph built under settings since changed.
+    The turns are not touched: they are what the build reads.
+    """
+    try:
+        upload = uploads_dal.request_rebuild(upload_id)
+    except UploadConflictError as exc:
+        raise _conflict(exc) from exc
+    if upload is not None:
+        ingestion.trigger_conversation_graph_build()
+    return upload
 
 
 def _forget_graph(database_name: str, conversation_id: str) -> None:
@@ -349,27 +397,33 @@ def _forget_graph(database_name: str, conversation_id: str) -> None:
     )
 
 
-def delete_conversation_upload(upload_id: str) -> DeletedUpload | None:
+def delete_conversation_upload(
+    upload_id: str, *, attempt: Mapping[str, Any] | None = None
+) -> DeletedUpload | None:
     """Delete an upload, its turns, its graph and their vectors.
+
+    With *attempt*, only while the row is still that attempt: ``None`` once a
+    later one, such as a replace, has taken it.
 
     The row is held first, so a replace cannot take it between the vectors and
     the rows and lose its own vectors to this delete, and the scope is shared
     throughout, so a reset cannot remove the row and let a new upload's vectors
     be the ones cleared. Vectors next. Clearing them twice is harmless, so a
-    delete that fails part way marks the upload failed and is retried by
-    deleting again -- which needs the upload row, the only record of which
-    transcript the vectors belong to, to still be there.
+    delete that fails part way leaves the upload ``deleting`` with its error,
+    never rebuilt from what is left, and is retried by deleting again -- which
+    needs the upload row, the only record of which transcript the vectors
+    belong to, to still be there.
     """
     upload = uploads_dal.get_upload(upload_id)
     if upload is None:
         return None
     with share_scope(upload["database_name"]):
-        return _delete(upload_id)
+        return _delete(upload_id, attempt)
 
 
-def _delete(upload_id: str) -> DeletedUpload | None:
+def _delete(upload_id: str, attempt: Mapping[str, Any] | None) -> DeletedUpload | None:
     try:
-        held = uploads_dal.hold_for_delete(upload_id)
+        held = uploads_dal.hold_for_delete(upload_id, attempt=attempt)
     except UploadConflictError as exc:
         raise _conflict(exc) from exc
     if held is None:
@@ -379,7 +433,7 @@ def _delete(upload_id: str) -> DeletedUpload | None:
             held["database_name"], held["conversation_id"], include_turns=True
         )
     except VectorCleanupError as exc:
-        uploads_dal.fail_upload(held, error=str(exc)[:_MAX_ERROR_CHARS])
+        uploads_dal.fail_delete(held, error=str(exc)[:_MAX_ERROR_CHARS])
         raise
     deleted = uploads_dal.delete_upload(held)
     if deleted is None:

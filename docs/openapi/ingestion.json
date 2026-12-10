@@ -116,6 +116,25 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/conversations/graph/build": {
+      "post": {
+        "description": "Build the graphs of uploaded conversations that are waiting for one.\n\nThe waiting builds are read from the store, so this only says \"look now\":\na pass already running picks new ones up before it ends.",
+        "operationId": "conversation_graph_build_conversations_graph_build_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Conversation Graph Build"
+      }
+    },
     "/ingest": {
       "post": {
         "description": "Trigger a non-blocking ingest for a single connection.",

@@ -13,6 +13,9 @@ background schedulers via the app lifespan:
   ``POST /semantic/compile``. Its first pass waits for
   :class:`DataScheduler`'s first pass to finish (see ``semantic_scheduler.py``)
   so the two, which both start at the same moment on boot, can't race.
+* :class:`ConversationGraphScheduler` — builds the graphs of uploaded
+  conversations, one at a time, triggerable via
+  ``POST /conversations/graph/build``.
 
 Each runs once at startup, then every 24h measured from the previous run —
 independent of how long each run takes. Connections are reloaded from the
@@ -38,6 +41,9 @@ load_env()
 
 from auto_ontology.dal.schema_version import require_current_schema  # noqa: E402
 from auto_ontology.infra.feature_flags import is_flag_enabled  # noqa: E402
+from auto_ontology.ingestion_service.conversation_graph_scheduler import (  # noqa: E402
+    ConversationGraphScheduler,
+)
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler  # noqa: E402
 from auto_ontology.ingestion_service.router import router  # noqa: E402
 from auto_ontology.ingestion_service.semantic_scheduler import SemanticScheduler  # noqa: E402
@@ -66,8 +72,13 @@ async def lifespan(app: FastAPI):
     semantic_scheduler = SemanticScheduler(depends_on=data_scheduler)
     app.state.data_scheduler = data_scheduler
     app.state.semantic_scheduler = semantic_scheduler
+    # Always on: it only builds what an upload asked for, and its startup pass
+    # is what takes back a build the previous process died during.
+    conversation_graph_scheduler = ConversationGraphScheduler()
+    app.state.conversation_graph_scheduler = conversation_graph_scheduler
 
     data_scheduler.start()
+    conversation_graph_scheduler.start()
     # Only start semantic compilation if it's enabled in settings. When a user
     # enables it later, the POST /semantic/compile trigger starts the scheduler
     # on demand, so no restart is needed.
@@ -84,6 +95,7 @@ async def lifespan(app: FastAPI):
     finally:
         await data_scheduler.stop()
         await semantic_scheduler.stop()
+        await conversation_graph_scheduler.stop()
         logger.info("ingestion_service: shutting down")
 
 
@@ -105,6 +117,18 @@ def main() -> None:
         port=int(os.environ.get("INGESTION_PORT", "3002")),
         log_config=None,
     )
+    graphs = getattr(app.state, "conversation_graph_scheduler", None)
+    if graphs is not None and graphs.builds_running:
+        # The interpreter joins every thread before it exits, a build's and its
+        # pool's alike, which would hold the restart for the rest of the build.
+        # Its lease lapses once this process is gone, and the next one builds it
+        # again.
+        logger.info(
+            "ingestion_service: exiting without %d graph build(s) in flight",
+            graphs.builds_running,
+        )
+        logging.shutdown()
+        os._exit(0)
 
 
 if __name__ == "__main__":

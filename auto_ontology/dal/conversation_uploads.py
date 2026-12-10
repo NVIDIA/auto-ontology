@@ -17,14 +17,20 @@ as an empty database in every picker.
 
 **One attempt at a time.** The upload row is the reservation: starting an
 upload takes it under a row lock, and so does starting a delete, which holds
-it as ``deleting`` while the vectors are cleared. A transcript held either way
-cannot be replaced or deleted. Its start time is the attempt's identity, so an
-attempt that outlived its lease and was taken over cannot write its outcome
-onto the row that replaced it.
+it as ``deleting`` while the vectors are cleared. A transcript held either way,
+or having its graph built, cannot be replaced or deleted. Its start time is the
+attempt's identity, so an attempt that outlived its lease and was taken over
+cannot write its outcome onto the row that replaced it.
 
 Reserving and recording an outcome both wait out a reset of the scope
 (:mod:`auto_ontology.dal.scope_lock`), so an upload is never marked ingested
 with vectors a reset is about to delete.
+
+**The graph build's queue** is the table itself: an ``ingested`` row is
+waiting for its graph. The worker claims one at a time and keeps a heartbeat
+on it while it builds, so a build left by a process that died is claimed
+again once the heartbeat is :data:`BUILD_LEASE` old -- nothing about the queue
+lives only in memory.
 """
 
 from __future__ import annotations
@@ -47,20 +53,28 @@ from auto_ontology.dal.session import store, write_transaction
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "BUILD_LEASE",
     "DELETE_LEASE",
     "INGEST_LEASE",
     "DeletedUpload",
+    "NotBuildableError",
     "StartedUpload",
     "UploadConflictError",
+    "claim_next_build",
     "delete_conversation_graph",
     "delete_upload",
+    "fail_build",
+    "fail_delete",
     "fail_upload",
     "find_database_name",
+    "finish_build",
     "finish_ingest",
     "get_upload",
+    "heartbeat_build",
     "hold_for_delete",
     "in_progress",
     "list_uploads",
+    "request_rebuild",
     "start_upload",
 ]
 
@@ -69,6 +83,11 @@ __all__ = [
 #: process that died, and holding the transcript past that would lock it for
 #: good.
 INGEST_LEASE = timedelta(hours=1)
+
+#: How long a ``building`` row holds its transcript after its last heartbeat.
+#: Several missed heartbeats, so a slow store write does not hand a live build
+#: to a second worker.
+BUILD_LEASE = timedelta(minutes=5)
 
 #: How long a ``deleting`` row holds its transcript. Clearing three vector
 #: collections takes seconds; a hold this old was left by a delete that died,
@@ -95,6 +114,8 @@ _COLUMNS = (
     s.conversation_upload.c.uploaded_by,
     s.conversation_upload.c.uploaded_at,
     s.conversation_upload.c.graph_built_at,
+    s.conversation_upload.c.build_heartbeat_at,
+    s.conversation_upload.c.build_claimed_at,
 )
 
 
@@ -127,19 +148,32 @@ class UploadConflictError(Exception):
         super().__init__(
             f"Conversation {conversation_id!r} in {database_name!r} "
             + (
-                "is still being ingested or deleted."
+                "is still being ingested, built or deleted."
                 if in_progress
                 else "already exists."
             )
         )
 
 
+class NotBuildableError(Exception):
+    """The upload has no ingested turns to build a graph from."""
+
+
 def in_progress(upload: Mapping[str, Any]) -> bool:
-    """Whether *upload* is an ingest or a delete still inside its lease."""
+    """Whether *upload* is an ingest, a build or a delete still inside its lease.
+
+    A delete that recorded an error has stopped: deleting it again may start now.
+    """
+    now = datetime.now(timezone.utc)
+    if upload["status"] == ConversationUploadStatus.BUILDING.value:
+        heartbeat = upload["build_heartbeat_at"]
+        return heartbeat is not None and bool(heartbeat > now - BUILD_LEASE)
+    if upload["status"] == ConversationUploadStatus.DELETING.value and upload["error"]:
+        return False
     lease = _LEASES.get(upload["status"])
     if lease is None:
         return False
-    return bool(upload["uploaded_at"] > datetime.now(timezone.utc) - lease)
+    return bool(upload["uploaded_at"] > now - lease)
 
 
 def _select_uploads() -> Any:
@@ -180,7 +214,7 @@ def start_upload(
 
     Raises :class:`UploadConflictError`, writing nothing, when the transcript
     is already in the scope and *replace* is false, or when it is still
-    ingesting. "Already in the scope" is an upload row or turns alone: a
+    ingesting or building. "Already in the scope" is an upload row or turns alone: a
     transcript ingested outside the app has no row, and uploading over it
     unasked would replace it just the same.
 
@@ -197,6 +231,8 @@ def start_upload(
         "error": None,
         "uploaded_by": uploaded_by,
         "graph_built_at": None,
+        "build_heartbeat_at": None,
+        "build_claimed_at": None,
     }
     for _ in range(_RESERVE_ATTEMPTS):
         with write_transaction():
@@ -274,17 +310,32 @@ def _has_turns(database_id: str, conversation_id: str) -> bool:
     return bool(rows and rows[0]["found"])
 
 
+_ATTEMPT = (
+    s.conversation_upload.c.id,
+    s.conversation_upload.c.status,
+    s.conversation_upload.c.turns,
+    s.conversation_upload.c.uploaded_at,
+    s.conversation_upload.c.build_heartbeat_at,
+    s.conversation_upload.c.error,
+)
+
+
 def _lock_upload(database_id: str, conversation_id: str) -> dict[str, Any] | None:
     rows = store().query_read(
-        select(
-            s.conversation_upload.c.id,
-            s.conversation_upload.c.status,
-            s.conversation_upload.c.uploaded_at,
-        )
+        select(*_ATTEMPT)
         .where(
             s.conversation_upload.c.database_id == database_id,
             s.conversation_upload.c.conversation_id == conversation_id,
         )
+        .with_for_update()
+    )
+    return rows[0] if rows else None
+
+
+def _lock_upload_by_id(upload_id: str) -> dict[str, Any] | None:
+    rows = store().query_read(
+        select(*_ATTEMPT)
+        .where(s.conversation_upload.c.id == upload_id)
         .with_for_update()
     )
     return rows[0] if rows else None
@@ -336,6 +387,171 @@ def fail_upload(upload: Mapping[str, Any], *, error: str) -> dict[str, Any] | No
     )
 
 
+def fail_delete(held: Mapping[str, Any], *, error: str) -> dict[str, Any] | None:
+    """Record why the delete of *held* stopped, leaving the row ``deleting``.
+
+    Some of its vectors may be gone, so it is not rebuilt; it is deleted again.
+    """
+    return _set_status(
+        held, status=ConversationUploadStatus.DELETING.value, error=error
+    )
+
+
+def claim_next_build() -> dict[str, Any] | None:
+    """Take the oldest upload waiting for its graph, as ``building``.
+
+    Waiting is ``ingested``, or ``building`` with a heartbeat past
+    :data:`BUILD_LEASE` -- a build whose worker died. ``SKIP LOCKED``, so two
+    workers never take the same row. Returns ``None`` when nothing waits.
+
+    Each claim is a new build attempt, ``build_claimed_at``: a build taken
+    over while it still ran writes nothing more to the row.
+    """
+    stale = func.now() - BUILD_LEASE
+    upload = s.conversation_upload
+    waiting = (
+        select(upload.c.id)
+        .where(
+            (upload.c.status == ConversationUploadStatus.INGESTED.value)
+            | and_(
+                upload.c.status == ConversationUploadStatus.BUILDING.value,
+                func.coalesce(upload.c.build_heartbeat_at, upload.c.uploaded_at)
+                < stale,
+            )
+        )
+        .order_by(upload.c.uploaded_at, upload.c.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+        .scalar_subquery()
+    )
+    claimed = store().query_write(
+        update(upload)
+        .where(upload.c.id == waiting)
+        .values(
+            status=ConversationUploadStatus.BUILDING.value,
+            build_heartbeat_at=func.now(),
+            build_claimed_at=func.clock_timestamp(),
+            error=None,
+        )
+        .returning(upload.c.id)
+    )
+    return get_upload(str(claimed[0]["id"])) if claimed else None
+
+
+def _this_build(upload: Mapping[str, Any]) -> Any:
+    """The row, while it is still *upload*'s build attempt."""
+    return and_(
+        s.conversation_upload.c.id == upload["id"],
+        s.conversation_upload.c.status == ConversationUploadStatus.BUILDING.value,
+        s.conversation_upload.c.build_claimed_at == upload["build_claimed_at"],
+    )
+
+
+def heartbeat_build(upload: Mapping[str, Any]) -> bool:
+    """Mark *upload*'s build alive. ``False`` when it is no longer this build's."""
+    written = store().query_write(
+        update(s.conversation_upload)
+        .where(_this_build(upload))
+        .values(build_heartbeat_at=func.now())
+        .returning(s.conversation_upload.c.id)
+    )
+    return bool(written)
+
+
+def _set_build_status(
+    upload: Mapping[str, Any], **values: Any
+) -> dict[str, Any] | None:
+    """Write the outcome of *upload*'s build, unless another attempt has the row.
+
+    Returns ``None`` when one has -- a later claim, a replace or a delete -- or
+    when the row is gone.
+    """
+    with write_transaction():
+        wait_for_reset(upload["database_name"])
+        written = store().query_write(
+            update(s.conversation_upload)
+            .where(_this_build(upload))
+            .values(build_heartbeat_at=None, build_claimed_at=None, **values)
+            .returning(s.conversation_upload.c.id)
+        )
+        if not written:
+            logger.warning(
+                "The build of upload %s was taken over, deleted or reset; "
+                "not recording %s",
+                upload["id"],
+                values.get("status"),
+            )
+            return None
+        return get_upload(str(upload["id"]))
+
+
+def finish_build(upload: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Mark the graph built: graph retrieval answers from it from here on."""
+    return _set_build_status(
+        upload,
+        status=ConversationUploadStatus.READY.value,
+        error=None,
+        graph_built_at=func.now(),
+    )
+
+
+def fail_build(upload: Mapping[str, Any], *, error: str) -> dict[str, Any] | None:
+    """Mark the build failed. The turns are kept: a rebuild reads them."""
+    return _set_build_status(
+        upload, status=ConversationUploadStatus.FAILED.value, error=error
+    )
+
+
+def request_rebuild(upload_id: str) -> dict[str, Any] | None:
+    """Queue *upload_id*'s graph to be built again. ``None`` when there is no such upload.
+
+    Raises :class:`UploadConflictError` while it is being processed, and
+    :class:`NotBuildableError` when its ingest never finished: there are no
+    turns to build from, and the remedy is uploading it again. One already
+    waiting is left as it is.
+    """
+    with write_transaction():
+        locked = _lock_upload_by_id(upload_id)
+        current = get_upload(upload_id) if locked is not None else None
+        if locked is None or current is None:
+            return None
+        if in_progress(locked):
+            raise UploadConflictError(
+                current["database_name"], current["conversation_id"], in_progress=True
+            )
+        if locked["status"] == ConversationUploadStatus.INGESTED.value:
+            return current
+        # A delete that stopped or died part way may have cleared some of the
+        # turns' vectors; what is left is not this transcript, so finish
+        # deleting it instead.
+        if locked["status"] == ConversationUploadStatus.DELETING.value:
+            raise NotBuildableError(
+                f"Conversation {current['conversation_id']!r} was being deleted "
+                "when its delete stopped; delete it again."
+            )
+        # A failed ingest is the failed row without turns; a dead one is still
+        # ``ingesting``. Either way the turns may be partly written.
+        if (
+            locked["turns"] == 0
+            or locked["status"] == ConversationUploadStatus.INGESTING.value
+        ):
+            raise NotBuildableError(
+                f"Conversation {current['conversation_id']!r} has no ingested "
+                "turns to build from; upload it again with replace=true."
+            )
+        store().query_write(
+            update(s.conversation_upload)
+            .where(s.conversation_upload.c.id == upload_id)
+            .values(
+                status=ConversationUploadStatus.INGESTED.value,
+                error=None,
+                build_heartbeat_at=None,
+                build_claimed_at=None,
+            )
+        )
+        return get_upload(upload_id)
+
+
 def get_upload(upload_id: str) -> dict[str, Any] | None:
     rows = store().query_read(
         _select_uploads().where(s.conversation_upload.c.id == upload_id)
@@ -373,7 +589,9 @@ def delete_conversation_graph(database_name: str, conversation_id: str) -> int:
     return len(rows)
 
 
-def hold_for_delete(upload_id: str) -> dict[str, Any] | None:
+def hold_for_delete(
+    upload_id: str, *, attempt: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
     """Reserve an upload for deletion, so no replace can take it meanwhile.
 
     Returns the held row, which :func:`delete_upload` takes, or ``None`` when
@@ -381,6 +599,9 @@ def hold_for_delete(upload_id: str) -> dict[str, Any] | None:
     attempt holds it. The hold is a new attempt, as a replace is: a delete that
     dies leaves a row any later delete or replace can take once
     :data:`DELETE_LEASE` runs out.
+
+    With *attempt*, only that attempt's row is held, as it was written: ``None``
+    once a later attempt has the row, whose turns are not the ones to delete.
     """
     with write_transaction():
         rows = store().query_read(
@@ -389,6 +610,11 @@ def hold_for_delete(upload_id: str) -> dict[str, Any] | None:
             .with_for_update(of=s.conversation_upload)
         )
         if not rows:
+            return None
+        if attempt is not None and (
+            rows[0]["uploaded_at"] != attempt["uploaded_at"]
+            or rows[0]["status"] != attempt["status"]
+        ):
             return None
         if in_progress(rows[0]):
             raise UploadConflictError(

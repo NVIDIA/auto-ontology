@@ -23,6 +23,7 @@ from __future__ import annotations
 import itertools
 import logging
 import math
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -184,6 +185,25 @@ def _text_prefix(model_name: str, input_type: InputType) -> str:
     return ""
 
 
+#: The start of an inline image. A multimodal endpoint reads one anywhere in a
+#: text as an attached image, whatever ``modality`` says, and rejects the whole
+#: request for a text that has two -- code that builds a data URI is enough.
+#: Every text embedded here is rewritten, not just conversation turns, so a
+#: stored vector is of the rewritten text and a query must be embedded here too.
+_INLINE_IMAGE = re.compile(r"data:(?=image/)", re.IGNORECASE)
+
+#: A whole inline image: its base64 would fill the input as text, and
+#: ``truncate="END"`` would cut the words after it -- often the question.
+_IMAGE_PAYLOAD = re.compile(
+    r"data:image/[\w.+-]+;base64,[A-Za-z0-9+/]{64,}={0,2}", re.IGNORECASE
+)
+
+
+def _no_inline_images(text: str) -> str:
+    """*text* with every inline image dropped and every inline-image prefix broken."""
+    return _INLINE_IMAGE.sub("data: ", _IMAGE_PAYLOAD.sub("[image]", text))
+
+
 def embed_texts(
     texts: list[str],
     params: EmbedParams,
@@ -216,7 +236,7 @@ def embed_texts(
     def _embed_batch(indices: tuple[int, ...]) -> None:
         response = client.embeddings.create(
             model=params.model_name,
-            input=[prefix + stripped[i] for i in indices],
+            input=[prefix + _no_inline_images(stripped[i]) for i in indices],
             encoding_format="float",
             extra_body={
                 "input_type": input_type,

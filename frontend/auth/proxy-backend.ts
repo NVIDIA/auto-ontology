@@ -54,7 +54,9 @@ export async function proxyToBackend(
 	if (userId) Object.assign(headers, buildInternalIdentityHeaders(userId));
 
 	const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
-	const body = hasBody ? await req.text() : undefined;
+	// As bytes, both ways: a file upload that is not valid UTF-8 must reach the
+	// backend as sent, to be refused there, not silently repaired here.
+	const body = hasBody ? await req.arrayBuffer() : undefined;
 
 	const upstream = await fetch(target, { method: req.method, headers, body });
 

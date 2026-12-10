@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from typing import Any
 
 import httpx
@@ -50,6 +51,40 @@ def trigger_semantic_compile() -> None:
         httpx.post(url, timeout=_REQUEST_TIMEOUT).raise_for_status()
     except Exception:
         logger.exception("Failed to trigger semantic compile via %s", url)
+
+
+def trigger_conversation_graph_build() -> None:
+    """Ask the ingestion service to build the graphs waiting for it (best-effort).
+
+    Sent from a thread of its own, so a slow service does not hold up the
+    upload response. The waiting builds are rows in the store, so a missed
+    trigger only delays them: the service also looks for them on a timer.
+    """
+    try:
+        threading.Thread(
+            target=_post_conversation_graph_build,
+            name="graph-build-trigger",
+            daemon=True,
+        ).start()
+    except RuntimeError as exc:
+        logger.warning(
+            "Could not start the conversation graph build trigger (%s); "
+            "the ingestion service's timer will pick it up",
+            exc,
+        )
+
+
+def _post_conversation_graph_build() -> None:
+    url = f"{_base_url()}/conversations/graph/build"
+    try:
+        httpx.post(url, timeout=_REQUEST_TIMEOUT).raise_for_status()
+    except Exception as exc:
+        logger.warning(
+            "Could not trigger a conversation graph build via %s (%s); "
+            "the ingestion service's timer will pick it up",
+            url,
+            exc,
+        )
 
 
 def is_semantic_compilation_running() -> bool:

@@ -146,6 +146,21 @@ async def semantic_status(request: Request) -> dict[str, bool | str | None]:
     }
 
 
+@router.post(
+    "/conversations/graph/build", status_code=202, response_model=StatusResponse
+)
+async def conversation_graph_build(request: Request) -> dict[str, str]:
+    """Build the graphs of uploaded conversations that are waiting for one.
+
+    The waiting builds are read from the store, so this only says "look now":
+    a pass already running picks new ones up before it ends.
+    """
+    scheduler = request.app.state.conversation_graph_scheduler
+    if not scheduler.start():
+        scheduler.trigger()
+    return {"status": "accepted"}
+
+
 @router.post("/semantic/stop", status_code=202, response_model=StatusResponse)
 async def semantic_stop(request: Request) -> dict[str, str]:
     """Ask the in-flight semantic compilation pass to stop.

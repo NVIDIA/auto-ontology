@@ -2288,6 +2288,299 @@
         "x-auto-ontology-proxied": true
       }
     },
+    "/api/conversation-uploads": {
+      "get": {
+        "description": "conversationUploadsApi.list — every uploaded conversation and its status\n(admin only). The uploaders come back resolved to names: the File Management\npage is the only reader, and it shows who uploaded each file.",
+        "operationId": "get_api_conversation_uploads",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListResponse_ConversationUpload_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          }
+        },
+        "summary": "List Conversation Uploads",
+        "tags": ["conversation-uploads"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/conversation-uploads/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      },
+      "post": {
+        "description": "conversationUploadsApi.upload — upload one conversation file into a memory\nscope (admin only): it writes memory that every chat on the scope reads. The\nidentity goes down so the backend records the uploader.",
+        "operationId": "post_api_conversation_uploads",
+        "parameters": [
+          {
+            "description": "Replace the conversation if the scope already has it.",
+            "in": "query",
+            "name": "replace",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Replace the conversation if the scope already has it.",
+              "title": "Replace",
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_conversation_api_conversation_uploads_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "409": {
+            "description": "The conversation exists and replace was not set, it is still being ingested, built or deleted, or it was replaced, deleted or reset while this upload ingested"
+          },
+          "413": {
+            "description": "The file is larger than the upload limit"
+          },
+          "422": {
+            "description": "The file is not a readable transcript"
+          },
+          "502": {
+            "description": "Ingesting failed and the upload was not kept"
+          }
+        },
+        "summary": "Upload Conversation",
+        "tags": ["conversation-uploads"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/conversation-uploads/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/conversation-uploads/{upload_id}": {
+      "delete": {
+        "description": "conversationUploadsApi.delete — remove the conversation's turns, graph and\nvectors, and its scope when nothing else uses it (admin only).",
+        "operationId": "delete_api_conversation_uploads_upload_id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "title": "Upload Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_DeletedConversationUpload_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "409": {
+            "description": "The conversation is still being ingested, built or deleted"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "Its vectors could not be cleared; the upload is kept"
+          }
+        },
+        "summary": "Delete Conversation Upload",
+        "tags": ["conversation-uploads"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/conversation-uploads/[upload_id]/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      },
+      "get": {
+        "description": "One uploaded conversation and its status (admin only).",
+        "operationId": "get_api_conversation_uploads_upload_id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "title": "Upload Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Conversation Upload",
+        "tags": ["conversation-uploads"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/conversation-uploads/[upload_id]/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["read"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
+    "/api/conversation-uploads/{upload_id}/rebuild": {
+      "post": {
+        "description": "conversationUploadsApi.rebuild — queue the conversation's graph to be built\nagain (admin only). The answer redraws the row, uploader included.",
+        "operationId": "post_api_conversation_uploads_upload_id_rebuild",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "title": "Upload Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No authenticated caller could be resolved"
+          },
+          "403": {
+            "description": "The caller lacks the required permission"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "409": {
+            "description": "The conversation is still being processed, or has no ingested turns to build from"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rebuild Conversation Graph",
+        "tags": ["conversation-uploads"],
+        "security": [
+          {
+            "ApiToken": []
+          }
+        ],
+        "x-auto-ontology-source": "frontend/app/api/conversation-uploads/[upload_id]/rebuild/route.ts",
+        "x-auto-ontology-permissions": {
+          "conversationUpload": ["manage"]
+        },
+        "x-auto-ontology-proxied": true
+      }
+    },
     "/api/conversations": {
       "get": {
         "tags": ["conversations"],
@@ -8672,6 +8965,42 @@
         "title": "Body_import_model_api_model_import_post",
         "type": "object"
       },
+      "Body_upload_conversation_api_conversation_uploads_post": {
+        "properties": {
+          "conversation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The transcript's id in its scope. Defaults to the file's name.",
+            "title": "Conversation Id"
+          },
+          "database_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Scope to write the turns under: an existing database to attach to, or a new name. Defaults to the file's name.",
+            "title": "Database Name"
+          },
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": ["file"],
+        "title": "Body_upload_conversation_api_conversation_uploads_post",
+        "type": "object"
+      },
       "ChatCancelResponse": {
         "additionalProperties": true,
         "properties": {
@@ -9536,6 +9865,115 @@
         "title": "ConnectionTestResponse",
         "type": "object"
       },
+      "ConversationUpload": {
+        "additionalProperties": true,
+        "description": "A transcript uploaded through the app, and how far it has got.\n\n``database_name`` is the memory scope the turns were written under: the\ndatabase chat searches them from. ``status`` is one of ``ingesting``,\n``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already\nmeans turn search answers from it, and ``error`` says why a ``failed`` one\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header,\nnull when the request carried none.",
+        "properties": {
+          "build_claimed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Claimed At"
+          },
+          "build_heartbeat_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Heartbeat At"
+          },
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "graph_built_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Graph Built At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "turns": {
+            "title": "Turns",
+            "type": "integer"
+          },
+          "uploaded_at": {
+            "format": "date-time",
+            "title": "Uploaded At",
+            "type": "string"
+          },
+          "uploaded_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded By"
+          }
+        },
+        "required": [
+          "id",
+          "database_name",
+          "conversation_id",
+          "file_name",
+          "size_bytes",
+          "turns",
+          "status",
+          "uploaded_at"
+        ],
+        "title": "ConversationUpload",
+        "type": "object"
+      },
       "CustomAnalysis": {
         "additionalProperties": true,
         "description": "A verified SQL example, joined with the text of its ``Sql`` node.",
@@ -9899,6 +10337,17 @@
         "title": "DataResponse[ColumnExplorationDetails]",
         "type": "object"
       },
+      "DataResponse_ConversationUpload_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ConversationUpload"
+          }
+        },
+        "required": ["data"],
+        "title": "DataResponse[ConversationUpload]",
+        "type": "object"
+      },
       "DataResponse_CustomAnalysis_": {
         "additionalProperties": true,
         "properties": {
@@ -9919,6 +10368,17 @@
         },
         "required": ["data"],
         "title": "DataResponse[DataExplorationGraph]",
+        "type": "object"
+      },
+      "DataResponse_DeletedConversationUpload_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DeletedConversationUpload"
+          }
+        },
+        "required": ["data"],
+        "title": "DataResponse[DeletedConversationUpload]",
         "type": "object"
       },
       "DataResponse_dict_str__int__": {
@@ -10183,6 +10643,27 @@
         },
         "required": ["data"],
         "title": "DataResponse[Zone]",
+        "type": "object"
+      },
+      "DeletedConversationUpload": {
+        "additionalProperties": true,
+        "description": "What deleting an upload removed.\n\n``scope_removed`` is true when the transcript was the last thing in a scope\ncreated for it, and the scope's database went with it.",
+        "properties": {
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "database_name": {
+            "title": "Database Name",
+            "type": "string"
+          },
+          "scope_removed": {
+            "title": "Scope Removed",
+            "type": "boolean"
+          }
+        },
+        "required": ["database_name", "conversation_id", "scope_removed"],
+        "title": "DeletedConversationUpload",
         "type": "object"
       },
       "DescriptionSuggestionResponse": {
@@ -11118,6 +11599,25 @@
         },
         "required": ["id"],
         "title": "IdRef",
+        "type": "object"
+      },
+      "ListResponse_ConversationUpload_": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationUpload"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": ["data", "count"],
+        "title": "ListResponse[ConversationUpload]",
         "type": "object"
       },
       "ListResponse_DatabaseSummary_": {
