@@ -80,7 +80,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
-					<Icon name={IconName.Link} className="h-6 w-6 shrink-0 text-body" />
+					<Icon name={IconName.SystemQuery} className="h-6 w-6 shrink-0 text-body" />
 					<h2 className="truncate text-sm font-semibold text-heading">
 						{term?.name} — SQL Attributes ({total})
 					</h2>
@@ -97,7 +97,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 				</Button>
 			</header>
 			<InfiniteScroll
-				className="max-h-[70dvh] p-5"
+				className="max-h-[70dvh] bg-surface-system p-4"
 				onLoadMore={loadMore}
 				isLoading={isLoadingMore}
 				hasMore={hasMore}
@@ -117,7 +117,10 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 				) : (
 					<ul className="space-y-4">
 						{attributes.map((attr) => (
-							<li key={attr.id} className="rounded-lg border border-divider p-3">
+							<li
+								key={attr.id}
+								className="rounded-lg border border-divider bg-surface-default p-3"
+							>
 								<Text as="h3" text={attr.name} variant={TextVariant.Heading} />
 								<div className="mt-1 max-w-md text-xs text-secondary">
 									<TruncatedDescription text={attr.description} />

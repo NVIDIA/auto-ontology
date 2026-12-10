@@ -37,7 +37,7 @@ const Section = ({
 	action?: ReactNode;
 	children: ReactNode;
 }) => (
-	<section className="overflow-hidden rounded-lg border border-divider">
+	<section className="overflow-hidden rounded-lg border border-divider bg-surface-default">
 		<div className="flex h-10 items-center justify-between gap-2 px-3">
 			<h3 className="flex items-center gap-1 text-sm font-semibold text-heading">
 				<Icon name={icon} className="h-6 w-6 shrink-0 text-body" aria-hidden />
@@ -122,7 +122,7 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 					</Button>
 				</div>
 			</header>
-			<div className="flex max-h-[70dvh] flex-col gap-3 overflow-y-auto bg-surface-default p-4">
+			<div className="flex max-h-[70dvh] flex-col gap-3 overflow-y-auto bg-surface-system p-4">
 				{sql != null && (
 					<Section
 						icon={IconName.CodeBracket}
