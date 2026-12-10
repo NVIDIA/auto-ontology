@@ -78,6 +78,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
+from auto_ontology.connectors import get_connectors
 from auto_ontology.dal.attributes import fetch_columns_for_literal_validation
 from auto_ontology.dal.rules import list_rules
 from auto_ontology.dal.session import IN_QUERY_BATCH, store
@@ -86,7 +87,6 @@ from auto_ontology.server.rules.service import replay_search
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.visit_enter import (
     _PROFILING_QUERY_TIMEOUT_SECONDS,
-    _resolve_connector,
     _sampling_breaker,
     pii_column_names,
 )
@@ -402,7 +402,34 @@ def validate_description_literals(
         else columns
     )
     if connector is None:
-        connector = _resolve_connector(database_name)
+        # The shared resolver matches database names case-folded, so two
+        # connectors whose names differ only by case can hand this pass
+        # the wrong datasource. Description text is only ever sent to a
+        # connector whose name matches the catalog exactly, so resolve
+        # by exact name here; no exact match means no probing, and
+        # stored evidence settles what it can.
+        connector = next(
+            (
+                candidate
+                for candidate in get_connectors()
+                if str(getattr(candidate, "database_name", "") or "").strip()
+                == database_name
+            ),
+            None,
+        )
+    else:
+        # An injected connector is held to the same exact-name rule. A
+        # connector with no database_name at all (a test double) passes
+        # unchanged.
+        connector_name = getattr(connector, "database_name", None)
+        if connector_name is not None and str(connector_name).strip() != database_name:
+            logger.warning(
+                "Description-literal check for database %r was handed a "
+                "connector for %r — not probing through a case-folded match",
+                database_name,
+                connector_name,
+            )
+            connector = None
 
     report = LiteralValidationReport()
     probes_left = MAX_PROBE_QUERIES
@@ -509,44 +536,12 @@ def validate_description_literals(
                 or not is_string_type(column_row.get("data_type"))
                 or str(dialect or "") not in _PARAMETER_STYLES
             )
-            # Refresh the written-tag decision at dispatch: a PII tag
-            # applied directly while an earlier column was probing is
-            # not in the per-table snapshot, and this column's literals
-            # must not be sent once it lands. A failed refresh skips
-            # the column rather than probing on a stale decision.
-            if (
-                not fixed_limit
-                and probes_left > 0
-                and column_row.get("column_id")
-                and not _sampling_breaker.is_open(connector)
-            ):
-                try:
-                    now_pii = pii_column_names(
-                        [
-                            {
-                                "id": column_row.get("column_id"),
-                                "name": column_row.get("column_name"),
-                            }
-                        ]
-                    )
-                except Exception:
-                    logger.warning(
-                        "Description-literal check skipped for %s.%s — "
-                        "could not refresh PII tags before probing",
-                        column_row.get("table_name"),
-                        column_row.get("column_name"),
-                        exc_info=True,
-                    )
-                    report.skipped_columns += len(group)
-                    continue
-                if column_row.get("column_name") in now_pii:
-                    report.skipped_columns += len(group)
-                    continue
             # Completed chunks keep their live results: a later chunk
             # skipped for budget, breaker or time, or one that fails,
             # leaves only its own literals unchecked.
             probed: set[str] = set()
             checked: set[str] = set()
+            skip_group = False
             if (
                 not fixed_limit
                 and probes_left > 0
@@ -559,6 +554,39 @@ def validate_description_literals(
                         or _sampling_breaker.is_open(connector)
                     ):
                         break
+                    # Refresh the written-tag decision before each chunk:
+                    # a PII tag applied directly while an earlier chunk
+                    # or column was probing is not in the per-table
+                    # snapshot, and no further literals of this column
+                    # are sent once it lands. A failed refresh stops
+                    # probing this column rather than trusting a stale
+                    # decision; chunks already checked keep their
+                    # results, and a column stopped before its first
+                    # chunk is skipped whole.
+                    if column_row.get("column_id"):
+                        try:
+                            now_pii = pii_column_names(
+                                [
+                                    {
+                                        "id": column_row.get("column_id"),
+                                        "name": column_row.get("column_name"),
+                                    }
+                                ]
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Description-literal check stopped for "
+                                "%s.%s — could not refresh PII tags "
+                                "before probing",
+                                column_row.get("table_name"),
+                                column_row.get("column_name"),
+                                exc_info=True,
+                            )
+                            skip_group = not checked
+                            break
+                        if column_row.get("column_name") in now_pii:
+                            skip_group = not checked
+                            break
                     chunk = union[start : start + MAX_LITERALS_PER_PROBE]
                     probes_left -= 1
                     found = _probe_column(
@@ -571,6 +599,9 @@ def validate_description_literals(
                         break
                     probed.update(found)
                     checked.update(chunk)
+            if skip_group:
+                report.skipped_columns += len(group)
+                continue
             for row, literals in group:
                 for literal in literals:
                     compared = literal.rstrip(_PADDING) if padded else literal

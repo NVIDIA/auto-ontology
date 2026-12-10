@@ -380,8 +380,8 @@ def test_no_connector_reports_unchecked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "auto_ontology.semantic.literal_validation._resolve_connector",
-        lambda _database_name: None,
+        "auto_ontology.semantic.literal_validation.get_connectors",
+        lambda: [],
     )
     column = _column(f"Type of district; '{COE_PROSE}' is one value.")
     report = validate_description_literals("bird_mini_dev", columns=[column])
@@ -1084,4 +1084,65 @@ def test_pii_tag_applied_mid_pass_stops_the_next_probe(
     )
     assert _statuses(report) == {"Active": OBSERVED}
     assert report.skipped_columns == 1
+    assert len(warehouse.statements) == 1
+
+
+def test_case_folded_connector_match_is_not_probed() -> None:
+    """Two connectors whose database names differ only by case: the
+    resolver can hand back the wrong datasource, so a connector whose
+    name does not match the catalog exactly is never probed through."""
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.database_name = "Bird_Mini_Dev"
+    column = _column("Status, e.g. 'Active'.", distinct_values='["Active"]')
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert warehouse.statements == []
+    assert _statuses(report) == {"Active": OBSERVED}
+
+
+def test_exact_connector_wins_over_case_folded_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two connectors whose names differ only by case: the exact-name
+    connector is probed, the case-folded one never sees the literals."""
+    wrong = _SqliteWarehouse(["Active"])
+    wrong.database_name = "Bird_Mini_Dev"
+    right = _SqliteWarehouse(["Active"])
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.get_connectors",
+        lambda: [wrong, right],
+    )
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals("bird_mini_dev", columns=[column])
+    assert _statuses(report) == {"Active": OBSERVED}
+    assert len(right.statements) == 1
+    assert wrong.statements == []
+
+
+def test_pii_tag_landing_between_chunks_stops_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tag landing while a multi-chunk column probes stops the
+    remaining chunks; checked literals keep their results."""
+    warehouse = _SqliteWarehouse(["Active"])
+
+    def _lookup(columns: list[dict[str, Any]]) -> set[str]:
+        # The tag lands while the first chunk is probing.
+        if warehouse.statements:
+            return {"DOCType"}
+        return set()
+
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.pii_column_names", _lookup
+    )
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.MAX_LITERALS_PER_PROBE", 1
+    )
+    column = _column("Status, one of 'Active', 'Banned'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": OBSERVED, "Banned": UNCHECKED}
+    assert report.skipped_columns == 0
     assert len(warehouse.statements) == 1
