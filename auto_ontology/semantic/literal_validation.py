@@ -109,7 +109,7 @@ MAX_LITERALS_PER_PROBE = 100
 #: total budget the remaining literals are reported unchecked.
 MAX_VALIDATION_SECONDS = 600.0
 #: Not-observed literals named in the warning log; the rest are counted.
-_NOT_OBSERVED_LOG_LIMIT = 20
+_FINDINGS_LOG_LIMIT = 20
 
 # Parameter placeholder per connector dialect, for the drivers whose style
 # is known. A dialect missing here is not guessed at: its literals are
@@ -240,11 +240,20 @@ def _profile_evidence(row: dict[str, Any], dialect: str | None = None) -> set[st
     return evidence
 
 
-def _execute_probe(connector: "SQLDatabase", sql: str, parameters: list[str]) -> Any:
-    """Run a membership probe, capped the way the profiling queries are."""
+def _execute_probe(
+    connector: "SQLDatabase", sql: str, parameters: list[str], remaining_s: float
+) -> Any:
+    """Run a membership probe, capped the way the profiling queries are.
+
+    The cap is also bounded by the validation budget left, so one slow
+    probe cannot stretch the pass past MAX_VALIDATION_SECONDS on a
+    connector that advertises a statement timeout.
+    """
     if getattr(connector, "supports_statement_timeout", False) is True:
         return connector.execute(
-            sql, parameters, timeout_s=_PROFILING_QUERY_TIMEOUT_SECONDS
+            sql,
+            parameters,
+            timeout_s=min(_PROFILING_QUERY_TIMEOUT_SECONDS, remaining_s),
         )
     return connector.execute(sql, parameters)
 
@@ -253,6 +262,7 @@ def _probe_column(
     connector: "SQLDatabase",
     row: dict[str, Any],
     literals: list[str],
+    remaining_s: float,
 ) -> set[str] | None:
     """The subset of *literals* the live column holds, or ``None`` on failure.
 
@@ -270,7 +280,7 @@ def _probe_column(
         f"SELECT DISTINCT {quoted} FROM {qualified} WHERE {quoted} IN ({placeholders})"
     )
     try:
-        df = _execute_probe(connector, sql, list(literals))
+        df = _execute_probe(connector, sql, list(literals), remaining_s)
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(
@@ -425,7 +435,12 @@ def validate_description_literals(
                             break
                         chunk = unresolved[start : start + MAX_LITERALS_PER_PROBE]
                         probes_left -= 1
-                        found = _probe_column(connector, column_row, chunk)
+                        found = _probe_column(
+                            connector,
+                            column_row,
+                            chunk,
+                            MAX_VALIDATION_SECONDS - (time.monotonic() - started),
+                        )
                         if found is None:
                             probed = None
                             break
@@ -467,8 +482,16 @@ def _log_report(database_name: str, report: LiteralValidationReport) -> None:
         report.count(UNCHECKED),
         report.skipped_columns,
     )
-    missing = [finding for finding in report.findings if finding.status == NOT_OBSERVED]
-    if missing:
+    # Not-observed is actionable, so it warns; unchecked is mostly a fixed
+    # limit of the dialect or column type, so it is named at info level
+    # rather than warning on every run of an unsupported warehouse.
+    for status, wording, level in (
+        (NOT_OBSERVED, "not observed in the source", logging.WARNING),
+        (UNCHECKED, "could not be checked against the source", logging.INFO),
+    ):
+        named = [finding for finding in report.findings if finding.status == status]
+        if not named:
+            continue
         displayed = [
             f"{finding.table_name}.{finding.column_name}"
             + (
@@ -477,12 +500,14 @@ def _log_report(database_name: str, report: LiteralValidationReport) -> None:
                 else ""
             )
             + f" {finding.literal!r}"
-            for finding in missing[:_NOT_OBSERVED_LOG_LIMIT]
+            for finding in named[:_FINDINGS_LOG_LIMIT]
         ]
-        remaining = len(missing) - len(displayed)
-        logger.warning(
-            "%d description literal(s) not observed in the source: %s%s",
-            len(missing),
+        remaining = len(named) - len(displayed)
+        logger.log(
+            level,
+            "%d description literal(s) %s: %s%s",
+            len(named),
+            wording,
             ", ".join(displayed),
             f" and {remaining} more" if remaining else "",
         )

@@ -761,3 +761,49 @@ def test_total_time_budget_leaves_everything_unchecked(
     )
     assert _statuses(report) == {"Active": UNCHECKED}
     assert warehouse.statements == []
+
+
+def test_unchecked_literals_are_named_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Unchecked is a count in the summary; the log also names which literals."""
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.dialect = "oracle"  # no parameter style: never probed
+    column = _column("Status, e.g. 'Active'.")
+    with caplog.at_level(logging.INFO):
+        report = validate_description_literals(
+            "bird_mini_dev", connector=warehouse, columns=[column]
+        )
+    assert _statuses(report) == {"Active": UNCHECKED}
+    assert any(
+        record.levelno == logging.INFO
+        and "schools.DOCType" in record.getMessage()
+        and "'Active'" in record.getMessage()
+        and "could not be checked" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_probe_timeout_is_bounded_by_the_remaining_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One probe may not stretch the pass past the total time budget."""
+    monkeypatch.setattr(
+        "auto_ontology.semantic.literal_validation.MAX_VALIDATION_SECONDS", 5.0
+    )
+    warehouse = _SqliteWarehouse(["Active"])
+    warehouse.supports_statement_timeout = True
+    timeouts: list[float] = []
+    execute = warehouse.execute
+
+    def recording(sql: str, parameters: Any = None, timeout_s: float = 0) -> Any:
+        timeouts.append(timeout_s)
+        return execute(sql, parameters)
+
+    warehouse.execute = recording  # type: ignore[method-assign]
+    column = _column("Status, e.g. 'Active'.")
+    report = validate_description_literals(
+        "bird_mini_dev", connector=warehouse, columns=[column]
+    )
+    assert _statuses(report) == {"Active": OBSERVED}
+    assert timeouts and all(0 < timeout <= 5.0 for timeout in timeouts)
