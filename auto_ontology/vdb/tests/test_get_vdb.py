@@ -8,6 +8,7 @@ The override exists so deployments can match the pgvector column dimension to
 what their embedding endpoint actually emits (e.g. 1024 for OpenAI-compatible
 endpoints) without code changes. Unset, the constructor's 2048 default applies.
 """
+
 from __future__ import annotations
 
 import pytest
