@@ -212,9 +212,11 @@ class _FakeVdb:
         self.upserts.append(upsert)
         return self._written
 
-    def delete_by_conversation(self, database_name: str, conversation_id: str) -> int:
+    def replace_conversation(
+        self, records: Any, *, database_name: str, conversation_id: str
+    ) -> int:
         self.cleared.append((database_name, conversation_id))
-        return 1
+        return self.run(records, upsert=True)
 
     def delete_by_id(self, node_id: str) -> int:
         self.deleted.append(node_id)

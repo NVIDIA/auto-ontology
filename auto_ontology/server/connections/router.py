@@ -90,9 +90,10 @@ def test_connection(body: ConnectionTestBody) -> dict:
     """Validate a connection and return its schemas (for the schema picker).
 
     Set ``replacing`` to the ``database_name`` of the connection an edit is
-    about to overwrite. Without it the test rejects the connection for already
-    existing, and blank credentials stay blank instead of being taken from the
-    stored connection the way ``PUT /connections/{database_name}`` would.
+    about to overwrite. SQL Server edits must keep the saved host and port.
+    Blank credentials reuse stored credentials only when the connector and
+    destination match the saved connection. Without ``replacing``, the test
+    rejects an existing database name.
     """
     try:
         schemas = service.test_connection(body.connection, replacing=body.replacing)
@@ -142,9 +143,10 @@ def update_connection(
     """Rewrite a connection's settings and return it credential-free.
 
     ``database`` and ``type`` are the connection's identity and cannot change —
-    sending different ones is a 422. Credentials left blank keep their stored
-    value, since the UI is never given them to send back. Re-ingest is
-    triggered only when the ``schemas`` allowlist changed.
+    sending different ones is a 422. Changing the host or port of a SQL Server
+    connection also returns 422. Blank credentials can reuse stored values.
+    For SQL Server, omitting ``schemas`` preserves the saved list and sending
+    ``[]`` clears it. Changes to the ingestion scope trigger re-ingestion.
 
     404 when no connection carries that ``database_name``.
     """

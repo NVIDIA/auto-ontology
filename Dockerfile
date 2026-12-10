@@ -20,6 +20,13 @@
 # installs only the `fabric` Python extra. Install the required system
 # driver separately on top of the image; see docs/connections.md.
 #
+# SQL Server pyodbc proof of concept (off by default):
+#
+#   docker build --build-arg WITH_MSSQL_ODBC=true -t auto-ontology:latest .
+#
+# installs only the `mssql-odbc` Python extra. Install Microsoft ODBC Driver 18
+# separately in both the API and ingestion runtimes; see docs/connections.md.
+#
 # ---------------------------------------------------------------------------
 
 # The image ships uv's managed CPython, and each uv release only knows the
@@ -30,6 +37,7 @@ ARG UV_VERSION=0.13.7
 ARG BASE_IMG=nvcr.io/nvidia/base/ubuntu
 ARG BASE_IMG_TAG=jammy-20250619
 ARG WITH_FABRIC=false
+ARG WITH_MSSQL_ODBC=false
 
 ############################
 # Stage 1: builder
@@ -39,6 +47,7 @@ FROM $BASE_IMG:$BASE_IMG_TAG AS builder
 ARG PYTHON_VERSION
 ARG UV_VERSION
 ARG WITH_FABRIC
+ARG WITH_MSSQL_ODBC
 
 # UV_PYTHON overrides .python-version ("3.12", for local development), so the
 # image gets exactly PYTHON_VERSION rather than whatever 3.12.x uv defaults to.
@@ -76,6 +85,7 @@ COPY vendor/ vendor/
 RUN --mount=type=cache,target=/root/.cache/uv \
     extras="--extra kumo"; \
     if [ "$WITH_FABRIC" = "true" ]; then extras="$extras --extra fabric"; fi \
+ && if [ "$WITH_MSSQL_ODBC" = "true" ]; then extras="$extras --extra mssql-odbc"; fi \
  && uv sync --no-dev --no-install-project $extras
 
 ############################
@@ -104,6 +114,8 @@ WORKDIR /app
 
 COPY --from=builder /opt/python /opt/python
 COPY --from=builder /opt/venv /opt/venv
+COPY freetds.conf /etc/freetds/freetds.conf
+ENV FREETDSCONF=/etc/freetds/freetds.conf
 COPY --chown=auto_ontology:auto_ontology auto_ontology/ ./auto_ontology/
 COPY --chown=auto_ontology:auto_ontology pyproject.toml ./
 # Fail the image build if the generated permission resource is absent or invalid.

@@ -66,6 +66,7 @@ dependencies = [
     "python-multipart>=0.0.32",
     "regex>=2026.7.19",
     "google-cloud-bigquery>=3.30.0",
+    "pymssql>=2.3.8",
     "oracledb>=26.1.0",
 ]
 
@@ -75,6 +76,7 @@ fabric = [
     "azure-identity>=1.27.0",
     "pyodbc>=5.3.0",
 ]
+mssql-odbc = ["pyodbc>=5.3.0"]
 
 [build-system]
 requires = ["hatchling"]

@@ -91,8 +91,8 @@ const toFieldValues = (params: ConnectionParams): FieldValues => {
 export type ConnectionModalProps = {
 	open: boolean;
 	/**
-	 * Editing when set. The connector type and database name are the connection's
-	 * identity on the backend, so both are fixed for the life of the record.
+	 * Editing when set. The connector type and database name are fixed, along
+	 * with the host and port for SQL Server.
 	 */
 	connection?: Connection | null;
 	onConfirm: () => void;
@@ -158,10 +158,12 @@ export const ConnectionModal = ({
 		);
 	}, [connection]);
 
-	const readOnlyKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(
-		() => (editing ? new Set<ConnectionFieldKey>(['database']) : new Set()),
-		[editing],
-	);
+	const readOnlyKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
+		if (!editing) return new Set();
+		return new Set(
+			connectionType === ConnectionType.MSSQL ? ['database', 'host', 'port'] : ['database'],
+		);
+	}, [connectionType, editing]);
 
 	const supportsSchemaSelection = SCHEMA_SELECTION_TYPES.has(connectionType);
 

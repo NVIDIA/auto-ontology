@@ -34,8 +34,6 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from auto_ontology.utils.sql_limits import with_row_limit
-
 from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.retrieval.text_to_sql.db_probe.config import (
@@ -44,6 +42,7 @@ from auto_ontology.retrieval.text_to_sql.db_probe.config import (
 )
 
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
+from auto_ontology.utils.sql_limits import with_row_limit
 
 logger = logging.getLogger(__name__)
 
@@ -88,18 +87,26 @@ def _ensure_limit(sql: str, max_rows: int, dialect: object = None) -> str:
         return f"SELECT * FROM (\n{stripped}\n) WHERE ROWNUM <= {int(max_rows)}"
     cap = tree.args.get("limit")
     if cap is None:
+        if name == "tsql":
+            return tree.limit(max_rows).sql(dialect=name)
         return with_row_limit(stripped, max_rows, name)
-    count = cap.args.get("expression") or cap.args.get("count")
+    count_key = "count" if isinstance(cap, exp.Fetch) else "expression"
+    count = cap.args.get(count_key)
     options = cap.args.get("limit_options")
     if (
         isinstance(count, exp.Literal)
         and count.is_int
-        and 0 <= int(count.this) <= max_rows
+        and int(count.this) >= 0
         and not (
             options and (options.args.get("percent") or options.args.get("with_ties"))
         )
     ):
-        return stripped
+        if name == "tsql":
+            # Render native TOP or FETCH even if the input used LIMIT.
+            cap.set(count_key, exp.Literal.number(min(int(count.this), max_rows)))
+            return tree.sql(dialect=name)
+        if int(count.this) <= max_rows:
+            return stripped
     return tree.limit(max_rows).sql(dialect=name)
 
 
@@ -190,15 +197,25 @@ class ProbeExecutor:
             self.log.append(entry)
             return entry
 
-        bounded_sql = sql
+        dialect = getattr(self.connector, "dialect", None)
+        try:
+            bounded_sql = _ensure_limit(sql, self.max_rows, dialect)
+        except (ValueError, SqlglotError) as exc:
+            entry["error"] = (
+                f"could not apply SQL Server row cap: {exc}"
+                if dialect == "tsql"
+                else str(exc)
+            )
+            logger.warning(
+                "Probe rejected because its row cap could not be applied: %s", exc
+            )
+            self.log.append(entry)
+            return entry
+        entry["sql"] = bounded_sql
         self.calls += 1
 
         start = time.perf_counter()
         try:
-            bounded_sql = _ensure_limit(
-                sql, self.max_rows, getattr(self.connector, "dialect", None)
-            )
-            entry["sql"] = bounded_sql
             df = execute_chat_sql(
                 self.connector,
                 bounded_sql,
