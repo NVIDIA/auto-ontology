@@ -217,7 +217,7 @@ export const RelationshipsModal = ({
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
-			<div className="max-h-[70dvh] overflow-y-auto bg-surface-default p-4">
+			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-4">
 				{loading ? (
 					<div role="status" aria-label="Loading related entities">
 						<SkeletonTable columns={columns.length} rows={pageRowCount} />
