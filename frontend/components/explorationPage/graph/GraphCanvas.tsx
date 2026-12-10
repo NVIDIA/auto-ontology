@@ -275,8 +275,10 @@ const NODE_TYPE_BORDER_COLOR_DIMMED_DARK: Record<NodeType, string> = fadeToward(
 
 // Dimmed edges (unrelated to the active node) mix toward the canvas background
 // as a flat, opaque color (same trick used for dimmed nodes above).
-const EDGE_DIMMED_OPACITY_LIGHT = 0.6;
-const EDGE_DIMMED_OPACITY_DARK = 0.5;
+const EDGE_DIMMED_OPACITY_LIGHT = 0.2;
+const EDGE_DIMMED_OPACITY_DARK = 0.18;
+// How much of a dimmed node's icon and caption stays visible.
+const NODE_DIMMED_CONTENT_ALPHA = 0.25;
 
 const getEdgeColors = (isDark: boolean) => {
 	const canvasBackground = isDark ? CANVAS_BACKGROUND_DARK : CANVAS_BACKGROUND_LIGHT;
@@ -730,6 +732,10 @@ export const GraphCanvas = ({
 			if (!data.label) return;
 
 			const kind = (data as typeof data & Pick<GraphNodeAttributes, 'kind'>).kind;
+			// Everything unrelated to the selected node fades, icon and caption included.
+			const dimmed = (data as typeof data & { dimmed?: boolean }).dimmed === true;
+			context.save();
+			if (dimmed) context.globalAlpha = NODE_DIMMED_CONTENT_ALPHA;
 			const icon = getNodeIconImage(
 				kind,
 				(isDark ? NODE_TYPE_TAG_TEXT_COLOR_DARK : NODE_TYPE_TAG_TEXT_COLOR)[kind],
@@ -771,6 +777,7 @@ export const GraphCanvas = ({
 				context.fillStyle = isDark ? LABEL_DETAIL_COLOR_DARK : LABEL_DETAIL_COLOR_LIGHT;
 				context.fillText(detail, data.x, labelY + fontSize + 2);
 			}
+			context.restore();
 		};
 
 		// Re-evaluated every frame by the continuously running physics layout
@@ -791,7 +798,8 @@ export const GraphCanvas = ({
 		const nodeReducer = (
 			node: string,
 			data: GraphNodeAttributes,
-		): Partial<NodeDisplayData> & Pick<GraphNodeAttributes, 'borderColor' | 'bandColor'> => {
+		): Partial<NodeDisplayData> &
+			Pick<GraphNodeAttributes, 'borderColor' | 'bandColor'> & { dimmed: boolean } => {
 			const currentActiveNodeId = activeNodeIdRef.current;
 			const isActive = currentActiveNodeId === node;
 			const isHovered = hoveredNodeIdRef.current === node;
@@ -844,6 +852,7 @@ export const GraphCanvas = ({
 					isTermFilteredOut(node, data.kind),
 				zIndex: isActive || isHovered ? 1 : 0,
 				highlighted: isActive || isHovered,
+				dimmed: isDimmed,
 			};
 		};
 
