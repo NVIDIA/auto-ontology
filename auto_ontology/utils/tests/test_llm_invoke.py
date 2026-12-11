@@ -700,3 +700,41 @@ def test_observe_llm_calls_emits_stage_action_and_tool_detail() -> None:
     assert events[0]["model"] == "test-model"
     assert events[1]["detail"] == "-> retrieve, run_sql"
     assert isinstance(events[1]["duration_ms"], int)
+
+
+def test_a_cancelled_call_sends_no_request() -> None:
+    llm = MagicMock()
+    cancelled = threading.Event()
+    cancelled.set()
+
+    with pytest.raises(llm_invoke.LLMCallCancelled):
+        llm_invoke.invoke_with_retry(
+            llm, [HumanMessage(content="hi")], cancelled=cancelled
+        )
+
+    llm.invoke.assert_not_called()
+
+
+def test_cancelling_during_backoff_sends_no_retry() -> None:
+    cancelled = threading.Event()
+    llm = MagicMock()
+
+    def _busy(_messages: Any) -> Any:
+        # The user stops the run while the first attempt is failing.
+        cancelled.set()
+        raise RuntimeError("503 Service Unavailable")
+
+    llm.invoke.side_effect = _busy
+    started = time.perf_counter()
+
+    with pytest.raises(llm_invoke.LLMCallCancelled):
+        llm_invoke.invoke_with_retry(
+            llm,
+            [HumanMessage(content="hi")],
+            max_attempts=3,
+            base_wait=30.0,
+            cancelled=cancelled,
+        )
+
+    assert llm.invoke.call_count == 1
+    assert time.perf_counter() - started < 5  # the 30 s backoff was cut short

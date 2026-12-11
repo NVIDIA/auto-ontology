@@ -153,3 +153,22 @@ def test_a_failed_call_yields_no_explanation(monkeypatch: Any) -> None:
             raise RuntimeError("provider down")
 
     assert _explain(_Failing(), [{"n": 1}], monkeypatch) is None
+
+
+def test_a_stopped_run_sends_no_rows(monkeypatch: Any) -> None:
+    import threading
+
+    llm = _RecordingLLM("unused")
+    cancelled = threading.Event()
+    cancelled.set()
+
+    explanation = explain_sql_results(
+        llm=llm,
+        question="How many?",
+        sql="SELECT n FROM t",
+        sql_response_from_db=_result([{"n": 1}]),
+        cancelled=cancelled,
+    )
+
+    assert explanation is None
+    assert llm.prompts == []

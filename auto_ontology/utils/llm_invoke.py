@@ -791,6 +791,10 @@ def _safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
         raise
 
 
+class LLMCallCancelled(Exception):
+    """Raised by :func:`invoke_with_retry` when its ``cancelled`` event is set."""
+
+
 def invoke_with_retry(
     llm: BaseChatModel,
     messages: list[BaseMessage],
@@ -798,6 +802,7 @@ def invoke_with_retry(
     max_attempts: int = RETRY_MAX_ATTEMPTS,
     base_wait: float = 2.0,
     max_wait: float = 60.0,
+    cancelled: threading.Event | None = None,
 ):
     """``llm.invoke(messages)``, retried with exponential backoff on transient errors.
 
@@ -807,6 +812,11 @@ def invoke_with_retry(
     rate-limited endpoint needs; the shorter waits of the other helpers here
     do not outlast it. An error that is not transient is raised at once, and
     so is the last one once the attempts run out.
+
+    With *cancelled*, no request is sent once the event is set: it is checked
+    before every attempt, after waiting for an in-flight slot, and it cuts a
+    backoff wait short. :class:`LLMCallCancelled` is raised instead. A request
+    already sent is not recalled.
     """
     stage, action = _current_stage_action("Calling LLM")
     model_label = _llm_model_label(llm)
@@ -823,6 +833,8 @@ def invoke_with_retry(
         for attempt in range(max(max_attempts, 1)):
             try:
                 with _inflight_guard():
+                    if cancelled is not None and cancelled.is_set():
+                        raise LLMCallCancelled()
                     response = llm.invoke(messages)
                 tool_calls = getattr(response, "tool_calls", None) or []
                 tool_names = [
@@ -841,6 +853,8 @@ def invoke_with_retry(
                     duration_ms=int((time.perf_counter() - started) * 1000),
                 )
                 return response
+            except LLMCallCancelled:
+                raise
             except Exception as e:
                 if not _is_retryable(e) or attempt >= max_attempts - 1:
                     raise
@@ -852,7 +866,10 @@ def invoke_with_retry(
                     wait,
                     str(e)[:120],
                 )
-                time.sleep(wait)
+                if cancelled is None:
+                    time.sleep(wait)
+                elif cancelled.wait(wait):
+                    raise LLMCallCancelled() from e
         raise RuntimeError("invoke_with_retry exhausted its attempts")
     except Exception as exc:
         _emit_llm_event(

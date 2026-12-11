@@ -12,6 +12,7 @@ model inference.
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
 import pandas as pd
@@ -22,6 +23,7 @@ from auto_ontology.retrieval.text_to_sql.visualization.helpers import (
     parse_sql_response_to_dataframe,
 )
 from auto_ontology.utils.llm_invoke import (
+    LLMCallCancelled,
     invoke_with_retry,
     llm_stage,
 )
@@ -130,10 +132,13 @@ def explain_sql_results(
     sql_response_from_db: Any,
     initial_answer: str = "",
     has_charts: bool = False,
+    cancelled: threading.Event | None = None,
 ) -> str | None:
     """Generate a grounded post-result explanation or ``None`` if inapplicable.
 
-    Best-effort: skips empty results and never raises.
+    Best-effort: skips empty results and never raises. Once *cancelled* is set
+    (the user stopped the run) no request carrying the rows is sent, retries
+    included, and ``None`` is returned.
     """
     try:
         formatted = _format_dataframe_preview(sql_response_from_db)
@@ -159,9 +164,13 @@ def explain_sql_results(
             HumanMessage(content=user_prompt),
         ]
         with llm_stage("result_explanation", "Explaining query results"):
-            reply = invoke_with_retry(llm, messages, max_attempts=2)
+            reply = invoke_with_retry(
+                llm, messages, max_attempts=2, cancelled=cancelled
+            )
         text = _extract_text_content(getattr(reply, "content", None))
         return text or None
+    except LLMCallCancelled:
+        return None
     except Exception:  # noqa: BLE001 — explanation bubble is best-effort
         logger.exception("explain_sql_results failed")
         return None

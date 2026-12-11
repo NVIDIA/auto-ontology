@@ -448,6 +448,7 @@ def _build_explanation_event(
                 sql_response_from_db=sql_response_from_db,
                 initial_answer=str(answer.get("response") or ""),
                 has_charts=has_charts,
+                cancelled=slot.cancelled,
             )
     except Exception:  # noqa: BLE001 — explanation is best-effort
         logger.exception("Result explanation failed")
