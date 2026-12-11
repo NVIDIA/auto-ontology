@@ -74,5 +74,10 @@ credentials and can run anywhere that can reach your deployment. It holds no
 credentials of its own either — Auto-Ontology signs each caller in — so it never has more
 access than the person calling it.
 
+Agents that cannot sign in through a browser (scheduled jobs, backend services)
+can send their owner's Auto-Ontology API token as `Authorization: Bearer` once the
+server runs with `AUTO_ONTOLOGY_MCP_ACCEPT_API_TOKENS=true`. See
+[API tokens for unattended agents](../docs/mcp.md#api-tokens-for-unattended-agents).
+
 Full documentation — all configuration variables, the complete tool list, and how
 to extend it — is in [`docs/mcp.md`](../docs/mcp.md).

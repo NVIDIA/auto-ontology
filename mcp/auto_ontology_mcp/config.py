@@ -16,6 +16,11 @@ person who signed in, with exactly their permissions. Nothing to mint, paste, or
 share, and no way to configure a single identity that everybody silently
 inherits.
 
+Unattended agents, which have no browser to sign in with, can be allowed to
+present their owner's Auto Ontology API token instead
+(``AUTO_ONTOLOGY_MCP_ACCEPT_API_TOKENS``). That is still the caller's own
+credential, sent with each request, never one configured on this server.
+
 That leaves ``AUTO_ONTOLOGY_API_URL`` as the only setting most deployments touch. Pointing
 at a laptop's stack or at a production instance differs only in that value.
 """
@@ -67,6 +72,26 @@ class Settings:
     # the server names for itself is the one they dialled — so a bind address
     # that is not how anyone addresses it needs this set explicitly.
     public_url: str = ""
+    # Whether a caller may authenticate with its own Auto Ontology API token in
+    # place of an OAuth sign-in. Off unless asked for, so a deployment's
+    # sign-in behaviour does not change underneath it.
+    accept_caller_api_keys: bool = False
+
+
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
+
+
+def _flag(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in _TRUE:
+        return True
+    if value in _FALSE:
+        return False
+    raise ConfigError(f"{name} must be true or false, got {raw!r}")
 
 
 def _positive_float(name: str, default: float) -> float:
@@ -141,6 +166,7 @@ def load_settings() -> Settings:
             "AUTO_ONTOLOGY_MCP_CHAT_TIMEOUT_S", DEFAULT_CHAT_TIMEOUT_S
         ),
         public_url=_public_url(host, port),
+        accept_caller_api_keys=_flag("AUTO_ONTOLOGY_MCP_ACCEPT_API_TOKENS", False),
     )
 
 

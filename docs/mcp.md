@@ -100,6 +100,38 @@ There is no way to configure a token for the server itself. One would make every
 caller act as its owner — their permissions, their conversation history — and
 nothing in the protocol would reveal it.
 
+## API tokens for unattended agents
+
+The sign-in above needs a person at a browser, which a scheduled job or a
+backend agent does not have. For those, set
+`AUTO_ONTOLOGY_MCP_ACCEPT_API_TOKENS=true` on the server, and the caller can
+present its owner's [Auto-Ontology API token](./authentication.md#api-tokens)
+as the bearer instead:
+
+```python
+import os
+
+from langchain_mcp_adapters.client import MultiServerMCPClient
+
+client = MultiServerMCPClient({
+    "auto-ontology": {
+        "transport": "streamable_http",
+        "url": "https://auto-ontology-mcp.example/mcp",
+        "headers": {"Authorization": f"Bearer {os.environ['AUTO_ONTOLOGY_API_TOKEN']}"},
+    }
+})
+```
+
+This keeps the property the section above protects: the token is the caller's
+own, sent with each request, and never configured on the server. The server
+checks it against Auto-Ontology on every request and forwards it unchanged, so
+each call runs as the token's owner with that owner's role, and deleting the
+token or banning its owner takes effect on the next call.
+
+It is off by default. A token presented with the setting off goes to UserInfo
+and is refused, exactly as before. Send the token as `Authorization: Bearer`;
+`x-api-key` is never read from MCP callers.
+
 ## Pointing at an Auto-Ontology on your own machine
 
 Only `AUTO_ONTOLOGY_API_URL` changes. For the Docker stack the web app is on `:3000`:
@@ -178,6 +210,7 @@ under `unverified` and the verdict stands on what could be checked.
 | --- | --- | --- |
 | `AUTO_ONTOLOGY_API_URL` | `http://localhost:3000` | Base URL of the Auto-Ontology web app. |
 | `AUTO_ONTOLOGY_MCP_PUBLIC_URL` | `http://localhost:3003` | Public MCP origin, without `/mcp`. The frontend must receive the same value so issued tokens have the resource URL clients use. |
+| `AUTO_ONTOLOGY_MCP_ACCEPT_API_TOKENS` | `false` | Let callers authenticate with their own Auto-Ontology API token instead of signing in. See [API tokens for unattended agents](#api-tokens-for-unattended-agents). |
 
 Rarely needed: `AUTO_ONTOLOGY_MCP_HOST` and `AUTO_ONTOLOGY_MCP_PORT` (bind address and port, default
 `0.0.0.0:3003`), `AUTO_ONTOLOGY_MCP_TIMEOUT_S` and `AUTO_ONTOLOGY_MCP_CHAT_TIMEOUT_S` (request
