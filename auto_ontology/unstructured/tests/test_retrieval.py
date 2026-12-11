@@ -278,3 +278,15 @@ def test_vector_graph_keyword_hybrid_single_embed_and_model_check(
     with pytest.raises(ValueError, match="Set EMBED_MODEL"):
         retrieval.search(draft, "Active Customer", rerank=False)
     embed.assert_not_called()
+
+
+def test_search_returns_every_passage_field(
+    compiled: tuple[ontology.Draft, Mock],
+) -> None:
+    draft, _ = compiled
+    path = ["Explanation", "Explanation > Planning"]
+    draft.passages[3] = draft.passages[3].model_copy(update={"sections": path})
+    [hit] = retrieval.search(
+        draft, "activeCustomer", mode="keyword", limit=1, rerank=False
+    )
+    assert hit.reference.source_id == "trial.py" and hit.sections == path

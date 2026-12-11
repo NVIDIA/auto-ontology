@@ -10,8 +10,10 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+from auto_ontology.unstructured.tests.conftest import make_passage
+
 from auto_ontology.unstructured import extraction, sources
-from auto_ontology.unstructured.evaluation import Cases, Target, evaluate
+from auto_ontology.unstructured.evaluation import Cases, Target, _score, evaluate
 
 
 def test_evaluation_scores_modes_all_recall_and_dedup(
@@ -106,3 +108,13 @@ def test_section_matching_and_split_path_resolution(
     )
     report = evaluate(draft, cases, modes=("keyword",), limit=2, rerank=False)
     assert report.unmatched == [] and report.scores[0].recall == 1.0
+
+
+def test_ndcg_never_penalizes_finding_overlapping_labels_sooner() -> None:
+    both = make_passage("a.md", "alpha beta")
+    first_only = make_passage("a.md", "alpha")
+    targets = [Target(source_id="a.md"), Target(source_id="a.md", quote="beta")]
+
+    sooner = _score([both, first_only], targets, limit=2)[4]
+    later = _score([first_only, both], targets, limit=2)[4]
+    assert sooner == 1.0 and sooner >= later

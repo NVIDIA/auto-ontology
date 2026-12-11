@@ -447,7 +447,8 @@ def compile_draft(
         labels = [_term_label(t) for t in missing_terms]
         try:
             embedded = embed_texts(labels, params, "passage")
-        except (OpenAIError, httpx.HTTPError) as exc:
+        # RuntimeError: the endpoint returned missing or duplicate vectors.
+        except (OpenAIError, httpx.HTTPError, RuntimeError) as exc:
             # Keep the finished extraction: these terms still seed the graph by
             # name, and the next incremental build embeds them.
             logger.warning("Could not embed %d term names: %s", len(labels), exc)

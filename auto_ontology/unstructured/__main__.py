@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -238,12 +239,17 @@ def _build(args: argparse.Namespace) -> int:
     to_read: list[Path] = []
     for path in all_resolved:
         sid = path.relative_to(root).as_posix() if path.is_relative_to(root) else None
+        # A git diff alone misses a file restored to HEAD after an uncommitted
+        # edit was indexed, so reuse also requires the bytes the passages were
+        # read from: each passage's revision is its file's SHA-256.
         if (
             changed is not None
             and path not in explicit_resolved
             and sid is not None
             and sid not in changed
             and sid in by_source
+            and {p.reference.revision for p in by_source[sid]}
+            == {hashlib.sha256(path.read_bytes()).hexdigest()}
         ):
             reused_sources.add(sid)
         else:

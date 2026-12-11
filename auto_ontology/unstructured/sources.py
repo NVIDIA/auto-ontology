@@ -260,9 +260,11 @@ def read_passages(
             raise ValueError(f"Source must be a regular file: {source_id}")
         suffix = path.suffix.lower()
         markdown = suffix in MARKDOWN_SUFFIXES
+        overridden = bool(languages) and (path.name in languages or suffix in languages)
+        # An explicit --language override wins over the document default.
         language = (
             None
-            if suffix in _DOCUMENT_SUFFIXES
+            if suffix in _DOCUMENT_SUFFIXES and not overridden
             else source_language(source_id, languages)
         )
         if suffix not in _DOCUMENT_SUFFIXES and language is None:

@@ -112,7 +112,8 @@ def _file_links(
             cursor += len(p.text)
 
     body = spans[parts.index(header)][1] if header is not None else 0
-    masked = _mask_code("".join(chunks), body)
+    text = "".join(chunks)
+    masked = _mask_code(text, body)
     starts = [s for s, _ in spans]
     links: list[tuple[Passage, str, str]] = []
     for m in _WIKILINK.finditer(masked):
@@ -121,7 +122,8 @@ def _file_links(
             continue
         clean = _strip_md_suffix(m.group(1))
         if clean and len(clean) <= 160:
-            links.append((parts[idx], m.group(0), clean))
+            # Locate links in the masked text, but quote the source as written.
+            links.append((parts[idx], text[m.start() : m.end()], clean))
     return links
 
 

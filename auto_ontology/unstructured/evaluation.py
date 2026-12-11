@@ -102,7 +102,9 @@ def _score(
 
     Each label is credited once, at the first hit that matches it, so nDCG
     agrees with recall: a broad label matching many passages cannot inflate
-    either, and the ideal ranking puts one hit per label first.
+    either, and the ideal ranking puts one hit per label first. A hit that
+    finds several labels at once earns each of them, capped at a perfect score,
+    so finding every label sooner never scores lower.
     """
     found: set[int] = set()
     gains: list[float] = []
@@ -110,7 +112,7 @@ def _score(
     for hit in hits:
         matching = {i for i, t in enumerate(targets) if t.matches(hit)}
         relevant.append(bool(matching))
-        gains.append(1.0 if matching - found else 0.0)
+        gains.append(float(len(matching - found)))
         found |= matching
     first = next((i for i, flag in enumerate(relevant, start=1) if flag), None)
     dcg = sum(g / math.log2(i + 1) for i, g in enumerate(gains, start=1))
@@ -122,7 +124,7 @@ def _score(
         float(not missed),
         sum(relevant) / limit,
         1 / first if first else 0.0,
-        dcg / ideal if ideal else 0.0,
+        min(1.0, dcg / ideal) if ideal else 0.0,
         first,
         missed,
     )

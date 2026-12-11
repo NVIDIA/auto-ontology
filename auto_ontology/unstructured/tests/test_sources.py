@@ -199,3 +199,13 @@ def test_chunker_signature_and_language_overrides(
 def test_parse_language_overrides_rejects_invalid_specs(bad: str) -> None:
     with pytest.raises(ValueError, match="Invalid --language"):
         sources.parse_language_overrides([bad])
+
+
+def test_a_language_override_wins_over_the_text_default(tmp_path: Path) -> None:
+    (tmp_path / "rules.txt").write_text("def qualifies(days):\n    return days <= 90\n")
+    overrides = sources.parse_language_overrides([".txt=python"])
+    [p] = sources.read_passages(tmp_path, [tmp_path / "rules.txt"], languages=overrides)
+    assert p.language == "python" and "qualifies" in p.symbols
+
+    [plain] = sources.read_passages(tmp_path, [tmp_path / "rules.txt"])
+    assert plain.language is None and plain.symbols == []

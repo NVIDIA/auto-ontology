@@ -42,8 +42,9 @@ uv run python -m auto_ontology.unstructured build --root /path/to/repository \
 - `--dry-run` prints the files, languages, and model calls a build would make.
 - The build prints the extraction model's token usage when it finishes.
 
-If an extraction request fails, the draft is still written, the CLI names the
-failed passages, and it exits with status 2; they stay searchable and the next
+If an extraction request fails, or term names cannot be embedded, the draft is
+still written, the CLI names what failed, and it exits with status 2. Failed
+passages stay searchable, terms without vectors still match by name, and the next
 `--incremental` build retries only them. Any other failure exits with status 1
 and leaves the previous draft unchanged.
 

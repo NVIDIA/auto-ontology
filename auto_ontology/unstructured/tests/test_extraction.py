@@ -238,14 +238,21 @@ def test_passages_are_embedded_before_any_extraction(
     invoke.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ConnectError("rate limited"),
+        RuntimeError("Embedding endpoint returned 0 vector(s) for 1 input(s)."),
+    ],
+)
 def test_a_term_embedding_failure_keeps_the_extraction(
-    models: tuple[Mock, Mock],
+    models: tuple[Mock, Mock], failure: Exception
 ) -> None:
     invoke, embed = models
     text = "Grace Period lasts ten days."
     invoke.side_effect = lambda *_: make_def("Grace Period", "policy", "Ten days", text)
     passages_only = embed.side_effect
-    embed.side_effect = [[[1.0, 0.0]], httpx.ConnectError("rate limited")]
+    embed.side_effect = [[[1.0, 0.0]], failure]
 
     draft = extraction.compile_draft([make_passage("grace.md", text)])
 

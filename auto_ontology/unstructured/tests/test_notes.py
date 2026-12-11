@@ -203,3 +203,12 @@ def test_markdown_split_fence_sections_inline_code_and_wikilinks(
     )
     assert extraction._passage_key(p_a) != extraction._passage_key(p_b)
     assert "A > B" not in p_b.retrieval_text
+
+
+def test_a_link_quote_keeps_its_inline_code_label(tmp_path: Path) -> None:
+    doc = tmp_path / "note.md"
+    doc.write_text("# Note\n\nSee [[Target|`label`]].\n", encoding="utf-8")
+    [psg] = sources.read_passages(tmp_path, [doc])
+    [(part, quote, target)] = notes._markdown_notes([psg])[0].links
+    assert (quote, target) == ("[[Target|`label`]]", "Target")
+    assert quote in part.text

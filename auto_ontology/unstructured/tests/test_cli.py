@@ -300,3 +300,25 @@ def test_cli_catches_openai_and_httpx_errors_cleanly(
     assert _run(["search", str(out), "customer"]) == 1
     err = capsys.readouterr().err
     assert err.strip() == "connection refused" and len(err.splitlines()) == 1
+
+
+def test_incremental_rereads_a_file_restored_after_an_uncommitted_edit(
+    tmp_path: Path,
+    models: tuple[Mock, Mock],
+    _run: Run,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, out = tmp_path / "repo", tmp_path / "draft.json"
+    init_repo(repo)
+    committed = (repo / "rules.py").read_text()
+    (repo / "rules.py").write_text(
+        "def qualifies(d: int) -> bool:\n    return d <= 7\n"
+    )
+    assert _run(_inc(repo, out)) == 0
+
+    (repo / "rules.py").write_text(committed)  # back to HEAD: no git diff
+    reads = _spy_reads(monkeypatch, repo)
+    assert _run(_inc(repo, out)) == 0
+    assert reads == ["rules.py"]
+    rules = [p for p in _load(out).passages if p.reference.source_id == "rules.py"]
+    assert rules and all("<= 90" in p.text and "<= 7" not in p.text for p in rules)

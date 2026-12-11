@@ -321,14 +321,7 @@ def search(
     refs = rank(draft, query, rankings, mode=mode, limit=limit, rerank=rerank)
     by_ref = {p.reference: p for p in draft.passages}
     return [
-        Passage(
-            reference=p.reference,
-            text=p.text,
-            symbol=p.symbol,
-            section=p.section,
-            symbols=p.symbols,
-            language=p.language,
-        )
+        Passage(**{f: getattr(p, f) for f in Passage.model_fields})
         for p in (by_ref[ref] for ref in refs)
     ]
 
