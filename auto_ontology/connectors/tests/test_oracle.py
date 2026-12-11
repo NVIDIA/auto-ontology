@@ -32,17 +32,29 @@ def _oracle_error(code: str) -> oracledb.DatabaseError:
     return oracledb.DatabaseError(SimpleNamespace(full_code=code, message=code))
 
 
+# name, type code, display size, internal size, precision, scale, null_ok
+_Description = tuple[
+    str, oracledb.DbType | None, int | None, int | None, int | None, int | None, bool
+]
+
+
+def _number(name: str, precision: int | None, scale: int | None) -> _Description:
+    """A DB-API ``cursor.description`` entry for an Oracle ``NUMBER`` column."""
+    return (name, oracledb.DB_TYPE_NUMBER, None, None, precision, scale, True)
+
+
 class Cursor:
     """Answers each statement from *results*, a list of ``(columns, rows)``.
 
-    An exception in place of a result is raised instead.
+    A column is a name or a :func:`_number` entry. An exception in place of a
+    result is raised instead.
     """
 
     arraysize = 100
 
     def __init__(self, connection: "Connection") -> None:
         self._connection = connection
-        self.description: list[tuple[str]] | None = None
+        self.description: list[_Description] | None = None
         self._rows: list[tuple[Any, ...]] = []
         self.closed = False
 
@@ -52,7 +64,12 @@ class Cursor:
         if isinstance(result, BaseException):
             raise result
         columns, rows = result
-        self.description = [(name,) for name in columns]
+        self.description = [
+            column
+            if isinstance(column, tuple)
+            else (column, None, None, None, None, None, True)
+            for column in columns
+        ]
         self._rows = rows
 
     def fetchmany(self) -> list[tuple[Any, ...]]:
@@ -708,6 +725,43 @@ def test_execute_returns_dataframe_and_releases_the_connection(
     assert connection.executed == [("SELECT :1 AS VALUE FROM DUAL", [1])]
     assert connection.call_timeout is None
     assert connection.released
+
+
+def test_execute_keeps_integer_columns_exact_when_a_row_is_null(
+    driver: SimpleNamespace,
+) -> None:
+    database = OracleDatabase(_CONNECTION_STRING)
+    ids = [None, 2**53 + 1, 123456789012345678, 123456789012345679]
+    driver.results.append(
+        (
+            [_number("ID", 19, 0), _number("QTY", 38, 0)],
+            [(value, value) for value in ids],
+        )
+    )
+
+    result = database.execute("SELECT ID, QTY FROM ORDERS")
+
+    for column in ("ID", "QTY"):
+        assert result[column].tolist() == ids
+        assert result[column].nunique() == 3
+
+
+def test_execute_leaves_decimal_and_null_free_columns_alone(
+    driver: SimpleNamespace,
+) -> None:
+    database = OracleDatabase(_CONNECTION_STRING)
+    driver.results.append(
+        (
+            [_number("AMOUNT", 12, 2), _number("ROW_NO", 3, 0)],
+            [(None, 1), (12.34, 2), (7.0, 3)],
+        )
+    )
+
+    result = database.execute("SELECT AMOUNT, ROW_NO FROM ORDERS")
+
+    assert str(result["AMOUNT"].dtype) == "float64"
+    assert result["AMOUNT"].tolist()[1:] == [12.34, 7.0]
+    assert str(result["ROW_NO"].dtype) == "int64"
 
 
 def test_execute_sends_statements_as_written(driver: SimpleNamespace) -> None:
