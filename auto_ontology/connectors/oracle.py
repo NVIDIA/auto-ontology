@@ -431,6 +431,12 @@ class OracleDatabase(SQLDatabase):
             if cursor.description is None:
                 return pd.DataFrame()
             columns = [description[0] for description in cursor.description]
+            # Every Oracle number is DB_TYPE_NUMBER; scale 0 marks an integer.
+            integer_positions = [
+                position
+                for position, description in enumerate(cursor.description)
+                if description[1] is oracledb.DB_TYPE_NUMBER and description[5] == 0
+            ]
             rows: list[Any] = []
             while True:
                 self._spend(connection, timeout_s, started)
@@ -438,7 +444,15 @@ class OracleDatabase(SQLDatabase):
                 if not batch:
                     break
                 rows.extend(batch)
-            return pd.DataFrame(rows, columns=columns)
+            frame = pd.DataFrame(rows, columns=columns)
+            dtypes = frame.dtypes
+            # pandas makes an integer column with a NULL float64, which rounds
+            # ids above 2**53, so keep the driver's ints and None instead.
+            for position in integer_positions:
+                if dtypes.iloc[position] == "float64":
+                    values = [row[position] for row in rows]
+                    frame.isetitem(position, pd.Series(values, dtype=object))
+            return frame
         finally:
             cursor.close()
 
