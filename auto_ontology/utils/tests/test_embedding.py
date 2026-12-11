@@ -213,6 +213,27 @@ def test_blank_texts_are_not_sent(endpoint) -> None:
     assert json.loads(seen[0].content)["input"] == ["a", "b"]
 
 
+def test_a_media_data_uri_is_sent_as_text(endpoint) -> None:
+    # The hosted embedder parses these as inline images and 422s; seaborn, sphinx
+    # and yt-dlp sources contain them.
+    seen = endpoint(_ok)
+    texts = [
+        'src="data:image/png;base64," + png',
+        "url('data:image/svg+xml;charset=utf-8,<svg/>')",
+        'uses a "DATA:image/png;base64"',
+        "data:text/plain",
+    ]
+
+    embed_texts(texts, _params(), "passage")
+
+    assert json.loads(seen[0].content)["input"] == [
+        'src="data: image/png;base64," + png',
+        "url('data: image/svg+xml;charset=utf-8,<svg/>')",
+        'uses a "DATA: image/png;base64"',
+        "data:text/plain",
+    ]
+
+
 def test_nothing_to_send_makes_no_request(endpoint) -> None:
     seen = endpoint(_ok)
     assert embed_texts(["", " "], _params(), "passage") == [None, None]
