@@ -246,6 +246,10 @@ class _Slot:
     # replaced rather than returned to the pool: whatever failed may have left
     # it in a state the next question, possibly another user's, would inherit.
     worker_failed: bool = False
+    # The stored row of this run's question (conversation runs only), so the
+    # explanation written after the slot may be released can check the turn
+    # it belongs to is still the latest.
+    question_message_id: str | None = None
 
 
 # Keyed by authenticated user + conversation_id (or a per-request unique key
@@ -410,7 +414,11 @@ def _build_explanation_event(
     are no rows, or the conversation moved on before the write.
     """
 
-    if slot.conversation_id is None or slot.user_id is None:
+    if (
+        slot.conversation_id is None
+        or slot.user_id is None
+        or slot.question_message_id is None
+    ):
         return None
 
     sql_response_from_db = answer.get("sql_response_from_db")
@@ -452,6 +460,7 @@ def _build_explanation_event(
         written = persist_explanation_message(
             conversation_id=slot.conversation_id,
             user_id=slot.user_id,
+            question_message_id=slot.question_message_id,
             content=explanation,
         )
     except Exception:  # noqa: BLE001 — persistence must not break SSE
@@ -743,6 +752,7 @@ async def chat_completions(
             ) from exc
 
         slot.analytics_id = prepared.analytics_id
+        slot.question_message_id = prepared.question_message_id
         conversation_history = [
             {
                 "question": turn.question,

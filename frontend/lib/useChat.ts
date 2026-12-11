@@ -267,15 +267,25 @@ export const useChat = () => {
 	// in Message 1 may still be waiting on Message 2. Turns without an executed
 	// result have no Message 2 at all, and simply run out of attempts with the
 	// transcript already up to date.
+	//
+	// `requestId` is the generation the poll belongs to. The watch has already
+	// let go of its controller, so New Chat, Stop or another conversation
+	// cannot abort the poll: it bails out instead once the generation moves
+	// on, so it never writes an old transcript over the new one.
 	const pollForPersistedAssistant = useCallback(
-		async (conversationId: string, watchController: AbortController) => {
+		async (conversationId: string, watchController: AbortController, requestId: number) => {
+			const superseded = () =>
+				watchController.signal.aborted ||
+				controllerRef.current !== null ||
+				requestIdRef.current !== requestId;
 			for (let attempt = 0; attempt < REFETCH_ATTEMPTS; attempt += 1) {
-				if (watchController.signal.aborted || controllerRef.current) return;
+				if (superseded()) return;
 				await sleep(REFETCH_DELAY_MS);
-				if (watchController.signal.aborted || controllerRef.current) return;
+				if (superseded()) return;
 
 				try {
 					const detail = await conversationsApi.get(conversationId);
+					if (superseded()) return;
 					const conv = toConversation(detail);
 					const last = conv.messages[conv.messages.length - 1];
 					if (last?.role !== 'assistant') continue;
@@ -502,7 +512,7 @@ export const useChat = () => {
 					// written right after it.
 					const last = messagesRef.current[messagesRef.current.length - 1];
 					if (last?.role === 'user' || (last && isResultMessage(last))) {
-						void pollForPersistedAssistant(conversationId, controller);
+						void pollForPersistedAssistant(conversationId, controller, requestId);
 					}
 				},
 			});

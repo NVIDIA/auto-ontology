@@ -52,6 +52,7 @@ def _run_pump(events: list[dict[str, Any]]) -> router._Slot:
         client_alive=threading.Event(),
         cancelled=threading.Event(),
         released=threading.Event(),
+        question_message_id="question-row",
     )
     router._pump(slot)
     return slot
@@ -277,6 +278,7 @@ def test_explanation_event_lands_after_charts_and_persists(
     event_types = [e.get("type") for e in slot.buffer]
     assert event_types == ["result", "charts", "explanation"]
     assert persisted_m3[0]["content"] == "**Explanation:** One row where x = 1."
+    assert persisted_m3[0]["question_message_id"] == "question-row"
 
 
 def test_explanation_is_skipped_when_flag_is_off(
@@ -284,8 +286,7 @@ def test_explanation_is_skipped_when_flag_is_off(
 ) -> None:
     """Off by default: no model call and no Message 3 without the flag."""
 
-    def _fail(**_kwargs: Any) -> str:
-        raise AssertionError("explain_sql_results must not run when the flag is off")
+    calls: list[dict[str, Any]] = []
 
     monkeypatch.setattr(router, "persist_assistant_result", lambda **_kwargs: None)
     monkeypatch.setattr(
@@ -297,7 +298,9 @@ def test_explanation_is_skipped_when_flag_is_off(
             "sql_response": '[{"x": 1}]',
         },
     )
-    monkeypatch.setattr(router, "explain_sql_results", _fail)
+    monkeypatch.setattr(
+        router, "explain_sql_results", lambda **kwargs: calls.append(kwargs) or "x"
+    )
     monkeypatch.setattr(router, "is_flag_enabled", lambda _key: False)
     monkeypatch.setattr(router, "_non_reasoning_llm", object())
     monkeypatch.setattr(router, "_release", lambda _slot: None)
@@ -315,6 +318,7 @@ def test_explanation_is_skipped_when_flag_is_off(
         ]
     )
 
+    assert calls == []
     assert [e.get("type") for e in slot.buffer] == ["result", "charts"]
 
 

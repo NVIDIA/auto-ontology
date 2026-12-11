@@ -89,7 +89,9 @@ def _format_dataframe_preview(
     ``complete`` is false when rows were dropped or any cell or row was cut to
     fit the preview budget.
     """
-    df = parse_sql_response_to_dataframe(sql_response_from_db)
+    # Unclean: the count and rows must be what the database returned, all-NULL
+    # rows included.
+    df = parse_sql_response_to_dataframe(sql_response_from_db, clean=False)
     if df is None or df.empty:
         return None
 

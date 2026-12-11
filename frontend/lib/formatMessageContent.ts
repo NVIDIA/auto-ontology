@@ -147,9 +147,13 @@ export const formatAndModifyContent = (input: string): ContentSegment[] => {
 
 		lines.forEach((line, index) => {
 			const heading = parseHeading(line);
-			parts.push(
-				...(heading === null ? parseInline(line) : parseInline(heading).map(emphasize)),
-			);
+			const lineParts =
+				heading === null ? parseInline(line) : parseInline(heading).map(emphasize);
+			// One push per segment: spreading a very long line would pass one
+			// argument per segment and can exceed the engine's argument limit.
+			for (const part of lineParts) {
+				parts.push(part);
+			}
 
 			if (index < lines.length - 1) {
 				parts.push({ type: MessageType.NEW_LINE, text: '' });

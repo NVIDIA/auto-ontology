@@ -43,6 +43,9 @@ class PreparedConversation:
 
     history: list[ConversationTurn]
     analytics_id: str
+    # The row this turn's question was stored as: later writes for the turn
+    # check it is still the latest question before adding to the transcript.
+    question_message_id: str | None = None
 
 
 def _is_context_assistant(row: dict) -> bool:
@@ -101,6 +104,7 @@ def prepare_conversation(
 
     conversation_str = str(conversation_id)
     analytics_id = str(uuid.uuid4())
+    question_message_id = str(uuid.uuid4())
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
@@ -133,13 +137,17 @@ def prepare_conversation(
             )
             history = _rows_to_history([dict(row) for row in cur.fetchall()])
 
+            # clock_timestamp(), not NOW(): the question is ordered by when the
+            # conversation lock was held, not when this transaction began. A
+            # late explanation from the previous turn can commit while this
+            # transaction waits for the lock, and must still sort before it.
             cur.execute(
                 f"""
                 INSERT INTO {FRONTEND_SCHEMA}.messages
                     (id, conversation_id, role, content, created_at)
-                VALUES (%s, %s, 'user', %s, NOW())
+                VALUES (%s, %s, 'user', %s, clock_timestamp())
                 """,
-                (str(uuid.uuid4()), conversation_str, question),
+                (question_message_id, conversation_str, question),
             )
             cur.execute(
                 f"""
@@ -154,7 +162,11 @@ def prepare_conversation(
                 (conversation_str,),
             )
 
-    return PreparedConversation(history=history, analytics_id=analytics_id)
+    return PreparedConversation(
+        history=history,
+        analytics_id=analytics_id,
+        question_message_id=question_message_id,
+    )
 
 
 def persist_assistant_result(
@@ -265,17 +277,19 @@ def persist_explanation_message(
     *,
     conversation_id: uuid.UUID,
     user_id: str,
+    question_message_id: str,
     content: str,
 ) -> bool:
     """Persist the post-result explanation ("Message 3") for a completed turn.
 
     The run's slot can be released (Stop, or a replacing run) before this write
-    starts, so a successor may already have recorded its question. The row is
-    written only while the conversation still ends with an assistant message:
-    an explanation stored after the next question would read as that
-    question's answer. The conversation row is locked first, which serializes
-    this check with ``prepare_conversation``'s question insert. Returns whether
-    the row was written.
+    starts, so a successor may already have recorded its question, and even
+    its answer. The row is written only while *question_message_id* is still
+    the conversation's latest question and an assistant message follows it:
+    stored anywhere else, the explanation would read as another turn's answer.
+    The conversation row is locked first, which serializes this check with
+    ``prepare_conversation``'s question insert. Returns whether the row was
+    written.
     """
 
     conversation_str = str(conversation_id)
@@ -288,6 +302,21 @@ def persist_explanation_message(
             )
             if cur.fetchone() is None:
                 raise ConversationAccessError(conversation_str)
+            cur.execute(
+                f"""
+                SELECT id FROM {FRONTEND_SCHEMA}.messages
+                WHERE conversation_id = %s AND role = 'user'
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (conversation_str,),
+            )
+            latest_question = cur.fetchone()
+            if (
+                latest_question is None
+                or str(latest_question[0]) != question_message_id
+            ):
+                return False
             cur.execute(
                 f"""
                 SELECT role FROM {FRONTEND_SCHEMA}.messages
@@ -304,7 +333,7 @@ def persist_explanation_message(
                 f"""
                 INSERT INTO {FRONTEND_SCHEMA}.messages
                     (id, conversation_id, role, content, sql_response, created_at)
-                VALUES (%s, %s, 'assistant', %s, NULL, NOW())
+                VALUES (%s, %s, 'assistant', %s, NULL, clock_timestamp())
                 """,
                 (str(uuid.uuid4()), conversation_str, content),
             )
