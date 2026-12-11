@@ -3,8 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import uuid
 from typing import Any
 
+import mysql.connector
 import pandas as pd
 import pytest
 from pytest import MonkeyPatch
@@ -12,6 +14,7 @@ from pytest import MonkeyPatch
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.mysql import MySQLDatabase, _parse_connection_string
 from auto_ontology.connectors.registry import create_connector
+from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 
 
 def _connection_string(password: str = "secret") -> str:
@@ -67,6 +70,7 @@ def test_registry_creates_mysql_connector(monkeypatch: MonkeyPatch) -> None:
     assert isinstance(database, MySQLDatabase)
     assert database.dialect == "mysql"
     assert database.database_name == "beaver"
+    assert database.supports_read_only is True
     assert connections[0].pinged
     assert connections[0].closed
 
@@ -120,6 +124,58 @@ def test_execute_preserves_duplicate_column_values(
 
     assert list(result.columns) == ["id", "id", "name", "name"]
     assert result.values.tolist() == [[1, 100, "Ada", "first order"]]
+
+
+def test_execute_read_only_starts_transaction_and_closes_connection(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    connections: list[Connection] = []
+
+    def connect(**kwargs: Any) -> "Connection":
+        connection = Connection(connect_kwargs=kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mysql.mysql.connector.connect", connect
+    )
+    database = MySQLDatabase(_connection_string())
+
+    result = database.execute("SELECT %s AS value", [1], read_only=True)
+
+    assert result.to_dict(orient="records") == [{"value": 1}]
+    assert connections[1].cursor_instance.statements == [
+        ("START TRANSACTION READ ONLY", None),
+        ("SELECT %s AS value", [1]),
+    ]
+    assert connections[1].cursor_instance.closed
+    assert connections[1].closed
+
+
+def test_chat_sql_executes_mysql_read_only_and_capped(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    connections: list[Connection] = []
+
+    def connect(**kwargs: Any) -> "Connection":
+        connection = Connection(connect_kwargs=kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mysql.mysql.connector.connect", connect
+    )
+    database = MySQLDatabase(_connection_string())
+
+    result = execute_chat_sql(database, "SELECT 1 AS value", timeout_s=5)
+
+    assert result.to_dict(orient="records") == [{"value": 1}]
+    assert connections[1].cursor_instance.statements == [
+        ("SET SESSION max_execution_time = %s", (5000,)),
+        ("START TRANSACTION READ ONLY", None),
+        ("SELECT 1 AS value", None),
+    ]
+    assert connections[1].closed
 
 
 def _live_connection() -> dict[str, Any]:
@@ -202,14 +258,124 @@ def test_live_mysql_connector_end_to_end() -> None:
         database.close()
 
 
+_ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION = 1792
+_ER_CANT_CHANGE_TX_CHARACTERISTICS = 1568
+_PRIVILEGE_OR_ENGINE_ERRNOS = frozenset({1044, 1142, 1286, 1419, 3161})
+
+
+def test_live_mysql_read_only_refuses_writes() -> None:
+    connection = _live_connection()
+    database = create_connector(build_connection_string(connection))
+
+    try:
+        assert isinstance(database, MySQLDatabase)
+        rows = database.execute("SELECT 1 AS value", read_only=True)
+        assert rows.iloc[0]["value"] == 1
+
+        with pytest.raises(mysql.connector.Error) as caught:
+            database.execute("SET TRANSACTION READ WRITE", read_only=True)
+        assert caught.value.errno == _ER_CANT_CHANGE_TX_CHARACTERISTICS
+
+        tables = database.get_tables()
+        base_tables = tables[tables["table_type"] == "base table"]
+        if not base_tables.empty:
+            table_name = str(base_tables.iloc[0]["table_name"])
+            qualified = f"`{database.database_name}`.`{table_name}`"
+            with pytest.raises(mysql.connector.Error) as lock_err:
+                database.execute(
+                    f"SELECT * FROM {qualified} LIMIT 1 FOR UPDATE",
+                    read_only=True,
+                    timeout_s=10,
+                )
+            assert lock_err.value.errno == _ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
+    finally:
+        database.close()
+
+
+def test_live_mysql_read_only_blocks_nontransactional_writes() -> None:
+    """Verify ``START TRANSACTION READ ONLY`` stops writes to InnoDB and MyISAM.
+
+    MyISAM is nontransactional, so closing the connection cannot undo a write
+    that was allowed to run; the server must reject the write up front (errno
+    1792), including when triggered by a stored function invoked from a view.
+    """
+    connection = _live_connection()
+    database = create_connector(build_connection_string(connection))
+    suffix = uuid.uuid4().hex[:8]
+    innodb_table = f"ao_ro_innodb_{suffix}"
+    myisam_table = f"ao_ro_myisam_{suffix}"
+    writer_fn = f"ao_ro_write_{suffix}"
+    writer_view = f"ao_ro_view_{suffix}"
+
+    try:
+        assert isinstance(database, MySQLDatabase)
+        try:
+            database.execute(f"CREATE TABLE `{innodb_table}` (id INT) ENGINE=InnoDB")
+            database.execute(f"CREATE TABLE `{myisam_table}` (id INT) ENGINE=MyISAM")
+        except mysql.connector.Error as exc:
+            if exc.errno in _PRIVILEGE_OR_ENGINE_ERRNOS:
+                pytest.skip(f"Live MySQL cannot create InnoDB/MyISAM tables: {exc}")
+            raise
+
+        for table in (innodb_table, myisam_table):
+            with pytest.raises(mysql.connector.Error) as caught:
+                database.execute(
+                    f"INSERT INTO `{table}` VALUES (1)",
+                    read_only=True,
+                    timeout_s=10,
+                )
+            assert caught.value.errno == _ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
+            rows = database.execute(f"SELECT COUNT(*) AS n FROM `{table}`")
+            assert rows.iloc[0]["n"] == 0
+
+        try:
+            database.execute(
+                f"CREATE FUNCTION `{writer_fn}`() RETURNS INT MODIFIES SQL DATA "
+                f"BEGIN INSERT INTO `{myisam_table}` VALUES (1); RETURN 1; END"
+            )
+            database.execute(
+                f"CREATE VIEW `{writer_view}` AS SELECT `{writer_fn}`() AS v"
+            )
+        except mysql.connector.Error as exc:
+            if exc.errno in _PRIVILEGE_OR_ENGINE_ERRNOS:
+                return
+            raise
+
+        with pytest.raises(mysql.connector.Error) as view_err:
+            database.execute(
+                f"SELECT * FROM `{writer_view}`",
+                read_only=True,
+                timeout_s=10,
+            )
+        assert view_err.value.errno == _ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
+        rows = database.execute(f"SELECT COUNT(*) AS n FROM `{myisam_table}`")
+        assert rows.iloc[0]["n"] == 0
+    finally:
+        for ddl in (
+            f"DROP VIEW IF EXISTS `{writer_view}`",
+            f"DROP FUNCTION IF EXISTS `{writer_fn}`",
+            f"DROP TABLE IF EXISTS `{myisam_table}`",
+            f"DROP TABLE IF EXISTS `{innodb_table}`",
+        ):
+            try:
+                database.execute(ddl)
+            except mysql.connector.Error:
+                pass
+        database.close()
+
+
 class Cursor:
     description = [("value",)]
     rows: list[tuple[Any, ...]] = [(1,)]
     executed: tuple[str, list[int] | None] | None = None
     closed = False
 
-    def execute(self, statement: str, parameters: list[int] | None = None) -> None:
+    def __init__(self) -> None:
+        self.statements: list[tuple[str, Any]] = []
+
+    def execute(self, statement: str, parameters: Any = None) -> None:
         self.executed = (statement, parameters)
+        self.statements.append((statement, parameters))
 
     def fetchall(self) -> list[tuple[Any, ...]]:
         return self.rows
