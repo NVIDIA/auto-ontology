@@ -299,6 +299,8 @@ def test_write_engine_is_cached_per_normalized_connection_string(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     postgres._write_engine_for_url.cache_clear()
+    monkeypatch.delenv("AUTO_ONTOLOGY_VDB_WRITE_POOL_SIZE", raising=False)
+    monkeypatch.delenv("AUTO_ONTOLOGY_VDB_WRITE_MAX_OVERFLOW", raising=False)
     created: list[tuple[str, dict[str, Any]]] = []
 
     def create(url: str, **kwargs: Any) -> _FakeEngine:
