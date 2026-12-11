@@ -59,6 +59,8 @@ def test_semi_structured_columns_are_editable(data_type: str) -> None:
         "timestamp without time zone",
         "uuid",
         "bytea",
+        "bit varying",
+        "bit varying(8)",
         "object",
         "array",
     ],
