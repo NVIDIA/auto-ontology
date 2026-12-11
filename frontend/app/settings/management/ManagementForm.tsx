@@ -30,6 +30,7 @@ const SEMANTIC_COMPILATION_KEY = 'semantic_compilation_enabled' satisfies Featur
 // Shown in the Agent section with the SQL timeout instead of their registry group.
 const AGENT_FLAGS: FeatureFlagKey[] = [
 	'visualization_enabled',
+	'result_explanation_enabled',
 	'kumo_prediction_enabled',
 	'conversation_verify_enabled',
 ];

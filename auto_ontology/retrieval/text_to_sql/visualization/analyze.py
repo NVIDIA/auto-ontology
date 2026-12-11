@@ -24,7 +24,7 @@ from auto_ontology.retrieval.text_to_sql.visualization.prompts import (
     VisualizationDecisionModel,
     VisualizationRecommendation,
 )
-from auto_ontology.utils.llm_invoke import invoke_with_structured_output
+from auto_ontology.utils.llm_invoke import invoke_with_structured_output, llm_stage
 
 logger = logging.getLogger(__name__)
 
@@ -60,9 +60,10 @@ def analyze_and_visualize(
                 ),
             ),
         ]
-        decision = invoke_with_structured_output(
-            llm, decision_messages, VisualizationDecisionModel
-        )
+        with llm_stage("visualization", "Deciding chart vs table"):
+            decision = invoke_with_structured_output(
+                llm, decision_messages, VisualizationDecisionModel
+            )
         if decision is None:
             logger.info("analyze_and_visualize: render decision failed — skip")
             return None
@@ -81,9 +82,10 @@ def analyze_and_visualize(
                 ),
             ),
         ]
-        recommendation = invoke_with_structured_output(
-            llm, viz_messages, VisualizationRecommendation
-        )
+        with llm_stage("visualization", "Designing chart specification"):
+            recommendation = invoke_with_structured_output(
+                llm, viz_messages, VisualizationRecommendation
+            )
         if recommendation is None or not recommendation.plots:
             logger.info("analyze_and_visualize: no plot recommendations — skip")
             return None

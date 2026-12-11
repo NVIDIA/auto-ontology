@@ -69,7 +69,7 @@ from auto_ontology.retrieval.text_to_sql.react.catalog import retrieve
 from auto_ontology.retrieval.text_to_sql.react.requirements import (
     requirements_rejection,
 )
-from auto_ontology.utils.llm_invoke import invoke_with_retry
+from auto_ontology.utils.llm_invoke import invoke_with_retry, llm_stage
 from auto_ontology.retrieval.text_to_sql.react.run_sql import (
     check_query,
     connector_for,
@@ -690,12 +690,14 @@ def run_episode(
     bound = llm
     budget = ctx.max_tool_calls or config.max_tool_calls()
     calls = 0
+    turns = 0
     nudges = 0
     made: set[str] = set()
     draft: str | None = None
     out_of_queries = False
 
     while True:
+        turns += 1
         last_turn = calls >= budget
         if writes_sql and not out_of_queries and not _can_run_queries(ctx):
             out_of_queries = True
@@ -716,9 +718,15 @@ def run_episode(
             offered = [t["function"]["name"] for t in tools]
             bound = llm.bind_tools(tools)
         try:
-            reply = invoke_with_retry(
-                bound, messages, max_attempts=config.model_retries()
+            action_label = (
+                f"Turn {turns}: Final answer submission"
+                if last_turn
+                else f"Turn {turns}: Reasoning & tool selection"
             )
+            with llm_stage("react_loop", action_label):
+                reply = invoke_with_retry(
+                    bound, messages, max_attempts=config.model_retries()
+                )
         except Exception as error:  # noqa: BLE001
             logger.error("ReAct turn failed: %s", error, exc_info=True)
             trajectory.append({"role": "error", "content": str(error)})
