@@ -273,11 +273,17 @@ def test_start_precedes_the_nodes_own_update(
     assert order == []  # the node had not returned yet
 
 
-def test_llm_logs_stream_live_before_node_ends(
+def test_llm_logs_reach_the_consumers_observer_mid_step(
     main: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Per-LLM-call ``llm_log`` events arrive while the step is still running."""
+    """A model call inside a step reports to the observer the consumer installed.
+
+    The steps run on the thread iterating the stream (the chat worker's), so
+    its ``observe_llm_calls`` sees each call as it happens: after the step's
+    ``start`` and before its ``end``, with no thread of the stream's own.
+    """
     from unittest.mock import MagicMock
+
     from langchain_core.messages import HumanMessage
 
     def items() -> Iterator[tuple[str, str, Any]]:
@@ -294,8 +300,13 @@ def test_llm_logs_stream_live_before_node_ends(
         )
 
     _use_stream(main, monkeypatch, items())
-    events = list(main.stream_agent_response(cast(TextToSQLPayload, {"question": "q"})))
-    kinds = [(e["type"], e.get("phase")) for e in events]
+    received: list[dict[str, Any]] = []
+    with llm_invoke.observe_llm_calls(received.append):
+        for event in main.stream_agent_response(
+            cast(TextToSQLPayload, {"question": "q"})
+        ):
+            received.append(event)
+    kinds = [(e["type"], e.get("phase")) for e in received]
 
     assert ("llm_log", "start") in kinds
     assert ("llm_log", "end") in kinds

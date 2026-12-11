@@ -285,8 +285,9 @@ def persist_explanation_message(
     The run's slot can be released (Stop, or a replacing run) before this write
     starts, so a successor may already have recorded its question, and even
     its answer. The row is written only while *question_message_id* is still
-    the conversation's latest question and an assistant message follows it:
-    stored anywhere else, the explanation would read as another turn's answer.
+    the conversation's latest question and that turn's answer is stored:
+    otherwise the explanation would read as an answer, its own turn's or
+    another's.
     The conversation row is locked first, which serializes this check with
     ``prepare_conversation``'s question insert. Returns whether the row was
     written.
@@ -317,17 +318,23 @@ def persist_explanation_message(
                 or str(latest_question[0]) != question_message_id
             ):
                 return False
+            # The turn's own answer (Message 1) must be stored: without it, a
+            # later turn's history would take the explanation for the answer.
+            # The chart/table row alone is not enough, since history skips it.
             cur.execute(
                 f"""
-                SELECT role FROM {FRONTEND_SCHEMA}.messages
-                WHERE conversation_id = %s
-                ORDER BY created_at DESC, id DESC
+                SELECT 1 FROM {FRONTEND_SCHEMA}.messages answer
+                JOIN {FRONTEND_SCHEMA}.messages question
+                  ON question.id = %s
+                WHERE answer.conversation_id = %s
+                  AND answer.role = 'assistant'
+                  AND answer.sql_response IS NULL
+                  AND (answer.created_at, answer.id) > (question.created_at, question.id)
                 LIMIT 1
                 """,
-                (conversation_str,),
+                (question_message_id, conversation_str),
             )
-            last = cur.fetchone()
-            if last is None or last[0] != "assistant":
+            if cur.fetchone() is None:
                 return False
             cur.execute(
                 f"""
