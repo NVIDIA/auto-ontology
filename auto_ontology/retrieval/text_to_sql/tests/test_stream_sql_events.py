@@ -271,3 +271,33 @@ def test_start_precedes_the_nodes_own_update(
 
     assert (first["phase"], first["node"]) == ("start", "react_sql_agent")
     assert order == []  # the node had not returned yet
+
+
+def test_llm_logs_stream_live_before_node_ends(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-LLM-call ``llm_log`` events arrive while the step is still running."""
+    from unittest.mock import MagicMock
+    from langchain_core.messages import HumanMessage
+
+    def items() -> Iterator[tuple[str, str, Any]]:
+        yield ("start", "react_sql_agent", None)
+        llm = MagicMock()
+        llm.model_name = "demo-llm"
+        llm.invoke.return_value = MagicMock(tool_calls=[{"name": "run_sql"}])
+        with llm_invoke.llm_stage("react_loop", "Turn 1: Reasoning & tool selection"):
+            llm_invoke.invoke_with_retry(llm, [HumanMessage(content="q")])
+        yield (
+            "end",
+            "react_sql_agent",
+            {"path_state": {"sql_code": "SELECT 1"}, "decision": "valid_sql"},
+        )
+
+    _use_stream(main, monkeypatch, items())
+    events = list(main.stream_agent_response(cast(TextToSQLPayload, {"question": "q"})))
+    kinds = [(e["type"], e.get("phase")) for e in events]
+
+    assert ("llm_log", "start") in kinds
+    assert ("llm_log", "end") in kinds
+    assert kinds.index(("step", "start")) < kinds.index(("llm_log", "start"))
+    assert kinds.index(("llm_log", "end")) < kinds.index(("step", "end"))

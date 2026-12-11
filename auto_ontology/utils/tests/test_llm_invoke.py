@@ -659,3 +659,23 @@ def test_other_clients_keep_with_structured_output() -> None:
     assert result == _GuidedAnswer(name="x")
     llm.with_structured_output.assert_called_once()
     assert not llm.bind.called
+
+
+def test_observe_llm_calls_emits_stage_action_and_tool_detail() -> None:
+    events: list[dict] = []
+    llm = MagicMock()
+    llm.model_name = "test-model"
+    reply = MagicMock()
+    reply.tool_calls = [{"name": "retrieve"}, {"name": "run_sql"}]
+    llm.invoke.return_value = reply
+
+    with llm_invoke.observe_llm_calls(events.append):
+        with llm_invoke.llm_stage("react_loop", "Turn 1: Reasoning & tool selection"):
+            llm_invoke.invoke_with_retry(llm, [HumanMessage(content="hi")])
+
+    assert [e["phase"] for e in events] == ["start", "end"]
+    assert events[0]["stage"] == "react_loop"
+    assert events[0]["action"] == "Turn 1: Reasoning & tool selection"
+    assert events[0]["model"] == "test-model"
+    assert events[1]["detail"] == "-> retrieve, run_sql"
+    assert isinstance(events[1]["duration_ms"], int)

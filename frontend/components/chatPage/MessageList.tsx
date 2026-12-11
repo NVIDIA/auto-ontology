@@ -5,7 +5,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import type { ChatMessage, GraphStep } from '@/types/chat';
+import type { ChatMessage, GraphStep, LlmLogEntry } from '@/types/chat';
 import { EmptyState } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonBlock } from '@/common/Skeleton';
@@ -17,6 +17,7 @@ type MessageListProps = {
 	messages: ChatMessage[];
 	isLoading: boolean;
 	steps: GraphStep[];
+	llmLogs?: LlmLogEntry[];
 	/** SQL the running agent has produced but not finished executing. */
 	liveSql?: string | null;
 	messageListLoading?: boolean;
@@ -26,6 +27,7 @@ export const MessageList = ({
 	messages,
 	isLoading,
 	steps,
+	llmLogs = [],
 	liveSql,
 	messageListLoading = false,
 }: MessageListProps) => {
@@ -38,7 +40,7 @@ export const MessageList = ({
 	// neither would scroll into view otherwise.
 	useEffect(() => {
 		bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-	}, [messages.length, isLoading, steps, liveSql]);
+	}, [messages.length, isLoading, steps, llmLogs, liveSql]);
 
 	if (messageListLoading) {
 		return (
@@ -75,7 +77,9 @@ export const MessageList = ({
 				{messages.map((msg) => (
 					<MessageBubble key={msg.id} message={msg} />
 				))}
-				{isLoading && <ThinkingMessage steps={steps} liveSql={liveSql} />}
+				{isLoading && (
+					<ThinkingMessage steps={steps} llmLogs={llmLogs} liveSql={liveSql} />
+				)}
 				<div ref={bottomRef} />
 			</div>
 		</div>

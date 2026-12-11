@@ -87,7 +87,11 @@ from fastapi.responses import StreamingResponse
 from auto_ontology.dal import datasources as datasources_dal
 from auto_ontology.dal.terms import semantic_layer_calculated
 from auto_ontology.infra.feature_flags import is_flag_enabled
+from auto_ontology.retrieval.text_to_sql.result_explanation import (
+    explain_sql_results,
+)
 from auto_ontology.retrieval.text_to_sql.visualization import analyze_and_visualize
+from auto_ontology.utils.llm_invoke import observe_llm_calls
 from auto_ontology.server.chat.helpers import (
     NODE_LABELS,
     ChatRequest,
@@ -98,6 +102,7 @@ from auto_ontology.server.chat.conversation_dal import (
     create_stateless_analytics,
     persist_analytics_result,
     persist_assistant_result,
+    persist_explanation_message,
     persist_result_message,
     prepare_conversation,
 )
@@ -353,12 +358,18 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
         try:
             is_visualization_enabled = is_flag_enabled("visualization_enabled")
             if is_visualization_enabled:
-                charts = analyze_and_visualize(
-                    llm=llm,
-                    question=slot.question,
-                    sql=str(answer.get("sql_code") or ""),
-                    sql_response_from_db=sql_response_from_db,
-                )
+                def _emit_chart_llm_log(event: dict[str, Any]) -> None:
+                    if not slot.cancelled.is_set():
+                        with slot.buffer_lock:
+                            slot.buffer.append(event)
+
+                with observe_llm_calls(_emit_chart_llm_log):
+                    charts = analyze_and_visualize(
+                        llm=llm,
+                        question=slot.question,
+                        sql=str(answer.get("sql_code") or ""),
+                        sql_response_from_db=sql_response_from_db,
+                    )
         except Exception:  # noqa: BLE001 — charts are best-effort
             logger.exception("Chart generation failed")
 
@@ -384,6 +395,59 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
         logger.exception("Failed to persist chart/result message")
 
     return {"type": "charts", "content": content, "sql_response": sql_response}
+
+
+def _build_explanation_event(
+    slot: _Slot,
+    answer: dict[str, Any],
+    *,
+    has_charts: bool = False,
+) -> dict[str, Any] | None:
+    """Compute and persist Message 3 (analytical explanation of executed rows)."""
+
+    if slot.conversation_id is None or slot.user_id is None:
+        return None
+
+    sql_response_from_db = answer.get("sql_response_from_db")
+    if not sql_response_from_db:
+        return None
+
+    llm = _non_reasoning_llm or _reasoning_llm
+    if llm is None:
+        return None
+
+    def _emit_explain_llm_log(event: dict[str, Any]) -> None:
+        if not slot.cancelled.is_set():
+            with slot.buffer_lock:
+                slot.buffer.append(event)
+
+    try:
+        with observe_llm_calls(_emit_explain_llm_log):
+            explanation = explain_sql_results(
+                llm=llm,
+                question=slot.question,
+                sql=str(answer.get("sql_code") or ""),
+                sql_response_from_db=sql_response_from_db,
+                initial_answer=str(answer.get("response") or ""),
+                has_charts=has_charts,
+            )
+    except Exception:  # noqa: BLE001 — explanation is best-effort
+        logger.exception("Result explanation failed")
+        return None
+
+    if not explanation or slot.cancelled.is_set():
+        return None
+
+    try:
+        persist_explanation_message(
+            conversation_id=slot.conversation_id,
+            user_id=slot.user_id,
+            content=explanation,
+        )
+    except Exception:  # noqa: BLE001 — persistence must not break SSE
+        logger.exception("Failed to persist explanation message")
+
+    return {"type": "explanation", "content": explanation}
 
 
 def _pump(slot: _Slot) -> None:
@@ -455,7 +519,10 @@ def _pump(slot: _Slot) -> None:
             event = item
             if event.get("type") == "step":
                 node_name = event.get("node", "")
-                event = {**event, "label": NODE_LABELS.get(node_name, node_name)}
+                event = {
+                    **event,
+                    "label": event.get("label") or NODE_LABELS.get(node_name, node_name),
+                }
             elif event.get("type") == "sql":
                 # Streamed straight through for the live view; remembered so
                 # the failure paths above have something to persist.
@@ -464,14 +531,28 @@ def _pump(slot: _Slot) -> None:
             with slot.buffer_lock:
                 slot.buffer.append(event)
             if event.get("type") == "result" and not slot.cancelled.is_set():
+                answer_payload = event.get("answer") or {}
                 try:
-                    charts_event = _build_charts_event(slot, event.get("answer") or {})
+                    charts_event = _build_charts_event(slot, answer_payload)
                 except Exception:  # noqa: BLE001 — the chart step must not break the run
                     logger.exception("Chart step failed")
                     charts_event = None
                 if charts_event is not None:
                     with slot.buffer_lock:
                         slot.buffer.append(charts_event)
+                    if not slot.cancelled.is_set():
+                        try:
+                            explanation_event = _build_explanation_event(
+                                slot,
+                                answer_payload,
+                                has_charts=not charts_event.get("sql_response"),
+                            )
+                        except Exception:  # noqa: BLE001 — explanation must not break the run
+                            logger.exception("Explanation step failed")
+                            explanation_event = None
+                        if explanation_event is not None:
+                            with slot.buffer_lock:
+                                slot.buffer.append(explanation_event)
     except RuntimeError as exc:
         logger.exception("Agent stream failed")
         slot.worker_failed = True

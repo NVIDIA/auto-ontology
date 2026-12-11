@@ -172,11 +172,14 @@ def _worker_loop(
             else:
                 ask_connectors = connectors
 
-            is_follow_up, processing_question = resolve_follow_up(
-                question=question,
-                history=conversation_history,
-                llm=follow_up_llm,
-            )
+            from auto_ontology.utils.llm_invoke import observe_llm_calls
+
+            with observe_llm_calls(lambda ev: out_q.put((_TAG_EVENT, ev))):
+                is_follow_up, processing_question = resolve_follow_up(
+                    question=question,
+                    history=conversation_history,
+                    llm=follow_up_llm,
+                )
             logger.info(
                 "Conversation context resolution: follow_up=%s processing_question=%s",
                 is_follow_up,

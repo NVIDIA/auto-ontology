@@ -4,12 +4,14 @@
 
 'use client';
 
-import type { GraphStep } from '@/types/chat';
+import type { GraphStep, LlmLogEntry } from '@/types/chat';
 import { Icon, IconName } from '@/common/icons';
 import { SqlBlock } from '@/common/SqlBlock';
+import { LlmLogsPanel } from './LlmLogsPanel';
 
 type ThinkingMessageProps = {
 	steps: GraphStep[];
+	llmLogs?: LlmLogEntry[];
 	/**
 	 * The validated query the agent is running, shown while it executes.
 	 * Replaced in place if execution fails and the query is rebuilt, so a run
@@ -28,7 +30,7 @@ const Dot = ({ delay }: { delay: string }) => (
 	/>
 );
 
-export const ThinkingMessage = ({ steps, liveSql }: ThinkingMessageProps) => {
+export const ThinkingMessage = ({ steps, llmLogs = [], liveSql }: ThinkingMessageProps) => {
 	const activeStep = [...steps].reverse().find((s) => s.status === 'active');
 	const completedSteps = steps.filter((s) => s.status === 'completed');
 
@@ -95,6 +97,8 @@ export const ThinkingMessage = ({ steps, liveSql }: ThinkingMessageProps) => {
 							className="w-full"
 						/>
 					)}
+
+					{llmLogs.length > 0 && <LlmLogsPanel logs={llmLogs} />}
 
 					<span className="flex items-end gap-1">
 						<Dot delay="0s" />

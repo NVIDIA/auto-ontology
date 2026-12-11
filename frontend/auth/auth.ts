@@ -71,6 +71,8 @@ export const auth = betterAuth({
 	// authorize/consent hop can fail origin checks after DCR succeeds.
 	trustedOrigins: [
 		process.env.APP_URL,
+		'http://localhost:3000',
+		'http://127.0.0.1:3000',
 		'cursor://',
 		'http://localhost:8787',
 		'http://127.0.0.1:8787',

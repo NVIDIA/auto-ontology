@@ -154,30 +154,41 @@ class DuckDBDatabase(SQLDatabase):
     # ------------------------------------------------------------------
 
     def get_tables(self) -> pd.DataFrame:
-        """Return all tables from information_schema as a DataFrame."""
+        """Return all tables from information_schema (with DuckDB comments) as a DataFrame."""
         return self.execute(
             """
             SELECT
-                table_schema,
-                table_name
-            FROM information_schema.tables
-            ORDER BY table_schema, table_name
+                t.table_schema,
+                t.table_name,
+                dt.comment AS description
+            FROM information_schema.tables t
+            LEFT JOIN duckdb_tables() dt
+              ON dt.database_name = current_database()
+             AND dt.schema_name = t.table_schema
+             AND dt.table_name = t.table_name
+            ORDER BY t.table_schema, t.table_name
         """
         )
 
     def get_columns(self) -> pd.DataFrame:
-        """Return all columns from information_schema as a DataFrame."""
+        """Return all columns from information_schema (with DuckDB comments) as a DataFrame."""
         return self.execute(
             """
             SELECT
-                table_schema,
-                table_name,
-                column_name,
-                data_type,
-                is_nullable = 'YES' AS is_nullable,
-                ordinal_position
-            FROM information_schema.columns
-            ORDER BY table_schema, table_name, ordinal_position
+                c.table_schema,
+                c.table_name,
+                c.column_name,
+                c.data_type,
+                c.is_nullable = 'YES' AS is_nullable,
+                c.ordinal_position,
+                dc.comment AS description
+            FROM information_schema.columns c
+            LEFT JOIN duckdb_columns() dc
+              ON dc.database_name = current_database()
+             AND dc.schema_name = c.table_schema
+             AND dc.table_name = c.table_name
+             AND dc.column_name = c.column_name
+            ORDER BY c.table_schema, c.table_name, c.ordinal_position
         """
         )
 

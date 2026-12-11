@@ -2,6 +2,20 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+export type LlmLogStatus = 'running' | 'done' | 'error';
+
+export type LlmLogEntry = {
+	id: string;
+	stage: string;
+	action: string;
+	model?: string | null;
+	schema?: string | null;
+	detail?: string | null;
+	durationMs?: number | null;
+	status: LlmLogStatus;
+	timestamp?: number;
+};
+
 export type ChatMessage = {
 	id: string;
 	role: 'user' | 'assistant';
@@ -9,6 +23,7 @@ export type ChatMessage = {
 	sql?: string;
 	sqlResponse?: string;
 	thoughts?: string;
+	llmLogs?: LlmLogEntry[];
 	timestamp: number;
 };
 
@@ -87,7 +102,36 @@ export type ChartsEvent = {
 	sql_response?: string | null;
 };
 
-export type ChatStreamEvent = StepEvent | SqlEvent | ResultEvent | ErrorEvent | ChartsEvent;
+/**
+ * Message 3 — analytical explanation of the chart/table results, generated
+ * and persisted server-side right after Message 2.
+ */
+export type ExplanationEvent = {
+	type: 'explanation';
+	content: string;
+};
+
+export type LlmLogEvent = {
+	type: 'llm_log';
+	id: string;
+	phase: 'start' | 'end' | 'error';
+	stage: string;
+	action: string;
+	model?: string | null;
+	schema?: string | null;
+	detail?: string | null;
+	duration_ms?: number | null;
+	timestamp?: number;
+};
+
+export type ChatStreamEvent =
+	| StepEvent
+	| LlmLogEvent
+	| SqlEvent
+	| ResultEvent
+	| ErrorEvent
+	| ChartsEvent
+	| ExplanationEvent;
 
 export type GraphStep = {
 	node: string;

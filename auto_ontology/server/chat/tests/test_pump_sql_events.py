@@ -226,3 +226,47 @@ def test_no_sql_event_leaves_the_turn_unchanged(
     _run_pump([{"type": "error", "message": "boom"}])
 
     assert persisted[0]["sql_code"] is None
+
+
+def test_explanation_event_lands_after_charts_and_persists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Message 3 runs after Message 2 and lands in the slot buffer + Postgres."""
+
+    persisted_m3: list[dict[str, Any]] = []
+    monkeypatch.setattr(router, "persist_assistant_result", lambda **_kwargs: None)
+    monkeypatch.setattr(router, "persist_result_message", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        router,
+        "persist_explanation_message",
+        lambda **kwargs: persisted_m3.append(kwargs),
+    )
+    monkeypatch.setattr(
+        router,
+        "_build_charts_event",
+        lambda _slot, _ans: {"type": "charts", "content": "", "sql_response": '[{"x": 1}]'},
+    )
+    monkeypatch.setattr(
+        router,
+        "explain_sql_results",
+        lambda **_kwargs: "**Giải thích:** Kết quả có 1 dòng với x = 1.",
+    )
+    monkeypatch.setattr(router, "_non_reasoning_llm", object())
+    monkeypatch.setattr(router, "_release", lambda _slot: None)
+
+    slot = _run_pump(
+        [
+            {
+                "type": "result",
+                "answer": {
+                    "response": "x = 1.",
+                    "sql_code": "SELECT 1 AS x",
+                    "sql_response_from_db": ['[{"x": 1}]'],
+                },
+            }
+        ]
+    )
+
+    event_types = [e.get("type") for e in slot.buffer]
+    assert event_types == ["result", "charts", "explanation"]
+    assert persisted_m3[0]["content"] == "**Giải thích:** Kết quả có 1 dòng với x = 1."

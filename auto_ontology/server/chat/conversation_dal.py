@@ -204,20 +204,14 @@ def persist_assistant_result(
             )
 
 
-def persist_result_message(
+def _persist_followup_assistant_message(
     *,
     conversation_id: uuid.UUID,
     user_id: str,
     content: str,
-    sql_response: str | None,
+    sql_response: str | None = None,
 ) -> None:
-    """Persist the chart/table bubble ("Message 2") for a completed turn.
-
-    Called unconditionally from ``_pump`` so this bubble is guaranteed to
-    exist — same guarantee ``persist_assistant_result`` already gives the
-    SQL answer — instead of depending on a browser tab staying around to
-    ask for it.
-    """
+    """Persist a follow-up assistant bubble (Message 2/3) to ``frontend.messages``."""
 
     conversation_str = str(conversation_id)
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
@@ -242,6 +236,45 @@ def persist_result_message(
                 "SET updated_at = NOW() WHERE id = %s",
                 (conversation_str,),
             )
+
+
+def persist_result_message(
+    *,
+    conversation_id: uuid.UUID,
+    user_id: str,
+    content: str,
+    sql_response: str | None,
+) -> None:
+    """Persist the chart/table bubble ("Message 2") for a completed turn.
+
+    Called unconditionally from ``_pump`` so this bubble is guaranteed to
+    exist — same guarantee ``persist_assistant_result`` already gives the
+    SQL answer — instead of depending on a browser tab staying around to
+    ask for it.
+    """
+
+    _persist_followup_assistant_message(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        content=content,
+        sql_response=sql_response,
+    )
+
+
+def persist_explanation_message(
+    *,
+    conversation_id: uuid.UUID,
+    user_id: str,
+    content: str,
+) -> None:
+    """Persist the post-result explanation bubble ("Message 3") for a completed turn."""
+
+    _persist_followup_assistant_message(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        content=content,
+        sql_response=None,
+    )
 
 
 def create_stateless_analytics(*, user_id: str, question: str, source: str) -> str:

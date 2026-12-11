@@ -3,8 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+import queue
+import threading
 import time
-from typing import Generator
+from typing import Any, Generator
 
 from langchain_core.messages import HumanMessage
 
@@ -29,6 +31,7 @@ from auto_ontology.retrieval.text_to_sql.state import (
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     get_non_reasoning_llm_client,
+    observe_llm_calls,
 )
 
 logger = logging.getLogger(__name__)
@@ -233,8 +236,52 @@ def stream_agent_response(
     state = _build_state(payload)
     final_state = dict(state)
     last_step: str | None = None
+    step_iter = iter(run_steps(dict(state), steps))
+    req_q: "queue.Queue[str | None]" = queue.Queue()
+    ev_q: "queue.Queue[tuple[str, Any]]" = queue.Queue()
+    stop_event = threading.Event()
+
+    def _step_runner() -> None:
+        with observe_llm_calls(lambda ev: ev_q.put(("llm", ev))):
+            while not stop_event.is_set():
+                cmd = req_q.get()
+                if cmd is None:
+                    break
+                try:
+                    item = next(step_iter)
+                except StopIteration:
+                    ev_q.put(("stop", None))
+                    break
+                except BaseException as exc:  # noqa: BLE001 — forwarded to stream
+                    ev_q.put(("error", exc))
+                    break
+                else:
+                    ev_q.put(("item", item))
+
+    runner = threading.Thread(
+        target=_step_runner, name="agent-step-runner", daemon=True
+    )
+    runner.start()
+
     try:
-        for phase, step_name, step_output in run_steps(dict(state), steps):
+        while True:
+            req_q.put("next")
+            item = None
+            while True:
+                kind, ev_payload = ev_q.get()
+                if kind == "llm":
+                    yield ev_payload
+                    continue
+                if kind == "stop":
+                    break
+                if kind == "error":
+                    raise ev_payload
+                item = ev_payload
+                break
+            if item is None:
+                break
+
+            phase, step_name, step_output = item
             # A node that raises never reaches "end", so the start is what
             # names the node that failed.
             last_step = step_name
@@ -304,6 +351,10 @@ def stream_agent_response(
             "error_type": type(exc).__name__,
             "partial_answer": _extract_partial_answer(final_state),
         }
+    finally:
+        stop_event.set()
+        req_q.put(None)
+        runner.join(timeout=1.0)
 
 
 def get_agent_response(payload: AgentRequest) -> dict:

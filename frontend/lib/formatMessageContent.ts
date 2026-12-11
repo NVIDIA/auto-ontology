@@ -67,9 +67,13 @@ export const formatAndModifyContent = (input: string): ContentSegment[] => {
 		const lines = segment.split('\n');
 		const parts: ContentSegment[] = [];
 
-		lines.forEach((line, index) => {
+		lines.forEach((rawLine, index) => {
+			// Support Markdown headings (# .. ######) by converting to bold text
+			const headingMatch = rawLine.trim().match(/^#{1,6}\s+(.+?)\s*#*$/);
+			const line = headingMatch ? `*${headingMatch[1].replace(/^\*+|\*+$/g, '').trim()}*` : rawLine;
+
 			let lastIndex = 0;
-			const regex = /\*?<([^|]+)\|([^>]+)>\*?|\*([^*]+)\*/g;
+			const regex = /\*?<([^|]+)\|([^>]+)>\*?|\*\*([^*]+)\*\*|\*([^*]+)\*/g;
 			let match: RegExpExecArray | null;
 
 			while ((match = regex.exec(line)) !== null) {
@@ -81,11 +85,12 @@ export const formatAndModifyContent = (input: string): ContentSegment[] => {
 				}
 
 				const isWrappedInStars = match[0].startsWith('*') && match[0].endsWith('*');
+				const boldText = match[3] ?? match[4];
 
-				if (isWrappedInStars && !match[0].includes('<')) {
+				if (isWrappedInStars && !match[0].includes('<') && boldText !== undefined) {
 					parts.push({
 						type: MessageType.BOLD,
-						text: match[3],
+						text: boldText,
 					});
 				} else if (match[1] && match[2]) {
 					parts.push({
