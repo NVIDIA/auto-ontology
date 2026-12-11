@@ -163,7 +163,7 @@ class DuckDBDatabase(SQLDatabase):
                 dt.comment AS description
             FROM information_schema.tables t
             LEFT JOIN duckdb_tables() dt
-              ON dt.database_name = current_database()
+              ON dt.database_name = t.table_catalog
              AND dt.schema_name = t.table_schema
              AND dt.table_name = t.table_name
             ORDER BY t.table_schema, t.table_name
@@ -184,7 +184,7 @@ class DuckDBDatabase(SQLDatabase):
                 dc.comment AS description
             FROM information_schema.columns c
             LEFT JOIN duckdb_columns() dc
-              ON dc.database_name = current_database()
+              ON dc.database_name = c.table_catalog
              AND dc.schema_name = c.table_schema
              AND dc.table_name = c.table_name
              AND dc.column_name = c.column_name

@@ -239,17 +239,24 @@ def test_explanation_event_lands_after_charts_and_persists(
     monkeypatch.setattr(
         router,
         "persist_explanation_message",
-        lambda **kwargs: persisted_m3.append(kwargs),
+        lambda **kwargs: persisted_m3.append(kwargs) or True,
+    )
+    monkeypatch.setattr(
+        router, "is_flag_enabled", lambda key: key == "result_explanation_enabled"
     )
     monkeypatch.setattr(
         router,
         "_build_charts_event",
-        lambda _slot, _ans: {"type": "charts", "content": "", "sql_response": '[{"x": 1}]'},
+        lambda _slot, _ans: {
+            "type": "charts",
+            "content": "",
+            "sql_response": '[{"x": 1}]',
+        },
     )
     monkeypatch.setattr(
         router,
         "explain_sql_results",
-        lambda **_kwargs: "**Giải thích:** Kết quả có 1 dòng với x = 1.",
+        lambda **_kwargs: "**Explanation:** One row where x = 1.",
     )
     monkeypatch.setattr(router, "_non_reasoning_llm", object())
     monkeypatch.setattr(router, "_release", lambda _slot: None)
@@ -269,4 +276,80 @@ def test_explanation_event_lands_after_charts_and_persists(
 
     event_types = [e.get("type") for e in slot.buffer]
     assert event_types == ["result", "charts", "explanation"]
-    assert persisted_m3[0]["content"] == "**Giải thích:** Kết quả có 1 dòng với x = 1."
+    assert persisted_m3[0]["content"] == "**Explanation:** One row where x = 1."
+
+
+def test_explanation_is_skipped_when_flag_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Off by default: no model call and no Message 3 without the flag."""
+
+    def _fail(**_kwargs: Any) -> str:
+        raise AssertionError("explain_sql_results must not run when the flag is off")
+
+    monkeypatch.setattr(router, "persist_assistant_result", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        router,
+        "_build_charts_event",
+        lambda _slot, _ans: {
+            "type": "charts",
+            "content": "",
+            "sql_response": '[{"x": 1}]',
+        },
+    )
+    monkeypatch.setattr(router, "explain_sql_results", _fail)
+    monkeypatch.setattr(router, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(router, "_non_reasoning_llm", object())
+    monkeypatch.setattr(router, "_release", lambda _slot: None)
+
+    slot = _run_pump(
+        [
+            {
+                "type": "result",
+                "answer": {
+                    "response": "x = 1.",
+                    "sql_code": "SELECT 1 AS x",
+                    "sql_response_from_db": ['[{"x": 1}]'],
+                },
+            }
+        ]
+    )
+
+    assert [e.get("type") for e in slot.buffer] == ["result", "charts"]
+
+
+def test_explanation_is_not_streamed_after_a_newer_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write refused because the conversation moved on is not streamed either."""
+
+    monkeypatch.setattr(router, "persist_assistant_result", lambda **_kwargs: None)
+    monkeypatch.setattr(router, "persist_explanation_message", lambda **_kwargs: False)
+    monkeypatch.setattr(
+        router,
+        "_build_charts_event",
+        lambda _slot, _ans: {
+            "type": "charts",
+            "content": "",
+            "sql_response": '[{"x": 1}]',
+        },
+    )
+    monkeypatch.setattr(router, "explain_sql_results", lambda **_kwargs: "Late.")
+    monkeypatch.setattr(router, "is_flag_enabled", lambda _key: True)
+    monkeypatch.setattr(router, "_non_reasoning_llm", object())
+    monkeypatch.setattr(router, "_release", lambda _slot: None)
+
+    slot = _run_pump(
+        [
+            {
+                "type": "result",
+                "answer": {
+                    "response": "x = 1.",
+                    "sql_code": "SELECT 1 AS x",
+                    "sql_response_from_db": ['[{"x": 1}]'],
+                },
+            }
+        ]
+    )
+
+    assert [e.get("type") for e in slot.buffer] == ["result", "charts"]

@@ -2,7 +2,8 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-export type LlmLogStatus = 'running' | 'done' | 'error';
+/** `stopped`: the run ended (Stop, or the stream failed) before this call reported back. */
+export type LlmLogStatus = 'running' | 'done' | 'error' | 'stopped';
 
 export type LlmLogEntry = {
 	id: string;

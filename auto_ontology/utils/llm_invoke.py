@@ -249,6 +249,16 @@ def _current_stage_action(default_action: str) -> tuple[str, str]:
     return stage or "llm", action or default_action
 
 
+def _client_error_detail(exc: BaseException) -> str:
+    """Return a client-safe label for a failed LLM call.
+
+    ``llm_log`` events reach the chat UI, so they carry only the exception
+    type: provider messages can include gateway hosts, request IDs or key
+    fragments. The full exception is raised to the caller and logged there.
+    """
+    return f"{type(exc).__name__}: LLM call failed"
+
+
 def _emit_llm_event(
     *,
     call_id: str,
@@ -281,6 +291,7 @@ def _emit_llm_event(
     except Exception:  # noqa: BLE001 — telemetry must never abort LLM execution
         logger.debug("LLM observer callback failed", exc_info=True)
 
+
 # Main (reasoning) model triplet. Each field falls back to DEFAULT_MODELS_<field>
 # (and the API key additionally to the legacy NVIDIA_API_KEY) when unset.
 _BASE_URL = resolve("REASONING", "ENDPOINT")
@@ -295,6 +306,11 @@ _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
 
 
+def _llm_client_override() -> str:
+    """The ``LLM_CLIENT`` setting, lower-cased; empty when unset."""
+    return os.environ.get("LLM_CLIENT", "").strip().lower()
+
+
 def _build_client(
     *,
     model: str,
@@ -305,14 +321,16 @@ def _build_client(
 ) -> BaseChatModel:
     """Build a chat client for the given model/endpoint.
 
-    NVIDIA NIM endpoints (``nvidia.com``) with non-OpenAI/Azure/AWS prefixes
-    use ``ChatNVIDIA``. All other OpenAI-compatible endpoints and
-    ``openai/``, ``azure/``, ``aws/`` models go through ``ChatOpenAI``, which
-    supports standard ``response_format`` structured output.
+    OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
+    ``ChatOpenAI``, which supports structured output. Everything else uses
+    ``ChatNVIDIA``, unless ``LLM_CLIENT=openai`` routes every model through
+    ``ChatOpenAI``: for OpenAI-compatible servers such as vLLM, whose model
+    names carry no such prefix. ``LLM_REASONING_EFFORT`` (e.g. ``none``) is
+    passed to ``ChatOpenAI`` when set, to turn off reasoning tokens on hybrid
+    reasoning models.
     """
-    use_nvidia = "nvidia.com" in (base_url or "").lower() and not model.startswith(
-        ("openai/", "azure/", "aws/")
-    )
+    openai_family = model.startswith(("openai/", "azure/", "aws/"))
+    use_nvidia = not openai_family and _llm_client_override() != "openai"
     if not use_nvidia:
         from langchain_openai import ChatOpenAI
 
@@ -324,10 +342,10 @@ def _build_client(
             "timeout": LLM_INVOKE_TIMEOUT_S,
             "max_retries": 0,
         }
-        if not model.startswith(("openai/", "azure/", "aws/")):
+        if not openai_family:
+            # gpt-5.x/o-series reject an explicit temperature; other
+            # OpenAI-compatible servers honour it.
             kwargs["temperature"] = temperature
-        # Optional override (e.g. LLM_REASONING_EFFORT=none) to disable
-        # reasoning tokens on hybrid reasoning models.
         reasoning_effort = os.environ.get("LLM_REASONING_EFFORT", "").strip()
         if reasoning_effort:
             kwargs["reasoning_effort"] = reasoning_effort
@@ -668,7 +686,7 @@ def _invoke_text_once(llm: BaseChatModel, prompt: str) -> str:
             stage=stage,
             action=action,
             model=model_label,
-            detail=f"{type(exc).__name__}: {str(exc)[:120]}",
+            detail=_client_error_detail(exc),
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
         raise
@@ -767,7 +785,7 @@ def _safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
             stage=stage,
             action=action,
             model=model_label,
-            detail=f"{type(exc).__name__}: {str(exc)[:120]}",
+            detail=_client_error_detail(exc),
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
         raise
@@ -843,7 +861,7 @@ def invoke_with_retry(
             stage=stage,
             action=action,
             model=model_label,
-            detail=f"{type(exc).__name__}: {str(exc)[:120]}",
+            detail=_client_error_detail(exc),
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
         raise
@@ -1002,7 +1020,7 @@ def safe_invoke_with_structured_output(
             action=action,
             model=model_label,
             schema_name=schema_name,
-            detail=f"{type(exc).__name__}: {str(exc)[:120]}",
+            detail=_client_error_detail(exc),
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
         raise

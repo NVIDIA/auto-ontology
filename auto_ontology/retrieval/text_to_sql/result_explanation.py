@@ -2,7 +2,12 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Generate a concise post-result explanation bubble (Message 3) from SQL rows."""
+"""Generate a concise post-result explanation message from SQL rows.
+
+Opt-in through the ``result_explanation_enabled`` feature flag: the prompt
+carries result cell values, which other settings may be withholding from
+model inference.
+"""
 
 from __future__ import annotations
 
@@ -25,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 _MAX_EXPLAIN_ROWS = 30
 _MAX_PREVIEW_CHARS = 10_000
+_MAX_CELL_CHARS = 500
+_TRUNCATED = "…[truncated]"
 
 
 def _extract_text_content(content: Any) -> str:
@@ -43,9 +50,8 @@ def _extract_text_content(content: Any) -> str:
 
 
 _SYSTEM_PROMPT = """\
-You write a follow-up "Result Explanation" block displayed right below the
-chart or result table (Bubble 3) so the user can quickly understand what the
-returned data means.
+You write a short "Result Explanation" shown right below the chart or result
+table so the user can quickly understand what the returned data means.
 
 Rules:
 - Always write in the SAME language as the user's question (e.g., Vietnamese for
@@ -57,19 +63,32 @@ Rules:
   1. Key takeaways: rankings/top-bottom items, comparisons, deltas, shares,
      trends, or anomalies visible in the data.
   2. Data scope & caveats evident from the columns/rows (units, period type,
-     provisional vs finalized status such as TAM_TINH/CHUA_CHOT vs DA_CHOT,
-     or why certain cells are NULL/empty).
-- If the rows returned are already truncated to a preview, explicitly note that
-  only the shown rows are analyzed.
+     provisional vs final status values, or why certain cells are NULL/empty).
+- If the preview is marked incomplete, explicitly note that only the shown rows
+  are analyzed and do not state totals or rankings over the whole result.
 - Format cleanly for simple Markdown: use **bold** lead-ins and `- ` bullet
   points. Do NOT output SQL queries, code fences, or Markdown tables.
 """
 
 
+def _render_cell(value: Any) -> str:
+    """Render one cell, bounded to ``_MAX_CELL_CHARS``; lists/dicts render as text."""
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return "NULL"
+    text = str(value)
+    if len(text) > _MAX_CELL_CHARS:
+        return text[:_MAX_CELL_CHARS] + _TRUNCATED
+    return text
+
+
 def _format_dataframe_preview(
     sql_response_from_db: Any,
-) -> tuple[int, list[str], str] | None:
-    """Return ``(total_rows, columns, text_preview)`` or ``None`` if no rows."""
+) -> tuple[int, list[str], str, bool] | None:
+    """Return ``(total_rows, columns, text_preview, complete)`` or ``None`` if no rows.
+
+    ``complete`` is false when rows were dropped or any cell or row was cut to
+    fit the preview budget.
+    """
     df = parse_sql_response_to_dataframe(sql_response_from_db)
     if df is None or df.empty:
         return None
@@ -81,18 +100,24 @@ def _format_dataframe_preview(
 
     lines: list[str] = []
     used = 0
+    complete = total_rows <= _MAX_EXPLAIN_ROWS
     for idx, rec in enumerate(records, start=1):
-        rendered = ", ".join(
-            f"{k}: {'NULL' if pd.isna(v) else v}"
-            for k, v in rec.items()
-        )
-        line = f"{idx}. {rendered}"
-        if lines and used + len(line) + 1 > _MAX_PREVIEW_CHARS:
+        cells = [f"{k}: {_render_cell(v)}" for k, v in rec.items()]
+        if any(cell.endswith(_TRUNCATED) for cell in cells):
+            complete = False
+        line = f"{idx}. {', '.join(cells)}"
+        if not lines and len(line) > _MAX_PREVIEW_CHARS:
+            # A first row too big to send whole is cut, not dropped.
+            lines.append(line[:_MAX_PREVIEW_CHARS] + _TRUNCATED)
+            complete = False
+            break
+        if used + len(line) + 1 > _MAX_PREVIEW_CHARS:
+            complete = False
             break
         lines.append(line)
         used += len(line) + 1
 
-    return total_rows, columns, "\n".join(lines)
+    return total_rows, columns, "\n".join(lines), complete
 
 
 def explain_sql_results(
@@ -106,22 +131,23 @@ def explain_sql_results(
 ) -> str | None:
     """Generate a grounded post-result explanation or ``None`` if inapplicable.
 
-    Best-effort helper for Message 3: skips empty results and never raises.
+    Best-effort: skips empty results and never raises.
     """
     try:
         formatted = _format_dataframe_preview(sql_response_from_db)
         if formatted is None:
             return None
 
-        total_rows, columns, preview_text = formatted
+        total_rows, columns, preview_text, complete = formatted
         rendered_view = "chart and data" if has_charts else "result table"
         user_prompt = (
             f"User question: {question}\n"
             f"Rendered view shown above this block: {rendered_view}\n"
-            f"Summary already shown in Bubble 1: {initial_answer or '(none)'}\n"
+            f"Answer already shown above: {initial_answer or '(none)'}\n"
             f"Executed SQL:\n{sql or '(none)'}\n\n"
             f"Total rows returned: {total_rows}\n"
             f"Columns: {columns}\n"
+            f"Preview complete: {'yes' if complete else 'no'}\n"
             f"Result rows preview (first {min(total_rows, _MAX_EXPLAIN_ROWS)}):\n"
             f"{preview_text}"
         )

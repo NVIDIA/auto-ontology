@@ -91,15 +91,17 @@ def test_one_large_turn_is_bounded() -> None:
 
 def test_history_does_not_duplicate_turn_with_explanation_bubble() -> None:
     rows = [
-        _row("user", "Top revenue provinces?"),
-        _row("assistant", "Top 2 are HCM and HN.", sql_code="SELECT ma_dv FROM t"),
-        _row("assistant", "", sql_response='[{"ma_dv": "MBF_HCM"}]'),
-        _row("assistant", "**Giải thích kết quả:**\n- MBF_HCM dẫn đầu."),
-        _row("user", "How about HN?"),
+        _row("user", "Top revenue regions?"),
+        _row(
+            "assistant", "Top 2 are North and South.", sql_code="SELECT region FROM t"
+        ),
+        _row("assistant", "", sql_response='[{"region": "North"}]'),
+        _row("assistant", "**Result explanation:**\n- North leads."),
+        _row("user", "How about South?"),
     ]
 
     history = _rows_to_history(rows)
 
     assert len(history) == 1
-    assert history[0].question == "Top revenue provinces?"
-    assert history[0].response == "Top 2 are HCM and HN."
+    assert history[0].question == "Top revenue regions?"
+    assert history[0].response == "Top 2 are North and South."

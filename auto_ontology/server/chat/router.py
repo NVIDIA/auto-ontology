@@ -358,6 +358,7 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
         try:
             is_visualization_enabled = is_flag_enabled("visualization_enabled")
             if is_visualization_enabled:
+
                 def _emit_chart_llm_log(event: dict[str, Any]) -> None:
                     if not slot.cancelled.is_set():
                         with slot.buffer_lock:
@@ -403,7 +404,11 @@ def _build_explanation_event(
     *,
     has_charts: bool = False,
 ) -> dict[str, Any] | None:
-    """Compute and persist Message 3 (analytical explanation of executed rows)."""
+    """Compute and persist Message 3 (analytical explanation of executed rows).
+
+    Returns ``None`` when the ``result_explanation_enabled`` flag is off, there
+    are no rows, or the conversation moved on before the write.
+    """
 
     if slot.conversation_id is None or slot.user_id is None:
         return None
@@ -414,6 +419,11 @@ def _build_explanation_event(
 
     llm = _non_reasoning_llm or _reasoning_llm
     if llm is None:
+        return None
+
+    # Opt-in: the prompt carries result cell values, which deployments may be
+    # keeping out of model inference by leaving answer synthesis off.
+    if not is_flag_enabled("result_explanation_enabled"):
         return None
 
     def _emit_explain_llm_log(event: dict[str, Any]) -> None:
@@ -439,13 +449,18 @@ def _build_explanation_event(
         return None
 
     try:
-        persist_explanation_message(
+        written = persist_explanation_message(
             conversation_id=slot.conversation_id,
             user_id=slot.user_id,
             content=explanation,
         )
     except Exception:  # noqa: BLE001 — persistence must not break SSE
         logger.exception("Failed to persist explanation message")
+    else:
+        if not written:
+            # A newer question already follows this turn; streaming the
+            # explanation now would attach it to that question's answer.
+            return None
 
     return {"type": "explanation", "content": explanation}
 
@@ -521,7 +536,8 @@ def _pump(slot: _Slot) -> None:
                 node_name = event.get("node", "")
                 event = {
                     **event,
-                    "label": event.get("label") or NODE_LABELS.get(node_name, node_name),
+                    "label": event.get("label")
+                    or NODE_LABELS.get(node_name, node_name),
                 }
             elif event.get("type") == "sql":
                 # Streamed straight through for the live view; remembered so

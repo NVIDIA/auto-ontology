@@ -77,9 +77,7 @@ export const MessageList = ({
 				{messages.map((msg) => (
 					<MessageBubble key={msg.id} message={msg} />
 				))}
-				{isLoading && (
-					<ThinkingMessage steps={steps} llmLogs={llmLogs} liveSql={liveSql} />
-				)}
+				{isLoading && <ThinkingMessage steps={steps} llmLogs={llmLogs} liveSql={liveSql} />}
 				<div ref={bottomRef} />
 			</div>
 		</div>

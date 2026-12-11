@@ -37,6 +37,8 @@ const LogRow = ({ entry }: { entry: LlmLogEntry }) => (
 					<span className="block h-2 w-2 animate-pulse rounded-full bg-action" />
 				) : entry.status === 'error' ? (
 					<span className="block h-2 w-2 rounded-full bg-red-500" />
+				) : entry.status === 'stopped' ? (
+					<span className="block h-2 w-2 rounded-full bg-zinc-400" />
 				) : (
 					<Icon name={IconName.Check} className="h-3 w-3 text-action" />
 				)}
@@ -61,7 +63,11 @@ const LogRow = ({ entry }: { entry: LlmLogEntry }) => (
 			</div>
 		</div>
 		<span className="shrink-0 font-mono text-[10px] text-secondary">
-			{entry.status === 'running' ? 'running…' : formatDuration(entry.durationMs)}
+			{entry.status === 'running'
+				? 'running…'
+				: entry.status === 'stopped'
+					? 'stopped'
+					: formatDuration(entry.durationMs)}
 		</span>
 	</li>
 );

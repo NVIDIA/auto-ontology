@@ -211,7 +211,7 @@ def _persist_followup_assistant_message(
     content: str,
     sql_response: str | None = None,
 ) -> None:
-    """Persist a follow-up assistant bubble (Message 2/3) to ``frontend.messages``."""
+    """Persist a follow-up assistant message (Message 2) to the messages table."""
 
     conversation_str = str(conversation_id)
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
@@ -266,15 +266,54 @@ def persist_explanation_message(
     conversation_id: uuid.UUID,
     user_id: str,
     content: str,
-) -> None:
-    """Persist the post-result explanation bubble ("Message 3") for a completed turn."""
+) -> bool:
+    """Persist the post-result explanation ("Message 3") for a completed turn.
 
-    _persist_followup_assistant_message(
-        conversation_id=conversation_id,
-        user_id=user_id,
-        content=content,
-        sql_response=None,
-    )
+    The run's slot can be released (Stop, or a replacing run) before this write
+    starts, so a successor may already have recorded its question. The row is
+    written only while the conversation still ends with an assistant message:
+    an explanation stored after the next question would read as that
+    question's answer. The conversation row is locked first, which serializes
+    this check with ``prepare_conversation``'s question insert. Returns whether
+    the row was written.
+    """
+
+    conversation_str = str(conversation_id)
+    with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations "
+                "WHERE id = %s AND user_id = %s FOR UPDATE",
+                (conversation_str, user_id),
+            )
+            if cur.fetchone() is None:
+                raise ConversationAccessError(conversation_str)
+            cur.execute(
+                f"""
+                SELECT role FROM {FRONTEND_SCHEMA}.messages
+                WHERE conversation_id = %s
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (conversation_str,),
+            )
+            last = cur.fetchone()
+            if last is None or last[0] != "assistant":
+                return False
+            cur.execute(
+                f"""
+                INSERT INTO {FRONTEND_SCHEMA}.messages
+                    (id, conversation_id, role, content, sql_response, created_at)
+                VALUES (%s, %s, 'assistant', %s, NULL, NOW())
+                """,
+                (str(uuid.uuid4()), conversation_str, content),
+            )
+            cur.execute(
+                f"UPDATE {FRONTEND_SCHEMA}.conversations "
+                "SET updated_at = NOW() WHERE id = %s",
+                (conversation_str,),
+            )
+    return True
 
 
 def create_stateless_analytics(*, user_id: str, question: str, source: str) -> str:

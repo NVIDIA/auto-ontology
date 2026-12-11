@@ -11,6 +11,7 @@ import {
 	GENERIC_ANSWER_ERROR,
 	buildSqlAnswerMessage,
 	isExplanationAfterResult,
+	isResultMessage,
 } from '@/lib/answerMessages';
 import type {
 	ChartsEvent,
@@ -153,6 +154,25 @@ export const useChat = () => {
 		setLlmLogs([]);
 	}, []);
 
+	// Ends the calls still marked running when the run stops or its stream
+	// fails: no terminal event will arrive for them once the reader is gone.
+	// Applied to the live panel and to the answer the entries are attached to;
+	// completed entries are kept as they are.
+	const settleLlmLogs = useCallback(() => {
+		if (!llmLogsRef.current.some((entry) => entry.status === 'running')) return;
+		const next = llmLogsRef.current.map((entry) =>
+			entry.status === 'running' ? { ...entry, status: 'stopped' as const } : entry,
+		);
+		llmLogsRef.current = next;
+		setLlmLogs(next);
+		const targetMsgId = answerMsgIdRef.current;
+		if (targetMsgId) {
+			setMessages((prev) =>
+				prev.map((m) => (m.id === targetMsgId ? { ...m, llmLogs: next } : m)),
+			);
+		}
+	}, []);
+
 	const pushLlmLog = useCallback((event: LlmLogEvent) => {
 		const next = applyLlmLogEvent(llmLogsRef.current, event);
 		llmLogsRef.current = next;
@@ -284,28 +304,32 @@ export const useChat = () => {
 	// server-side, which is what the Stop button wants: the agent holds the
 	// conversation's slot until it finishes, so merely dropping the stream
 	// would leave the next question rejected with 409.
-	const stopGeneration = useCallback((cancel = true) => {
-		requestIdRef.current += 1;
-		controllerRef.current?.abort();
-		controllerRef.current = null;
-		resumeControllerRef.current?.abort();
-		resumeControllerRef.current = null;
+	const stopGeneration = useCallback(
+		(cancel = true) => {
+			requestIdRef.current += 1;
+			controllerRef.current?.abort();
+			controllerRef.current = null;
+			resumeControllerRef.current?.abort();
+			resumeControllerRef.current = null;
 
-		const conversationId = activeRunConvIdRef.current;
-		activeRunConvIdRef.current = null;
-		if (cancel && conversationId) {
-			const pending = cancelChat(conversationId).catch(() => {});
-			cancelInFlightRef.current = pending;
-			void pending.finally(() => {
-				if (cancelInFlightRef.current === pending) {
-					cancelInFlightRef.current = null;
-				}
-			});
-		}
+			const conversationId = activeRunConvIdRef.current;
+			activeRunConvIdRef.current = null;
+			if (cancel && conversationId) {
+				const pending = cancelChat(conversationId).catch(() => {});
+				cancelInFlightRef.current = pending;
+				void pending.finally(() => {
+					if (cancelInFlightRef.current === pending) {
+						cancelInFlightRef.current = null;
+					}
+				});
+			}
 
-		setSteps((prev) => prev.map((s) => ({ ...s, status: 'completed' as const })));
-		setIsLoading(false);
-	}, []);
+			settleLlmLogs();
+			setSteps((prev) => prev.map((s) => ({ ...s, status: 'completed' as const })));
+			setIsLoading(false);
+		},
+		[settleLlmLogs],
+	);
 
 	// Reattaches to a run already in progress for `conversationId`, if any —
 	// e.g. after a page reload or reopening the browser mid-response. The
@@ -436,6 +460,7 @@ export const useChat = () => {
 						return;
 					}
 					const message = event.message.trim() || GENERIC_ANSWER_ERROR;
+					settleLlmLogs();
 					// Keep the query that failed attached to the error bubble —
 					// the backend persists it the same way, so a reload shows the
 					// same thing.
@@ -460,6 +485,7 @@ export const useChat = () => {
 						// failed to produce one — without this, the UI would be
 						// stuck on "Building charts" forever.
 						if (requestId === requestIdRef.current) {
+							settleLlmLogs();
 							setSteps((prev) =>
 								prev.map((s) => ({ ...s, status: 'completed' as const })),
 							);
@@ -471,9 +497,11 @@ export const useChat = () => {
 					// Watch closed with nothing to replay. If the loaded history ends
 					// on a user turn, the run most likely just finished and the
 					// completions route's `after()` hook hasn't committed the assistant
-					// row yet — poll briefly before giving up.
+					// row yet — poll briefly before giving up. A history ending on the
+					// chart/table message may likewise still be missing the explanation
+					// written right after it.
 					const last = messagesRef.current[messagesRef.current.length - 1];
-					if (last?.role === 'user') {
+					if (last?.role === 'user' || (last && isResultMessage(last))) {
 						void pollForPersistedAssistant(conversationId, controller);
 					}
 				},
@@ -489,6 +517,7 @@ export const useChat = () => {
 			appendExplanationMessage,
 			pollForPersistedAssistant,
 			pushLlmLog,
+			settleLlmLogs,
 			resetLlmLogs,
 			updateLiveSql,
 		],
@@ -525,6 +554,7 @@ export const useChat = () => {
 			activeRunConvIdRef.current = conversationId;
 
 			const finishRun = () => {
+				settleLlmLogs();
 				setSteps((prev) => prev.map((s) => ({ ...s, status: 'completed' as const })));
 				setIsLoading(false);
 				activeRunConvIdRef.current = null;
@@ -650,6 +680,7 @@ export const useChat = () => {
 			appendChartsMessage,
 			appendExplanationMessage,
 			pushLlmLog,
+			settleLlmLogs,
 			resetLlmLogs,
 			resumeIfRunning,
 			updateLiveSql,

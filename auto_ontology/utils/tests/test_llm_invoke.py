@@ -94,6 +94,27 @@ def test_chatnvidia_client_gets_the_configured_timeout(monkeypatch: Any) -> None
     assert client._client.timeout == 321
 
 
+def test_llm_client_openai_routes_unprefixed_models_through_chatopenai(
+    monkeypatch: Any,
+) -> None:
+    from langchain_openai import ChatOpenAI
+
+    monkeypatch.setenv("LLM_CLIENT", "openai")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "none")
+
+    client = llm_invoke._build_client(
+        model="Qwen/Qwen3-32B",
+        api_key="test",
+        base_url="http://localhost:9/v1",
+        temperature=0.0,
+        max_tokens=16,
+    )
+
+    assert isinstance(client, ChatOpenAI)
+    assert client.reasoning_effort == "none"
+    assert client.temperature == 0.0
+
+
 def _interleaved() -> list[BaseMessage]:
     """An interleaved shape: system, user, system, system, user."""
     return [
