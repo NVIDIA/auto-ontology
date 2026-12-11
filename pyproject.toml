@@ -67,6 +67,8 @@ dependencies = [
     "regex>=2026.7.19",
     "google-cloud-bigquery>=3.30.0",
     "oracledb>=26.1.0",
+    "tree-sitter-language-pack>=2.0.0,<3",
+    "tree-sitter>=0.25",
 ]
 
 [project.optional-dependencies]

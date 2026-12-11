@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+cases:
+  - question: How is ACV calculated and what does it exclude?
+    relevant:
+      - source_id: vault/annual-contract-value.md
+        section: Exclusions
+      - source_id: src/renewals.py
+        symbol: annual_contract_value
+  - question: Which accounts count as active customers for renewal?
+    relevant:
+      - source_id: vault/renewal-policy.md
+        quote: paid invoice
+      - source_id: src/renewals.py
+        symbol: qualifies_for_renewal
+  - question: What governs subscription renewals?
+    relevant:
+      - source_id: vault/Subscription.md
+        quote: Renewal Policy
