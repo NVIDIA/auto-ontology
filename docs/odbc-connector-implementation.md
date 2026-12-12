@@ -1,0 +1,270 @@
+# ODBC connector implementation guide
+
+For maintainers. This explains how the `odbc://` connector in
+`auto_ontology/connectors/odbc.py` is built and why. For using it (connection forms,
+driver managers, caveats, examples) see the ODBC section of
+[`connections.md`](./connections.md).
+
+## 1. What it is, and the design decision behind it
+
+One class, `ODBCDatabase(SQLDatabase)`, serves any DBMS that has an ODBC driver. Nothing
+in it is specific to a backend. What the connected engine is, how it quotes and
+qualifies names, and what its catalog supports are read from the driver at connect time
+(`SQLGetInfo`) and through the ODBC catalog functions (`SQLTables`, `SQLColumns`,
+`SQLPrimaryKeys`, `SQLForeignKeys`). The connector does not query `information_schema`
+for structure.
+
+That is the point of ODBC: the metadata calls let the connector work out the target
+engine's behaviour deductively, so there is no per-backend subclass. The one place it
+still asks the engine's own SQL is view definitions (section 6), because ODBC has no
+catalog call for them.
+
+It binds to `pyodbc`, the Python ODBC module, imported lazily (`_import_pyodbc`). A
+deployment without the `odbc` extra still loads every other connector, and a missing
+`pyodbc` raises an error that names the extra.
+
+## 2. Files touched
+
+| Change | File |
+|---|---|
+| Connector | `auto_ontology/connectors/odbc.py` |
+| Register `"odbc": ODBCDatabase`; add to the tuple of connectors that take a `schemas` allowlist | `auto_ontology/connectors/registry.py` |
+| Build an `odbc://` URL from a connection form | `auto_ontology/connectors/connection_string_factory.py` (the `odbc` branch) |
+| Required-field validation for the type | `auto_ontology/server/connections/service.py` (`_validate_required_fields`, alongside `fabric`) |
+| Optional dependency | `pyproject.toml` (`odbc = ["pyodbc>=5.3.0"]`) |
+| Tests | `auto_ontology/connectors/tests/test_odbc.py` |
+| Frontend type, fields, icon, schema picker | `frontend/…/enums/connection.ts`, `types/connection.ts`, `common/icons/svg/odbc.svg`, `Icon.tsx`, `ConnectionTypeStep.tsx`, `ConnectionModal.tsx` |
+| User docs | `docs/connections.md` |
+
+The base contract is `SQLDatabase` in `connectors/base.py`: `execute`, `get_tables`,
+`get_columns`, `get_queries`, `get_views`, `get_pks`, `get_fks`, `dialect`,
+`database_name`, `close`.
+
+## 3. Connection URL
+
+```
+odbc://[user[:password]@]/?dsn=<DSN>
+odbc://[user[:password]@]/?filedsn=</path/to/file.dsn>
+odbc://[user[:password]@]/?driver=<Driver Name>&Server=host&Port=1111
+```
+
+These are the three connection-string forms of the ODBC specification: a User or System
+DSN (which scope it comes from is the driver manager's business), a File DSN and a direct
+DSN-less connection. `_parse_connection_string` enforces:
+
+- **Exactly one** of `dsn`, `filedsn`, `driver`.
+- **Reserved parameters** (`_RESERVED_PARAMS`) are the connector's own: the three form
+  selectors above, `catalog`, `dialect`, `metadata_database`, `login_timeout`, `readonly`
+  and `autocommit`. Every other
+  query parameter is passed to the driver verbatim as an ODBC attribute, so per-driver
+  keywords (`Server`, `Host`, `Address`, `Database`, …) need no support in the connector.
+- **No password in the query string.** `PWD` and `Password` are refused
+  (`_FORBIDDEN_PARAMS`). Only the URL's userinfo is redacted from logs, so that is the
+  only place a password may travel. The factory repeats the rule for the form's
+  `attributes`.
+- **Quoting.** `_odbc_value` brace-quotes a value only when it needs it (it is empty, contains `;`,
+  `{` or `}`, or has edge whitespace; some drivers, Virtuoso's included, reject braces on
+  attributes they parse by hand), so plain values stay readable in the connection string.
+
+`connection_string_factory.py` accepts `attributes` either as `KEY=VALUE` lines (the form's
+textarea) or as an object, and maps the form's `database` to `metadata_database`.
+
+## 4. Connect: reading the engine from the driver
+
+`__init__` does the work in this order:
+
+1. Parse the URL and import `pyodbc`.
+2. `pyodbc.connect(...)` with the built connection string and `autocommit`, `readonly`
+   and `login_timeout` from the URL. A `pyodbc.Error` passes through `_iodbc_hint`
+   (section 8).
+3. Read `SQL_DBMS_NAME`, `SQL_DBMS_VER`, `SQL_IDENTIFIER_QUOTE_CHAR` and
+   `SQL_CATALOG_NAME_SEPARATOR` with `SQLGetInfo`.
+4. Choose the dialect: the `dialect=` override, else `_dialect_for(dbms_name)` (section 5).
+5. Work out the catalog this connection covers (section 7), and switch the session to it.
+6. Read `SQL_CATALOG_USAGE`; if bit `SQL_CU_DML_STATEMENTS` is set, names in DML may carry a
+   catalog prefix, and `qualify()` will add it.
+7. Set `database_name` to `metadata_database`, else the catalog, else the DSN, else `odbc`.
+
+`database_name` is how Auto-Ontology routes SQL to a connection, so two connections to the
+same server but different catalogs get different names.
+
+## 5. SQL dialect and the text-cast type
+
+`_dialect_for` maps the engine name onto a sqlglot dialect and defaults to `postgres`.
+Engines sqlglot has no dialect for are mapped onto the nearest one. Virtuoso is `tsql`
+(`TOP n`, no `LIMIT`). For the default dialect, and for names in `_APPROXIMATE_DIALECT_DBMS`
+(`virtuoso`), the connector does not assume the cast type is `TEXT`: `_varchar_type_name`
+asks the driver (`SQLGetTypeInfo`) for its own VARCHAR type name and uses that as
+`text_cast_type`. On Virtuoso `CAST(x AS TEXT)` fails, which is why this exists.
+
+A user can always override with `dialect=`.
+
+## 6. Introspection
+
+Each method calls an ODBC catalog function through `_catalog_rows`, which opens a cursor
+under the lock and returns an empty list if the function raises. `pyodbc` does not expose
+`SQLGetFunctions`, so "not supported" is detected by calling the function and treating an
+error as no rows.
+
+Result sets mix ODBC 2 names (`table_qualifier`, `table_owner`) and ODBC 3 names
+(`table_cat`, `table_schem`) depending on driver and function, so **columns are read by
+position**, which the standard fixes. The position comments in the code (`0 cat, 1 schem,
+2 table, …`) are the contract; keep them when editing.
+
+| Method | ODBC call | Notes |
+|---|---|---|
+| `get_tables` | `SQLTables` | Drops `SYSTEM TABLE`, `SYSTEM VIEW`, `SYNONYM` and `information_schema`; type mapped by `_table_type` (view, materialized view, base table). |
+| `get_columns` | `SQLColumns` | `is_nullable` is a boolean from `NULLABLE`, or `None` when the driver says unknown. Drops columns of objects the table filter removed, so there are no orphan columns. |
+| `get_pks` | `SQLPrimaryKeys` | One call per base table. |
+| `get_fks` | `SQLForeignKeys` | One call per base table (foreign side). |
+| `get_views` | `information_schema.views` | See below. |
+| `get_queries` | none | ODBC has no query history; always empty. |
+
+**Per-table keys are slow on very large catalogs**, because `SQLForeignKeys` needs a table
+name on most drivers. It is correct and bounded, not fast.
+
+**Views.** ODBC has no call for view definitions. The connector selects from
+`information_schema.views`, catalog-qualified (`"CAT".information_schema.views`) where the
+engine has several catalogs. Without such a view, views are ingested with no definition.
+
+`unsampled_column_types` lists long-object types (`LONG VARCHAR`, `CLOB`, `BLOB`, …) that
+profiling must not read in full.
+
+## 7. Catalogs, schemas and the allowlist
+
+A connection covers **one catalog**, the way the Trino and Kyuubi connections do. Objects
+are addressed `catalog.schema.table`. Where an engine holds several catalogs (Virtuoso
+qualifiers), add one connection per catalog.
+
+- Every catalog call is scoped to the covered catalog (`_catalog_args`), because an
+  unscoped `SQLTables` returns only the bound catalog and would hide the rest of a
+  multi-catalog engine without saying so.
+- `_in_scope` keeps rows of the covered catalog, plus rows from drivers that have none.
+- `_switch_catalog` sets `SQL_ATTR_CURRENT_CATALOG` (attribute 109) when `catalog=` differs
+  from the driver's default. Virtuoso's `SQLForeignKeys` resolves relative to the
+  session's current catalog and returns nothing for another one, even when asked for it by
+  name; the attribute also makes bare names resolve there. A driver that refuses the
+  attribute is left alone: names are still catalog-qualified, and only such lookups are
+  affected.
+- `get_schemas` lists the covered catalog's schemas for the picker and the connection test,
+  and validates the catalog: a mistyped `catalog=` fails there, naming the real ones,
+  instead of ingesting nothing.
+- The `schemas` allowlist is matched case-insensitively (`_schema_ok`). A schema in the
+  allowlist that does not exist is ignored and ingests nothing.
+- `ingest_scope_terms` returns `["catalog=X"]` only when a catalog is set, so changing the
+  catalog re-ingests. Going from a named catalog to none still changes the terms.
+
+`qualify(schema, table)` quotes each part with the driver's own quote character and prepends
+the catalog when `SQL_CATALOG_USAGE` allows it. Without that prefix a bare `schema.table`
+would resolve in the session's default catalog and profile the wrong tables.
+
+## 8. Driver managers: what the connector does not do
+
+The connector passes **no encodings, DSN overrides or wide-character options** to pyodbc.
+Driver-manager settings belong to the driver manager. A DSN, `odbc.ini` and `odbcinst.ini`
+behave as they do for any other ODBC client, and unixODBC and iODBC must both work.
+
+The one case that needs care is iODBC. Its `SQLWCHAR` is 4 bytes, and pyodbc defaults to
+UTF-16, so unless iODBC is told its application's wide-character type, the DSN is unreadable
+and errors come back as garbled text. The fix is configuration, in the driver manager:
+
+```
+ODBC_APP_UNICODE_TYPE=utf16            # environment variable, or
+AppUnicodeType = utf16                  # in the [ODBC] section of odbcinst.ini
+```
+
+The setting has no effect in a DSN section or in `odbc.ini`.
+
+The connector only diagnoses. `_iodbc_hint` fires when `pyodbc.SQLWCHAR_SIZE == 4` and the
+connect error's SQLSTATE starts with `IM`; it then raises `ODBCConfigurationError` with the
+instruction above. Nothing is changed on the user's behalf. An earlier version overrode the
+encoding in the connector and fell back to `USE <catalog>`; both were removed because they
+hid a misconfigured driver manager and diverged from how iODBC and unixODBC differ. Do not
+reintroduce a provider-level override.
+
+Other things that differ between the two managers:
+
+- **SQLSTATEs.** iODBC reports ODBC 2 states (`S1T00`, `S1000`, `37000`); unixODBC reports
+  ODBC 3 (`HYT00`, `HY000`, `42000`). `_TIMEOUT_SQLSTATES` holds both timeout spellings.
+  Never match on one.
+- **File DSNs** work on iODBC but failed with `IM002` on unixODBC 2.3.14, in the tests made.
+  The cause was not established.
+- **A direct connection by driver path** worked on unixODBC and failed on iODBC; by driver
+  name it works on both.
+
+Build recipe for a pyodbc linked against iODBC: `build_pyodbc_iodbc.sh` at the root of this
+working copy, and `docs/connections.md`, "Using iODBC".
+
+## 9. Execution and concurrency
+
+- **One connection, one lock.** pyodbc connections are not thread-safe (DB API threadsafety
+  1) and profiling runs tables in parallel, so a re-entrant lock serialises every statement
+  and catalog call. The cost is that profiling does not run in parallel through this
+  connector.
+- **Timeouts.** `execute(..., timeout_s=)` sets `Connection.timeout`, which pyodbc applies as
+  `SQL_ATTR_QUERY_TIMEOUT`. It takes whole seconds, rounded up (`max(1, ceil(timeout_s))`),
+  and the previous value is restored in a `finally`. A SQLSTATE in `_TIMEOUT_SQLSTATES`
+  becomes `StatementTimeout`. This depends on the driver honouring the attribute.
+- **Read-only is advisory.** `readonly=true` sets `SQL_ATTR_ACCESS_MODE`, which drivers may
+  ignore. The class therefore leaves `supports_read_only = False` rather than promise an
+  engine-enforced refusal of writes.
+- **Results.** `_frame` builds the DataFrame from `cursor.description`; large integers stay
+  exact; a statement with no result set returns an empty frame.
+
+## 10. Frontend
+
+`ConnectionType.ODBC` with the fields `dsn`, `filedsn`, `driver`, `attributes`, `catalog`,
+`schema`, `user`, `password` and `dialect`. Exactly one of `dsn`, `filedsn` and `driver` is
+required (`CONNECTION_EITHER_FIELDS`); the backend validates the same rule. ODBC is in
+`SCHEMA_SELECTION_TYPES`, so the wizard shows the schema picker, backed by `get_schemas`.
+The icon is `common/icons/svg/odbc.svg`, registered as `IconName.Odbc` in `Icon.tsx` and
+mapped in `ConnectionTypeStep.tsx`.
+
+## 11. Tests
+
+`auto_ontology/connectors/tests/test_odbc.py`:
+
+- **Offline.** A fake `pyodbc` (`FakeConnection`, `FakeCursor`, `FakeError`) covers URL
+  parsing and quoting, password refusal and redaction, the factory, dialect inference,
+  metadata and catalog scoping, key and view handling, timeouts, `qualify`, the schema
+  allowlist, the iODBC hint, and the three DSN forms. These run in CI with no driver.
+- **Live, opt in.** Set `AUTO_ONTOLOGY_ODBC_TEST_URL` to a reachable `odbc://` URL to run the
+  tests that connect, round-trip non-ASCII text, check that every column belongs to an
+  ingested table, and recover after a failed statement. `AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL`
+  adds a statement that runs for several seconds, to test timeouts. The live tests are
+  written to pass on either driver manager.
+
+To test both managers, run the live tests once with each pyodbc build (the default unixODBC
+one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`). `run_dm.sh` at the working
+copy's root does this against a local Virtuoso.
+
+## 12. Adding support for another driver
+
+1. Try it: `odbc://?dsn=<name>` against it with `AUTO_ONTOLOGY_ODBC_TEST_URL` set. Most
+   drivers need nothing.
+2. If the dialect is wrong, pass `dialect=` first. Only if the engine is common, add its
+   name to `_dialect_for` (and to `_APPROXIMATE_DIALECT_DBMS` if sqlglot has no matching
+   dialect).
+3. If a catalog call returns nothing, check the driver's own catalog behaviour before
+   special-casing: `_catalog_rows` already treats an error as unsupported.
+4. If foreign keys disappear outside the default catalog, the driver probably resolves
+   relative to the current catalog; `_switch_catalog` covers that when the driver accepts
+   attribute 109.
+5. Add a fake-driver test for the quirk. Do not add backend-specific branches to the live
+   tests.
+
+## 13. Known limits
+
+- Verified against OpenLink Virtuoso 8.3 only, on macOS (arm64) with unixODBC 2.3.14, iODBC
+  3.52.16 and pyodbc 5.5.0. On both managers the same checks gave identical results across
+  38 catalogs. Other drivers are untested.
+- The full ingestion into Postgres, with embeddings, was never run with this connector. The
+  connector-level extraction (`extract_tabular_db_data`) was.
+- A System DSN lost the Virtuoso Unicode driver's `WideAsUTF16` option in the tests made;
+  put it in the URL (`&WideAsUTF16=Yes`). A User DSN and the connection string kept it.
+- Linked tables whose source is down list their metadata and fail when queried; profiling
+  treats that as no profile.
+- Turn driver-manager tracing off: it can write connection strings, including the password,
+  to a log.
+- `pyproject.toml` was edited by hand for the `odbc` extra, and `uv.lock` was not refreshed.
+  The repository's rule is `uv add`; redo it that way before merging.

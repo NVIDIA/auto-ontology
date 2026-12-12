@@ -89,6 +89,7 @@ import StatusErrorSvg from './svg/status-error.svg';
 import ChevronLeftSvg from './svg/chevron-left.svg';
 import ChevronUpSvg from './svg/chevron-up.svg';
 import SemanticFabricSvg from './svg/semantic-fabric.svg';
+import OdbcSvg from './svg/odbc.svg';
 import UserManagementSvg from './svg/user-management.svg';
 import AccessSvg from './svg/access.svg';
 import ClientIdSvg from './svg/client-id.svg';
@@ -210,6 +211,8 @@ export enum IconName {
 	ChevronUp = 'chevron-up',
 	/** The design system's settings navigation icons. */
 	SemanticFabric = 'semantic-fabric',
+	/** A plug seated in a socket: the ODBC connector. */
+	Odbc = 'odbc',
 	UserManagement = 'user-management',
 	Access = 'access',
 	ClientId = 'client-id',
@@ -323,6 +326,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.ChevronLeft]: ChevronLeftSvg,
 	[IconName.ChevronUp]: ChevronUpSvg,
 	[IconName.SemanticFabric]: SemanticFabricSvg,
+	[IconName.Odbc]: OdbcSvg,
 	[IconName.UserManagement]: UserManagementSvg,
 	[IconName.Access]: AccessSvg,
 	[IconName.ClientId]: ClientIdSvg,

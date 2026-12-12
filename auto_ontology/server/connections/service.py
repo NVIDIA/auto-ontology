@@ -241,8 +241,8 @@ def test_connection(
 
 
 def _validate_required_fields(connection: dict[str, Any]) -> None:
-    """Reject invalid Fabric settings before they can break the registry load."""
-    if str(connection.get("type") or "").strip().lower() == "fabric":
+    """Reject invalid Fabric or ODBC settings before they can break the registry load."""
+    if str(connection.get("type") or "").strip().lower() in ("fabric", "odbc"):
         build_connection_string(connection)
 
 

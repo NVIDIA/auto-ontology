@@ -1,0 +1,833 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Generic ODBC connector, driven by the driver's own metadata.
+
+Any DBMS with an ODBC driver can be ingested and queried through this one
+class. Nothing in it is specific to a backend: what the connected engine is,
+how it quotes and qualifies names, and what its catalog supports are all read
+from the driver at connect time (``SQLGetInfo``) and through the ODBC catalog
+functions (``SQLTables``, ``SQLColumns``, ``SQLPrimaryKeys``,
+``SQLForeignKeys``), not from ``information_schema`` SQL.
+
+Connection URL::
+
+    odbc://[user[:password]@]?dsn=<DSN>[&dialect=<name>][&metadata_database=<name>]
+    odbc://[user[:password]@]?filedsn=</path/to/file.dsn>
+    odbc://[user[:password]@]?driver=<Driver Name>&Server=host&Port=1111
+
+These are the connection-string forms of the ODBC specification: a User or System
+DSN (``DSN=``, which scope it comes from is the driver manager's business), a File
+DSN (``FILEDSN=``) and a direct, DSN-less connection (``DRIVER=``).
+
+* Exactly one of ``dsn``, ``filedsn`` or ``driver`` is required. Every other query parameter that is not
+  reserved below is passed to the driver verbatim as an ODBC attribute, so
+  per-driver keywords (``Server``, ``Host``, ``Address``, ``Database`` ...) need
+  no support here.
+* ``user`` and ``password`` go in the URL's userinfo and become ``UID`` / ``PWD``.
+  A ``PWD`` or ``Password`` query parameter is refused: only userinfo is
+  redacted from logs.
+* ``catalog`` selects the qualifier (catalog) this connection covers; it
+  defaults to the one the DSN or driver binds. A connection covers one catalog,
+  the way a Trino or Kyuubi connection does: its objects are addressed as
+  ``catalog.schema.table`` and it is routed by :attr:`database_name`. Where the
+  engine holds several catalogs (Virtuoso qualifiers), add one connection each.
+* ``dialect`` overrides the sqlglot dialect that is otherwise inferred from
+  ``SQL_DBMS_NAME``. ``metadata_database`` overrides :attr:`database_name`.
+  ``login_timeout`` is in seconds. ``readonly=true`` asks the driver for
+  ``SQL_ATTR_ACCESS_MODE=READ_ONLY`` -- advisory, since drivers may ignore it.
+
+Driver-manager settings are the driver manager's, not this connector's: it passes
+no encodings, DSN overrides or wide-character options to pyodbc, so a DSN, an
+``odbc.ini`` and an ``odbcinst.ini`` behave as they do for any other ODBC client.
+That includes iODBC, which must be told its application's wide-character type
+(``AppUnicodeType = utf16`` in the ``[ODBC]`` section of ``odbcinst.ini``, or the
+``ODBC_APP_UNICODE_TYPE=utf16`` environment variable) when pyodbc is built
+against it; see ``docs/connections.md``.
+
+The ``odbc`` extra installs ``pyodbc``; a driver manager (unixODBC or iODBC)
+and the DBMS's ODBC driver are system packages. ``pyodbc`` is imported lazily,
+so a deployment without the extra still loads every other connector.
+
+Driver quirks this connector absorbs
+------------------------------------
+* Catalog result sets mix ODBC 2 names (``table_qualifier``, ``table_owner``) and
+  ODBC 3 names (``table_cat``, ``table_schem``) depending on the driver and the
+  function, so columns are read by position, which the standard fixes.
+* ``pyodbc`` does not expose ``SQLGetFunctions``, so catalog support is probed by
+  calling the function and treating an error as "not supported".
+* Primary and foreign keys are fetched per table, because ``SQLForeignKeys``
+  needs a table name on most drivers.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+import time
+from typing import Any, Mapping, Optional
+from urllib.parse import parse_qsl, unquote, urlparse
+
+import pandas as pd
+
+from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_LOGIN_TIMEOUT_S = 30
+
+# Dialect used when the DBMS name is not recognised and no ``dialect=`` is
+# given. It must be a sqlglot dialect name: ``test_registry_dialects`` reads it
+# off the class. Postgres syntax (``LIMIT``, ``||``, ``CAST(x AS VARCHAR)``,
+# double-quoted identifiers) is the closest common denominator.
+_DEFAULT_DIALECT = "postgres"
+
+# SQL_DBMS_NAME substring (lower case) -> sqlglot dialect. First match wins, so
+# more specific names come first. Engines sqlglot has no dialect for are mapped
+# onto the nearest one, the way HeavyDBDatabase reports "postgres".
+_DBMS_DIALECTS: tuple[tuple[str, str], ...] = (
+    ("microsoft sql server", "tsql"),
+    ("adaptive server", "tsql"),
+    ("azure synapse", "tsql"),
+    ("postgres", "postgres"),
+    ("redshift", "redshift"),
+    ("mysql", "mysql"),
+    ("mariadb", "mysql"),
+    ("oracle", "oracle"),
+    ("sqlite", "sqlite"),
+    ("snowflake", "snowflake"),
+    ("duckdb", "duckdb"),
+    ("clickhouse", "clickhouse"),
+    ("bigquery", "bigquery"),
+    ("databricks", "databricks"),
+    ("spark", "spark"),
+    ("hive", "hive"),
+    ("trino", "trino"),
+    ("presto", "presto"),
+    ("teradata", "teradata"),
+    ("exasol", "exasol"),
+    ("singlestore", "singlestore"),
+    ("starrocks", "starrocks"),
+    ("doris", "doris"),
+    ("dremio", "dremio"),
+    # No sqlglot dialect exists. Virtuoso SQL limits rows with ``TOP n`` and
+    # rejects ``LIMIT`` / ``FETCH FIRST`` (verified against Virtuoso 8.3), which
+    # is T-SQL's form, not Postgres's.
+    ("virtuoso", "tsql"),
+)
+
+# DBMS names mapped onto a neighbouring dialect rather than their own. For these
+# the dialect's spelling of TEXT may not exist, so the text-cast type is read
+# from the driver (``SQLGetTypeInfo(SQL_VARCHAR)``) instead.
+_APPROXIMATE_DIALECT_DBMS = ("virtuoso",)
+
+# SQLSTATEs for a statement stopped by SQL_ATTR_QUERY_TIMEOUT: HYT00 in ODBC 3,
+# S1T00 in ODBC 2 drivers.
+_TIMEOUT_SQLSTATES = frozenset({"HYT00", "S1T00"})
+
+# ODBC's SQL_NULLABLE codes.
+_SQL_NO_NULLS = 0
+_SQL_NULLABLE = 1
+
+# SQLGetInfo keys, by number, for values pyodbc has no named constant for.
+_SQL_DATABASE_NAME = 16
+_SQL_DBMS_NAME = 17
+_SQL_DBMS_VER = 18
+_SQL_IDENTIFIER_QUOTE_CHAR = 29
+_SQL_CATALOG_NAME_SEPARATOR = 41
+_SQL_CATALOG_USAGE = 92
+
+# ODBC's standard connection attribute for the session's current catalog.
+_SQL_ATTR_CURRENT_CATALOG = 109
+
+# SQL_CATALOG_USAGE bit: a catalog name may prefix a table in DML statements.
+_SQL_CU_DML_STATEMENTS = 0x1
+
+# The SQL-standard metadata schema: present in many engines, never worth ingesting.
+_SYSTEM_SCHEMAS = frozenset({"information_schema"})
+
+_RESERVED_PARAMS = frozenset(
+    {
+        "dsn",
+        "filedsn",
+        "driver",
+        "catalog",
+        "dialect",
+        "metadata_database",
+        "login_timeout",
+        "readonly",
+        "autocommit",
+    }
+)
+_FORBIDDEN_PARAMS = frozenset({"pwd", "password"})
+
+_TABLE_COLUMNS = ["table_schema", "table_name", "table_type"]
+_COLUMN_COLUMNS = [
+    "table_schema",
+    "table_name",
+    "column_name",
+    "data_type",
+    "is_nullable",
+    "ordinal_position",
+]
+_VIEW_COLUMNS = ["table_schema", "table_name", "view_definition"]
+_PK_COLUMNS = ["table_schema", "table_name", "column_name", "ordinal_position"]
+_FK_COLUMNS = [
+    "table_schema",
+    "table_name",
+    "column_name",
+    "referenced_schema",
+    "referenced_table",
+    "referenced_column",
+]
+
+
+def _import_pyodbc() -> Any:
+    try:
+        import pyodbc
+    except ImportError as exc:
+        raise ImportError(
+            "The ODBC connector needs pyodbc and an ODBC driver manager with the "
+            "target DBMS's driver installed: install the optional dependencies "
+            "with `uv sync --extra odbc`, plus unixODBC or iODBC from your "
+            "system package manager"
+        ) from exc
+    return pyodbc
+
+
+class ODBCConfigurationError(RuntimeError):
+    """The driver manager is not set up for this pyodbc; the message says how."""
+
+
+_IODBC_HINT = (
+    "ODBC connection failed (SQLSTATE {state}). This pyodbc was built with a "
+    "4-byte SQLWCHAR, as when linked against iODBC, which speaks UTF-16 to "
+    "applications only if told to. If the DSN or driver named in the connection "
+    "is installed, set ODBC_APP_UNICODE_TYPE=utf16 in the environment, or "
+    "AppUnicodeType = utf16 in the [ODBC] section of odbcinst.ini. See "
+    "docs/connections.md, 'Using iODBC'."
+)
+
+
+def _iodbc_hint(pyodbc: Any, error: BaseException) -> str | None:
+    """A configuration hint when *error* looks like iODBC misread a UTF-16 string.
+
+    Diagnostic only: nothing about the driver manager is changed. With a 4-byte
+    ``SQLWCHAR`` and no application unicode type set, iODBC reads the connection
+    string wrongly and fails with an ``IM0xx`` state (and unreadable text), which
+    would otherwise reach the user as noise.
+    """
+    state = _sqlstate(error) or ""
+    if getattr(pyodbc, "SQLWCHAR_SIZE", 2) == 4 and state.startswith("IM"):
+        return _IODBC_HINT.format(state=state)
+    return None
+
+
+def _odbc_value(value: str) -> str:
+    """Brace-quote an ODBC attribute value only when it needs it.
+
+    Values with ``;``, braces or edge whitespace would end the attribute early,
+    so they are quoted with ``}`` doubled. Plain values are left bare: some
+    drivers (Virtuoso's included) reject braces on attributes they parse by
+    hand.
+    """
+    if value == "" or any(c in value for c in ";{}") or value != value.strip():
+        return "{" + value.replace("}", "}}") + "}"
+    return value
+
+
+def _parse_connection_string(connection_string: str) -> dict[str, Any]:
+    """Split an ``odbc://`` URL into settings. Raises ValueError when unusable."""
+    parsed = urlparse(connection_string)
+    if parsed.scheme.split("+", 1)[0].lower() != "odbc":
+        raise ValueError(f"Not an odbc:// connection string: {parsed.scheme!r}")
+
+    pairs = parse_qsl(parsed.query, keep_blank_values=True)
+    reserved: dict[str, str] = {}
+    attributes: list[tuple[str, str]] = []
+    for name, value in pairs:
+        lowered = name.lower()
+        if lowered in _FORBIDDEN_PARAMS:
+            raise ValueError(
+                f"Put the ODBC {name} in the URL's userinfo (odbc://user:password@...), "
+                "not the query string, so it is redacted from logs"
+            )
+        if lowered in _RESERVED_PARAMS:
+            reserved.setdefault(lowered, value)
+        else:
+            attributes.append((name, value))
+
+    dsn = reserved.get("dsn", "").strip()
+    filedsn = reserved.get("filedsn", "").strip()
+    driver = reserved.get("driver", "").strip()
+    named = sum(1 for value in (dsn, filedsn, driver) if value)
+    if named == 0:
+        raise ValueError("An odbc:// connection needs one of dsn=, filedsn= or driver=")
+    if named > 1:
+        raise ValueError(
+            "Give only one of dsn=, filedsn= or driver= for an odbc:// connection"
+        )
+
+    login_timeout = reserved.get("login_timeout")
+    return {
+        "dsn": dsn,
+        "filedsn": filedsn,
+        "driver": driver,
+        "catalog": reserved.get("catalog", "").strip(),
+        "user": unquote(parsed.username) if parsed.username else "",
+        "password": unquote(parsed.password) if parsed.password else "",
+        "attributes": attributes,
+        "dialect": reserved.get("dialect", "").strip().lower(),
+        "metadata_database": reserved.get("metadata_database", "").strip(),
+        "login_timeout": int(login_timeout)
+        if login_timeout
+        else DEFAULT_LOGIN_TIMEOUT_S,
+        "readonly": reserved.get("readonly", "").strip().lower()
+        in ("1", "true", "yes"),
+        "autocommit": reserved.get("autocommit", "true").strip().lower()
+        not in ("0", "false", "no"),
+    }
+
+
+def _odbc_connection_string(settings: dict[str, Any]) -> str:
+    """Build the driver connection string; credentials only on the driver path."""
+    parts = []
+    if settings["dsn"]:
+        parts.append(f"DSN={_odbc_value(settings['dsn'])}")
+    elif settings["filedsn"]:
+        parts.append(f"FILEDSN={_odbc_value(settings['filedsn'])}")
+    else:
+        parts.append(f"Driver={_odbc_value(settings['driver'])}")
+    for name, value in settings["attributes"]:
+        parts.append(f"{name}={_odbc_value(value)}")
+    if settings["user"]:
+        parts.append(f"UID={_odbc_value(settings['user'])}")
+    if settings["password"]:
+        parts.append(f"PWD={_odbc_value(settings['password'])}")
+    return ";".join(parts)
+
+
+def _sqlstate(error: BaseException) -> str | None:
+    """pyodbc puts the SQLSTATE first in ``args``."""
+    args = getattr(error, "args", ())
+    return args[0] if args and isinstance(args[0], str) else None
+
+
+def _dialect_for(dbms_name: str) -> str:
+    lowered = dbms_name.lower()
+    for needle, dialect in _DBMS_DIALECTS:
+        if needle in lowered:
+            return dialect
+    return _DEFAULT_DIALECT
+
+
+def _nullable(code: Any) -> bool | None:
+    """Map ``SQL_NULLABLE`` / ``SQL_NO_NULLS`` / ``SQL_NULLABLE_UNKNOWN`` to a bool."""
+    if code is None:
+        return None
+    if code == _SQL_NO_NULLS:
+        return False
+    if code == _SQL_NULLABLE:
+        return True
+    return None
+
+
+def _text(value: Any) -> Any:
+    return value.strip() if isinstance(value, str) else value
+
+
+def _frame(description: Any, rows: list[Any]) -> pd.DataFrame:
+    """Build a DataFrame from a cursor result without losing integer precision.
+
+    pandas turns an integer column holding a NULL into float64, which rounds ids
+    above 2**53 and shows the NULL as NaN, so those columns stay ``object``.
+    """
+    if not description:
+        return pd.DataFrame()
+    columns = [column[0] for column in description]
+    data = [tuple(row) for row in rows]
+    frame = pd.DataFrame(data, columns=columns)
+    for position, column in enumerate(description):
+        if column[1] is int and frame.dtypes.iloc[position] == "float64":
+            frame.isetitem(
+                position,
+                pd.Series([row[position] for row in data], dtype=object),
+            )
+    return frame
+
+
+class ODBCDatabase(SQLDatabase):
+    """Concrete :class:`SQLDatabase` backed by ``pyodbc``.
+
+    Parameters
+    ----------
+    connection_string:
+        An ``odbc://`` URL; see the module docstring.
+    """
+
+    supports_statement_timeout = True
+    # SQL_ATTR_ACCESS_MODE is advisory: many drivers accept and ignore it, so
+    # an engine-level refusal of writes cannot be promised.
+    supports_read_only = False
+    # Long-object types a driver would read in full while profiling samples
+    # rows. Names are the DBMS-reported TYPE_NAME, upper case, without length.
+    unsampled_column_types = frozenset(
+        {
+            "LONG VARCHAR",
+            "LONG NVARCHAR",
+            "LONG VARBINARY",
+            "CLOB",
+            "NCLOB",
+            "BLOB",
+        }
+    )
+
+    def __init__(
+        self, connection_string: str, schemas: list[str] | None = None
+    ) -> None:
+        settings = _parse_connection_string(connection_string)
+        pyodbc = _import_pyodbc()
+        self._pyodbc = pyodbc
+        self._settings = settings
+        # pyodbc connections are not thread-safe (DB API threadsafety 1), and
+        # profiling runs tables in parallel, so one lock serialises statements.
+        self._lock = threading.RLock()
+        try:
+            self.conn = pyodbc.connect(
+                _odbc_connection_string(settings),
+                autocommit=settings["autocommit"],
+                readonly=settings["readonly"],
+                timeout=settings["login_timeout"],
+            )
+        except pyodbc.Error as exc:
+            hint = _iodbc_hint(pyodbc, exc)
+            if hint is None:
+                raise
+            raise ODBCConfigurationError(hint) from exc
+        self._dbms_name = str(self._getinfo(_SQL_DBMS_NAME) or "")
+        self._dbms_version = str(self._getinfo(_SQL_DBMS_VER) or "")
+        self._quote = (
+            str(self._getinfo(_SQL_IDENTIFIER_QUOTE_CHAR) or '"').strip() or '"'
+        )
+        self._catalog_separator = str(self._getinfo(_SQL_CATALOG_NAME_SEPARATOR) or ".")
+        self._dialect = settings["dialect"] or _dialect_for(self._dbms_name)
+        if not settings["dialect"] and (
+            self._dialect == _DEFAULT_DIALECT
+            or any(n in self._dbms_name.lower() for n in _APPROXIMATE_DIALECT_DBMS)
+        ):
+            self.text_cast_type = self._varchar_type_name() or self.text_cast_type
+        # The catalog this connection covers: the one asked for, else the one the
+        # DSN or driver binds. Every catalog call below is scoped to it, because
+        # an unscoped SQLTables returns only the bound catalog's objects and
+        # would silently hide the rest of a multi-catalog engine.
+        self._bound_catalog = str(self._getinfo(_SQL_DATABASE_NAME) or "")
+        self._catalog = settings["catalog"] or self._bound_catalog
+        if self._catalog and self._catalog.casefold() != self._bound_catalog.casefold():
+            self._switch_catalog()
+        usage = self._getinfo(_SQL_CATALOG_USAGE)
+        self._catalog_in_names = bool(
+            self._catalog and isinstance(usage, int) and usage & _SQL_CU_DML_STATEMENTS
+        )
+        self._schema_filter = (
+            {name.strip().casefold() for name in schemas if name.strip()} or None
+            if schemas
+            else None
+        )
+        self._database_name = (
+            settings["metadata_database"] or self._catalog or settings["dsn"] or "odbc"
+        )
+        logger.debug(
+            "ODBC connected (dbms=%r %s, dialect=%s, database=%r).",
+            self._dbms_name,
+            self._dbms_version,
+            self._dialect,
+            self._database_name,
+        )
+
+    # ------------------------------------------------------------------
+    # Properties
+    # ------------------------------------------------------------------
+
+    @property
+    def dialect(self) -> str:
+        """The sqlglot dialect: the ``dialect=`` override, else inferred from the DBMS.
+
+        Read off the class by ``test_registry_dialects`` without an instance, so
+        it falls back to the default when there is no connection.
+        """
+        return getattr(self, "_dialect", _DEFAULT_DIALECT)
+
+    @property
+    def database_name(self) -> str:
+        return self._database_name
+
+    @property
+    def dbms_name(self) -> str:
+        """``SQL_DBMS_NAME`` as the driver reports it (e.g. ``OpenLink Virtuoso``)."""
+        return self._dbms_name
+
+    def _switch_catalog(self) -> None:
+        """Make the covered catalog the session's current one.
+
+        Some drivers resolve catalog functions relative to the current catalog:
+        Virtuoso's ``SQLForeignKeys`` returns nothing for a table outside it, even
+        when asked for that table by catalog name. The standard attribute also
+        makes bare names resolve there. A driver that refuses it is left as is --
+        names are still catalog-qualified, only such lookups are affected -- and
+        a catalog that does not exist is reported by :meth:`get_schemas`.
+        """
+        try:
+            self.conn.set_attr(_SQL_ATTR_CURRENT_CATALOG, self._catalog)
+        except self._pyodbc.Error as exc:
+            logger.debug(
+                "ODBC driver refused current catalog %r (%s)",
+                self._catalog,
+                _sqlstate(exc),
+            )
+
+    def _getinfo(self, key: int) -> Any:
+        try:
+            return self.conn.getinfo(key)
+        except Exception:  # noqa: BLE001 - an unsupported info type is not fatal
+            return None
+
+    def _varchar_type_name(self) -> str | None:
+        """The engine's own name for VARCHAR, from ``SQLGetTypeInfo``."""
+        with self._lock:
+            cursor = self.conn.cursor()
+            try:
+                cursor.getTypeInfo(self._pyodbc.SQL_VARCHAR)
+                row = cursor.fetchone()
+            except self._pyodbc.Error:
+                return None
+            finally:
+                cursor.close()
+        return str(row[0]).upper() if row and row[0] else None
+
+    @classmethod
+    def ingest_scope_terms(
+        cls, connection: Mapping[str, Any], schemas: list[str]
+    ) -> list[str]:
+        """The catalog decides what is ingested, so changing it re-ingests.
+
+        No term without a ``catalog``: the driver's default catalog is then the
+        scope, and going from one to none still changes the terms.
+        """
+        catalog = str(connection.get("catalog") or "").strip()
+        return [f"catalog={catalog}"] if catalog else []
+
+    def _quote_name(self, name: str) -> str:
+        q = self._quote
+        return f"{q}{name.replace(q, q + q)}{q}"
+
+    def qualify(self, schema: Optional[str], table: str) -> str:
+        """Quote with the driver's own identifier quote character.
+
+        Where the engine allows a catalog prefix in DML (``SQL_CATALOG_USAGE``),
+        the covered catalog is prepended: ``catalog.schema.table``. A bare
+        ``schema.table`` would resolve against the session's default catalog, so
+        a connection to any other catalog would profile the wrong tables.
+        """
+        if not schema:
+            return self._quote_name(table)
+        parts = [schema, table]
+        if self._catalog_in_names:
+            parts.insert(0, self._catalog)
+        return ".".join(self._quote_name(part) for part in parts)
+
+    # ------------------------------------------------------------------
+    # Execution
+    # ------------------------------------------------------------------
+
+    def execute(
+        self,
+        sql: str,
+        parameters: Optional[list] = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> pd.DataFrame:
+        """Execute a statement and return a DataFrame.
+
+        Parameters
+        ----------
+        sql:
+            SQL to execute.
+        parameters:
+            Optional positional parameters (``?`` markers).
+        timeout_s:
+            Stop the statement after this many seconds and raise
+            :class:`StatementTimeout`. Applied as ``SQL_ATTR_QUERY_TIMEOUT``,
+            whole seconds, rounded up.
+        """
+        logger.debug("ODBC executing (→ DataFrame): %s", sql[:200])
+        with self._lock:
+            started = time.monotonic()
+            previous = self.conn.timeout
+            if timeout_s is not None:
+                self.conn.timeout = max(1, math.ceil(timeout_s))
+            cursor = self.conn.cursor()
+            try:
+                if parameters:
+                    cursor.execute(sql, parameters)
+                else:
+                    cursor.execute(sql)
+                if cursor.description is None:
+                    return pd.DataFrame()
+                return _frame(cursor.description, cursor.fetchall())
+            except self._pyodbc.Error as exc:
+                if timeout_s is not None and _sqlstate(exc) in _TIMEOUT_SQLSTATES:
+                    raise StatementTimeout.since(timeout_s, started) from exc
+                raise
+            finally:
+                cursor.close()
+                if timeout_s is not None:
+                    self.conn.timeout = previous
+
+    # ------------------------------------------------------------------
+    # Schema introspection, through the ODBC catalog functions
+    # ------------------------------------------------------------------
+
+    def _in_scope(self, catalog: Any) -> bool:
+        """Keep rows of the covered catalog, plus rows of drivers with no catalogs."""
+        return (
+            not catalog
+            or not self._catalog
+            or str(catalog).casefold() == self._catalog.casefold()
+        )
+
+    def _catalog_args(self) -> dict[str, Any]:
+        return {"catalog": self._catalog} if self._catalog else {}
+
+    def _schema_ok(self, schema: str) -> bool:
+        """Whether *schema* is ingested: not a metadata schema, and allowlisted."""
+        folded = schema.casefold()
+        if folded in _SYSTEM_SCHEMAS:
+            return False
+        return self._schema_filter is None or folded in self._schema_filter
+
+    @staticmethod
+    def _table_type(raw: Any) -> str:
+        lowered = str(raw or "").strip().lower()
+        if "materialized" in lowered:
+            return TableTypes.MATERIALIZED_VIEW
+        if "view" in lowered:
+            return TableTypes.VIEW
+        return TableTypes.BASE_TABLE
+
+    def _catalog_rows(self, function: str, **kwargs: Any) -> list[Any]:
+        """Run an ODBC catalog function; an unsupported one yields no rows."""
+        with self._lock:
+            cursor = self.conn.cursor()
+            try:
+                return list(getattr(cursor, function)(**kwargs).fetchall())
+            except self._pyodbc.Error as exc:
+                logger.debug("ODBC %s unavailable (%s)", function, _sqlstate(exc))
+                return []
+            finally:
+                cursor.close()
+
+    def _table_rows(self, *, allowlisted: bool = True) -> list[tuple[str, str, str]]:
+        """(schema, table, type) for every table and view in the covered catalog.
+
+        With ``allowlisted=False`` the ``schemas`` allowlist is not applied, which
+        is how :meth:`get_schemas` lists what could be chosen.
+        """
+        rows = []
+        for row in self._catalog_rows("tables", **self._catalog_args()):
+            catalog, schema, name, raw_type = row[0], row[1], row[2], row[3]
+            if not self._in_scope(catalog):
+                continue
+            if str(raw_type or "").upper() in (
+                "SYSTEM TABLE",
+                "SYSTEM VIEW",
+                "SYNONYM",
+            ):
+                continue
+            schema_name = _text(schema) or _text(catalog) or ""
+            keep = (
+                self._schema_ok(schema_name)
+                if allowlisted
+                else schema_name.casefold() not in _SYSTEM_SCHEMAS
+            )
+            if keep:
+                rows.append((schema_name, _text(name), raw_type))
+        return sorted(rows, key=lambda r: (r[0], r[1]))
+
+    def _catalog_names(self) -> list[str]:
+        """Every catalog the driver offers (``SQL_ALL_CATALOGS``); empty if none."""
+        return [
+            str(row[0])
+            for row in self._catalog_rows("tables", catalog="%", schema="", table="")
+            if row[0]
+        ]
+
+    def get_schemas(self) -> list[str]:
+        """The covered catalog's schemas, for the schema picker and the connection test.
+
+        Also confirms the catalog exists, so a mistyped ``catalog=`` fails here,
+        while the operator is still looking at the form, instead of ingesting
+        nothing. Metadata schemas such as ``INFORMATION_SCHEMA`` are left out.
+        """
+        if self._settings["catalog"]:
+            known = self._catalog_names()
+            if known and self._catalog.casefold() not in {c.casefold() for c in known}:
+                raise ValueError(
+                    f"Catalog {self._catalog!r} was not found. Available: "
+                    + ", ".join(sorted(known, key=str.casefold))
+                )
+        return sorted(
+            {schema for schema, _, _ in self._table_rows(allowlisted=False)},
+            key=str.casefold,
+        )
+
+    def get_tables(self) -> pd.DataFrame:
+        """Tables and views from ``SQLTables``."""
+        rows = [
+            (schema, name, self._table_type(raw))
+            for schema, name, raw in self._table_rows()
+        ]
+        return pd.DataFrame(rows, columns=_TABLE_COLUMNS)
+
+    def get_columns(self) -> pd.DataFrame:
+        """Columns from ``SQLColumns``, mapped by position.
+
+        ``is_nullable`` is a boolean from ``NULLABLE`` (1 / 0), or ``None`` when
+        the driver says unknown, which the catalog stores as NULL.
+        """
+        # SQLColumns also lists the columns of objects SQLTables is filtered of
+        # (system tables, metadata schemas), and a column without a table row
+        # has nowhere to attach, so only ingested tables' columns are kept.
+        ingested = {(schema, name) for schema, name, _ in self._table_rows()}
+        out = []
+        for row in self._catalog_rows("columns", **self._catalog_args()):
+            # 0 cat, 1 schem, 2 table, 3 column, 5 type_name, 10 nullable, 16 ordinal
+            if not self._in_scope(row[0]):
+                continue
+            if (_text(row[1]) or _text(row[0]) or "", _text(row[2])) not in ingested:
+                continue
+            type_name = row[5] if len(row) > 5 else None
+            ordinal = row[16] if len(row) > 16 else None
+            nullable = _nullable(row[10]) if len(row) > 10 else None
+            out.append(
+                (
+                    _text(row[1]) or _text(row[0]) or "",
+                    _text(row[2]),
+                    _text(row[3]),
+                    _text(type_name),
+                    nullable,
+                    ordinal,
+                )
+            )
+        frame = pd.DataFrame(out, columns=_COLUMN_COLUMNS)
+        if frame.empty:
+            return frame
+        # Table-by-table, then column order; the driver need not return sorted.
+        frame["is_nullable"] = frame["is_nullable"].astype(object)
+        return frame.sort_values(
+            ["table_schema", "table_name", "ordinal_position"], kind="stable"
+        ).reset_index(drop=True)
+
+    def get_queries(self, hours: int = 24) -> pd.DataFrame:
+        """ODBC has no query-history call; always empty."""
+        return pd.DataFrame(columns=["end_time", "query_text"])
+
+    def get_views(self) -> pd.DataFrame:
+        """Views from ``SQLTables``, with a definition when ``information_schema`` has one.
+
+        ODBC has no catalog function for view text. Where the engine offers the
+        SQL-standard ``information_schema.views`` it is read; otherwise every
+        ``view_definition`` is ``None``.
+        """
+        views = [
+            (schema, name)
+            for schema, name, raw in self._table_rows()
+            if self._table_type(raw) in (TableTypes.VIEW, TableTypes.MATERIALIZED_VIEW)
+        ]
+        definitions: dict[tuple[str, str], Any] = {}
+        # A catalog-qualified information_schema covers that catalog; the bare
+        # one covers only the session's current catalog on engines such as
+        # Virtuoso, so it is the fallback and is filtered by table_catalog.
+        queries = []
+        if self._catalog_in_names:
+            queries.append(
+                "SELECT table_schema, table_name, view_definition FROM "
+                f"{self._quote_name(self._catalog)}.information_schema.views"
+            )
+        queries.append(
+            "SELECT table_schema, table_name, view_definition, table_catalog "
+            "FROM information_schema.views"
+        )
+        for query in queries:
+            try:
+                found = self.execute(query)
+            except Exception:  # noqa: BLE001 - no information_schema.views here
+                continue
+            for row in found.itertuples(index=False, name=None):
+                if len(row) > 3 and not self._in_scope(row[3]):
+                    continue
+                definitions[(_text(row[0]), _text(row[1]))] = row[2]
+            break
+        else:
+            logger.debug("information_schema.views unavailable; views have no text")
+        return pd.DataFrame(
+            [(s, n, definitions.get((s, n))) for s, n in views], columns=_VIEW_COLUMNS
+        )
+
+    def _base_tables(self) -> list[tuple[str, str]]:
+        return [
+            (schema, name)
+            for schema, name, raw in self._table_rows()
+            if self._table_type(raw) == TableTypes.BASE_TABLE
+        ]
+
+    def get_pks(self) -> pd.DataFrame:
+        """Primary keys from ``SQLPrimaryKeys``, one call per base table."""
+        out = []
+        for schema, name in self._base_tables():
+            for row in self._catalog_rows(
+                "primaryKeys",
+                table=name,
+                schema=schema or None,
+                **self._catalog_args(),
+            ):
+                # 0 cat, 1 schem, 2 table, 3 column, 4 key_seq
+                if self._in_scope(row[0]):
+                    out.append((schema, name, _text(row[3]), row[4]))
+        return pd.DataFrame(out, columns=_PK_COLUMNS)
+
+    def get_fks(self) -> pd.DataFrame:
+        """Foreign keys from ``SQLForeignKeys``, one call per base table."""
+        out = []
+        for schema, name in self._base_tables():
+            for row in self._catalog_rows(
+                "foreignKeys",
+                foreignTable=name,
+                foreignSchema=schema or None,
+                **({"foreignCatalog": self._catalog} if self._catalog else {}),
+            ):
+                # 0-3 pk cat/schem/table/column, 4-7 fk cat/schem/table/column
+                if not self._in_scope(row[4]):
+                    continue
+                out.append(
+                    (
+                        _text(row[5]) or schema,
+                        _text(row[6]) or name,
+                        _text(row[7]),
+                        _text(row[1]) or _text(row[0]) or "",
+                        _text(row[2]),
+                        _text(row[3]),
+                    )
+                )
+        return pd.DataFrame(out, columns=_FK_COLUMNS)
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def close(self) -> None:
+        """Close the ODBC connection."""
+        with self._lock:
+            self.conn.close()

@@ -1,0 +1,763 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Generic ODBC connector, against a fake pyodbc.
+
+The ``odbc`` extra is optional and CI does not install it, so every unit test
+swaps in a fake ``pyodbc`` module. The live test at the bottom runs only when
+``AUTO_ONTOLOGY_ODBC_TEST_URL`` names a real ``odbc://`` connection.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from types import SimpleNamespace
+from typing import Any
+
+import pandas as pd
+import pytest
+from pytest import MonkeyPatch
+from sqlglot.dialects import DIALECTS
+
+from auto_ontology.connectors.base import StatementTimeout
+from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.odbc import (
+    ODBCConfigurationError,
+    ODBCDatabase,
+    _dialect_for,
+    _nullable,
+    _odbc_connection_string,
+    _odbc_value,
+    _parse_connection_string,
+)
+from auto_ontology.connectors.registry import (
+    CONNECTOR_REGISTRY,
+    create_connector,
+    redact_connection_string,
+)
+
+URL = "odbc://dba:s3cret@/?dsn=MyDSN"
+
+
+class FakeError(Exception):
+    """Stands in for ``pyodbc.Error``: SQLSTATE first, then the message."""
+
+
+class FakeCursor:
+    def __init__(self, conn: "FakeConnection") -> None:
+        self.conn = conn
+        self.description: Any = None
+        self._rows: list[tuple[Any, ...]] = []
+
+    def execute(self, sql: str, *params: Any) -> "FakeCursor":
+        self.conn.executed.append((sql, params, self.conn.timeout))
+        if self.conn.fail_with:
+            raise FakeError(self.conn.fail_with, "boom")
+        result = self.conn.responses.get(sql)
+        if result is None:
+            self.description, self._rows = None, []
+        else:
+            names, rows = result
+            self.description = [(n, int, None, None, None, None, None) for n in names]
+            self._rows = rows
+        return self
+
+    def _catalog(self, name: str, **kwargs: Any) -> "FakeCursor":
+        if name in self.conn.unsupported:
+            raise FakeError("HYC00", "optional feature not implemented")
+        self.conn.catalog_calls.append((name, kwargs))
+        if name == "tables" and kwargs.get("catalog") == "%":
+            self._rows = [(c, None, None, None, None) for c in self.conn.catalogs]
+        else:
+            self._rows = self.conn.catalog.get(name, [])
+        return self
+
+    # ODBC 2 / 3 column names are deliberately inconsistent, like real drivers.
+    def tables(self, **kwargs: Any) -> "FakeCursor":
+        return self._catalog("tables", **kwargs)
+
+    def columns(self, **kwargs: Any) -> "FakeCursor":
+        return self._catalog("columns", **kwargs)
+
+    def primaryKeys(self, **kwargs: Any) -> "FakeCursor":  # noqa: N802
+        return self._catalog("primaryKeys", **kwargs)
+
+    def foreignKeys(self, **kwargs: Any) -> "FakeCursor":  # noqa: N802
+        return self._catalog("foreignKeys", **kwargs)
+
+    def getTypeInfo(self, *_: Any) -> "FakeCursor":  # noqa: N802
+        self._rows = [(self.conn.varchar_name,)]
+        return self
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return list(self._rows)
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        return self._rows[0] if self._rows else None
+
+    def close(self) -> None:
+        pass
+
+
+class FakeConnection:
+    def __init__(self, dbms: str, catalog: str) -> None:
+        # 92 is SQL_CATALOG_USAGE: 17 = catalog allowed in DML and table definitions.
+        self.info = {17: dbms, 18: "1.0", 29: '"', 16: catalog, 41: ".", 92: 17}
+        self.timeout = 0
+        self.executed: list[tuple[str, tuple[Any, ...], int]] = []
+        self.responses: dict[str, tuple[list[str], list[tuple[Any, ...]]]] = {}
+        self.catalog: dict[str, list[tuple[Any, ...]]] = {}
+        self.unsupported: set[str] = set()
+        self.catalogs: list[str] = ["Demo", "Other"]
+        self.catalog_calls: list[tuple[str, dict[str, Any]]] = []
+        self.attrs: list[tuple[int, str]] = []
+
+        self.fail_with: str | None = None
+        self.varchar_name = "varchar"
+        self.closed = False
+
+    def getinfo(self, key: int) -> Any:
+        return self.info[key]
+
+    def set_attr(self, attr: int, value: str) -> None:
+        self.attrs.append((attr, value))
+        self.info[16] = value
+
+    def cursor(self) -> FakeCursor:
+        return FakeCursor(self)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def fake(monkeypatch: MonkeyPatch) -> SimpleNamespace:
+    state = SimpleNamespace(conn=FakeConnection("OpenLink Virtuoso", "Demo"), seen=None)
+
+    def connect(connection_string: str, **kwargs: Any) -> FakeConnection:
+        state.seen = (connection_string, kwargs)
+        return state.conn
+
+    module = SimpleNamespace(
+        connect=connect,
+        Error=FakeError,
+        SQL_VARCHAR=12,
+    )
+    monkeypatch.setitem(sys.modules, "pyodbc", module)
+    return state
+
+
+def _populate(conn: FakeConnection) -> None:
+    conn.catalog["tables"] = [
+        ("Demo", "demo", "Orders", "TABLE", None),
+        ("Demo", "demo", "Customers", "TABLE", None),
+        ("Demo", "demo", "OrderView", "VIEW", None),
+        ("Demo", "sales", "Invoices", "TABLE", None),
+        ("Demo", "INFORMATION_SCHEMA", "TABLES", "VIEW", None),
+        ("Demo", "sys", "Internal", "SYSTEM TABLE", None),
+        ("Other", "demo", "Elsewhere", "TABLE", None),
+    ]
+    row = lambda t, c, nullable, pos: (  # noqa: E731
+        "Demo",
+        "demo",
+        t,
+        c,
+        4,
+        "INTEGER",
+        10,
+        4,
+        0,
+        10,
+        nullable,
+        None,
+        None,
+        4,
+        None,
+        None,
+        pos,
+        "",
+    )
+    conn.catalog["columns"] = [
+        row("Orders", "Id", 0, 1),
+        row("Orders", "CustomerId", 1, 2),
+        row("Customers", "Id", 0, 1),
+        row("Customers", "Note", 2, 2),
+        # Columns of a system table SQLTables is filtered of: orphans, dropped.
+        (
+            "Demo",
+            "sys",
+            "Internal",
+            "Hidden",
+            4,
+            "INTEGER",
+            10,
+            4,
+            0,
+            10,
+            1,
+            None,
+            None,
+            4,
+            None,
+            None,
+            1,
+            "",
+        ),
+        (
+            "Other",
+            "demo",
+            "Elsewhere",
+            "X",
+            4,
+            "INTEGER",
+            10,
+            4,
+            0,
+            10,
+            1,
+            None,
+            None,
+            4,
+            None,
+            None,
+            1,
+            "",
+        ),
+    ]
+    conn.catalog["primaryKeys"] = [
+        ("Demo", "demo", "Orders", "Id", 1, "pk", None, None, None)
+    ]
+    conn.catalog["foreignKeys"] = [
+        (
+            "Demo",
+            "demo",
+            "Customers",
+            "Id",
+            "Demo",
+            "demo",
+            "Orders",
+            "CustomerId",
+            1,
+            3,
+            3,
+            "fk",
+            "pk",
+        )
+    ]
+    conn.responses[
+        'SELECT table_schema, table_name, view_definition FROM "Demo".information_schema.views'
+    ] = (
+        ["table_schema", "table_name", "view_definition"],
+        [("demo", "OrderView", "create view ...")],
+    )
+
+
+# ----------------------------------------------------------------------
+# URL parsing and connection-string building
+# ----------------------------------------------------------------------
+
+
+def test_dsn_url_builds_driver_connection_string() -> None:
+    settings = _parse_connection_string(URL)
+    assert _odbc_connection_string(settings) == "DSN=MyDSN;UID=dba;PWD=s3cret"
+
+
+def test_driver_url_passes_other_params_through_as_attributes() -> None:
+    settings = _parse_connection_string(
+        "odbc://u:p@/?driver=My+Driver&Server=db.example&Port=1111&dialect=Postgres"
+    )
+    built = _odbc_connection_string(settings)
+    assert built == "Driver=My Driver;Server=db.example;Port=1111;UID=u;PWD=p"
+    assert settings["dialect"] == "postgres"
+
+
+def test_requires_exactly_one_of_dsn_and_driver() -> None:
+    with pytest.raises(ValueError, match="one of dsn="):
+        _parse_connection_string("odbc://u:p@/")
+    with pytest.raises(ValueError, match="only one of"):
+        _parse_connection_string("odbc://u:p@/?dsn=a&driver=b")
+
+
+@pytest.mark.parametrize("name", ["PWD", "password", "Password"])
+def test_password_in_query_string_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="userinfo"):
+        _parse_connection_string(f"odbc://u@/?dsn=a&{name}=x")
+
+
+def test_special_characters_are_brace_quoted_only_when_needed() -> None:
+    assert _odbc_value("plain") == "plain"
+    assert _odbc_value("a;b") == "{a;b}"
+    assert _odbc_value("a}b") == "{a}}b}"
+    assert _odbc_value(" pad") == "{ pad}"
+
+
+def test_password_is_redacted_from_logs() -> None:
+    assert "s3cret" not in redact_connection_string(URL)
+
+
+def test_factory_builds_odbc_url() -> None:
+    url = build_connection_string(
+        {"type": "odbc", "dsn": "Local Virtuoso", "user": "dba", "password": "p@ss/w"}
+    )
+    settings = _parse_connection_string(url)
+    assert settings["dsn"] == "Local Virtuoso"
+    assert (settings["user"], settings["password"]) == ("dba", "p@ss/w")
+
+
+def test_factory_rejects_password_attribute_and_dsn_driver_mix() -> None:
+    with pytest.raises(ValueError):
+        build_connection_string(
+            {"type": "odbc", "driver": "D", "attributes": {"PWD": "x"}}
+        )
+    with pytest.raises(ValueError):
+        build_connection_string({"type": "odbc", "dsn": "a", "driver": "b"})
+
+
+# ----------------------------------------------------------------------
+# Dialect contract
+# ----------------------------------------------------------------------
+
+
+def test_registered_and_class_level_dialect_is_known_to_sqlglot() -> None:
+    assert CONNECTOR_REGISTRY["odbc"] is ODBCDatabase
+    known = {name.lower() for name in DIALECTS}
+    assert ODBCDatabase.dialect.fget(None) in known  # type: ignore[attr-defined]
+    for _, dialect in __import__(
+        "auto_ontology.connectors.odbc", fromlist=["_DBMS_DIALECTS"]
+    )._DBMS_DIALECTS:
+        assert dialect in known
+
+
+@pytest.mark.parametrize(
+    ("dbms", "dialect"),
+    [
+        ("Microsoft SQL Server", "tsql"),
+        ("PostgreSQL", "postgres"),
+        ("OpenLink Virtuoso", "tsql"),  # TOP n, not LIMIT
+        ("Some Unknown DBMS", "postgres"),
+    ],
+)
+def test_dialect_is_inferred_from_the_dbms_name(dbms: str, dialect: str) -> None:
+    assert _dialect_for(dbms) == dialect
+
+
+def test_nullable_codes() -> None:
+    assert (_nullable(0), _nullable(1), _nullable(2), _nullable(None)) == (
+        False,
+        True,
+        None,
+        None,
+    )
+
+
+# ----------------------------------------------------------------------
+# Connector, against the fake driver
+# ----------------------------------------------------------------------
+
+
+def test_connect_reads_driver_metadata(fake: SimpleNamespace) -> None:
+    db = create_connector(URL)
+    assert isinstance(db, ODBCDatabase)
+    assert (db.dbms_name, db.dialect, db.database_name) == (
+        "OpenLink Virtuoso",
+        "tsql",
+        "Demo",
+    )
+    assert fake.seen[0] == "DSN=MyDSN;UID=dba;PWD=s3cret"
+    # Virtuoso has no TEXT type; the cast type comes from SQLGetTypeInfo.
+    assert db.text_cast_type == "VARCHAR"
+
+
+def test_dialect_override_and_metadata_database(fake: SimpleNamespace) -> None:
+    db = ODBCDatabase("odbc://u:p@/?dsn=X&dialect=mysql&metadata_database=sales")
+    assert (db.dialect, db.database_name) == ("mysql", "sales")
+    assert db.text_cast_type == "TEXT"
+
+
+def test_tables_skip_system_objects_and_other_catalogs(fake: SimpleNamespace) -> None:
+    _populate(fake.conn)
+    tables = ODBCDatabase(URL).get_tables()
+    assert list(tables.columns) == ["table_schema", "table_name", "table_type"]
+    assert tables.to_records(index=False).tolist() == [
+        ("demo", "Customers", "base table"),
+        ("demo", "OrderView", "view"),
+        ("demo", "Orders", "base table"),
+        ("sales", "Invoices", "base table"),
+    ]
+
+
+def test_columns_have_boolean_nullability_and_stay_in_catalog(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    cols = ODBCDatabase(URL).get_columns()
+    assert "Elsewhere" not in set(cols["table_name"])
+    by = {(r.table_name, r.column_name): r.is_nullable for r in cols.itertuples()}
+    assert by[("Orders", "Id")] is False
+    assert by[("Orders", "CustomerId")] is True
+    assert by[("Customers", "Note")] is None  # SQL_NULLABLE_UNKNOWN
+    assert cols["ordinal_position"].tolist()[:2] == [1, 2]  # Customers, in column order
+
+
+def test_keys_views_and_queries(fake: SimpleNamespace) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL)
+    # The fake answers every per-table call with the same row, so each base
+    # table (Customers, Orders) contributes one key row.
+    assert db.get_pks().to_records(index=False).tolist() == [
+        ("demo", "Customers", "Id", 1),
+        ("demo", "Orders", "Id", 1),
+        ("sales", "Invoices", "Id", 1),
+    ]
+    fks = db.get_fks()
+    assert list(fks.columns) == [
+        "table_schema",
+        "table_name",
+        "column_name",
+        "referenced_schema",
+        "referenced_table",
+        "referenced_column",
+    ]
+    assert len(fks) == 3
+    assert fks.iloc[0].tolist() == [
+        "demo",
+        "Orders",
+        "CustomerId",
+        "demo",
+        "Customers",
+        "Id",
+    ]
+    views = db.get_views()
+    assert views.iloc[0].tolist() == ["demo", "OrderView", "create view ..."]
+    assert list(db.get_queries().columns) == ["end_time", "query_text"]
+
+
+def test_unsupported_catalog_functions_yield_empty_frames(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    fake.conn.unsupported = {"primaryKeys", "foreignKeys"}
+    db = ODBCDatabase(URL)
+    assert db.get_pks().empty and list(db.get_pks().columns) == [
+        "table_schema",
+        "table_name",
+        "column_name",
+        "ordinal_position",
+    ]
+    assert db.get_fks().empty
+
+
+def test_views_without_information_schema_have_no_text(fake: SimpleNamespace) -> None:
+    _populate(fake.conn)
+    del fake.conn.responses[
+        'SELECT table_schema, table_name, view_definition FROM "Demo".information_schema.views'
+    ]
+    views = ODBCDatabase(URL).get_views()
+    assert views["table_name"].tolist() == ["OrderView"]
+    assert views["view_definition"].tolist() == [None]
+
+
+def test_execute_returns_frame_and_keeps_big_ints_exact(fake: SimpleNamespace) -> None:
+    fake.conn.responses["SELECT id"] = (["id"], [(2**60,), (None,)])
+    frame = ODBCDatabase(URL).execute("SELECT id")
+    assert frame["id"].dtype == object
+    assert frame["id"].tolist() == [2**60, None]
+
+
+def test_execute_with_no_result_set_returns_empty_frame(fake: SimpleNamespace) -> None:
+    assert ODBCDatabase(URL).execute("CREATE TABLE x (a int)").empty
+
+
+def test_timeout_sets_query_timeout_and_restores_it(fake: SimpleNamespace) -> None:
+    fake.conn.responses["SELECT 1"] = (["x"], [(1,)])
+    db = ODBCDatabase(URL)
+    db.execute("SELECT 1", timeout_s=1.2)
+    assert fake.conn.executed[-1][2] == 2  # whole seconds, rounded up
+    assert fake.conn.timeout == 0
+
+
+@pytest.mark.parametrize("state", ["HYT00", "S1T00"])
+def test_timeout_sqlstate_raises_statement_timeout(
+    fake: SimpleNamespace, state: str
+) -> None:
+    db = ODBCDatabase(URL)
+    fake.conn.fail_with = state
+    with pytest.raises(StatementTimeout):
+        db.execute("SELECT slow", timeout_s=1)
+    with pytest.raises(FakeError):  # without a cap it is an ordinary error
+        db.execute("SELECT slow")
+
+
+def test_qualify_uses_the_drivers_quote_character(fake: SimpleNamespace) -> None:
+    db = ODBCDatabase(URL)
+    # The covered catalog is prepended where the driver allows it in DML.
+    assert db.qualify("demo", "Artist") == '"Demo"."demo"."Artist"'
+    assert db.qualify(None, 'we"ird') == '"we""ird"'
+
+
+def test_close_closes_the_connection(fake: SimpleNamespace) -> None:
+    with ODBCDatabase(URL):
+        pass
+    assert fake.conn.closed
+
+
+def test_missing_pyodbc_explains_the_extra(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "pyodbc", None)
+    with pytest.raises(ImportError, match="--extra odbc"):
+        ODBCDatabase(URL)
+
+
+# ----------------------------------------------------------------------
+# Live: the same checks run unchanged on unixODBC and on iODBC
+# ----------------------------------------------------------------------
+#
+# AUTO_ONTOLOGY_ODBC_TEST_URL   an odbc:// URL for a reachable DBMS (opt-in)
+# AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL   optional: a statement that runs for several
+#                                    seconds, to exercise the statement timeout
+#
+# Run once per driver manager; nothing here depends on which one is loaded. See
+# docs/connections.md, "Testing with both driver managers".
+
+_LIVE_URL = os.environ.get("AUTO_ONTOLOGY_ODBC_TEST_URL")
+_live = pytest.mark.skipif(not _LIVE_URL, reason="AUTO_ONTOLOGY_ODBC_TEST_URL not set")
+
+
+@pytest.fixture
+def live_db():  # type: ignore[no-untyped-def]
+    db = create_connector(_LIVE_URL)  # type: ignore[arg-type]
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@_live
+def test_live_catalog_round_trip(live_db: ODBCDatabase) -> None:
+    tables = live_db.get_tables()
+    assert isinstance(tables, pd.DataFrame) and not tables.empty
+    columns = live_db.get_columns()
+    assert set(columns["is_nullable"].dropna()) <= {True, False}
+    assert live_db.execute("SELECT 1").shape == (1, 1)
+
+
+@_live
+def test_live_every_column_belongs_to_an_ingested_table(live_db: ODBCDatabase) -> None:
+    tables = {
+        tuple(r)
+        for r in live_db.get_tables()[["table_schema", "table_name"]].to_numpy()
+    }
+    columns = {
+        tuple(r)
+        for r in live_db.get_columns()[["table_schema", "table_name"]].to_numpy()
+    }
+    assert columns <= tables, sorted(columns - tables)[:5]
+    schemas = set(live_db.get_schemas())
+    assert {schema for schema, _ in tables} <= schemas
+
+
+@_live
+def test_live_keys_reference_ingested_tables(live_db: ODBCDatabase) -> None:
+    tables = {
+        tuple(r)
+        for r in live_db.get_tables()[["table_schema", "table_name"]].to_numpy()
+    }
+    for frame in (live_db.get_pks(),):
+        assert {
+            tuple(r) for r in frame[["table_schema", "table_name"]].to_numpy()
+        } <= tables
+
+
+@_live
+def test_live_non_ascii_text_round_trips(live_db: ODBCDatabase) -> None:
+    sent = "Taquer\u00eda \u2713 \u65e5\u672c"
+    got = live_db.execute("SELECT ? AS x", [sent]).iloc[0, 0]
+    # Some drivers pad a bound string with a NUL terminator; the text is what counts.
+    assert str(got).rstrip("\x00") == sent
+
+
+@_live
+def test_live_connection_is_usable_after_a_failed_statement(
+    live_db: ODBCDatabase,
+) -> None:
+    for _ in range(3):
+        with pytest.raises(Exception):  # noqa: B017, PT011 - any driver error will do
+            live_db.execute("SELECT * FROM table_that_does_not_exist_zzz")
+        assert live_db.execute("SELECT 1").iloc[0, 0] == 1
+
+
+@_live
+@pytest.mark.skipif(
+    not os.environ.get("AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL"),
+    reason="AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL not set",
+)
+def test_live_statement_timeout_is_a_statement_timeout(live_db: ODBCDatabase) -> None:
+    with pytest.raises(StatementTimeout):
+        live_db.execute(os.environ["AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL"], timeout_s=1)
+    assert live_db.execute("SELECT 1").iloc[0, 0] == 1
+
+
+# ----------------------------------------------------------------------
+# Catalogs (qualifiers) and schemas
+# ----------------------------------------------------------------------
+
+
+def test_catalog_parameter_switches_the_session_and_scopes_every_call(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase("odbc://dba:p@/?dsn=X&catalog=Other")
+    assert fake.conn.attrs == [(109, "Other")]  # SQL_ATTR_CURRENT_CATALOG
+    db.get_tables()
+    db.get_columns()
+    db.get_pks()
+    db.get_fks()
+    by_function = {name: kwargs for name, kwargs in fake.conn.catalog_calls}
+    assert by_function["tables"] == {"catalog": "Other"}
+    assert by_function["columns"] == {"catalog": "Other"}
+    assert by_function["primaryKeys"]["catalog"] == "Other"
+    assert by_function["foreignKeys"]["foreignCatalog"] == "Other"
+    assert db.qualify("s", "t") == '"Other"."s"."t"'
+
+
+def test_no_catalog_parameter_leaves_the_drivers_default_catalog(
+    fake: SimpleNamespace,
+) -> None:
+    ODBCDatabase(URL)
+    assert fake.conn.attrs == []
+
+
+def test_get_schemas_lists_schemas_without_metadata_schemas(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    assert ODBCDatabase(URL).get_schemas() == ["demo", "sales"]
+
+
+def test_get_schemas_rejects_an_unknown_catalog_naming_the_real_ones(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    with pytest.raises(ValueError, match="Available: Demo, Other"):
+        ODBCDatabase("odbc://dba:p@/?dsn=X&catalog=Nope").get_schemas()
+
+
+def test_schema_allowlist_filters_tables_columns_and_keys_ignoring_case(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL, schemas=["SALES"])
+    assert set(db.get_tables()["table_schema"]) == {"sales"}
+    assert db.get_columns().empty  # the fixture has no columns in sales
+    assert set(db.get_pks()["table_schema"]) == {"sales"}
+    # The picker still offers every schema: it is how the allowlist is chosen.
+    assert db.get_schemas() == ["demo", "sales"]
+
+
+def test_columns_of_filtered_out_system_tables_are_not_returned(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    names = set(ODBCDatabase(URL).get_columns()["table_name"])
+    assert "Internal" not in names  # its table row is filtered, so its columns are
+
+
+def test_view_text_comes_from_the_catalog_qualified_information_schema(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    ODBCDatabase(URL).get_views()
+    issued = [sql for sql, _, _ in fake.conn.executed]
+    assert any('"Demo".information_schema.views' in sql for sql in issued)
+
+
+def test_the_catalog_is_ingest_scope_only_when_set() -> None:
+    assert ODBCDatabase.ingest_scope_terms({"catalog": "BLOG"}, []) == ["catalog=BLOG"]
+    assert ODBCDatabase.ingest_scope_terms({"catalog": " "}, []) == []
+    assert ODBCDatabase.ingest_scope_terms({}, ["x"]) == []
+
+
+def test_factory_passes_the_catalog_through() -> None:
+    url = build_connection_string({"type": "odbc", "dsn": "d", "catalog": "AB"})
+    assert _parse_connection_string(url)["catalog"] == "AB"
+
+
+# ----------------------------------------------------------------------
+# Diagnostic for a driver manager that has not been told the application's width
+# ----------------------------------------------------------------------
+
+
+def test_a_four_byte_sqlwchar_connect_failure_names_the_driver_manager_setting(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    module = sys.modules["pyodbc"]
+    module.SQLWCHAR_SIZE = 4  # type: ignore[attr-defined]
+
+    def refuse(*_: Any, **__: Any) -> None:
+        raise FakeError("IM0", "garbled")
+
+    monkeypatch.setattr(module, "connect", refuse)
+    with pytest.raises(ODBCConfigurationError, match="ODBC_APP_UNICODE_TYPE=utf16"):
+        ODBCDatabase(URL)
+
+
+def test_other_connect_failures_pass_through_unchanged(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    module = sys.modules["pyodbc"]
+
+    def refuse(*_: Any, **__: Any) -> None:
+        raise FakeError("28000", "bad login")
+
+    for width in (2, 4):  # a bad login is not a width problem on either
+        module.SQLWCHAR_SIZE = width  # type: ignore[attr-defined]
+        monkeypatch.setattr(module, "connect", refuse)
+        with pytest.raises(FakeError, match="bad login"):
+            ODBCDatabase(URL)
+
+
+def test_a_two_byte_sqlwchar_dsn_error_is_not_mistaken_for_the_width_problem(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    module = sys.modules["pyodbc"]
+    module.SQLWCHAR_SIZE = 2  # type: ignore[attr-defined]
+
+    def no_such_dsn(*_: Any, **__: Any) -> None:
+        raise FakeError("IM002", "Data source name not found")
+
+    monkeypatch.setattr(module, "connect", no_such_dsn)
+    with pytest.raises(FakeError, match="Data source name not found"):
+        ODBCDatabase(URL)
+
+
+# ----------------------------------------------------------------------
+# The connection forms of the ODBC specification
+# ----------------------------------------------------------------------
+
+
+def test_file_dsn_becomes_a_filedsn_keyword() -> None:
+    settings = _parse_connection_string("odbc://u:p@/?filedsn=/etc/odbc/virt.dsn")
+    assert _odbc_connection_string(settings) == "FILEDSN=/etc/odbc/virt.dsn;UID=u;PWD=p"
+
+
+def test_each_form_names_exactly_one_of_dsn_filedsn_driver() -> None:
+    forms = {
+        "dsn": ("odbc://u:p@/?dsn=D", "DSN=D;UID=u;PWD=p"),
+        "filedsn": ("odbc://u:p@/?filedsn=/x.dsn", "FILEDSN=/x.dsn;UID=u;PWD=p"),
+        "driver": ("odbc://u:p@/?driver=Drv&Host=h", "Driver=Drv;Host=h;UID=u;PWD=p"),
+    }
+    for url, expected in forms.values():
+        assert _odbc_connection_string(_parse_connection_string(url)) == expected
+    for pair in ("dsn=a&filedsn=/b", "dsn=a&driver=c", "filedsn=/b&driver=c"):
+        with pytest.raises(ValueError, match="only one of"):
+            _parse_connection_string(f"odbc://u:p@/?{pair}")
+
+
+def test_factory_builds_a_file_dsn_url_and_rejects_mixing() -> None:
+    url = build_connection_string(
+        {"type": "odbc", "filedsn": "/x/virt.dsn", "user": "u"}
+    )
+    assert _parse_connection_string(url)["filedsn"] == "/x/virt.dsn"
+    with pytest.raises(ValueError, match="exactly one"):
+        build_connection_string({"type": "odbc", "dsn": "a", "filedsn": "/b"})
