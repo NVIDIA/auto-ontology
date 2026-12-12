@@ -192,8 +192,7 @@ Other things that differ between the two managers:
 - **A direct connection by driver path** worked on unixODBC and failed on iODBC; by driver
   name it works on both.
 
-Build recipe for a pyodbc linked against iODBC: `build_pyodbc_iodbc.sh` at the root of this
-working copy, and `docs/connections.md`, "Using iODBC".
+The recipe for building a pyodbc linked against iODBC is in `docs/connections.md`, "Using iODBC".
 
 ## 9. Execution and concurrency
 
@@ -235,8 +234,8 @@ mapped in `ConnectionTypeStep.tsx`.
   written to pass on either driver manager.
 
 To test both managers, run the live tests once with each pyodbc build (the default unixODBC
-one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`). `run_dm.sh` at the working
-copy's root does this against a local Virtuoso.
+one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`), as described in
+`docs/connections.md`, "Testing with both driver managers".
 
 ## 12. Adding support for another driver
 
