@@ -235,6 +235,8 @@ export const Popover = ({
 	// For `auto`: once the panel is on screen and its height is known, hang it above
 	// the trigger when it would run off the bottom and the top has more room.
 	const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
+	// For `side`: the anchor's box, read when the panel opens.
+	const [sideBox, setSideBox] = useState<DOMRect | null>(null);
 	useLayoutEffect(() => {
 		const rect = triggerRect;
 		const panel = panelRef.current;
@@ -265,15 +267,51 @@ export const Popover = ({
 		}
 	}, [position]);
 
-	// For `side`: a panel that runs off the bottom of the window is moved up to fit.
+	// For `side`: the panel goes on the side of its anchor that has room for it; with room on
+	// neither, it hangs below the trigger like any other popover, so it never covers its anchor.
+	// It is placed again whenever its size changes (a search that narrows or widens its list),
+	// and kept inside the window's bottom edge.
+	const isOpen = position != null;
 	useLayoutEffect(() => {
 		const panel = panelRef.current;
-		if (placement !== 'side' || position?.top == null || panel == null) return;
-		const overflow = position.top + panel.offsetHeight - (window.innerHeight - EDGE_MARGIN);
-		if (overflow > 0) {
-			setPosition({ ...position, top: Math.max(EDGE_MARGIN, position.top - overflow) });
-		}
-	}, [placement, position]);
+		if (placement !== 'side' || !isOpen || panel == null) return;
+		const place = () => {
+			const box = sideBox;
+			const trigger = triggerRect;
+			if (box == null || trigger == null) return;
+			const { width, height } = panel.getBoundingClientRect();
+			const roomRight = window.innerWidth - box.right - GAP - EDGE_MARGIN;
+			const roomLeft = box.left - GAP - EDGE_MARGIN;
+			const preferRight = box.left + box.width / 2 < window.innerWidth / 2;
+			const top = Math.max(
+				EDGE_MARGIN,
+				Math.min(box.top, window.innerHeight - EDGE_MARGIN - height),
+			);
+			let next: PanelPosition;
+			if (preferRight ? roomRight >= width : roomLeft >= width) {
+				next = preferRight
+					? { top, left: box.right + GAP }
+					: { top, right: window.innerWidth - box.left + GAP };
+			} else if (preferRight ? roomLeft >= width : roomRight >= width) {
+				next = preferRight
+					? { top, right: window.innerWidth - box.left + GAP }
+					: { top, left: box.right + GAP };
+			} else {
+				next = { top: trigger.bottom + GAP, right: window.innerWidth - trigger.right };
+			}
+			setPosition((current) =>
+				current != null &&
+				current.top === next.top &&
+				current.left === next.left &&
+				current.right === next.right
+					? current
+					: next,
+			);
+		};
+		const observer = new ResizeObserver(place);
+		observer.observe(panel);
+		return () => observer.disconnect();
+	}, [placement, isOpen, sideBox, triggerRect]);
 
 	// A panel that is open when the popover is disabled closes.
 	const [wasDisabled, setWasDisabled] = useState(disabled);
@@ -291,6 +329,7 @@ export const Popover = ({
 		// Read now: the event's `currentTarget` is cleared by the time the updater below runs.
 		const box = (sideAnchor?.(target) ?? target).getBoundingClientRect();
 		setTriggerRect(rect);
+		setSideBox(placement === 'side' ? box : null);
 		setPosition((prev) => {
 			if (prev != null) return null;
 			if (placement === 'side') {

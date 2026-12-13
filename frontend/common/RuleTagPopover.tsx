@@ -194,7 +194,7 @@ const RuleTagForm = ({
 				</span>
 			</div>
 
-			<div className="space-y-4 px-4 py-3">
+			<div className="space-y-4 p-4">
 				<div>
 					<label
 						htmlFor="rule-name"

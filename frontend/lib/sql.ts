@@ -63,17 +63,21 @@ const JOIN_MODIFIERS = new Set(['inner', 'left', 'right', 'full', 'cross', 'natu
  * written, so a subquery is not reflowed.
  */
 export const formatSql = (sql: string): string => {
-	// Dollar-quoted bodies are whitespace-sensitive, and this does not tokenize them.
-	if (sql.includes('$$')) return sql;
+	// Dollar-quoted bodies (`$$` or `$tag$`) are whitespace-sensitive, and this does not tokenize them.
+	if (/\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$/.test(sql)) return sql;
 
 	const tokens = tokenizeSql(sql);
-	const significant: { token: SqlToken; spaced: boolean }[] = [];
+	const significant: { token: SqlToken; spaced: boolean; newline: boolean }[] = [];
 	let spaced = false;
+	let newline = false;
 	for (const token of tokens) {
-		if (token.type === 'space') spaced = true;
-		else {
-			significant.push({ token, spaced });
+		if (token.type === 'space') {
+			spaced = true;
+			newline ||= token.text.includes('\n');
+		} else {
+			significant.push({ token, spaced, newline });
 			spaced = false;
+			newline = false;
 		}
 	}
 
@@ -91,9 +95,17 @@ export const formatSql = (sql: string): string => {
 			? significant[index].token.text.toLowerCase()
 			: '';
 
-	significant.forEach(({ token, spaced: hadSpace }, index) => {
+	significant.forEach(({ token, spaced: hadSpace, newline: hadNewline }, index) => {
 		const lower = lowerAt(index);
 		const topLevel = depth === 0;
+
+		// PostgreSQL joins two string literals into one only when a newline separates them.
+		if (
+			token.type === 'string' &&
+			significant[index - 1]?.token.type === 'string' &&
+			hadNewline
+		)
+			breakBefore = INDENT;
 
 		if (topLevel && token.type === 'keyword') {
 			const next = lowerAt(index + 1);

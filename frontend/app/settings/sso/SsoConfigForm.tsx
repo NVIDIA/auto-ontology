@@ -87,18 +87,23 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 		setDeleteError(null);
 		setDeletingId(id);
 
-		const result = await authApi.deleteProvider(id);
+		try {
+			const result = await authApi.deleteProvider(id);
 
-		if (result.error) {
-			setDeleteError(result.error.message ?? 'Failed to delete the SSO provider.');
+			if (result.error) {
+				setDeleteError(result.error.message ?? 'Failed to delete the SSO provider.');
+				return;
+			}
+
+			setMessage(`SSO provider "${id}" deleted.`);
+			setConfirmingId(null);
+			setProviders(await authApi.listProviders());
+		} catch {
+			// A transport failure rejects instead of returning `{ error }`.
+			setDeleteError('Failed to delete the SSO provider.');
+		} finally {
 			setDeletingId(null);
-			return;
 		}
-
-		setMessage(`SSO provider "${id}" deleted.`);
-		setDeletingId(null);
-		setConfirmingId(null);
-		setProviders(await authApi.listProviders());
 	};
 
 	const provider = providers[0];

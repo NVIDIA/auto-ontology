@@ -1915,7 +1915,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 		// title shrinks to its text to keep the two together.
 		const titleBlock = (
 			<div className="flex min-w-0 flex-1 items-center gap-2">
-				{back != null ? (
+				{back != null && !isEditingActive && !saving ? (
 					<Hint text={`Go back to ${back.label}`}>
 						<Link
 							href={back.href}

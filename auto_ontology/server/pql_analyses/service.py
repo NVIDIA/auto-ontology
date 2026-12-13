@@ -17,6 +17,7 @@ import uuid
 from typing import Any
 
 from auto_ontology.dal import schema as tables
+from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal.analysis_audit import (
     fetch_audit,
     record_created,
@@ -87,8 +88,9 @@ def create_pql_analysis(
         )
 
     analysis_id = str(uuid.uuid4())
-    upsert_pql_analysis_node(analysis_id, name, description, pql)
-    record_created(tables.pql_analysis, analysis_id, created_by)
+    with write_transaction():
+        upsert_pql_analysis_node(analysis_id, name, description, pql)
+        record_created(tables.pql_analysis, analysis_id, created_by)
     _embed(analysis_id)
 
     return {
@@ -130,8 +132,9 @@ def update_pql_analysis(
             f"(id={pql_conflict['id']!r})",
         )
 
-    upsert_pql_analysis_node(analysis_id, name, description, pql)
-    record_edited(tables.pql_analysis, analysis_id, modified_by)
+    with write_transaction():
+        upsert_pql_analysis_node(analysis_id, name, description, pql)
+        record_edited(tables.pql_analysis, analysis_id, modified_by)
 
     from auto_ontology.vdb import get_semantic_vdb
 

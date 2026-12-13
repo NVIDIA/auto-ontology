@@ -22,6 +22,7 @@ from auto_ontology.catalog.constants import (
     Props,
 )
 from auto_ontology.dal import schema as tables
+from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal.analysis_audit import (
     fetch_audit,
     record_created,
@@ -190,9 +191,10 @@ def create_custom_analysis(
         match_props={"name": name},
     )
 
-    row = _persist_analysis_with_sql(analysis_node, sql, query_obj)
-    record_created(tables.custom_analysis, row["id"], created_by)
-    row.update(fetch_audit(tables.custom_analysis, row["id"]))
+    with write_transaction():
+        row = _persist_analysis_with_sql(analysis_node, sql, query_obj)
+        record_created(tables.custom_analysis, row["id"], created_by)
+        row.update(fetch_audit(tables.custom_analysis, row["id"]))
 
     if embed:
         _embed_analysis(row["id"])
@@ -246,9 +248,10 @@ def update_custom_analysis(
         override_existing_props={"name": name, "description": description},
     )
 
-    row = _persist_analysis_with_sql(analysis_node, sql, query_obj)
-    record_edited(tables.custom_analysis, analysis_id, modified_by)
-    row.update(fetch_audit(tables.custom_analysis, analysis_id))
+    with write_transaction():
+        row = _persist_analysis_with_sql(analysis_node, sql, query_obj)
+        record_edited(tables.custom_analysis, analysis_id, modified_by)
+        row.update(fetch_audit(tables.custom_analysis, analysis_id))
 
     from auto_ontology.vdb import get_semantic_vdb
 

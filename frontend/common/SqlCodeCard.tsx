@@ -87,6 +87,7 @@ const Card = ({
 			<div className="px-3 pb-3">{children}</div>
 			<Modal
 				open={expandable && expanded}
+				dismissible
 				onClose={() => setExpanded(false)}
 				className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
 			>
@@ -170,7 +171,7 @@ export const SqlCodeEditor = ({
 	className?: string;
 }) => (
 	<Card title={title} copyText={value} className={className} expandable={false}>
-		<div className="grid min-h-48 overflow-hidden rounded-lg bg-surface-code transition-colors focus-within:ring-2 focus-within:ring-action/30">
+		<div className="grid max-h-[50vh] min-h-48 overflow-y-auto rounded-lg bg-surface-code transition-colors focus-within:ring-2 focus-within:ring-action/30">
 			<pre aria-hidden className={`pointer-events-none col-start-1 row-start-1 ${CODE_TEXT}`}>
 				<code>
 					<Highlighted code={value} />

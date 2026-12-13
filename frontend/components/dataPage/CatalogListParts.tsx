@@ -138,7 +138,11 @@ export const CatalogToolbar = ({
 			className={`sticky top-0 z-10 -mx-10 -mt-8 -mb-5 border-b bg-surface-system px-10 pb-5 ${title ? 'pt-10' : 'pt-8'} ${scrolled ? 'border-divider' : 'border-transparent'}`}
 		>
 			{title ? (
-				<PageTitle icon={title.icon} back={title.back} className="mb-5">
+				<PageTitle
+					icon={title.icon}
+					back={editing == null ? title.back : undefined}
+					className="mb-5"
+				>
 					{title.label}
 				</PageTitle>
 			) : null}

@@ -4,14 +4,16 @@
 
 'use client';
 
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import Link from 'next/link';
 import { CertificationBadge } from '@/common/CertificationBadge';
 import {
 	SEARCH_TYPE_ICON,
 	SEARCH_TYPE_LABEL,
+	SEARCH_TYPE_TAG_COLORS,
 	searchObjectTypeFromHit,
 } from '@/common/globalSearchMeta';
+import { HeaderIcon } from '@/common/HeaderIcon';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonBlock } from '@/common/Skeleton';
 import { SkeletonVariant } from '@/enums/skeleton';
@@ -184,28 +186,91 @@ const RESULT_SKELETON_TITLE_WIDTHS = [
 	'w-3/5',
 ] as const;
 
+// The cards' shared shell, as the Discovery design draws "GSV2 - Card UI": a
+// surface card with the soft AO shadow, and on hover the action colour as a 1px
+// border. The border is a ring so the card does not shift by a pixel.
+const CARD_BASE =
+	'min-w-0 overflow-hidden rounded-lg bg-surface-default shadow-[0_0_6px_rgb(80_80_80/0.1)] ring-1 ring-transparent transition-shadow';
+// Where a card's content sits beneath its title row: past the type icon (24px)
+// and the gap after it (4px), inside the row's own 4px of padding.
+const CARD_INDENT = 'pl-8';
+
 export const GlobalSearchResultsSkeleton = () => (
-	<ul className="flex flex-col gap-2 p-3" aria-hidden>
+	<ul className="flex flex-col gap-3 p-5" aria-hidden>
 		{RESULT_SKELETON_TITLE_WIDTHS.map((titleWidth, index) => (
 			<li key={index}>
-				<div className="flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-xl border border-divider bg-surface-default px-3 py-2.5">
-					<div className="flex min-w-0 items-center gap-2">
-						<SkeletonBlock
-							variant={SkeletonVariant.CIRCLE}
-							className="h-4 w-4 shrink-0"
-						/>
-						<SkeletonBlock className={`h-4 ${titleWidth}`} />
+				<div className={`flex flex-col ${CARD_BASE}`}>
+					<div className="flex flex-col gap-2 p-3">
 						<SkeletonBlock
 							variant={SkeletonVariant.RECTANGLE}
-							className="ml-auto h-5 w-16 shrink-0 rounded-full"
+							className="h-6 w-16 rounded-lg"
+						/>
+						<div className="flex min-w-0 items-center gap-1 px-1">
+							<SkeletonBlock
+								variant={SkeletonVariant.CIRCLE}
+								className="h-6 w-6 shrink-0"
+							/>
+							<SkeletonBlock className={`h-4 ${titleWidth}`} />
+						</div>
+						<SkeletonBlock
+							className={`${CARD_INDENT} h-3 ${index % 2 === 0 ? 'w-3/4' : 'w-2/3'}`}
 						/>
 					</div>
-					<SkeletonBlock className={`ml-6 h-3 ${index % 2 === 0 ? 'w-1/2' : 'w-2/5'}`} />
-					<SkeletonBlock className={`ml-6 h-3 ${index % 2 === 0 ? 'w-3/4' : 'w-2/3'}`} />
 				</div>
 			</li>
 		))}
 	</ul>
+);
+
+/**
+ * The AO "System Tags - Textual" tag that names a hit's kind, as `#Term`.
+ *
+ * Its colours are set as variables on the tag, light and dark, since they are
+ * not static class names.
+ */
+const TypeTag = ({ kind, label }: { kind: SearchObjectType; label: string }) => {
+	const colors = SEARCH_TYPE_TAG_COLORS[kind];
+	const vars = {
+		'--tag-fill': colors.fill,
+		'--tag-text': colors.text,
+		'--tag-fill-dark': colors.fillDark,
+		'--tag-text-dark': colors.textDark,
+	} as CSSProperties;
+	return (
+		<span
+			className="inline-flex h-6 w-fit max-w-full items-center rounded-lg bg-[var(--tag-fill)] px-2 text-sm font-semibold text-[var(--tag-text)] dark:bg-[var(--tag-fill-dark)] dark:text-[var(--tag-text-dark)]"
+			style={vars}
+		>
+			<span className="truncate">#{label}</span>
+		</span>
+	);
+};
+
+/**
+ * Where a catalog object lives, as the design's breadcrumb row: each ancestor
+ * with its own icon, separated by the AO double arrow. Drawn as plain text
+ * rather than as links, because the whole card is already one.
+ */
+const CardBreadcrumbs = ({ crumbs }: { crumbs: GlobalSearchItem['breadcrumbs'] }) => (
+	<div
+		className="flex min-w-0 items-center gap-0.5 border-t border-divider px-3 py-1.5"
+		aria-label="Location"
+	>
+		{crumbs.map((crumb, index) => {
+			const icon = SEARCH_TYPE_ICON[crumb.type as SearchObjectType];
+			return (
+				<span key={`${crumb.type}:${crumb.id ?? crumb.name}:${index}`} className="contents">
+					{index > 0 && <HeaderIcon name="arrows" />}
+					<span className="flex min-w-0 max-w-64 items-center gap-1 py-1 pr-2 pl-1 text-sm text-body">
+						{icon != null && (
+							<Icon name={icon} className="h-6 w-6 shrink-0 text-secondary" />
+						)}
+						<span className="truncate">{crumb.name}</span>
+					</span>
+				</span>
+			);
+		})}
+	</div>
 );
 
 export const GlobalSearchResults = ({
@@ -214,82 +279,96 @@ export const GlobalSearchResults = ({
 	descriptionSearched,
 	onNavigate,
 }: GlobalSearchResultsProps) => (
-	<ul className="flex flex-col gap-2 p-3">
+	<ul className="flex flex-col gap-3 p-5">
 		{items.map((item) => {
 			const status = certificationStatus(item.certified);
 			const kind = searchObjectTypeFromHit(item);
 			const isAttributeCard =
 				kind === SearchObjectType.Attribute || kind === SearchObjectType.SqlAttribute;
 			const termName = isAttributeCard ? parentTermName(item) : null;
-			const path = isAttributeCard
-				? ''
-				: item.breadcrumbs.map((crumb) => crumb.name).join(' / ');
+			const crumbs = isAttributeCard ? [] : item.breadcrumbs;
 			const href = hrefForGlobalSearchItem(item);
 			const typeIcon = SEARCH_TYPE_ICON[kind] ?? IconName.Table;
 			const typeLabel = SEARCH_TYPE_LABEL[kind] ?? kind;
+			const hasDetail =
+				(item.synonyms != null && item.synonyms.length > 0) ||
+				Boolean(item.description) ||
+				termName != null;
 
 			return (
 				<li key={`${item.type}:${item.id}`}>
 					<Link
 						href={href}
 						onClick={onNavigate}
-						className="flex min-w-0 cursor-pointer flex-col gap-1.5 overflow-hidden rounded-xl border border-divider bg-surface-default px-3 py-2.5 select-none [&_*]:cursor-pointer transition-colors hover:border-action/50 hover:bg-action-light-hover dark:hover:border-action/40 dark:hover:bg-action-light-hover"
+						className={`flex cursor-pointer flex-col select-none focus-visible:outline-none [&_*]:cursor-pointer hover:ring-action focus-visible:ring-action ${CARD_BASE}`}
 					>
-						<div className="flex min-w-0 items-center gap-2 overflow-hidden">
-							<Icon name={typeIcon} className="h-6 w-6 shrink-0 text-secondary" />
-							<span className="min-w-0 truncate text-sm font-semibold text-heading">
-								<HighlightedText text={item.name ?? item.id} query={query} />
-							</span>
-							{/* The whole card is one link, and the badge's name folds
-							    into it, so the badge does not take focus of its own. */}
-							{status != null && (
-								<CertificationBadge status={status} iconOnly focusable={false} />
-							)}
-							<span className="ml-auto shrink-0 rounded-full bg-surface-header px-2 py-0.5 text-xs font-semibold text-body">
-								{typeLabel}
-							</span>
-						</div>
-						{item.synonyms && item.synonyms.length > 0 ? (
-							<p className="min-w-0 truncate pl-6 text-xs text-secondary">
-								<span className="text-secondary">Synonyms: </span>
-								{item.synonyms.map((synonym, index) => (
-									<span key={`${item.id}-${synonym}`}>
-										{index > 0 ? ', ' : null}
-										<HighlightedWholeWords text={synonym} query={query} />
-									</span>
-								))}
-							</p>
-						) : null}
-						{item.description ? (
-							<p className="line-clamp-2 min-w-0 overflow-hidden pl-6 text-xs text-secondary">
-								{descriptionSearched ? (
-									<HighlightedText
-										text={descriptionWithVisibleMatch(item.description, query)}
-										query={query}
+						<div className="flex min-w-0 flex-col gap-2 p-3">
+							<TypeTag kind={kind} label={typeLabel} />
+							<div className="flex min-w-0 items-center gap-1 px-1">
+								<Icon name={typeIcon} className="h-6 w-6 shrink-0 text-secondary" />
+								<span className="min-w-0 truncate text-sm text-body">
+									<HighlightedText text={item.name ?? item.id} query={query} />
+								</span>
+								{/* The whole card is one link, and the badge's name folds
+								    into it, so the badge does not take focus of its own. */}
+								{status != null && (
+									<CertificationBadge
+										status={status}
+										iconOnly
+										focusable={false}
 									/>
-								) : (
-									// Shown from its start, not wound forward to a
-									// match: the eliding only earns its "..." by
-									// revealing why the row is here, and here it
-									// would skip the opening line to land on a word
-									// nothing was looking for.
-									item.description
 								)}
-							</p>
-						) : null}
-						{path !== '' && (
-							<p className="truncate pl-6 text-xs text-secondary">{path}</p>
-						)}
-						{termName != null ? (
-							<p className="flex min-w-0 items-center gap-1.5 pl-6 text-xs text-secondary">
-								<Icon
-									name={SEARCH_TYPE_ICON[SearchObjectType.Term]}
-									className="h-6 w-6 shrink-0 text-secondary"
-								/>
-								<span className="shrink-0 text-secondary">Term: </span>
-								<span className="min-w-0 truncate">{termName}</span>
-							</p>
-						) : null}
+							</div>
+							{hasDetail && (
+								<div className={`flex min-w-0 flex-col gap-1 ${CARD_INDENT}`}>
+									{item.synonyms && item.synonyms.length > 0 ? (
+										<p className="min-w-0 truncate text-xs text-secondary">
+											<span className="text-secondary">Synonyms: </span>
+											{item.synonyms.map((synonym, index) => (
+												<span key={`${item.id}-${synonym}`}>
+													{index > 0 ? ', ' : null}
+													<HighlightedWholeWords
+														text={synonym}
+														query={query}
+													/>
+												</span>
+											))}
+										</p>
+									) : null}
+									{item.description ? (
+										<p className="line-clamp-2 min-w-0 overflow-hidden text-xs text-secondary">
+											{descriptionSearched ? (
+												<HighlightedText
+													text={descriptionWithVisibleMatch(
+														item.description,
+														query,
+													)}
+													query={query}
+												/>
+											) : (
+												// Shown from its start, not wound forward to a
+												// match: the eliding only earns its "..." by
+												// revealing why the row is here, and here it
+												// would skip the opening line to land on a word
+												// nothing was looking for.
+												item.description
+											)}
+										</p>
+									) : null}
+									{termName != null ? (
+										<p className="flex min-w-0 items-center gap-1 text-xs text-secondary">
+											<Icon
+												name={SEARCH_TYPE_ICON[SearchObjectType.Term]}
+												className="h-6 w-6 shrink-0 text-secondary"
+											/>
+											<span className="shrink-0 text-secondary">Term: </span>
+											<span className="min-w-0 truncate">{termName}</span>
+										</p>
+									) : null}
+								</div>
+							)}
+						</div>
+						{crumbs.length > 0 && <CardBreadcrumbs crumbs={crumbs} />}
 					</Link>
 				</li>
 			);

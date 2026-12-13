@@ -82,6 +82,9 @@ const friendlyFailure = (message: string | null, mode: AnalysisMode): string | n
 const FIELD_LABEL_CLASSNAME = 'mb-1.5 block text-sm font-semibold text-heading';
 
 const MODE_LABEL: Record<AnalysisMode, string> = { sql: 'SQL', pql: 'PQL' };
+// Shared so an unloaded owner directory keeps one identity across renders.
+const NO_OWNERS: never[] = [];
+
 export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: AnalysisViewProps) => {
 	const searchParams = useSearchParams();
 	const focusId = searchParams.get('focus');
@@ -110,7 +113,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	const [sortBy, setSortBy] = useState<AnalysisSortKey>('name');
 	const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 	const [ownerFilter, setOwnerFilter] = useState<string[]>([]);
-	const { data: owners = [] } = useQuery(ownerQueries.all());
+	const { data: owners = NO_OWNERS } = useQuery(ownerQueries.all());
 	// The server holds ids, not names, so "Created By" sends the ids in name order. It is only
 	// sent for that sort: the list would otherwise start over each time the directory reloads.
 	const creatorOrder = useMemo(

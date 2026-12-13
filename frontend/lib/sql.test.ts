@@ -48,6 +48,16 @@ describe('formatSql', () => {
 		const sql = 'select $$ a   b $$';
 		expect(formatSql(sql)).toBe(sql);
 	});
+
+	it('leaves tagged dollar-quoted literals alone', () => {
+		const sql = 'SELECT $tag$a   b$tag$ FROM t';
+		expect(formatSql(sql)).toBe(sql);
+	});
+
+	it('keeps the newline that joins two adjacent string literals', () => {
+		const formatted = formatSql("SELECT 'a'\n'b' FROM t");
+		expect(formatted).toMatch(/'a'\s*\n\s*'b'/);
+	});
 });
 
 describe('tokenizeSql', () => {
