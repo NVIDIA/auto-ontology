@@ -17,11 +17,15 @@ import { Size, ButtonTheme } from '@/enums/button';
 import { ToastVariant } from '@/enums/toast';
 import { Toast } from '@/common/Toast';
 
+// Only one provider is supported; its id is a fixed constant. It's the DB key
+// and the providerId segment of the native callback (/api/auth/sso/callback/sso).
+const SSO_PROVIDER_ID = 'sso';
+
 const NOT_DEFINED = 'Not defined';
 
 export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvider[] }) => {
 	// Seeded from the server (see page.tsx) so the correct view renders on first
-	// paint; re-fetched after save/delete to stay in sync.
+	// paint; re-fetched after register/delete to stay in sync.
 	const [providers, setProviders] = useState<SsoProvider[]>(initialProviders);
 	const [issuer, setIssuer] = useState('');
 	const [clientId, setClientId] = useState('');
@@ -38,23 +42,8 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 		setError(null);
 		setMessage(null);
 
-		// A different issuer is a different identity provider: links made with
-		// the old one are kept but will not match the new one's subjects.
-		if (
-			providers[0] &&
-			providers[0].issuer !== issuer &&
-			!window.confirm(
-				'Changing the issuer points SSO at a different identity provider. Existing ' +
-					'users’ SSO links are kept but may no longer match, so they could be unable ' +
-					'to sign in with SSO. Keep a local admin sign-in available. Continue?',
-			)
-		) {
-			setSubmitting(false);
-			return;
-		}
-
-		// Resolve the provider's endpoints server-side; the server stores them
-		// without re-discovering.
+		// Resolve the provider's endpoints server-side, then register with
+		// skipDiscovery (see api/auth.ts).
 		const discovered = await authApi.discover(issuer);
 		if (discovered.error !== null) {
 			setError(discovered.error);
@@ -62,17 +51,16 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 			return;
 		}
 
-		// Replaced in one server-side transaction (see PUT /api/sso-providers): a
-		// failure keeps the previous provider and users' sign-in links survive.
-		const result = await authApi.replaceProvider({
+		const result = await authApi.register({
+			providerId: SSO_PROVIDER_ID,
 			issuer,
-			client_id: clientId,
-			client_secret: clientSecret,
+			clientId,
+			clientSecret,
 			discovery: discovered.discovery,
 		});
 
 		if (result.error) {
-			setError(result.message ?? 'Failed to save the SSO provider.');
+			setError(result.error.message ?? 'Failed to save the SSO provider.');
 			setSubmitting(false);
 			return;
 		}
@@ -115,11 +103,11 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 	};
 
 	const provider = providers[0];
-	const editing = editMode;
-	const dirty =
-		issuer !== (provider?.issuer ?? '') ||
-		clientId !== (provider?.client_id ?? '') ||
-		clientSecret !== '';
+	// Only adding a provider is offered. Replacing one means deleting it first:
+	// a delete-then-register save would leave no provider, and no SSO sign-in,
+	// whenever the register step failed.
+	const editing = editMode && !provider;
+	const dirty = issuer !== '' || clientId !== '' || clientSecret !== '';
 
 	return (
 		<div className="h-full overflow-auto p-10">
@@ -161,11 +149,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 											aria-hidden
 										/>
 									)}
-									{submitting
-										? 'Saving…'
-										: provider
-											? 'Save Changes'
-											: 'Save Provider'}
+									{submitting ? 'Saving…' : 'Save Provider'}
 								</Button>
 							</div>
 						) : (
@@ -182,22 +166,23 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 											? 'Deleting…'
 											: 'Delete Provider'}
 									</Button>
-								) : null}
-								<Button
-									theme={ButtonTheme.Primary}
-									size={Size.REGULAR}
-									type="button"
-									iconPosition="left"
-									onClick={() => {
-										setIssuer(provider?.issuer ?? '');
-										setClientId(provider?.client_id ?? '');
-										setClientSecret('');
-										setEditMode(true);
-									}}
-								>
-									<Icon name={IconName.Edit} className="h-6 w-6" />
-									Edit
-								</Button>
+								) : (
+									<Button
+										theme={ButtonTheme.Primary}
+										size={Size.REGULAR}
+										type="button"
+										iconPosition="left"
+										onClick={() => {
+											setIssuer('');
+											setClientId('');
+											setClientSecret('');
+											setEditMode(true);
+										}}
+									>
+										<Icon name={IconName.Edit} className="h-6 w-6" />
+										Add Provider
+									</Button>
+								)}
 							</div>
 						)
 					}
