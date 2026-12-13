@@ -139,7 +139,7 @@ export const CatalogToolbar = ({
 		>
 			{title ? (
 				<PageTitle icon={title.icon} className="mb-5">
-					{title.label}
+					{title.trail}
 				</PageTitle>
 			) : null}
 			<div className="flex items-center gap-2">
