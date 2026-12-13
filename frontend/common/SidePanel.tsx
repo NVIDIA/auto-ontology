@@ -154,7 +154,10 @@ const PanelBlock = ({
 	const catalog = useContext(CatalogPanelContext);
 	if (catalog) {
 		return (
-			<section className="min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default  ">
+			<section
+				data-panel-block
+				className="min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default  "
+			>
 				<div className="flex h-9 items-center justify-between gap-2 border-b border-divider px-3 py-1">
 					<h2 className="text-sm font-semibold text-secondary">{title}</h2>
 					{action}
@@ -423,6 +426,7 @@ const CatalogTagsEditor = ({
 			action={
 				<TagPicker
 					triggerRef={plusRef}
+					side
 					ignorePress={(target) => fieldRef.current?.contains(target) ?? false}
 					selected={tags}
 					options={options}

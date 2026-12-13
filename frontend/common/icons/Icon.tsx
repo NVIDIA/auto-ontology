@@ -98,6 +98,7 @@ import GridDotsSvg from './svg/grid-dots.svg';
 import RelationshipViewSvg from './svg/relationship-view.svg';
 import StatusSuccessSvg from './svg/status-success.svg';
 import StatusErrorSvg from './svg/status-error.svg';
+import ChevronDoubleLeftSvg from './svg/chevron-double-left.svg';
 import ChevronLeftSvg from './svg/chevron-left.svg';
 import ChevronUpSvg from './svg/chevron-up.svg';
 import SemanticFabricSvg from './svg/semantic-fabric.svg';
@@ -235,6 +236,7 @@ export enum IconName {
 	RelationshipView = 'relationship-view',
 	StatusSuccess = 'status-success',
 	StatusError = 'status-error',
+	ChevronDoubleLeft = 'chevron-double-left',
 	ChevronLeft = 'chevron-left',
 	ChevronUp = 'chevron-up',
 	/** The design system's settings navigation icons. */
@@ -361,6 +363,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.RelationshipView]: RelationshipViewSvg,
 	[IconName.StatusSuccess]: StatusSuccessSvg,
 	[IconName.StatusError]: StatusErrorSvg,
+	[IconName.ChevronDoubleLeft]: ChevronDoubleLeftSvg,
 	[IconName.ChevronLeft]: ChevronLeftSvg,
 	[IconName.ChevronUp]: ChevronUpSvg,
 	[IconName.SemanticFabric]: SemanticFabricSvg,

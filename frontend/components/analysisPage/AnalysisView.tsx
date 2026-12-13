@@ -389,7 +389,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 						iconPosition="left"
 						shadow
 					>
-						<Icon name={IconName.Plus} className="h-6 w-6" />
+						<Icon name={IconName.Analyses} className="h-6 w-6" />
 						Create New {MODE_LABEL[mode]} Analysis
 					</Button>
 				</div>

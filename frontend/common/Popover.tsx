@@ -58,7 +58,13 @@ type PopoverProps = {
 	 * Where the panel opens relative to its trigger. Defaults to below it; `auto`
 	 * opens below unless the panel does not fit there and there is more room above.
 	 */
-	placement?: 'below' | 'above' | 'auto';
+	placement?: 'below' | 'above' | 'auto' | 'side';
+	/**
+	 * For `side`: the element the panel opens beside, found from the trigger. The panel
+	 * sits at its right edge when it is in the left half of the window, and at its left
+	 * edge otherwise, so it never covers it. Defaults to the trigger itself.
+	 */
+	sideAnchor?: (trigger: HTMLElement) => HTMLElement | null;
 	/**
 	 * Whether a press on *target* is on something that manages the panel itself —
 	 * a second surface that opens it on click — and so should not count as a press
@@ -96,6 +102,7 @@ export const Popover = ({
 	restoreFocus = menu,
 	disabled = false,
 	placement = 'below',
+	sideAnchor,
 	ignorePress,
 	onOpenChange,
 }: PopoverProps) => {
@@ -258,6 +265,16 @@ export const Popover = ({
 		}
 	}, [position]);
 
+	// For `side`: a panel that runs off the bottom of the window is moved up to fit.
+	useLayoutEffect(() => {
+		const panel = panelRef.current;
+		if (placement !== 'side' || position?.top == null || panel == null) return;
+		const overflow = position.top + panel.offsetHeight - (window.innerHeight - EDGE_MARGIN);
+		if (overflow > 0) {
+			setPosition({ ...position, top: Math.max(EDGE_MARGIN, position.top - overflow) });
+		}
+	}, [placement, position]);
+
 	// A panel that is open when the popover is disabled closes.
 	const [wasDisabled, setWasDisabled] = useState(disabled);
 	if (disabled !== wasDisabled) {
@@ -273,6 +290,13 @@ export const Popover = ({
 		setTriggerRect(rect);
 		setPosition((prev) => {
 			if (prev != null) return null;
+			if (placement === 'side') {
+				const anchor = sideAnchor?.(e.currentTarget as HTMLElement) ?? e.currentTarget;
+				const box = anchor.getBoundingClientRect();
+				return box.left + box.width / 2 < window.innerWidth / 2
+					? { top: box.top, left: box.right + GAP }
+					: { top: box.top, right: window.innerWidth - box.left + GAP };
+			}
 			// Above the trigger the panel hangs from its bottom edge, so it grows upward.
 			const vertical =
 				placement === 'above'

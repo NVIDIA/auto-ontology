@@ -69,8 +69,8 @@ const VARIANT_CLASS: Record<TextVariant, string> = {
 	[TextVariant.Overline]: 'text-xs font-semibold uppercase text-secondary',
 };
 export const TOOLTIP_CLASS =
-	// The design system's "AO-IL Tooltip": Background/Default, no border, 8px padding and corners, 12/18 text, the menu shadow.
-	'z-[1000] block max-h-[60vh] max-w-[min(500px,90vw)] overflow-y-auto whitespace-pre-wrap wrap-anywhere rounded-lg border-0 bg-surface-default p-2 text-xs leading-[18px] text-body shadow-menu';
+	// The design system's "AO-IL Tooltip": Background/Default, no border, 8px padding and corners, Body 14 (14/20 regular) text, the menu shadow.
+	'z-[1000] block max-h-[60vh] max-w-[min(500px,90vw)] overflow-y-auto whitespace-pre-wrap wrap-anywhere rounded-lg border-0 bg-surface-default p-2 text-sm leading-5 font-normal text-body shadow-menu';
 
 const cx = (...classes: (string | false | undefined)[]) => classes.filter(Boolean).join(' ');
 export const Text = ({

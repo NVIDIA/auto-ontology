@@ -12,13 +12,16 @@ export type SqlBlockProps = {
 	className?: string;
 };
 
+// No header bar: the code speaks for itself, so the label is only its accessible name and
+// the copy button floats at the corner.
 export const SqlBlock = ({ sql, label = 'SQL', className }: SqlBlockProps) => (
-	<div className={`group relative overflow-hidden rounded-lg bg-surface-code ${className ?? ''}`}>
-		<div className="flex items-center justify-between border-b border-divider px-3 py-1.5">
-			<span className="text-xs font-semibold text-disabled">{label}</span>
-			<CopyButton className="text-disabled!" text={sql} />
-		</div>
-		<pre className="p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
+	<div
+		role="group"
+		aria-label={label}
+		className={`group relative overflow-hidden rounded-lg bg-surface-code ${className ?? ''}`}
+	>
+		<CopyButton className="absolute top-1.5 right-2 text-disabled!" text={sql} />
+		<pre className="p-3 pr-10 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
 			<code>{sql}</code>
 		</pre>
 	</div>
@@ -44,9 +47,6 @@ export const SqlEditor = ({
 	<div
 		className={`overflow-hidden rounded-lg bg-surface-code transition-colors focus-within:ring-2 focus-within:ring-action/30 ${className ?? ''}`}
 	>
-		<div className="flex items-center justify-between border-b border-divider px-3 py-1.5">
-			<span className="text-xs font-semibold text-disabled">{label}</span>
-		</div>
 		<textarea
 			value={value}
 			onChange={(e) => onChange(e.target.value)}
