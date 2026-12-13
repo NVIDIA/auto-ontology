@@ -4,15 +4,17 @@
 
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { rulesApi } from '@/api/rules';
 import {
 	globalSearchCountsFromResponse,
 	globalSearchItemsFromResponse,
 	searchApi,
 } from '@/api/search';
+import { Placeholders } from '@/assets/images/placeholders';
+import { BackPanelLayout } from '@/common/BackPanelLayout';
 import { Button } from '@/common/Button';
-import { EmptyState, NoResults } from '@/common/EmptyState';
+import { EmptyState } from '@/common/EmptyState';
 import { isTaggableSearchHit } from '@/common/globalSearchMeta';
 import { GlobalSearchResults, GlobalSearchResultsSkeleton } from '@/common/GlobalSearchResults';
 import {
@@ -21,10 +23,8 @@ import {
 	isSearchObjectType,
 	totalGlobalSearchCount,
 } from '@/common/GlobalSearchTabs';
-import { IconName } from '@/common/icons';
-import { PageTitle } from '@/common/PageTitle';
+import { Icon, IconName } from '@/common/icons';
 import { RuleTagPopover } from '@/common/RuleTagPopover';
-import { SidePanelLayout } from '@/common/SidePanelLayout';
 import { Toast } from '@/common/Toast';
 import { ToastVariant } from '@/enums/toast';
 import { InputsSearch } from '@/common/InputsSearch';
@@ -122,15 +122,15 @@ const DiscoveryResults = ({
 		);
 	}
 
-	// The design's animated search illustration, captioned for the two ways of
-	// arriving at it: before any search, and after one that found nothing.
 	return (
-		<NoResults
-			className="h-full pb-0!"
-			message={
+		<EmptyState
+			variant={EmptyStateVariant.Borderless}
+			illustration={<Placeholders.NoResults />}
+			title={searched ? 'No Results Match Your Search' : 'Search Auto Ontology'}
+			description={
 				searched
-					? `We’re sorry, we couldn’t find results for your search “${query}”`
-					: 'Search data objects, semantic objects, tags, your items, # and more...'
+					? "Don't give up, search harder!"
+					: 'Find terms, attributes, analyses and catalog objects by name, description or synonym.'
 			}
 		/>
 	);
@@ -149,8 +149,6 @@ const openingSearch = (term: string): DiscoverySearch | null => {
 	if (trimmed.length < GLOBAL_SEARCH_MIN_QUERY_LENGTH) return null;
 	return { term: trimmed, filters: DEFAULT_DISCOVERY_FILTERS };
 };
-
-const SEARCH_DEBOUNCE_MS = 350;
 
 export type DiscoveryViewProps = {
 	/**
@@ -171,14 +169,14 @@ export type DiscoveryViewProps = {
  * Discovery: the global search as a page of its own, with the filters it
  * accepts beside it.
  *
- * Searches as the term is typed or a filter is changed, after a short pause so
- * that every keystroke or tick of a filter is not a query of its own; the X in
- * the field (or emptying it) goes back to the empty page at once. Enter runs
- * the search without waiting.
+ * Searches on Apply rather than on a debounce, which is what the filters buy:
+ * a person narrowing several of them would otherwise have every intermediate
+ * combination run as a query, and a rule saved from the results would be
+ * saved over whichever one happened to land last.
  *
- * An `initialQuery` is searched on arrival, because it was already searched
- * elsewhere: arriving with results is the point of coming here from the
- * dialog. It is applied in the initial state rather than by an effect,
+ * An `initialQuery` is the one search that runs without Apply, because it was
+ * already applied elsewhere: arriving with results is the point of coming here
+ * from the dialog. It is applied in the initial state rather than by an effect,
  * so there is no first paint with the term in the field and nothing beneath it.
  */
 export const DiscoveryView = ({
@@ -196,7 +194,7 @@ export const DiscoveryView = ({
 	const [counts, setCounts] = useState<Record<string, number>>({});
 	const [listError, setListError] = useState<string | null>(null);
 	/**
-	 * Bumped by every search and every retry, so that re-running the search a
+	 * Bumped by every Apply and every retry, so that re-running the search a
 	 * second time over an unchanged term and unchanged filters still counts as a
 	 * new search rather than as the one already answered.
 	 */
@@ -266,13 +264,11 @@ export const DiscoveryView = ({
 		return () => abort.abort();
 	}, [applied, appliedMatchesNothing, countsKey]);
 
-	const searchTimer = useRef<number | null>(null);
-	const cancelPendingSearch = () => {
-		if (searchTimer.current === null) return;
-		window.clearTimeout(searchTimer.current);
-		searchTimer.current = null;
-	};
-	useEffect(() => cancelPendingSearch, []);
+	const trimmedQuery = query.trim();
+	// The term is the only thing Apply waits on. A filter that excludes
+	// everything is a search like any other and runs like one — it just has a
+	// knowable answer, which `appliedMatchesNothing` gives without asking.
+	const canSearch = trimmedQuery.length >= GLOBAL_SEARCH_MIN_QUERY_LENGTH;
 
 	const clearResults = () => {
 		setItems([]);
@@ -284,46 +280,18 @@ export const DiscoveryView = ({
 		setSelectedTab(GLOBAL_SEARCH_ALL_TAB);
 	};
 
-	// The term is the only thing a search waits on. A filter that excludes
-	// everything is a search like any other and runs like one — it just has a
-	// knowable answer, which `appliedMatchesNothing` gives without asking.
-	const runSearch = (term: string, nextFilters: DiscoveryFilters) => {
-		cancelPendingSearch();
-		const trimmed = term.trim();
+	const runSearch = () => {
+		if (!canSearch) return;
 		clearResults();
-		if (trimmed.length < GLOBAL_SEARCH_MIN_QUERY_LENGTH) {
-			setApplied(null);
-			return;
-		}
 		setEpoch((value) => value + 1);
-		setApplied({ term: trimmed, filters: nextFilters });
+		setApplied({ term: trimmedQuery, filters });
 	};
 
-	// Typing and filtering search after a pause; an emptied field is the empty
-	// page straight away, which is what the X is for.
-	const scheduleSearch = (term: string, nextFilters: DiscoveryFilters) => {
-		cancelPendingSearch();
-		if (term === '') {
-			runSearch('', nextFilters);
-			return;
-		}
-		searchTimer.current = window.setTimeout(
-			() => runSearch(term, nextFilters),
-			SEARCH_DEBOUNCE_MS,
-		);
-	};
-
-	const handleQueryChange = (value: string) => {
-		setQuery(value);
-		scheduleSearch(value, filters);
-	};
-
-	const handleFiltersChange = (next: DiscoveryFilters) => {
-		setFilters(next);
-		// Nothing is searched until there is a term to search for.
-		if (applied !== null || query.trim().length >= GLOBAL_SEARCH_MIN_QUERY_LENGTH) {
-			scheduleSearch(query, next);
-		}
+	const resetAll = () => {
+		setQuery('');
+		setFilters(DEFAULT_DISCOVERY_FILTERS);
+		clearResults();
+		setApplied(null);
 	};
 
 	/**
@@ -351,8 +319,6 @@ export const DiscoveryView = ({
 	const handover = `${initialQuery}\u0000${handoverId}`;
 	const [handedOver, setHandedOver] = useState(handover);
 	const [ruleCreated, setRuleCreated] = useState(false);
-	// The line under the tabs is drawn only once results have scrolled beneath it.
-	const [resultsScrolled, setResultsScrolled] = useState(false);
 
 	// The toast dismisses itself; the link inside it is the way to the new rule.
 	useEffect(() => {
@@ -423,44 +389,56 @@ export const DiscoveryView = ({
 		(items.length >= GLOBAL_SEARCH_LIST_LIMIT || tabTotal > GLOBAL_SEARCH_LIST_LIMIT);
 
 	return (
-		<div className="flex h-full w-full flex-col bg-surface-system">
+		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
+			<header className="flex shrink-0 items-center gap-3 border-b border-divider px-6 py-4">
+				<Icon name={IconName.Discovery} className="h-6 w-6 text-body" />
+				<h1 className="text-xl font-semibold text-heading">Discovery</h1>
+			</header>
 			<div className="flex min-h-0 flex-1">
-				<SidePanelLayout
+				<BackPanelLayout
 					panelAriaLabel="Discovery filters"
 					expandAriaLabel="Expand filters"
 					collapseAriaLabel="Collapse filters"
-					expandedWidthClass="w-[376px]"
 					panel={
 						<DiscoveryFiltersPanel
 							filters={filters}
-							onChange={handleFiltersChange}
-							onReset={() => handleFiltersChange(DEFAULT_DISCOVERY_FILTERS)}
+							onChange={setFilters}
+							onReset={() => setFilters(DEFAULT_DISCOVERY_FILTERS)}
 							hiddenTypes={hiddenSearchTypes}
 						/>
 					}
 				>
-					<main className="flex min-h-0 flex-1 flex-col bg-surface-system">
-						<PageTitle icon={IconName.Discovery} className="shrink-0 px-10 pt-10 pb-5">
-							Discovery
-						</PageTitle>
-						{/* A form so that Enter in the field searches without waiting for the
-						    pause, which is the only reason it is one — every control inside
-						    it is a `type="button"`. */}
+					<main className="flex min-h-0 flex-1 flex-col">
+						{/* A form so that Enter in the field applies the search, which is
+						    the only reason it is one — every control inside it that is not
+						    Apply is a `type="button"`. */}
 						<form
 							onSubmit={(event) => {
 								event.preventDefault();
-								runSearch(query, filters);
+								runSearch();
 							}}
-							className="flex shrink-0 items-center gap-2 px-10 pb-5"
+							className="flex shrink-0 items-center gap-2 border-b border-divider px-6 py-3"
 						>
 							<InputsSearch
 								value={query}
-								onChange={handleQueryChange}
+								onChange={setQuery}
 								placeholder="Search…"
 								aria-label="Search Auto Ontology"
 								autoFocus
 								className="min-w-0 flex-1"
 							/>
+							<Button type="submit" disabled={!canSearch}>
+								Apply
+							</Button>
+							{applied !== null && (
+								<Button
+									theme={ButtonTheme.Outline}
+									type="button"
+									onClick={resetAll}
+								>
+									Reset
+								</Button>
+							)}
 							{/* A rule tags whatever the current search matched, so it can
 							    only be offered once the search has matched something — and
 							    once the list in hand is the answer to the tab selected: during
@@ -487,9 +465,7 @@ export const DiscoveryView = ({
 						</form>
 						{applied !== null &&
 							(hasCounts || loading || countsLoading || countsFailed) && (
-								<div
-									className={`shrink-0 border-b px-10 transition-colors ${resultsScrolled ? 'border-divider' : 'border-transparent'}`}
-								>
+								<div className="shrink-0 border-b border-divider px-4 pt-2">
 									{hasCounts ? (
 										<GlobalSearchTabs
 											counts={counts}
@@ -517,18 +493,12 @@ export const DiscoveryView = ({
 								</div>
 							)}
 						{showLimitBanner && (
-							<p className="shrink-0 px-10 py-2 text-xs text-secondary">
+							<p className="shrink-0 px-6 py-2 text-sm text-secondary">
 								Viewing the top {GLOBAL_SEARCH_LIST_LIMIT} results. Try filtering
 								for more accurate results.
 							</p>
 						)}
-						<div
-							className="min-h-0 flex-1 overflow-y-auto px-5"
-							aria-busy={loading}
-							onScroll={(event) =>
-								setResultsScrolled(event.currentTarget.scrollTop > 0)
-							}
-						>
+						<div className="min-h-0 flex-1 overflow-y-auto px-3" aria-busy={loading}>
 							<DiscoveryResults
 								loading={loading}
 								searched={applied !== null}
@@ -548,7 +518,7 @@ export const DiscoveryView = ({
 							/>
 						</div>
 					</main>
-				</SidePanelLayout>
+				</BackPanelLayout>
 			</div>
 			<Toast
 				open={ruleCreated}

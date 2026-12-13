@@ -21,7 +21,7 @@ const RED =
 	'border border-error bg-transparent text-error hover:bg-error hover:text-on-action disabled:border-[var(--color-menu-divider)] disabled:bg-transparent disabled:text-disabled disabled:hover:bg-transparent disabled:hover:text-disabled';
 /** "White + Outline": a neutral bordered button. */
 const WHITE_OUTLINE =
-	'border border-[var(--color-menu-divider)] bg-surface-default text-body hover:border-transparent hover:bg-action-light-hover hover:text-action-dark-hover disabled:border-transparent disabled:bg-[var(--color-menu-header)] disabled:text-disabled disabled:hover:bg-[var(--color-menu-header)] disabled:hover:text-disabled';
+	'border border-[var(--color-menu-divider)] bg-surface-default text-body hover:bg-action-light-hover hover:text-action-dark-hover disabled:border-transparent disabled:bg-[var(--color-menu-header)] disabled:text-disabled disabled:hover:bg-[var(--color-menu-header)] disabled:hover:text-disabled';
 /** "Hyperlink + Outline": a neutral border with link-coloured text, lighter on hover. */
 const HYPERLINK_OUTLINE =
 	'border border-[var(--color-menu-divider)] bg-surface-default text-link hover:text-link-hover disabled:text-link/40 disabled:hover:text-link/40';

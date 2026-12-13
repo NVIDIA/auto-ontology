@@ -141,7 +141,6 @@ def find_targets(
         include_synonyms=filters.get("synonyms", True),
         tags=filters.get("tags"),
         data=filters.get("data"),
-        narrowing=filters,
     )
     hits = found["data"]
     targets = _taggable_targets(hits)
@@ -235,7 +234,6 @@ def replay_search(rule: dict[str, Any]) -> dict[str, Select]:
         include_synonyms=filters.get("synonyms", True),
         tags=filters.get("tags"),
         data=filters.get("data"),
-        narrowing=filters,
     )
     return _taggable_selects(selects)
 

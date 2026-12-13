@@ -21,14 +21,10 @@ type GlobalSearchTabsProps = {
 	onSelect: (tabId: string) => void;
 };
 
-// AO-IL Tabs Items / V2: a 32px pill with 4px / 8px padding, an icon, a semibold
-// label and a regular count. Normal is the surface with the primary text; hover
-// takes the light action fill and turns the icon and text the action green;
-// selected is the button green with on-action text.
 const tabClass = (selected: boolean) =>
 	selected
-		? 'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-action-button px-2 py-1 text-on-button shadow-sm'
-		: 'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-surface-default px-2 py-1 text-heading shadow-sm transition-colors hover:bg-action-light-hover hover:text-action-text';
+		? 'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-action px-2.5 py-1.5 text-on-main'
+		: 'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-surface-default px-2.5 py-1.5 text-body shadow-sm ring-1 ring-divider hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-light-hover';
 
 export const totalGlobalSearchCount = (counts: Record<string, number>): number =>
 	Object.values(counts).reduce((sum, value) => sum + value, 0);

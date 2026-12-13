@@ -7,15 +7,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { datasources } from '@/api/datasources';
-import { SelectButton } from '@/common/Button';
+import { Button, SelectButton } from '@/common/Button';
 import { DataTreeSelect } from '@/common/DataTreeSelect';
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
-import { SelectButtonTheme } from '@/enums/button';
+import { ButtonTheme, SelectButtonTheme, Size } from '@/enums/button';
 import { PopoverAlign } from '@/enums/popover';
 import { mergeSchemasIntoDatabase } from '@/lib/data/datasource-tree-merge';
 import type { Database } from '@/types/datasources';
-import { FilterMenuHeader } from './FilterMenuHeader';
 
 export type DataFilterProps = {
 	/** Database and schema ids in one list; null is the whole catalog. */
@@ -149,7 +148,7 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 			// Wider than the other two panels: these are rows of a tree, so a
 			// schema is read at an indent and a name truncated at 56 leaves
 			// nothing of it.
-			panelClassName="w-72 py-1.5"
+			panelClassName="w-72 p-1"
 			trigger={({ open, toggle: togglePanel }) => (
 				<SelectButton
 					theme={SelectButtonTheme.SelectField}
@@ -160,18 +159,25 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 					<span className="truncate">{summary}</span>
 					<Icon
 						name={IconName.ChevronRight}
-						className="h-6 w-6 shrink-0 rotate-90 text-secondary transition-colors group-hover:text-action-dark-hover"
+						className="h-6 w-6 shrink-0 rotate-90 text-secondary"
 					/>
 				</SelectButton>
 			)}
 		>
 			{() => (
 				<div className="flex flex-col">
-					<FilterMenuHeader
-						allSelected={selected === null}
-						onBulk={() => onChange(selected === null ? [] : null)}
-						disabled={emptyMessage !== null}
-					/>
+					<div className="flex items-center justify-between gap-2 px-2 py-1">
+						<span className="text-xs font-semibold text-secondary">Filter By</span>
+						<Button
+							theme={ButtonTheme.Minimal}
+							size={Size.SMALL}
+							type="button"
+							onClick={() => onChange(selected === null ? [] : null)}
+							disabled={emptyMessage !== null}
+						>
+							{selected === null ? 'Deselect All' : 'Select All'}
+						</Button>
+					</div>
 					{emptyMessage !== null ? (
 						<p className="px-2 py-3 text-center text-xs text-secondary">
 							{emptyMessage}
@@ -187,7 +193,6 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 							onLoadTables={async () => {}}
 							showTables={false}
 							framed={false}
-							menu
 						/>
 					)}
 				</div>

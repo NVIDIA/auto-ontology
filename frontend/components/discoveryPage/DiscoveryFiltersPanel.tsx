@@ -7,21 +7,20 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
-import { SelectButton } from '@/common/Button';
-import { Checkbox } from '@/common/Checkbox';
+import { Button, SelectButton } from '@/common/Button';
 import { SEARCH_TYPE_TAB_LABEL, SEARCH_TYPE_TAB_ORDER } from '@/common/globalSearchMeta';
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
 import { InputsSearch } from '@/common/InputsSearch';
+import { Toggle } from '@/common/Toggle';
 import { DEFAULT_DISCOVERY_FILTERS } from '@/constants/discovery';
 import { UNTAGGED_TAG_FILTER } from '@/constants/search';
-import { SelectButtonTheme } from '@/enums/button';
+import { ButtonTheme, SelectButtonTheme, Size } from '@/enums/button';
 import { PopoverAlign } from '@/enums/popover';
 import { SearchObjectType } from '@/enums/search';
 import { tagQueries } from '@/lib/queries/tags';
 import type { DiscoveryFilters } from '@/types/discovery';
 import { DataFilter } from './DataFilter';
-import { FilterMenuHeader } from './FilterMenuHeader';
 
 export type DiscoveryFiltersPanelProps = {
 	/** The filters being edited, which are not yet the ones a search ran with. */
@@ -56,6 +55,16 @@ export const changedDiscoveryFilterCount = (filters: DiscoveryFilters): number =
 export const discoveryFiltersMatchNothing = (filters: DiscoveryFilters): boolean =>
 	filters.objects?.length === 0 || filters.tags?.length === 0 || filters.data?.length === 0;
 
+/**
+ * The bulk button's two states, shared by both pickers so they cannot drift.
+ *
+ * It is one button rather than two because the two are never both useful:
+ * with everything ticked there is nothing left to select, and with nothing
+ * ticked nothing left to clear.
+ */
+const bulkActionLabel = (allSelected: boolean): string =>
+	allSelected ? 'Deselect All' : 'Select All';
+
 /** What the closed select field says about a selection. */
 const selectionSummary = (selected: string[] | null): string => {
 	if (selected === null) return 'All';
@@ -66,13 +75,13 @@ const selectionSummary = (selected: string[] | null): string => {
 /**
  * The width every filter's control is laid out in.
  *
- * Fixed, and the panel's own width fixed with it (see `DiscoveryView`), so
- * nothing in the panel moves whatever is chosen: "Selected (12)" and
- * "Selected (100)" fit where "All" sits, a folded section does not narrow the
- * label column, and the Reset link appearing does not widen the header. The
- * controls line up down the panel because they are one width.
+ * Fixed rather than fitted so the controls line up down the panel instead of
+ * each one ending wherever its label left off. It also bounds the select
+ * fields, whose summary grows with the selection — "Selected (10)" is wider
+ * than "All", and a field that resized as boxes were ticked would shunt its
+ * own label around.
  */
-const CONTROL_WIDTH = 'w-40';
+const CONTROL_WIDTH = 'w-32';
 
 type FilterRowProps = {
 	icon: IconName;
@@ -89,7 +98,7 @@ type FilterRowProps = {
  * whose fields happen to sit near some switches.
  */
 const FilterRow = ({ icon, title, changed, children }: FilterRowProps) => (
-	<div className="col-span-2 grid grid-cols-subgrid items-center gap-x-2 px-4 py-1">
+	<div className="flex items-center justify-between gap-2 px-4 py-1">
 		<span className="flex min-w-0 items-center gap-1.5">
 			<Icon name={icon} className="h-6 w-6 shrink-0 text-secondary" />
 			<span className="truncate text-sm text-body">{title}</span>
@@ -100,41 +109,9 @@ const FilterRow = ({ icon, title, changed, children }: FilterRowProps) => (
 				/>
 			)}
 		</span>
-		<span className={`flex justify-end ${CONTROL_WIDTH}`}>{children}</span>
+		<span className={`flex shrink-0 justify-end ${CONTROL_WIDTH}`}>{children}</span>
 	</div>
 );
-
-/**
- * A titled group of filters that folds away, as the design's panel groups them.
- *
- * Open to begin with: every filter is one a person may be looking for, and a
- * panel that opened folded would hide them behind a click each. Folding only
- * hides the rows — their values stay held by the panel, so a filter in a
- * closed section still narrows the search.
- */
-const FilterSection = ({ title, children }: { title: string; children: ReactNode }) => {
-	const [open, setOpen] = useState(true);
-	return (
-		<section className="col-span-2 grid grid-cols-subgrid content-start border-b border-divider py-1">
-			<button
-				type="button"
-				onClick={() => setOpen((value) => !value)}
-				aria-expanded={open}
-				className="group col-span-2 flex w-full cursor-pointer items-center justify-between px-4 py-2 text-sm text-body transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-none"
-			>
-				<span>{title}</span>
-				<Icon
-					name={IconName.ArrowDownFull}
-					className={`h-6 w-6 shrink-0 text-secondary transition-colors group-hover:text-action-text group-focus-visible:text-action-text ${open ? '' : '-rotate-90'}`}
-					aria-hidden
-				/>
-			</button>
-			{open && (
-				<div className="col-span-2 grid grid-cols-subgrid gap-y-1 pb-2">{children}</div>
-			)}
-		</section>
-	);
-};
 
 /**
  * The object list's sections, in the order the design system lays them out.
@@ -188,7 +165,7 @@ type ObjectOptionProps = {
 };
 
 const ObjectOption = ({ type, checked, onToggle }: ObjectOptionProps) => (
-	<label className="flex w-full cursor-pointer items-center justify-between gap-2 py-1 pr-2 pl-3 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text has-focus-visible:bg-action-light-hover has-focus-visible:text-action-text">
+	<label className="flex w-full cursor-pointer items-center justify-between gap-2 py-1 pr-2 pl-3 text-sm leading-5 text-body focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-action hover:bg-action-light-hover">
 		<input type="checkbox" checked={checked} onChange={onToggle} className="sr-only" />
 		<span className="flex min-w-0 items-center gap-1">
 			<Icon name={OBJECT_FILTER_ICON[type]} className="h-6 w-6 shrink-0" aria-hidden />
@@ -241,7 +218,7 @@ const ObjectsFilter = ({
 			// stretched to it: the field is sized to the panel's column and a
 			// list of ten object names is not.
 			align={PopoverAlign.Right}
-			panelClassName="max-h-[70vh] w-[220px] overflow-y-auto py-1.5"
+			panelClassName="max-h-[70vh] w-56 overflow-y-auto py-1.5"
 			placement="auto"
 			restoreFocus
 			trigger={({ open, toggle }) => (
@@ -254,17 +231,24 @@ const ObjectsFilter = ({
 					<span className="truncate">{selectionSummary(selected)}</span>
 					<Icon
 						name={IconName.ChevronRight}
-						className="h-6 w-6 shrink-0 rotate-90 text-secondary transition-colors group-hover:text-action-dark-hover"
+						className="h-6 w-6 shrink-0 rotate-90 text-secondary"
 					/>
 				</SelectButton>
 			)}
 		>
 			{() => (
 				<div className="flex flex-col">
-					<FilterMenuHeader
-						allSelected={allSelected}
-						onBulk={() => onChange(allSelected ? [] : null)}
-					/>
+					<div className="flex items-center gap-5 px-4 py-1.5 text-sm leading-5 whitespace-nowrap">
+						<span className="text-secondary">Filter By</span>
+						<Button
+							theme={ButtonTheme.Minimal}
+							size={Size.SMALL}
+							type="button"
+							onClick={() => onChange(allSelected ? [] : null)}
+						>
+							{bulkActionLabel(allSelected)}
+						</Button>
+					</div>
 					<div className="py-1.5" role="separator">
 						<div className="h-px bg-(--color-menu-divider)" />
 					</div>
@@ -296,10 +280,13 @@ type TagOptionProps = {
 };
 
 const TagOption = ({ label, checked, onToggle }: TagOptionProps) => (
-	// The design system's menu item with a checkbox: a 24px AO checkbox, then
-	// the label, on the same 4/8/4/12 padding as the object rows.
-	<label className="group flex w-full cursor-pointer items-center gap-1 py-1 pr-2 pl-3 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text">
-		<Checkbox checked={checked} onChange={onToggle} aria-label={label} groupHover />
+	<label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-body hover:bg-action-light-hover">
+		<input
+			type="checkbox"
+			checked={checked}
+			onChange={onToggle}
+			className="h-4 w-4 shrink-0 accent-action"
+		/>
 		<span className="truncate">{label}</span>
 	</label>
 );
@@ -381,7 +368,7 @@ const TagsFilter = ({
 		<Popover
 			className="w-full"
 			align={PopoverAlign.Right}
-			panelClassName="w-[220px] py-1.5"
+			panelClassName="w-56 p-1"
 			trigger={({ open, toggle: togglePanel }) => (
 				<SelectButton
 					theme={SelectButtonTheme.SelectField}
@@ -392,19 +379,26 @@ const TagsFilter = ({
 					<span className="truncate">{summary}</span>
 					<Icon
 						name={IconName.ChevronRight}
-						className="h-6 w-6 shrink-0 rotate-90 text-secondary transition-colors group-hover:text-action-dark-hover"
+						className="h-6 w-6 shrink-0 rotate-90 text-secondary"
 					/>
 				</SelectButton>
 			)}
 		>
 			{() => (
 				<div className="flex flex-col">
-					<FilterMenuHeader
-						allSelected={allSelected}
-						onBulk={() => onChange(allSelected ? [] : null)}
-						disabled={!ready}
-					/>
-					<div className="px-2 pb-1">
+					<div className="flex items-center justify-between gap-2 px-2 py-1">
+						<span className="text-xs font-semibold text-secondary">Filter By</span>
+						<Button
+							theme={ButtonTheme.Minimal}
+							size={Size.SMALL}
+							type="button"
+							onClick={() => onChange(allSelected ? [] : null)}
+							disabled={!ready}
+						>
+							{bulkActionLabel(allSelected)}
+						</Button>
+					</div>
+					<div className="px-1 pb-1">
 						<InputsSearch
 							value={search}
 							onChange={setSearch}
@@ -462,61 +456,57 @@ export const DiscoveryFiltersPanel = ({
 
 	return (
 		<div className="flex h-full min-h-0 flex-col">
-			<div className="flex shrink-0 items-center justify-between gap-2 border-b border-divider h-[60px] px-4">
+			<div className="flex shrink-0 items-center justify-between gap-2 border-b border-divider px-4 py-3">
 				<span className="flex items-center gap-1.5">
 					<span className="text-base font-semibold text-heading">Filters</span>
 					<Icon name={IconName.Filter} className="h-6 w-6 text-body" />
 				</span>
 				{changedCount > 0 && (
-					<button
+					<Button
+						theme={ButtonTheme.Minimal}
+						size={Size.SMALL}
 						type="button"
 						onClick={onReset}
-						className="cursor-pointer text-sm text-link transition-colors hover:text-link-hover focus-visible:text-link-hover focus-visible:outline-none"
 					>
-						Reset All ({changedCount} {changedCount === 1 ? 'filter' : 'filters'})
-					</button>
+						Reset All ({changedCount})
+					</Button>
 				)}
 			</div>
-			{/* One grid for every section, so the controls of all of them share a column. */}
-			<div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_auto] content-start overflow-y-auto">
-				<FilterSection title="General">
-					<FilterRow
-						icon={IconName.Exploration}
-						title="Objects"
-						changed={filters.objects !== null}
-					>
-						<ObjectsFilter
-							selected={filters.objects}
-							onChange={(objects) => onChange({ ...filters, objects })}
-							types={types}
-						/>
-					</FilterRow>
-					<FilterRow icon={IconName.Tag} title="Tags" changed={filters.tags !== null}>
-						<TagsFilter
-							selected={filters.tags}
-							onChange={(tags) => onChange({ ...filters, tags })}
-						/>
-					</FilterRow>
-					<FilterRow
-						icon={IconName.Pencil}
-						title="Search In Description"
-						changed={filters.description !== DEFAULT_DISCOVERY_FILTERS.description}
-					>
-						<Checkbox
-							checked={filters.description}
-							onChange={(description) => onChange({ ...filters, description })}
-							aria-label="Search in description"
-						/>
-					</FilterRow>
-				</FilterSection>
-				<FilterSection title="Data">
-					<FilterRow icon={IconName.Table} title="Data" changed={filters.data !== null}>
-						<DataFilter
-							selected={filters.data}
-							onChange={(data) => onChange({ ...filters, data })}
-						/>
-					</FilterRow>
-				</FilterSection>
+			<div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto py-3">
+				<FilterRow
+					icon={IconName.Exploration}
+					title="Objects"
+					changed={filters.objects !== null}
+				>
+					<ObjectsFilter
+						selected={filters.objects}
+						onChange={(objects) => onChange({ ...filters, objects })}
+						types={types}
+					/>
+				</FilterRow>
+				<FilterRow icon={IconName.Tag} title="Tags" changed={filters.tags !== null}>
+					<TagsFilter
+						selected={filters.tags}
+						onChange={(tags) => onChange({ ...filters, tags })}
+					/>
+				</FilterRow>
+				<FilterRow icon={IconName.Table} title="Data" changed={filters.data !== null}>
+					<DataFilter
+						selected={filters.data}
+						onChange={(data) => onChange({ ...filters, data })}
+					/>
+				</FilterRow>
+				<FilterRow
+					icon={IconName.Pencil}
+					title="Search In Description"
+					changed={filters.description !== DEFAULT_DISCOVERY_FILTERS.description}
+				>
+					<Toggle
+						checked={filters.description}
+						onChange={(description) => onChange({ ...filters, description })}
+						aria-label="Search in description"
+					/>
+				</FilterRow>
 			</div>
 		</div>
 	);
