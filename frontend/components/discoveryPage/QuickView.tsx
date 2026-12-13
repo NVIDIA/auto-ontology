@@ -116,7 +116,7 @@ const Activity = ({
 				{date != null && (
 					<span className="inline-flex items-center gap-1">
 						<Icon name={IconName.Date} className="h-6 w-6 shrink-0 text-secondary" />
-						{formatDate(date, 'MMM D, YYYY')}
+						{formatDate(date, 'MMM D,YYYY')}
 					</span>
 				)}
 			</div>
