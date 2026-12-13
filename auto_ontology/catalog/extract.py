@@ -105,6 +105,12 @@ def create_dataframe(connector: "SQLDatabase"):
 def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
     """Build the ``data`` dict ``populate_tabular_data()`` expects."""
     tables, columns, views, queries, pks, fks = create_dataframe(connector)
+    # Check before normalization, which supplies an empty frame even when
+    # there was no response. Every relation frame must confirm an empty scope.
+    confirmed_empty = all(
+        isinstance(frame, pd.DataFrame) and frame.empty
+        for frame in (tables, columns, views)
+    )
     tables = normalize_tables(tables)
     columns = normalize_columns(columns)
     data = {
@@ -115,6 +121,7 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
         "pks": pks,
         "fks": fks,
         "queries": queries,
+        "confirmed_empty": confirmed_empty,
     }
     return data
 
@@ -122,9 +129,8 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
 def extract_tabular_db_data(connector: "SQLDatabase | None" = None) -> dict[str, Any]:
     """Step 1 — pull schema entities from the relational DB into a data dict.
 
-    Returns a data dict with keys ``database_name``, ``tables``, ``columns``,
-    ``views``, ``pks``, ``fks`` and ``queries``, or ``{}`` when *connector* is
-    ``None``.
+    Returns the catalog frames, their source name, and whether the extract
+    verified an empty scope, or ``{}`` when *connector* is ``None``.
     """
     if connector is None:
         return {}

@@ -37,6 +37,7 @@ from auto_ontology.dal.sql_fragments import column_description_expr
 from auto_ontology.dal.tags import TARGET_SQL_ATTRIBUTE, fetch_tags_map
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
 from auto_ontology.server.sql_utils import SqlParseError
+from auto_ontology.utils.embedding_rows import build_sql_attribute_doc
 from auto_ontology.utils.sql_equivalence import sql_equivalence_key
 
 logger = logging.getLogger(__name__)
@@ -444,6 +445,20 @@ def get_sql_attribute_by_id(attr_id: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def insert_new_sql_attribute(properties: dict[str, Any]) -> None:
+    """Claim the name before linking a new suggestion; never upsert a conflict."""
+    rows = store().query_write(
+        insert(s.sql_attribute)
+        .values(**properties)
+        .on_conflict_do_nothing(index_elements=[s.sql_attribute.c.name])
+        .returning(s.sql_attribute.c.id)
+    )
+    if not rows:
+        raise SqlAttributeNameConflict(
+            f"SqlAttribute with name {properties['name']!r} already exists"
+        )
+
+
 def detach_existing_sql_edges(attr_id: str) -> None:
     """Unlink every statement from the attribute, leaving the statements alone.
 
@@ -756,25 +771,17 @@ def fetch_sql_attribute_docs(attr_id: str) -> list[dict[str, Any]]:
         .where(s.sql_attribute.c.id == attr_id, _has_sql())
         .order_by(s.term.c.id)
     )
-    docs: list[dict[str, Any]] = []
-    for row in rows:
-        description = row["description"]
-        text = f"sql_attribute: {row['name']}"
-        if description is not None and str(description).strip():
-            text += f", description: {description}"
-        if row["term_name"] is not None:
-            text += f", term: {row['term_name']}"
-        text += f", sql: {row['sql_text']}"
-        docs.append(
-            {
-                "text": text,
-                "name": row["name"],
-                "label": "SqlAttribute",
-                "id": row["id"],
-                "source": row["source"] or "",
-            }
+    return [
+        build_sql_attribute_doc(
+            attr_id=row["id"],
+            name=row["name"],
+            description=row["description"],
+            term_name=row["term_name"],
+            sql_text=row["sql_text"],
+            source=row["source"],
         )
-    return docs
+        for row in rows
+    ]
 
 
 #: The module's contract, spelled out.
@@ -802,6 +809,7 @@ __all__ = [
     "find_attr_by_name",
     "get_full_sql_attribute_by_id",
     "get_sql_attribute_by_id",
+    "insert_new_sql_attribute",
     "link_to_term",
     "list_sql_attributes",
     "set_sql_attribute_description_suggestion",

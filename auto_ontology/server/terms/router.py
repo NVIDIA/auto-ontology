@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from auto_ontology.dal import sql_attributes as sql_attr_dal
 from auto_ontology.dal import terms as terms_dal
+from auto_ontology.dal.catalog_review_lock import CatalogReviewConflict
 from auto_ontology.dal.owners import CATALOG_EDIT, edit_subject
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.server.owners import enforce_edit, owner_from_body
@@ -174,6 +175,7 @@ def list_term_column_attributes_by_id(
 @router.patch(
     "/terms/{term_id}/column-attributes/{attr_id}",
     response_model=ColumnAttributePatchResponse,
+    responses={409: {"description": "Certification requires a stable catalog; retry."}},
 )
 def update_column_attribute(
     request: Request,
@@ -214,6 +216,8 @@ def update_column_attribute(
             modified_by=resolve_internal_user(request, required=False),
             touch=True,
         )
+    except CatalogReviewConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if row is None:

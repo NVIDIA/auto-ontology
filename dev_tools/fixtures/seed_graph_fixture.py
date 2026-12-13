@@ -33,6 +33,7 @@ import argparse
 import logging
 import os
 from typing import Any
+from unittest.mock import Mock
 
 logger = logging.getLogger("dev_tools.fixtures.seed_graph_fixture")
 
@@ -438,7 +439,7 @@ def _schema_id(database: str, schema: str) -> str:
 
 
 def _stub_embedding() -> None:
-    """Replace embed calls with no-ops.
+    """Keep fixture seeding independent of the embedding endpoint and VDB.
 
     Building the fixture must not require an embedding endpoint: the goldens
     capture graph reads, and pgvector contents are not part of any DAL read
@@ -446,9 +447,21 @@ def _stub_embedding() -> None:
     """
     from auto_ontology.server.custom_analyses import service as ca_service
     from auto_ontology.server.sql_attributes import service as sa_service
+    from auto_ontology.vdb.postgres import PostgresVDB
+
+    def fake_embed_rows(
+        rows: list[dict[str, Any]], *_args: Any, **_kwargs: Any
+    ) -> list[dict[str, Any]]:
+        return [
+            {**row, "metadata": {**row["metadata"], "embedding": [1.0]}} for row in rows
+        ]
 
     sa_service._embed_sql_attribute = lambda *a, **k: None  # type: ignore[assignment]
     sa_service._reembed_sql_attribute = lambda *a, **k: None  # type: ignore[assignment]
+    # History attributes publish graph and vector together. Keep their real
+    # graph transaction, but give it synthetic embeddings and a no-op VDB.
+    sa_service.embed_rows = fake_embed_rows
+    sa_service.get_semantic_vdb = Mock(return_value=Mock(spec=PostgresVDB))
     ca_service.embed_custom_analyses = lambda *a, **k: None  # type: ignore[assignment]
 
 

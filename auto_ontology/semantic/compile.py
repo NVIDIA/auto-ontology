@@ -9,7 +9,25 @@ from __future__ import annotations
 import logging
 import os
 import time
+from typing import Any
 
+from auto_ontology.catalog.semantic_report import build_semantic_report
+from auto_ontology.dal.catalog_refreshes import (
+    RefreshLockLost,
+    ensure_lock_held,
+    key_checkpoint,
+    lock_refresh,
+    pending_semantic_report,
+    unresolved_refresh_reviews,
+    write_semantic_report,
+)
+from auto_ontology.dal.model_interchange import fetch_semantic_inventory
+from auto_ontology.dal.semantic_reconciliation import (
+    complete_semantic_refreshes,
+    pending_declared_fk_sources,
+    pending_semantic_refreshes,
+)
+from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal.terms import fetch_fallback_term_names_for_database
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.attribute_descriptions import describe_column_attributes
@@ -66,21 +84,114 @@ def run_semantic_compilation(
 ) -> int:
     """Compile semantic taxonomy, embed all nodes into the VDB, then resolve FK edges.
 
-    Returns the number of tables processed. Raises
-    :class:`~auto_ontology.semantic.pipeline.TableCompilationError` when any
-    table failed, after the later stages have run over the tables that did
-    compile.
+    Returns the number of tables processed. Incomplete first-time semantic
+    vectors are reported and stay queued for retry, along with any sources
+    that need reconciliation to resolve a declared FK into them. Other table
+    failures raise :class:`~auto_ontology.semantic.pipeline.TableCompilationError`
+    after the later stages have run.
     """
-    with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
-        return _run_semantic_compilation(database_name, domain_summary=domain_summary)
+    with (
+        limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT),
+        lock_refresh(database_name) as lock,
+    ):
+        if key_checkpoint(database_name) is not None:
+            raise RuntimeError(f"Catalog refresh has not completed for {database_name}")
+        refreshes = pending_semantic_refreshes(database_name)
+        receipt = pending_semantic_report(database_name)
+        deferred_embeddings: dict[str, str] = {}
+        try:
+            count = _run_semantic_compilation(
+                database_name,
+                domain_summary=domain_summary,
+                refreshes=refreshes,
+                deferred_embeddings=deferred_embeddings,
+            )
+            # A refresh may have taken over the queue and receipt meanwhile.
+            ensure_lock_held(lock, database_name)
+            if is_cancelled():
+                if receipt is not None:
+                    write_semantic_report(receipt, {"status": "cancelled"})
+            elif receipt is not None or refreshes:
+                pending_table_ids = set(deferred_embeddings)
+                if pending_table_ids:
+                    pending_table_ids.update(
+                        pending_declared_fk_sources(
+                            _reconciled_table_ids(refreshes), pending_table_ids
+                        )
+                    )
+                with write_transaction():
+                    if receipt is not None and pending_table_ids:
+                        write_semantic_report(
+                            receipt,
+                            {
+                                "status": "pending",
+                                "table_ids": sorted(pending_table_ids),
+                                "pending_embedding_tables": sorted(
+                                    deferred_embeddings.values()
+                                ),
+                            },
+                        )
+                    elif receipt is not None:
+                        baseline = receipt["semantic_baseline"]
+                        result = build_semantic_report(
+                            {
+                                **baseline,
+                                "incompatible": unresolved_refresh_reviews(
+                                    baseline["incompatible"]
+                                ),
+                            },
+                            fetch_semantic_inventory(database_name),
+                        )
+                        write_semantic_report(receipt, result, final=True)
+                    complete_semantic_refreshes(
+                        [
+                            job
+                            for job in refreshes
+                            if job["table_id"] not in pending_table_ids
+                        ]
+                    )
+            return count
+        except Exception as exc:
+            if not isinstance(exc, RefreshLockLost):
+                ensure_lock_held(lock, database_name)
+            if receipt is not None and not isinstance(exc, RefreshLockLost):
+                failure: dict[str, Any] = {
+                    "status": "failed",
+                    "error": type(exc).__name__,
+                }
+                if isinstance(exc, TableCompilationError):
+                    failure["failed_tables"] = exc.failed_tables
+                try:
+                    write_semantic_report(receipt, failure)
+                except RefreshLockLost:
+                    raise
+                except Exception:
+                    logger.exception(
+                        "Could not record reconciliation failure for %s", database_name
+                    )
+            raise
+
+
+def _reconciled_table_ids(
+    refreshes: list[dict[str, Any]] | None,
+) -> frozenset[str]:
+    return frozenset(
+        job["table_id"]
+        for job in refreshes or ()
+        if job["name"] is not None and job["previous_term_ids"]
+    )
 
 
 def _run_semantic_compilation(
     database_name: str,
     *,
     domain_summary: DomainSummary | None = None,
+    refreshes: list[dict[str, Any]] | None = None,
+    deferred_embeddings: dict[str, str] | None = None,
 ) -> int:
     """Body of :func:`run_semantic_compilation`, run under the concurrency bound."""
+    if deferred_embeddings is None:
+        deferred_embeddings = {}
     summary = domain_summary or load_domain_summary(database_name)
 
     started = time.monotonic()
@@ -96,18 +207,26 @@ def _run_semantic_compilation(
     # A failed table must fail the pass, but the stages below still run: they
     # build on the tables that did compile. The error is re-raised once those
     # stages are done (or skipped by a cancellation). A failed table is retried
-    # on the next pass only if it has no Term; see TableCompilationError.
+    # on the next pass if it has no Term or an unfinished catalog refresh.
     table_failure: TableCompilationError | None = None
     try:
         count = compile_semantic_layer(
             database_name,
             domain_summary=summary,
             embedder=embedder,
+            refreshes=refreshes,
+            deferred_embeddings=deferred_embeddings,
         )
     except TableCompilationError as exc:
         table_failure = exc
         count = exc.compiled
     failed_table_ids = table_failure.failed_table_ids if table_failure else frozenset()
+    # A table that will retry may be the best inferred target for a column
+    # on any table in this source. Writing an inferred edge or a plain
+    # attribute now would take that column out of the retry's candidate pool.
+    incomplete_fk_targets = bool(deferred_embeddings) or any(
+        job["table_id"] in failed_table_ids for job in refreshes or ()
+    )
 
     logger.info("=" * 60)
     logger.info("Semantic compilation finished — %d table visits", count)
@@ -158,22 +277,46 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         logger.info("Resolving semantic FK edges…")
         logger.info("=" * 60)
+        # Retained plain attributes do not block declared FKs whose source
+        # or target was rebuilt after catalog drift.
+        reconciled_table_ids = _reconciled_table_ids(refreshes)
         fk_count = resolve_semantic_fks(
-            database_name, excluded_table_ids=failed_table_ids
+            database_name,
+            reconciled_table_ids=reconciled_table_ids,
+            excluded_table_ids=failed_table_ids,
+            infer=not incomplete_fk_targets,
         )
         logger.info("Semantic FK edges created: %d", fk_count)
 
         later_stage = "unmatched FK attachment"
-        logger.info("=" * 60)
-        logger.info("Attaching unmatched FK columns…")
-        logger.info("=" * 60)
-        unmatched_count = attach_unmatched_fk_columns(
-            database_name,
-            embedder,
-            domain_summary=summary,
-            excluded_table_ids=failed_table_ids,
-        )
-        logger.info("Unmatched FK columns attached: %d", unmatched_count)
+        unmatched_count = 0
+        if incomplete_fk_targets:
+            logger.info("Deferring FK inference and attachment until table retry")
+        else:
+            logger.info("=" * 60)
+            logger.info("Attaching unmatched FK columns…")
+            logger.info("=" * 60)
+            unmatched_count = attach_unmatched_fk_columns(
+                database_name,
+                embedder,
+                domain_summary=summary,
+                excluded_table_ids=failed_table_ids,
+            )
+            logger.info("Unmatched FK columns attached: %d", unmatched_count)
+            if unmatched_count and not is_cancelled():
+                # A newly attached column can itself be a declared FK target.
+                # Resolve it while the source still has reconciliation scope.
+                later_stage = "declared FK resolution after unmatched attachment"
+                attached_fk_count = resolve_semantic_fks(
+                    database_name,
+                    reconciled_table_ids=reconciled_table_ids,
+                    excluded_table_ids=failed_table_ids,
+                    infer=False,
+                )
+                fk_count += attached_fk_count
+                logger.info(
+                    "Declared FK edges resolved after attachment: %d", attached_fk_count
+                )
 
         later_stage = "SqlAttribute suggestion"
         attr_count = 0
@@ -195,7 +338,9 @@ def _run_semantic_compilation(
 
         later_stage = "bridge-table SqlAttribute construction"
         bridge_table_count = 0
-        if is_flag_enabled("bridge_tables_enabled"):
+        if incomplete_fk_targets:
+            logger.info("Deferring bridge tables until FK inference can run")
+        elif is_flag_enabled("bridge_tables_enabled"):
             logger.info("=" * 60)
             logger.info("Building bridge tables sql attributes")
             logger.info("=" * 60)
@@ -217,6 +362,8 @@ def _run_semantic_compilation(
                 "Skipping ColumnAttribute descriptions — "
                 "description_generation_enabled is off"
             )
+    except RefreshLockLost:
+        raise
     except Exception as later_error:
         if table_failure is not None:
             logger.exception(
@@ -239,15 +386,19 @@ def _run_semantic_compilation(
     # result and not a verdict — there was no way to tell a finished run from one
     # that died after the bridge-table stage. Every stage above propagates its
     # exceptions, so reaching this means every stage completed -- but only a
-    # pass with no failed table is a success.
-    verdict = (
-        "successfully"
-        if table_failure is None
-        else f"with {len(table_failure.failed_tables)} failed table(s)"
-    )
+    # pass with no failed or deferred table is a full success.
+    if table_failure is not None:
+        verdict, level = (
+            f"with {len(table_failure.failed_tables)} failed table(s)",
+            logging.ERROR,
+        )
+    elif deferred_embeddings:
+        verdict, level = "with incomplete semantic vectors", logging.WARNING
+    else:
+        verdict, level = "successfully", logging.INFO
     logger.info("=" * 60)
     logger.log(
-        logging.INFO if table_failure is None else logging.ERROR,
+        level,
         "Semantic calculation finished %s (database=%r) — "
         "%d table(s), %d term family(ies), %d extension table(s), "
         "%d semantic FK edge(s), %d unmatched FK column(s) attached, "

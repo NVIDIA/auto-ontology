@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import nullcontext
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -108,3 +108,28 @@ def test_a_rename_re_embeds_from_the_column_description(
     assert attr["column_description"] == "Order total"
     assert attr["family_prefix"] == "NEW_"
     assert "description" not in attr
+
+
+@patch.object(service, "get_embed_params")
+@patch.object(service.sql_attr_dal, "fetch_sql_attributes_by_term_id", return_value=[])
+@patch.object(service, "build_semantic_embedder")
+@patch.object(service.terms_dal, "fetch_term_and_column_attributes_for_embedding")
+def test_a_rename_retries_dependent_vectors_after_a_concurrent_description_edit(
+    mock_fetch: MagicMock,
+    mock_embedder: MagicMock,
+    _mock_sql_attrs: MagicMock,
+    _mock_params: MagicMock,
+) -> None:
+    term = {"id": "term-1", "name": "Renamed", "description": "Old description"}
+    current = {**term, "description": "New description"}
+    attrs = [{"id": "attr-1", "term_name": "Renamed"}]
+    mock_fetch.side_effect = [(term, attrs), (current, attrs)]
+    replace = mock_embedder.return_value.replace_term
+    replace.side_effect = [service.TermEmbeddingChanged(), None]
+
+    service.refresh_term_embeddings("term-1", refresh_dependent_attrs=True)
+
+    assert replace.call_args_list == [
+        call(term, attrs, all_sources=True),
+        call(current, attrs, all_sources=True),
+    ]

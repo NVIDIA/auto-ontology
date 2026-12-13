@@ -7,6 +7,7 @@
 from datetime import datetime, timezone
 import logging
 import time
+from typing import Any
 
 from auto_ontology.catalog.store.db import (
     db_exists,
@@ -27,11 +28,12 @@ from auto_ontology.catalog.store.schemas import (
 )
 from auto_ontology.catalog.services.schema import add_schema
 from auto_ontology.dal.session import write_transaction
+from auto_ontology.infra.refresh_fence import inherit_refresh_fence
 
 logger = logging.getLogger(__name__)
 
 
-def populate_tabular_data(data, num_workers, dialect):
+def populate_tabular_data(data: dict[str, Any], num_workers: int, dialect: str) -> dict:
     logger.info("Using Dialect: " + dialect)
 
     add_indices()
@@ -40,7 +42,16 @@ def populate_tabular_data(data, num_workers, dialect):
     columns_df = data["columns"]
 
     if tables_df is None or tables_df.empty:
-        logger.warning("No tables found in source database; skipping graph population.")
+        if data.get("confirmed_empty") and (database := data.get("database_name")):
+            # A complete empty extract means nothing in the source scope
+            # survived. Keep the source itself and use the normal cascade and
+            # PII cleanup for its schemas.
+            with write_transaction():
+                for schema in get_schemas_ids_and_names(database_name=database):
+                    delete_schema(schema["schema_id"])
+            logger.info("Source %s has no relations in scope", database)
+        else:
+            logger.warning("No complete table inventory; skipping graph population.")
         return {}
 
     database = data["database_name"]
@@ -112,7 +123,9 @@ def populate_db(tables_df, columns_df, database, num_workers):
         # diff could raise on every single re-ingest without anyone noticing.
         list(
             executor.map(
-                lambda schema: _update_schema(schema, latest_timestamp),
+                inherit_refresh_fence(
+                    lambda schema: _update_schema(schema, latest_timestamp)
+                ),
                 schemas_to_update,
             )
         )

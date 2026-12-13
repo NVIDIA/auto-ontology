@@ -24,6 +24,7 @@ from auto_ontology.server.models import (
     ApiModel as _Payload,  # extra="allow" base — see the module docstring
 )
 from auto_ontology.server.models import (
+    CatalogRefresh,
     ColumnAttribute,
     ColumnAttributeExplorationDetails,
     ColumnExplorationDetails,
@@ -71,6 +72,7 @@ T = TypeVar("T")
 JsonObject = dict[str, Any]
 
 __all__ = [
+    "CatalogRefreshListResponse",
     "ChatCancelResponse",
     "ColumnAttributeExplorationDetailsResponse",
     "ColumnAttributePageResponse",
@@ -329,6 +331,7 @@ DeletedConversationUploadResponse = DataResponse[DeletedConversationUpload]
 
 # Catalog
 DatabaseListResponse = ListResponse[DatabaseSummary]
+CatalogRefreshListResponse = ListResponse[CatalogRefresh]
 TableListResponse = ListResponse[TableSummary]
 TableColumnsPageResponse = ObjectPageResponse[TableColumns]
 GlobalSearchListResponse = ListResponse[GlobalSearchItem]

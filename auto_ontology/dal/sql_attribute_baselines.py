@@ -12,6 +12,10 @@ error type and the catalog's schemas.
 import logging
 from typing import Any
 
+from auto_ontology.dal.catalog_review_lock import (
+    CatalogReviewConflict,
+    lock_review_sources,
+)
 from auto_ontology.dal.session import write_transaction
 from auto_ontology.dal.sql_attribute_reviews import (
     lock_review_target,
@@ -54,16 +58,26 @@ def _validate(expression: str, dialects: list[str], schemas: dict) -> Any:
     return query
 
 
-def validate_for_review(attr_id: str, expression: str | None) -> tuple[str, Any]:
-    """Parse the saved SQL against its source; kept outside the review lock."""
-    sources = review_sources(attr_id, expression) if expression else []
+def validate_for_review(attr_id: str, expression: str | None) -> tuple[str, str, Any]:
+    """Lock publication before reading the catalog to parse the saved SQL."""
+    if not expression:
+        raise ValueError("Review requires SQL linked to one catalog source")
+    sources = review_sources(attr_id, expression)
     database_name, dialect = _single_source(sources)
+    lock_review_sources([database_name])
+    # Source discovery preceded the publication lock; a refresh that finished
+    # in between may have removed the statement links used to pick this source.
+    if review_sources(attr_id, expression) != sources:
+        raise CatalogReviewConflict(
+            "The SQL's catalog source changed while it was being reviewed. "
+            "Retry certification."
+        )
     query = _validate(
         expression,
         [dialect] if dialect else get_dialects(database_name),
         get_schemas(database_name),
     )
-    return expression, query
+    return expression, database_name, query
 
 
 def backfill_reviews(

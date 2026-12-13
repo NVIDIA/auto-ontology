@@ -84,6 +84,7 @@ from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.term_families import fetch_table_families
 from auto_ontology.infra.feature_flags import is_flag_enabled
+from auto_ontology.infra.refresh_fence import RefreshLockLost, inherit_refresh_fence
 from auto_ontology.semantic.fk_values import (
     MIN_CONTAINMENT,
     containment,
@@ -200,31 +201,51 @@ the schema context is genuinely insufficient. Never invent an ID.
 
 
 def resolve_semantic_fks(
-    database_name: str, *, excluded_table_ids: frozenset[str] = frozenset()
+    database_name: str,
+    *,
+    reconciled_table_ids: frozenset[str] = frozenset(),
+    excluded_table_ids: frozenset[str] = frozenset(),
+    infer: bool = True,
 ) -> int:
-    """Create SEMANTIC_FK edges for unlinked columns not deferred by failures.
+    """Resolve missing declared edges and infer only for unlinked columns.
 
     Runs after the taxonomy while-loop in ``compile_semantic_layer``.
+    With ``infer=False``, only resolve declared edges from the stored graph.
     Returns the total number of SEMANTIC_FK edges created.
     """
-    created = _resolve_semantic_fks(database_name, excluded_table_ids)
+    created = _resolve_semantic_fks(
+        database_name,
+        reconciled_table_ids=reconciled_table_ids,
+        excluded_table_ids=excluded_table_ids,
+        infer=infer,
+    )
     select_semantic_fk_join_defaults(database_name)
     return created
 
 
 def _resolve_semantic_fks(
-    database_name: str, excluded_table_ids: frozenset[str]
+    database_name: str,
+    *,
+    reconciled_table_ids: frozenset[str],
+    excluded_table_ids: frozenset[str],
+    infer: bool,
 ) -> int:
     """Create missing semantic FK edges before default selection."""
     candidates = find_unlinked_fk_columns(
-        database_name, excluded_table_ids=excluded_table_ids
+        database_name,
+        reconciled_table_ids=reconciled_table_ids,
+        excluded_table_ids=excluded_table_ids,
+        include_missing_declared=True,
     )
+    if not infer:
+        candidates = [col for col in candidates if col.get("fk_target_col_id")]
     if not candidates:
-        logger.info("resolve_semantic_fks: no unlinked FK columns found")
+        logger.info("resolve_semantic_fks: no eligible FK candidates found")
         return 0
-    pii = pii_tagged_column_ids([col["id"] for col in candidates])
-    for col in candidates:
-        col["is_pii"] = col["id"] in pii
+    if infer:
+        pii = pii_tagged_column_ids([col["id"] for col in candidates])
+        for col in candidates:
+            col["is_pii"] = col["id"] in pii
     # A declared FK into a not-useful column is not re-pointed at a guessed
     # target; the column stays unlinked and is attached as a plain attribute.
     not_useful_targets = not_useful_column_ids(
@@ -254,9 +275,10 @@ def _resolve_semantic_fks(
         "resolve_semantic_fks: %d candidate column(s) to process", len(candidates)
     )
 
-    declared_written = 0
     total_candidates = len(candidates)
-    llm_queue: list[tuple[int, dict[str, Any]]] = []
+    declared_edges: set[tuple[str, str]] = set()
+    linked_columns = {col["id"] for col in candidates if col.get("has_semantic_fk")}
+    llm_candidates: dict[str, tuple[int, dict[str, Any]]] = {}
 
     def _log_start(index: int, col: dict[str, Any]) -> None:
         logger.info(
@@ -268,9 +290,10 @@ def _resolve_semantic_fks(
         )
 
     for index, col in enumerate(candidates, start=1):
+        column_id = col["id"]
         fk_target_col_id: str | None = col.get("fk_target_col_id")
         if fk_target_col_id:
-            if fk_target_col_id == col["id"]:
+            if fk_target_col_id == column_id:
                 _log_start(index, col)
                 logger.debug(
                     "resolve_semantic_fks [declared]: %s.%s declared FK targets "
@@ -281,6 +304,10 @@ def _resolve_semantic_fks(
                 continue
             attr_id = find_column_attribute_by_column_id(fk_target_col_id)
             if attr_id:
+                edge = (column_id, attr_id)
+                if edge in declared_edges:
+                    # Several physical targets can share one attribute.
+                    continue
                 _log_start(index, col)
                 # merge_semantic_fk refuses (and logs) a cross-database edge on
                 # its own -- should be structurally impossible for a declared
@@ -288,26 +315,27 @@ def _resolve_semantic_fks(
                 # database, but treat "not written" the same as "no attribute
                 # found" rather than assume.
                 if merge_semantic_fk(
-                    col["id"], attr_id, SemanticFkEvidence(method="declared")
+                    column_id, attr_id, SemanticFkEvidence(method="declared")
                 ):
-                    declared_written += 1
+                    declared_edges.add(edge)
+                    linked_columns.add(column_id)
                     logger.debug(
                         "resolve_semantic_fks [declared]: %s.%s → attr %s",
                         col.get("table_name"),
                         col.get("name"),
                         attr_id,
                     )
-                else:
-                    llm_queue.append((index, col))
-            else:
-                logger.debug(
-                    "resolve_semantic_fks [declared]: target column %s has no ColumnAttribute — queuing for LLM",
-                    fk_target_col_id,
-                )
-                llm_queue.append((index, col))
-        else:
-            llm_queue.append((index, col))
+                    continue
+        if infer and column_id not in linked_columns and not col.get("has_attribute"):
+            llm_candidates.setdefault(column_id, (index, col))
 
+    # A later candidate for the same column may have resolved a declared edge.
+    llm_queue = [
+        candidate
+        for column_id, candidate in llm_candidates.items()
+        if column_id not in linked_columns
+    ]
+    declared_written = len(declared_edges)
     logger.info(
         "resolve_semantic_fks: %d declared FK(s) resolved; %d queued for inference",
         declared_written,
@@ -366,6 +394,8 @@ def _resolve_semantic_fks(
                     attr_id,
                 )
                 return True
+        except RefreshLockLost:
+            raise
         except Exception:
             logger.exception(
                 "resolve_semantic_fks [llm]: unexpected error for column %s",
@@ -374,8 +404,9 @@ def _resolve_semantic_fks(
         return False
 
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+        resolve_one = inherit_refresh_fence(_resolve_one)
         futures = {
-            pool.submit(_resolve_one, index, col): col for index, col in llm_queue
+            pool.submit(resolve_one, index, col): col for index, col in llm_queue
         }
         for future in as_completed(futures):
             if future.result():

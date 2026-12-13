@@ -5,6 +5,8 @@
 """Compare the last explicitly reviewed SQL bindings with the live catalog."""
 
 import hashlib
+from collections.abc import Iterable
+from datetime import datetime
 from typing import Any
 
 import sqlglot
@@ -12,6 +14,7 @@ from sqlalchemy import (
     Select,
     Text,
     and_,
+    any_,
     case,
     column,
     func,
@@ -22,12 +25,18 @@ from sqlalchemy import (
     true,
     update,
 )
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import FromClause, Join
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.catalog_review_lock import (
+    CatalogReviewConflict,
+    exempt_review_from_pending_key_check,
+)
 from auto_ontology.dal.session import store
+
+_IDS = ARRAY(Text)
 
 _review = s.sql_attribute_review
 _attribute = s.sql_attribute
@@ -122,7 +131,12 @@ def review_exists(attr_id: str) -> bool:
 
 
 def record_review(
-    attr_id: str, expression: str, table_ids: list[str], column_ids: list[str]
+    attr_id: str,
+    expression: str,
+    table_ids: list[str],
+    column_ids: list[str],
+    *,
+    locked_source: str | None = None,
 ) -> None:
     """Save the parser's physical bindings in the same transaction as approval.
 
@@ -160,6 +174,11 @@ def record_review(
     ):
         raise ValueError("Could not capture SQL bindings from one catalog source")
     database_id, database_name = sources.pop()
+    if locked_source is not None and database_name != locked_source:
+        raise CatalogReviewConflict(
+            "The SQL's catalog source changed while it was being reviewed. "
+            "Retry certification."
+        )
     by_table = {
         row["table_id"]: {
             k: v for k, v in row.items() if k not in {"database_id", "database_name"}
@@ -176,6 +195,7 @@ def record_review(
         expression=expression,
         expression_hash=expression_hash(expression),
         bindings=bindings,
+        reviewed_at=func.clock_timestamp(),
     )
     store().query_write(
         statement.on_conflict_do_update(
@@ -187,10 +207,12 @@ def record_review(
                 "expression_hash": statement.excluded.expression_hash,
                 "bindings": statement.excluded.bindings,
                 "incompatible": False,
-                "reviewed_at": func.now(),
+                "reviewed_at": statement.excluded.reviewed_at,
             },
         )
     )
+    if locked_source is not None:
+        exempt_review_from_pending_key_check([locked_source], "sql_attributes", attr_id)
 
 
 def type_family(data_type: ColumnElement[str]) -> ColumnElement[str]:
@@ -484,6 +506,55 @@ def mark_incompatible_reviews(database_name: str) -> list[str]:
             ~_review.c.incompatible,
             _binding_drift(),
         )
+        .values(incompatible=True)
+        .returning(_review.c.attribute_id)
+    )
+    return [row["attribute_id"] for row in rows]
+
+
+def mark_reviews_reading_keys(
+    database_name: str,
+    table_ids: list[str],
+    column_ids: list[str],
+    *,
+    excluded_review_ids: Iterable[str] = (),
+    reviewed_before: datetime | None = None,
+) -> list[str]:
+    """Flag reviews whose SQL reads *table_ids* or *column_ids*, whose keys changed.
+
+    Their bindings still match the catalog, so :func:`mark_incompatible_reviews`
+    keeps them, but the grain or join the SQL was reviewed against is gone. The
+    ids are bound as two arrays, so their number is not limited by bind
+    parameters. Explicit certifications made after publication are exempt;
+    the timestamp cutoff is only for legacy checkpoints. Returns the ids flagged.
+    """
+    if not table_ids and not column_ids:
+        return []
+    binding = (
+        func.jsonb_to_recordset(_review.c.bindings)
+        .table_valued(column("table_id", Text), column("column_id", Text))
+        .render_derived(with_types=True)
+    )
+    reads = (
+        select(1)
+        .select_from(binding)
+        .where(
+            or_(
+                binding.c.table_id == any_(literal(sorted(set(table_ids)), _IDS)),
+                binding.c.column_id == any_(literal(sorted(set(column_ids)), _IDS)),
+            )
+        )
+        .correlate(_review)
+        .exists()
+    )
+    scope = [_review.c.database_name == database_name, ~_review.c.incompatible]
+    if excluded := sorted(set(excluded_review_ids)):
+        scope.append(~(_review.c.attribute_id == any_(literal(excluded, _IDS))))
+    if reviewed_before is not None:
+        scope.append(_review.c.reviewed_at <= reviewed_before)
+    rows = store().query_write(
+        update(_review)
+        .where(*scope, reads)
         .values(incompatible=True)
         .returning(_review.c.attribute_id)
     )

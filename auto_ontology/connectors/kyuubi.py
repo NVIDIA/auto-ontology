@@ -57,9 +57,10 @@ from typing import TYPE_CHECKING, Any, Iterator, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
-from auto_ontology.catalog.extract import IncompleteCatalogExtractionError
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
+from auto_ontology.catalog.extract import IncompleteCatalogExtractionError
+from auto_ontology.catalog.table_filter import TableFilter
+from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 from auto_ontology.connectors.db_errors import is_session_lost
 
 if TYPE_CHECKING:
@@ -818,12 +819,13 @@ class KyuubiDatabase(SQLDatabase):
         return [s for s in self.get_schemas() if self._keep_schema(s)]
 
     def _table_names(self, schema: str) -> list[str]:
-        """Return the table names in *schema*, or an empty list if unreadable."""
+        """Return the table names in *schema*; an unreadable scope is not empty."""
         try:
             frame = self.execute(f"SHOW TABLES IN {_qualified(self._catalog, schema)}")
-        except Exception:
-            logger.exception("Failed to list Kyuubi tables in %s", schema)
-            return []
+        except Exception as exc:
+            raise IncompleteCatalogExtractionError(
+                f"Kyuubi could not list relations in schema {schema!r}."
+            ) from exc
         if frame.empty:
             return []
         # SHOW TABLES yields (namespace, tableName, isTemporary).
@@ -859,9 +861,9 @@ class KyuubiDatabase(SQLDatabase):
         Dropping is right for *one* unreadable table, but it cannot be right for
         all of them -- a dead session or a revoked catalog grant fails every
         ``DESCRIBE`` alike, and silently dropping the lot yields an empty catalog
-        that looks exactly like a database with nothing in it. So if tables were
-        listed and not one could be described, that is raised rather than
-        dropped.
+        that looks exactly like a database with nothing in it. If tables were
+        listed in the filtered scope and not one could be described, fail the
+        refresh instead of reporting an empty catalog.
 
         Results are cached for the connector's lifetime: introspection is a read
         of slow-moving metadata, and each DESCRIBE is a separate Spark round
@@ -874,7 +876,7 @@ class KyuubiDatabase(SQLDatabase):
             table_rows: list[dict[str, str]] = []
             column_rows: list[dict[str, Any]] = []
             views_by_schema: dict[str, set[str]] = {}
-            skipped: list[str] = []
+            skipped: list[tuple[str, str]] = []
 
             for schema in self._ingested_schemas():
                 views = self._view_names(schema)
@@ -882,7 +884,7 @@ class KyuubiDatabase(SQLDatabase):
                 for table in self._table_names(schema):
                     columns = self._describe(schema, table)
                     if not columns:
-                        skipped.append(f"{schema}.{table}")
+                        skipped.append((schema, table))
                         continue
                     if table in views:
                         kept_views.add(table)
@@ -908,18 +910,27 @@ class KyuubiDatabase(SQLDatabase):
                         )
                 views_by_schema[schema] = kept_views
 
-            if skipped and not table_rows:
-                raise IncompleteCatalogExtractionError(
-                    f"Kyuubi listed {len(skipped)} relation(s) and could not describe "
-                    f"any of them: {', '.join(skipped[:10])}"
-                    f"{'' if len(skipped) <= 10 else f' (+{len(skipped) - 10} more)'}. "
-                    "Refusing to ingest an empty catalog."
-                )
             if skipped:
+                scope = self.table_filter or TableFilter()
+                if not any(scope.keep(row["table_name"]) for row in table_rows):
+                    missing = [
+                        f"{schema}.{table}"
+                        for schema, table in skipped
+                        if scope.keep(table)
+                    ]
+                    if missing:
+                        suffix = (
+                            f" (+{len(missing) - 10} more)" if len(missing) > 10 else ""
+                        )
+                        raise IncompleteCatalogExtractionError(
+                            f"Kyuubi listed {len(missing)} relation(s) in scope and "
+                            f"could not describe any of them: {', '.join(missing[:10])}"
+                            f"{suffix}."
+                        )
                 logger.warning(
                     "Skipped %d Kyuubi table(s) whose columns could not be read: %s",
                     len(skipped),
-                    ", ".join(skipped),
+                    ", ".join(f"{schema}.{table}" for schema, table in skipped),
                 )
 
             tables = (

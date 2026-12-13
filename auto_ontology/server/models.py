@@ -317,6 +317,24 @@ class DatabaseSummary(ApiModel):
     schemas: list[SchemaSummary] = Field(default_factory=list)
 
 
+class CatalogRefresh(ApiModel):
+    """One catalog refresh of a source and what it changed.
+
+    ``report`` holds ``tables``, ``columns`` and ``foreign_keys`` with their
+    ``added``/``removed``/``changed`` entries, a ``summary`` of their counts,
+    and the ids of the reviewed definitions it made ``incompatible``.
+    ``semantic_reconciliation`` appears when a rebuild is needed. It tracks
+    the stage status and, on completion, the created, updated, retained and
+    removed object IDs and the unresolved items.
+    """
+
+    id: int
+    database_name: str
+    started_at: datetime
+    finished_at: datetime
+    report: dict[str, Any]
+
+
 class TableSummary(ApiModel):
     """One table of a schema, with its column / SQL / Term counts."""
 

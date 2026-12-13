@@ -19,6 +19,7 @@ from auto_ontology.dal.owners import edit_subject
 from auto_ontology.server.models import NodeUpdateResult
 from auto_ontology.server.owners import enforce_edit, owner_from_body
 from auto_ontology.server.responses import (
+    CatalogRefreshListResponse,
     CustomAnalysisPageResponse,
     CustomAnalysisResponse,
     DatabaseListResponse,
@@ -151,6 +152,24 @@ def list_databases() -> dict:
     """Databases in the catalog."""
     rows = dal.fetch_databases(zone_ids=None)
     return _count_payload(rows)
+
+
+@router.get(
+    "/datasources/{database_name}/refreshes",
+    response_model=CatalogRefreshListResponse,
+)
+def list_catalog_refreshes(
+    database_name: str,
+    limit: int = Query(default=20, ge=1, le=200),
+) -> dict:
+    """What the latest catalog refreshes of a source changed, newest first.
+
+    Each report lists the tables, columns and foreign keys the refresh added,
+    removed or changed, and the reviewed definitions it made incompatible. A
+    rename reads as a column removed and another added. A source never
+    refreshed, or not known, has none.
+    """
+    return _count_payload(dal.list_refreshes(database_name, limit))
 
 
 # ---------------------------------------------------------------------------

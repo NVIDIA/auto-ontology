@@ -15,6 +15,7 @@ import logging
 from typing import Any
 
 from auto_ontology.catalog.constants import Labels
+from auto_ontology.dal.catalog_refreshes import list_refreshes
 from auto_ontology.dal.datasources import (
     count_columns_for_table,
     fetch_parent_table_id_for_column,
@@ -44,6 +45,7 @@ __all__ = [
     "fetch_tables_for_schema",
     "fetch_columns_for_table",
     "fetch_parent_table_id_for_column",
+    "list_refreshes",
     "update_node_properties",
 ]
 

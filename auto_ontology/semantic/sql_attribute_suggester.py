@@ -28,6 +28,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
 from auto_ontology.dal.terms import fetch_table_schema_map, fetch_terms_with_sqls
+from auto_ontology.infra.refresh_fence import RefreshLockLost, inherit_refresh_fence
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE, SQL_ATTR_SOURCE_SQL
 from auto_ontology.server.sql_attributes.service import (
     SqlAttributeExpressionConflict,
@@ -733,6 +734,8 @@ def suggest_sql_attributes(database_name: str) -> int:
                     exc,
                 )
                 continue
+            except RefreshLockLost:
+                raise
             except Exception as exc:
                 logger.warning(
                     "Term %r: unexpected error creating SqlAttribute %r — skipping: %s",
@@ -748,10 +751,13 @@ def suggest_sql_attributes(database_name: str) -> int:
         return created
 
     with ThreadPoolExecutor(max_workers=_TERM_WORKERS) as pool:
-        futures = {pool.submit(_process_term, row): row for row in term_rows}
+        process_term = inherit_refresh_fence(_process_term)
+        futures = {pool.submit(process_term, row): row for row in term_rows}
         for future in as_completed(futures):
             try:
                 new_attr_ids.extend(future.result())
+            except RefreshLockLost:
+                raise
             except Exception:
                 row = futures[future]
                 logger.exception("Error processing term %r", row.get("term_name"))

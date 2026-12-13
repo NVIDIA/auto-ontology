@@ -12,12 +12,40 @@ empty paths, and the ``(tables_df, columns_df)`` concat across schemas that
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
 
+from auto_ontology.catalog import ingest
 from auto_ontology.catalog.ingest import ingest_catalog
+
+
+@pytest.fixture(autouse=True)
+def _isolate_catalog_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ingest, "lock_refresh", lambda _name: nullcontext())
+    monkeypatch.setattr(ingest, "lock_catalog_publication", lambda *_: nullcontext())
+    monkeypatch.setattr(ingest, "ensure_lock_held", lambda *_: None)
+    monkeypatch.setattr(
+        ingest,
+        "catalog_snapshot",
+        lambda _name: {"tables": [], "columns": [], "foreign_keys": []},
+    )
+    monkeypatch.setattr(ingest, "key_checkpoint", lambda _name: None)
+    monkeypatch.setattr(ingest, "save_key_checkpoint", lambda *_: None)
+    monkeypatch.setattr(ingest, "_record_review_baselines", lambda _name: [])
+    monkeypatch.setattr(
+        ingest, "_backfill_sql_reviews", lambda *a, **kw: {"flagged": []}
+    )
+    monkeypatch.setattr(ingest, "mark_incompatible_column_reviews", lambda _name: [])
+    monkeypatch.setattr(
+        ingest,
+        "_follow_source_descriptions",
+        lambda _name, _data, _before: {"tables": [], "columns": []},
+    )
+    monkeypatch.setattr(ingest, "record_refresh", lambda *args: 1)
 
 
 def _schema(
@@ -56,7 +84,7 @@ def test_returns_empty_pair_when_writer_reports_no_schemas() -> None:
     with (
         patch(
             "auto_ontology.catalog.ingest.extract_tabular_db_data",
-            return_value={"tables": 1},
+            return_value={"tables": 1, "database_name": "empty"},
         ),
         patch("auto_ontology.catalog.ingest.populate_tabular_data", return_value={}),
         patch("auto_ontology.catalog.ingest.mark_incompatible_reviews") as reconcile,
@@ -154,3 +182,34 @@ def test_a_failed_review_scan_does_not_fail_the_written_ingest() -> None:
         tables_df, _ = ingest_catalog(connector)
 
     assert list(tables_df["id"]) == ["t1"]
+
+
+def test_retired_sql_without_a_table_job_refuses_to_orphan_its_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    column = {"schema": "main", "table": "orders", "column": "amount", "id": "c1"}
+    before = {
+        "tables": [],
+        "columns": [{**column, "table_id": "t1", "data_type": "INTEGER"}],
+        "foreign_keys": [],
+        "generated_sql": [
+            {
+                "id": "sql-1",
+                "expression": "SUM(amount)",
+                "table_ids": [],
+                "column_ids": ["c1"],
+                "owner_tables": ["t1"],
+            }
+        ],
+    }
+    after = {"tables": [], "columns": [], "foreign_keys": []}
+    monkeypatch.setattr(ingest, "retire_generated_sql", lambda rows: ["sql-1"])
+    monkeypatch.setattr(ingest, "retire_inferred_edges", lambda keys: [])
+
+    def unexpected(*_args: object) -> None:
+        pytest.fail("Nothing may be queued without the vector cleanup")
+
+    monkeypatch.setattr(ingest, "enqueue_semantic_refreshes", unexpected)
+
+    with pytest.raises(RuntimeError, match="vector cleanup"):
+        ingest._reconcile_generated("shop", before, after)

@@ -239,6 +239,11 @@ catalog_table = Table(
     # column the PATCH still returns 200 and the checkbox still ticks; the flag
     # is simply dropped on the way in and reads back false forever.
     _certified("description_certified"),
+    # The description the source last reported, apart from `description`,
+    # which a person or compilation may have rewritten. A refresh moves
+    # `description` along with the source only while the two still agree; see
+    # `auto_ontology.catalog.refresh_report.reconcile_descriptions`.
+    Column("source_description", Text, nullable=True),
     _owner_id(),
     # Primary key column names. A list on the node today, so a text[] here
     # rather than a join table -- nothing ever queries "which tables have this
@@ -267,10 +272,14 @@ catalog_column = Table(
     Column("description", Text, nullable=True),
     # As on catalog_table: written only by the UI's certification checkbox.
     _certified("description_certified"),
+    # As on catalog_table.
+    Column("source_description", Text, nullable=True),
     Column("data_type", Text, nullable=True),
     # A JSON string, read back as a string by callers. Promoting it to jsonb is
     # a deliberate follow-up with its consumers updated, not a free change.
     Column("sample_values", Text, nullable=True),
+    # Set only when profiling observed these samples in the live source.
+    Column("sample_values_observed_at", DateTime(timezone=True), nullable=True),
     # The lowest distinct non-null values in the warehouse's own order, JSON
     # like `sample_values` but never mixed with it: those are the most common
     # values, these are a contiguous bottom of the value range. Written only
@@ -1725,6 +1734,61 @@ semantic_compilation_history = Table(
     ),
 )
 
+# One row per catalog refresh of a source that wrote its catalog: what the
+# refresh added, removed and changed, and the reviewed definitions it made
+# incompatible (see `auto_ontology.catalog.refresh_report`). Keyed by the
+# source's name rather than an FK to `catalog_database`: a reset source comes
+# back under a new id, and its history should not cascade away with the old one.
+catalog_refresh = Table(
+    "catalog_refresh",
+    METADATA,
+    # BIGSERIAL for the reason given on `semantic_compilation_history`.
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("database_name", Text, nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column(
+        "finished_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("report", JSONB, nullable=False),
+    # Private semantic inventory captured before mutation, kept until rebuild.
+    Column("semantic_baseline", JSONB, nullable=True),
+    Index("ix_catalog_refresh_database_name_id", "database_name", "id"),
+)
+
+# Kept until both kinds of reviewed attributes have been checked. The
+# catalog write commits in stages, so its pre-write keys must survive a crash.
+catalog_refresh_checkpoint = Table(
+    "catalog_refresh_checkpoint",
+    METADATA,
+    Column("database_name", Text, primary_key=True),
+    Column(
+        "started_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.clock_timestamp(),
+    ),
+    Column("baseline", JSONB, nullable=False),
+)
+
+# Work that a catalog refresh handed to the next semantic compilation. A
+# dropped table must keep its job so that the compiler can retire its graph
+# and vector rows even after catalog FKs have cascaded.
+semantic_table_refresh = Table(
+    "semantic_table_refresh",
+    METADATA,
+    Column("table_id", Text, primary_key=True),
+    Column("database_name", Text, nullable=False, index=True),
+    Column("revision", Text, nullable=False),
+    Column("fingerprint", Text, nullable=True),
+    Column("previous_term_ids", ARRAY(Text), nullable=False),
+    Column(
+        "stale_vector_ids", ARRAY(Text), nullable=False, server_default=text("'{}'")
+    ),
+)
+
 
 # ---------------------------------------------------------------------------
 # User groups
@@ -2011,6 +2075,8 @@ __all__ = [
     "analysis",
     "catalog_column",
     "catalog_database",
+    "catalog_refresh",
+    "catalog_refresh_checkpoint",
     "catalog_schema",
     "catalog_table",
     "column_attribute",
@@ -2031,6 +2097,7 @@ __all__ = [
     "sql_query__table",
     "sql_query__column",
     "semantic_compilation_history",
+    "semantic_table_refresh",
     "table__join",
     "table__term",
     "term",

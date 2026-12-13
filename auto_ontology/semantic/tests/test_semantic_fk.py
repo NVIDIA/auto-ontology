@@ -1839,6 +1839,47 @@ def test_declared_fk_onto_the_column_itself_is_rejected() -> None:
     merge.assert_not_called()
 
 
+@pytest.mark.parametrize("already_linked", [True, False])
+def test_another_declared_target_does_not_trigger_inference_for_a_linked_column(
+    already_linked: bool,
+) -> None:
+    source = {
+        "id": "orders-ref",
+        "name": "ref",
+        "table_name": "orders",
+        "table_id": "orders",
+        "has_semantic_fk": already_linked,
+    }
+    candidates = [{**source, "fk_target_col_id": "waiting-id"}]
+    if not already_linked:
+        candidates.append({**source, "fk_target_col_id": "ready-id"})
+
+    with (
+        patch.object(semantic_fk, "find_unlinked_fk_columns", return_value=candidates),
+        patch.object(semantic_fk, "pii_tagged_column_ids", return_value=set()),
+        patch.object(semantic_fk, "not_useful_column_ids", return_value=set()),
+        patch.object(
+            semantic_fk,
+            "find_column_attribute_by_column_id",
+            side_effect={"waiting-id": None, "ready-id": "ready-attr"}.get,
+        ),
+        patch.object(semantic_fk, "_build_retriever") as retriever,
+        patch.object(semantic_fk, "merge_semantic_fk", return_value=True) as merge,
+        patch.object(semantic_fk, "fetch_semantic_fk_join_groups", return_value=[]),
+    ):
+        assert semantic_fk.resolve_semantic_fks("database") == (
+            0 if already_linked else 1
+        )
+
+    retriever.assert_not_called()
+    if already_linked:
+        merge.assert_not_called()
+    else:
+        merge.assert_called_once_with(
+            "orders-ref", "ready-attr", SemanticFkEvidence(method="declared")
+        )
+
+
 def test_declared_fk_into_a_not_useful_column_is_not_inferred_elsewhere() -> None:
     candidates = [
         {

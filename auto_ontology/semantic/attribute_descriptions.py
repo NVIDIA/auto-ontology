@@ -26,6 +26,7 @@ from auto_ontology.dal.attributes import (
     fetch_semantic_fk_ends,
     store_attribute_descriptions,
 )
+from auto_ontology.infra.refresh_fence import RefreshLockLost, inherit_refresh_fence
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.date_format import is_date_type
 from auto_ontology.semantic.deterministic import describe_columns
@@ -91,6 +92,8 @@ def describe_column_attributes(database_name: str) -> int:
             return 0
         try:
             return _describe_batch(batch, references, referrers)
+        except RefreshLockLost:
+            raise
         except Exception:
             logger.exception(
                 "describe_column_attributes: failed for table %s",
@@ -99,7 +102,7 @@ def describe_column_attributes(database_name: str) -> int:
             return 0
 
     with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(batches))) as pool:
-        written = sum(pool.map(describe, batches))
+        written = sum(pool.map(inherit_refresh_fence(describe), batches))
     if is_cancelled():
         logger.info("describe_column_attributes: cancelled")
     return written

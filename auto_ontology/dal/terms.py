@@ -645,14 +645,25 @@ def upsert_table_term(
                     update(s.term)
                     .where(s.term.c.id == term_id)
                     .values(
-                        # A certified description is a person's reviewed
-                        # meaning; recompiling the table must not replace it
-                        # (#259). Synonyms carry no certification flag.
+                        # Preserve authored metadata on an existing Term. A
+                        # second visit is not an instruction to rewrite it.
                         description=case(
-                            (s.term.c.description_certified, s.term.c.description),
+                            (
+                                s.term.c.description_certified
+                                | s.term.c.modified.is_not(None)
+                                | s.term.c.imported_id.is_not(None),
+                                s.term.c.description,
+                            ),
                             else_=literal(description, String),
                         ),
-                        synonyms=synonyms or [],
+                        synonyms=case(
+                            (
+                                s.term.c.modified.is_not(None)
+                                | s.term.c.imported_id.is_not(None),
+                                s.term.c.synonyms,
+                            ),
+                            else_=literal(synonyms or [], s.term.c.synonyms.type),
+                        ),
                         **generation,
                     )
                 )
@@ -1320,6 +1331,7 @@ def fetch_terms_and_attributes_for_table(
             s.term.c.name,
             s.term.c.description,
             s.term.c.synonyms,
+            s.term.c.generation_status,
             s.term.c.id,
             func.array_agg(func.distinct(s.catalog_schema.c.name)).label(
                 "schema_names"
@@ -1340,6 +1352,16 @@ def fetch_terms_and_attributes_for_table(
     )
     attrs = store().query_read(_embedding_attrs_for_table(table_id))
     return [dict(r) for r in terms], [dict(r) for r in attrs]
+
+
+def lock_term_embedding_inputs(term_id: str) -> dict[str, Any] | None:
+    """Read the current inputs while blocking Term edits in the caller's transaction."""
+    rows = store().query_write(
+        select(s.term.c.name, s.term.c.description, s.term.c.synonyms)
+        .where(s.term.c.id == term_id)
+        .with_for_update()
+    )
+    return rows[0] if rows else None
 
 
 def fetch_term_and_column_attributes_for_embedding(

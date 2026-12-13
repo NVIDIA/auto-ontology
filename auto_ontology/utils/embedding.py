@@ -663,9 +663,17 @@ def embed_docs_into_vdb(
     Raises ``RuntimeError`` when the embedding call produces zero embedded rows
     so the caller can decide how to handle the failure.
     """
-    if not docs:
+    rows = build_document_embed_rows(docs, database_name)
+    if not rows:
         return 0
+    label = str(docs[0].get("label") or "document")
+    return embed_rows_into_vdb(rows, embed_params, vdb, what=label)
 
+
+def build_document_embed_rows(
+    docs: list[dict[str, Any]], database_name: str | None
+) -> list[dict[str, Any]]:
+    """Prepare docs for embedding without writing their vectors."""
     rows = []
     for item in docs:
         node_id = item.get("id")
@@ -693,5 +701,4 @@ def embed_docs_into_vdb(
                 },
             }
         )
-    label = str(docs[0].get("label") or "document")
-    return embed_rows_into_vdb(rows, embed_params, vdb, what=label)
+    return rows

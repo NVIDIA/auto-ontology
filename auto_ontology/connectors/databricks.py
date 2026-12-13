@@ -18,9 +18,11 @@ import pandas as pd
 from databricks import sql
 from databricks.sql.client import Connection
 from databricks.sql.exc import Error
-from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
+from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.catalog.extract import IncompleteCatalogExtractionError
+from auto_ontology.catalog.table_filter import TableFilter
+from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 from auto_ontology.connectors.db_errors import is_session_lost
 
 logger = logging.getLogger(__name__)
@@ -621,12 +623,10 @@ class DatabricksDatabase(SQLDatabase):
         table three times would triple the cost. :meth:`get_tables` clears it, and it
         runs first in every extraction, so each ingest sees fresh metadata.
 
-        Relations this comes back empty-handed for are recorded in
-        ``_described_relations`` so :meth:`get_tables` can withhold them. A relation
-        listed as a table but carrying no columns is the failure
-        :func:`auto_ontology.catalog.extract._validate_relation_column_coverage` rejects, and it
-        rejects the *whole* ingest — so a single unreadable table must be dropped here
-        rather than advertised and left for the coverage gate to trip over.
+        Successful descriptions are recorded in ``_described_relations`` so
+        :meth:`get_tables` can withhold individual unreadable relations. If no
+        in-scope relation could be described, fail the refresh instead of
+        reporting an empty catalog.
         """
         if self._describe_cache is not None:
             return self._describe_cache
@@ -726,6 +726,17 @@ class DatabricksDatabase(SQLDatabase):
                     self._collect_constraint(
                         definition, row_schema, table_name, pk_rows, fk_rows
                     )
+
+        # Extraction applies the name filter after these getters. A readable
+        # table outside that filter cannot make an empty result authoritative.
+        scope = self.table_filter or TableFilter()
+        if not any(scope.keep(name) for _, name in described_relations):
+            listed = sum(scope.keep(name) for name in tables["table_name"])
+            if listed:
+                raise IncompleteCatalogExtractionError(
+                    f"Databricks listed {listed} relation(s) in scope in schema "
+                    f"{schema!r} but could not describe any of them."
+                )
 
         self._described_relations = described_relations
         self._describe_cache = (

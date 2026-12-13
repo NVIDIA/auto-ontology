@@ -17,6 +17,7 @@ from auto_ontology.catalog.store.schemas import (
 )
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.catalog.model.schema import Schema
+from auto_ontology.infra.refresh_fence import inherit_refresh_fence
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,11 @@ def add_schema(
             # its future and re-raised only when consumed. Left unconsumed,
             # every failure to write a table's columns is discarded in silence
             # and this function reports success having written nothing.
-            list(executor.map(add_table, edges_per_table, repeat(pending)))
+            list(
+                executor.map(
+                    inherit_refresh_fence(add_table), edges_per_table, repeat(pending)
+                )
+            )
 
     except Exception as err:
         logger.error(f"Failed adding schema: {schema.get_schema_name()}")

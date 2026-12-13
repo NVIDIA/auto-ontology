@@ -246,7 +246,17 @@ def _export_document(request: ExportRequest) -> AutoOntologyModelDocument:
 def _ossie_source(document: AutoOntologyModelDocument) -> str:
     """Return the native YAML the Ossie converter reads for *document*."""
     _validate_ossie_metric_names(document)
-    return _dump_yaml(_project_terms_onto_one_table(document))
+    projected = _project_terms_onto_one_table(document)
+    # Ossie cannot distinguish historical examples from observations of the
+    # current catalog snapshot. Keep the latter and drop the marker itself.
+    for database in projected.data_layer.databases:
+        for schema in database.schemas:
+            for table in schema.tables:
+                for column in table.columns:
+                    if column.sample_values_provenance == "historical":
+                        column.sample_values = []
+                    column.sample_values_provenance = None
+    return _dump_yaml(projected)
 
 
 def export_model(request: ExportRequest) -> str:

@@ -194,6 +194,9 @@ class SQLDatabase(ABC):
     def get_tables(self) -> pd.DataFrame:
         """Return all tables.
 
+        Raise if the listing failed. An empty frame reports a successfully
+        inspected scope with no tables and can retire its old catalog.
+
         Required columns: ``table_schema``, ``table_name``.
 
         Optional column: ``table_type`` — stored on the catalog table.

@@ -79,6 +79,14 @@ class ModelColumn(BaseModel):
     # numbers, so a re-import can still tell 1 from '1' (see
     # ``auto_ontology.utils.sample_values.dump_sample_values``).
     sample_values: list[Any] = Field(default_factory=list)
+    sample_values_provenance: Literal["observed", "historical"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "Observed means sampled from the live source since its last catalog "
+            "refresh. Historical means older samples or values of unverified origin."
+        ),
+    )
     is_nullable: bool = True
     is_unique: bool = False
 
