@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 type ModalProps = {
@@ -32,11 +32,21 @@ export const Modal = ({
 }: ModalProps) => {
 	const dialogRef = useRef<HTMLDivElement>(null);
 	// Moves focus into the dialog so keyboard input does not reach the page behind it.
+	// The control that had focus when the dialog opened. It is read while rendering, before
+	// the dialog's children mount, because a child with `autoFocus` takes focus on commit.
+	const focusedNow = () =>
+		typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+			? document.activeElement
+			: null;
+	const [wasOpen, setWasOpen] = useState(open);
+	const [opener, setOpener] = useState<HTMLElement | null>(() => (open ? focusedNow() : null));
+	if (wasOpen !== open) {
+		setWasOpen(open);
+		setOpener(open ? focusedNow() : null);
+	}
 	useEffect(() => {
 		if (!open) return;
 		const dialog = dialogRef.current;
-		const opener =
-			document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		// A field inside may already have taken focus (autoFocus): leave it there.
 		if (dialog != null && !dialog.contains(document.activeElement)) dialog.focus();
 		// Tab and Shift+Tab stay inside the dialog while it is open.
@@ -71,7 +81,7 @@ export const Modal = ({
 			// Focus goes back to what opened the dialog.
 			if (opener?.isConnected) opener.focus();
 		};
-	}, [open]);
+	}, [open, opener]);
 
 	useEffect(() => {
 		if (!open) return;
