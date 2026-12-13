@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The lazy join-route search answers as the old whole-graph search did.
+
+``_find_table_join_hops`` ranks every edge of the database and walks the whole
+graph; it stays as the reference. ``_LazyJoinRoutes`` must return its answer
+hop for hop.
+
+DB-free: ``store()`` is stubbed.
+"""
+
+from __future__ import annotations
+
+import random
+from typing import Any
+
+import pytest
+
+from auto_ontology.dal import attributes as a
+
+
+def _edge(fk, owner, col=None, method="declared", key=True, **measures) -> dict:
+    return {
+        "fk_table_id": fk,
+        "fk_column_id": col or f"{fk}.{owner}_id",
+        "owner_table_id": owner,
+        "owner_column_id": f"{owner}.id",
+        "owner_is_key": key,
+        "method": method,
+        "containment": measures.get("containment"),
+        "vector_distance": measures.get("distance"),
+        "join_verified": measures.get("verified"),
+    }
+
+
+def _snowflake(seed: int, n: int = 40) -> list[dict]:
+    """A random tree of tables plus chords and parallel edges, with mixed evidence."""
+    rnd = random.Random(seed)
+    methods = [*a.SEMANTIC_FK_METHOD_ORDER, None]
+
+    def edge(i: int, j: int, col: str) -> dict:
+        return _edge(
+            f"t{i}",
+            f"t{j}",
+            col,
+            rnd.choice(methods),
+            rnd.random() < 0.8,
+            containment=rnd.choice([None, 0.5, 1.0]),
+            distance=rnd.choice([None, 0.1, 0.2]),
+            verified=rnd.choice([None, True, False]),
+        )
+
+    parent = [0] + [rnd.randrange(max(0, i - 6), i) for i in range(1, n)]
+    rows = [edge(i, parent[i], f"t{i}.p") for i in range(1, n)]
+    for k in range(n // 4):
+        i = rnd.randrange(1, n)
+        rows.append(edge(i, rnd.randrange(i), f"t{i}.x{k}"))
+        rows.append(edge(i, parent[i], f"t{i}.y{k}"))
+    return rows
+
+
+# Pendant endpoints, a pendant that cannot be crossed, a cycle, equal-evidence
+# routes, parallel edges, islands and a self-loop.
+_EDGE_CASES = {
+    "chain": [_edge("a", "b"), _edge("b", "c"), _edge("c", "d")],
+    "pendant_ends": [
+        _edge("p", "a"),
+        _edge("a", "b"),
+        _edge("b", "c"),
+        _edge("q", "c"),
+    ],
+    "pendant_away": [_edge("a", "p", key=False), _edge("a", "b"), _edge("b", "c")],
+    "non_key_reverse": [_edge("a", "b", key=False), _edge("b", "c", key=False)],
+    "cycle": [_edge("a", "b"), _edge("b", "c"), _edge("c", "a"), _edge("c", "d")],
+    "ties": [
+        _edge("s", "x1"),
+        _edge("s", "x2"),
+        _edge("x1", "t"),
+        _edge("x2", "t"),
+        _edge("s", "x3", method="name"),
+        _edge("x3", "t", method="name"),
+    ],
+    "parallel": [_edge("a", "b", "a.one"), _edge("a", "b", "a.two", method="name")],
+    "islands": [_edge("a", "b"), _edge("c", "d")],
+    "self_loop": [_edge("a", "a"), _edge("a", "b")],
+}
+
+
+class _Store:
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+        self.reads = 0
+
+    def query_read(self, _statement: Any, parameters: dict | None = None) -> list[dict]:
+        self.reads += 1
+        return [dict(row) for row in self.rows]
+
+
+def _tables(rows: list[dict]) -> list[str]:
+    return sorted(
+        {r["fk_table_id"] for r in rows} | {r["owner_table_id"] for r in rows}
+    )
+
+
+@pytest.fixture
+def set_rows(monkeypatch: pytest.MonkeyPatch):
+    def install(rows: list[dict]) -> _Store:
+        stub = _Store(rows)
+        monkeypatch.setattr(a, "store", lambda: stub)
+        return stub
+
+    return install
+
+
+@pytest.mark.parametrize("depth", [1, 2, 6, 30])
+@pytest.mark.parametrize(
+    "rows",
+    [*_EDGE_CASES.values(), *(_snowflake(seed) for seed in range(3))],
+    ids=[*_EDGE_CASES, "snowflake0", "snowflake1", "snowflake2"],
+)
+def test_lazy_search_equals_whole_graph_search(
+    set_rows, monkeypatch: pytest.MonkeyPatch, rows: list[dict], depth: int
+) -> None:
+    """Every ordered pair, plus an unknown table, one instance answering all."""
+    set_rows(rows)
+    monkeypatch.setattr(a, "MAX_PATH_DEPTH", depth)
+    lazy = a._LazyJoinRoutes([dict(row) for row in rows])
+    tables = [*_tables(rows), "missing"]
+    for start in tables:
+        for end in tables:
+            assert lazy.query(start, end) == a._find_table_join_hops(
+                start, end, "db"
+            ), (start, end)

@@ -1501,6 +1501,164 @@ def _find_table_join_hops(
     return []
 
 
+class _LazyJoinRoutes:
+    """Join routes over one read of the semantic edges, found without ranking the whole graph.
+
+    ``query`` returns what :func:`_find_table_join_hops` returns for the same
+    rows. It searches from both ends to find the tables on some shortest
+    route (never stepping onto a table with a single incident edge, which no
+    route between two other tables passes through), then walks only those
+    tables, level by level, ranking and sorting a table's edges when the walk
+    first leaves it. The edges stay ranked for later queries on the instance.
+    """
+
+    def __init__(self, rows: list[dict]) -> None:
+        self._incident: dict[str, list[dict]] = {}
+        for row in rows:
+            if row["fk_table_id"] != row["owner_table_id"]:
+                self._incident.setdefault(row["fk_table_id"], []).append(row)
+                self._incident.setdefault(row["owner_table_id"], []).append(row)
+        self._edges: dict[
+            str, list[tuple[str, str, str, SemanticFkRank, str | None]]
+        ] = {}
+
+    def _step(self, table_id: str, forward: bool, endpoint: str) -> list[str]:
+        """Tables one edge after (*forward*) or before *table_id*; a table with a
+        single incident edge is left out unless it is *endpoint*."""
+        found = []
+        for row in self._incident[table_id]:
+            fk_side = row["fk_table_id"] == table_id
+            if fk_side == forward:
+                other = row["owner_table_id"] if forward else row["fk_table_id"]
+            elif row["owner_is_key"]:
+                other = row["fk_table_id"] if forward else row["owner_table_id"]
+            else:
+                continue
+            if other == endpoint or len(self._incident[other]) > 1:
+                found.append(other)
+        return found
+
+    def _levels(self, source: str, target: str, fuel: int) -> list[list[str]] | None:
+        """The tables at each distance on the shortest routes of at most *fuel*
+        edges from *source* to *target*, or ``None`` when there is none."""
+        dist_from, dist_to = {source: 0}, {target: 0}
+        front, back = [source], [target]
+        ahead = behind = 0
+        while ahead + behind < fuel and front and back:
+            forward = len(front) <= len(back)
+            seen, other_seen = (dist_from, dist_to) if forward else (dist_to, dist_from)
+            level = ahead + 1 if forward else behind + 1
+            step = []
+            for table_id in front if forward else back:
+                for other in self._step(
+                    table_id, forward, target if forward else source
+                ):
+                    if other not in seen:
+                        seen[other] = level
+                        step.append(other)
+            if forward:
+                ahead, front = level, step
+            else:
+                behind, back = level, step
+            meet = [table_id for table_id in step if table_id in other_seen]
+            if meet:
+                break
+        else:
+            return None
+        levels: list[list[str]] = [[] for _ in range(ahead + behind + 1)]
+        levels[ahead] = middle = meet
+        level = middle
+        for k in range(ahead, 0, -1):
+            level = list(
+                {
+                    other: None
+                    for table_id in level
+                    for other in self._step(table_id, False, source)
+                    if dist_from.get(other) == k - 1
+                }
+            )
+            levels[k - 1] = level
+        level = middle
+        for k in range(behind, 0, -1):
+            level = list(
+                {
+                    other: None
+                    for table_id in level
+                    for other in self._step(table_id, True, target)
+                    if dist_to.get(other) == k - 1
+                }
+            )
+            levels[ahead + behind - k + 1] = level
+        return levels
+
+    def _edges_from(
+        self, table_id: str
+    ) -> list[tuple[str, str, str, SemanticFkRank, str | None]]:
+        """*table_id*'s edges, ranked and sorted as in :func:`_find_table_join_hops`."""
+        edges = self._edges.get(table_id)
+        if edges is None:
+            edges = []
+            for row in self._incident[table_id]:
+                if row["fk_table_id"] == table_id:
+                    other = row["owner_table_id"]
+                    source_id, target_id = row["fk_column_id"], row["owner_column_id"]
+                elif row["owner_is_key"]:
+                    other = row["fk_table_id"]
+                    source_id, target_id = row["owner_column_id"], row["fk_column_id"]
+                else:
+                    continue
+                rank = semantic_fk_rank(
+                    row["method"],
+                    row["containment"],
+                    row["vector_distance"],
+                    row["join_verified"],
+                )
+                edges.append((other, source_id, target_id, rank, row["method"]))
+            # The method can be None beside a str, which don't compare.
+            edges.sort(key=lambda edge: edge[:4])
+            self._edges[table_id] = edges
+        return edges
+
+    def query(
+        self, anchor_table_id: str, dest_table_id: str
+    ) -> list[tuple[str, str, str | None]]:
+        """Table-to-table joins from anchor to destination, as :func:`_find_table_join_hops`."""
+        if (
+            anchor_table_id == dest_table_id
+            or anchor_table_id not in self._incident
+            or dest_table_id not in self._incident
+        ):
+            return []
+        levels = self._levels(anchor_table_id, dest_table_id, (MAX_PATH_DEPTH + 2) // 4)
+        if levels is None:
+            return []
+        # The layer walk of _find_table_join_hops, each layer confined to the
+        # tables of the next level.
+        best: dict[str, tuple[SemanticFkRank | tuple[()], list]] = {
+            anchor_table_id: ((), [])
+        }
+        layer = [anchor_table_id]
+        for level in levels[1:]:
+            allowed = set(level)
+            reached: dict[str, tuple[SemanticFkRank, list]] = {}
+            for table_id in layer:
+                weakest, hops = best[table_id]
+                for next_id, source_id, target_id, rank, method in self._edges_from(
+                    table_id
+                ):
+                    route_weakest = max(weakest, rank)
+                    if next_id in allowed and (
+                        next_id not in reached or route_weakest < reached[next_id][0]
+                    ):
+                        reached[next_id] = (
+                            route_weakest,
+                            [*hops, (source_id, target_id, method)],
+                        )
+            best.update(reached)
+            layer = list(reached)
+        return best[dest_table_id][1]
+
+
 def _table_database_id(table_id: str) -> str | None:
     """The database a table belongs to, for scoping :func:`_find_table_join_hops`."""
     rows = store().query_read(
@@ -1740,10 +1898,11 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
         return []
 
     try:
-        hop_pairs = _find_table_join_hops(
-            anchor_context["table_id"],
-            dest_context["table_id"],
-            anchor_context["database_id"],
+        rows = store().query_read(
+            _SEMANTIC_TABLE_EDGES, {"database_id": anchor_context["database_id"]}
+        )
+        hop_pairs = _LazyJoinRoutes(rows).query(
+            anchor_context["table_id"], dest_context["table_id"]
         )
     except Exception:
         logger.warning(
