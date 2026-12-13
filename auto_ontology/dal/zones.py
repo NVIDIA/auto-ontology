@@ -346,52 +346,56 @@ def update_zone(
     member_ids: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Update a zone's fields and/or replace its items. ``None`` if absent."""
-    existing = store().query_read(select(s.zone.c.id).where(s.zone.c.id == zone_id))
-    if not existing:
-        return None
-
-    if "name" in updates and updates["name"] is not None:
-        # Fall back to the zone's *current* items. Zone names are unique per
-        # database, not globally; with `item_ids` None -- a metadata-only edit --
-        # the check would find no databases to scope by and reject any name used
-        # anywhere, including ones `create_zone` accepts.
-        scope_ids = item_ids if item_ids is not None else _current_item_ids(zone_id)
-        if _zone_name_exists(updates["name"], exclude_id=zone_id, item_ids=scope_ids):
-            raise ValueError(f"Zone with name {updates['name']!r} already exists")
-
-    fields = {
-        key: value
-        for key, value in updates.items()
-        if key in {"name", "description", "color", "owner_id"}
-    }
-    if fields:
-        store().query_write(
-            s.zone.update().where(s.zone.c.id == zone_id).values(**fields)
+    # One transaction for fields, items and members: a failure in any step
+    # must not leave the earlier ones committed, or users keep grants the
+    # failed request was meant to change. The row lock serialises concurrent
+    # edits, so two member replacements cannot interleave into a union.
+    with write_transaction():
+        locked = store().query_read(
+            select(s.zone.c.id).where(s.zone.c.id == zone_id).with_for_update()
         )
+        if not locked:
+            return None
 
-    # None leaves membership alone; an empty list clears it. The distinction
-    # is deliberate, and collapsing the two would silently strip a zone's
-    # items on any metadata-only edit.
-    #
-    # A supplied list is the zone's **complete** membership, not a delta: it
-    # replaces every grant, across every database. That is what makes removal
-    # expressible at all, and the UI honours it by hydrating the full item set
-    # before it opens the editor. A client that PUT only the database it happens
-    # to be looking at would silently revoke the rest.
-    if item_ids is not None:
-        # One transaction: split across two autocommits, a failure after the
-        # delete leaves the zone granting nothing, and every user scoped to it
-        # loses catalog access with no error surfaced to the caller.
-        with write_transaction():
+        if "name" in updates and updates["name"] is not None:
+            # Fall back to the zone's *current* items. Zone names are unique per
+            # database, not globally; with `item_ids` None -- a metadata-only
+            # edit -- the check would find no databases to scope by and reject
+            # any name used anywhere, including ones `create_zone` accepts.
+            scope_ids = item_ids if item_ids is not None else _current_item_ids(zone_id)
+            if _zone_name_exists(
+                updates["name"], exclude_id=zone_id, item_ids=scope_ids
+            ):
+                raise ValueError(f"Zone with name {updates['name']!r} already exists")
+
+        fields = {
+            key: value
+            for key, value in updates.items()
+            if key in {"name", "description", "color", "owner_id"}
+        }
+        if fields:
+            store().query_write(
+                s.zone.update().where(s.zone.c.id == zone_id).values(**fields)
+            )
+
+        # None leaves membership alone; an empty list clears it. The distinction
+        # is deliberate, and collapsing the two would silently strip a zone's
+        # items on any metadata-only edit.
+        #
+        # A supplied list is the zone's **complete** membership, not a delta: it
+        # replaces every grant, across every database. That is what makes
+        # removal expressible at all, and the UI honours it by hydrating the full
+        # item set before it opens the editor. A client that PUT only the
+        # database it happens to be looking at would silently revoke the rest.
+        if item_ids is not None:
             store().query_write(
                 s.zone_target.delete().where(s.zone_target.c.zone_id == zone_id)
             )
             _link_items(zone_id, item_ids)
 
-    # Same convention as items: None leaves the members alone, a list replaces
-    # them all.
-    if member_ids is not None:
-        with write_transaction():
+        # Same convention as items: None leaves the members alone, a list
+        # replaces them all.
+        if member_ids is not None:
             _set_members(zone_id, member_ids)
 
     return get_zone_by_id(zone_id)

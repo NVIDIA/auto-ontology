@@ -374,3 +374,34 @@ def test_a_zone_owner_can_be_changed_and_cleared(catalog) -> None:
 
     cleared = update_zone(zone_id=zone["id"], updates={"owner_id": None}, item_ids=None)
     assert cleared["owner_id"] is None
+
+
+def test_a_failed_member_write_rolls_back_the_fields_and_items(
+    catalog, monkeypatch
+) -> None:
+    """One edit is one unit: a member failure must not leave grants changed."""
+    zone = create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db1"]],
+        owner_id="user-a",
+        member_ids=["user-2"],
+    )
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("member write failed")
+
+    monkeypatch.setattr("auto_ontology.dal.zones._set_members", fail)
+    with pytest.raises(RuntimeError):
+        update_zone(
+            zone_id=zone["id"],
+            updates={"owner_id": "user-b"},
+            item_ids=[catalog["db2"]],
+            member_ids=["group-1"],
+        )
+
+    after = get_zone_by_id(zone["id"])
+    assert after["owner_id"] == "user-a"
+    assert [item["id"] for item in after["items"]] == [catalog["db1"]]
+    assert after["members"] == ["user-2"]
