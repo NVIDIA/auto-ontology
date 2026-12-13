@@ -64,7 +64,7 @@ const JOIN_MODIFIERS = new Set(['inner', 'left', 'right', 'full', 'cross', 'natu
  */
 export const formatSql = (sql: string): string => {
 	// Dollar-quoted bodies (`$$` or `$tag$`) are whitespace-sensitive, and this does not tokenize them.
-	if (/\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u.test(sql)) return sql;
+	if (/\$(?:[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_\u0080-\u{10FFFF}]*)?\$/u.test(sql)) return sql;
 
 	const tokens = tokenizeSql(sql);
 	const significant: { token: SqlToken; spaced: boolean; newline: boolean }[] = [];

@@ -247,6 +247,10 @@ def update_custom_analysis(
     )
 
     with write_transaction():
+        # Re-checked in the transaction so a target deleted since the first check
+        # is refused (404) instead of being recreated by the catalog upsert.
+        if get_custom_analysis_by_id(analysis_id) is None:
+            return None
         # Detached inside the transaction so a failed save restores the old link.
         detach_existing_sql_edges(analysis_id)
         row = _persist_analysis_with_sql(analysis_node, sql, query_obj)
