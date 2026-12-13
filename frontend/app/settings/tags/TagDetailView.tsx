@@ -25,7 +25,7 @@ import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
 import { ConfirmModal } from '@/common/modal';
 import { SkeletonBlock, SkeletonTable } from '@/common/Skeleton';
-import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
+import { Table } from '@/common/Table';
 import { AUTO_GENERATED_LABEL, MAX_TAG_NAME_LENGTH } from '@/constants/tags';
 import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -47,6 +47,7 @@ import {
 	TAGS_PATH,
 } from './tags-path';
 import { initials } from '@/lib/initials';
+import { Hint } from '@/common/Hint';
 
 const TYPE_LABELS: Record<TagItemType, string> = {
 	[TagItemType.Term]: 'Term',
@@ -88,10 +89,12 @@ const TYPE_ICONS: Record<TagItemType, IconName> = {
 const TaggedByCell = ({ item }: { item: TagItem }) => {
 	if (item.rule != null) {
 		return (
-			<span className="flex min-w-0 items-center gap-1.5" title={item.rule.name}>
-				<Icon name={IconName.Lightning} className="h-6 w-6 shrink-0" />
-				<span className="min-w-0 truncate">{item.rule.name}</span>
-			</span>
+			<Hint text={item.rule.name}>
+				<span className="flex min-w-0 items-center gap-1.5">
+					<Icon name={IconName.Lightning} className="h-6 w-6 shrink-0" />
+					<span className="min-w-0 truncate">{item.rule.name}</span>
+				</span>
+			</Hint>
 		);
 	}
 
@@ -100,12 +103,14 @@ const TaggedByCell = ({ item }: { item: TagItem }) => {
 	const label = known ? name : AUTO_GENERATED_LABEL;
 
 	return (
-		<span className="flex min-w-0 items-center gap-2" title={label}>
-			<UserAvatar size="sm" image={item.tagged_by_user?.image} muted={!known}>
-				{initials(label)}
-			</UserAvatar>
-			<span className="min-w-0 truncate">{label}</span>
-		</span>
+		<Hint text={label}>
+			<span className="flex min-w-0 items-center gap-2">
+				<UserAvatar size="sm" image={item.tagged_by_user?.image} muted={!known}>
+					{initials(label)}
+				</UserAvatar>
+				<span className="min-w-0 truncate">{label}</span>
+			</span>
+		</Hint>
 	);
 };
 
@@ -117,13 +122,15 @@ const COLUMNS: TableColumn<TagItem>[] = [
 		nowrap: true,
 		// Icon only, as in the legacy list; the kind is still named for assistive tech.
 		cell: (item) => (
-			<span title={TYPE_LABELS[item.type]}>
-				<Icon
-					name={TYPE_ICONS[item.type]}
-					className="h-6 w-6 shrink-0 text-secondary [tr:hover_&]:text-action-text"
-				/>
-				<span className="sr-only">{TYPE_LABELS[item.type]}</span>
-			</span>
+			<Hint text={TYPE_LABELS[item.type]}>
+				<span>
+					<Icon
+						name={TYPE_ICONS[item.type]}
+						className="h-6 w-6 shrink-0 text-secondary [tr:hover_&]:text-action-text"
+					/>
+					<span className="sr-only">{TYPE_LABELS[item.type]}</span>
+				</span>
+			</Hint>
 		),
 	},
 	{
@@ -412,7 +419,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 		if (path != null) router.push(path);
 	};
 
-	useBreadcrumbTrail(tag == null ? [] : [{ label: tag.name }]);
+	useBreadcrumbTrail(tag == null ? [] : [{ label: tag.name, icon: 'tag' }]);
 
 	// Nothing to head the page with, so it gets its own screen rather than an
 	// error banner under a blank title. The action matters: the trail ends at
@@ -451,19 +458,21 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 						) : (
 							<>
 								{editing ? (
-									<TextInput
-										type="text"
-										aria-label="Tag name"
-										value={draftName}
-										maxLength={MAX_TAG_NAME_LENGTH}
-										disabled={saving}
-										onChange={(e) => {
-											setDraftName(e.target.value);
-											setSaveError(null);
-										}}
-									/>
+									<div className="settings-edit-field min-w-0">
+										<TextInput
+											type="text"
+											aria-label="Tag name"
+											value={draftName}
+											maxLength={MAX_TAG_NAME_LENGTH}
+											disabled={saving}
+											onChange={(e) => {
+												setDraftName(e.target.value);
+												setSaveError(null);
+											}}
+										/>
+									</div>
 								) : (
-									<h1 className="min-w-0 truncate text-xl leading-8 font-semibold text-heading">
+									<h1 className="min-w-0 truncate text-xl font-semibold text-heading">
 										{tag.name}
 									</h1>
 								)}
@@ -562,7 +571,6 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 							rows={visibleItems}
 							rowKey={(item) => `${item.type}:${item.id}`}
 							onRowClick={handleRowClick}
-							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 						/>
 					) : null}
 
@@ -598,7 +606,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 							icon={IconName.Tag}
 							title="Nothing is tagged with this tag"
 							description="Terms, tables, columns, column attributes and SQL attributes carrying this tag will be listed here."
-							className="rounded-lg border border-dashed border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+							className="rounded-lg border border-dashed border-divider bg-surface-default  "
 						/>
 					) : null}
 

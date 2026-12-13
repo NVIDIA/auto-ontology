@@ -5,6 +5,7 @@
 'use client';
 
 import { SettingsSection } from '@/components/settings/SettingsSection';
+import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { useEffect, useState } from 'react';
@@ -19,7 +20,7 @@ import { Icon, IconName } from '@/common/icons';
 import { Size, ButtonTheme } from '@/enums/button';
 import { InvitationStatus } from '@/enums/invitation';
 import { ToastVariant } from '@/enums/toast';
-import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
+import { Table } from '@/common/Table';
 import { ProductSpinner } from '@/common/Spinner';
 import { Toast } from '@/common/Toast';
 import { PopoverMenu } from '@/common/PopoverMenu';
@@ -223,7 +224,7 @@ export const UsersManager = () => {
 			width: 'w-px',
 			nowrap: true,
 			// Hugs its button: tighter side padding than the other columns.
-			headerClassName: 'px-2! text-right',
+			headerClassName: 'px-2!',
 			className: 'px-2!',
 			cell: (user) => {
 				const isAdmin = user.role === Role.Admin;
@@ -295,7 +296,16 @@ export const UsersManager = () => {
 			header: 'Status',
 			width: 'w-28',
 			nowrap: true,
-			cell: (invitation) => invitationStatusLabel[invitation.status],
+			cell: (invitation) =>
+				invitation.status === InvitationStatus.Expired ? (
+					// Greyed out, with an exclamation mark beside the word.
+					<span className="inline-flex items-center gap-1 text-secondary">
+						<Icon name={IconName.Exclamation} className="h-5 w-5 shrink-0" />
+						{invitationStatusLabel[invitation.status]}
+					</span>
+				) : (
+					invitationStatusLabel[invitation.status]
+				),
 		},
 		{
 			key: 'expires',
@@ -313,10 +323,7 @@ export const UsersManager = () => {
 			cell: (invitation) =>
 				invitation.url ? (
 					<div className="group flex min-w-0 items-center justify-between gap-1">
-						<code
-							className="min-w-0 flex-1 truncate font-mono text-xs"
-							title={invitation.url}
-						>
+						<code className="min-w-0 flex-1 truncate text-xs" title={invitation.url}>
 							{shortLink(invitation.url)}
 						</code>
 						<CopyButton text={invitation.url} className="shrink-0 opacity-100" />
@@ -331,7 +338,7 @@ export const UsersManager = () => {
 			width: 'w-px',
 			nowrap: true,
 			// Hugs its button: tighter side padding than the other columns.
-			headerClassName: 'px-2! text-right',
+			headerClassName: 'px-2!',
 			className: 'px-2!',
 			cell: (invitation) => (
 				<div className="flex justify-end">
@@ -367,18 +374,18 @@ export const UsersManager = () => {
 	// empty tables do not flash before the data replaces them.
 	if (loading) {
 		return (
-			<div className="flex h-full flex-col overflow-auto p-10">
-				<div className="mx-auto flex w-full max-w-[1200px] flex-1 items-center justify-center">
+			<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
+				<div className="flex w-full flex-1 items-center justify-center">
 					<ProductSpinner aria-label="Loading users" />
 				</div>
-			</div>
+			</main>
 		);
 	}
 
 	return (
-		<div className="h-full overflow-auto p-10">
-			<div className="mx-auto max-w-[1200px]">
-				<div className="mb-5">
+		<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
+			<div className="w-full">
+				<StickyPageHeader>
 					<div className="flex items-center gap-2">
 						<Icon
 							name={IconName.UserManagement}
@@ -388,7 +395,7 @@ export const UsersManager = () => {
 							Users
 						</Text>
 					</div>
-				</div>
+				</StickyPageHeader>
 
 				<div className="flex flex-col gap-5">
 					<SettingsSection
@@ -396,7 +403,6 @@ export const UsersManager = () => {
 						hint="Admins manage users; viewers can read the other pages and use chat."
 					>
 						<Table
-							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 							columns={columns}
 							rows={users}
 							rowKey={(user) => user.id}
@@ -426,7 +432,6 @@ export const UsersManager = () => {
 						}
 					>
 						<Table
-							containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 							columns={invitationColumns}
 							rows={invitations}
 							rowKey={(invitation) => invitation.id}
@@ -488,6 +493,6 @@ export const UsersManager = () => {
 				variant={ToastVariant.Error}
 				onClose={() => setError(null)}
 			/>
-		</div>
+		</main>
 	);
 };

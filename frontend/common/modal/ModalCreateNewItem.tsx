@@ -39,6 +39,15 @@ export type ModalCreateNewItemProps = {
 };
 
 /**
+ * The icon on the submit button: Save keeps the save icon, and a create button (Create, Add, Invite)
+ * shows the icon of what it creates, the pop-up's own `icon`.
+ */
+const submitIconFor = (label: string, icon?: IconName): IconName | undefined => {
+	if (label.startsWith('Save')) return IconName.Save;
+	return /^(Creat|Add|Invit)/.test(label) ? icon : undefined;
+};
+
+/**
  * The settings pop-up: a header (icon, title, close), a body on the grey
  * system background, and a footer with Cancel and the primary action.
  */
@@ -75,7 +84,7 @@ export const ModalCreateNewItem = ({
 			</Button>
 		</div>
 		<div className="flex-1 space-y-4 bg-surface-system p-5">{children}</div>
-		<div className="flex items-center justify-between gap-4 bg-surface-default px-4 py-3">
+		<div className="flex items-center justify-between gap-4 border-t border-divider bg-surface-default px-4 py-3">
 			{error ? (
 				<div role="alert" className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.StatusError} className="h-6 w-6 shrink-0" aria-hidden />
@@ -108,12 +117,18 @@ export const ModalCreateNewItem = ({
 					loading={submitting}
 					theme={ButtonTheme.Primary}
 					size={Size.REGULAR}
-					iconPosition={submitLabel.startsWith('Save') || submitting ? 'left' : undefined}
+					iconPosition={
+						submitIconFor(submitLabel, icon) || submitting ? 'left' : undefined
+					}
 				>
 					{submitting ? (
 						<Spinner />
-					) : submitLabel.startsWith('Save') ? (
-						<Icon name={IconName.Save} className="h-6 w-6" aria-hidden />
+					) : submitIconFor(submitLabel, icon) ? (
+						<Icon
+							name={submitIconFor(submitLabel, icon)!}
+							className="h-6 w-6"
+							aria-hidden
+						/>
 					) : null}
 					{submitLabel}
 				</Button>

@@ -2,11 +2,11 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { requireAdmin } from '@/auth/auth-guards';
+import { requireUser } from '@/auth/auth-guards';
 import { ProfileView } from './ProfileView';
 
 const ProfilePage = async () => {
-	await requireAdmin();
+	await requireUser();
 	return <ProfileView />;
 };
 

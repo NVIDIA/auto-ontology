@@ -7,7 +7,22 @@ import type { ConfettiParticle } from '@/types/confetti';
 const DEFAULT_DURATION_MS = 7000;
 const FADE_MS = 500;
 const DEFAULT_PARTICLE_COUNT = 500;
-const COLORS = ['#76b900', '#8ad21a', '#f9c846', '#ff6b6b', '#4dabf7', '#b197fc', '#ffffff'];
+// AO colors, read from the theme tokens at launch so the burst follows the chosen theme and mode.
+const COLOR_TOKENS = [
+	'--color-action',
+	'--color-action-dark-hover',
+	'--color-warning',
+	'--color-error',
+	'--color-obj-database',
+	'--color-obj-dashboard',
+	'--color-light',
+];
+const readColors = (): string[] => {
+	const style = getComputedStyle(document.documentElement);
+	return COLOR_TOKENS.map((token) => style.getPropertyValue(token).trim()).filter(
+		(value) => value !== '',
+	);
+};
 
 let active = false;
 
@@ -44,6 +59,7 @@ export const launchConfetti = ({
 
 	// Every piece has to be off the bottom before the burst ends: the slowest one
 	// starts at the latest delay and still covers the screen in what is left.
+	const colors = readColors();
 	const seconds = durationMs / 1000;
 	const maxDelay = seconds * 0.3;
 	const minFallSpeed = (height + 60) / (seconds - maxDelay - FADE_MS / 1000);
@@ -54,7 +70,7 @@ export const launchConfetti = ({
 		vx: (Math.random() - 0.5) * 120,
 		vy: Math.max(120, minFallSpeed) + Math.random() * 220,
 		size: 6 + Math.random() * 6,
-		color: COLORS[Math.floor(Math.random() * COLORS.length)],
+		color: colors[Math.floor(Math.random() * colors.length)],
 		rotation: Math.random() * Math.PI * 2,
 		spin: (Math.random() - 0.5) * 10,
 		wobble: Math.random() * Math.PI * 2,

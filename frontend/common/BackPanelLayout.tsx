@@ -34,7 +34,7 @@ const PanelCollapseToggle = ({
 		type="button"
 		onClick={onToggle}
 		aria-label={collapsed ? expandAriaLabel : collapseAriaLabel}
-		className="flex h-8 w-8 cursor-pointer items-center justify-center rounded text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text dark:text-[#f0f0f3] focus-visible:outline-none"
+		className="flex h-8 w-8 cursor-pointer items-center justify-center rounded text-body transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-none"
 	>
 		<Icon
 			name={collapsed ? IconName.CollapseRight : IconName.CollapseLeft}
@@ -59,9 +59,11 @@ export const BackPanelLayout = ({
 	const toggleCollapsed = useCallback(() => setCollapsed((c) => !c), []);
 
 	return (
-		<div className={`flex h-full w-full bg-surface-default dark:bg-[#0b0b0d] ${className}`}>
+		<div
+			className={`flex h-full w-full bg-surface-default dark:bg-surface-system ${className}`}
+		>
 			<aside
-				className={`flex h-full shrink-0 flex-col border-r border-zinc-200 bg-surface-default dark:border-zinc-800 dark:bg-zinc-950 ${collapsed ? collapsedWidthClass : expandedWidthClass}`}
+				className={`flex h-full shrink-0 flex-col border-r border-divider bg-surface-default ${collapsed ? collapsedWidthClass : expandedWidthClass}`}
 			>
 				{collapsed ? (
 					<div className="flex h-full w-8 min-w-[32px] flex-col items-center bg-transparent pt-1">
@@ -74,7 +76,7 @@ export const BackPanelLayout = ({
 					</div>
 				) : (
 					<div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-transparent">
-						<div className="flex h-6 shrink-0 items-center justify-end border-b border-zinc-200/80 px-1 dark:border-zinc-700">
+						<div className="flex h-6 shrink-0 items-center justify-end border-b border-divider px-1">
 							<PanelCollapseToggle
 								collapsed={false}
 								onToggle={toggleCollapsed}

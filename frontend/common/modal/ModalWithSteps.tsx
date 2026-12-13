@@ -136,7 +136,7 @@ export const ModalWithSteps = ({
 				{children}
 			</div>
 
-			<div className="flex min-h-[60px] items-center gap-3 rounded-b-xl bg-surface-default px-4 py-3">
+			<div className="flex min-h-[60px] items-center gap-3 rounded-b-xl border-t border-divider bg-surface-default px-4 py-3">
 				{alert != null && (
 					<p className="min-w-0 flex-1 rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 						{alert}

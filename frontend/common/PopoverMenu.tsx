@@ -53,9 +53,7 @@ export const PopoverMenu = ({ items, trigger, header, className = '' }: PopoverM
 		{({ close }) => (
 			<>
 				{header != null && (
-					<div className="mb-1 border-b border-zinc-100 pb-1 dark:border-zinc-800">
-						{header}
-					</div>
+					<div className="mb-1 border-b border-divider pb-1">{header}</div>
 				)}
 				{items.map((item) => (
 					<button

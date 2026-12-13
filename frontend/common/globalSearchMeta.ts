@@ -81,7 +81,7 @@ export const SEARCH_TYPE_ICON: Record<SearchObjectType, IconName> = {
 	[SearchObjectType.Term]: IconName.Terms,
 	[SearchObjectType.Attribute]: IconName.Attributes,
 	[SearchObjectType.SqlAttribute]: IconName.CodeBracket,
-	[SearchObjectType.Analysis]: IconName.ChartBar,
+	[SearchObjectType.Analysis]: IconName.Analyses,
 	[SearchObjectType.PqlAnalysis]: IconName.ChartLine,
 	[SearchObjectType.Db]: IconName.Database,
 	[SearchObjectType.Schema]: IconName.Schema,

@@ -15,7 +15,7 @@ import { fieldBorder } from './fieldStyles';
 
 /** A day as the form stores it: YYYY-MM-DD, with no time or zone. */
 const STORED = 'YYYY-MM-DD';
-const SHOWN = 'DD/MM/YYYY';
+const SHOWN = 'MMMM D, YYYY';
 const WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const YEAR_SPAN = 120;
@@ -330,7 +330,7 @@ export const DatePicker = ({
 	disabled = false,
 	error = false,
 	'aria-describedby': describedBy,
-	placeholder = SHOWN,
+	placeholder = 'Select a date',
 }: DatePickerProps) => {
 	const day = parse(value);
 	return (
