@@ -22,7 +22,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import select, text  # noqa: E402
+from sqlalchemy import func, select, text  # noqa: E402
 
 from auto_ontology.dal import connections as conn  # noqa: E402
 from auto_ontology.dal import custom_analyses as ca  # noqa: E402
@@ -278,44 +278,54 @@ def test_a_failed_save_restores_the_detached_sql_link(world) -> None:
 
 
 def test_a_second_save_waits_for_the_first_to_finish(world) -> None:
-    """Two saves of one analysis serialize on its row lock."""
-    analysis = world.analysis("revenue", sql="SELECT 1")
+    """Two saves of one analysis serialize on its row lock.
+
+    The analysis has no SQL link yet, so there is no link row for the second
+    save's ``DELETE`` to wait on: only the analysis row lock can block it.
+    """
+    analysis = world.analysis("revenue")
     first_holds_lock = threading.Event()
     release_first = threading.Event()
+    second_started = threading.Event()
     second_done = threading.Event()
+
+    pids: dict[str, int] = {}
+
+    def backend_pid() -> int:
+        return store().query_read(select(func.pg_backend_pid().label("pid")))[0]["pid"]
 
     def first() -> None:
         with write_transaction():
+            pids["first"] = backend_pid()
             ca.detach_existing_sql_edges(analysis)
             first_holds_lock.set()
             release_first.wait(timeout=10)
 
     def second() -> None:
         with write_transaction():
+            pids["second"] = backend_pid()
+            second_started.set()
             ca.detach_existing_sql_edges(analysis)
         second_done.set()
 
-    def second_is_blocked_in_postgres() -> bool:
+    def first_blocks_second() -> bool:
         with get_engine().connect() as connection:
-            waiting = connection.execute(
-                text(
-                    "SELECT count(*) FROM pg_stat_activity "
-                    "WHERE datname = current_database() "
-                    "AND wait_event_type = 'Lock' AND query ILIKE '%FOR UPDATE%'"
-                )
+            blockers = connection.execute(
+                text("SELECT pg_blocking_pids(:pid)"), {"pid": pids["second"]}
             ).scalar_one()
-        return waiting > 0
+        return pids["first"] in blockers
 
     t1 = threading.Thread(target=first)
     t2 = threading.Thread(target=second)
     t1.start()
     assert first_holds_lock.wait(timeout=10)
     t2.start()
+    assert second_started.wait(timeout=10)
     try:
-        # Postgres itself reports the second save waiting on a lock, rather than
-        # the test inferring it from the thread not having finished yet.
+        # Postgres itself reports the first save's backend as blocking the second
+        # save's backend, rather than the test inferring it from timing.
         deadline = time.monotonic() + 10
-        while not second_is_blocked_in_postgres():
+        while not first_blocks_second():
             assert time.monotonic() < deadline, "second save never blocked on the lock"
             assert not second_done.is_set(), "second save finished without blocking"
             time.sleep(0.05)
