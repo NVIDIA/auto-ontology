@@ -242,6 +242,41 @@ def test_get_tables_marks_views(monkeypatch) -> None:
     }
 
 
+@pytest.mark.parametrize("permanent", [False, True], ids=["temp-only", "same-name"])
+@pytest.mark.parametrize("flag", [True, "TRUE"], ids=["bool", "string"])
+def test_temporary_views_do_not_enter_the_schema_inventory(
+    permanent: bool, flag: bool | str
+) -> None:
+    db = _database()
+    tables = [("", "orders", flag)]
+    if permanent:
+        tables.append(("raw", "orders", False))
+    issued = _stub_execute(
+        db,
+        {
+            "SHOW DATABASES": pd.DataFrame({"namespace": ["raw"]}),
+            "SHOW TABLES": pd.DataFrame(
+                tables, columns=["namespace", "tableName", "isTemporary"]
+            ),
+            "SHOW VIEWS": pd.DataFrame(
+                {"namespace": [""], "viewName": ["orders"], "istemporary": [flag]}
+            ),
+            "DESCRIBE TABLE": DESCRIBED if permanent else pd.DataFrame(),
+        },
+    )
+
+    data = data_for_populate_tabular(db)
+
+    assert data["tables"]["table_name"].tolist() == (["orders"] if permanent else [])
+    assert data["tables"]["table_type"].tolist() == (
+        ["BASE TABLE"] if permanent else []
+    )
+    assert data["views"].empty
+    assert not data["unreadable_tables"]
+    assert data["confirmed_empty"] is not permanent
+    assert sum(sql.startswith("DESCRIBE TABLE") for sql in issued) == int(permanent)
+
+
 def _stub_with_failing_describe(db: KyuubiDatabase, failing: set[str]) -> list[str]:
     """Stub execute() so DESCRIBE raises for the named tables."""
     issued: list[str] = []
@@ -263,36 +298,39 @@ def _stub_with_failing_describe(db: KyuubiDatabase, failing: set[str]) -> list[s
     return issued
 
 
-def test_undescribable_table_is_dropped_from_tables_too() -> None:
-    """A table with no columns must not be advertised in the tables frame.
-
-    Ingestion groups columns by the schemas found in the tables frame, so a
-    schema listing a table it has no columns for reaches the graph writer with
-    an empty column set and aborts the entire run.
-    """
+def test_one_undescribable_table_makes_the_refresh_incomplete() -> None:
     db = _database()
     _stub_with_failing_describe(db, {"table_creation_locks"})
 
-    tables = db.get_tables()
-    columns = db.get_columns()
-
-    assert set(zip(tables["table_schema"], tables["table_name"])) == {("kpi", "events")}
-    assert set(tables["table_schema"]) == set(columns["table_schema"])
-    assert "system" not in set(tables["table_schema"])
+    data = data_for_populate_tabular(db)
+    assert data["unreadable_tables"] == {("system", "table_creation_locks")}
+    assert data["tables"]["table_name"].tolist() == ["events"]
+    assert not data["confirmed_empty"]
 
 
-def test_describing_nothing_at_all_raises_instead_of_emptying_the_catalog() -> None:
-    """Dropping one unreadable table is a skip; dropping every one is a failure.
+def test_explicitly_excluded_undescribable_table_does_not_fail_refresh() -> None:
+    db = _database()
+    _stub_with_failing_describe(db, {"table_creation_locks"})
+    db.table_filter = from_connection({"table_deny_regex": "^table_creation_locks$"})
 
-    A dead session or a revoked catalog grant fails every DESCRIBE alike. Silently
-    dropping the lot yields an empty catalog that is indistinguishable from a
-    database with nothing in it.
-    """
+    data = data_for_populate_tabular(db)
+
+    assert data["tables"]["table_name"].tolist() == ["events"]
+    assert data["columns"]["table_name"].tolist() == ["events"]
+    assert not data["unreadable_tables"]
+
+
+def test_describing_nothing_at_all_is_not_confirmed_empty() -> None:
     db = _database()
     _stub_with_failing_describe(db, {"events", "table_creation_locks"})
 
-    with pytest.raises(IncompleteCatalogExtractionError, match="could not describe"):
-        db.get_tables()
+    data = data_for_populate_tabular(db)
+    assert data["tables"].empty
+    assert data["unreadable_tables"] == {
+        ("kpi", "events"),
+        ("system", "table_creation_locks"),
+    }
+    assert not data["confirmed_empty"]
 
 
 def test_failed_table_listing_cannot_confirm_empty(
@@ -314,25 +352,146 @@ def test_failed_table_listing_cannot_confirm_empty(
         data_for_populate_tabular(db)
 
 
+@pytest.mark.parametrize(
+    ("schemas", "listing", "match"),
+    [
+        ([None], {"tableName": ["events"]}, "invalid schema listing"),
+        ({"unexpected": ["raw"]}, {"tableName": ["events"]}, "invalid schema listing"),
+        (
+            ["raw"],
+            {"tableName": ["events", None]},
+            "invalid table listing for schema 'raw'",
+        ),
+        (["raw"], {"tableName": [" "]}, "invalid table listing for schema 'raw'"),
+        (
+            ["raw"],
+            {"namespace": ["raw"], "isTemporary": [False]},
+            "invalid table listing for schema 'raw'",
+        ),
+    ],
+    ids=[
+        "null-schema",
+        "no-schema-name-column",
+        "null-table",
+        "blank-table",
+        "no-table-name-column",
+    ],
+)
+def test_unnamed_relation_in_listing_fails_before_any_describe(
+    monkeypatch: pytest.MonkeyPatch,
+    schemas: list[str | None] | dict[str, list[str]],
+    listing: dict[str, list[object]],
+    match: str,
+) -> None:
+    db = _database()
+    db._schema_filter = {"raw"}
+    issued: list[str] = []
+
+    def execute(sql: str) -> pd.DataFrame:
+        issued.append(sql)
+        if sql.startswith("SHOW DATABASES"):
+            return pd.DataFrame(
+                schemas if isinstance(schemas, dict) else {"namespace": schemas}
+            )
+        if sql.startswith("SHOW TABLES"):
+            return pd.DataFrame(listing)
+        if sql.startswith("SHOW VIEWS"):
+            return pd.DataFrame()
+        return DESCRIBED
+
+    monkeypatch.setattr(db, "execute", execute)
+
+    with pytest.raises(IncompleteCatalogExtractionError, match=match):
+        data_for_populate_tabular(db)
+    assert not any(sql.startswith("DESCRIBE") for sql in issued)
+
+
+@pytest.mark.parametrize(
+    ("schemas", "tables", "confirmed_empty"),
+    [
+        (pd.DataFrame(columns=["namespace"]), None, True),
+        (pd.DataFrame({"namespace": ["raw"]}), "ok", True),
+        (pd.DataFrame(), None, False),
+        (pd.DataFrame(columns=["unexpected"]), None, False),
+        (pd.DataFrame({"namespace": ["raw"]}), pd.DataFrame(), False),
+        (
+            pd.DataFrame({"namespace": ["raw"]}),
+            pd.DataFrame(columns=["namespace", "isTemporary"]),
+            False,
+        ),
+    ],
+    ids=[
+        "no-schemas",
+        "no-tables",
+        "schemas-without-columns",
+        "schemas-with-wrong-columns",
+        "tables-without-columns",
+        "tables-with-wrong-columns",
+    ],
+)
+def test_only_a_well_formed_empty_listing_confirms_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    schemas: pd.DataFrame,
+    tables: pd.DataFrame | str | None,
+    confirmed_empty: bool,
+) -> None:
+    db = _database()
+    db._schema_filter = {"raw"}
+    tables_frame = (
+        pd.DataFrame(columns=["namespace", "tableName", "isTemporary"])
+        if isinstance(tables, str)
+        else tables
+    )
+
+    def execute(sql: str) -> pd.DataFrame:
+        if sql.startswith("SHOW DATABASES"):
+            return schemas
+        if sql.startswith("SHOW TABLES"):
+            assert tables_frame is not None
+            return tables_frame
+        return pd.DataFrame()
+
+    monkeypatch.setattr(db, "execute", execute)
+
+    if confirmed_empty:
+        assert data_for_populate_tabular(db)["confirmed_empty"]
+    else:
+        with pytest.raises(IncompleteCatalogExtractionError, match="invalid"):
+            data_for_populate_tabular(db)
+
+
+def test_table_name_column_is_matched_case_insensitively(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _database()
+    monkeypatch.setattr(
+        db,
+        "execute",
+        lambda _sql: pd.DataFrame(
+            {"namespace": ["raw"], "tablename": ["events"], "istemporary": [False]}
+        ),
+    )
+
+    assert db._table_names("raw") == ["events"]
+
+
 def test_undescribable_in_scope_table_cannot_confirm_empty() -> None:
     db = _database()
     _stub_with_failing_describe(db, {"table_creation_locks"})
     db.table_filter = from_connection({"table_allow_regex": "^table_creation_locks$"})
 
-    with pytest.raises(IncompleteCatalogExtractionError, match="could not describe"):
-        data_for_populate_tabular(db)
+    data = data_for_populate_tabular(db)
+    assert data["tables"].empty
+    assert data["unreadable_tables"] == {("system", "table_creation_locks")}
+    assert not data["confirmed_empty"]
 
 
-def test_every_reported_schema_has_columns() -> None:
-    """The invariant nemo's schemas_parser relies on, stated directly."""
+def test_explicit_filter_can_confirm_empty_even_if_describes_would_fail() -> None:
     db = _database()
-    _stub_with_failing_describe(db, {"table_creation_locks"})
+    _stub_with_failing_describe(db, {"events", "table_creation_locks"})
+    db.table_filter = from_connection({"table_deny_regex": ".*"})
 
-    tables = db.get_tables()
-    columns = db.get_columns()
-
-    for schema in set(tables["table_schema"]):
-        assert not columns[columns["table_schema"] == schema].empty
+    assert data_for_populate_tabular(db)["confirmed_empty"]
 
 
 def test_introspection_is_cached_across_getters() -> None:
@@ -393,7 +552,7 @@ def test_get_columns_stops_at_the_metadata_section() -> None:
 def test_introspection_returns_typed_empty_frames() -> None:
     """Empty results still need their columns, or ingestion raises on access."""
     db = _database()
-    _stub_execute(db, {"SHOW DATABASES": pd.DataFrame()})
+    _stub_execute(db, {"SHOW DATABASES": pd.DataFrame(columns=["namespace"])})
 
     assert list(db.get_columns().columns) == [
         "table_schema",

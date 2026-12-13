@@ -58,8 +58,10 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
 
-from auto_ontology.catalog.extract import IncompleteCatalogExtractionError
-from auto_ontology.catalog.table_filter import TableFilter
+from auto_ontology.catalog.extract import (
+    IncompleteCatalogExtractionError,
+    is_missing_name,
+)
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 from auto_ontology.connectors.db_errors import is_session_lost
 
@@ -183,6 +185,17 @@ def _is_true(value: str | None, default: bool = False) -> bool:
     if value is None:
         return default
     return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _without_temporary_views(frame: pd.DataFrame) -> pd.DataFrame:
+    """Spark includes session views in schema-scoped SHOW TABLES and SHOW VIEWS."""
+    flag = next(
+        (name for name in frame.columns if str(name).lower() == "istemporary"), None
+    )
+    if flag is None or frame.empty:
+        return frame
+    temporary = frame[flag].map(lambda value: _is_true(str(value)))
+    return frame.loc[~temporary]
 
 
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
@@ -340,7 +353,13 @@ class KyuubiDatabase(SQLDatabase):
         self._ca_pem: str | None = None
         self._ca_pem_is_temporary = False
         self._introspection: (
-            tuple[pd.DataFrame, pd.DataFrame, dict[str, set[str]]] | None
+            tuple[
+                pd.DataFrame,
+                pd.DataFrame,
+                dict[str, set[str]],
+                frozenset[tuple[str, str]],
+            ]
+            | None
         ) = None
 
     # ------------------------------------------------------------------
@@ -811,9 +830,22 @@ class KyuubiDatabase(SQLDatabase):
         credentials, the TLS chain, and the engine all work.
         """
         frame = self.execute(f"SHOW DATABASES IN {_quoted_identifier(self._catalog)}")
-        if frame.empty:
-            return []
-        return [str(name) for name in frame.iloc[:, 0].tolist()]
+        # Spark 3 names the column namespace; Spark 2 named it databaseName.
+        # Checked before emptiness: only a well-formed listing confirms no schemas.
+        column = next(
+            (
+                name
+                for name in frame.columns
+                if str(name).lower() in {"namespace", "databasename"}
+            ),
+            None,
+        )
+        names = [] if column is None else frame[column].tolist()
+        if column is None or any(is_missing_name(name) for name in names):
+            raise IncompleteCatalogExtractionError(
+                f"Kyuubi returned an invalid schema listing for {self._catalog!r}."
+            )
+        return [str(name) for name in names]
 
     def _ingested_schemas(self) -> list[str]:
         return [s for s in self.get_schemas() if self._keep_schema(s)]
@@ -826,11 +858,19 @@ class KyuubiDatabase(SQLDatabase):
             raise IncompleteCatalogExtractionError(
                 f"Kyuubi could not list relations in schema {schema!r}."
             ) from exc
-        if frame.empty:
-            return []
-        # SHOW TABLES yields (namespace, tableName, isTemporary).
-        column = "tableName" if "tableName" in frame.columns else frame.columns[1]
-        return [str(name) for name in frame[column].tolist()]
+        # SHOW TABLES yields (namespace, tableName, isTemporary). Positional
+        # fallback is unsafe: without tableName, column 1 is isTemporary. Checked
+        # before emptiness: only a well-formed listing confirms no tables.
+        column = next(
+            (name for name in frame.columns if str(name).lower() == "tablename"), None
+        )
+        frame = _without_temporary_views(frame)
+        names = [] if column is None else frame[column].tolist()
+        if column is None or any(is_missing_name(name) for name in names):
+            raise IncompleteCatalogExtractionError(
+                f"Kyuubi returned an invalid table listing for schema {schema!r}."
+            )
+        return [str(name) for name in names]
 
     def _view_names(self, schema: str) -> set[str]:
         try:
@@ -839,35 +879,24 @@ class KyuubiDatabase(SQLDatabase):
             # Not every catalog implements SHOW VIEWS; absence is not an error.
             logger.debug("SHOW VIEWS unsupported in %s", schema, exc_info=True)
             return set()
+        frame = _without_temporary_views(frame)
         if frame.empty:
             return set()
         column = "viewName" if "viewName" in frame.columns else frame.columns[1]
         return {str(name) for name in frame[column].tolist()}
 
-    def _introspect(self) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, set[str]]]:
+    def _introspect(
+        self,
+    ) -> tuple[
+        pd.DataFrame, pd.DataFrame, dict[str, set[str]], frozenset[tuple[str, str]]
+    ]:
         """Describe every ingested table once, returning the tables and columns.
 
-        Tables that cannot be described are dropped from *both* frames rather
-        than reported without columns. Ingestion groups columns by the schemas it
-        finds in the tables frame, so a schema whose tables all fail to describe
-        would otherwise reach the graph writer with an empty column set and
-        abort the whole run -- one unreadable table taking every other schema
-        down with it. ``nvdp.system.table_creation_locks`` does exactly that:
-        it is listed by ``SHOW TABLES`` but ``DESCRIBE`` returns Nessie 403.
+        Report failed descriptions separately so reconciliation can keep the
+        previously stored metadata for those relations.
 
-        This is the same contract
-        :func:`auto_ontology.catalog.extract._validate_relation_column_coverage` enforces
-        for every connector: never report a relation you have no columns for.
-        Dropping is right for *one* unreadable table, but it cannot be right for
-        all of them -- a dead session or a revoked catalog grant fails every
-        ``DESCRIBE`` alike, and silently dropping the lot yields an empty catalog
-        that looks exactly like a database with nothing in it. If tables were
-        listed in the filtered scope and not one could be described, fail the
-        refresh instead of reporting an empty catalog.
-
-        Results are cached for the connector's lifetime: introspection is a read
-        of slow-moving metadata, and each DESCRIBE is a separate Spark round
-        trip.
+        Cache the sweep across the getters for one extraction, since each
+        DESCRIBE is a separate Spark round trip.
         """
         with self._lock:
             if self._introspection is not None:
@@ -910,29 +939,6 @@ class KyuubiDatabase(SQLDatabase):
                         )
                 views_by_schema[schema] = kept_views
 
-            if skipped:
-                scope = self.table_filter or TableFilter()
-                if not any(scope.keep(row["table_name"]) for row in table_rows):
-                    missing = [
-                        f"{schema}.{table}"
-                        for schema, table in skipped
-                        if scope.keep(table)
-                    ]
-                    if missing:
-                        suffix = (
-                            f" (+{len(missing) - 10} more)" if len(missing) > 10 else ""
-                        )
-                        raise IncompleteCatalogExtractionError(
-                            f"Kyuubi listed {len(missing)} relation(s) in scope and "
-                            f"could not describe any of them: {', '.join(missing[:10])}"
-                            f"{suffix}."
-                        )
-                logger.warning(
-                    "Skipped %d Kyuubi table(s) whose columns could not be read: %s",
-                    len(skipped),
-                    ", ".join(f"{schema}.{table}" for schema, table in skipped),
-                )
-
             tables = (
                 pd.DataFrame(table_rows)
                 if table_rows
@@ -943,11 +949,20 @@ class KyuubiDatabase(SQLDatabase):
                 if column_rows
                 else pd.DataFrame(columns=_COLUMN_SCHEMA)
             )
-            self._introspection = (tables, columns_frame, views_by_schema)
+            self._introspection = (
+                tables,
+                columns_frame,
+                views_by_schema,
+                frozenset(skipped),
+            )
             return self._introspection
 
     def get_tables(self) -> pd.DataFrame:
-        return self._introspect()[0].copy()
+        # Extraction starts here. Scheduled ingestion reuses connectors, so
+        # a previous sweep must not mask current deletions or read failures.
+        with self._lock:
+            self._introspection = None
+            return self._introspect()[0].copy()
 
     def _describe(self, schema: str, table: str) -> list[tuple[str, str]]:
         """Return ``(column_name, data_type)`` pairs for one table.
@@ -959,12 +974,12 @@ class KyuubiDatabase(SQLDatabase):
             frame = self.execute(
                 f"DESCRIBE TABLE {_qualified(self._catalog, schema, table)}"
             )
-        except Exception as exc:  # noqa: BLE001 - one bad table must not stop the sweep
+        except Exception as exc:  # noqa: BLE001 - inventory the unreadable tables
             # Kyuubi wraps the whole Spark/Nessie stack trace in the message, so
             # log the first line at warning and keep the rest for debug.
             reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
             logger.warning(
-                "Cannot describe Kyuubi table %s.%s, skipping it: %s",
+                "Cannot describe Kyuubi table %s.%s: %s",
                 schema,
                 table,
                 reason[:300],
@@ -989,10 +1004,11 @@ class KyuubiDatabase(SQLDatabase):
     def get_columns(self) -> pd.DataFrame:
         return self._introspect()[1].copy()
 
+    def get_unreadable_relations(self) -> frozenset[tuple[str, str]]:
+        return self._introspect()[3]
+
     def get_views(self) -> pd.DataFrame:
-        # Only views that survived introspection: one the connector could not
-        # describe is not reported as a table either, so listing it here would
-        # reintroduce the mismatch that aborts ingestion.
+        # Use the same inventory as get_tables() and get_columns().
         views_by_schema = self._introspect()[2]
         rows: list[dict[str, str]] = []
         for schema, views in views_by_schema.items():

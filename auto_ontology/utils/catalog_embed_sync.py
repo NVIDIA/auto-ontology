@@ -67,6 +67,7 @@ from auto_ontology.dal.catalog_refreshes import (
     confirmed_empty_catalog,
     ensure_lock_held,
     lock_refresh,
+    unreadable_catalog_relations,
 )
 from auto_ontology.dal.datasources import fetch_tables_and_columns_by_database
 from auto_ontology.utils.embedding import (
@@ -220,14 +221,36 @@ def sync_catalog_embeddings(
     an ordinary ingest finishes with those rows still to do -- the next one picks
     them up. With *strict*, that is an :class:`IncompleteSyncError` instead, for a
     caller that reports completion (the rebuild command): written rows alone say
-    nothing about the ones that were not.
+    nothing about the ones that were not. Even without *strict*, an unfinished
+    publication that blocks empty-catalog cleanup raises ``IncompleteSyncError``.
     """
     try:
         with lock_refresh(database_name) as lock:
             tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
+            publication, pending = catalog_publication_state(database_name)
+            if pending:
+                # For an empty catalog, returning zero would be indistinguishable
+                # from having successfully removed the previous catalog's vectors.
+                empty_catalog = tables_df.empty and columns_df.empty
+                return _defer_sync(
+                    database_name,
+                    "unfinished catalog refresh",
+                    strict or empty_catalog,
+                    0,
+                )
+            ensure_lock_held(lock, database_name)
             if tables_df.empty:
                 # An empty read by itself is not permission to delete vectors.
-                if not strict and confirmed_empty_catalog(database_name):
+                # A published partial refresh with no stored tables has only
+                # new unreadable relations; there are no old survivors to keep.
+                if (
+                    columns_df.empty
+                    and not strict
+                    and (
+                        unreadable_catalog_relations(database_name)
+                        or confirmed_empty_catalog(database_name)
+                    )
+                ):
                     vdb = get_data_vdb()
                     stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
                     if stored:
@@ -256,14 +279,6 @@ def sync_catalog_embeddings(
                     strict,
                 )
 
-            publication, pending = catalog_publication_state(database_name)
-            if pending:
-                return _defer_sync(
-                    database_name, "unfinished catalog refresh", strict, 0
-                )
-            # A lost session could otherwise pair an old catalog read with a
-            # new receipt. Check before trusting that pair beyond this lock.
-            ensure_lock_held(lock, database_name)
             built = (
                 CatalogEmbeddingRowsOp(database_name=database_name)
                 .process((tables_df, columns_df))

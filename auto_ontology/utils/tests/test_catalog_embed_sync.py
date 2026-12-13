@@ -139,6 +139,7 @@ def publication(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         mod, "catalog_publication_state", lambda db: (current.revision, current.pending)
     )
     monkeypatch.setattr(mod, "confirmed_empty_catalog", lambda db: False)
+    monkeypatch.setattr(mod, "unreadable_catalog_relations", lambda db: frozenset())
     return current
 
 
@@ -160,6 +161,25 @@ def _params() -> Any:
 
 def _use(monkeypatch: pytest.MonkeyPatch, vdb: _Vdb) -> None:
     monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: vdb)
+
+
+def test_partial_refresh_re_embeds_unreadable_tables_from_the_stored_catalog(
+    monkeypatch: pytest.MonkeyPatch, catalog: dict[str, list]
+) -> None:
+    _embed_everything(monkeypatch)
+    monkeypatch.setattr(
+        mod, "unreadable_catalog_relations", lambda _: frozenset({("s", "b")})
+    )
+    stale = {
+        node: [(text, "embed-v0", row) for text, _, row in rows]
+        for node, rows in catalog.items()
+    }
+    vdb = _Vdb({**stale, "gone": [("text", MODEL, "row-gone")]})
+    _use(monkeypatch, vdb)
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 4
+    assert set(vdb.written) == {"t1", "c1", "t2", "c2"}
+    assert vdb.deleted == [["gone"]]
 
 
 def _embed_everything(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -306,6 +326,29 @@ def test_sync_does_not_plan_deletions_from_an_unfinished_catalog(
     with pytest.raises(mod.IncompleteSyncError, match="unfinished catalog") as error:
         mod.sync_catalog_embeddings("db", _params(), strict=True)
     assert error.value.retryable
+
+
+def test_empty_cleanup_waits_for_publication_and_reports_the_deferral(
+    monkeypatch: pytest.MonkeyPatch, publication: SimpleNamespace
+) -> None:
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda db: (pd.DataFrame(), pd.DataFrame()),
+    )
+    monkeypatch.setattr(mod, "confirmed_empty_catalog", lambda db: True)
+    vdb = _Vdb({"removed-table": [("old table", MODEL, "row-1")]})
+    _use(monkeypatch, vdb)
+    publication.pending = True
+
+    with pytest.raises(mod.IncompleteSyncError, match="unfinished catalog") as error:
+        mod.sync_catalog_embeddings("db", _params())
+    assert error.value.retryable
+    assert not vdb.superseded
+
+    publication.pending = False
+    assert mod.sync_catalog_embeddings("db", _params()) == 0
+    assert vdb.superseded == [{"removed-table": ["row-1"]}]
 
 
 def test_sync_cannot_report_empty_cleanup_when_the_source_lock_is_busy(

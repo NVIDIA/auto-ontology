@@ -524,3 +524,19 @@ def confirmed_empty_catalog(database_name: str) -> bool:
         select((latest_empty.is_(True) & ~has_tables).label("confirmed"))
     )
     return row["confirmed"]
+
+
+def unreadable_catalog_relations(database_name: str) -> frozenset[tuple[str, str]]:
+    """Relations listed as unreadable by the most recent catalog publication."""
+    rows = store().query_read(
+        select(_refresh.c.report["unreadable_tables"].label("unreadable_tables"))
+        .where(_refresh.c.database_name == database_name)
+        .order_by(_refresh.c.id.desc())
+        .limit(1)
+    )
+    if not rows:
+        return frozenset()
+    return frozenset(
+        (relation["schema"], relation["table"])
+        for relation in (rows[0]["unreadable_tables"] or ())
+    )

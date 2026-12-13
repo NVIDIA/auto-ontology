@@ -27,6 +27,7 @@ def _connector(tables: list[dict], columns: list[dict], **kwargs) -> SimpleNames
         get_queries=lambda: pd.DataFrame(),
         get_pks=lambda: pd.DataFrame(),
         get_fks=lambda: pd.DataFrame(),
+        get_unreadable_relations=frozenset,
         **kwargs,
     )
 

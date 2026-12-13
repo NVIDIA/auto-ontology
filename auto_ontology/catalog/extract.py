@@ -23,7 +23,41 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 
 class IncompleteCatalogExtractionError(RuntimeError):
-    """Raised when listed relations do not have a complete column inventory."""
+    """Raised when the inventory is not safe to reconcile."""
+
+
+type RelationNames = frozenset[tuple[str, str]]
+
+
+def is_missing_name(value: object) -> bool:
+    """Whether a listed identifier is NULL or blank."""
+    return bool(pd.isna(value)) or not str(value).strip()
+
+
+def _validate_relation_names(
+    tables: "pd.DataFrame | None", unreadable: RelationNames
+) -> None:
+    """Reject relations a listing reported without a schema or table name.
+
+    Reconciliation matches stored relations by name, so an unnamed relation
+    makes every stored table it should have matched look dropped. Run before
+    the table filter, which would otherwise discard an unnamed row and let the
+    rest of the listing pass as complete.
+    """
+    listed: list[tuple[object, object]] = []
+    if tables is not None and not tables.empty:
+        if not {"table_schema", "table_name"} <= set(tables.columns):
+            raise IncompleteCatalogExtractionError(
+                "Catalog extraction listed relations without schema and table names."
+            )
+        listed = list(zip(tables["table_schema"], tables["table_name"]))
+    if any(
+        is_missing_name(schema) or is_missing_name(name)
+        for schema, name in [*listed, *unreadable]
+    ):
+        raise IncompleteCatalogExtractionError(
+            "Catalog extraction listed a relation without a schema or table name."
+        )
 
 
 def _relation_keys(frame: "pd.DataFrame | None") -> set[tuple[str, str]]:
@@ -43,22 +77,11 @@ def _relation_keys(frame: "pd.DataFrame | None") -> set[tuple[str, str]]:
 def _validate_relation_column_coverage(
     tables: "pd.DataFrame | None", columns: "pd.DataFrame | None"
 ) -> None:
-    """Fail closed when a connector lists relations it could not describe.
+    """Reject a filtered table listing without complete column coverage.
 
-    The contract every connector owes this function: **never report a relation
-    in ``get_tables()``/``get_views()`` that ``get_columns()`` has no rows for.**
-    A table map with zero columns is what a partial extraction looks like from
-    here, and it is indistinguishable from a complete one — the catalog lands,
-    retrieval offers the table, and every generated query against it fails.
-
-    Meeting the contract is the connector's job, not this function's, because
-    only the connector knows whether one relation failed or the whole scope did.
-    :meth:`auto_ontology.connectors.kyuubi.KyuubiDatabase._introspect` and
-    :meth:`auto_ontology.connectors.databricks.DatabricksDatabase._describe_pass` both drop
-    a relation they cannot describe from *both* frames, and both raise when the
-    failure is scope-wide rather than per-relation. This is the backstop for a
-    connector that gets that wrong: it turns a silently incomplete catalog into
-    a loud failure before anything is written.
+    A connector must not silently omit an in-scope relation from both frames
+    after a read failure. This backstop only sees the inventory it receives,
+    so a relation omitted from both frames would look like a confirmed drop.
     """
     listed = _relation_keys(tables)
     if not listed:
@@ -77,7 +100,17 @@ def _validate_relation_column_coverage(
     )
 
 
-def create_dataframe(connector: "SQLDatabase"):
+def create_dataframe(
+    connector: "SQLDatabase",
+) -> tuple[
+    pd.DataFrame | None,
+    pd.DataFrame | None,
+    pd.DataFrame | None,
+    pd.DataFrame,
+    pd.DataFrame,
+    pd.DataFrame,
+    RelationNames,
+]:
     """Extract raw schema DataFrames from any SQLDatabase connector.
 
     The connector's optional ``table_filter`` (set from the connection's
@@ -92,22 +125,23 @@ def create_dataframe(connector: "SQLDatabase"):
     queries = connector.get_queries()
     pks = connector.get_pks()
     fks = connector.get_fks()
-    tables, columns, views = table_filter.apply(
-        tables,
-        columns,
-        views,
-        getattr(connector, "table_filter", None) or table_filter.TableFilter(),
-    )
+    listed_unreadable = connector.get_unreadable_relations()
+    _validate_relation_names(tables, listed_unreadable)
+    scope = getattr(connector, "table_filter", None) or table_filter.TableFilter()
+    tables, columns, views = table_filter.apply(tables, columns, views, scope)
     _validate_relation_column_coverage(tables, columns)
-    return tables, columns, views, queries, pks, fks
+    unreadable = frozenset(
+        (schema, name) for schema, name in listed_unreadable if scope.keep(name)
+    )
+    return tables, columns, views, queries, pks, fks, unreadable
 
 
 def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
     """Build the ``data`` dict ``populate_tabular_data()`` expects."""
-    tables, columns, views, queries, pks, fks = create_dataframe(connector)
+    tables, columns, views, queries, pks, fks, unreadable = create_dataframe(connector)
     # Check before normalization, which supplies an empty frame even when
     # there was no response. Every relation frame must confirm an empty scope.
-    confirmed_empty = all(
+    confirmed_empty = not unreadable and all(
         isinstance(frame, pd.DataFrame) and frame.empty
         for frame in (tables, columns, views)
     )
@@ -122,6 +156,7 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
         "fks": fks,
         "queries": queries,
         "confirmed_empty": confirmed_empty,
+        "unreadable_tables": unreadable,
     }
     return data
 

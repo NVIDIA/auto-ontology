@@ -15,7 +15,7 @@ from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.catalog_embed_sync import sync_catalog_embeddings
 from auto_ontology.connectors.base import SQLDatabase
 
-from auto_ontology.catalog import ingest_catalog
+from auto_ontology.catalog.ingest import raise_if_nothing_readable, refresh_catalog
 from auto_ontology.connectors.registry import (
     get_connectors,
     invalidate_connectors_cache,
@@ -77,15 +77,21 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
-def run_ingest(connector: SQLDatabase) -> None:
+def run_ingest(connector: SQLDatabase) -> bool:
     """Extract, embed, and persist a connector's tabular catalog.
+
+    Return False when a relation the catalog already held could not be read;
+    raise :class:`~auto_ontology.catalog.extract.IncompleteCatalogExtractionError`
+    when nothing in scope could be read at all. In both cases the catalog and
+    index are still updated for everything that was read first. A relation
+    that was never cataloged and cannot be read is only logged.
 
     The connector's lifecycle is owned by the caller — ``run_ingest`` does not
     close it, since scheduled runs reuse cached connectors from
     :func:`auto_ontology.connectors.registry.get_connectors`.
 
     Two straight-line steps: the catalog write
-    (:func:`auto_ontology.catalog.ingest_catalog`) and the embedding sync
+    (:func:`auto_ontology.catalog.ingest.refresh_catalog`) and the embedding sync
     (:func:`auto_ontology.utils.catalog_embed_sync.sync_catalog_embeddings`),
     which embeds only the tables and columns whose text changed.
 
@@ -104,10 +110,10 @@ def run_ingest(connector: SQLDatabase) -> None:
     logger.info("Data ingestion started for database %s", database_name)
 
     with _shared_connection(connector):
-        tables_df, columns_df = ingest_catalog(connector)
+        result = refresh_catalog(connector)
 
     if is_flag_enabled(PII_DETECTION_ENABLED_KEY):
-        _run_pii_detection(columns_df, database_name)
+        _run_pii_detection(result.columns, database_name)
     else:
         logger.info(
             "PII detection skipped for database %s (disabled in settings)",
@@ -126,18 +132,34 @@ def run_ingest(connector: SQLDatabase) -> None:
             database_name,
         )
 
-    # Only reached when every step above succeeded: each one raises rather than
-    # returning a failure, and nothing here catches. So this line means the run
-    # is genuinely complete, not merely over.
+    raise_if_nothing_readable(result, database_name)
+    if result.stored_unreadable_tables:
+        logger.warning(
+            "Data ingestion was incomplete for database %s — "
+            "%d cataloged relation(s) could not be read and kept their previous "
+            "metadata; see the catalog refresh report",
+            database_name,
+            len(result.stored_unreadable_tables),
+        )
+        return False
+    if new_unreadable := result.unreadable_tables - result.stored_unreadable_tables:
+        logger.info(
+            "Skipped %d uncataloged relation(s) in database %s that could not be "
+            "read: %s",
+            len(new_unreadable),
+            database_name,
+            ", ".join(f"{schema}.{table}" for schema, table in sorted(new_unreadable)),
+        )
     logger.info(
         "Data ingestion finished successfully for database %s — "
         "%d table(s), %d column(s), %d embedding row(s) in %.1fs",
         database_name,
-        _row_count(tables_df),
-        _row_count(columns_df),
+        _row_count(result.tables),
+        _row_count(result.columns),
         rows_written,
         time.monotonic() - started,
     )
+    return True
 
 
 def trigger_ingest(connection: dict[str, Any]) -> None:
@@ -165,7 +187,11 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
                     database_name,
                 )
                 return
-            run_ingest(connector)
+            if not run_ingest(connector):
+                logger.warning(
+                    "Background ingest for database %s was incomplete",
+                    database_name,
+                )
             # Unconditional, unlike the ingest pass's own replay: neither
             # scheduler covers this path. It is a bare thread, and creating a
             # connection asks for an ingest without asking for a compilation

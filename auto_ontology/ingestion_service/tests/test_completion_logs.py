@@ -68,7 +68,11 @@ def _stub_ingest(monkeypatch: pytest.MonkeyPatch) -> None:
     import auto_ontology.ingestion_service.ingest as mod
 
     monkeypatch.setattr(mod, "get_embed_params", lambda: {})
-    monkeypatch.setattr(mod, "ingest_catalog", lambda c: ([1, 2, 3], [1, 2]))
+    from auto_ontology.catalog.ingest import CatalogIngestResult
+
+    monkeypatch.setattr(
+        mod, "refresh_catalog", lambda c: CatalogIngestResult([1, 2, 3], [1, 2])
+    )
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
     monkeypatch.setattr(mod, "detect_and_tag_pii", lambda columns: None)
     monkeypatch.setattr(mod, "run_pii_propagation", lambda label: None)
@@ -81,7 +85,7 @@ def test_run_ingest_logs_success_with_counts(
     from auto_ontology.ingestion_service.ingest import run_ingest
 
     with caplog.at_level(logging.INFO):
-        run_ingest(_Connector("pagila"))
+        assert run_ingest(_Connector("pagila")) is True
 
     text = _messages(caplog)
     assert "Data ingestion started for database pagila" in text
@@ -112,7 +116,7 @@ def test_run_ingest_logs_no_success_when_extraction_raises(
     def _boom(connector: Any) -> Any:
         raise RuntimeError("catalog extraction failed")
 
-    monkeypatch.setattr(mod, "ingest_catalog", _boom)
+    monkeypatch.setattr(mod, "refresh_catalog", _boom)
 
     with caplog.at_level(logging.INFO), pytest.raises(RuntimeError):
         mod.run_ingest(_Connector("pagila"))
@@ -124,12 +128,13 @@ def test_run_ingest_tags_persisted_columns_before_embedding(
     _stub_ingest: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import auto_ontology.ingestion_service.ingest as mod
+    from auto_ontology.catalog.ingest import CatalogIngestResult
 
     order: list[str] = []
 
-    def ingest(_connector: Any) -> tuple[list[int], list[int]]:
+    def ingest(_connector: Any) -> CatalogIngestResult:
         order.append("catalog")
-        return [1], [2]
+        return CatalogIngestResult([1], [2])
 
     def detect(_columns: Any) -> None:
         order.append("pii")
@@ -141,7 +146,7 @@ def test_run_ingest_tags_persisted_columns_before_embedding(
     def propagate(_label: str) -> None:
         order.append("propagate")
 
-    monkeypatch.setattr(mod, "ingest_catalog", ingest)
+    monkeypatch.setattr(mod, "refresh_catalog", ingest)
     monkeypatch.setattr(mod, "detect_and_tag_pii", detect)
     monkeypatch.setattr(mod, "run_pii_propagation", propagate)
     monkeypatch.setattr(mod, "sync_catalog_embeddings", sync)
@@ -149,6 +154,117 @@ def test_run_ingest_tags_persisted_columns_before_embedding(
     mod.run_ingest(_Connector("pagila"))
 
     assert order == ["catalog", "pii", "propagate", "embedding"]
+
+
+def test_partial_ingest_updates_the_index_but_does_not_report_success(
+    _stub_ingest: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import auto_ontology.ingestion_service.ingest as mod
+    from auto_ontology.catalog.ingest import CatalogIngestResult
+
+    orders = frozenset({("shop", "orders")})
+    monkeypatch.setattr(
+        mod,
+        "refresh_catalog",
+        lambda _: CatalogIngestResult([1], [2], orders, orders),
+    )
+    calls = []
+    monkeypatch.setattr(
+        mod, "sync_catalog_embeddings", lambda name, _: calls.append(name)
+    )
+
+    with caplog.at_level(logging.INFO):
+        assert mod.run_ingest(_Connector("pagila")) is False
+
+    assert calls == ["pagila"]
+    assert "Data ingestion was incomplete for database pagila" in _messages(caplog)
+    assert "finished successfully" not in _messages(caplog)
+
+
+def test_unreadable_uncataloged_relation_does_not_make_ingest_incomplete(
+    _stub_ingest: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import auto_ontology.ingestion_service.ingest as mod
+    from auto_ontology.catalog.ingest import CatalogIngestResult
+
+    monkeypatch.setattr(
+        mod,
+        "refresh_catalog",
+        lambda _: CatalogIngestResult(
+            [1], [2], frozenset({("system", "table_creation_locks")})
+        ),
+    )
+
+    with caplog.at_level(logging.INFO):
+        assert mod.run_ingest(_Connector("pagila")) is True
+
+    text = _messages(caplog)
+    assert "system.table_creation_locks" in text
+    assert "incomplete" not in text
+    assert "finished successfully" in text
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["new", "cataloged"])
+def test_nothing_readable_fails_after_updating_the_index(
+    _stub_ingest: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    stored: bool,
+) -> None:
+    import auto_ontology.ingestion_service.ingest as mod
+    from auto_ontology.catalog.extract import IncompleteCatalogExtractionError
+    from auto_ontology.catalog.ingest import CatalogIngestResult
+
+    unreadable = frozenset({("shop", "orders"), ("shop", "customer")})
+    monkeypatch.setattr(
+        mod,
+        "refresh_catalog",
+        lambda _: CatalogIngestResult(
+            [], [], unreadable, unreadable if stored else frozenset()
+        ),
+    )
+    calls = []
+    monkeypatch.setattr(
+        mod, "sync_catalog_embeddings", lambda name, _: calls.append(name)
+    )
+
+    with (
+        caplog.at_level(logging.INFO),
+        pytest.raises(
+            IncompleteCatalogExtractionError,
+            match="None of the 2 relation.*shop.customer, shop.orders",
+        ),
+    ):
+        mod.run_ingest(_Connector("pagila"))
+
+    assert calls == ["pagila"]
+    assert "finished successfully" not in _messages(caplog)
+
+
+def test_trigger_ingest_warns_when_the_ingest_is_incomplete(
+    _stub_ingest: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import auto_ontology.ingestion_service.ingest as mod
+
+    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
+    monkeypatch.setattr(mod, "get_connectors", lambda: [_Connector("pagila")])
+    monkeypatch.setattr(mod, "run_ingest", lambda _: False)
+    ran = _stub_rules(monkeypatch)
+
+    with caplog.at_level(logging.INFO):
+        mod.trigger_ingest({"database": "pagila"})
+        for thread in threading.enumerate():
+            if thread.name == "ingest-pagila":
+                thread.join(timeout=10)
+
+    assert "Background ingest for database pagila was incomplete" in _messages(caplog)
+    assert ran == [True]
 
 
 def test_detection_failure_still_propagates_pii_to_attributes(
@@ -285,7 +401,7 @@ def test_data_scheduler_reports_success_tally(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     _patch_data_scheduler(
-        monkeypatch, [_Connector("a"), _Connector("b")], lambda c: None
+        monkeypatch, [_Connector("a"), _Connector("b")], lambda c: True
     )
 
     with caplog.at_level(logging.INFO):
@@ -315,9 +431,10 @@ def test_data_scheduler_does_not_claim_success_when_all_fail(
 def test_data_scheduler_partial_failure_is_reported_as_such(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def _sometimes(connector: Any) -> None:
+    def _sometimes(connector: Any) -> bool:
         if connector.database_name == "b":
             raise RuntimeError("nope")
+        return True
 
     _patch_data_scheduler(monkeypatch, [_Connector("a"), _Connector("b")], _sometimes)
 
@@ -327,6 +444,22 @@ def test_data_scheduler_partial_failure_is_reported_as_such(
     text = _messages(caplog)
     assert "finished successfully" not in text
     assert "1 of 2 connection(s) succeeded, 1 failed" in text
+
+
+def test_data_scheduler_reports_incomplete_sources_separately(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _patch_data_scheduler(
+        monkeypatch,
+        [_Connector("a"), _Connector("b")],
+        lambda c: c.database_name == "b",
+    )
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(DataScheduler()._run_once())
+
+    assert "1 of 2 connection(s) succeeded, 1 incomplete, 0 failed" in _messages(caplog)
+    assert "finished successfully" not in _messages(caplog)
 
 
 # --------------------------------------------------------------------------
@@ -343,7 +476,7 @@ def test_ingest_pass_re_applies_the_rules_when_compilation_is_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ran = _patch_data_scheduler(
-        monkeypatch, [_Connector("a")], lambda c: None, semantic_enabled=False
+        monkeypatch, [_Connector("a")], lambda c: True, semantic_enabled=False
     )
 
     asyncio.run(DataScheduler()._run_once())
@@ -355,7 +488,7 @@ def test_ingest_pass_leaves_the_rules_to_the_semantic_pass_when_enabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ran = _patch_data_scheduler(
-        monkeypatch, [_Connector("a")], lambda c: None, semantic_enabled=True
+        monkeypatch, [_Connector("a")], lambda c: True, semantic_enabled=True
     )
 
     asyncio.run(DataScheduler()._run_once())
@@ -369,7 +502,7 @@ def test_a_failure_to_re_apply_does_not_fail_the_ingest(
     def _boom() -> tuple[int, int]:
         raise RuntimeError("no database")
 
-    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: None)
+    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: True)
     _stub_rules(monkeypatch, _boom)
 
     with caplog.at_level(logging.INFO):

@@ -20,7 +20,10 @@ from databricks.sql.client import Connection
 from databricks.sql.exc import Error
 
 from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.catalog.extract import IncompleteCatalogExtractionError
+from auto_ontology.catalog.extract import (
+    IncompleteCatalogExtractionError,
+    is_missing_name,
+)
 from auto_ontology.catalog.table_filter import TableFilter
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 from auto_ontology.connectors.db_errors import is_session_lost
@@ -201,6 +204,7 @@ class DatabricksDatabase(SQLDatabase):
         # listed but absent from this set is withheld from get_tables()/get_views();
         # see :meth:`_describe_pass`.
         self._described_relations: set[tuple[str, str]] = set()
+        self._unreadable_relations: frozenset[tuple[str, str]] = frozenset()
         # Connection held open across a batch of statements; see :meth:`reuse_connection`.
         self._shared_connection: Connection | None = None
 
@@ -520,8 +524,31 @@ class DatabricksDatabase(SQLDatabase):
         ``tableName`` appears in the set receive ``TableTypes.VIEW`` instead of
         ``TableTypes.BASE_TABLE``.
         """
-        if frame.empty or "tablename" not in frame.columns:
-            return pd.DataFrame(columns=["table_schema", "table_name", "table_type"])
+        if "tablename" not in frame.columns:
+            # Checked before emptiness: only a well-formed listing confirms
+            # that the schema has no tables.
+            raise IncompleteCatalogExtractionError(
+                f"Databricks returned an invalid table listing for schema {schema!r}."
+            )
+        empty = pd.DataFrame(columns=["table_schema", "table_name", "table_type"])
+        if frame.empty:
+            return empty
+        if "istemporary" in frame.columns:
+            # Temporary views belong to the session, not the schema, and are
+            # listed with an empty database.
+            temporary = frame["istemporary"].map(
+                lambda value: value is True or str(value).lower() == "true"
+            )
+            frame = frame.loc[~temporary]
+            if frame.empty:
+                return empty
+        listed = [frame["tablename"]]
+        if "database" in frame.columns:
+            listed.append(frame["database"])
+        if any(is_missing_name(name) for names in listed for name in names):
+            raise IncompleteCatalogExtractionError(
+                f"Databricks returned an invalid table listing for schema {schema!r}."
+            )
         names = frame["tablename"].astype(str)
         if view_names:
             table_type = names.map(
@@ -532,7 +559,9 @@ class DatabricksDatabase(SQLDatabase):
         return pd.DataFrame(
             {
                 # SHOW TABLES reports the schema it listed; fall back to the requested one.
-                "table_schema": frame.get("database", schema).astype(str),
+                "table_schema": frame["database"].astype(str)
+                if "database" in frame
+                else schema,
                 "table_name": names,
                 "table_type": table_type,
             }
@@ -623,10 +652,8 @@ class DatabricksDatabase(SQLDatabase):
         table three times would triple the cost. :meth:`get_tables` clears it, and it
         runs first in every extraction, so each ingest sees fresh metadata.
 
-        Successful descriptions are recorded in ``_described_relations`` so
-        :meth:`get_tables` can withhold individual unreadable relations. If no
-        in-scope relation could be described, fail the refresh instead of
-        reporting an empty catalog.
+        Failed descriptions are reported separately from the readable
+        inventory, so reconciliation can preserve their last known metadata.
         """
         if self._describe_cache is not None:
             return self._describe_cache
@@ -636,6 +663,7 @@ class DatabricksDatabase(SQLDatabase):
         pk_rows: list[dict[str, Any]] = []
         fk_rows: list[dict[str, Any]] = []
         described_relations: set[tuple[str, str]] = set()
+        scope = self.table_filter or TableFilter()
 
         started = time.perf_counter()
         with self._connect() as connection:
@@ -674,7 +702,7 @@ class DatabricksDatabase(SQLDatabase):
                     # A missing USE CATALOG/SCHEMA grant invalidates every remaining
                     # relation. Stop after the first denial instead of issuing and
                     # swallowing one doomed DESCRIBE per table.
-                    if _is_scope_permission_error(error):
+                    if scope.keep(table_name) and _is_scope_permission_error(error):
                         logger.error(
                             "databricks: schema-scoped DESCRIBE denied for %s.%s "
                             "(%s); aborting extraction",
@@ -683,12 +711,8 @@ class DatabricksDatabase(SQLDatabase):
                             type(error).__name__,
                         )
                         raise
-                    # One table can still disappear mid-run or carry a narrower grant.
-                    # It is dropped from the tables frame too (see the docstring), so
-                    # the rest of the schema still ingests as a consistent catalog.
                     logger.warning(
-                        "databricks: DESCRIBE failed for %s.%s (%s); "
-                        "dropping it from the catalog",
+                        "databricks: DESCRIBE failed for %s.%s (%s)",
                         row_schema,
                         table_name,
                         type(error).__name__,
@@ -697,12 +721,8 @@ class DatabricksDatabase(SQLDatabase):
 
                 columns = self._describe_columns_only(described)
                 if columns.empty:
-                    # DESCRIBE answered but named no columns. Reporting the relation
-                    # anyway is the "non-empty table map, zero columns" catalog the
-                    # coverage gate exists to reject.
                     logger.warning(
-                        "databricks: DESCRIBE returned no columns for %s.%s; "
-                        "dropping it from the catalog",
+                        "databricks: DESCRIBE returned no columns for %s.%s",
                         row_schema,
                         table_name,
                     )
@@ -727,18 +747,15 @@ class DatabricksDatabase(SQLDatabase):
                         definition, row_schema, table_name, pk_rows, fk_rows
                     )
 
-        # Extraction applies the name filter after these getters. A readable
-        # table outside that filter cannot make an empty result authoritative.
-        scope = self.table_filter or TableFilter()
-        if not any(scope.keep(name) for _, name in described_relations):
-            listed = sum(scope.keep(name) for name in tables["table_name"])
-            if listed:
-                raise IncompleteCatalogExtractionError(
-                    f"Databricks listed {listed} relation(s) in scope in schema "
-                    f"{schema!r} but could not describe any of them."
-                )
-
         self._described_relations = described_relations
+        self._unreadable_relations = (
+            frozenset(
+                zip(
+                    tables["table_schema"].astype(str), tables["table_name"].astype(str)
+                )
+            )
+            - described_relations
+        )
         self._describe_cache = (
             pd.concat(column_frames, ignore_index=True)
             if column_frames
@@ -818,6 +835,7 @@ class DatabricksDatabase(SQLDatabase):
         self._describe_cache = None
         self._show_tables_cache = None
         self._described_relations = set()
+        self._unreadable_relations = frozenset()
         schema = self._single_schema()
         if schema:
             logger.info("databricks: listing tables via SHOW TABLES IN %s", schema)
@@ -825,10 +843,8 @@ class DatabricksDatabase(SQLDatabase):
             # Cache the raw table list so _describe_pass can reuse it without a
             # second SHOW TABLES round-trip.
             self._show_tables_cache = listed
-            # Describe here rather than leaving it to get_columns(): the caller keeps
-            # whatever this returns, so a relation that turns out to have no columns
-            # has to be withheld now or not at all. The pass is cached, so get_columns()
-            # pays nothing for it.
+            # Partition the listing into readable and unreadable relations
+            # before returning it. The pass is cached for the other getters.
             self._describe_pass(schema)
             return self._with_columns(listed)
 
@@ -836,8 +852,7 @@ class DatabricksDatabase(SQLDatabase):
         view = TableTypes.VIEW
         materialized_view = TableTypes.MATERIALIZED_VIEW
         catalog = _quoted_identifier(self._database_name)
-        return self._filter_by_schema(
-            self.execute(f"""
+        listed = self.execute(f"""
                 SELECT
                     table_schema,
                     table_name,
@@ -850,7 +865,21 @@ class DatabricksDatabase(SQLDatabase):
                 WHERE {self._schema_condition()}
                 ORDER BY table_schema, table_name
             """)
-        )
+        # Validated before the schema filter, which would silently drop an
+        # unnamed row and let the rest pass as a complete listing.
+        if not {"table_schema", "table_name"} <= set(listed.columns) or any(
+            is_missing_name(name)
+            for column in ("table_schema", "table_name")
+            for name in listed[column]
+        ):
+            raise IncompleteCatalogExtractionError(
+                "Databricks returned an invalid table listing from "
+                "information_schema.tables."
+            )
+        return self._filter_by_schema(listed)
+
+    def get_unreadable_relations(self) -> frozenset[tuple[str, str]]:
+        return self._unreadable_relations
 
     def get_columns(self) -> pd.DataFrame:
         schema = self._single_schema()

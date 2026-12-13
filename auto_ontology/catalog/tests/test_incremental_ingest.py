@@ -27,10 +27,12 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from threading import Event
 from time import monotonic
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -38,6 +40,9 @@ pytest.importorskip("psycopg")
 import psycopg  # noqa: E402
 
 from auto_ontology.catalog.tests import catalog_inspector as catalog  # noqa: E402
+
+if TYPE_CHECKING:
+    from auto_ontology.vdb.postgres import PostgresVDB
 
 
 def _pg_dsn(dbname: str) -> str:
@@ -63,7 +68,13 @@ def require_store():
 
 
 @pytest.fixture
-def source_db():
+def source_db() -> Iterator[str]:
+    with _source_database() as name:
+        yield name
+
+
+@contextmanager
+def _source_database() -> Iterator[str]:
     """A throwaway source database this test may freely mutate."""
     from auto_ontology.dal import schema as s
     from auto_ontology.dal.session import store, write_transaction
@@ -92,26 +103,55 @@ def source_db():
         conn.execute("INSERT INTO shop.customer VALUES (1, 'ada', 'a@b.c')")
         conn.execute("INSERT INTO shop.orders VALUES (1, 1, 9.99)")
 
-    yield name
-
-    with write_transaction():
-        catalog.wipe(name)
-        for table in (
-            s.catalog_refresh,
-            s.catalog_refresh_checkpoint,
-            s.semantic_table_refresh,
-        ):
-            store().query_write(table.delete().where(table.c.database_name == name))
-    admin = psycopg.connect(_pg_dsn("postgres"), autocommit=True, connect_timeout=5)
     try:
-        admin.execute(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-            "WHERE datname = %s AND pid <> pg_backend_pid()",
-            (name,),
-        )
-        admin.execute(f'DROP DATABASE IF EXISTS "{name}"')
+        yield name
     finally:
-        admin.close()
+        with write_transaction():
+            catalog.wipe(name)
+            for table in (
+                s.catalog_refresh,
+                s.catalog_refresh_checkpoint,
+                s.semantic_table_refresh,
+            ):
+                store().query_write(table.delete().where(table.c.database_name == name))
+        with psycopg.connect(
+            _pg_dsn("postgres"), autocommit=True, connect_timeout=5
+        ) as admin:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest.fixture
+def other_source_db() -> Iterator[str]:
+    with _source_database() as name:
+        yield name
+
+
+@pytest.fixture
+def catalog_vdb(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[PostgresVDB]:
+    from auto_ontology.infra.postgres import get_postgres_connection_string
+    from auto_ontology.utils import catalog_embed_sync
+    from auto_ontology.vdb.postgres import PostgresVDB
+
+    dsn = get_postgres_connection_string()
+    vdb = PostgresVDB(
+        connection_string=dsn,
+        schema_name="vdb",
+        collection_name=source_db,
+        vector_size=3,
+    )
+    monkeypatch.setattr(catalog_embed_sync, "get_data_vdb", lambda: vdb)
+    try:
+        yield vdb
+    finally:
+        vdb.close()
+        with psycopg.connect(dsn) as pg:
+            pg.execute(
+                psycopg.sql.SQL("DROP TABLE IF EXISTS {}").format(
+                    psycopg.sql.Identifier(vdb.schema_name, vdb.collection_name)
+                )
+            )
 
 
 def _ingest(database_name: str, *, deny: str | None = None) -> None:
@@ -183,6 +223,194 @@ def test_dropped_table_is_removed(source_db: str) -> None:
     _ingest(source_db)
 
     assert catalog.tables(source_db) == {"customer"}
+
+
+@pytest.mark.parametrize("orders_schema", ["shop", "archive"])
+def test_kyuubi_partial_refresh_updates_readable_tables_and_preserves_unreadable_ones(
+    source_db: str,
+    catalog_vdb: PostgresVDB,
+    monkeypatch: pytest.MonkeyPatch,
+    orders_schema: str,
+) -> None:
+    import pandas as pd
+
+    from auto_ontology.catalog.constants import Labels
+    from auto_ontology.catalog.ingest import refresh_catalog
+    from auto_ontology.catalog.extract import IncompleteCatalogExtractionError
+    from auto_ontology.connectors.kyuubi import KyuubiDatabase, KyuubiQueryTimeout
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.catalog_refreshes import (
+        catalog_snapshot,
+        confirmed_empty_catalog,
+        description_rows,
+        list_refreshes,
+    )
+    from auto_ontology.dal.session import store
+    from auto_ontology.utils import catalog_embed_sync
+    from auto_ontology.utils.embedding import EmbedParams
+
+    if orders_schema == "archive":
+        _mutate(
+            source_db,
+            "CREATE SCHEMA archive",
+            "ALTER TABLE shop.orders SET SCHEMA archive",
+        )
+    _mutate(source_db, f"CREATE TABLE {orders_schema}.legacy (id integer)")
+    _ingest(source_db)
+
+    connector = KyuubiDatabase(
+        f"kyuubi://test:unused@localhost:10000/{source_db}?auth=token"
+    )
+    columns = {
+        "customer": ["customer_id", "name", "email"],
+        "orders": ["order_id", "customer_id", "total"],
+    }
+    listed = {
+        "shop": ["customer"],
+        **({"archive": []} if orders_schema == "archive" else {}),
+    }
+    listed[orders_schema].append("orders")
+    unreadable = {"orders"}
+    listing_failed = False
+
+    def execute(sql: str) -> pd.DataFrame:
+        if sql.startswith("SHOW DATABASES"):
+            return pd.DataFrame({"namespace": list(listed)})
+        if sql.startswith("SHOW TABLES"):
+            schema = sql.rsplit("`", 2)[1]
+            if listing_failed and schema == orders_schema:
+                raise RuntimeError("listing unavailable")
+            return pd.DataFrame({"tableName": listed[schema]})
+        if sql.startswith("SHOW VIEWS"):
+            return pd.DataFrame()
+        assert sql.startswith("DESCRIBE TABLE")
+        table = sql.rsplit("`", 2)[1]
+        if table in unreadable:
+            raise KyuubiQueryTimeout(1, elapsed_s=1)
+        return pd.DataFrame({"col_name": columns[table], "data_type": "bigint"})
+
+    def rows(kind: str, table: str) -> list[dict]:
+        return [
+            row for row in catalog_snapshot(source_db)[kind] if row["table"] == table
+        ]
+
+    def order_total_description() -> dict:
+        return next(
+            row
+            for row in description_rows(source_db)["columns"]
+            if row["key"] == (orders_schema, "orders", "total")
+        )
+
+    def embed(
+        rows: list[dict], params: EmbedParams, *, label: str
+    ) -> Iterator[pd.DataFrame]:
+        if rows:
+            vector = (
+                [1.0, 0.0, 0.0] if params.model_name == "before" else [0.0, 1.0, 0.0]
+            )
+            yield pd.DataFrame(
+                [
+                    {**row, "metadata": {**row["metadata"], "embedding": vector}}
+                    for row in rows
+                ]
+            )
+
+    monkeypatch.setattr(catalog_embed_sync, "batch_embed_chunks", embed)
+    monkeypatch.setattr(connector, "execute", execute)
+    try:
+        total_id = order_total_description()["id"]
+        store().query_write(
+            s.catalog_column.update()
+            .where(s.catalog_column.c.id == total_id)
+            .values(
+                description="Curated total",
+                source_description="Previous source comment",
+            )
+        )
+        description = order_total_description()
+        [orders] = rows("tables", "orders")
+        order_cols = {row["column"]: row for row in rows("columns", "orders")}
+        foreign_keys = catalog_snapshot(source_db)["foreign_keys"]
+        assert orders["pk"] == ["order_id"] and foreign_keys
+        assert catalog.tables(source_db) == {"customer", "orders", "legacy"}
+        labels = [Labels.TABLE, Labels.COLUMN]
+        assert (
+            catalog_embed_sync.sync_catalog_embeddings(
+                source_db, EmbedParams("before", "")
+            )
+            == 10
+        )
+        previous_vectors = catalog_vdb.fetch_rows_for_diff(source_db, labels)
+        order_ids = {orders["id"], *(row["id"] for row in order_cols.values())}
+        legacy_ids = {
+            row["id"] for kind in ("tables", "columns") for row in rows(kind, "legacy")
+        }
+        columns["customer"].append("region")
+
+        result = refresh_catalog(connector)
+        assert result.unreadable_tables == {(orders_schema, "orders")}
+        assert result.stored_unreadable_tables == {(orders_schema, "orders")}
+        assert result.tables["table_name"].tolist() == ["customer"]
+        assert catalog.tables(source_db) == {"customer", "orders"}
+        assert "region" in catalog.columns(source_db, "customer")
+        assert rows("tables", "orders") == [orders]
+        assert {row["column"]: row for row in rows("columns", "orders")} == order_cols
+        assert order_total_description() == description
+        assert catalog_snapshot(source_db)["foreign_keys"] == foreign_keys
+        assert (
+            catalog_embed_sync.sync_catalog_embeddings(
+                source_db, EmbedParams("after", "")
+            )
+            == 9
+        )
+        current_vectors = catalog_vdb.fetch_rows_for_diff(source_db, labels)
+        assert legacy_ids.isdisjoint(current_vectors)
+        # Rebuilt from the stored catalog under the new model, not left on the
+        # old one.
+        assert all(
+            current_vectors[node] != previous_vectors[node]
+            and all(model == "after" for _, model, _ in current_vectors[node])
+            for node in order_ids
+        )
+        assert set(current_vectors) == {
+            row["id"]
+            for kind in ("tables", "columns")
+            for row in catalog_snapshot(source_db)[kind]
+        }
+        [latest] = list_refreshes(source_db, 1)
+        assert latest["report"]["unreadable_tables"] == [
+            {"schema": orders_schema, "table": "orders"}
+        ]
+        assert not confirmed_empty_catalog(source_db)
+
+        listing_failed = True
+        with pytest.raises(
+            IncompleteCatalogExtractionError, match="list.*" + orders_schema
+        ):
+            refresh_catalog(connector)
+        assert list_refreshes(source_db, 1) == [latest]
+        listing_failed = False
+
+        unreadable.add("customer")
+        assert refresh_catalog(connector).tables.empty
+        assert catalog.tables(source_db) == {"customer", "orders"}
+        assert not confirmed_empty_catalog(source_db)
+
+        unreadable.clear()
+        assert not refresh_catalog(connector).unreadable_tables
+        assert rows("tables", "orders")[0]["id"] == orders["id"]
+        assert {row["column"]: row["id"] for row in rows("columns", "orders")} == {
+            name: row["id"] for name, row in order_cols.items()
+        }
+        assert "unreadable_tables" not in list_refreshes(source_db, 1)[0]["report"]
+
+        listed[orders_schema].append("fresh")
+        unreadable.add("fresh")
+        result = refresh_catalog(connector)
+        assert result.unreadable_tables == {(orders_schema, "fresh")}
+        assert not result.stored_unreadable_tables
+    finally:
+        connector.close()
 
 
 def test_refresh_lock_is_held_before_reading_the_source(
@@ -525,11 +753,13 @@ def test_a_confirmed_empty_source_removes_all_tables_and_records_the_refresh(
     assert not confirmed_empty_catalog(source_db)
 
 
+@pytest.mark.parametrize("exclude_all", [False, True], ids=["drop", "deny-all"])
 def test_empty_refresh_retires_catalog_vectors_without_stale_sync_restoring_them(
-    source_db: str, monkeypatch: pytest.MonkeyPatch
+    source_db: str,
+    other_source_db: str,
+    monkeypatch: pytest.MonkeyPatch,
+    exclude_all: bool,
 ) -> None:
-    from collections.abc import Iterator
-
     import pandas as pd
 
     from auto_ontology.catalog.constants import Labels
@@ -540,10 +770,15 @@ def test_empty_refresh_retires_catalog_vectors_without_stale_sync_restoring_them
     from auto_ontology.vdb.postgres import PostgresVDB
 
     _ingest(source_db)
+    _ingest(other_source_db)
     snapshot = catalog_snapshot(source_db)
-    table_id, column_id = snapshot["tables"][0]["id"], snapshot["columns"][0]["id"]
-    control_id = uuid.uuid4().hex
-    control = source_db + "_other"
+    control_snapshot = catalog_snapshot(other_source_db)
+    inventory = [
+        (row["id"], label, source_db)
+        for kind, label in (("tables", Labels.TABLE), ("columns", Labels.COLUMN))
+        for row in snapshot[kind]
+    ]
+    control_id = control_snapshot["tables"][0]["id"]
     dsn = get_postgres_connection_string()
     vdb = PostgresVDB(
         connection_string=dsn,
@@ -566,16 +801,20 @@ def test_empty_refresh_retires_catalog_vectors_without_stale_sync_restoring_them
                             "embedding": [1.0, 0.0, 0.0],
                         },
                     }
-                    for node_id, label, database in (
-                        (table_id, Labels.TABLE, source_db),
-                        (column_id, Labels.COLUMN, source_db),
-                        (control_id, Labels.TABLE, control),
-                    )
+                    for node_id, label, database in [
+                        *inventory,
+                        (control_id, Labels.TABLE, other_source_db),
+                    ]
                 ],
                 upsert=True,
             )
-            == 3
+            == len(inventory) + 1
         )
+        assert set(vdb.fetch_rows_for_diff(source_db, labels)) == {
+            node_id for node_id, _, _ in inventory
+        }
+        control_before = vdb.fetch_rows_for_diff(other_source_db, labels)
+        assert set(control_before) == {control_id}
         requested, resume = Event(), Event()
 
         def delayed_embeddings(
@@ -601,8 +840,12 @@ def test_empty_refresh_retires_catalog_vectors_without_stale_sync_restoring_them
             )
             try:
                 assert requested.wait(5), "the old sync did not reach embedding"
-                _mutate(source_db, "DROP TABLE shop.orders", "DROP TABLE shop.customer")
-                _ingest(source_db)
+                if not exclude_all:
+                    _mutate(
+                        source_db, "DROP TABLE shop.orders", "DROP TABLE shop.customer"
+                    )
+                _ingest(source_db, deny=".*" if exclude_all else None)
+                assert catalog.tables(source_db) == set()
                 assert (
                     catalog_embed_sync.sync_catalog_embeddings(source_db, params) == 0
                 )
@@ -613,8 +856,11 @@ def test_empty_refresh_retires_catalog_vectors_without_stale_sync_restoring_them
 
         assert vdb.fetch_rows_for_diff(source_db, labels) == {}
         assert old_writes == 0
-        assert set(vdb.fetch_rows_for_diff(control, labels)) == {control_id}
+        assert vdb.fetch_rows_for_diff(other_source_db, labels) == control_before
+        assert catalog_snapshot(other_source_db) == control_snapshot
 
+        if exclude_all:
+            _mutate(source_db, "DROP TABLE shop.orders", "DROP TABLE shop.customer")
         _mutate(source_db, "CREATE TABLE shop.replacement (id integer)")
         _ingest(source_db)
         replacement = catalog_snapshot(source_db)

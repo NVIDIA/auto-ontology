@@ -407,63 +407,141 @@ def test_multiple_schemas_still_use_information_schema() -> None:
     assert not any("LIMIT" in q for q in issued)
 
 
-def test_show_columns_skips_a_table_it_cannot_read() -> None:
-    """A dropped table or a missing grant must not abandon the rest of the schema.
+@pytest.mark.parametrize(
+    "listing",
+    [
+        pd.DataFrame(
+            {
+                "table_schema": ["a_one", None],
+                "table_name": ["orders", "customers"],
+                "table_type": ["BASE TABLE", "BASE TABLE"],
+            }
+        ),
+        pd.DataFrame({"table_schema": [None], "table_name": ["orders"]}),
+        pd.DataFrame({"table_schema": ["a_one"], "table_name": [" "]}),
+        pd.DataFrame(columns=["unexpected"]),
+        pd.DataFrame(),
+    ],
+    ids=[
+        "null-schema-beside-valid-row",
+        "only-null-schema",
+        "blank-table",
+        "empty-with-wrong-columns",
+        "empty-without-columns",
+    ],
+)
+def test_malformed_information_schema_listing_fails_before_the_schema_filter(
+    monkeypatch: MonkeyPatch, listing: pd.DataFrame
+) -> None:
+    db = DatabricksDatabase(_connection_string(), schemas=["a_one", "b_two"])
+    monkeypatch.setattr(db, "execute", lambda _sql: listing)
 
-    The skipped table has to leave the tables frame too. Reporting it as a table
-    with no columns is precisely what the extraction coverage gate rejects, and it
-    rejects the entire ingest — so a narrower skip that only removed the columns
-    would take the readable tables down with it.
-    """
-    from databricks.sql.exc import Error as DatabricksError
+    with pytest.raises(IncompleteCatalogExtractionError, match="information_schema"):
+        data_for_populate_tabular(db)
 
-    db = DatabricksDatabase(_connection_string(), schemas=["s"])
 
-    @contextmanager
-    def fake_connect(*_args: Any, **_kwargs: Any) -> Any:
-        yield object()
+def test_empty_information_schema_listing_confirms_empty(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    db = DatabricksDatabase(_connection_string(), schemas=["a_one", "b_two"])
+    monkeypatch.setattr(
+        db,
+        "execute",
+        lambda _sql: pd.DataFrame(columns=["table_schema", "table_name", "table_type"]),
+    )
 
-    def fake_run(_conn: Any, sql_text: str, *args: Any, **kwargs: Any) -> pd.DataFrame:
-        if sql_text.startswith("SHOW TABLES"):
-            return pd.DataFrame({"database": ["s", "s"], "tablename": ["ok", "denied"]})
-        if "`denied`" in sql_text:
-            raise DatabricksError("permission denied")
-        return pd.DataFrame({"col_name": ["id"], "data_type": ["bigint"]})
-
-    db._connect = fake_connect  # type: ignore[method-assign]
-    db._run = fake_run  # type: ignore[method-assign]
-    db.execute = lambda sql_text, *a, **k: fake_run(None, sql_text)  # type: ignore[method-assign]
-
-    tables = db.get_tables()
-    columns = db.get_columns()
-
-    assert list(columns["table_name"]) == ["ok"]
-    assert list(tables["table_name"]) == ["ok"]
+    assert data_for_populate_tabular(db)["confirmed_empty"]
 
 
 @pytest.mark.parametrize(
-    ("table_names", "allow", "describe_raises", "confirmed_empty"),
+    "listing",
     [
-        (["unreadable"], None, True, False),
-        (["unreadable"], None, False, False),
-        (["unreadable", "readable"], "^unreadable$", False, False),
-        (["unreadable"], "^another_table$", False, True),
-        ([], None, False, True),
+        pd.DataFrame({"unexpected": ["orders"]}),
+        pd.DataFrame(columns=["unexpected"]),
+        pd.DataFrame(),
+    ],
+    ids=["wrong-columns", "empty-with-wrong-columns", "empty-without-columns"],
+)
+def test_malformed_table_listing_cannot_confirm_empty(
+    monkeypatch: MonkeyPatch, listing: pd.DataFrame
+) -> None:
+    db = DatabricksDatabase(_connection_string(), schemas=["s"])
+    monkeypatch.setattr(db, "execute", lambda _: listing)
+
+    with pytest.raises(IncompleteCatalogExtractionError, match="invalid table listing"):
+        data_for_populate_tabular(db)
+
+
+@pytest.mark.parametrize("temporary", [True, "true"], ids=["bool", "string"])
+def test_temporary_views_are_left_out_of_the_listing(
+    monkeypatch: MonkeyPatch, temporary: bool | str
+) -> None:
+    db = DatabricksDatabase(_connection_string(), schemas=["s"])
+    monkeypatch.setattr(
+        db,
+        "execute",
+        lambda _: pd.DataFrame(
+            {
+                "database": ["s", ""],
+                "tablename": ["orders", "session_view"],
+                "istemporary": [False, temporary],
+            }
+        ),
+    )
+
+    tables = db._tables_via_show("s")
+
+    assert tables[["table_schema", "table_name"]].values.tolist() == [["s", "orders"]]
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [
+        {"database": [None], "tablename": ["orders"]},
+        {"database": ["s"], "tablename": [""]},
+    ],
+    ids=["null-schema", "blank-table"],
+)
+def test_unnamed_relation_in_listing_fails_before_catalog_write(
+    monkeypatch: MonkeyPatch, listing: dict[str, list[str | None]]
+) -> None:
+    db = DatabricksDatabase(_connection_string(), schemas=["s"])
+    monkeypatch.setattr(db, "execute", lambda _: pd.DataFrame(listing))
+
+    with pytest.raises(IncompleteCatalogExtractionError, match="invalid table listing"):
+        data_for_populate_tabular(db)
+
+
+@pytest.mark.parametrize(
+    ("table_names", "allow", "describe_raises", "expected", "unreadable"),
+    [
+        (["unreadable"], None, True, [], True),
+        (["unreadable"], None, False, [], True),
+        (["unreadable", "readable"], None, True, ["readable"], True),
+        (["unreadable", "readable"], None, False, ["readable"], True),
+        (["unreadable", "readable"], "^unreadable$", False, [], True),
+        (["unreadable", "readable"], "^readable$", True, ["readable"], False),
+        (["unreadable"], "^another_table$", False, [], False),
+        ([], None, False, [], False),
     ],
     ids=[
         "describe-error",
         "empty-describe",
+        "partial-describe-error",
+        "partial-empty-describe",
         "only-readable-table-out-of-scope",
+        "unreadable-table-out-of-scope",
         "all-listed-tables-excluded",
         "empty-listing",
     ],
 )
-def test_catalog_empty_requires_no_listed_relations_in_scope(
+def test_catalog_reports_listed_relations_without_a_description(
     monkeypatch: MonkeyPatch,
     table_names: list[str],
     allow: str | None,
     describe_raises: bool,
-    confirmed_empty: bool,
+    expected: list[str],
+    unreadable: bool,
 ) -> None:
     from databricks.sql.exc import Error as DatabricksError
 
@@ -494,13 +572,10 @@ def test_catalog_empty_requires_no_listed_relations_in_scope(
     monkeypatch.setattr(db, "_connect", connect)
     monkeypatch.setattr(db, "_run", describe)
 
-    if confirmed_empty:
-        assert data_for_populate_tabular(db)["confirmed_empty"]
-    else:
-        with pytest.raises(
-            IncompleteCatalogExtractionError, match="could not describe"
-        ):
-            data_for_populate_tabular(db)
+    data = data_for_populate_tabular(db)
+    assert data["tables"]["table_name"].tolist() == expected
+    assert data["unreadable_tables"] == ({("s", "unreadable")} if unreadable else set())
+    assert data["confirmed_empty"] is (not expected and not unreadable)
 
 
 def test_described_columns_use_the_schema_name_the_warehouse_reports() -> None:
@@ -539,11 +614,15 @@ def test_described_columns_use_the_schema_name_the_warehouse_reports() -> None:
     }
 
 
-def test_schema_scope_permission_denial_aborts_after_first_table() -> None:
-    """A USE CATALOG/SCHEMA denial applies to every table and must fail fast."""
+@pytest.mark.parametrize("exclude_all", [False, True])
+def test_schema_scope_permission_denial_only_blocks_an_in_scope_read(
+    exclude_all: bool,
+) -> None:
     from databricks.sql.exc import Error as DatabricksError
 
     db = DatabricksDatabase(_connection_string(), schemas=["s"])
+    if exclude_all:
+        db.table_filter = from_connection({"table_deny_regex": ".*"})
     issued: list[str] = []
 
     @contextmanager
@@ -563,13 +642,17 @@ def test_schema_scope_permission_denial_aborts_after_first_table() -> None:
     db._connect = fake_connect  # type: ignore[method-assign]
     db._run = fake_run  # type: ignore[method-assign]
 
-    with pytest.raises(DatabricksError, match="USE CATALOG"):
-        db.get_columns()
-
-    assert issued == [
+    expected = [
         "SHOW TABLES IN `main`.`s`",
         "DESCRIBE TABLE EXTENDED `main`.`s`.`first`",
     ]
+    if exclude_all:
+        assert db.get_columns().empty
+        expected.append("DESCRIBE TABLE EXTENDED `main`.`s`.`second`")
+    else:
+        with pytest.raises(DatabricksError, match="USE CATALOG"):
+            db.get_columns()
+    assert issued == expected
 
 
 def _describe_rows(constraints: list[tuple[str, str]]) -> pd.DataFrame:
