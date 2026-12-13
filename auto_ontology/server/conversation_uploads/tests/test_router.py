@@ -132,6 +132,29 @@ def test_service_outcomes_map_to_statuses(
     assert response.json()["detail"] == str(error)
 
 
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (service.ConversationExistsError("scope", "c1"), "exists"),
+        (service.UploadInProgressError("scope", "c1"), "in_progress"),
+        (service.UploadLostError("scope", "c1"), "lost"),
+    ],
+)
+def test_a_conflict_says_whether_replacing_would_get_past_it(
+    client: TestClient,
+    role: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    code: str,
+) -> None:
+    monkeypatch.setattr(service, "upload_conversation", MagicMock(side_effect=error))
+
+    response = _post(client)
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": str(error), "code": code}
+
+
 def test_uploads_are_listed_with_a_count(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

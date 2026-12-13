@@ -20,9 +20,18 @@ const SCOPES_KEY = ['conversation-uploads', 'scopes'] as const;
 /** Often enough to see a graph finish; the ingest itself is awaited, not polled. */
 const POLL_MS = 5000;
 
+/**
+ * The backend's ingest lease. An upload still `ingesting` past it belongs to a
+ * process that died, and will not move on by itself.
+ */
+const INGEST_LEASE_MS = 60 * 60 * 1000;
+
+const ingestLapsed = (upload: ConversationUpload, now: number): boolean =>
+	now - Date.parse(upload.uploaded_at) > INGEST_LEASE_MS;
+
 /** Still on its way to a graph: the list keeps polling while any upload is. */
-export const isProcessing = (upload: ConversationUpload): boolean =>
-	upload.status === ConversationUploadStatus.Ingesting ||
+export const isProcessing = (upload: ConversationUpload, now: number = Date.now()): boolean =>
+	(upload.status === ConversationUploadStatus.Ingesting && !ingestLapsed(upload, now)) ||
 	upload.status === ConversationUploadStatus.Ingested ||
 	upload.status === ConversationUploadStatus.Building ||
 	// A delete that recorded an error has stopped; it waits to be deleted again.
@@ -47,7 +56,7 @@ export const conversationUploadQueries = {
 			queryKey: UPLOADS_KEY,
 			queryFn: readUploads,
 			refetchInterval: (query) =>
-				(query.state.data ?? []).some(isProcessing) ? POLL_MS : false,
+				(query.state.data ?? []).some((upload) => isProcessing(upload)) ? POLL_MS : false,
 		}),
 
 	/** Every database's name: the scopes a file can be attached to. */

@@ -72,8 +72,9 @@ async def lifespan(app: FastAPI):
     semantic_scheduler = SemanticScheduler(depends_on=data_scheduler)
     app.state.data_scheduler = data_scheduler
     app.state.semantic_scheduler = semantic_scheduler
-    # Always on: it only builds what an upload asked for, and its startup pass
-    # is what takes back a build the previous process died during.
+    # Always on: it only builds what an upload asked for. A build the previous
+    # process died during is taken back once its lease lapses, not at startup
+    # (see conversation_graph_scheduler.py).
     conversation_graph_scheduler = ConversationGraphScheduler()
     app.state.conversation_graph_scheduler = conversation_graph_scheduler
 

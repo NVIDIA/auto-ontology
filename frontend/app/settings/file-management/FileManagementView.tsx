@@ -150,13 +150,16 @@ export const FileManagementView = () => {
 		replace: boolean,
 	): Promise<UploadOutcome> => {
 		const res = await conversationUploadsApi.upload({ file, databaseName: scope, replace });
-		// Even a failed ingest is recorded as a row, so the list is re-read either way.
+		// A failed ingest is cleaned up, but one whose cleanup failed stays listed
+		// as failed, so the list is re-read either way.
 		refresh();
 		if (!res.error) return { ok: true };
 		return {
 			ok: false,
 			message: res.message ?? 'The file could not be uploaded.',
-			conflict: res.status === 409,
+			// Only a conversation that is already there can be replaced; one still
+			// being processed would refuse a replace too.
+			conflict: res.status === 409 && res.code === 'exists',
 		};
 	};
 

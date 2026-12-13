@@ -18,6 +18,7 @@ import asyncio
 import threading
 import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any
 
@@ -181,6 +182,42 @@ def test_a_long_build_keeps_its_claim_alive(monkeypatch: pytest.MonkeyPatch) -> 
     assert queue.events[-1] == ("ready", "c1")
 
 
+def test_a_full_default_thread_pool_does_not_hold_up_a_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other schedulers' ``to_thread`` work cannot starve a heartbeat."""
+    queue = _Queue("c1")
+    queue.install(monkeypatch)
+    scheduler = mod.ConversationGraphScheduler(
+        heartbeat=timedelta(milliseconds=5), build=lambda _u: time.sleep(0.05)
+    )
+
+    async def with_the_default_pool_full() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        release = threading.Event()
+        occupied = loop.run_in_executor(None, release.wait)
+        try:
+            await asyncio.wait_for(scheduler._run_once(), timeout=5)
+        finally:
+            release.set()
+            await occupied
+
+    asyncio.run(with_the_default_pool_full())
+
+    assert len([event for event in queue.events if event[0] == "beat"]) >= 2
+    assert queue.events[-1] == ("ready", "c1")
+
+
+@pytest.mark.parametrize(("raw", "builds"), [("5", 5), ("three", 3), ("", 3)])
+def test_the_number_of_builds_is_read_without_failing(
+    monkeypatch: pytest.MonkeyPatch, raw: str, builds: int
+) -> None:
+    monkeypatch.setenv("CONVERSATION_GRAPH_BUILDS", raw)
+
+    assert mod._graph_builds() == builds
+
+
 def test_a_missed_heartbeat_does_not_fail_the_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -309,9 +346,11 @@ def test_an_upload_queued_during_a_build_starts_in_an_idle_lane(
 
     asyncio.run(scenario())
 
-    assert [e for e in queue.events if e[0] != "claim"] == [
-        ("ready", "c2"),
+    # c1 ends as soon as c2 has started, so which outcome is written first is
+    # a race; that c2 did not wait for c1 is asserted inside the build.
+    assert sorted(e for e in queue.events if e[0] != "claim") == [
         ("ready", "c1"),
+        ("ready", "c2"),
     ]
 
 
@@ -386,3 +425,34 @@ def test_the_build_route_starts_or_nudges_the_worker(
 
     assert response.status_code == 202
     assert scheduler.events == events
+
+
+@pytest.mark.parametrize(
+    ("index_failed", "raises"), [((), False), (("path vectors",), True)]
+)
+def test_a_graph_whose_vectors_were_not_written_is_a_failed_build(
+    monkeypatch: pytest.MonkeyPatch, index_failed: tuple[str, ...], raises: bool
+) -> None:
+    from auto_ontology.conversations.semantic import pipeline
+
+    result = pipeline.GraphResult(
+        conversation_id="c1",
+        nodes=3,
+        things=1,
+        statements=2,
+        knowledge_edges=1,
+        derived_edges=0,
+        semantic_edges=0,
+        vectors=3,
+        paths=0,
+        seconds=1.0,
+        index_failed=index_failed,
+    )
+    monkeypatch.setattr(pipeline, "populate_conversation_graph", lambda **_: result)
+    upload = {"database_name": "scope", "conversation_id": "c1"}
+
+    if raises:
+        with pytest.raises(mod.GraphNotIndexedError, match="path vectors"):
+            mod.build_graph(upload)
+    else:
+        mod.build_graph(upload)

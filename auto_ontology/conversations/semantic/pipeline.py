@@ -85,6 +85,9 @@ class GraphResult:
     vectors: int
     paths: int
     seconds: float
+    #: The vector writes that failed -- ``"node vectors"``, ``"path vectors"``.
+    #: The graph is committed either way; what is missing is a search route.
+    index_failed: tuple[str, ...] = ()
 
 
 class _Ledger:
@@ -279,7 +282,17 @@ def populate_conversation_graph(
         reset=reset_vectors,
     )
 
-    ledger.record("embed", found=f"{vectors} node vector(s), {paths} path vector(s)")
+    index_failed = tuple(
+        name
+        for name, written in (("node vectors", vectors), ("path vectors", paths))
+        if written is None
+    )
+    vectors, paths = vectors or 0, paths or 0
+    ledger.record(
+        "embed",
+        found=f"{vectors} node vector(s), {paths} path vector(s)"
+        + (f"; {' and '.join(index_failed)} not written" if index_failed else ""),
+    )
     ledger.summarise()
 
     elapsed = time.monotonic() - started
@@ -309,6 +322,7 @@ def populate_conversation_graph(
         vectors=vectors,
         paths=paths,
         seconds=elapsed,
+        index_failed=index_failed,
     )
 
 
@@ -1007,7 +1021,7 @@ def _embed(
     conversation_id: str,
     stored: list[dict],
     reset: bool,
-) -> int:
+) -> int | None:
     """Write the nodes' vectors to ``vdb.conversation_semantic``.
 
     Things and statements share one collection. A question names a *thing* as
@@ -1019,7 +1033,8 @@ def _embed(
     Failure is logged rather than raised. The graph, its turn links and its
     edges are the expensive part and are already committed; a missing vector
     costs this transcript its concept route until a backfill, which is
-    recoverable from the stored rows.
+    recoverable from the stored rows. Returns ``None`` for a failure, so a
+    caller that records the build can say the route is missing.
     """
     if not stored:
         return 0
@@ -1073,7 +1088,7 @@ def _embed(
                 "Conversation %s: no node vector survived embedding.",
                 conversation_id,
             )
-            return 0
+            return None
         vdb = get_conversation_semantic_vdb()
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
@@ -1085,10 +1100,12 @@ def _embed(
             len(stored),
             conversation_id,
         )
-        return 0
+        return None
 
 
-def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> int:
+def _embed_paths(
+    *, database_name: str, conversation_id: str, reset: bool
+) -> int | None:
     """Embed every edge as a path into ``vdb.1hop_pathes``.
 
     Read back from the store rather than assembled from the drafts, because by
@@ -1098,7 +1115,7 @@ def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> in
 
     Failure is logged rather than raised, for the same reason the node embed's
     is: the graph is committed, and a missing path vector costs this transcript
-    its path route until a backfill.
+    its path route until a backfill. ``None`` for a failure, as there.
     """
     from auto_ontology.catalog.constants import Labels
     from auto_ontology.conversations.semantic.paths import path_rows
@@ -1150,7 +1167,7 @@ def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> in
                 "Conversation %s: no path vector survived embedding.",
                 conversation_id,
             )
-            return 0
+            return None
         vdb = get_one_hop_path_vdb()
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
@@ -1163,4 +1180,4 @@ def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> in
             "is unaffected.",
             conversation_id,
         )
-        return 0
+        return None

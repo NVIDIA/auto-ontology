@@ -15,11 +15,13 @@ from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse
 
 from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.dal.owners import EditSubject
 from auto_ontology.server.conversation_uploads import service
 from auto_ontology.server.identity import resolve_internal_user
+from auto_ontology.server.models import ConversationUploadConflict
 from auto_ontology.server.owners import enforce_edit
 from auto_ontology.server.responses import (
     ConversationUploadListResponse,
@@ -34,6 +36,12 @@ router = APIRouter()
 _MANAGE = EditSubject(permission="conversationUpload:manage", owner_id=None)
 _READ = EditSubject(permission="conversationUpload:read", owner_id=None)
 
+_CONFLICT_CODES: dict[type[Exception], str] = {
+    service.ConversationExistsError: "exists",
+    service.UploadInProgressError: "in_progress",
+    service.UploadLostError: "lost",
+}
+
 
 @router.post(
     "/conversation-uploads",
@@ -41,11 +49,12 @@ _READ = EditSubject(permission="conversationUpload:read", owner_id=None)
     response_model=ConversationUploadResponse,
     responses={
         409: {
+            "model": ConversationUploadConflict,
             "description": (
                 "The conversation exists and replace was not set, it is still "
                 "being ingested, built or deleted, or it was replaced, deleted or "
-                "reset while this upload ingested"
-            )
+                "reset while this upload ingested; ``code`` says which"
+            ),
         },
         413: {"description": "The file is larger than the upload limit"},
         422: {"description": "The file is not a readable transcript"},
@@ -70,7 +79,7 @@ def upload_conversation(
         default=False,
         description="Replace the conversation if the scope already has it.",
     ),
-) -> dict[str, Any]:
+) -> dict[str, Any] | JSONResponse:
     """Upload one transcript JSON file and ingest its turns.
 
     Accepts ``{"chat": [[message, ...], ...]}`` (sessions) or a flat
@@ -103,7 +112,12 @@ def upload_conversation(
         service.UploadInProgressError,
         service.UploadLostError,
     ) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JSONResponse(
+            status_code=409,
+            content=ConversationUploadConflict(
+                detail=str(exc), code=_CONFLICT_CODES[type(exc)]
+            ).model_dump(),
+        )
     except service.IngestFailedError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"data": upload}

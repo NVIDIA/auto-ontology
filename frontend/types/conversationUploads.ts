@@ -25,6 +25,10 @@ export type ConversationUpload = {
 	uploaded_at: string;
 	/** ISO 8601 of the last graph that finished building. */
 	graph_built_at: string | null;
+	/** ISO 8601 of the running build's last heartbeat; null when none is running. */
+	build_heartbeat_at?: string | null;
+	/** ISO 8601 of when the current build attempt was claimed. */
+	build_claimed_at?: string | null;
 };
 
 /** What a delete removed. `scope_removed` when the upload was the last thing in its scope. */

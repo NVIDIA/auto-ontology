@@ -110,3 +110,37 @@ def test_a_failing_collection_does_not_stop_the_other(
     pipeline._forget_vectors(database_name="beam", node_ids=["n1"], path_ids=["p1"])
 
     assert path_deleted == ["p1"]
+
+
+class _Down:
+    def delete_by_conversation(self, *_: object) -> int:
+        raise RuntimeError("vector store down")
+
+    def run(self, *_: object, **__: object) -> int:
+        raise RuntimeError("vector store down")
+
+
+def test_a_vector_write_that_fails_is_reported_rather_than_counted(
+    monkeypatch: pytest.MonkeyPatch, stored: None
+) -> None:
+    import auto_ontology.utils as utils
+    from auto_ontology.utils import embedding
+
+    monkeypatch.setattr(vdb, "get_conversation_semantic_vdb", lambda **_: _Down())
+    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: _Down())
+    monkeypatch.setattr(utils, "get_embed_params", lambda: None)
+    monkeypatch.setattr(
+        embedding, "embed_texts", lambda texts, *_, **__: [[0.1] * 4 for _ in texts]
+    )
+    rows = [{**node, "turn_indexes": [0], "vector": [0.1] * 4} for node in NODES]
+
+    assert (
+        pipeline._embed(
+            database_name="beam", conversation_id="2", stored=rows, reset=True
+        )
+        is None
+    )
+    assert (
+        pipeline._embed_paths(database_name="beam", conversation_id="2", reset=True)
+        is None
+    )
