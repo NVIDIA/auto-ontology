@@ -10,7 +10,7 @@ import { useQuery } from '@tanstack/react-query';
 import { termsApi } from '@/api/terms';
 import { CertificationBadge } from '@/common/CertificationBadge';
 import { hrefForGlobalSearchItem } from '@/common/GlobalSearchResults';
-import { SEARCH_TYPE_ICON, searchObjectTypeFromHit } from '@/common/globalSearchMeta';
+import { SEARCH_TYPE_ICON } from '@/common/globalSearchMeta';
 import { formatDate } from '@/common/date';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
