@@ -26,7 +26,7 @@ from auto_ontology.dal import connections as conn  # noqa: E402
 from auto_ontology.dal import custom_analyses as ca  # noqa: E402
 from auto_ontology.dal import pql_analyses as pa  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -256,6 +256,19 @@ def test_detaching_sql_leaves_the_statement_alone(world) -> None:
     assert store().query_read(
         select(s.sql_query.c.id).where(s.sql_query.c.id == query_id)
     )
+
+
+def test_a_failed_save_restores_the_detached_sql_link(world) -> None:
+    """The detach is part of the save, so a later failure puts the link back."""
+    analysis = world.analysis("revenue", sql="SELECT 1")
+
+    with pytest.raises(RuntimeError):
+        with write_transaction():
+            ca.detach_existing_sql_edges(analysis)
+            assert ca.fetch_custom_analyses_with_sql([analysis])[0]["sql"] == ""
+            raise RuntimeError("audit write failed")
+
+    assert ca.fetch_custom_analyses_with_sql([analysis])[0]["sql"] == "SELECT 1"
 
 
 def test_delete_removes_the_analysis_and_its_statement(world) -> None:
