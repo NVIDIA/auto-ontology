@@ -202,6 +202,22 @@ def test_a_refused_turn_keeps_its_previous_vector(upserts: list) -> None:
     assert vdb.cleared == [("shared", "42", ["turn-0", "turn-1", "turn-2"])]
 
 
+def test_an_emptied_turn_loses_its_vector(upserts: list) -> None:
+    """A turn with nothing said gets no row, so its old vector is not kept."""
+    conversation = Conversation(
+        conversation_id="42",
+        turns=(
+            Turn(question="q0", answer="a0", index=0, session_index=0),
+            Turn(question="", answer="", index=1, session_index=0),
+        ),
+    )
+    vdb = _FakeVdb()
+    with _embedding([pd.DataFrame([{"text": "t"}])], vdb):
+        run_conversation_ingest(conversation, database_name="shared")
+
+    assert vdb.cleared == [("shared", "42", ["turn-0"])]
+
+
 def test_reset_can_be_turned_off(upserts: list) -> None:
     vdb = _FakeVdb()
     with _embedding([pd.DataFrame([{"text": "t"}])], vdb):

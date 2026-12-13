@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterator
 
 import psycopg
 import pytest
@@ -17,7 +18,7 @@ from auto_ontology.vdb.postgres import PostgresVDB
 
 
 @pytest.fixture
-def vdb():
+def vdb() -> Iterator[PostgresVDB]:
     """Turn rows of two conversations, one of them in two databases."""
     name = f"conv_delete_{uuid.uuid4().hex[:8]}"
     try:

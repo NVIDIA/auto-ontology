@@ -183,7 +183,7 @@ def run_conversation_ingest(
     A turn's vector is written under its turn's id, so a re-ingest replaces it
     rather than adding a copy. *reset* also clears this conversation's other
     vectors, once every chunk is written: those whose id is not one of its
-    current turns. A turn the embed endpoint refused is still a current turn,
+    current, non-empty turns. A turn the embed endpoint refused is still one,
     so it keeps its previous vector (#967). The other conversations sharing the
     ``database_name`` keep theirs either way.
     """
@@ -200,6 +200,10 @@ def run_conversation_ingest(
 
     turns_df = ingest_conversation(conversation, database_name=database_name)
     embed_rows = ConversationEmbeddingRowsOp(database_name=database_name)(turns_df)
+    # The turns that should have a vector: every one with something said, read
+    # before the endpoint can refuse any. An empty turn gets no row, so its old
+    # vector is not kept.
+    current_ids = [str(metadata.get("id")) for metadata in embed_rows["metadata"]]
 
     vdb = None
     rows_written = 0
@@ -224,7 +228,7 @@ def run_conversation_ingest(
         vdb.delete_by_conversation(
             database_name,
             str(conversation.conversation_id),
-            keep_ids=[str(turn_id) for turn_id in turns_df["id"]],
+            keep_ids=current_ids,
         )
 
     logger.info(
