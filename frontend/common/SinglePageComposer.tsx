@@ -1916,7 +1916,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				{isEditingActive && titleEditable && catalogStyle ? (
 					// "Background/Text Edit" with a dashed "Text/Text Edit" border; the field inside
 					// draws no box of its own and keeps the title's type.
-					<div className="flex min-h-9 max-w-full min-w-0 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-4">
+					<div className="flex min-h-9 max-w-full min-w-0 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-4 focus-within:ring-1 focus-within:ring-link">
 						<TextInput
 							ref={titleInputRef}
 							key={title}
