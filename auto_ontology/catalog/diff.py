@@ -73,7 +73,9 @@ def accumulate_updated_column(
     )
 
 
-def update_diff_from_existing_schema(new_schema, latest_timestamp):
+def update_diff_from_existing_schema(
+    new_schema, latest_timestamp, unreadable: frozenset[str] = frozenset()
+) -> None:
     from auto_ontology.catalog.store.db import (
         add_schemas_edge_batch,
         delete_columns_batch,
@@ -155,7 +157,9 @@ def update_diff_from_existing_schema(new_schema, latest_timestamp):
             )
             update_properties_in_graph_batch(table_updates)
 
-        tables_names_to_delete = set(existing_table_names) - set(new_table_names)
+        tables_names_to_delete = (
+            set(existing_table_names) - set(new_table_names) - unreadable
+        )
         logger.info(
             f"Tables to delete in schema {schema_name}: {len(tables_names_to_delete)}"
         )
@@ -175,6 +179,7 @@ def update_diff_from_existing_schema(new_schema, latest_timestamp):
         )
         deleted_columns = columns_merge.loc[
             columns_merge["column_name_lower_files"].isnull()
+            & ~columns_merge["table_name"].isin(unreadable)
         ]
         logger.info(
             f"Columns to delete in schema {schema_name}: {len(deleted_columns)}"

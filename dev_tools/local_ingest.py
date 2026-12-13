@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import os
 
-from auto_ontology.catalog import ingest_catalog
+from auto_ontology.catalog.ingest import raise_if_nothing_readable, refresh_catalog
 from auto_ontology.connectors.registry import create_connector
 from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.catalog_embed_sync import sync_catalog_embeddings
@@ -28,12 +28,14 @@ def run_ingest(connection_string: str) -> None:
     """Ingest the catalog, then embed what changed and write it to pgvector."""
     connector = create_connector(connection_string)
 
-    ingest_catalog(connector)
+    result = refresh_catalog(connector)
 
     # The same sync the ingestion service runs: only new or changed rows are
     # embedded and stamped with the model, and re-running does not duplicate rows.
+    # It runs before the readability check, so confirmed drops leave pgvector too.
     written = sync_catalog_embeddings(connector.database_name, get_embed_params())
     logger.info("Tabular ingest: %d rows written to pgvector.", written)
+    raise_if_nothing_readable(result, connector.database_name)
 
 
 if __name__ == "__main__":

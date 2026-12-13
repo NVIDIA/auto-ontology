@@ -221,6 +221,14 @@ class SQLDatabase(ABC):
         the catalog stores as NULL and callers treat as nullable.
         """
 
+    def get_unreadable_relations(self) -> frozenset[tuple[str, str]]:
+        """Listed (schema, table) pairs omitted after a per-relation read failure.
+
+        Only report exceptions to a successful listing here. A failed listing
+        itself must still raise, since omitted names cannot prove deletion.
+        """
+        return frozenset()
+
     @abstractmethod
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """Return recent / historical queries if the backend supports it.

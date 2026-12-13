@@ -136,6 +136,8 @@ export type CatalogRefresh = {
 		incompatible: { sql_attributes: string[]; column_attributes: string[] };
 		/** True if the refresh verified that the source has no relations in scope. */
 		catalog_empty?: true;
+		/** Listed relations that could not be read; cataloged ones kept their previous metadata. */
+		unreadable_tables?: { schema: string; table: string }[];
 		/** True if the PK/FK review check did not finish during this refresh. */
 		key_check_pending?: true;
 		/** Semantic readback is published only after a complete rebuild. */

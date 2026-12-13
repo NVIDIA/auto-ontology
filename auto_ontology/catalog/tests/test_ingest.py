@@ -184,6 +184,46 @@ def test_a_failed_review_scan_does_not_fail_the_written_ingest() -> None:
     assert list(tables_df["id"]) == ["t1"]
 
 
+def test_nothing_readable_fails_after_the_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.catalog.extract import IncompleteCatalogExtractionError
+
+    refreshed = []
+    unreadable = frozenset({("shop", "orders"), ("shop", "customer")})
+
+    def refresh(connector: object) -> ingest.CatalogIngestResult:
+        refreshed.append(connector)
+        return ingest.CatalogIngestResult(pd.DataFrame(), pd.DataFrame(), unreadable)
+
+    monkeypatch.setattr(ingest, "refresh_catalog", refresh)
+    connector = SimpleNamespace(dialect="postgres", database_name="shop")
+
+    with pytest.raises(
+        IncompleteCatalogExtractionError,
+        match="None of the 2 relation.*database shop.*shop.customer, shop.orders",
+    ):
+        ingest_catalog(connector)
+    assert refreshed == [connector]
+
+
+def test_partially_readable_refresh_returns_what_was_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tables = pd.DataFrame([{"id": "t1", "table_name": "customer"}])
+    monkeypatch.setattr(
+        ingest,
+        "refresh_catalog",
+        lambda _: ingest.CatalogIngestResult(
+            tables, pd.DataFrame(), frozenset({("shop", "orders")})
+        ),
+    )
+
+    tables_df, _ = ingest_catalog(SimpleNamespace(database_name="shop"))
+
+    assert list(tables_df["id"]) == ["t1"]
+
+
 def test_retired_sql_without_a_table_job_refuses_to_orphan_its_vectors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

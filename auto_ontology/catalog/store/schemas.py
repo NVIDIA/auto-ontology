@@ -417,32 +417,36 @@ def add_fks(fks_df, last_seen, database_name: str):
     )
 
 
-def delete_old_fks(last_seen, database_name: str):
+def delete_old_fks(
+    last_seen, database_name: str, unreadable_ids: frozenset[str] = frozenset()
+) -> None:
     """Remove foreign keys this ingest did not see.
 
     Scoped to the database being ingested — a global delete would drop another
     database's keys whenever two ingests overlap.
     """
     source = s.catalog_column.alias("source_column")
+    covered = (
+        select(source.c.id)
+        .select_from(
+            source.join(s.catalog_table, source.c.table_id == s.catalog_table.c.id)
+            .join(
+                s.catalog_schema, s.catalog_table.c.schema_id == s.catalog_schema.c.id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_schema.c.database_id == s.catalog_database.c.id,
+            )
+        )
+        .where(s.catalog_database.c.name == database_name)
+    )
+    if unreadable_ids:
+        # The source table owns its declared FK; its missing DESCRIBE is not
+        # evidence that the constraint was removed.
+        covered = covered.where(source.c.table_id.not_in(unreadable_ids))
     store().query_write(
         delete(s.column__foreign_key).where(
-            s.column__foreign_key.c.source_column_id.in_(
-                select(source.c.id)
-                .select_from(
-                    source.join(
-                        s.catalog_table, source.c.table_id == s.catalog_table.c.id
-                    )
-                    .join(
-                        s.catalog_schema,
-                        s.catalog_table.c.schema_id == s.catalog_schema.c.id,
-                    )
-                    .join(
-                        s.catalog_database,
-                        s.catalog_schema.c.database_id == s.catalog_database.c.id,
-                    )
-                )
-                .where(s.catalog_database.c.name == database_name)
-            ),
+            s.column__foreign_key.c.source_column_id.in_(covered),
             # NOT `is_distinct_from`: that is true for NULL, and an imported
             # foreign key has no `last_seen`. Using it deleted every curated FK
             # from a model import on the next re-ingest. Cypher's `<>` yielded
@@ -454,8 +458,8 @@ def delete_old_fks(last_seen, database_name: str):
     )
 
 
-def reset_pks(database_name: str):
-    store().query_write(
+def reset_pks(database_name: str, unreadable_ids: frozenset[str] = frozenset()) -> None:
+    statement = (
         update(s.catalog_table)
         .where(
             s.catalog_table.c.schema_id.in_(
@@ -471,6 +475,9 @@ def reset_pks(database_name: str):
         )
         .values(pk=None)
     )
+    if unreadable_ids:
+        statement = statement.where(s.catalog_table.c.id.not_in(unreadable_ids))
+    store().query_write(statement)
 
 
 def add_pks(pks_df, database_name: str):
@@ -563,6 +570,16 @@ def _table_ids_by_name(database_name: str) -> dict[tuple[str, str], str]:
         .where(s.catalog_database.c.name == database_name)
     )
     return {(r["schema_name"], r["table_name"]): r["id"] for r in rows}
+
+
+def existing_table_ids(
+    database_name: str, relations: frozenset[tuple[str, str]]
+) -> frozenset[str]:
+    """Resolve the subset that already has a catalog entry."""
+    if not relations:
+        return frozenset()
+    ids = _table_ids_by_name(database_name)
+    return frozenset(ids[key] for key in relations if key in ids)
 
 
 def _column_ids_by_name(database_name: str) -> dict[tuple[str, str, str], str]:

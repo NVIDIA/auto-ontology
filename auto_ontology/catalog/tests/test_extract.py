@@ -17,6 +17,7 @@ from auto_ontology.catalog.extract import (
     create_dataframe,
     data_for_populate_tabular,
 )
+from auto_ontology.catalog.table_filter import from_connection
 
 
 def _connector(tables: list[dict], columns: list[dict]) -> SimpleNamespace:
@@ -28,6 +29,7 @@ def _connector(tables: list[dict], columns: list[dict]) -> SimpleNamespace:
         get_queries=lambda: pd.DataFrame(),
         get_pks=lambda: pd.DataFrame(),
         get_fks=lambda: pd.DataFrame(),
+        get_unreadable_relations=frozenset,
     )
 
 
@@ -84,6 +86,45 @@ def test_every_listed_relation_with_columns_is_valid() -> None:
 
     assert len(tables) == 2
     assert len(columns) == 2
+
+
+@pytest.mark.parametrize(
+    ("schema", "table", "unreadable"),
+    [
+        ("sales", " ", frozenset()),
+        (pd.NA, "orders", frozenset()),
+        ("sales", "orders", frozenset({("", "customers")})),
+        ("sales", "orders", frozenset({("sales", " ")})),
+    ],
+    ids=[
+        "blank-table",
+        "table-without-schema",
+        "unreadable-without-schema",
+        "blank-unreadable-table",
+    ],
+)
+def test_unnamed_relation_fails_before_catalog_write(
+    schema: object, table: str, unreadable: frozenset[tuple[str, str]]
+) -> None:
+    connector = _connector(
+        [{"table_schema": schema, "table_name": table}],
+        [{"table_schema": schema, "table_name": table, "column_name": "id"}],
+    )
+    connector.get_unreadable_relations = lambda: unreadable
+
+    with pytest.raises(IncompleteCatalogExtractionError, match="without a schema"):
+        create_dataframe(connector)
+
+
+def test_unnamed_relation_fails_even_when_the_filter_would_drop_it() -> None:
+    connector = _connector(
+        [{"table_schema": "sales", "table_name": pd.NA}],
+        [{"table_schema": "sales", "table_name": pd.NA, "column_name": "id"}],
+    )
+    connector.table_filter = from_connection({"table_allow_regex": "^orders$"})
+
+    with pytest.raises(IncompleteCatalogExtractionError, match="without a schema"):
+        data_for_populate_tabular(connector)
 
 
 def test_listed_relation_without_columns_fails_before_catalog_write() -> None:

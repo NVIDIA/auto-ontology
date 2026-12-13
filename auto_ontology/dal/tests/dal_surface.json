@@ -49,6 +49,7 @@
     "pending_semantic_report": "(database_name: str) -> dict[str, typing.Any] | None",
     "record_refresh": "(database_name: str, started_at: datetime.datetime, report: dict[str, typing.Any], *, semantic_baseline: dict[str, typing.Any] | None = None) -> int",
     "save_key_checkpoint": "(database_name: str, snapshot: dict[str, typing.Any]) -> dict[str, typing.Any]",
+    "unreadable_catalog_relations": "(database_name: str) -> frozenset[tuple[str, str]]",
     "unresolved_refresh_reviews": "(incompatible: dict[str, list[str]]) -> dict[str, list[str]]",
     "write_descriptions": "(table_updates: list[dict[str, typing.Any]], column_updates: list[dict[str, typing.Any]]) -> dict[str, set[str]]",
     "write_semantic_report": "(refresh: dict[str, typing.Any], result: dict[str, typing.Any], *, final: bool = False) -> None"

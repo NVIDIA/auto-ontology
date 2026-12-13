@@ -21,7 +21,11 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
-from auto_ontology.catalog.extract import extract_tabular_db_data
+from auto_ontology.catalog.extract import (
+    IncompleteCatalogExtractionError,
+    RelationNames,
+    extract_tabular_db_data,
+)
 from auto_ontology.catalog.refresh_report import (
     changed_semantic_tables,
     diff_snapshots,
@@ -76,19 +80,51 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 logger = logging.getLogger(__name__)
 
 
-def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Extract *connector*'s catalog, write it to the store, return what landed.
+@dataclass(frozen=True)
+class CatalogIngestResult:
+    tables: pd.DataFrame
+    columns: pd.DataFrame
+    unreadable_tables: RelationNames = frozenset()
+    # The unreadable tables the catalog already held: their metadata may now
+    # be stale. The rest were never ingested, so nothing stored is at risk.
+    stored_unreadable_tables: RelationNames = frozenset()
 
-    The returned ``(tables_df, columns_df)`` pair is concatenated across every
-    ingested :class:`~auto_ontology.catalog.model.schema.Schema` and carries the ids
-    assigned to each Table/Column node, so downstream embedding can build its
-    text without a round trip back to the store. Per-row ``table_schema`` keeps
-    schemas distinguishable.
 
-    Returns a pair of empty DataFrames when there is nothing to ingest, so
-    callers can stay straight-line.
+def ingest_catalog(
+    connector: "SQLDatabase | None",
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Refresh the catalog and return the tables and columns that were written.
+
+    Raise :class:`IncompleteCatalogExtractionError` after the write when no
+    relation in scope could be read.
     """
-    empty = (pd.DataFrame(), pd.DataFrame())
+    result = refresh_catalog(connector)
+    raise_if_nothing_readable(result, getattr(connector, "database_name", None))
+    return result.tables, result.columns
+
+
+def raise_if_nothing_readable(
+    result: CatalogIngestResult, database_name: str | None
+) -> None:
+    """Fail a refresh in which every relation in scope was unreadable.
+
+    That is usually a lost session or a revoked grant rather than per-table
+    failures, so it must not pass as a successful refresh.
+    """
+    if not result.unreadable_tables or len(result.tables):
+        return
+    raise IncompleteCatalogExtractionError(
+        f"None of the {len(result.unreadable_tables)} relation(s) in scope "
+        f"of database {database_name} could be read: "
+        + ", ".join(
+            f"{schema}.{table}" for schema, table in sorted(result.unreadable_tables)
+        )
+    )
+
+
+def refresh_catalog(connector: "SQLDatabase | None") -> CatalogIngestResult:
+    """Refresh the catalog, returning written rows and listed but unreadable tables."""
+    empty = CatalogIngestResult(pd.DataFrame(), pd.DataFrame())
     if connector is None:
         return empty
 
@@ -99,9 +135,12 @@ def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame
         data = extract_tabular_db_data(connector)
         if not data:
             return empty
+        unreadable = data.get("unreadable_tables", frozenset())
         if database_name:
             with lock_catalog_publication(lock, database_name):
-                schemas = _refresh_source(database_name, data, connector.dialect, lock)
+                schemas, stored_unreadable = _refresh_source(
+                    database_name, data, connector.dialect, lock
+                )
                 ensure_lock_held(lock, database_name)
         else:
             schemas = populate_tabular_data(
@@ -109,20 +148,27 @@ def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame
             )
             if schemas:
                 _flag_incompatible_reviews(database_name)
+            stored_unreadable = unreadable
     if not schemas:
-        return empty
+        return CatalogIngestResult(
+            empty.tables, empty.columns, unreadable, stored_unreadable
+        )
 
     tables = [s.tables_df for s in schemas.values() if s.tables_df is not None]
     columns = [s.columns_df for s in schemas.values() if s.columns_df is not None]
     tables_df = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame()
     columns_df = pd.concat(columns, ignore_index=True) if columns else pd.DataFrame()
-    return tables_df, columns_df
+    return CatalogIngestResult(tables_df, columns_df, unreadable, stored_unreadable)
 
 
 def _refresh_source(
     database_name: str, data: dict, dialect: str, lock: psycopg.Connection
-) -> dict[str, Schema]:
-    """Refresh one source while its write lock, held by *lock*, is held."""
+) -> tuple[dict[str, Schema], RelationNames]:
+    """Refresh one source while its write lock, held by *lock*, is held.
+
+    Return the written schemas and the unreadable relations the catalog
+    already held before this refresh.
+    """
     started_at = datetime.now(timezone.utc)
     before = catalog_snapshot(database_name)
     inventory = (
@@ -161,7 +207,10 @@ def _refresh_source(
     # The checkpoint stays for the next refresh to recover from.
     ensure_lock_held(lock, database_name)
     confirmed_empty = data.get("confirmed_empty", False)
-    if not schemas and not confirmed_empty:
+    unreadable = data.get("unreadable_tables", frozenset())
+    cataloged = {(row["schema"], row["table"]) for row in before["tables"]}
+    stored_unreadable = unreadable & cataloged
+    if not schemas and not confirmed_empty and not unreadable:
         # An incomplete empty writer result has made no changes, but the
         # recovery above may have committed some that still need a report.
         if checkpoint is not carried:
@@ -176,7 +225,7 @@ def _refresh_source(
                 descriptions={"tables": [], "columns": []},
                 checkpoint=None,
             )
-        return {}
+        return {}, frozenset()
 
     bindings = _Reconciliation(incompatible=_flag_incompatible_reviews(database_name))
     flagged = _backfill_sql_reviews(database_name, flag_invalid=True, retry=deferred)[
@@ -194,8 +243,10 @@ def _refresh_source(
         descriptions=_follow_source_descriptions(database_name, data, before),
         checkpoint=checkpoint,
         confirmed_empty=confirmed_empty,
+        unreadable_tables=unreadable,
+        stored_unreadable_tables=stored_unreadable,
     )
-    return schemas
+    return schemas, stored_unreadable
 
 
 def _record_review_baselines(database_name: str | None) -> list[str]:
@@ -349,12 +400,21 @@ def _follow_source_descriptions(
             # is nothing to add, follow, or report as removed.
             return changes
         stored = description_rows(database_name)
+        unreadable = data.get("unreadable_tables", frozenset())
+
+        def readable_rows(kind: str) -> list[dict]:
+            return [
+                row
+                for row in stored[kind]
+                if (row["name"]["schema"], row["name"]["table"]) not in unreadable
+            ]
+
         tables, changes["tables"] = reconcile_descriptions(
-            stored["tables"],
+            readable_rows("tables"),
             _source_descriptions(table_frames, ("table_schema", "table_name")),
         )
         columns, changes["columns"] = reconcile_descriptions(
-            stored["columns"],
+            readable_rows("columns"),
             _source_descriptions(
                 column_frames, ("table_schema", "table_name", "column_name")
             ),
@@ -556,6 +616,8 @@ def _report_refresh(
     descriptions: dict[str, list[dict]],
     checkpoint: dict[str, Any] | None,
     confirmed_empty: bool = False,
+    unreadable_tables: RelationNames = frozenset(),
+    stored_unreadable_tables: RelationNames = frozenset(),
 ) -> None:
     """Flag definitions on changed keys and save what this refresh changed.
 
@@ -578,6 +640,8 @@ def _report_refresh(
         inventory=inventory,
         descriptions=descriptions,
         confirmed_empty=confirmed_empty,
+        unreadable_tables=unreadable_tables,
+        stored_unreadable_tables=stored_unreadable_tables,
     )
     try:
         if checkpoint is None:
@@ -621,6 +685,8 @@ def _record_report(
     inventory: dict[str, Any],
     descriptions: dict[str, list[dict]],
     confirmed_empty: bool,
+    unreadable_tables: RelationNames = frozenset(),
+    stored_unreadable_tables: RelationNames = frozenset(),
     key_check_pending: bool = False,
 ) -> dict:
     """Save the report of one refresh, with a rebuild baseline if tables changed."""
@@ -632,6 +698,16 @@ def _record_report(
     report = diff_snapshots(before, after)
     if confirmed_empty and not live_tables:
         report["catalog_empty"] = True
+    if unreadable_tables:
+        report["unreadable_tables"] = [
+            {"schema": schema, "table": table}
+            for schema, table in sorted(unreadable_tables)
+        ]
+        stored = len(stored_unreadable_tables)
+        report["summary"]["unreadable_tables"] = {
+            "stored": stored,
+            "uncataloged": len(unreadable_tables) - stored,
+        }
     if key_check_pending:
         report["key_check_pending"] = True
     report["incompatible"] = conflicts
