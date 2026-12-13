@@ -256,3 +256,29 @@ def test_a_pair_that_fails_does_not_discard_the_others(
     alone = a.find_join_paths([("c_a", "c_c")])
     assert alone != [[]]
     assert a.find_join_paths([("c_a", "c_c"), ("c_z", "c_y")]) == [*alone, []]
+
+
+def test_a_failed_shared_context_read_falls_back_per_route(
+    set_rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #1042: the read of the routes' table names fails when it spans
+    both routes of a batch (as a failed read does, returning ``{}``); each route
+    is then decorated by its own read, as ``find_join_path`` would have done."""
+    rows = [_edge("a", "b"), _edge("b", "c"), _edge("x", "y"), _edge("y", "z")]
+    set_rows(rows)
+    calls = _columns(monkeypatch, rows)
+    working = a.fetch_col_table_contexts
+
+    def failing(ids: list[str]) -> dict[str, dict]:
+        if any(i.startswith("a.") for i in ids) and any(
+            i.startswith("x.") for i in ids
+        ):
+            calls.append(list(ids))
+            return {}
+        return working(ids)
+
+    monkeypatch.setattr(a, "fetch_col_table_contexts", failing)
+    pairs = [("c_a", "c_c"), ("c_x", "c_z")]
+    want = [a.find_join_path(*pair) for pair in pairs]
+    assert all(want) and all(hop["source_table"] for hops in want for hop in hops)
+    assert a.find_join_paths(pairs) == want

@@ -1952,9 +1952,15 @@ def find_join_paths(pairs: list[tuple[str, str]]) -> list[list[dict]]:
     contexts = fetch_col_table_contexts(col_ids)
 
     for i, hop_pairs in routes:
+        route_contexts = contexts
+        if not contexts and len(routes) > 1:
+            # The shared read failed; read this route's own, as before batching.
+            route_contexts = fetch_col_table_contexts(
+                list(dict.fromkeys(col_id for hop in hop_pairs for col_id in hop[:2]))
+            )
         for source_id, target_id, method in hop_pairs:
-            source_context = contexts.get(source_id, {})
-            target_context = contexts.get(target_id, {})
+            source_context = route_contexts.get(source_id, {})
+            target_context = route_contexts.get(target_id, {})
             out[i].append(
                 {
                     "source_database": source_context.get("database_name", ""),
