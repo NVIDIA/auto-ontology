@@ -12,12 +12,14 @@ pool keeps the cold-start cost off the request path.
 Concurrency model
 -----------------
 Each conversation gets its own warm agent subprocess and may only have one
-in-flight stream at a time; different conversations run fully independently
-(each `WarmPool.acquire()` cold-starts a fresh subprocess if no standby is
-free, so there's no cap on how many conversations can run concurrently).
+in-flight stream at a time; different conversations run concurrently up to
+``WarmPool``'s configured worker cap (``AUTO_ONTOLOGY_MAX_CHAT_WORKERS``).
+When all worker slots are occupied, new requests are rejected with HTTP 503
+and a ``Retry-After`` header rather than spawning unbounded subprocesses.
 Slots are keyed by the authenticated user plus ``conversation_id``. Stateless
 calls (no ``conversation_id``, see ``ChatRequest``) get a fresh, unique key
-per request instead and so never contend with anything.
+per request instead and so never contend on a conversation slot, while still
+sharing the bounded worker pool.
 
 * If the conversation's slot is empty → request runs.
 * If the slot is held by a stream whose **client is still connected**
@@ -101,7 +103,12 @@ from auto_ontology.server.chat.conversation_dal import (
     persist_result_message,
     prepare_conversation,
 )
-from auto_ontology.server.chat.worker import PrewarmedWorker, get_pool
+from auto_ontology.server.chat.worker import (
+    PrewarmedWorker,
+    WarmPool,
+    WorkerPoolExhaustedError,
+    get_pool,
+)
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.utils.llm_invoke import get_llm_client, get_non_reasoning_llm_client
 from auto_ontology.server.responses import ChatCancelResponse
@@ -158,6 +165,10 @@ _DISCONNECT_POLL_S = 0.1
 # How often `_stream_slot` re-checks `slot.buffer` for new events when it
 # has caught up to the live tail. Also the SSE heartbeat cadence.
 _BUFFER_POLL_S = 0.25
+
+# Suggested backoff returned on HTTP 503 when every WarmPool worker slot is
+# occupied (matches the model-import busy retry cadence).
+_POOL_BUSY_RETRY_AFTER_S = "5"
 
 # Headers every SSE response here carries. Shared so the two endpoints cannot
 # drift apart — ``/chat/watch`` is a GET, so it is the one a shared cache would
@@ -277,15 +288,14 @@ def _release(slot: _Slot) -> None:
 
     Idempotent. The worker is killed after a cancel or a worker error and
     returned alive after a natural end. The first caller wins; the second is
-    a no-op via ``slot.released``.
+    a no-op via ``slot.released`` checked atomically under ``_slot_lock``.
     """
 
-    if slot.released.is_set():
-        return
-    slot.released.set()
-    slot.client_alive.clear()
-
     with _slot_lock:
+        if slot.released.is_set():
+            return
+        slot.released.set()
+        slot.client_alive.clear()
         if _active_slots.get(slot.key) is slot:
             del _active_slots[slot.key]
 
@@ -294,6 +304,34 @@ def _release(slot: _Slot) -> None:
         pool.replace(slot.worker)
     else:
         pool.return_alive(slot.worker)
+
+
+async def _acquire_worker(pool: WarmPool) -> PrewarmedWorker:
+    """Acquire a worker off the event loop without leaking it on cancellation.
+
+    If the awaiting request is cancelled while ``pool.acquire()`` is executing
+    in the threadpool (e.g., cold-starting or waiting on ``acquire_timeout``),
+    the completion callback immediately returns the acquired worker so its
+    capacity slot can never leak.
+    """
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[PrewarmedWorker] = loop.run_in_executor(None, pool.acquire)
+    try:
+        return await asyncio.shield(fut)
+    except WorkerPoolExhaustedError:
+        raise
+    except BaseException:
+
+        def _reclaim(done: asyncio.Future[PrewarmedWorker]) -> None:
+            if done.cancelled() or done.exception() is not None:
+                return
+            worker = done.result()
+            threading.Thread(
+                target=pool.return_alive, args=(worker,), daemon=True
+            ).start()
+
+        fut.add_done_callback(_reclaim)
+        raise
 
 
 async def _watch_disconnect(http_request: Request, slot: _Slot) -> None:
@@ -445,6 +483,7 @@ def _pump(slot: _Slot) -> None:
         except Exception:  # noqa: BLE001 — persistence must not break SSE
             logger.exception("Failed to persist assistant conversation turn")
 
+    completed = False
     try:
         for item in slot.worker.events():
             if item is None:
@@ -472,7 +511,8 @@ def _pump(slot: _Slot) -> None:
                 if charts_event is not None:
                     with slot.buffer_lock:
                         slot.buffer.append(charts_event)
-    except RuntimeError as exc:
+        completed = True
+    except Exception as exc:  # noqa: BLE001 — surface worker/IPC failures and retire worker
         logger.exception("Agent stream failed")
         slot.worker_failed = True
         error_event = {"type": "error", "message": f"Agent stream failed: {exc}"}
@@ -480,6 +520,8 @@ def _pump(slot: _Slot) -> None:
         with slot.buffer_lock:
             slot.buffer.append(error_event)
     finally:
+        if not completed and not slot.cancelled.is_set():
+            slot.worker_failed = True
         slot.finished.set()
         _release(slot)
 
@@ -594,8 +636,35 @@ async def chat_completions(
 
     subject_token = _subject_token(http_request)
 
+    # Check conversation-level contention before taking a pool slot:
+    # - A still-connected sibling gets 409 immediately without touching the pool.
+    # - An orphaned sibling (disconnected client) is preempted first so its
+    #   capacity slot is freed before acquiring a worker for the new question.
+    if request.conversation_id is not None:
+        orphan: _Slot | None = None
+        with _slot_lock:
+            existing = _active_slots.get(key)
+            if existing is not None:
+                if existing.client_alive.is_set():
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Conversation in progress",
+                    )
+                orphan = existing
+        if orphan is not None:
+            orphan.cancelled.set()
+            await asyncio.to_thread(_release, orphan)
+
     pool = get_pool()
-    worker = await asyncio.to_thread(pool.acquire)
+    try:
+        worker = await _acquire_worker(pool)
+    except WorkerPoolExhaustedError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": _POOL_BUSY_RETRY_AFTER_S},
+        ) from exc
+
     slot = _Slot(
         key=key,
         worker=worker,
@@ -609,72 +678,85 @@ async def chat_completions(
     )
     slot.client_alive.set()
 
+    pump_started = False
     try:
         displaced = _try_claim_slot(slot)
-    except HTTPException:
-        # Lost the race against a still-connected sibling — return the
-        # acquired worker to the pool so we don't waste its warm state.
-        pool.return_alive(worker)
+
+        if displaced is not None:
+            # Previous client disconnected after the pre-check — replace the
+            # orphan via the pool so its worker and slot are freed immediately.
+            displaced.cancelled.set()
+            await asyncio.to_thread(_release, displaced)
+
+        conversation_history: list[dict[str, str | None]] = []
+        if request.conversation_id is not None and user_id is not None:
+            try:
+                prepared = await asyncio.to_thread(
+                    prepare_conversation,
+                    conversation_id=request.conversation_id,
+                    user_id=user_id,
+                    question=request.question,
+                    source=http_request.headers.get("x-auto-ontology-source") or "api",
+                )
+            except ConversationAccessError as exc:
+                raise HTTPException(
+                    status_code=404, detail="Conversation not found"
+                ) from exc
+            except Exception as exc:
+                logger.exception("Failed to prepare conversation history")
+                raise HTTPException(
+                    status_code=503, detail="Conversation storage unavailable"
+                ) from exc
+
+            slot.analytics_id = prepared.analytics_id
+            conversation_history = [
+                {
+                    "question": turn.question,
+                    "response": turn.response,
+                    "sql_code": turn.sql_code,
+                }
+                for turn in prepared.history
+            ]
+        elif user_id is not None:
+            try:
+                slot.analytics_id = await asyncio.to_thread(
+                    create_stateless_analytics,
+                    user_id=user_id,
+                    question=request.question,
+                    source=http_request.headers.get("x-auto-ontology-source") or "api",
+                )
+            except Exception:  # noqa: BLE001 — analytics is best-effort
+                logger.exception("Failed to create stateless conversation analytics")
+
+        if slot.cancelled.is_set() or slot.released.is_set():
+            slot.finished.set()
+            return StreamingResponse(
+                iter(["data: [DONE]\n\n"]),
+                media_type="text/event-stream",
+                headers=_SSE_HEADERS,
+            )
+
+        try:
+            worker.submit(
+                request.question,
+                prediction=request.prediction,
+                target_db=target_db,
+                subject_token=subject_token,
+                conversation_history=conversation_history,
+                evidence=request.evidence,
+                user_id=user_id,
+            )
+        except Exception:
+            slot.worker_failed = True
+            raise
+
+        threading.Thread(target=_pump, args=(slot,), daemon=True).start()
+        pump_started = True
+    except BaseException:
+        if not pump_started:
+            _release(slot)
         raise
 
-    if displaced is not None:
-        # Previous client was gone — replace the orphan via the pool so a
-        # fresh standby is on its way for the next request.
-        displaced.cancelled.set()
-        _release(displaced)
-
-    conversation_history: list[dict[str, str | None]] = []
-    if request.conversation_id is not None and user_id is not None:
-        try:
-            prepared = await asyncio.to_thread(
-                prepare_conversation,
-                conversation_id=request.conversation_id,
-                user_id=user_id,
-                question=request.question,
-                source=http_request.headers.get("x-auto-ontology-source") or "api",
-            )
-        except ConversationAccessError as exc:
-            _release(slot)
-            raise HTTPException(
-                status_code=404, detail="Conversation not found"
-            ) from exc
-        except Exception as exc:
-            logger.exception("Failed to prepare conversation history")
-            _release(slot)
-            raise HTTPException(
-                status_code=503, detail="Conversation storage unavailable"
-            ) from exc
-
-        slot.analytics_id = prepared.analytics_id
-        conversation_history = [
-            {
-                "question": turn.question,
-                "response": turn.response,
-                "sql_code": turn.sql_code,
-            }
-            for turn in prepared.history
-        ]
-    elif user_id is not None:
-        try:
-            slot.analytics_id = await asyncio.to_thread(
-                create_stateless_analytics,
-                user_id=user_id,
-                question=request.question,
-                source=http_request.headers.get("x-auto-ontology-source") or "api",
-            )
-        except Exception:  # noqa: BLE001 — analytics is best-effort
-            logger.exception("Failed to create stateless conversation analytics")
-
-    worker.submit(
-        request.question,
-        prediction=request.prediction,
-        target_db=target_db,
-        subject_token=subject_token,
-        conversation_history=conversation_history,
-        evidence=request.evidence,
-        user_id=user_id,
-    )
-    threading.Thread(target=_pump, args=(slot,), daemon=True).start()
     asyncio.create_task(_watch_disconnect(http_request, slot))
 
     return StreamingResponse(
@@ -749,5 +831,5 @@ async def chat_cancel(conversation_id: UUID, request: Request) -> dict[str, bool
         return {"cancelled": False}
 
     slot.cancelled.set()
-    _release(slot)
+    await asyncio.to_thread(_release, slot)
     return {"cancelled": True}

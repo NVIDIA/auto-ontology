@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Long-lived prewarmed agent subprocess + a single-slot warm pool.
+"""Long-lived prewarmed agent subprocess + bounded warm worker pool.
 
 The agent pipeline is sync Python that spends most of its time inside
 C-level calls (psycopg, httpx, embedding clients). We can't interrupt
@@ -16,23 +16,27 @@ retriever/connector singletons once, then loops on an input queue:
 again. The cold-start cost is paid at server boot and at each cancel
 (when we kill+respawn), not per request.
 
-The router (see ``router.py``) now allows one in-flight stream *per
-conversation* rather than one globally, so any number of conversations may
-run concurrently. This pool still only keeps a single warm standby: the
-first conversation to ask finds it prewarmed, and any additional concurrent
-conversations simply pay a cold start (``acquire()`` spawns a fresh
-subprocess on demand) — there is no cap on how many can run at once, just
-no more than one pre-warmed spare at a time.
+The router (see ``router.py``) allows one in-flight stream *per
+conversation* so distinct conversations may run concurrently, up to a
+bounded maximum number of live checked-out workers configured by
+``AUTO_ONTOLOGY_MAX_CHAT_WORKERS`` (default 8). The pool keeps at most one
+prewarmed standby spare outside the active slots; additional concurrent
+conversations cold-start on demand until the cap is reached, after which
+``acquire()`` raises ``WorkerPoolExhaustedError`` (or waits up to
+``AUTO_ONTOLOGY_CHAT_WORKER_ACQUIRE_TIMEOUT_S`` before failing).
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
+import math
 import multiprocessing as mp
+import os
 import threading
 import time
 from queue import Empty
-from typing import Any, Generator
+from typing import Any, Generator, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +59,104 @@ _QUEUE_POLL_S = 0.25
 
 # Grace window between SIGTERM and SIGKILL.
 _TERMINATE_GRACE_S = 1.0
+
+# Bounded concurrency configuration for ``WarmPool``.
+# Each worker is a full Python subprocess importing LangChain, retrievers, and
+# connectors, and each active worker drives paid LLM calls. Cap concurrent
+# checkouts by default and fail fast on saturation so request floods cannot
+# exhaust pod memory, LLM budgets, or FastAPI's shared threadpool.
+MAX_CHAT_WORKERS_ENV = "AUTO_ONTOLOGY_MAX_CHAT_WORKERS"
+CHAT_WORKER_ACQUIRE_TIMEOUT_ENV = "AUTO_ONTOLOGY_CHAT_WORKER_ACQUIRE_TIMEOUT_S"
+DEFAULT_MAX_CHAT_WORKERS = 8
+DEFAULT_ACQUIRE_TIMEOUT_S = 0.0
+
+
+class WorkerPoolExhaustedError(RuntimeError):
+    """Raised when ``WarmPool`` cannot admit another concurrent chat worker."""
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        max_workers: int | None = None,
+    ) -> None:
+        if message is None:
+            if max_workers is not None:
+                message = (
+                    "Chat service is busy: all "
+                    f"{max_workers} worker slots are in use. Please retry shortly."
+                )
+            else:
+                message = "Chat service is busy. Please retry shortly."
+        super().__init__(message)
+        self.max_workers = max_workers
+
+
+def _parse_max_workers(raw: str | None) -> int:
+    """Parse ``AUTO_ONTOLOGY_MAX_CHAT_WORKERS``, falling back safely on bad values."""
+    if raw is None or not raw.strip():
+        return DEFAULT_MAX_CHAT_WORKERS
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        logger.warning(
+            "Invalid %s=%r; falling back to default %d",
+            MAX_CHAT_WORKERS_ENV,
+            raw,
+            DEFAULT_MAX_CHAT_WORKERS,
+        )
+        return DEFAULT_MAX_CHAT_WORKERS
+    if value < 1:
+        logger.warning(
+            "Non-positive %s=%r; falling back to default %d",
+            MAX_CHAT_WORKERS_ENV,
+            raw,
+            DEFAULT_MAX_CHAT_WORKERS,
+        )
+        return DEFAULT_MAX_CHAT_WORKERS
+    return value
+
+
+def _parse_acquire_timeout(raw: str | None) -> float:
+    """Parse ``AUTO_ONTOLOGY_CHAT_WORKER_ACQUIRE_TIMEOUT_S``, falling back safely."""
+    if raw is None or not raw.strip():
+        return DEFAULT_ACQUIRE_TIMEOUT_S
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        logger.warning(
+            "Invalid %s=%r; falling back to default %.1fs",
+            CHAT_WORKER_ACQUIRE_TIMEOUT_ENV,
+            raw,
+            DEFAULT_ACQUIRE_TIMEOUT_S,
+        )
+        return DEFAULT_ACQUIRE_TIMEOUT_S
+    if not math.isfinite(value) or value < 0:
+        logger.warning(
+            "Invalid %s=%r (must be finite and >= 0); falling back to default %.1fs",
+            CHAT_WORKER_ACQUIRE_TIMEOUT_ENV,
+            raw,
+            DEFAULT_ACQUIRE_TIMEOUT_S,
+        )
+        return DEFAULT_ACQUIRE_TIMEOUT_S
+    return value
+
+
+def _validate_max_workers(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("max_workers must be a positive integer")
+    return value
+
+
+def _validate_timeout(value: float, *, name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError(f"{name} must be a finite non-negative number")
+    return float(value)
 
 
 def _worker_loop(
@@ -399,92 +501,315 @@ class PrewarmedWorker:
 
 
 class WarmPool:
-    """Maintains exactly one prewarmed standby worker.
+    """Bounded pool of chat workers with one prewarmed standby spare.
 
-    * ``acquire()`` — take the standby (or cold-start synchronously if it
-      isn't there yet); does NOT immediately spawn a replacement, since the
-      caller decides whether the acquired worker will be returned (natural
-      end) or killed (cancel).
-    * ``return_alive(w)`` — request finished naturally; if ``w`` is still
-      alive, put it back as the standby (no fresh spawn needed). Otherwise
-      spawn a new standby.
-    * ``replace(w)`` — request was cancelled; kill ``w`` and spawn a new
-      standby in the background.
+    * ``acquire(timeout=...)`` — reserve one of ``max_workers`` concurrent
+      slots, then take the warm standby (or cold-start synchronously if none
+      is ready). Raises ``WorkerPoolExhaustedError`` when all slots remain
+      occupied past *timeout* without spawning another subprocess.
+    * ``return_alive(w)`` — request finished naturally; release ``w``'s slot
+      and, if ``w`` is still healthy, seat it as the standby (waking any
+      waiting caller so it reuses ``w`` warm). Otherwise retire ``w`` or spawn
+      a replacement standby in the background. Idempotent.
+    * ``replace(w)`` — request was cancelled or failed; kill ``w``, release
+      its slot once terminated, and ensure a standby replacement is warming.
+      Idempotent.
 
-    All spawn work happens off the request thread so we never block a POST
-    on subprocess startup unless the standby genuinely isn't there yet.
+    Standby prewarming is tracked separately from active request slots so up
+    to ``max_workers`` requests may execute concurrently while keeping at most
+    one warm spare ready.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        max_workers: int | None = None,
+        acquire_timeout: float | None = None,
+    ) -> None:
+        self._max_workers = (
+            _parse_max_workers(os.environ.get(MAX_CHAT_WORKERS_ENV))
+            if max_workers is None
+            else _validate_max_workers(max_workers)
+        )
+        self._acquire_timeout = (
+            _parse_acquire_timeout(os.environ.get(CHAT_WORKER_ACQUIRE_TIMEOUT_ENV))
+            if acquire_timeout is None
+            else _validate_timeout(acquire_timeout, name="acquire_timeout")
+        )
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._standby: PrewarmedWorker | None = None
+        # Checked-out workers keyed by object identity so release/replace is
+        # strictly idempotent and can never over-release capacity.
+        self._active_workers: dict[int, PrewarmedWorker] = {}
+        # Reserved slots currently cold-starting or terminating outside the
+        # lock, counted alongside ``_active_workers`` so live worker processes
+        # never exceed ``max_workers``.
+        self._starting = 0
+        self._retiring = 0
+        # Deduplicate concurrent background standby spawns and discard any
+        # stale standby spawned before ``refresh()``.
+        self._standby_generation = 0
+        self._spawning_generation = -1
+        self._closed = False
         self._spawn_async()
+
+    @property
+    def max_workers(self) -> int:
+        """Maximum number of concurrently checked-out workers."""
+        return self._max_workers
+
+    @property
+    def acquire_timeout(self) -> float:
+        """Default seconds ``acquire()`` waits when all worker slots are busy."""
+        return self._acquire_timeout
+
+    @property
+    def active_count(self) -> int:
+        """Number of worker capacity slots currently occupied."""
+        with self._cond:
+            return len(self._active_workers) + self._starting + self._retiring
+
+    def _occupied_locked(self) -> int:
+        return len(self._active_workers) + self._starting + self._retiring
 
     def _spawn_async(self) -> None:
-        threading.Thread(target=self._spawn_sync, daemon=True).start()
-
-    def _spawn_sync(self) -> None:
-        worker = PrewarmedWorker()
-        # Block here (off the request path) until imports complete, so
-        # ``acquire()`` is more likely to hand back a fully warm worker.
-        # We don't enforce a timeout — initial imports can be slow on
-        # cold caches and we'd rather wait than serve a half-warm one.
-        if not worker.drain_until_ready():
-            # Don't keep a worker that failed to start as the standby;
-            # ``acquire()`` cold-starts one and reports the failure.
-            logger.error(
-                "Standby chat worker failed to start: %s", worker.startup_error
-            )
-            worker.kill()
-            return
-        with self._lock:
-            if self._standby is None:
-                self._standby = worker
+        with self._cond:
+            if self._closed:
                 return
-        # A concurrent return_alive filled the slot first; drop the spare.
-        worker.kill()
-
-    def acquire(self) -> PrewarmedWorker:
-        with self._lock:
-            w = self._standby
-            self._standby = None
-        if w is not None and w.is_alive():
-            return w
-        # Standby missing/dead — pay cold start synchronously this once.
-        w = PrewarmedWorker()
-        if not w.drain_until_ready():
-            # Hand the failed worker back anyway: its ``events()`` raises the
-            # startup error, which the router streams as an error event, and
-            # releasing it spawns a replacement standby.
-            logger.error("Chat worker failed to start: %s", w.startup_error)
-            w.kill()
-        return w
-
-    def return_alive(self, worker: PrewarmedWorker) -> None:
-        if not worker.is_alive():
-            self._spawn_async()
-            return
-        with self._lock:
-            if self._standby is None:
-                self._standby = worker
-                return
-        worker.kill()
-
-    def replace(self, worker: PrewarmedWorker) -> None:
-        worker.kill()
-        with self._lock:
             if self._standby is not None and self._standby.is_alive():
                 return
-        self._spawn_async()
+            if self._spawning_generation == self._standby_generation:
+                return
+            generation = self._standby_generation
+            self._spawning_generation = generation
 
-    def shutdown(self) -> None:
-        """Tear down on server shutdown so we don't leak orphaned subprocs."""
+        try:
+            threading.Thread(
+                target=self._spawn_sync,
+                args=(generation,),
+                daemon=True,
+            ).start()
+        except BaseException:
+            with self._cond:
+                if self._spawning_generation == generation:
+                    self._spawning_generation = -1
+            raise
 
-        with self._lock:
+    def _spawn_sync(self, generation: int | None = None) -> None:
+        if generation is None:
+            with self._cond:
+                generation = self._standby_generation
+
+        worker: PrewarmedWorker | None = None
+        try:
+            worker = PrewarmedWorker()
+            # Block here (off the request path) until imports complete, so
+            # ``acquire()`` is more likely to hand back a fully warm worker.
+            # We don't enforce a timeout — initial imports can be slow on
+            # cold caches and we'd rather wait than serve a half-warm one.
+            if not worker.drain_until_ready():
+                # Don't keep a worker that failed to start as the standby;
+                # ``acquire()`` cold-starts one and reports the failure.
+                logger.error(
+                    "Standby chat worker failed to start: %s", worker.startup_error
+                )
+                worker.kill()
+                worker = None
+                return
+            with self._cond:
+                if (
+                    not self._closed
+                    and generation == self._standby_generation
+                    and (self._standby is None or not self._standby.is_alive())
+                ):
+                    self._standby = worker
+                    worker = None
+                    return
+        finally:
+            with self._cond:
+                if self._spawning_generation == generation:
+                    self._spawning_generation = -1
+            # A concurrent return_alive filled the slot first, refresh() moved
+            # on, or shutdown() closed the pool — drop the spare.
+            if worker is not None:
+                worker.kill()
+
+    def _cold_start(self) -> PrewarmedWorker:
+        worker = PrewarmedWorker()
+        if not worker.drain_until_ready():
+            # Hand the failed worker back anyway: its ``events()`` raises the
+            # startup error, which the router streams as an error event, and
+            # releasing it frees the slot and spawns a replacement standby.
+            logger.error("Chat worker failed to start: %s", worker.startup_error)
+            worker.kill()
+        return worker
+
+    def acquire(self, timeout: float | None = None) -> PrewarmedWorker:
+        wait_timeout = (
+            self._acquire_timeout
+            if timeout is None
+            else _validate_timeout(timeout, name="timeout")
+        )
+        deadline = None if wait_timeout == 0 else time.monotonic() + wait_timeout
+        standby: PrewarmedWorker | None = None
+
+        with self._cond:
+            while not self._closed and self._occupied_locked() >= self._max_workers:
+                if deadline is None:
+                    raise WorkerPoolExhaustedError(max_workers=self._max_workers)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise WorkerPoolExhaustedError(max_workers=self._max_workers)
+                self._cond.wait(timeout=remaining)
+
+            if self._closed:
+                raise WorkerPoolExhaustedError("Chat worker pool is shut down")
+
+            if self._standby is not None:
+                standby = self._standby
+                self._standby = None
+            # Reserve the capacity slot atomically before spawning outside the lock.
+            self._starting += 1
+
+        try:
+            if standby is not None and standby.is_alive():
+                worker = standby
+            else:
+                if standby is not None:
+                    standby.kill()
+                worker = self._cold_start()
+        except BaseException:
+            with self._cond:
+                self._starting -= 1
+                self._cond.notify()
+            raise
+
+        with self._cond:
+            self._starting -= 1
+            if self._closed:
+                self._cond.notify_all()
+                closed_during_start = True
+            else:
+                self._active_workers[id(worker)] = worker
+                closed_during_start = False
+
+        if closed_during_start:
+            worker.kill()
+            raise WorkerPoolExhaustedError("Chat worker pool is shut down")
+
+        return worker
+
+    @contextmanager
+    def checkout(self, timeout: float | None = None) -> Iterator[PrewarmedWorker]:
+        """Acquire a worker and guarantee release/replacement on scope exit."""
+        worker = self.acquire(timeout=timeout)
+        try:
+            yield worker
+        except BaseException:
+            self.replace(worker)
+            raise
+        else:
+            self.return_alive(worker)
+
+    def return_alive(self, worker: PrewarmedWorker) -> None:
+        worker_id = id(worker)
+        retire_worker = False
+        should_spawn = False
+
+        with self._cond:
+            tracked = self._active_workers.pop(worker_id, None)
+            if tracked is None:
+                return
+
+            has_startup_error = getattr(worker, "startup_error", None) is not None
+            alive = worker.is_alive()
+
+            if self._closed:
+                retire_worker = True
+                self._retiring += 1
+            elif not alive:
+                self._cond.notify()
+                if self._standby is None or not self._standby.is_alive():
+                    self._standby = None
+                    should_spawn = True
+            elif has_startup_error:
+                retire_worker = True
+                self._retiring += 1
+            elif self._standby is None or not self._standby.is_alive():
+                # Seat the warm worker before waking a waiter so it is reused
+                # directly without paying a cold start.
+                self._standby = worker
+                self._cond.notify()
+            else:
+                retire_worker = True
+                self._retiring += 1
+
+        if retire_worker:
+            try:
+                worker.kill()
+            finally:
+                with self._cond:
+                    self._retiring -= 1
+                    self._cond.notify()
+                    if not self._closed and (
+                        self._standby is None or not self._standby.is_alive()
+                    ):
+                        self._standby = None
+                        should_spawn = True
+
+        if should_spawn:
+            self._spawn_async()
+
+    def replace(self, worker: PrewarmedWorker) -> None:
+        worker_id = id(worker)
+        with self._cond:
+            tracked = self._active_workers.pop(worker_id, None)
+            if tracked is None:
+                return
+            # Hold the slot until the subprocess has terminated so a slow
+            # SIGTERM grace window cannot push live workers above max_workers.
+            self._retiring += 1
+
+        try:
+            worker.kill()
+        finally:
+            should_spawn = False
+            with self._cond:
+                self._retiring -= 1
+                self._cond.notify()
+                if not self._closed and (
+                    self._standby is None or not self._standby.is_alive()
+                ):
+                    self._standby = None
+                    should_spawn = True
+            if should_spawn:
+                self._spawn_async()
+
+    def refresh(self) -> None:
+        """Replace the warm standby worker so the next request loads fresh connectors."""
+        with self._cond:
+            if self._closed:
+                return
+            self._standby_generation += 1
             standby = self._standby
             self._standby = None
         if standby is not None:
             standby.kill()
+        self._spawn_async()
+
+    def shutdown(self) -> None:
+        """Tear down on server shutdown so we don't leak orphaned subprocs."""
+        with self._cond:
+            self._closed = True
+            standby = self._standby
+            self._standby = None
+            active = list(self._active_workers.values())
+            self._active_workers.clear()
+            self._cond.notify_all()
+        if standby is not None:
+            standby.kill()
+        for worker in active:
+            worker.kill()
 
 
 _pool: WarmPool | None = None
@@ -512,10 +837,4 @@ def shutdown_pool() -> None:
 
 def refresh_chat_workers() -> None:
     """Replace the warm standby worker so the next request loads fresh connectors."""
-    pool = get_pool()
-    with pool._lock:
-        standby = pool._standby
-        pool._standby = None
-    if standby is not None:
-        standby.kill()
-    pool._spawn_async()
+    get_pool().refresh()
