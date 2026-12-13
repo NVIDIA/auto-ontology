@@ -237,8 +237,6 @@ def update_custom_analysis(
     # the analysis from its Sql node.
     query_obj = validate_sql(sql, get_dialects(), get_schemas())
 
-    detach_existing_sql_edges(analysis_id)
-
     analysis_node = CatalogNode(
         name=name,
         label=Labels.CUSTOM_ANALYSIS,
@@ -249,6 +247,8 @@ def update_custom_analysis(
     )
 
     with write_transaction():
+        # Detached inside the transaction so a failed save restores the old link.
+        detach_existing_sql_edges(analysis_id)
         row = _persist_analysis_with_sql(analysis_node, sql, query_obj)
         record_edited(tables.custom_analysis, analysis_id, modified_by)
         row.update(fetch_audit(tables.custom_analysis, analysis_id))

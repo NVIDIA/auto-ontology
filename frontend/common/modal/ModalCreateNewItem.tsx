@@ -85,7 +85,11 @@ export const ModalCreateNewItem = ({
 	error,
 	success,
 }: ModalCreateNewItemProps) => (
-	<Modal open={open} onClose={onClose} className={`flex flex-col overflow-hidden ${className}`}>
+	<Modal
+		open={open}
+		onClose={onClose}
+		className={`flex max-h-[calc(100vh-2rem)] flex-col overflow-hidden ${className}`}
+	>
 		<div className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 			<div className="flex min-w-0 items-center gap-2">
 				{icon ? (
@@ -103,7 +107,9 @@ export const ModalCreateNewItem = ({
 				<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 			</Button>
 		</div>
-		<div className="flex-1 space-y-4 bg-surface-system p-5">{children}</div>
+		<div className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-surface-system p-5">
+			{children}
+		</div>
 		<div className="flex items-center justify-between gap-4 border-t border-divider bg-surface-default px-4 py-3">
 			{error ? (
 				<div role="alert" className="flex min-w-0 items-center gap-1">

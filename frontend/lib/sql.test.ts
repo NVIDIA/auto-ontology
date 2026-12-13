@@ -54,6 +54,11 @@ describe('formatSql', () => {
 		expect(formatSql(sql)).toBe(sql);
 	});
 
+	it('leaves literals with a non-ASCII dollar tag alone', () => {
+		const sql = 'SELECT $é$a   b$é$ FROM t';
+		expect(formatSql(sql)).toBe(sql);
+	});
+
 	it('keeps the newline that joins two adjacent string literals', () => {
 		const formatted = formatSql("SELECT 'a'\n'b' FROM t");
 		expect(formatted).toMatch(/'a'\s*\n\s*'b'/);

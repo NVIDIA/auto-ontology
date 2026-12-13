@@ -297,7 +297,15 @@ export const Popover = ({
 					? { top, right: window.innerWidth - box.left + GAP }
 					: { top, left: box.right + GAP };
 			} else {
-				next = { top: trigger.bottom + GAP, right: window.innerWidth - trigger.right };
+				// Neither side fits: below the anchor, else above it, else pinned inside the window.
+				const maxTop = window.innerHeight - EDGE_MARGIN - height;
+				const fallbackTop =
+					box.bottom + GAP <= maxTop
+						? box.bottom + GAP
+						: box.top - GAP - height >= EDGE_MARGIN
+							? box.top - GAP - height
+							: Math.max(EDGE_MARGIN, maxTop);
+				next = { top: fallbackTop, right: window.innerWidth - trigger.right };
 			}
 			setPosition((current) =>
 				current != null &&

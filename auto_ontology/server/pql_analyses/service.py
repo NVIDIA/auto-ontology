@@ -135,6 +135,9 @@ def update_pql_analysis(
     with write_transaction():
         upsert_pql_analysis_node(analysis_id, name, description, pql)
         record_edited(tables.pql_analysis, analysis_id, modified_by)
+        # Read in the same transaction so the response carries this save's
+        # attribution, not a later writer's.
+        audit = fetch_audit(tables.pql_analysis, analysis_id)
 
     from auto_ontology.vdb import get_semantic_vdb
 
@@ -146,7 +149,7 @@ def update_pql_analysis(
         "name": name,
         "description": description,
         "pql": pql,
-        **fetch_audit(tables.pql_analysis, analysis_id),
+        **audit,
     }
 
 
