@@ -1730,7 +1730,24 @@ export const GraphCanvas = ({
 					// whole-graph fit.
 					void renderer
 						.getCamera()
-						.animatedZoom({ duration: 300, factor: INITIAL_ZOOM_IN_FACTOR });
+						.animatedZoom({ duration: 300, factor: INITIAL_ZOOM_IN_FACTOR })
+						.then(() => {
+							// Opened on a node (a `?semanticId=`/`?dataId=` deep link,
+							// such as Discovery's Quick View): put it in the middle of
+							// the view rather than wherever the whole-graph fit left it.
+							const focusId = activeNodeIdRef.current;
+							if (focusId == null || !graphology.hasNode(focusId)) return;
+							const { x, y } = graphology.getNodeAttributes(focusId);
+							const centered = renderer.viewportToFramedGraph(
+								renderer.graphToViewport({ x, y }),
+							);
+							void renderer
+								.getCamera()
+								.animate(
+									{ x: centered.x, y: centered.y },
+									{ duration: FIT_ANIMATION_DURATION_MS },
+								);
+						});
 				});
 			if (containerRef.current) {
 				containerRef.current.style.transition = 'opacity 300ms ease-out';
