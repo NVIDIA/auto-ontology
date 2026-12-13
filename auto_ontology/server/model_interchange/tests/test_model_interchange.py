@@ -1032,6 +1032,50 @@ def test_a_retry_with_every_vector_in_place_embeds_nothing(
     assert result["backfilled"] == 0
 
 
+def test_matched_tables_are_repaired_in_the_data_collection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.server.model_interchange import embed
+
+    writes: list[tuple[str, list]] = []
+
+    def fake_vdb(name: str, stored: set[tuple[str, str]]) -> type:
+        class FakeVDB:
+            def stored_placements(self, node_ids: list[str]) -> set[tuple[str, str]]:
+                return stored
+
+            def delete_placements(self, placements: list) -> int:
+                return 0
+
+            label = name
+
+        return FakeVDB
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(embed, "get_embed_params", lambda: None)
+    monkeypatch.setattr(embed, "get_semantic_vdb", fake_vdb("semantic", set()))
+    monkeypatch.setattr(embed, "get_data_vdb", fake_vdb("data", {("t1", "a")}))
+    monkeypatch.setattr(embed, "embed_rows", lambda rows, params, what: rows)
+    monkeypatch.setattr(
+        embed,
+        "write_embedded_rows",
+        lambda vdb, rows: writes.append((vdb.label, _ids(rows))),
+    )
+    buffer = embed.ImportEmbedBuffer(
+        data_backfill_rows=[
+            {"metadata": {"id": "t1", "database_name": "a"}},
+            {"metadata": {"id": "c1", "database_name": "a"}},
+        ]
+    )
+
+    result = embed.flush_import_embeddings(buffer)
+
+    assert writes == [("data", [("c1", "a")])]
+    assert result["data_rows"] == 1
+    assert result["semantic_rows"] == 0
+    assert result["backfilled"] == 1
+
+
 def test_a_failed_backfill_does_not_cost_the_import_its_own_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

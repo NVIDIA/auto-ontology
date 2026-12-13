@@ -41,6 +41,10 @@ class ImportEmbedBuffer:
     # committed. The flush writes only those whose (id, database) has no vector,
     # so a retry repairs an import whose embed failed after it committed (#970).
     backfill_rows: list[dict[str, Any]] = field(default_factory=list)
+    # The same for the data collection: matched tables by database, and the
+    # rows built for them (with all their columns) from the stored catalog.
+    matched_table_ids: dict[str, list[str]] = field(default_factory=dict)
+    data_backfill_rows: list[dict[str, Any]] = field(default_factory=list)
     backfill_failed: bool = False
 
 
@@ -275,10 +279,10 @@ def embeddings_configured() -> bool:
 def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     """Embed and ingest accumulated rows into both VDB collections (no reset).
 
-    ``semantic_rows`` counts every semantic vector written: the import's own
-    rows and the backfilled ones. ``backfilled`` is the part of it that
-    repaired matched rows with no vector, and ``backfill_failed`` says whether
-    building or writing that repair failed.
+    ``data_rows`` and ``semantic_rows`` count every vector written to each
+    collection: the import's own rows and the backfilled ones. ``backfilled``
+    is the part of them that repaired matched rows with no vector, and
+    ``backfill_failed`` says whether building or writing that repair failed.
     """
     if not embeddings_configured():
         logger.warning(
@@ -316,24 +320,16 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
         write_embedded_rows(semantic_vdb, embedded)
         result["semantic_rows"] = len(embedded)
 
-    if buffer.backfill_rows:
-        # After this import's own rows, and on its own: a repair of rows an
-        # earlier import left without vectors must not cost this one its writes.
+    # After this import's own rows, and on their own: a repair of rows an
+    # earlier import left without vectors must not cost this one its writes.
+    for count_key, rows, vdb_factory in (
+        ("semantic_rows", buffer.backfill_rows, get_semantic_vdb),
+        ("data_rows", buffer.data_backfill_rows, get_data_vdb),
+    ):
+        if not rows:
+            continue
         try:
-            semantic_vdb = get_semantic_vdb()
-            backfill = _missing_rows(semantic_vdb, buffer.backfill_rows)
-            if backfill:
-                embedded = embed_rows(backfill, get_embed_params(), what="backfilled")
-                # The check above holds no lock, and the store appends: an
-                # overlapping import or edit may have written the same
-                # placement since. Clearing it first keeps that from leaving
-                # two vectors; in the normal case it deletes nothing.
-                semantic_vdb.delete_placements(
-                    sorted({_placement(row) for row in backfill})
-                )
-                write_embedded_rows(semantic_vdb, embedded)
-                result["semantic_rows"] += len(embedded)
-                result["backfilled"] = len(embedded)
+            written = _backfill(vdb_factory(), rows)
         except Exception:  # noqa: BLE001 -- the import itself already succeeded
             result["backfill_failed"] = True
             logger.warning(
@@ -341,8 +337,29 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
                 "retries them",
                 exc_info=True,
             )
+            continue
+        result[count_key] += written
+        result["backfilled"] += written
 
     return result
+
+
+def _backfill(vdb: Any, rows: list[dict[str, Any]]) -> int:
+    """Embed and write the *rows* whose placement has no vector; the count written.
+
+    A vector lost between the delete and the write below is a placement with
+    no vector again, which the next replacing import repairs.
+    """
+    backfill = _missing_rows(vdb, rows)
+    if not backfill:
+        return 0
+    embedded = embed_rows(backfill, get_embed_params(), what="backfilled")
+    # The check above holds no lock, and the store appends: an overlapping
+    # import or edit may have written the same placement since. Clearing it
+    # first keeps that from leaving two vectors; normally it deletes nothing.
+    vdb.delete_placements(sorted({_placement(row) for row in backfill}))
+    write_embedded_rows(vdb, embedded)
+    return len(embedded)
 
 
 def _placement(row: dict[str, Any]) -> tuple[str, str]:

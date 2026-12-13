@@ -1344,6 +1344,51 @@ def test_an_identical_import_queues_its_matched_rows_for_backfill(
     assert (world.attribute, world.prefix) in backfill
 
 
+def test_an_identical_import_queues_its_matched_tables_for_backfill(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Table and column search get the same repair, from the stored catalog."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    monkeypatch.setattr(mi, "embeddings_configured", lambda: True)
+
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(_document(world), replace=True, embed_buffer=buffer)
+
+    assert buffer.data_rows == []
+    backfill = {
+        (row["metadata"]["id"], row["metadata"]["database_name"])
+        for row in buffer.data_backfill_rows
+    }
+    for node_id in (
+        world.orders,
+        world.customers,
+        world.order_id,
+        world.customer_ref,
+        world.customer_id,
+    ):
+        assert (node_id, world.prefix) in backfill
+
+
+def test_committed_rows_are_read_in_batches(world, monkeypatch) -> None:
+    """Each id is a bind parameter; one read of every id fails past 65,535."""
+    ids = [world.term, world.attribute]
+    whole = mi._committed_semantic_rows(ids)
+
+    monkeypatch.setattr(mi, "_ID_BATCH", 1)
+
+    assert mi._committed_semantic_rows(ids) == whole
+
+
+def test_committed_rows_for_more_ids_than_postgres_binds(world) -> None:
+    ids = [world.term, *(f"absent-{i}" for i in range(70_000))]
+
+    rows, built = mi._committed_semantic_rows(ids)
+
+    assert built == {world.term}
+
+
 def test_an_additive_import_queues_nothing_for_backfill(world) -> None:
     """Only a replacing import, which needs catalog-wide edit rights, repairs."""
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
@@ -1353,6 +1398,7 @@ def test_an_additive_import_queues_nothing_for_backfill(world) -> None:
     mi.apply_import_model(_document(world), replace=False, embed_buffer=buffer)
 
     assert buffer.backfill_rows == []
+    assert buffer.data_backfill_rows == []
 
 
 def test_a_failed_backfill_build_keeps_the_import_s_own_rows(

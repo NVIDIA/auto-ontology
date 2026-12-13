@@ -33,6 +33,7 @@ from auto_ontology.dal import session
 from auto_ontology.dal.custom_analyses import (
     detach_existing_sql_edges as detach_ca_sql_edges,
 )
+from auto_ontology.dal.datasources import fetch_tables_and_columns_by_node_ids
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attributes import (
     detach_existing_sql_edges,
@@ -82,6 +83,7 @@ from auto_ontology.server.sql_utils import (
     get_schemas,
     validate_sql,
 )
+from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp
 from auto_ontology.utils.sample_values import dump_sample_values, parse_sample_values
 
 logger = logging.getLogger(__name__)
@@ -1542,8 +1544,10 @@ def apply_import_model(
         if replace and embeddings_configured():
             try:
                 _queue_backfill_rows(embed_buffer, document, id_map)
+                _queue_data_backfill_rows(embed_buffer)
             except Exception:  # noqa: BLE001
                 embed_buffer.backfill_rows.clear()
+                embed_buffer.data_backfill_rows.clear()
                 embed_buffer.backfill_failed = True
                 logger.warning(
                     "Building rows for matched entities with no vector failed; "
@@ -1717,6 +1721,10 @@ def _import_catalog(
                                 "description": column.description,
                             }
                         )
+                    if not tbl_created:
+                        embed_buffer.matched_table_ids.setdefault(
+                            schema_db_name, []
+                        ).append(live_table_id)
                     if tbl_created:
                         embed_buffer.data_rows.append(
                             build_table_data_row(
@@ -2263,6 +2271,9 @@ def _queue_backfill_rows(
       embedding model, or from older text, counts as present.
     - Rows come from committed state, so a document scoped to database A also
       repairs the same entity's missing placement in database B.
+    - Replaced ids are left out because they need nothing from here: the flush
+      deletes their vectors everywhere and :func:`_queue_replacement_rows` has
+      built them a row for every database they belong to.
     """
     yaml_ids = [
         *(term.id for term in document.semantic_layer.terms),
@@ -2287,10 +2298,52 @@ def _queue_backfill_rows(
         embed_buffer.backfill_rows.extend(_committed_semantic_rows(ids)[0])
 
 
+def _queue_data_backfill_rows(embed_buffer: ImportEmbedBuffer) -> None:
+    """Build data-collection rows for the matched tables and their columns.
+
+    The same repair as :func:`_queue_backfill_rows`, for table and column
+    search: built from the stored catalog, one database at a time, and written
+    by the flush only where ``(id, database)`` has no vector.
+    """
+    for database_name, table_ids in sorted(embed_buffer.matched_table_ids.items()):
+        for start in range(0, len(table_ids), _ID_BATCH):
+            tables_df, columns_df, _ = fetch_tables_and_columns_by_node_ids(
+                table_ids[start : start + _ID_BATCH]
+            )
+            if tables_df.empty and columns_df.empty:
+                continue
+            rows = CatalogEmbeddingRowsOp(database_name=database_name).process(
+                (tables_df, columns_df)
+            )
+            embed_buffer.data_backfill_rows.extend(rows.to_dict(orient="records"))
+
+
+#: Ids per read: each one is a bind parameter, and Postgres takes 65,535.
+_ID_BATCH = 5000
+
+
 def _committed_semantic_rows(
     ids: list[str],
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """Semantic rows for *ids* built from committed rows, and the ids built.
+
+    Read :data:`_ID_BATCH` ids at a time; see :func:`_committed_semantic_batch`.
+    """
+    rows: list[dict[str, Any]] = []
+    built: set[str] = set()
+    for start in range(0, len(ids), _ID_BATCH):
+        batch_rows, batch_built = _committed_semantic_batch(
+            ids[start : start + _ID_BATCH]
+        )
+        rows.extend(batch_rows)
+        built |= batch_built
+    return rows, built
+
+
+def _committed_semantic_batch(
+    ids: list[str],
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Semantic rows for one batch of *ids*, and the ids built.
 
     Each entity gets a row for every database it belongs to now: a Term for
     each database it represents a table in, a ColumnAttribute for each database
