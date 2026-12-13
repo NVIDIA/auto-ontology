@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 type ModalProps = {
@@ -16,6 +16,8 @@ type ModalProps = {
 	align?: 'center' | 'top';
 	/** When false, only the dialog's own controls close it: neither a click on the backdrop nor Escape does. */
 	dismissible?: boolean;
+	/** Accessible name of the dialog. */
+	ariaLabel?: string;
 };
 
 export const Modal = ({
@@ -26,7 +28,16 @@ export const Modal = ({
 	overlayClassName,
 	align = 'center',
 	dismissible = false,
+	ariaLabel,
 }: ModalProps) => {
+	const dialogRef = useRef<HTMLDivElement>(null);
+	// Moves focus into the dialog so keyboard input does not reach the page behind it.
+	useEffect(() => {
+		const dialog = dialogRef.current;
+		// A field inside may already have taken focus (autoFocus): leave it there.
+		if (open && dialog != null && !dialog.contains(document.activeElement)) dialog.focus();
+	}, [open]);
+
 	useEffect(() => {
 		if (!open) return;
 		const prev = document.body.style.overflow;
@@ -60,8 +71,11 @@ export const Modal = ({
 			/>
 			<div
 				className={`relative rounded-xl border border-divider bg-surface-default shadow-xl ${className}`}
+				ref={dialogRef}
+				tabIndex={-1}
 				role="dialog"
 				aria-modal="true"
+				aria-label={ariaLabel}
 			>
 				{children}
 			</div>

@@ -119,6 +119,9 @@ const COLUMNS: TableColumn<ExplorationLinkPathHopDto>[] = [
 type RelationshipModalProps = {
 	/** The clicked Term↔Term edge as a `connection` entity; null keeps the dialog closed. */
 	entity: ExpansionEntity | null;
+	/** The hop lookup failed, as opposed to succeeding with no hops. */
+	failed?: boolean;
+	onRetry?: () => void;
 	onClose: () => void;
 };
 
@@ -126,7 +129,12 @@ type RelationshipModalProps = {
  * What lies behind a line between two Terms in the Semantic layer: the relationship
  * type(s) on the line itself and the real chain of hops that connects the two.
  */
-export const RelationshipModal = ({ entity, onClose }: RelationshipModalProps) => {
+export const RelationshipModal = ({
+	entity,
+	failed = false,
+	onRetry,
+	onClose,
+}: RelationshipModalProps) => {
 	const hops = entity?.connectionHops;
 	const types = entity?.relationshipTypes ?? [];
 
@@ -134,6 +142,8 @@ export const RelationshipModal = ({ entity, onClose }: RelationshipModalProps) =
 		<Modal
 			open={entity != null}
 			onClose={onClose}
+			dismissible
+			ariaLabel="Relationship"
 			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
 		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
@@ -169,7 +179,21 @@ export const RelationshipModal = ({ entity, onClose }: RelationshipModalProps) =
 						))}
 					</section>
 				)}
-				{hops == null ? (
+				{failed ? (
+					<div role="alert" className="flex items-center gap-3 text-sm text-error-text">
+						<span>Could not load the relationship.</span>
+						{onRetry != null && (
+							<Button
+								theme={ButtonTheme.Secondary}
+								size={Size.SMALL}
+								type="button"
+								onClick={onRetry}
+							>
+								Retry
+							</Button>
+						)}
+					</div>
+				) : hops == null ? (
 					<p role="status" className="text-sm text-secondary">
 						Loading relationship…
 					</p>

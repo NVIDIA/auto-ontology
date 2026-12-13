@@ -358,6 +358,8 @@ export const ExplorationView = () => {
 	const [connectionHopsByEdgeId, setConnectionHopsByEdgeId] = useState<
 		Map<string, ExplorationLinkPathHopDto[]>
 	>(new Map());
+	// Edges whose hop lookup failed: told apart from a successful lookup with no hops.
+	const [failedHopEdgeIds, setFailedHopEdgeIds] = useState<Set<string>>(new Set());
 	// Mirrors `selectedSemanticEdgeId` for the same reason every other ref
 	// in this file mirrors its state — `loadSemanticLinkPath`'s fetch can
 	// resolve after the user has already clicked a different edge (or
@@ -559,6 +561,9 @@ export const ExplorationView = () => {
 			'navigation',
 		) as PerformanceNavigationTiming[];
 		if (navigation?.type !== 'reload') return;
+		// The entry is the document's own load: a client-side navigation to Exploration from a
+		// page that was reloaded must keep the node it arrived with.
+		if (new URL(navigation.name).pathname !== window.location.pathname) return;
 		if (semanticId == null && dataId == null) return;
 		router.replace(
 			layer === ExplorationLayer.Data ? '/exploration?view=data' : '/exploration',
@@ -1887,8 +1892,18 @@ export const ExplorationView = () => {
 	// spotlights the two terms and the line.
 	const loadSemanticLinkPath = useCallback(
 		async (sourceTermId: string, targetTermId: string, edgeId: string) => {
+			setFailedHopEdgeIds((previous) => {
+				if (!previous.has(edgeId)) return previous;
+				const next = new Set(previous);
+				next.delete(edgeId);
+				return next;
+			});
 			const response = await explorationApi.getSemanticLinkPath(sourceTermId, targetTermId);
-			const hops = response.error ? [] : (response.data?.hops ?? []);
+			if (response.error) {
+				setFailedHopEdgeIds((previous) => new Set(previous).add(edgeId));
+				return;
+			}
+			const hops = response.data?.hops ?? [];
 			setConnectionHopsByEdgeId((previous) => {
 				const next = new Map(previous);
 				next.set(edgeId, hops);
@@ -2513,6 +2528,18 @@ export const ExplorationView = () => {
 
 			<RelationshipModal
 				entity={activeSemanticConnectionEntity}
+				failed={
+					selectedSemanticEdgeId != null && failedHopEdgeIds.has(selectedSemanticEdgeId)
+				}
+				onRetry={() => {
+					const entity = activeSemanticConnectionEntity;
+					if (entity?.connectionSource == null || entity.connectionTarget == null) return;
+					void loadSemanticLinkPath(
+						entity.connectionSource.id,
+						entity.connectionTarget.id,
+						entity.id,
+					);
+				}}
 				onClose={() => {
 					// Closing the pop-up only deselects/un-highlights this connection,
 					// same as closing a node's own card never collapses that node's
