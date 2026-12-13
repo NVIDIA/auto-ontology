@@ -397,14 +397,28 @@ def test_a_build_taken_over_while_it_ran_writes_nothing_more(scope: str) -> None
 def test_only_the_build_holding_the_claim_holds_the_build(scope: str) -> None:
     _waiting(scope)
     first = _claim()
-    assert dal.holds_build(first)
+    assert _holds(first)
 
     second = _claim_after(_lapse(first))
 
-    assert not dal.holds_build(first)
-    assert dal.holds_build(second)
+    assert not _holds(first)
+    assert _holds(second)
     dal.finish_build(second)
-    assert not dal.holds_build(second)
+    assert not _holds(second)
+
+
+def _holds(upload: dict[str, Any]) -> bool:
+    with write_transaction():
+        return dal.holds_build(upload)
+
+
+def test_whether_a_build_holds_its_claim_is_asked_inside_a_transaction(
+    scope: str,
+) -> None:
+    _waiting(scope)
+
+    with pytest.raises(RuntimeError, match="write_transaction"):
+        dal.holds_build(_claim())
 
 
 def _claim_after(lapsed: dict) -> dict:

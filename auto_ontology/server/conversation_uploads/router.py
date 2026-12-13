@@ -11,6 +11,7 @@ instead of the event loop.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any
 
@@ -43,6 +44,19 @@ _CONFLICT_CODES: dict[type[Exception], str] = {
 }
 
 
+#: The build scheduler's bookkeeping, which the DAL rows carry and clients
+#: have no use for.
+_INTERNAL = frozenset({"build_heartbeat_at", "build_claimed_at"})
+
+
+def _public(upload: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in upload.items() if key not in _INTERNAL}
+
+
+def _conflict_code(exc: Exception) -> str:
+    return next(code for kind, code in _CONFLICT_CODES.items() if isinstance(exc, kind))
+
+
 @router.post(
     "/conversation-uploads",
     status_code=201,
@@ -58,7 +72,12 @@ _CONFLICT_CODES: dict[type[Exception], str] = {
         },
         413: {"description": "The file is larger than the upload limit"},
         422: {"description": "The file is not a readable transcript"},
-        502: {"description": "Ingesting failed and the upload was not kept"},
+        502: {
+            "description": (
+                "Ingesting failed. The upload is normally not kept; one that "
+                "could not be cleared stays listed as ``failed``, to delete"
+            )
+        },
     },
 )
 def upload_conversation(
@@ -115,12 +134,12 @@ def upload_conversation(
         return JSONResponse(
             status_code=409,
             content=ConversationUploadConflict(
-                detail=str(exc), code=_CONFLICT_CODES[type(exc)]
+                detail=str(exc), code=_conflict_code(exc)
             ).model_dump(),
         )
     except service.IngestFailedError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {"data": upload}
+    return {"data": _public(upload)}
 
 
 @router.get("/conversation-uploads", response_model=ConversationUploadListResponse)
@@ -128,7 +147,7 @@ def list_conversation_uploads(request: Request) -> dict[str, Any]:
     """List uploaded conversations, newest first, with their status."""
     enforce_edit(request, _READ)
     uploads = uploads_dal.list_uploads()
-    return {"data": uploads, "count": len(uploads)}
+    return {"data": [_public(upload) for upload in uploads], "count": len(uploads)}
 
 
 @router.get(
@@ -142,7 +161,7 @@ def get_conversation_upload(request: Request, upload_id: str) -> dict[str, Any]:
     upload = uploads_dal.get_upload(upload_id)
     if upload is None:
         raise HTTPException(status_code=404, detail="Upload not found")
-    return {"data": upload}
+    return {"data": _public(upload)}
 
 
 @router.post(
@@ -164,8 +183,9 @@ def rebuild_conversation_graph(request: Request, upload_id: str) -> dict[str, An
 
     For a build that failed, or a graph to refresh. Returns the upload back in
     status ``ingested``, waiting for its build; one already waiting is
-    returned as it is. An upload whose ingest failed has no turns to build
-    from and must be uploaded again.
+    returned as it is. A graph already built keeps answering until the new
+    one replaces it. An upload whose ingest failed has no turns to build from
+    and must be uploaded again.
     """
     enforce_edit(request, _MANAGE)
     try:
@@ -174,7 +194,7 @@ def rebuild_conversation_graph(request: Request, upload_id: str) -> dict[str, An
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if upload is None:
         raise HTTPException(status_code=404, detail="Upload not found")
-    return {"data": upload}
+    return {"data": _public(upload)}
 
 
 @router.delete(

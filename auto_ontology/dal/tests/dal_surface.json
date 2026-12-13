@@ -245,6 +245,7 @@
     "StoreConn": "class(object)",
     "dispose_engine": "() -> 'None'",
     "get_engine": "() -> 'Engine'",
+    "in_write_transaction": "() -> 'bool'",
     "sqlalchemy_url": "() -> 'str'",
     "store": "() -> 'StoreConn'",
     "write_transaction": "() -> 'Iterator[None]'"

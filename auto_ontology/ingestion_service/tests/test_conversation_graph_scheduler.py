@@ -59,12 +59,14 @@ class _Queue:
         self.events.append(("beat", upload["conversation_id"]))
         return True
 
-    def finish(self, upload: Mapping[str, Any]) -> None:
+    def finish(self, upload: Mapping[str, Any]) -> dict[str, Any]:
         self.events.append(("ready", upload["conversation_id"]))
+        return {**upload, "status": "ready"}
 
-    def fail(self, upload: Mapping[str, Any], *, error: str) -> None:
+    def fail(self, upload: Mapping[str, Any], *, error: str) -> dict[str, Any]:
         self.events.append(("failed", upload["conversation_id"]))
         self.errors[upload["conversation_id"]] = error
+        return {**upload, "status": "failed", "error": error}
 
 
 def _run(scheduler: mod.ConversationGraphScheduler) -> None:
@@ -219,11 +221,11 @@ def test_heartbeats_are_not_held_up_by_outcomes_waiting_on_a_reset(
     waiting = threading.Semaphore(0)
     finish = queue.finish
 
-    def finish_after_the_reset(upload: Mapping[str, Any]) -> None:
+    def finish_after_the_reset(upload: Mapping[str, Any]) -> dict[str, Any]:
         if upload["conversation_id"] != "c3":
             waiting.release()
             assert release.wait(5)
-        finish(upload)
+        return finish(upload)
 
     monkeypatch.setattr(mod.uploads_dal, "finish_build", finish_after_the_reset)
 
@@ -252,6 +254,17 @@ def test_heartbeats_are_not_held_up_by_outcomes_waiting_on_a_reset(
         "c2",
         "c3",
     ]
+
+
+def test_a_build_whose_outcome_was_refused_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = _Queue("c1")
+    queue.install(monkeypatch)
+    monkeypatch.setattr(mod.uploads_dal, "finish_build", lambda _upload: None)
+    scheduler = mod.ConversationGraphScheduler(build=lambda _u: None)
+
+    assert asyncio.run(scheduler._build_one(queue.claim())) is False
 
 
 def test_a_build_that_lost_its_claim_records_nothing(
@@ -317,7 +330,8 @@ def test_a_build_taken_over_stops_its_heartbeat(
     )
 
     assert len(beats) == 1
-    assert queue.events[-1] == ("ready", "c1")
+    # Finished, but not its outcome to record: the row is another attempt's.
+    assert queue.events == [("claim", "c1")]
 
 
 def test_an_outcome_the_store_refuses_once_is_written_again(
@@ -327,11 +341,11 @@ def test_an_outcome_the_store_refuses_once_is_written_again(
     queue.install(monkeypatch)
     calls: list[str] = []
 
-    def flaky(upload: Mapping[str, Any]) -> None:
+    def flaky(upload: Mapping[str, Any]) -> dict[str, Any]:
         calls.append(upload["conversation_id"])
         if len(calls) == 1:
             raise ConnectionError("store blip")
-        queue.finish(upload)
+        return queue.finish(upload)
 
     monkeypatch.setattr(mod.uploads_dal, "finish_build", flaky)
 
@@ -347,10 +361,10 @@ def test_an_outcome_that_cannot_be_written_does_not_end_the_pass(
     queue = _Queue("c1", "c2")
     queue.install(monkeypatch)
 
-    def down(upload: Mapping[str, Any]) -> None:
+    def down(upload: Mapping[str, Any]) -> dict[str, Any]:
         if upload["conversation_id"] == "c1":
             raise ConnectionError("store down")
-        queue.finish(upload)
+        return queue.finish(upload)
 
     monkeypatch.setattr(mod.uploads_dal, "finish_build", down)
 

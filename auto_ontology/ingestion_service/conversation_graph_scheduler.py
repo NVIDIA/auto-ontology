@@ -316,10 +316,18 @@ class ConversationGraphScheduler(IntervalScheduler):
             return False
         except Exception as exc:
             logger.exception("%s: building %s failed", self.name, label)
-            error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
-            await self._record(uploads_dal.fail_build, upload, error=error)
+            if alive:
+                error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
+                await self._record(uploads_dal.fail_build, upload, error=error)
             return False
-        await self._record(uploads_dal.finish_build, upload)
+        if not alive or not await self._record(uploads_dal.finish_build, upload):
+            logger.warning(
+                "%s: the build of %s finished, but it was taken over, deleted or "
+                "reset meanwhile; not recorded",
+                self.name,
+                label,
+            )
+            return False
         logger.info("%s: built %s", self.name, label)
         return True
 
@@ -334,16 +342,17 @@ class ConversationGraphScheduler(IntervalScheduler):
 
     async def _record(
         self, write: Callable[..., Any], upload: Mapping[str, Any], **values: Any
-    ) -> None:
+    ) -> bool:
         """Write a build's outcome, once more if the store fails.
 
-        Not raised: the pass would end with it. A write that fails twice leaves
-        the row ``building``, and it is built again once its lease runs out.
+        ``False`` when the row was no longer this build's to write. Not raised:
+        the pass would end with it. A write that fails twice leaves the row
+        ``building``, and it is built again once its lease runs out.
         """
         for attempt in (1, 2):
             try:
-                await self._in_pool(self._store_pool, write, upload, **values)
-                return
+                written = await self._in_pool(self._store_pool, write, upload, **values)
+                return written is not None
             except Exception:
                 if attempt == 2:
                     logger.exception(
@@ -351,6 +360,7 @@ class ConversationGraphScheduler(IntervalScheduler):
                         self.name,
                         upload["id"],
                     )
+        return True
 
     async def _beat(self, upload: Mapping[str, Any]) -> bool:
         """Refresh the build's lease. ``False`` once the build is no longer this one's."""

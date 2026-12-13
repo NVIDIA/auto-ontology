@@ -1017,30 +1017,6 @@
         "additionalProperties": true,
         "description": "A transcript uploaded through the app, and how far it has got.\n\n``database_name`` is the memory scope the turns were written under: the\ndatabase chat searches them from. ``status`` is one of ``ingesting``,\n``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already\nmeans turn search answers from it, and ``error`` says why a ``failed`` one\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header,\nnull when the request carried none.",
         "properties": {
-          "build_claimed_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Build Claimed At"
-          },
-          "build_heartbeat_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Build Heartbeat At"
-          },
           "conversation_id": {
             "title": "Conversation Id",
             "type": "string"
@@ -7545,7 +7521,7 @@
             "description": "The file is not a readable transcript"
           },
           "502": {
-            "description": "Ingesting failed and the upload was not kept"
+            "description": "Ingesting failed. The upload is normally not kept; one that could not be cleared stays listed as ``failed``, to delete"
           }
         },
         "summary": "Upload Conversation",
@@ -7652,7 +7628,7 @@
     },
     "/api/conversation-uploads/{upload_id}/rebuild": {
       "post": {
-        "description": "Build an uploaded conversation's graph again, in the background.\n\nFor a build that failed, or a graph to refresh. Returns the upload back in\nstatus ``ingested``, waiting for its build; one already waiting is\nreturned as it is. An upload whose ingest failed has no turns to build\nfrom and must be uploaded again.",
+        "description": "Build an uploaded conversation's graph again, in the background.\n\nFor a build that failed, or a graph to refresh. Returns the upload back in\nstatus ``ingested``, waiting for its build; one already waiting is\nreturned as it is. A graph already built keeps answering until the new\none replaces it. An upload whose ingest failed has no turns to build from\nand must be uploaded again.",
         "operationId": "rebuild_conversation_graph_api_conversation_uploads__upload_id__rebuild_post",
         "parameters": [
           {

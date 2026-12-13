@@ -155,6 +155,33 @@ def test_a_conflict_says_whether_replacing_would_get_past_it(
     assert response.json() == {"detail": str(error), "code": code}
 
 
+def test_a_narrower_conflict_keeps_its_code(
+    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Replaced(service.UploadLostError):
+        pass
+
+    error = Replaced("scope", "c1")
+    monkeypatch.setattr(service, "upload_conversation", MagicMock(side_effect=error))
+
+    response = _post(client)
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": str(error), "code": "lost"}
+
+
+def test_scheduling_fields_stay_out_of_the_response(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = {**UPLOAD, "build_heartbeat_at": None, "build_claimed_at": None}
+    monkeypatch.setattr(uploads_router.uploads_dal, "list_uploads", lambda: [row])
+
+    listed = client.get("/api/conversation-uploads").json()["data"][0]
+
+    assert "build_heartbeat_at" not in listed
+    assert "build_claimed_at" not in listed
+
+
 def test_uploads_are_listed_with_a_count(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -10,6 +10,10 @@ the previous build's vectors; they have to be found and deleted by id.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from types import SimpleNamespace
+
 import pytest
 
 from auto_ontology import vdb
@@ -161,21 +165,52 @@ def test_a_vector_write_that_fails_is_reported_rather_than_counted(
     assert nodes.deleted and paths.deleted
 
 
-class _Watched:
+class _Claim:
+    """Stands in for the build's write transaction, which holds its claim."""
+
     def __init__(self) -> None:
+        self.held = False
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        self.held = True
+        try:
+            yield
+        finally:
+            self.held = False
+
+
+@pytest.fixture
+def claim(monkeypatch: pytest.MonkeyPatch) -> _Claim:
+    claim = _Claim()
+    monkeypatch.setattr(pipeline, "write_transaction", claim.transaction)
+    return claim
+
+
+class _Watched:
+    def __init__(self, claim: _Claim | None = None) -> None:
         self.calls: list[str] = []
+        self.claim = claim
+
+    def _call(self, name: str) -> None:
+        held = self.claim is not None and self.claim.held
+        self.calls.append(f"{name} (held)" if held else name)
 
     def delete_by_conversation(self, *_: object) -> int:
-        self.calls.append("delete")
+        self._call("delete")
         return 0
 
+    def delete_by_id(self, *_: object) -> int:
+        self._call("delete")
+        return 1
+
     def run(self, *_: object, **__: object) -> int:
-        self.calls.append("run")
+        self._call("run")
         return 0
 
 
 def test_a_build_that_lost_its_claim_touches_no_vectors(
-    monkeypatch: pytest.MonkeyPatch, stored: None
+    monkeypatch: pytest.MonkeyPatch, stored: None, claim: _Claim
 ) -> None:
     import auto_ontology.utils as utils
     from auto_ontology.dal.conversation_uploads import BuildSupersededError
@@ -267,7 +302,7 @@ def test_old_vectors_that_cannot_be_cleared_are_reported(
 
 
 def test_a_build_that_lost_its_claim_clears_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, claim: _Claim
 ) -> None:
     from auto_ontology.dal.conversation_uploads import BuildSupersededError
 
@@ -283,3 +318,36 @@ def test_a_build_that_lost_its_claim_clears_nothing(
             still_ours=lambda: False,
         )
     assert nodes.calls == []
+
+
+def test_every_vector_write_runs_while_the_claim_is_held(
+    monkeypatch: pytest.MonkeyPatch, stored: None, claim: _Claim
+) -> None:
+    import auto_ontology.utils as utils
+    from auto_ontology.utils import embedding
+
+    nodes, paths = _Watched(claim), _Watched(claim)
+    monkeypatch.setattr(vdb, "get_conversation_semantic_vdb", lambda **_: nodes)
+    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: paths)
+    monkeypatch.setattr(utils, "get_embed_params", lambda: None)
+    monkeypatch.setattr(
+        embedding, "embed_texts", lambda texts, *_, **__: [[0.1] * 4 for _ in texts]
+    )
+    rows = [{**node, "turn_indexes": [0], "vector": [0.1] * 4} for node in NODES]
+    ours = {"still_ours": lambda: True, "database_name": "beam", "conversation_id": "2"}
+
+    pipeline._embed(stored=rows, reset=True, **ours)
+    pipeline._embed_paths(reset=True, **ours)
+    assert nodes.calls == paths.calls == ["delete (held)", "run (held)"]
+
+    nodes.calls.clear()
+    pipeline._embed(stored=[], reset=True, **ours)
+    assert nodes.calls == ["delete (held)"]
+
+    nodes.calls.clear()
+    paths.calls.clear()
+    monkeypatch.setattr(pipeline, "_check_writable", lambda _nodes: None)
+    monkeypatch.setattr(pipeline, "_stale_vectors", lambda **_: (["n1"], ["p1"]))
+    monkeypatch.setattr(pipeline, "_replace_graph", lambda *_: {})
+    pipeline._write_graph(SimpleNamespace(nodes=[]), reset_vectors=False, **ours)
+    assert nodes.calls == paths.calls == ["delete (held)"]

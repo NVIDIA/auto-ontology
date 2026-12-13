@@ -80,17 +80,13 @@ __all__ = [
 StillOurs = Callable[[], bool]
 
 
-def _hold(still_ours: StillOurs | None, conversation_id: str) -> None:
-    if still_ours is not None and not still_ours():
-        raise BuildSupersededError(
-            f"The build of conversation {conversation_id!r} was taken over, "
-            "deleted or reset while it ran; it stopped before writing more."
-        )
-
-
 @contextmanager
 def _held(still_ours: StillOurs | None, conversation_id: str) -> Iterator[None]:
     """A transaction that asks *still_ours* before the writes inside it.
+
+    The answer holds until the block ends: the transaction keeps the claim
+    locked, so it cannot move while the writes run -- the vector store's
+    included, though they are on connections of their own.
 
     No transaction without anyone to ask: the writes are as they were.
     """
@@ -98,7 +94,11 @@ def _held(still_ours: StillOurs | None, conversation_id: str) -> Iterator[None]:
         yield
         return
     with write_transaction():
-        _hold(still_ours, conversation_id)
+        if not still_ours():
+            raise BuildSupersededError(
+                f"The build of conversation {conversation_id!r} was taken over, "
+                "deleted or reset while it ran; it stopped before writing more."
+            )
         yield
 
 
@@ -529,10 +529,12 @@ def _write_graph(
     # After the write rather than before it: a failed write rolls back to the
     # old graph, which still needs its vectors.
     if stale_nodes or stale_paths:
-        _hold(still_ours, conversation_id)
-        _forget_vectors(
-            database_name=database_name, node_ids=stale_nodes, path_ids=stale_paths
-        )
+        with _held(still_ours, conversation_id):
+            _forget_vectors(
+                database_name=database_name,
+                node_ids=stale_nodes,
+                path_ids=stale_paths,
+            )
 
     # The ids that landed, paired back with the fields derivation reads.
     return [
@@ -1100,8 +1102,8 @@ def _clear_vectors(
         return 0
     try:
         vdb = get_vdb()
-        _hold(still_ours, conversation_id)
-        vdb.delete_by_conversation(database_name, conversation_id)
+        with _held(still_ours, conversation_id):
+            vdb.delete_by_conversation(database_name, conversation_id)
         return 0
     except BuildSupersededError:
         raise
@@ -1197,10 +1199,10 @@ def _embed(
             )
             return None
         vdb = get_conversation_semantic_vdb()
-        _hold(still_ours, conversation_id)
-        if reset:
-            vdb.delete_by_conversation(database_name, conversation_id)
-        return int(vdb.run(records, upsert=True))
+        with _held(still_ours, conversation_id):
+            if reset:
+                vdb.delete_by_conversation(database_name, conversation_id)
+            return int(vdb.run(records, upsert=True))
     except BuildSupersededError:
         raise
     except Exception:
@@ -1290,12 +1292,12 @@ def _embed_paths(
             )
             return None
         vdb = get_one_hop_path_vdb()
-        _hold(still_ours, conversation_id)
-        if reset:
-            vdb.delete_by_conversation(database_name, conversation_id)
-        # Under each path's own id, so re-embedding after re-adjudication
-        # replaces the paths it kept instead of adding a copy of each.
-        return int(vdb.run(prepared, upsert=True))
+        with _held(still_ours, conversation_id):
+            if reset:
+                vdb.delete_by_conversation(database_name, conversation_id)
+            # Under each path's own id, so re-embedding after re-adjudication
+            # replaces the paths it kept instead of adding a copy of each.
+            return int(vdb.run(prepared, upsert=True))
     except BuildSupersededError:
         raise
     except Exception:
