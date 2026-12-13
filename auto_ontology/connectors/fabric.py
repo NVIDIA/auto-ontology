@@ -489,8 +489,23 @@ class FabricDatabase(SQLDatabase):
             if cursor.description is None:
                 return pd.DataFrame()
             columns = [str(description[0]) for description in cursor.description]
+            # pyodbc reports a column's Python type; int covers the T-SQL
+            # integer types (bit is bool).
+            integer_positions = [
+                position
+                for position, description in enumerate(cursor.description)
+                if description[1] is int
+            ]
             rows = [tuple(row) for row in cursor.fetchall()]
-            return pd.DataFrame(rows, columns=columns)
+            frame = pd.DataFrame(rows, columns=columns)
+            dtypes = frame.dtypes
+            # pandas makes an integer column with a NULL float64, which rounds
+            # ids above 2**53, so keep the driver's ints and None instead.
+            for position in integer_positions:
+                if dtypes.iloc[position] == "float64":
+                    values = [row[position] for row in rows]
+                    frame.isetitem(position, pd.Series(values, dtype=object))
+            return frame
         finally:
             try:
                 cursor.close()
