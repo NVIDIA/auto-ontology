@@ -15,6 +15,7 @@ DB-free: ``store()`` and the column lookups are stubbed.
 from __future__ import annotations
 
 import random
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -22,7 +23,14 @@ import pytest
 from auto_ontology.dal import attributes as a
 
 
-def _edge(fk, owner, col=None, method="declared", key=True, **measures) -> dict:
+def _edge(
+    fk: str,
+    owner: str,
+    col: str | None = None,
+    method: str = "declared",
+    key: bool = True,
+    **measures: Any,
+) -> dict:
     return {
         "fk_table_id": fk,
         "fk_column_id": col or f"{fk}.{owner}_id",
@@ -99,6 +107,9 @@ class _Store:
         return [dict(row) for row in self.rows]
 
 
+SetRows = Callable[[list[dict]], _Store]
+
+
 def _tables(rows: list[dict]) -> list[str]:
     return sorted(
         {r["fk_table_id"] for r in rows} | {r["owner_table_id"] for r in rows}
@@ -106,7 +117,7 @@ def _tables(rows: list[dict]) -> list[str]:
 
 
 @pytest.fixture
-def set_rows(monkeypatch: pytest.MonkeyPatch):
+def set_rows(monkeypatch: pytest.MonkeyPatch) -> SetRows:
     def install(rows: list[dict]) -> _Store:
         stub = _Store(rows)
         monkeypatch.setattr(a, "store", lambda: stub)
@@ -122,7 +133,7 @@ def set_rows(monkeypatch: pytest.MonkeyPatch):
     ids=[*_EDGE_CASES, "snowflake0", "snowflake1", "snowflake2"],
 )
 def test_lazy_search_equals_whole_graph_search(
-    set_rows, monkeypatch: pytest.MonkeyPatch, rows: list[dict], depth: int
+    set_rows: SetRows, monkeypatch: pytest.MonkeyPatch, rows: list[dict], depth: int
 ) -> None:
     """Every ordered pair, plus an unknown table, one instance answering all."""
     set_rows(rows)
@@ -139,7 +150,7 @@ def test_lazy_search_equals_whole_graph_search(
 @pytest.mark.parametrize("key", [True, False])
 @pytest.mark.parametrize("depth", [10, 30])
 def test_meeting_table_found_at_a_smaller_opposite_depth(
-    set_rows, monkeypatch: pytest.MonkeyPatch, key: bool, depth: int
+    set_rows: SetRows, monkeypatch: pytest.MonkeyPatch, key: bool, depth: int
 ) -> None:
     """Review of #1042: the route s-a1-u1-t with hubs on both sides is still found.
 
@@ -211,7 +222,7 @@ def _columns(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> list[list[str
 
 
 def test_batch_equals_pair_by_pair_and_reads_once(
-    set_rows, monkeypatch: pytest.MonkeyPatch
+    set_rows: SetRows, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rows = _snowflake(5)
     store = set_rows(rows)
@@ -232,7 +243,7 @@ def test_batch_equals_pair_by_pair_and_reads_once(
 
 
 def test_batch_of_nothing_reads_nothing(
-    set_rows, monkeypatch: pytest.MonkeyPatch
+    set_rows: SetRows, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = set_rows([_edge("a", "b")])
     calls = _columns(monkeypatch, store.rows)
@@ -242,7 +253,7 @@ def test_batch_of_nothing_reads_nothing(
 
 
 def test_a_pair_that_fails_does_not_discard_the_others(
-    set_rows, monkeypatch: pytest.MonkeyPatch
+    set_rows: SetRows, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Review of #1042: ranking the edges of one pair's tables raises, and only
     that pair gets ``[]``; the other pair in the batch keeps its route."""
@@ -259,7 +270,7 @@ def test_a_pair_that_fails_does_not_discard_the_others(
 
 
 def test_a_failed_shared_context_read_falls_back_per_route(
-    set_rows, monkeypatch: pytest.MonkeyPatch
+    set_rows: SetRows, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Review of #1042: the read of the routes' table names fails when it spans
     both routes of a batch (as a failed read does, returning ``{}``); each route
@@ -298,7 +309,9 @@ def test_a_large_batch_stays_under_the_bind_parameter_limit(
     seen: list[str] = []
 
     class Limited:
-        def query_read(self, statement: Any, parameters: dict | None = None):
+        def query_read(
+            self, statement: Any, parameters: dict | None = None
+        ) -> list[dict]:
             compiled = statement.compile(
                 dialect=postgresql.dialect(),
                 compile_kwargs={"render_postcompile": True},
