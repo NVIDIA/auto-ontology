@@ -216,10 +216,12 @@ def test_heartbeats_are_not_held_up_by_outcomes_waiting_on_a_reset(
     queue = _Queue("c3", "c1", "c2")
     queue.install(monkeypatch)
     release = threading.Event()
+    waiting = threading.Semaphore(0)
     finish = queue.finish
 
     def finish_after_the_reset(upload: Mapping[str, Any]) -> None:
         if upload["conversation_id"] != "c3":
+            waiting.release()
             assert release.wait(5)
         finish(upload)
 
@@ -228,8 +230,13 @@ def test_heartbeats_are_not_held_up_by_outcomes_waiting_on_a_reset(
     def build(upload: Mapping[str, Any]) -> None:
         if upload["conversation_id"] != "c3":
             return
+        # Both outcome writes hold a store thread before any beat is counted,
+        # so a beat sharing their pool could not run.
+        for _ in range(2):
+            assert waiting.acquire(timeout=5), "an outcome write never blocked"
+        beats = queue.events.count(("beat", "c3"))
         deadline = time.monotonic() + 5
-        while queue.events.count(("beat", "c3")) < 2:
+        while queue.events.count(("beat", "c3")) < beats + 2:
             assert time.monotonic() < deadline, "c3's heartbeat waited behind them"
             time.sleep(0.005)
         release.set()

@@ -192,3 +192,79 @@ def test_a_build_that_lost_its_claim_touches_no_vectors(
         )
 
     assert nodes.calls == paths.calls == []
+
+
+def test_a_rebuild_with_nothing_to_embed_still_clears_the_old_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nodes, paths = _Watched(), _Watched()
+    monkeypatch.setattr(vdb, "get_conversation_semantic_vdb", lambda **_: nodes)
+    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: paths)
+    monkeypatch.setattr(semantic_store, "fetch_nodes", lambda *_, **__: [])
+    monkeypatch.setattr(semantic_store, "fetch_edges", lambda *_, **__: [])
+
+    assert (
+        pipeline._embed(
+            database_name="beam", conversation_id="2", stored=[], reset=True
+        )
+        == 0
+    )
+    assert (
+        pipeline._embed_paths(database_name="beam", conversation_id="2", reset=True)
+        == 0
+    )
+    assert nodes.calls == paths.calls == ["delete"]
+
+
+def test_nothing_to_embed_without_a_reset_touches_no_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nodes, paths = _Watched(), _Watched()
+    monkeypatch.setattr(vdb, "get_conversation_semantic_vdb", lambda **_: nodes)
+    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: paths)
+    monkeypatch.setattr(semantic_store, "fetch_nodes", lambda *_, **__: [])
+    monkeypatch.setattr(semantic_store, "fetch_edges", lambda *_, **__: [])
+
+    pipeline._embed(database_name="beam", conversation_id="2", stored=[], reset=False)
+    pipeline._embed_paths(database_name="beam", conversation_id="2", reset=False)
+
+    assert nodes.calls == paths.calls == []
+
+
+def test_old_vectors_that_cannot_be_cleared_are_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(vdb, "get_conversation_semantic_vdb", lambda **_: _Down())
+    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: _Down())
+    monkeypatch.setattr(semantic_store, "fetch_nodes", lambda *_, **__: [])
+    monkeypatch.setattr(semantic_store, "fetch_edges", lambda *_, **__: [])
+
+    assert (
+        pipeline._embed(
+            database_name="beam", conversation_id="2", stored=[], reset=True
+        )
+        is None
+    )
+    assert (
+        pipeline._embed_paths(database_name="beam", conversation_id="2", reset=True)
+        is None
+    )
+
+
+def test_a_build_that_lost_its_claim_clears_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.dal.conversation_uploads import BuildSupersededError
+
+    nodes = _Watched()
+    monkeypatch.setattr(vdb, "get_conversation_semantic_vdb", lambda **_: nodes)
+
+    with pytest.raises(BuildSupersededError):
+        pipeline._embed(
+            database_name="beam",
+            conversation_id="2",
+            stored=[],
+            reset=True,
+            still_ours=lambda: False,
+        )
+    assert nodes.calls == []

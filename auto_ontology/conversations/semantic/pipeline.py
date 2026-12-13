@@ -1082,6 +1082,38 @@ def relate_conversation(*, database_name: str, conversation_id: str) -> int:
     return written
 
 
+def _clear_vectors(
+    get_vdb: Callable[[], Any],
+    what: str,
+    *,
+    database_name: str,
+    conversation_id: str,
+    reset: bool,
+    still_ours: StillOurs | None,
+) -> int | None:
+    """Clear a collection this build has nothing to write to. ``None`` for a failure.
+
+    The reset's delete otherwise rides on the write, so with nothing to write
+    the previous graph's vectors would stay, pointing at rows that are gone.
+    """
+    if not reset:
+        return 0
+    try:
+        vdb = get_vdb()
+        _hold(still_ours, conversation_id)
+        vdb.delete_by_conversation(database_name, conversation_id)
+        return 0
+    except BuildSupersededError:
+        raise
+    except Exception:
+        logger.exception(
+            "Could not clear the old %s vectors of conversation %s.",
+            what,
+            conversation_id,
+        )
+        return None
+
+
 def _embed(
     *,
     database_name: str,
@@ -1104,15 +1136,22 @@ def _embed(
     recoverable from the stored rows. Returns ``None`` for a failure, so a
     caller that records the build can say the route is missing.
     """
-    if not stored:
-        return 0
-
     from auto_ontology.catalog.constants import Labels
     from auto_ontology.utils import get_embed_params
     from auto_ontology.utils.embedding import embed_texts
     from auto_ontology.utils.embedding_rows import build_embed_row
     from auto_ontology.vdb import get_conversation_semantic_vdb
     from auto_ontology.vdb.records import to_vdb_records
+
+    if not stored:
+        return _clear_vectors(
+            get_conversation_semantic_vdb,
+            "node",
+            database_name=database_name,
+            conversation_id=conversation_id,
+            reset=reset,
+            still_ours=still_ours,
+        )
 
     texts = [node_text(row["name"], row["description"]) for row in stored]
     try:
@@ -1208,7 +1247,14 @@ def _embed_paths(
         rows = path_rows(nodes, edges)
         if not rows:
             logger.info("Conversation %s has no paths to embed.", conversation_id)
-            return 0
+            return _clear_vectors(
+                get_one_hop_path_vdb,
+                "path",
+                database_name=database_name,
+                conversation_id=conversation_id,
+                reset=reset,
+                still_ours=still_ours,
+            )
 
         vectors = embed_texts(
             [row["text"] for row in rows], get_embed_params(), "passage"
