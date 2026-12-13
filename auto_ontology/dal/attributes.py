@@ -1879,68 +1879,89 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
     ``[]`` when both columns belong to the same table, no semantic route exists,
     either endpoint is missing, or the endpoints belong to different databases.
     """
-    if anchor_col_id == dest_col_id:
-        return []
+    return find_join_paths([(anchor_col_id, dest_col_id)])[0]
 
-    endpoint_contexts = fetch_col_table_contexts([anchor_col_id, dest_col_id])
-    anchor_context = endpoint_contexts.get(anchor_col_id)
-    dest_context = endpoint_contexts.get(dest_col_id)
-    if not anchor_context or not dest_context:
-        return []
-    if anchor_context["table_id"] == dest_context["table_id"]:
-        return []
-    if anchor_context["database_id"] != dest_context["database_id"]:
-        logger.warning(
-            "find_join_path: rejected cross-database path %s -> %s",
-            anchor_col_id,
-            dest_col_id,
-        )
-        return []
 
-    try:
-        rows = store().query_read(
-            _SEMANTIC_TABLE_EDGES, {"database_id": anchor_context["database_id"]}
-        )
-        hop_pairs = _LazyJoinRoutes(rows).query(
-            anchor_context["table_id"], dest_context["table_id"]
-        )
-    except Exception:
-        logger.warning(
-            "find_join_path: query failed for %s -> %s",
-            anchor_col_id,
-            dest_col_id,
-            exc_info=True,
-        )
-        return []
+def find_join_paths(pairs: list[tuple[str, str]]) -> list[list[dict]]:
+    """:func:`find_join_path` for each ``(anchor_col_id, dest_col_id)``, in order.
 
-    if not hop_pairs:
-        return []
+    The endpoints' contexts are fetched once, the semantic edges once per
+    database, and the columns of every route are looked up together, so the
+    statement count does not grow with the number of pairs. If a database's
+    search fails, its pairs get ``[]``.
+    """
+    out: list[list[dict]] = [[] for _ in pairs]
+    ids = [col_id for pair in pairs if pair[0] != pair[1] for col_id in pair]
+    contexts = fetch_col_table_contexts(list(dict.fromkeys(ids))) if ids else {}
+    by_database: dict[str, list[tuple[int, str, str]]] = {}
+    for i, (anchor_col_id, dest_col_id) in enumerate(pairs):
+        anchor_context = contexts.get(anchor_col_id)
+        dest_context = contexts.get(dest_col_id)
+        if anchor_col_id == dest_col_id or not anchor_context or not dest_context:
+            continue
+        if anchor_context["table_id"] == dest_context["table_id"]:
+            continue
+        if anchor_context["database_id"] != dest_context["database_id"]:
+            logger.warning(
+                "find_join_path: rejected cross-database path %s -> %s",
+                anchor_col_id,
+                dest_col_id,
+            )
+            continue
+        by_database.setdefault(anchor_context["database_id"], []).append(
+            (i, anchor_context["table_id"], dest_context["table_id"])
+        )
 
-    col_ids = list(dict.fromkeys(col_id for hop in hop_pairs for col_id in hop[:2]))
+    routes: list[tuple[int, list[tuple[str, str, str | None]]]] = []
+    for database_id, items in by_database.items():
+        try:
+            rows = store().query_read(
+                _SEMANTIC_TABLE_EDGES, {"database_id": database_id}
+            )
+            search = _LazyJoinRoutes(rows)
+            found = [search.query(anchor, dest) for _, anchor, dest in items]
+        except Exception:
+            logger.warning(
+                "find_join_path: query failed for database %s",
+                database_id,
+                exc_info=True,
+            )
+            continue
+        routes.extend(
+            (i, hop_pairs) for (i, _, _), hop_pairs in zip(items, found) if hop_pairs
+        )
+    if not routes:
+        return out
+
+    col_ids = list(
+        dict.fromkeys(
+            col_id for _, hop_pairs in routes for hop in hop_pairs for col_id in hop[:2]
+        )
+    )
     names, types, padded = _join_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
 
-    hops: list[dict] = []
-    for source_id, target_id, method in hop_pairs:
-        source_context = contexts.get(source_id, {})
-        target_context = contexts.get(target_id, {})
-        hops.append(
-            {
-                "source_database": source_context.get("database_name", ""),
-                "source_schema": source_context.get("schema_name", ""),
-                "source_table": source_context.get("table_name", ""),
-                "source_column": names.get(source_id, ""),
-                "source_type": types.get(source_id, ""),
-                "target_database": target_context.get("database_name", ""),
-                "target_schema": target_context.get("schema_name", ""),
-                "target_table": target_context.get("table_name", ""),
-                "target_column": names.get(target_id, ""),
-                "target_type": types.get(target_id, ""),
-                "trim": source_id in padded or target_id in padded,
-                "method": method,
-            }
-        )
-    return hops
+    for i, hop_pairs in routes:
+        for source_id, target_id, method in hop_pairs:
+            source_context = contexts.get(source_id, {})
+            target_context = contexts.get(target_id, {})
+            out[i].append(
+                {
+                    "source_database": source_context.get("database_name", ""),
+                    "source_schema": source_context.get("schema_name", ""),
+                    "source_table": source_context.get("table_name", ""),
+                    "source_column": names.get(source_id, ""),
+                    "source_type": types.get(source_id, ""),
+                    "target_database": target_context.get("database_name", ""),
+                    "target_schema": target_context.get("schema_name", ""),
+                    "target_table": target_context.get("table_name", ""),
+                    "target_column": names.get(target_id, ""),
+                    "target_type": types.get(target_id, ""),
+                    "trim": source_id in padded or target_id in padded,
+                    "method": method,
+                }
+            )
+    return out
 
 
 def fetch_direct_join_edges(table_ids: list[str]) -> list[dict[str, str]]:

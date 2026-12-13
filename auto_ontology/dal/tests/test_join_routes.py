@@ -2,13 +2,14 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The lazy join-route search answers as the old whole-graph search did.
+"""The lazy join-route search and ``find_join_paths`` answer as the old code did.
 
 ``_find_table_join_hops`` ranks every edge of the database and walks the whole
 graph; it stays as the reference. ``_LazyJoinRoutes`` must return its answer
-hop for hop.
+hop for hop, and ``find_join_paths`` must return what ``find_join_path`` returns
+for each pair while reading the edges once.
 
-DB-free: ``store()`` is stubbed.
+DB-free: ``store()`` and the column lookups are stubbed.
 """
 
 from __future__ import annotations
@@ -133,3 +134,68 @@ def test_lazy_search_equals_whole_graph_search(
             assert lazy.query(start, end) == a._find_table_join_hops(
                 start, end, "db"
             ), (start, end)
+
+
+def _columns(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> list[list[str]]:
+    """Stub the column lookups and record each lookup's ids. Column ``c_<table>``
+    stands for its table; table ``t0`` is in another database."""
+    calls: list[list[str]] = []
+    endpoints = {
+        f"c_{table}": {
+            "table_id": table,
+            "database_id": "other" if table == "t0" else "db",
+        }
+        for table in _tables(rows)
+    }
+
+    def contexts(ids: list[str]) -> dict[str, dict]:
+        calls.append(list(ids))
+        return {
+            i: endpoints.get(i)
+            or {"database_name": "d", "schema_name": "s", "table_name": f"of {i}"}
+            for i in ids
+            if i in endpoints or not i.startswith("c_")
+        }
+
+    monkeypatch.setattr(a, "fetch_col_table_contexts", contexts)
+    monkeypatch.setattr(
+        a,
+        "_join_columns",
+        lambda ids: (
+            {i: f"n:{i}" for i in ids},
+            {i: "int" for i in ids},
+            {i for i in ids if i.endswith(".p")},
+        ),
+    )
+    return calls
+
+
+def test_batch_equals_pair_by_pair_and_reads_once(
+    set_rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _snowflake(5)
+    store = set_rows(rows)
+    calls = _columns(monkeypatch, rows)
+    tables = _tables(rows)
+    rnd = random.Random(1)
+    pairs = [(f"c_{rnd.choice(tables)}", f"c_{rnd.choice(tables)}") for _ in range(30)]
+    # The same column, an unknown column, and a pair across databases.
+    pairs += [("c_t3", "c_t3"), ("c_t3", "c_missing"), ("c_t1", "c_t0")]
+    want = [a.find_join_path(*pair) for pair in pairs]
+    assert any(want) and [] in want
+
+    store.reads = 0
+    calls.clear()
+    assert a.find_join_paths(pairs) == want
+    assert store.reads == 1
+    assert len(calls) == 2  # the endpoints, then the columns of every hop
+
+
+def test_batch_of_nothing_reads_nothing(
+    set_rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = set_rows([_edge("a", "b")])
+    calls = _columns(monkeypatch, store.rows)
+    assert a.find_join_paths([]) == []
+    assert a.find_join_paths([("c_a", "c_a")]) == [[]]
+    assert store.reads == 0 and calls == []
