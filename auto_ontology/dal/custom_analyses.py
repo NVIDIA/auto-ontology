@@ -462,7 +462,18 @@ def custom_analysis_exists(database_name: str | None = None) -> bool:
 
 
 def detach_existing_sql_edges(analysis_id: str) -> None:
-    """Unlink every statement from the analysis, leaving the statements alone."""
+    """Unlink every statement from the analysis, leaving the statements alone.
+
+    First takes a row lock on the analysis (``FOR UPDATE``), held to the end of
+    the surrounding :func:`write_transaction`. A concurrent edit or delete of
+    the same analysis then waits, so the caller's existence re-check that
+    follows cannot be overtaken by a delete before its write.
+    """
+    store().query_read(
+        select(s.custom_analysis.c.id)
+        .where(s.custom_analysis.c.id == analysis_id)
+        .with_for_update()
+    )
     store().query_write(
         delete(s.custom_analysis__sql).where(
             s.custom_analysis__sql.c.analysis_id == analysis_id

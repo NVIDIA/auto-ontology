@@ -247,12 +247,14 @@ def update_custom_analysis(
     )
 
     with write_transaction():
-        # Re-checked in the transaction so a target deleted since the first check
-        # is refused (404) instead of being recreated by the catalog upsert.
+        # Detached inside the transaction so a failed save restores the old link.
+        # This also row-locks the analysis, so the re-check below is not overtaken
+        # by a concurrent delete.
+        detach_existing_sql_edges(analysis_id)
+        # A target deleted since the first check is refused (404) instead of being
+        # recreated by the catalog upsert.
         if get_custom_analysis_by_id(analysis_id) is None:
             return None
-        # Detached inside the transaction so a failed save restores the old link.
-        detach_existing_sql_edges(analysis_id)
         row = _persist_analysis_with_sql(analysis_node, sql, query_obj)
         record_edited(tables.custom_analysis, analysis_id, modified_by)
         row.update(fetch_audit(tables.custom_analysis, analysis_id))
