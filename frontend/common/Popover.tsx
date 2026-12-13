@@ -20,6 +20,8 @@ const openPopovers: symbol[] = [];
 const GAP = 4;
 // The least space a panel keeps from the window's left and right edges.
 const EDGE_MARGIN = 8;
+// The least height worth scrolling a panel in when it is squeezed beside its anchor.
+const MIN_SCROLL_HEIGHT = 120;
 
 type PanelPosition = {
 	top?: number;
@@ -27,6 +29,8 @@ type PanelPosition = {
 	left?: number;
 	right?: number;
 	width?: number;
+	maxHeight?: number;
+	overflowY?: 'auto';
 };
 
 type PopoverProps = {
@@ -297,21 +301,37 @@ export const Popover = ({
 					? { top, right: window.innerWidth - box.left + GAP }
 					: { top, left: box.right + GAP };
 			} else {
-				// Neither side fits: below the anchor, else above it, else pinned inside the window.
-				const maxTop = window.innerHeight - EDGE_MARGIN - height;
-				const fallbackTop =
-					box.bottom + GAP <= maxTop
-						? box.bottom + GAP
-						: box.top - GAP - height >= EDGE_MARGIN
-							? box.top - GAP - height
-							: Math.max(EDGE_MARGIN, maxTop);
-				next = { top: fallbackTop, right: window.innerWidth - trigger.right };
+				// Neither side fits: below the anchor, else above it. When the panel is taller than
+				// either gap it takes the larger one and scrolls. With no usable gap at all it is
+				// pinned inside the window and may cover the anchor, which cannot be avoided.
+				const natural = Math.max(height, panel.scrollHeight);
+				const below = window.innerHeight - EDGE_MARGIN - (box.bottom + GAP);
+				const above = box.top - GAP - EDGE_MARGIN;
+				const right = window.innerWidth - trigger.right;
+				if (natural <= below) {
+					next = { top: box.bottom + GAP, right };
+				} else if (natural <= above) {
+					next = { top: box.top - GAP - natural, right };
+				} else if (Math.max(below, above) >= MIN_SCROLL_HEIGHT) {
+					next =
+						below >= above
+							? { top: box.bottom + GAP, right, maxHeight: below, overflowY: 'auto' }
+							: { top: EDGE_MARGIN, right, maxHeight: above, overflowY: 'auto' };
+				} else {
+					next = {
+						top: EDGE_MARGIN,
+						right,
+						maxHeight: window.innerHeight - 2 * EDGE_MARGIN,
+						overflowY: 'auto',
+					};
+				}
 			}
 			setPosition((current) =>
 				current != null &&
 				current.top === next.top &&
 				current.left === next.left &&
-				current.right === next.right
+				current.right === next.right &&
+				current.maxHeight === next.maxHeight
 					? current
 					: next,
 			);
