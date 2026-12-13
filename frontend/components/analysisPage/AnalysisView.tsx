@@ -572,7 +572,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 								<li
 									key={a.id}
 									id={`analysis-${a.id}`}
-									className={`rounded-2xl border bg-surface-default p-5 ${
+									className={`rounded-2xl border bg-surface-default p-5 transition-shadow hover:shadow-menu ${
 										a.id === focusId
 											? 'border-action ring-2 ring-action/30 dark:border-action'
 											: 'border-divider'
