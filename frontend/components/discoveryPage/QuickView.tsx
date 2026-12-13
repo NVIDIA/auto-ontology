@@ -8,6 +8,7 @@ import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { termsApi } from '@/api/terms';
+import { Button } from '@/common/Button';
 import { CertificationBadge } from '@/common/CertificationBadge';
 import { hrefForGlobalSearchItem } from '@/common/GlobalSearchResults';
 import { SEARCH_TYPE_ICON } from '@/common/globalSearchMeta';
@@ -16,6 +17,7 @@ import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { Tag } from '@/common/Tag';
 import { UserAvatar } from '@/common/UserAvatar';
+import { ButtonTheme, Size } from '@/enums/button';
 import { CertificationStatus } from '@/enums/certification';
 import { SearchObjectType } from '@/enums/search';
 import { initials } from '@/lib/initials';
@@ -152,14 +154,15 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps) => {
 							<CertificationBadge status={status} iconOnly focusable={false} />
 						)}
 					</div>
-					<button
-						type="button"
+					<Button
 						onClick={onClose}
+						theme={ButtonTheme.Icon}
+						size={Size.SMALL}
+						iconOnly
 						aria-label="Close Quick View"
-						className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-secondary transition-colors hover:text-action-text"
 					>
-						<Icon name={IconName.CloseX} className="h-6 w-6" />
-					</button>
+						<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
+					</Button>
 				</div>
 				<div className="flex flex-wrap items-center gap-2 px-1">
 					<Link
