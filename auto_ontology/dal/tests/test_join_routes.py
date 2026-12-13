@@ -136,6 +136,42 @@ def test_lazy_search_equals_whole_graph_search(
             ), (start, end)
 
 
+@pytest.mark.parametrize("key", [True, False])
+@pytest.mark.parametrize("depth", [10, 30])
+def test_meeting_table_found_at_a_smaller_opposite_depth(
+    set_rows, monkeypatch: pytest.MonkeyPatch, key: bool, depth: int
+) -> None:
+    """Review of #1042: the route s-a1-u1-t with hubs on both sides is still found.
+
+    The claim was that a table first reached from one side at depth 2 but
+    already seen from the other side at depth 1 is dropped. It cannot be: a
+    table first seen from both sides is a meeting only when the two balls were
+    disjoint before the step, so every shortest route is longer than
+    ``ahead + behind`` and a table meeting at ``ahead + 1`` has opposite depth
+    exactly ``behind``.
+    """
+    edges = [
+        ("s", "a1"),
+        ("s", "a2"),
+        ("s", "a3"),
+        ("a1", "u1"),
+        ("u1", "t"),
+        ("w1", "u1"),
+        ("w2", "u1"),
+        ("w3", "u1"),
+    ]
+    rows = [_edge(fk, owner, key=key) for fk, owner in edges]
+    set_rows(rows)
+    monkeypatch.setattr(a, "MAX_PATH_DEPTH", depth)
+    lazy = a._LazyJoinRoutes([dict(row) for row in rows])
+    for start in _tables(rows):
+        for end in _tables(rows):
+            assert lazy.query(start, end) == a._find_table_join_hops(
+                start, end, "db"
+            ), (start, end)
+    assert [hop[0] for hop in lazy.query("s", "t")] == ["s.a1_id", "a1.u1_id", "u1.t_id"]
+
+
 def _columns(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> list[list[str]]:
     """Stub the column lookups and record each lookup's ids. Column ``c_<table>``
     stands for its table; table ``t0`` is in another database."""
