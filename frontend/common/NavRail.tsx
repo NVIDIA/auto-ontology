@@ -31,7 +31,7 @@ const navItems: NavItem[] = [
 	{ designIcon: 'chat', href: '/chat', label: 'Chat' },
 	{ designIcon: 'discovery', href: '/discovery', label: 'Discovery' },
 	{ designIcon: 'glossary', href: '/terms', label: 'Glossary' },
-	{ designIcon: 'observability', href: '/analysis', label: 'Analysis' },
+	{ designIcon: 'observability', href: '/analysis', label: 'Analyses' },
 	{ designIcon: 'exploration', href: '/exploration', label: 'Exploration' },
 	{ designIcon: 'data', href: '/data', label: 'Data' },
 	{ icon: IconName.ChartLine, href: '/analytics', label: 'Analytics', adminOnly: true },

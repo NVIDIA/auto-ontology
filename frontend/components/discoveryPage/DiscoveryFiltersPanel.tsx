@@ -148,7 +148,7 @@ const OBJECT_FILTER_ICON: Record<SearchObjectType, IconName> = {
 	[SearchObjectType.Term]: IconName.Terms,
 	[SearchObjectType.Attribute]: IconName.Attributes,
 	[SearchObjectType.SqlAttribute]: IconName.SystemQuery,
-	[SearchObjectType.Analysis]: IconName.SystemAnalysis,
+	[SearchObjectType.Analysis]: IconName.Analyses,
 	[SearchObjectType.PqlAnalysis]: IconName.SystemMetric,
 	[SearchObjectType.Db]: IconName.Database,
 	[SearchObjectType.Schema]: IconName.Schema,

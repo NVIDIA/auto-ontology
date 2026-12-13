@@ -9,6 +9,7 @@ import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
+import { useScrolled } from '@/hooks/useScrolled';
 import type { TagChip } from '@/types/tags';
 import { Spinner } from '@/common/Spinner';
 import { ConnectorView } from '@/enums/connectorList';
@@ -18,6 +19,7 @@ import type {
 	StatBoxProps,
 	ToolbarIconButtonProps,
 } from '@/types/dataConnectors';
+import { Hint } from '@/common/Hint';
 
 /**
  * The surface of a clickable card: a Grey 200 stroke, a menu shadow on hover, and in dark mode a
@@ -53,16 +55,17 @@ export const TagsRow = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode 
 
 /** "System Button Wrap" from the design system: a 36px bordered icon button. */
 export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIconButtonProps) => (
-	<button
-		type="button"
-		disabled={disabled}
-		aria-label={label}
-		title={label}
-		onClick={onClick}
-		className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-divider bg-surface-default text-body transition-colors hover:bg-action-light-hover hover:text-action-text disabled:text-disabled  "
-	>
-		<Icon name={icon} className="h-6 w-6" />
-	</button>
+	<Hint text={label}>
+		<button
+			type="button"
+			disabled={disabled}
+			aria-label={label}
+			onClick={onClick}
+			className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-divider bg-surface-default text-body transition-colors hover:bg-action-light-hover hover:text-action-text disabled:text-disabled  "
+		>
+			<Icon name={icon} className="h-6 w-6" />
+		</button>
+	</Hint>
 );
 
 /** "Save" from the design's edit mode; a spinner shows on its left while it saves. */
@@ -114,7 +117,7 @@ export const EditActions = ({
 	</>
 );
 
-/** Search, the card/list switch and Download: the toolbar of every catalog list page. */
+/** Search and the card/list switch: the toolbar of every catalog list page. */
 export const CatalogToolbar = ({
 	query,
 	onQueryChange,
@@ -122,47 +125,42 @@ export const CatalogToolbar = ({
 	searchPlaceholder,
 	view,
 	onViewChange,
-	onDownload,
-	downloadDisabled,
 	onEdit,
 	editing,
-}: CatalogToolbarProps) => (
-	<div className="flex items-center gap-3">
-		<InputsSearch
-			value={query}
-			onChange={onQueryChange}
-			placeholder={searchPlaceholder}
-			aria-label={searchLabel}
-			className="min-w-0 flex-1"
-		/>
-		<div className="flex shrink-0 items-center gap-2">
-			{/* The button shows the view it switches to, not the one on screen. */}
-			<ToolbarIconButton
-				disabled={editing != null}
-				icon={view === ConnectorView.Card ? IconName.ViewList : IconName.ViewCard}
-				label={view === ConnectorView.Card ? 'Switch to list view' : 'Switch to card view'}
-				onClick={() =>
-					onViewChange(
-						view === ConnectorView.Card ? ConnectorView.List : ConnectorView.Card,
-					)
-				}
+}: CatalogToolbarProps) => {
+	const [ref, scrolled] = useScrolled<HTMLDivElement>();
+	return (
+		<div
+			ref={ref}
+			// -mb-5 cancels the page's gap beneath it, so the cards start right under the line.
+			className={`sticky top-0 z-10 -mx-10 -mt-8 -mb-5 flex items-center gap-3 border-b bg-surface-system px-10 pt-8 pb-5 ${scrolled ? 'border-divider' : 'border-transparent'}`}
+		>
+			<InputsSearch
+				value={query}
+				onChange={onQueryChange}
+				placeholder={searchPlaceholder}
+				aria-label={searchLabel}
+				className="min-w-0 flex-1"
 			/>
-			{onDownload ? (
-				/* "Green Outline" from the design system's Buttons page. */
-				<Button
-					theme={ButtonTheme.Outline}
-					iconPosition="left"
-					disabled={downloadDisabled}
-					onClick={onDownload}
-				>
-					<Icon name={IconName.Excel} className="h-6 w-6" />
-					Download
-				</Button>
-			) : null}
-			<EditActions onEdit={onEdit} editing={editing} />
+			<div className="flex shrink-0 items-center gap-2">
+				{/* The button shows the view it switches to, not the one on screen. */}
+				<ToolbarIconButton
+					disabled={editing != null}
+					icon={view === ConnectorView.Card ? IconName.ViewList : IconName.ViewCard}
+					label={
+						view === ConnectorView.Card ? 'Switch to list view' : 'Switch to card view'
+					}
+					onClick={() =>
+						onViewChange(
+							view === ConnectorView.Card ? ConnectorView.List : ConnectorView.Card,
+						)
+					}
+				/>
+				<EditActions onEdit={onEdit} editing={editing} />
+			</div>
 		</div>
-	</div>
-);
+	);
+};
 
 /** "AO-IL Pagination": the range text, pinned to the bottom of the page. */
 export const RangeFooter = ({ count }: { count: number }) => (

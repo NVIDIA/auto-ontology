@@ -59,8 +59,10 @@ def test_returns_empty_pair_when_writer_reports_no_schemas() -> None:
             return_value={"tables": 1},
         ),
         patch("auto_ontology.catalog.ingest.populate_tabular_data", return_value={}),
+        patch("auto_ontology.catalog.ingest.mark_incompatible_reviews") as reconcile,
     ):
         _assert_empty_pair(ingest_catalog(connector))
+    reconcile.assert_not_called()
 
 
 def test_concatenates_every_schema_and_keeps_them_distinguishable() -> None:
@@ -87,15 +89,19 @@ def test_concatenates_every_schema_and_keeps_them_distinguishable() -> None:
     with (
         patch(
             "auto_ontology.catalog.ingest.extract_tabular_db_data",
-            return_value={"tables": 1},
+            return_value={"tables": 1, "database_name": "pagila"},
         ),
         patch(
             "auto_ontology.catalog.ingest.populate_tabular_data", return_value=schemas
         ) as write,
+        patch(
+            "auto_ontology.catalog.ingest.mark_incompatible_reviews", return_value=[]
+        ) as reconcile,
     ):
         tables_df, columns_df = ingest_catalog(connector)
 
     assert write.call_args.kwargs == {"num_workers": 4, "dialect": "postgres"}
+    reconcile.assert_called_once_with("pagila")
     assert list(tables_df["id"]) == ["t1", "t2"]
     assert list(columns_df["id"]) == ["c1", "c2"]
     assert sorted(tables_df["table_schema"]) == ["analytics", "public"]
@@ -114,13 +120,37 @@ def test_skips_schemas_that_produced_no_frames() -> None:
     with (
         patch(
             "auto_ontology.catalog.ingest.extract_tabular_db_data",
-            return_value={"tables": 1},
+            return_value={"tables": 1, "database_name": "pagila"},
         ),
         patch(
             "auto_ontology.catalog.ingest.populate_tabular_data", return_value=schemas
+        ),
+        patch(
+            "auto_ontology.catalog.ingest.mark_incompatible_reviews", return_value=[]
         ),
     ):
         tables_df, columns_df = ingest_catalog(connector)
 
     assert list(tables_df["id"]) == ["t1"]
     assert columns_df.empty
+
+
+def test_a_failed_review_scan_does_not_fail_the_written_ingest() -> None:
+    schemas = {"public": _schema(pd.DataFrame([{"id": "t1"}]), None)}
+    connector = SimpleNamespace(dialect="postgres", database_name="pagila")
+    with (
+        patch(
+            "auto_ontology.catalog.ingest.extract_tabular_db_data",
+            return_value={"tables": 1, "database_name": "pagila"},
+        ),
+        patch(
+            "auto_ontology.catalog.ingest.populate_tabular_data", return_value=schemas
+        ),
+        patch(
+            "auto_ontology.catalog.ingest.mark_incompatible_reviews",
+            side_effect=RuntimeError("store is down"),
+        ),
+    ):
+        tables_df, _ = ingest_catalog(connector)
+
+    assert list(tables_df["id"]) == ["t1"]

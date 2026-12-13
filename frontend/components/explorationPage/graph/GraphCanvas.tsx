@@ -131,7 +131,7 @@ const NODE_KIND_ICON: Record<NodeType, IconName> = {
 	columnAttribute: IconName.Attributes,
 	sqlAttribute: IconName.SystemMetric,
 	sql: IconName.CodeBracket,
-	customAnalysis: IconName.SystemAnalysis,
+	customAnalysis: IconName.Analyses,
 };
 
 // Canvas can't draw a React icon, so each kind's AO svg is rendered once to

@@ -120,7 +120,7 @@ def _resolve(
         patch(f"{_MODULE}.invoke_with_structured_output", return_value=selection),
         patch(
             f"{_MODULE}.demote_extension_key",
-            side_effect=lambda column_id, ids, parent_id: list(ids),
+            side_effect=lambda column_id, ids, parent_id, **_: list(ids),
         ) as delete,
     ):
         count = resolve_extension_tables("warehouse", embedder)
@@ -137,7 +137,10 @@ def test_resolve_points_a_confirmed_extension_at_its_parent() -> None:
 
     assert count == 1
     delete.assert_called_once_with(
-        "c:dim_customer.id", ["a:dim_customer.id"], "a:customers.id"
+        "c:dim_customer.id",
+        ["a:dim_customer.id"],
+        "a:customers.id",
+        rationale="dimension over customers",
     )
     embedder.vdb.delete_by_id.assert_called_once_with("a:dim_customer.id")
 

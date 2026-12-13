@@ -359,7 +359,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	return (
 		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
 			<header className="flex items-center gap-3 border-b border-divider px-6 py-4">
-				<Icon name={IconName.ChartBar} className="h-6 w-6 text-body" />
+				<Icon name={IconName.Analyses} className="h-6 w-6 text-body" />
 				<h1 className="text-xl font-semibold text-heading">
 					{isPql ? 'PQL Analyses' : 'Custom Analyses'}
 				</h1>
@@ -474,7 +474,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 								<div className="flex items-start justify-between gap-3">
 									<div className="flex min-w-0 flex-1 items-center gap-2">
 										<Icon
-											name={IconName.ChartBar}
+											name={IconName.Analyses}
 											className="h-6 w-6 shrink-0 text-body"
 										/>
 										<Text

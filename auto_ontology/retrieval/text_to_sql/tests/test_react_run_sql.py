@@ -310,6 +310,41 @@ def test_run_sql_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "no run_sql calls left" in tool.run_sql(ctx, "SELECT amount FROM orders")
 
 
+def test_stale_reviewed_sql_is_looked_up_once_per_episode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx, connector = _ctx(monkeypatch)
+    calls: list[tuple[str, str]] = []
+
+    def stale(database_name: str, sql: str) -> list[str]:
+        calls.append((database_name, sql))
+        return ["stale definition"]
+
+    ctx.incompatible_reviewed_sql = stale
+    for sql in ("SELECT amount FROM orders;", "SELECT amount FROM orders"):
+        assert tool.run_sql(ctx, sql) == "Not run. Fix these first:\n- stale definition"
+    assert calls == [("shop", "SELECT amount FROM orders")]
+    assert connector.executed == []
+
+
+def test_a_failed_stale_sql_lookup_does_not_block_the_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx, _ = _ctx(monkeypatch)
+    calls = 0
+
+    def unavailable(_database_name: str, _sql: str) -> list[str]:
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("store is down")
+
+    ctx.incompatible_reviewed_sql = unavailable
+    for _ in range(2):
+        text = tool.run_sql(ctx, "SELECT DISTINCT status FROM customers")
+        assert text.splitlines()[0] == "2 rows"
+    assert calls == 2
+
+
 def test_run_sql_reports_database_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     ctx, _ = _ctx(monkeypatch)
     text = tool.run_sql(ctx, "SELECT amount / FROM orders")

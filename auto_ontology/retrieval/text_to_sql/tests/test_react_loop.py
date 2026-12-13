@@ -4,10 +4,12 @@
 
 import json
 from collections.abc import Callable
+from datetime import date
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
+from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Reference
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import config, loop, prompts
@@ -459,7 +461,7 @@ def test_a_prediction_episode_ignores_sql_shaping_inputs(ctx: ToolContext) -> No
     assert not ctx.value_anchors_shown
 
 
-@pytest.mark.parametrize("dialect", ["mysql", "sqlite", "oracle"])
+@pytest.mark.parametrize("dialect", ["mysql", "sqlite", "oracle", "fabric"])
 def test_dialect_rules_reach_the_model(ctx: ToolContext, dialect: str) -> None:
     model = ScriptedModel([_reply(call("submit", "1", sql=FINAL_SQL, response="x"))])
 
@@ -472,6 +474,15 @@ def test_dialect_rules_reach_the_model(ctx: ToolContext, dialect: str) -> None:
     # the base prompt alone.
     assert system == (f"{base}\n\n{rules}" if rules else base)
     assert ("Do NOT CAST a computed value" in system) == (dialect == "mysql")
+    assert ("There is no LIMIT" in system) == (dialect == "fabric")
+
+
+@pytest.mark.parametrize("dialect", ["fabric", "tsql", "TSQL"])
+def test_tsql_dialects_get_the_tsql_rules(dialect: str) -> None:
+    rules = format_dialect_rules(dialect)
+
+    assert "SELECT TOP (n)" in rules
+    assert "NULLS LAST are not supported" in rules
 
 
 @pytest.fixture
@@ -1098,6 +1109,162 @@ def test_a_refused_conversation_search_is_not_evidence(
     assert "past conversations (purpose=conversation)" in refused
 
 
+def test_a_stated_cutoff_reaches_the_context(conversation_ctx: ToolContext) -> None:
+    model = ScriptedModel(
+        [
+            _reply(
+                call(
+                    "retrieve",
+                    "1",
+                    query="reservations",
+                    purpose="conversation",
+                    recorded_through="2024-05-19",
+                )
+            ),
+            _reply(call("submit", "2", response="Two.")),
+        ]
+    )
+
+    result = loop.run_episode(model, conversation_ctx, "q")
+
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[0] == "TURN 14 (for reservations)"
+    assert conversation_ctx.recorded_cutoff == RecordedCutoff(
+        date(2024, 5, 19), inclusive=True
+    )
+
+
+def test_a_cutoff_holds_for_the_rest_of_the_episode(
+    conversation_ctx: ToolContext,
+) -> None:
+    loop._retrieve(conversation_ctx, "reservations", None, "conversation", "2024-05-19")
+
+    loop._retrieve(conversation_ctx, "cancellations", None, "conversation")
+    restated = loop._retrieve(
+        conversation_ctx, "bookings", None, "conversation", "May-19-2024"
+    )
+
+    assert restated == "TURN 14 (for bookings)"
+    assert conversation_ctx.recorded_cutoff == RecordedCutoff(
+        date(2024, 5, 19), inclusive=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("through", "before"), [("2024-05-25", None), (None, "2024-05-19")]
+)
+def test_a_different_cutoff_is_refused_and_nothing_is_searched(
+    conversation_ctx: ToolContext, through: str | None, before: str | None
+) -> None:
+    loop._retrieve(conversation_ctx, "reservations", None, "conversation", "2024-05-19")
+    conversation_ctx.conversation_retrieved = False
+
+    refused = loop._retrieve(
+        conversation_ctx, "bookings", None, "conversation", through, before
+    )
+
+    assert refused.startswith("Error: this question is already limited")
+    assert "recorded through 2024-05-19" in refused
+    assert conversation_ctx.conversation_retrieved is False
+    assert conversation_ctx.recorded_cutoff == RecordedCutoff(
+        date(2024, 5, 19), inclusive=True
+    )
+
+
+def test_an_unreadable_cutoff_is_refused_and_nothing_is_searched(
+    conversation_ctx: ToolContext,
+) -> None:
+    refused = loop._retrieve(
+        conversation_ctx, "reservations", None, "conversation", "May 19"
+    )
+
+    assert refused.startswith("Error: recorded_through must be one day")
+    assert conversation_ctx.conversation_retrieved is False
+    assert conversation_ctx.recorded_cutoff is None
+
+
+@pytest.fixture
+def may_memory(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> ToolContext:
+    monkeypatch.setattr(
+        loop,
+        "turn_anchors",
+        lambda _db: {("1", 0): "May-10-2024", ("1", 1): "May-20-2024"},
+    )
+    conversation_ctx.database_name = "memory"
+    return conversation_ctx
+
+
+def test_a_cutoff_before_every_turn_is_refused_and_can_be_restated(
+    may_memory: ToolContext,
+) -> None:
+    refused = loop._retrieve(
+        may_memory, "reservations", None, "conversation", "2023-05-19"
+    )
+    restated = loop._retrieve(
+        may_memory, "reservations", None, "conversation", "2024-05-19"
+    )
+
+    assert refused.startswith("Error: no turn in this memory was recorded through")
+    assert "from 2024-05-10 to 2024-05-20. The limit stays" in refused
+    assert restated == "TURN 14 (for reservations)"
+    assert may_memory.recorded_cutoff == RecordedCutoff(
+        date(2024, 5, 19), inclusive=True
+    )
+
+
+def test_a_cutoff_before_every_turn_is_kept_when_the_date_is_left_out(
+    may_memory: ToolContext,
+) -> None:
+    # The user may have meant it; a search without it would show every turn.
+    refused = loop._retrieve(
+        may_memory, "reservations", None, "conversation", "2023-05-19"
+    )
+    again = loop._retrieve(may_memory, "bookings", None, "conversation")
+
+    assert again == refused
+    assert may_memory.conversation_retrieved is False
+    assert may_memory.recorded_cutoff == RecordedCutoff(
+        date(2023, 5, 19), inclusive=True
+    )
+
+
+def test_an_empty_cutoff_does_not_hold_back_other_views(
+    may_memory: ToolContext,
+) -> None:
+    loop._retrieve(may_memory, "reservations", None, "conversation", "2023-05-19")
+
+    assert not loop._retrieve(may_memory, "orders", None, "sql").startswith("Error")
+
+
+def test_a_corrected_cutoff_is_locked_like_any_other(may_memory: ToolContext) -> None:
+    loop._retrieve(may_memory, "reservations", None, "conversation", "2023-05-19")
+    loop._retrieve(may_memory, "reservations", None, "conversation", "2024-05-19")
+
+    refused = loop._retrieve(
+        may_memory, "reservations", None, "conversation", "2024-05-25"
+    )
+
+    assert refused.startswith("Error: this question is already limited")
+    assert may_memory.recorded_cutoff == RecordedCutoff(
+        date(2024, 5, 19), inclusive=True
+    )
+
+
+@pytest.mark.parametrize("purpose", ["sql", "information"])
+def test_a_cutoff_on_another_view_is_refused(
+    conversation_ctx: ToolContext, purpose: str
+) -> None:
+    refused = loop._retrieve(conversation_ctx, "orders", None, purpose, "2024-05-19")
+
+    assert refused == (
+        "Error: recorded_through and recorded_before apply to conversation "
+        "searches only."
+    )
+    assert conversation_ctx.recorded_cutoff is None
+
+
 def test_the_prompt_names_conversations_only_when_they_are_on() -> None:
     off = prompts.system_prompt_for(EpisodeMode.SQL, "mysql", information_answers=True)
     on = prompts.system_prompt_for(
@@ -1151,6 +1318,19 @@ def test_a_turn_can_be_read_alongside_the_tables_as_well() -> None:
     ]
 
     assert names == ["retrieve", "read_turn", "run_sql", "submit"]
+
+
+def test_a_recorded_time_cutoff_is_offered_only_with_transcripts() -> None:
+    def properties(**flags: bool) -> dict:
+        return prompts.tools_for(EpisodeMode.SQL, **flags)[0]["function"]["parameters"][
+            "properties"
+        ]
+
+    cutoff = {"recorded_through", "recorded_before"}
+
+    assert cutoff <= properties(conversation_answers=True).keys()
+    assert not cutoff & properties().keys()
+    assert not cutoff & properties(information_answers=True).keys()
 
 
 def test_nothing_to_read_means_no_tool_to_read_it_with() -> None:

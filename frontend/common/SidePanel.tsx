@@ -449,7 +449,7 @@ const CatalogTagsEditor = ({
 						plusRef.current?.click();
 					}
 				}}
-				className="cursor-pointer rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-5"
+				className="cursor-pointer rounded-b-[7px] border border-dashed border-link bg-[var(--color-surface-text-edit)] p-5"
 			>
 				{tags.length === 0 ? (
 					<p className="text-sm text-secondary">Add Tags</p>

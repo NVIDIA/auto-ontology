@@ -54,7 +54,7 @@ export const SqlEditor = ({
 			rows={rows}
 			spellCheck={false}
 			aria-label={label}
-			className="block w-full resize-y bg-transparent p-3 text-xs text-action-text outline-none placeholder:text-disabled"
+			className="block w-full resize-none bg-transparent p-3 text-xs text-action-text outline-none placeholder:text-disabled"
 		/>
 	</div>
 );

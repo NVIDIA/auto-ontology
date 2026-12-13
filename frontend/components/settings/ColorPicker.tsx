@@ -11,6 +11,7 @@ import { TextInput } from '@/common/Input';
 import { Popover } from '@/common/Popover';
 import { ColorSwatch } from '@/components/settings/ColorSwatch';
 import { ButtonTheme, Size } from '@/enums/button';
+import { Hint } from '@/common/Hint';
 
 /**
  * The design system's "Color Picker" palette (AO-IL Dropdown Menus), in the
@@ -59,14 +60,15 @@ export const ColorPicker = ({ value, onChange }: ColorPickerProps) => {
 			panelClassName="w-[192px]"
 			surfaceClassName="rounded-lg bg-[var(--color-menu-surface)] shadow-menu"
 			trigger={({ toggle }) => (
-				<ColorSwatch
-					// The colour is user data, so it cannot be a Tailwind class.
-					style={{ backgroundColor: value }}
-					size={Size.LARGE}
-					onClick={toggle}
-					aria-label="Pick Color"
-					title="Pick Color"
-				/>
+				<Hint text="Pick Color">
+					<ColorSwatch
+						// The colour is user data, so it cannot be a Tailwind class.
+						style={{ backgroundColor: value }}
+						size={Size.LARGE}
+						onClick={toggle}
+						aria-label="Pick Color"
+					/>
+				</Hint>
 			)}
 		>
 			{({ close }) => (
@@ -75,28 +77,28 @@ export const ColorPicker = ({ value, onChange }: ColorPickerProps) => {
 						{COLOR_PALETTE.map((row) => (
 							<div key={row[0]} className="flex gap-3">
 								{row.map((color) => (
-									<button
-										key={color}
-										type="button"
-										aria-label={`Color ${color}`}
-										aria-pressed={value.toLowerCase() === color}
-										title={color}
-										onClick={() => {
-											onChange(color);
-											close();
-										}}
-										// The colour is design-system data, so it cannot be a Tailwind class.
-										style={{ backgroundColor: color }}
-										className="relative h-6 w-6 shrink-0 cursor-pointer rounded transition-transform hover:scale-110"
-									>
-										{value.toLowerCase() === color ? (
-											<Icon
-												name={IconName.Checked}
-												className="absolute inset-0 h-6 w-6 text-light"
-												aria-hidden
-											/>
-										) : null}
-									</button>
+									<Hint key={color} text={color}>
+										<button
+											type="button"
+											aria-label={`Color ${color}`}
+											aria-pressed={value.toLowerCase() === color}
+											onClick={() => {
+												onChange(color);
+												close();
+											}}
+											// The colour is design-system data, so it cannot be a Tailwind class.
+											style={{ backgroundColor: color }}
+											className="relative h-6 w-6 shrink-0 cursor-pointer rounded transition-transform hover:scale-110"
+										>
+											{value.toLowerCase() === color ? (
+												<Icon
+													name={IconName.Checked}
+													className="absolute inset-0 h-6 w-6 text-light"
+													aria-hidden
+												/>
+											) : null}
+										</button>
+									</Hint>
 								))}
 							</div>
 						))}

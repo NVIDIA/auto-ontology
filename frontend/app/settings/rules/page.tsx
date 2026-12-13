@@ -6,6 +6,7 @@
 
 import { TextInput } from '@/common/Input';
 import { Radio } from '@/common/Radio';
+import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { useCallback, useState } from 'react';
@@ -231,46 +232,53 @@ export default function RulesSettingsPage() {
 					) : (
 						<>
 							{showFirstEmpty ? null : (
-								<div className="flex items-center gap-3">
-									<Icon
-										name={IconName.Lightning}
-										className="h-6 w-6 shrink-0 text-body"
-									/>
-									<Text as="h1" variant={TextVariant.PageTitle}>
-										Rules
-									</Text>
-								</div>
-							)}
-
-							{/* A box for narrowing a list, so there is none until there is a
+								<StickyPageHeader className="-mb-5">
+									<div className="flex flex-col gap-5">
+										<div className="flex items-center gap-3">
+											<Icon
+												name={IconName.Lightning}
+												className="h-6 w-6 shrink-0 text-body"
+											/>
+											<Text as="h1" variant={TextVariant.PageTitle}>
+												Rules
+											</Text>
+										</div>
+										{/* A box for narrowing a list, so there is none until there is a
 					    list: the empty state is a page about making the first rule,
 					    and a search over nothing is one more control to read past.
 					    It survives a query that matches nothing, though — that list
 					    is empty *because* of the box, and taking it away would leave
 					    no way to clear the query and get the rules back. */}
-							{hasLoaded && (rules.length > 0 || debouncedQuery !== '') ? (
-								<div className="flex items-center gap-3">
-									<InputsSearch
-										value={query}
-										onChange={setQuery}
-										placeholder="Search Rules…"
-										aria-label="Search rules"
-										className="min-w-0 flex-1"
-									/>
-									{/* Rules are made from a search result, so the way to a new
+										{hasLoaded &&
+										(rules.length > 0 || debouncedQuery !== '') ? (
+											<div className="flex items-center gap-3">
+												<InputsSearch
+													value={query}
+													onChange={setQuery}
+													placeholder="Search Rules…"
+													aria-label="Search rules"
+													className="min-w-0 flex-1"
+												/>
+												{/* Rules are made from a search result, so the way to a new
 										    one is the page that has the results. */}
-									<Button
-										theme={ButtonTheme.Primary}
-										size={Size.REGULAR}
-										type="button"
-										onClick={() => router.push('/discovery')}
-										iconPosition="left"
-									>
-										<Icon name={IconName.Discovery} className="h-6 w-6" />
-										Go to Discovery
-									</Button>
-								</div>
-							) : null}
+												<Button
+													theme={ButtonTheme.Primary}
+													size={Size.REGULAR}
+													type="button"
+													onClick={() => router.push('/discovery')}
+													iconPosition="left"
+												>
+													<Icon
+														name={IconName.Discovery}
+														className="h-6 w-6"
+													/>
+													Go to Discovery
+												</Button>
+											</div>
+										) : null}
+									</div>
+								</StickyPageHeader>
+							)}
 
 							{!loading && error != null && rules.length === 0 ? (
 								<div className="rounded-lg border border-error-bg bg-error-bg px-4 py-3 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">

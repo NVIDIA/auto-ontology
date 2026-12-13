@@ -19,6 +19,8 @@ import dynamic from 'next/dynamic';
 import { datasources } from '@/api/datasources';
 import { explorationApi } from '@/api/exploration';
 import { termsApi } from '@/api/terms';
+import { Toast } from '@/common/Toast';
+import { ToastVariant } from '@/enums/toast';
 import type { CertificationStatus } from '@/enums/certification';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { useMinimumDuration } from '@/hooks/useMinimumDuration';
@@ -26,6 +28,7 @@ import { EmptyState } from '@/common/EmptyState';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { Icon, IconName } from '@/common/icons';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
+import { HighlightedMatch } from '@/common/HighlightedMatch';
 import { InputsSearch } from '@/common/InputsSearch';
 import {
 	ColumnAttributesModal,
@@ -69,6 +72,7 @@ import { HoverNodeCard } from './HoverNodeCard';
 import { ActiveDataCard, buildDataGraph } from './ExplorationData';
 import { ExplorationLoader } from './ExplorationLoader';
 import { ActiveTermCard, buildSemanticGraph } from './ExplorationSemantic';
+import { Hint } from '@/common/Hint';
 
 // An expansion's schema, tables and columns carry the schema their entity names,
 // so hiding a schema in the Schemas filter hides what a double click grafted on
@@ -191,21 +195,22 @@ const LegendItem = ({
 		'--tag-text-dark': NODE_TYPE_TAG_TEXT_COLOR_DARK[kind],
 	} as CSSProperties;
 	return (
-		<button
-			type="button"
-			onClick={onToggle}
-			aria-pressed={!hidden}
-			className={`flex h-6 cursor-pointer items-center gap-1 rounded-lg border px-1.5 text-xs font-semibold transition-opacity ${
-				hidden
-					? 'border-divider bg-surface-header text-disabled hover:opacity-80 dark:bg-surface-system'
-					: 'border-[var(--tag-line)] bg-[var(--tag-fill)] text-[var(--tag-text)] hover:opacity-80 dark:border-[var(--tag-line-dark)] dark:bg-[var(--tag-fill-dark)] dark:text-[var(--tag-text-dark)]'
-			}`}
-			style={tagVars}
-			title={`${hidden ? 'Show' : 'Hide'} ${label}`}
-		>
-			<Icon name={icon} className="h-4 w-4 shrink-0" />
-			{count != null ? count : label}
-		</button>
+		<Hint text={`${hidden ? 'Show' : 'Hide'} ${label}`}>
+			<button
+				type="button"
+				onClick={onToggle}
+				aria-pressed={!hidden}
+				className={`flex h-6 cursor-pointer items-center gap-1 rounded-lg border px-1.5 text-xs font-semibold transition-opacity ${
+					hidden
+						? 'border-divider bg-surface-header text-disabled hover:opacity-80 dark:bg-surface-system'
+						: 'border-[var(--tag-line)] bg-[var(--tag-fill)] text-[var(--tag-text)] hover:opacity-80 dark:border-[var(--tag-line-dark)] dark:bg-[var(--tag-fill-dark)] dark:text-[var(--tag-text-dark)]'
+				}`}
+				style={tagVars}
+			>
+				<Icon name={icon} className="h-4 w-4 shrink-0" />
+				{count != null ? count : label}
+			</button>
+		</Hint>
 	);
 };
 
@@ -218,7 +223,7 @@ const legendKinds: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'schema', icon: IconName.Schema, label: 'Schema' },
 	{ kind: 'column', icon: IconName.Column, label: 'Column' },
 	{ kind: 'sql', icon: IconName.CodeBracket, label: 'SQL' },
-	{ kind: 'customAnalysis', icon: IconName.SystemAnalysis, label: 'Custom Analysis' },
+	{ kind: 'customAnalysis', icon: IconName.Analyses, label: 'Custom Analysis' },
 ];
 
 // Sigma.js touches WebGL globals at module scope, so it can only be
@@ -260,12 +265,33 @@ export const ExplorationView = () => {
 	const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
 	// The Terms matching the Certification / Tags settings, fetched the way the Terms page
 	// filters. Null (every Term shows) while neither is set or until the first answer arrives.
-	const [fetchedTermIds, setFetchedTermIds] = useState<ReadonlySet<string> | null>(null);
+	const [fetchedTerms, setFetchedTerms] = useState<{
+		key: string;
+		ids: ReadonlySet<string>;
+	} | null>(null);
 	const hasTermFilters =
 		layer === ExplorationLayer.Semantic &&
 		(selectedCertifications.length > 0 || selectedTagIds.length > 0);
+	// What the answer in `fetchedTerms` was asked for, so it is never applied to another filter.
+	const termFilterKey = JSON.stringify([selectedCertifications, selectedTagIds]);
+	// Any change of filter drops the earlier answer, so choosing a filter again (or after
+	// clearing it) always waits for a fresh one instead of reusing a stale set.
+	const [answeredKey, setAnsweredKey] = useState(termFilterKey);
+	if (answeredKey !== termFilterKey) {
+		setAnsweredKey(termFilterKey);
+		setFetchedTerms(null);
+	}
+	// The last selection whose request succeeded, restored when the next one fails.
+	const appliedTermFilterRef = useRef<{ certifications: string[]; tagIds: string[] }>({
+		certifications: [],
+		tagIds: [],
+	});
+	const [termFilterError, setTermFilterError] = useState<string | null>(null);
 	useEffect(() => {
-		if (!hasTermFilters) return undefined;
+		if (!hasTermFilters) {
+			appliedTermFilterRef.current = { certifications: [], tagIds: [] };
+			return undefined;
+		}
 		let cancelled = false;
 		void termsApi
 			.list({
@@ -273,14 +299,29 @@ export const ExplorationView = () => {
 				filterTagIds: selectedTagIds,
 			})
 			.then((response) => {
-				if (cancelled || response.error) return;
-				setFetchedTermIds(new Set((response.terms ?? []).map((term) => term.id)));
+				if (cancelled) return;
+				if (response.error) {
+					setTermFilterError(response.message ?? 'Failed to filter the terms.');
+					setSelectedCertifications(appliedTermFilterRef.current.certifications);
+					setSelectedTagIds(appliedTermFilterRef.current.tagIds);
+					return;
+				}
+				appliedTermFilterRef.current = {
+					certifications: selectedCertifications,
+					tagIds: selectedTagIds,
+				};
+				setFetchedTerms({
+					key: termFilterKey,
+					ids: new Set((response.terms ?? []).map((term) => term.id)),
+				});
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [hasTermFilters, selectedCertifications, selectedTagIds]);
-	const matchingTermIds = hasTermFilters ? fetchedTermIds : null;
+	}, [hasTermFilters, selectedCertifications, selectedTagIds, termFilterKey]);
+	// Every Term shows until the answer for the current filter arrives.
+	const matchingTermIds =
+		hasTermFilters && fetchedTerms?.key === termFilterKey ? fetchedTerms.ids : null;
 	const [showDetails, setShowDetails] = useState(false);
 	const [showGrid, setShowGrid] = useState(true);
 	const [showEdges, setShowEdges] = useState(true);
@@ -587,7 +628,13 @@ export const ExplorationView = () => {
 	const mergeExpandedNodes = useCallback((newEntities: Map<string, ExpansionEntity>) => {
 		setExpandedNodesById((previous) => {
 			const next = new Map(previous);
-			newEntities.forEach((value, key) => next.set(key, value));
+			newEntities.forEach((value, key) => {
+				// A later expansion can re-emit an entity (e.g. a column re-emitting its
+				// table) without the tag ids an earlier one fetched; keep those so the
+				// tag filter doesn't start hiding the node.
+				const tagIds = value.tagIds ?? previous.get(key)?.tagIds;
+				next.set(key, tagIds === undefined ? value : { ...value, tagIds });
+			});
 			return next;
 		});
 	}, []);
@@ -987,6 +1034,7 @@ export const ExplorationView = () => {
 						databaseName: schemaEntity.databaseName,
 						schemaId: schemaEntity.schemaId,
 						schemaName: schemaEntity.name,
+						tagIds: (table.tags ?? []).map((tag) => tag.id),
 					});
 				});
 			}
@@ -1931,6 +1979,12 @@ export const ExplorationView = () => {
 		[clearGraphInteraction, layer, router],
 	);
 
+	// Reset also clears the database filter, through the same cleanup as picking one.
+	const handleReset = useCallback(() => {
+		handleResetSettings();
+		if (selectedDatabaseId != null) handleDatabaseFilterChange(null);
+	}, [handleResetSettings, handleDatabaseFilterChange, selectedDatabaseId]);
+
 	const handleControllerChange = useCallback((nextController: GraphController | null) => {
 		controllerRef.current = nextController;
 		setController(nextController);
@@ -1974,21 +2028,22 @@ export const ExplorationView = () => {
 			),
 		[dataGraph.nodes],
 	);
-	// Data layer: the objects carrying every Tag chosen in Settings; null while none is set.
+	// Data layer: the objects carrying every Tag chosen in Settings, from the tag ids each
+	// table arrives with, plus the tables a schema expansion added (which can lie beyond the
+	// base graph's cap); null while none is set.
 	const matchingDataIds = useMemo(() => {
 		if (layer !== ExplorationLayer.Data || selectedTagIds.length === 0) return null;
-		return new Set(
-			graph.nodes
-				.filter(
-					(node) =>
-						node.layer === ExplorationLayer.Data &&
-						selectedTagIds.every((tagId) =>
-							node.zones.some((zone) => zone.enabled && zone.id === tagId),
-						),
-				)
-				.map((node) => node.id),
-		);
-	}, [layer, selectedTagIds, graph.nodes]);
+		const hasEveryTag = (tagIds: string[] | undefined) =>
+			selectedTagIds.every((tagId) => tagIds?.includes(tagId));
+		const ids = new Set<string>();
+		graph.nodes.forEach((node) => {
+			if (node.layer === ExplorationLayer.Data && hasEveryTag(node.tagIds)) ids.add(node.id);
+		});
+		expandedNodesById.forEach((entity) => {
+			if (entity.kind === 'table' && hasEveryTag(entity.tagIds)) ids.add(entity.id);
+		});
+		return ids;
+	}, [layer, selectedTagIds, graph.nodes, expandedNodesById]);
 	// Kinds currently on the canvas (base nodes plus expansions), for the legend.
 	const [kindCountsState, setVisibleKindCounts] = useState<Partial<Record<NodeType, number>>>({});
 	useEffect(() => controller?.subscribeNodeKinds(setVisibleKindCounts), [controller]);
@@ -2177,7 +2232,7 @@ export const ExplorationView = () => {
 				<div className="pointer-events-auto flex items-start gap-2">
 					<div className="relative w-[262px]">
 						<InputsSearch
-							className="h-10!"
+							className="h-10! shadow-menu"
 							value={search}
 							onChange={(next) => {
 								const wasPicked = pickedSearchNodeId != null;
@@ -2219,7 +2274,9 @@ export const ExplorationView = () => {
 												}
 												className="h-6 w-6 shrink-0"
 											/>
-											<span className="min-w-0 truncate">{node.name}</span>
+											<span className="min-w-0 truncate">
+												<HighlightedMatch text={node.name} query={search} />
+											</span>
 										</button>
 									</li>
 								))}
@@ -2250,7 +2307,7 @@ export const ExplorationView = () => {
 						onShowGridChange={setShowGrid}
 						showEdges={showEdges}
 						onShowEdgesChange={setShowEdges}
-						onReset={handleResetSettings}
+						onReset={handleReset}
 					/>
 				</div>
 			</div>
@@ -2312,6 +2369,12 @@ export const ExplorationView = () => {
 				</div>
 			)}
 
+			<Toast
+				open={termFilterError !== null}
+				message={termFilterError ?? ''}
+				variant={ToastVariant.Error}
+				onClose={() => setTermFilterError(null)}
+			/>
 			<ConnectionQueryModal
 				link={connectionLink}
 				tables={connectionTables}

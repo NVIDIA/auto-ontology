@@ -8,8 +8,6 @@ import { CertificationBadge } from '@/common/CertificationBadge';
 import { CARD_SURFACE, TagsRow } from '@/components/dataPage/CatalogListParts';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
-import { Text } from '@/common/Text';
-import { TextVariant } from '@/enums/text';
 import { findOwner } from '@/lib/owners';
 import type { Owner } from '@/types/owners';
 import type { Term } from '@/types/terms';
@@ -41,7 +39,12 @@ export const TermCard = ({ term, owners, stats, onClick }: TermCardProps) => {
 			<div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.Terms} className="h-6 w-6 shrink-0 text-body" />
-					<Text as="h2" text={term.name} variant={TextVariant.CardTitle} fill />
+					<h2
+						className="min-w-0 truncate text-xl font-semibold text-body"
+						title={term.name}
+					>
+						{term.name}
+					</h2>
 					<CertificationBadge status={term.certification} iconOnly focusable={false} />
 				</div>
 				<div className="flex shrink-0 flex-wrap items-center justify-end gap-3">

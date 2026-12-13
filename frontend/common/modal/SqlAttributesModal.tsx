@@ -47,9 +47,16 @@ const TruncatedDescription = ({ text }: { text: string | null }) => {
 export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) => {
 	const termId = term?.id ?? null;
 	const [attributes, setAttributes] = useState<SqlAttribute[]>([]);
-	const [total, setTotal] = useState(0);
+	// The total belongs to the term it was read for; another term never inherits it.
+	const [totalFor, setTotalFor] = useState<{ termId: string | null; total: number }>({
+		termId: null,
+		total: 0,
+	});
+	const total = totalFor.termId === termId ? totalFor.total : 0;
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	// Bumped by Retry to read the failed page again.
+	const [retryCount, setRetryCount] = useState(0);
 	// One SQL attribute per page.
 	const { skip, pageSize, pagination } = usePagination({
 		totalItems: total,
@@ -70,7 +77,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 				setError(response.message ?? 'Failed to load SQL attributes');
 			} else {
 				setAttributes(response.data ?? []);
-				setTotal(response.total ?? 0);
+				setTotalFor({ termId, total: response.total ?? 0 });
 			}
 			setLoading(false);
 		};
@@ -79,7 +86,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 		return () => {
 			cancelled = true;
 		};
-	}, [termId, skip, pageSize]);
+	}, [termId, skip, pageSize, retryCount]);
 
 	return (
 		<Modal
@@ -89,7 +96,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
-					<Icon name={IconName.SystemQuery} className="h-6 w-6 shrink-0 text-body" />
+					<Icon name={IconName.CodeBracket} className="h-6 w-6 shrink-0 text-body" />
 					<h2 className="truncate text-sm font-semibold text-heading">
 						SQL Attributes - {term?.name} ({total})
 					</h2>
@@ -111,7 +118,17 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 						<SkeletonSqlBlocks withHeading />
 					</div>
 				) : error != null ? (
-					<p className="text-sm text-error-text">{error}</p>
+					<div className="flex items-center gap-3">
+						<p className="text-sm text-error-text">{error}</p>
+						<Button
+							theme={ButtonTheme.Secondary}
+							size={Size.SMALL}
+							type="button"
+							onClick={() => setRetryCount((count) => count + 1)}
+						>
+							Retry
+						</Button>
+					</div>
 				) : attributes.length === 0 ? (
 					<EmptyState variant={EmptyStateVariant.Inline} title="No SQL Attributes" />
 				) : (
@@ -144,7 +161,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 					</ul>
 				)}
 			</div>
-			{!loading && error == null && attributes.length > 0 && (
+			{!loading && (error == null ? attributes.length > 0 : total > 0) && (
 				<footer className="border-t border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 					<TablePager pagination={pagination} />
 				</footer>

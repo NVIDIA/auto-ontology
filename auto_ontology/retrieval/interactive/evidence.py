@@ -9,8 +9,6 @@ import re
 
 from auto_ontology.utils.llm_invoke import safe_invoke_text_nr
 
-from .state import InteractiveSessionState
-
 logger = logging.getLogger(__name__)
 
 _EVIDENCE_PROMPT = """\
@@ -18,74 +16,32 @@ Working question: {question}
 
 Relevant external knowledge (one entry per term):
 {grounded_kb}
-{resolved_terms_section}
+
 Extract any formulas, calculation rules, threshold/filter conditions or definitions from the relevant \
 external knowledge that are directly needed to answer the working question above. For each such entry, output one \
 line in SQL-friendly notation:
-  TermName = <formula, threshold, filter condition or definition using column names and values, if present>
-Only include conditions expressible with specific column names and values — skip \
-natural-language qualifiers with no clear SQL translation. \
-Never invent a column-like name (Title_Case/snake_case) for a term with no confirmed \
-mapping. If no term in a formula has a confirmed mapping, omit the line entirely. If \
-only some terms are confirmed, keep the formula structure and substitute \
-[UNRESOLVED: <term>] — using the term's exact original wording from the question — \
-for each unconfirmed operand, never a name that could pass as a real column. \
+  TermName = <formula, threshold, filter condition or definition, if present>
+Write each operand exactly as the external knowledge names it — the SQL generator \
+maps operands to columns later, so keep a formula even when its operands are not \
+column names. Never rename an operand or invent a table or column name for it. \
+Skip natural-language qualifiers with no clear SQL translation. \
 Skip any entry not required by the working question. \
 Entries may include a "# matched from: <terms>" annotation line listing the original \
 natural-language phrases from the question that correspond to this KB entry — use these \
 to connect KB entries to the working question even when the phrasing differs. \
-If an entry is marked [DISAMBIGUATION], it means a KB formula and a direct schema column \
-both matched the same term — include only whichever is correct given the question context. \
 Preserve exact scaling factors from the external knowledge (such as `* 100` for percentages, \
 proportions, or shares) even when the working question refers to the metric as a "proportion" \
 or "share". \
 If nothing applies, output: NONE"""
 
 
-def build_grounded_terms_hint(session: InteractiveSessionState) -> str:
-    """Surface already-resolved schema mappings for terms VDB-matched to the
-    current question, so the evidence LLM grounds formula terms in real
-    columns instead of guessing table/column names — and can correctly skip a
-    term instead of inventing one when nothing is confirmed.
-
-    Collisions (two terms landing on the same column) are resolved upstream,
-    during clarify's _resolve_collisions — by the time _cached_resolved_hits
-    reaches here every term is already mapped to a distinct column, or
-    confirmed as legitimately sharing one (in which case a note is injected
-    directly into evidence separately — see coordinator._run_sql_generation). So every
-    hit here can be presented as a plain confirmed mapping.
-    """
-    hits = session._cached_resolved_hits or []
-    if not hits:
-        return ""
-
-    # Keep the best (lowest-distance) hit per term.
-    best: dict[str, tuple[str, float, str]] = {}
-    for norm, hit_text, score, hit_id in hits:
-        if norm not in best or score < best[norm][1]:
-            best[norm] = (hit_text, score, hit_id)
-    if not best:
-        return ""
-
-    lines = [
-        f'  "{norm}" → {hit_text}' for norm, (hit_text, _score, _hit_id) in best.items()
-    ]
-    return (
-        "\nConfirmed schema mappings for terms VDB-matched to the question "
-        "(terms not listed here have no confirmed mapping):\n" + "\n".join(lines) + "\n"
-    )
-
-
-def generate_evidence(
-    question: str, grounded_kb: str, resolved_terms_section: str = ""
-) -> str:
+def generate_evidence(question: str, grounded_kb: str) -> str:
     """Convert grounded KB text into a short Evidence string for the SQL generator."""
     if not grounded_kb:
         return ""
     prompt = _EVIDENCE_PROMPT.format(
         question=question,
         grounded_kb=grounded_kb,
-        resolved_terms_section=resolved_terms_section,
     )
     response = safe_invoke_text_nr(prompt).strip()
     logger.debug("SQL gen — Evidence raw response: %s", response)

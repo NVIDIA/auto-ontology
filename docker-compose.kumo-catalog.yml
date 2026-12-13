@@ -18,6 +18,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        WITH_FABRIC: ${WITH_FABRIC:-false}
     image: auto-ontology:latest
     container_name: kumo-catalog-gateway
     restart: unless-stopped

@@ -14,8 +14,15 @@ import { termQueries } from '@/lib/queries/terms';
  * (Figma "Exploration / Tooltips" and "Informational Window"). It is read from the
  * Term itself, since the graph payload does not carry it; nothing shows until it arrives.
  */
-export const TermCertificationIcon = ({ termId }: { termId: string }) => {
+export const TermCertificationIcon = ({
+	termId,
+	focusable = false,
+}: {
+	termId: string;
+	/** Lets keyboard users reach the badge and its tooltip; off for the read-only hover preview. */
+	focusable?: boolean;
+}) => {
 	const { data: status } = useQuery(termQueries.certification(termId));
 	if (status == null) return null;
-	return <CertificationBadge status={status} iconOnly focusable={false} />;
+	return <CertificationBadge status={status} iconOnly focusable={focusable} />;
 };

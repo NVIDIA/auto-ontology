@@ -58,7 +58,15 @@ from sqlalchemy import (
 
 from auto_ontology.catalog.constants import Labels, TableTypes
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.column_attribute_reviews import (
+    effective_certified as column_effective_certified,
+    with_review as column_with_review,
+)
 from auto_ontology.dal.session import store
+from auto_ontology.dal.sql_attribute_reviews import (
+    effective_certified as sql_effective_certified,
+    with_review as sql_with_review,
+)
 from auto_ontology.semantic.constants import (
     LABEL_COLUMN_ATTRIBUTE,
     LABEL_PQL_ANALYSIS,
@@ -178,6 +186,14 @@ _DATA_SCHEMA_ROUTES = {
 _ATTRIBUTE_TERM_LINKS = {
     LABEL_COLUMN_ATTRIBUTE: s.column_attribute__term,
     LABEL_SQL_ATTRIBUTE: s.sql_attribute__term,
+}
+
+#: How each attribute kind attaches its last review and reads its effective
+#: certification: the raw flag stays set on a definition its source no longer
+#: binds, which search must not show as certified.
+_ATTRIBUTE_REVIEWS = {
+    LABEL_COLUMN_ATTRIBUTE: (column_with_review, column_effective_certified),
+    LABEL_SQL_ATTRIBUTE: (sql_with_review, sql_effective_certified),
 }
 
 # Punctuation that separates tokens rather than belonging to one. Identifiers
@@ -769,8 +785,11 @@ def _hit_selects(
             continue
 
         if label in _ATTRIBUTE_TERM_LINKS:
+            with_review, effective_certified = _ATTRIBUTE_REVIEWS[label]
             selects.append(
-                _hit_select(table, label, certified_flag=table.c.certified).where(
+                _hit_select(table, label, certified_flag=effective_certified())
+                .select_from(with_review(table))
+                .where(
                     _attribute_is_visible(label),
                     _all_of(match, tagged, located),
                 )

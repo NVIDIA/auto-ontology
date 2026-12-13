@@ -431,12 +431,29 @@
                               "email": {
                                 "type": "string"
                               },
+                              "image": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "The account's photo, if one is set."
+                              },
                               "role": {
                                 "type": "string",
                                 "description": "`admin` or `viewer`; `viewer` when the column is null."
                               }
                             },
-                            "required": ["id", "name", "email", "role"],
+                            "required": [
+                              "id",
+                              "name",
+                              "email",
+                              "image",
+                              "role"
+                            ],
                             "additionalProperties": false
                           }
                         },
@@ -8806,6 +8823,18 @@
             ],
             "title": "Referenced Columns"
           },
+          "review_status": {
+            "anyOf": [
+              {
+                "enum": ["pending", "untracked", "current", "incompatible"],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Status"
+          },
           "sample_values": {
             "anyOf": [
               {
@@ -9841,6 +9870,13 @@
               }
             ],
             "title": "Table Type"
+          },
+          "tag_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tag Ids",
+            "type": "array"
           },
           "terms_count": {
             "anyOf": [
@@ -12364,6 +12400,18 @@
             ],
             "title": "Owner Id"
           },
+          "review_status": {
+            "anyOf": [
+              {
+                "enum": ["pending", "untracked", "current", "incompatible"],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Status"
+          },
           "source": {
             "anyOf": [
               {
@@ -13152,13 +13200,20 @@
       },
       "TableExplorationDetails": {
         "additionalProperties": true,
-        "description": "The table-detail modal: its SQL queries and one page of its Terms.",
+        "description": "The table-detail modal: its SQL queries, one page of its Terms, and\nthe semantic FKs leaving or reaching it (outgoing first, capped).",
         "properties": {
           "queries": {
             "items": {
               "$ref": "#/components/schemas/TableSqlQuery"
             },
             "title": "Queries",
+            "type": "array"
+          },
+          "semantic_fks": {
+            "items": {
+              "$ref": "#/components/schemas/TableSemanticFk"
+            },
+            "title": "Semantic Fks",
             "type": "array"
           },
           "terms": {
@@ -13223,6 +13278,172 @@
         },
         "required": ["id"],
         "title": "TableExplorationTerm",
+        "type": "object"
+      },
+      "TableSemanticFk": {
+        "additionalProperties": true,
+        "description": "One semantic FK leaving or reaching a table, and how it was made.\n\nThe edge runs from ``source_column`` to ``target_column``, the column that\nowns the referenced attribute. ``method`` is ``declared`` (a database\nconstraint), ``llm_pick`` (the model's pick among vector-search hits, not\nchecked against values), ``value_confirmed`` (a vector-search hit whose key\nholds the FK's values), ``value_match`` (the model's pick among keys\nfound by values alone), ``meaning_judged`` (the values matched only\nbecause the key holds nearly every value in the FK's range, so the model\njudged names and descriptions alone) or ``extension_key`` (the model\njudged the source table an extension of the target's, and demoted its\nkey to reference it). ``containment`` is the share of the\nFK's compared values found in the key, ``vector_distance`` the chosen\nhit's retriever distance, ``join_verified`` whether joining the two\ncolumns returned a row, and ``rationale`` the model's stated reason. Each\nis ``None`` when it was not measured or the edge predates them.\n``data_backed`` is whether the data backs the edge: false for\n``llm_pick``, ``meaning_judged`` and an edge with no method, even when\n``join_verified`` is true, since one shared value is not a key\nrelationship. The SQL agent is shown join routes over the first two as\nunverified.",
+        "properties": {
+          "column_attribute_id": {
+            "title": "Column Attribute Id",
+            "type": "string"
+          },
+          "containment": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Containment"
+          },
+          "data_backed": {
+            "default": false,
+            "title": "Data Backed",
+            "type": "boolean"
+          },
+          "join_verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Join Verified"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "source_column_id": {
+            "title": "Source Column Id",
+            "type": "string"
+          },
+          "source_column_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Column Name"
+          },
+          "source_schema_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Schema Name"
+          },
+          "source_table_id": {
+            "title": "Source Table Id",
+            "type": "string"
+          },
+          "source_table_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Table Name"
+          },
+          "target_column_id": {
+            "title": "Target Column Id",
+            "type": "string"
+          },
+          "target_column_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Column Name"
+          },
+          "target_schema_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Schema Name"
+          },
+          "target_table_id": {
+            "title": "Target Table Id",
+            "type": "string"
+          },
+          "target_table_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Table Name"
+          },
+          "use_in_join_paths": {
+            "default": true,
+            "title": "Use In Join Paths",
+            "type": "boolean"
+          },
+          "vector_distance": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Distance"
+          }
+        },
+        "required": [
+          "source_table_id",
+          "source_column_id",
+          "target_table_id",
+          "target_column_id",
+          "column_attribute_id"
+        ],
+        "title": "TableSemanticFk",
         "type": "object"
       },
       "TableSqlQuery": {

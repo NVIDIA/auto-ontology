@@ -136,6 +136,70 @@ def test_stream_ends_with_a_result_event(
     assert events[-1]["answer"]["sql_code"] == "SELECT 42"
 
 
+def test_result_names_the_database_routing_chose(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request without ``target_db`` gets one from a node mid-run, and that is
+    the database the answer came from."""
+
+    events = _run(
+        main,
+        monkeypatch,
+        [
+            {"entity_resolution": {"path_state": {"target_db": "sales"}}},
+            _answer_step("SELECT 1"),
+        ],
+    )
+
+    assert events[-1]["type"] == "result"
+    assert events[-1]["target_db"] == "sales"
+
+
+def test_result_without_a_database_reports_none(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = _run(main, monkeypatch, [_answer_step("SELECT 1")])
+
+    assert events[-1]["type"] == "result"
+    assert events[-1]["target_db"] is None
+
+
+@pytest.mark.parametrize(
+    "agent_path_state",
+    [
+        {"target_db": "sales", "unconstructable_explanation": "No refunds table."},
+        # The agent raised: the wrapper routes to the same step, unexplained.
+        {"target_db": "sales"},
+    ],
+)
+def test_an_unanswered_run_reports_no_database(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch, agent_path_state: dict
+) -> None:
+    """A stored database marks a turn as answered; an explanation of why the
+    question could not be answered is not one."""
+
+    events = _run(
+        main,
+        monkeypatch,
+        [
+            {
+                "react_sql_agent": {
+                    "path_state": agent_path_state,
+                    "decision": "unconstructable",
+                }
+            },
+            {
+                "unconstructable_sql_response": {
+                    "path_state": {**agent_path_state, "final_response": {}}
+                }
+            },
+        ],
+    )
+
+    assert events[-1]["type"] == "result"
+    assert events[-1]["target_db"] is None
+
+
 def test_generator_iterates_lazily(
     main: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:

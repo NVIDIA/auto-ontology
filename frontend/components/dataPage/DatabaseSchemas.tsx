@@ -114,7 +114,7 @@ const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEdi
 				</div>
 			</div>
 			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design; the field inside draws no box of its own. */}
-			<div className="flex min-h-[38px] items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2">
+			<div className="flex min-h-[38px] items-center rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-2">
 				<Textarea
 					fieldClassName="block resize-none overflow-hidden border-transparent! bg-transparent! px-0! py-px! leading-5 focus:border-transparent! focus:ring-0!"
 					autoGrow
@@ -312,7 +312,7 @@ export const DatabaseSchemas = ({
 	};
 
 	return (
-		<div className="flex min-h-full flex-col gap-5 bg-surface-system px-10 pt-8 pb-10">
+		<div className="flex min-h-full shrink-0 flex-col gap-5 bg-surface-system px-10 pt-8 pb-10">
 			<CatalogToolbar
 				query={query}
 				onQueryChange={setQuery}
@@ -412,7 +412,7 @@ export const DatabaseSchemas = ({
 							)}
 						</div>
 					)}
-					<RangeFooter count={visible.length} />
+					{view === ConnectorView.List ? <RangeFooter count={visible.length} /> : null}
 				</div>
 			)}
 		</div>

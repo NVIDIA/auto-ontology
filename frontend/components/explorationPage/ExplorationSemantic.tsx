@@ -80,7 +80,7 @@ export const ActiveTermCard = ({
 				onOpen: onShowColumnAttributes,
 			},
 			{
-				icon: IconName.SystemQuery,
+				icon: IconName.CodeBracket,
 				label: 'SQL Attributes',
 				value: node.sqlAttributesCount,
 				onOpen: onShowSqlAttributes,
@@ -100,7 +100,7 @@ export const ActiveTermCard = ({
 				onClick: () => onShowTag(tag.id),
 			})),
 		]}
-		indicators={<TermCertificationIcon termId={node.id} />}
+		indicators={<TermCertificationIcon termId={node.id} focusable />}
 		actions={
 			<Button
 				theme={ButtonTheme.Primary}

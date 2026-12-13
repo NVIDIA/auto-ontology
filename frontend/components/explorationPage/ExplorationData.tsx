@@ -34,6 +34,7 @@ export const buildDataGraph = (graph: DataExplorationGraph): ExplorationGraph =>
 		sqlCount: table.sql_count ?? 0,
 		termsCount: table.terms_count ?? 0,
 		zones: table.zones ?? [],
+		tagIds: table.tag_ids ?? [],
 	}));
 
 	const tableIds = new Set(nodes.map((node) => node.id));
@@ -106,7 +107,7 @@ export const ActiveDataCard = ({
 				onOpen: onShowColumns,
 			},
 			{
-				icon: IconName.SystemQuery,
+				icon: IconName.CodeBracket,
 				label: 'SQL Queries',
 				value: node.sqlCount,
 				onOpen: onShowQueries,

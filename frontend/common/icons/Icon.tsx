@@ -19,6 +19,7 @@ import ChevronRightSvg from './svg/chevron-right.svg';
 import NvidiaLogoSvg from './svg/nvidia-logo.svg';
 import DatabaseSvg from './svg/database.svg';
 import SettingsSvg from './svg/settings.svg';
+import AnalysesSvg from './svg/analyses.svg';
 import ChartBarSvg from './svg/chart-bar.svg';
 import TableSvg from './svg/table.svg';
 import ViewSvg from './svg/view.svg';
@@ -47,6 +48,9 @@ import DownloadSvg from './svg/download.svg';
 import UploadSvg from './svg/upload.svg';
 import FileSvg from './svg/file.svg';
 import CodeBracketSvg from './svg/code-bracket.svg';
+import ExclamationSvg from './svg/exclamation.svg';
+import AliasSvg from './svg/alias.svg';
+import DataObjectsSvg from './svg/data-objects.svg';
 import LightningSvg from './svg/lightning.svg';
 import DiscoverySvg from './svg/discovery.svg';
 import FilterSvg from './svg/filter.svg';
@@ -138,6 +142,7 @@ export enum IconName {
 	NvidiaLogo = 'nvidia-logo',
 	Database = 'database',
 	Settings = 'settings',
+	Analyses = 'analyses',
 	ChartBar = 'chart-bar',
 	ChartLine = 'chart-line',
 	Table = 'table',
@@ -166,6 +171,9 @@ export enum IconName {
 	Upload = 'upload',
 	File = 'file',
 	CodeBracket = 'code-bracket',
+	Alias = 'alias',
+	Exclamation = 'exclamation',
+	DataObjects = 'data-objects',
 	Lightning = 'lightning',
 	Discovery = 'discovery',
 	Filter = 'filter',
@@ -276,6 +284,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.NvidiaLogo]: NvidiaLogoSvg,
 	[IconName.Database]: DatabaseSvg,
 	[IconName.Settings]: SettingsSvg,
+	[IconName.Analyses]: AnalysesSvg,
 	[IconName.ChartBar]: ChartBarSvg,
 	[IconName.ChartLine]: ChartLineSvg,
 	[IconName.Table]: TableSvg,
@@ -302,6 +311,9 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.Upload]: UploadSvg,
 	[IconName.File]: FileSvg,
 	[IconName.CodeBracket]: CodeBracketSvg,
+	[IconName.Alias]: AliasSvg,
+	[IconName.Exclamation]: ExclamationSvg,
+	[IconName.DataObjects]: DataObjectsSvg,
 	[IconName.Lightning]: LightningSvg,
 	[IconName.Discovery]: DiscoverySvg,
 	[IconName.Filter]: FilterSvg,

@@ -7,6 +7,7 @@
 import { TextInput } from '@/common/Input';
 import { SettingsRow } from '@/components/settings/SettingsRow';
 import { SettingsSection } from '@/components/settings/SettingsSection';
+import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { useState } from 'react';
@@ -111,14 +112,15 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 
 	return (
 		<div className="h-full overflow-auto p-10">
-			<div className="mx-auto w-full max-w-[900px] space-y-5">
+			<StickyPageHeader contentClassName="max-w-[900px]">
 				<div className="flex items-center gap-3">
 					<Icon name={IconName.Access} className="h-6 w-6 shrink-0 text-body" />
 					<Text as="h1" variant={TextVariant.PageTitle}>
 						Single Sign-On (OIDC)
 					</Text>
 				</div>
-
+			</StickyPageHeader>
+			<div className="mx-auto w-full max-w-[900px] space-y-5">
 				<SettingsSection
 					title="OIDC Provider"
 					hint="Configure a single OpenID Connect provider. Endpoints are discovered from the issuer. The client secret is stored securely and never shown again."
