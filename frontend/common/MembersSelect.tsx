@@ -173,7 +173,7 @@ export const MembersSelect = ({
 			>
 				{() => (
 					<div className="flex flex-col">
-						<div className="flex items-center gap-2 border-b border-[var(--color-menu-divider)] py-1 pr-2 pl-4">
+						<div className="flex items-center gap-2 border-b border-[var(--color-menu-divider)] py-1 pr-2 pl-4 focus-within:ring-1 focus-within:ring-link focus-within:ring-inset">
 							<input
 								value={query}
 								onChange={(event) => setQuery(event.target.value)}

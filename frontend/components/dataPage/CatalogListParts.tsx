@@ -19,6 +19,7 @@ import type {
 	StatBoxProps,
 	ToolbarIconButtonProps,
 } from '@/types/dataConnectors';
+import { Hint } from '@/common/Hint';
 
 /**
  * The surface of a clickable card: a Grey 200 stroke, a menu shadow on hover, and in dark mode a
@@ -54,16 +55,17 @@ export const TagsRow = ({ tags, editor }: { tags: TagChip[]; editor?: ReactNode 
 
 /** "System Button Wrap" from the design system: a 36px bordered icon button. */
 export const ToolbarIconButton = ({ icon, label, onClick, disabled }: ToolbarIconButtonProps) => (
-	<button
-		type="button"
-		disabled={disabled}
-		aria-label={label}
-		title={label}
-		onClick={onClick}
-		className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-divider bg-surface-default text-body transition-colors hover:bg-action-light-hover hover:text-action-text disabled:text-disabled  "
-	>
-		<Icon name={icon} className="h-6 w-6" />
-	</button>
+	<Hint text={label}>
+		<button
+			type="button"
+			disabled={disabled}
+			aria-label={label}
+			onClick={onClick}
+			className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-divider bg-surface-default text-body transition-colors hover:bg-action-light-hover hover:text-action-text disabled:text-disabled  "
+		>
+			<Icon name={icon} className="h-6 w-6" />
+		</button>
+	</Hint>
 );
 
 /** "Save" from the design's edit mode; a spinner shows on its left while it saves. */
@@ -115,7 +117,7 @@ export const EditActions = ({
 	</>
 );
 
-/** Search, the card/list switch and Download: the toolbar of every catalog list page. */
+/** Search and the card/list switch: the toolbar of every catalog list page. */
 export const CatalogToolbar = ({
 	query,
 	onQueryChange,
@@ -123,8 +125,6 @@ export const CatalogToolbar = ({
 	searchPlaceholder,
 	view,
 	onViewChange,
-	onDownload,
-	downloadDisabled,
 	onEdit,
 	editing,
 }: CatalogToolbarProps) => {
@@ -156,18 +156,6 @@ export const CatalogToolbar = ({
 						)
 					}
 				/>
-				{onDownload ? (
-					/* "Green Outline" from the design system's Buttons page. */
-					<Button
-						theme={ButtonTheme.Outline}
-						iconPosition="left"
-						disabled={downloadDisabled}
-						onClick={onDownload}
-					>
-						<Icon name={IconName.Excel} className="h-6 w-6" />
-						Download
-					</Button>
-				) : null}
 				<EditActions onEdit={onEdit} editing={editing} />
 			</div>
 		</div>

@@ -71,6 +71,7 @@ import { HoverNodeCard } from './HoverNodeCard';
 import { ActiveDataCard, buildDataGraph } from './ExplorationData';
 import { ExplorationLoader } from './ExplorationLoader';
 import { ActiveTermCard, buildSemanticGraph } from './ExplorationSemantic';
+import { Hint } from '@/common/Hint';
 
 // An expansion's schema, tables and columns carry the schema their entity names,
 // so hiding a schema in the Schemas filter hides what a double click grafted on
@@ -228,21 +229,22 @@ const LegendItem = ({
 		'--tag-text-dark': NODE_TYPE_TAG_TEXT_COLOR_DARK[kind],
 	} as CSSProperties;
 	return (
-		<button
-			type="button"
-			onClick={onToggle}
-			aria-pressed={!hidden}
-			className={`flex h-6 cursor-pointer items-center gap-1 rounded-lg border px-1.5 text-xs font-semibold transition-opacity ${
-				hidden
-					? 'border-divider bg-surface-header text-disabled hover:opacity-80 dark:bg-surface-system'
-					: 'border-[var(--tag-line)] bg-[var(--tag-fill)] text-[var(--tag-text)] hover:opacity-80 dark:border-[var(--tag-line-dark)] dark:bg-[var(--tag-fill-dark)] dark:text-[var(--tag-text-dark)]'
-			}`}
-			style={tagVars}
-			title={`${hidden ? 'Show' : 'Hide'} ${label}`}
-		>
-			<Icon name={icon} className="h-4 w-4 shrink-0" />
-			{count != null ? count : label}
-		</button>
+		<Hint text={`${hidden ? 'Show' : 'Hide'} ${label}`}>
+			<button
+				type="button"
+				onClick={onToggle}
+				aria-pressed={!hidden}
+				className={`flex h-6 cursor-pointer items-center gap-1 rounded-lg border px-1.5 text-xs font-semibold transition-opacity ${
+					hidden
+						? 'border-divider bg-surface-header text-disabled hover:opacity-80 dark:bg-surface-system'
+						: 'border-[var(--tag-line)] bg-[var(--tag-fill)] text-[var(--tag-text)] hover:opacity-80 dark:border-[var(--tag-line-dark)] dark:bg-[var(--tag-fill-dark)] dark:text-[var(--tag-text-dark)]'
+				}`}
+				style={tagVars}
+			>
+				<Icon name={icon} className="h-4 w-4 shrink-0" />
+				{count != null ? count : label}
+			</button>
+		</Hint>
 	);
 };
 

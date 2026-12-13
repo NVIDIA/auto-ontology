@@ -11,6 +11,7 @@ import { Popover } from '@/common/Popover';
 import { Toast } from '@/common/Toast';
 import { ToastVariant } from '@/enums/toast';
 import { CertificationStatus } from '@/enums/certification';
+import { Hint } from '@/common/Hint';
 
 type CertifyAllMenuProps = {
 	/**
@@ -64,23 +65,24 @@ export const CertifyAllMenu = ({ onApply }: CertifyAllMenuProps) => {
 				className="flex items-center"
 				panelClassName="min-w-[197px] overflow-hidden !border-0 !shadow-menu py-1.5"
 				trigger={({ open, toggle }) => (
-					<button
-						type="button"
-						onClick={(event) => {
-							if (saving) return;
-							toggle(event);
-						}}
-						aria-label="Certify All"
-						aria-haspopup="menu"
-						aria-expanded={open}
-						// `aria-disabled` rather than `disabled`, so the focus survives the save.
-						aria-disabled={saving}
-						title={saving ? 'Saving Certification…' : 'Certify All'}
-						className={`group inline-flex h-6 items-center gap-1 rounded text-body transition-colors ${saving ? 'cursor-default opacity-70' : 'cursor-pointer hover:bg-action-light-hover hover:text-action-text'}`}
-					>
-						<Icon name={IconName.CertificationMark} className="h-6 w-6 shrink-0" />
-						<Icon name={IconName.ArrowDownFull} className="h-6 w-6 shrink-0" />
-					</button>
+					<Hint text={saving ? 'Saving Certification…' : 'Certify All'}>
+						<button
+							type="button"
+							onClick={(event) => {
+								if (saving) return;
+								toggle(event);
+							}}
+							aria-label="Certify All"
+							aria-haspopup="menu"
+							aria-expanded={open}
+							// `aria-disabled` rather than `disabled`, so the focus survives the save.
+							aria-disabled={saving}
+							className={`group inline-flex h-6 items-center gap-1 rounded text-body transition-colors ${saving ? 'cursor-default opacity-70' : 'cursor-pointer hover:bg-action-light-hover hover:text-action-text'}`}
+						>
+							<Icon name={IconName.CertificationMark} className="h-6 w-6 shrink-0" />
+							<Icon name={IconName.ArrowDownFull} className="h-6 w-6 shrink-0" />
+						</button>
+					</Hint>
 				)}
 			>
 				{({ close }) => (

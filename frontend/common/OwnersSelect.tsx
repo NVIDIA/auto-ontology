@@ -9,6 +9,7 @@ import { Icon, IconName } from '@/common/icons';
 import { initials } from '@/common/OwnerLabel';
 import { Popover } from '@/common/Popover';
 import { UserAvatar } from '@/common/UserAvatar';
+import { groupAvatarStyle } from '@/lib/owners';
 import { PopoverAlign } from '@/enums/popover';
 import type { OwnerKind } from '@/types/owners';
 
@@ -36,7 +37,16 @@ const Avatar = ({ owner }: { owner: OwnerOption | null }) => {
 		);
 	}
 	if (owner.kind === 'group') {
-		return <Icon name={IconName.Users} className="h-6 w-6 shrink-0" />;
+		// The group's colour as a circle, as OwnerLabel draws it.
+		return (
+			<span
+				className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
+				// The group's colour is user data, so it cannot be a Tailwind class; tint and glyph as on the Groups page.
+				style={groupAvatarStyle(owner.color)}
+			>
+				<Icon name={IconName.Users} className="h-5 w-5" />
+			</span>
+		);
 	}
 	if (owner.image) {
 		return (

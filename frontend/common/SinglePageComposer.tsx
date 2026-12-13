@@ -70,6 +70,7 @@ import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { TextVariant } from '@/enums/text';
 import { ToastVariant } from '@/enums/toast';
+import { Hint } from '@/common/Hint';
 
 export type ComposerEditValue = string | string[];
 
@@ -1230,18 +1231,17 @@ function renderComposerSection(
 									const typeName = typeof value === 'string' ? value : '';
 									return (
 										// The type stays as text beside its icon, so keyboard users can read it too.
-										<span
-											title={typeName}
-											className="flex min-w-0 items-center gap-1"
-										>
-											<Icon
-												name={columnTypeIcon(typeName)}
-												className="h-6 w-6 shrink-0"
-											/>
-											<span className="truncate">
-												{typeName || 'Unknown type'}
+										<Hint text={typeName}>
+											<span className="flex min-w-0 items-center gap-1">
+												<Icon
+													name={columnTypeIcon(typeName)}
+													className="h-6 w-6 shrink-0"
+												/>
+												<span className="truncate">
+													{typeName || 'Unknown type'}
+												</span>
 											</span>
-										</span>
+										</Hint>
 									);
 								}
 								if (col.type === ComposerColumnType.CERTIFICATION) {
@@ -1916,7 +1916,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				{isEditingActive && titleEditable && catalogStyle ? (
 					// "Background/Text Edit" with a dashed "Text/Text Edit" border; the field inside
 					// draws no box of its own and keeps the title's type.
-					<div className="flex min-h-9 max-w-full min-w-0 items-center rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-4">
+					<div className="flex min-h-9 max-w-full min-w-0 items-center rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-4 focus-within:ring-1 focus-within:ring-link">
 						<TextInput
 							ref={titleInputRef}
 							key={title}

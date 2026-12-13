@@ -431,12 +431,29 @@
                               "email": {
                                 "type": "string"
                               },
+                              "image": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "The account's photo, if one is set."
+                              },
                               "role": {
                                 "type": "string",
                                 "description": "`admin` or `viewer`; `viewer` when the column is null."
                               }
                             },
-                            "required": ["id", "name", "email", "role"],
+                            "required": [
+                              "id",
+                              "name",
+                              "email",
+                              "image",
+                              "role"
+                            ],
                             "additionalProperties": false
                           }
                         },

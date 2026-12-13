@@ -4,6 +4,7 @@
 
 import { Icon, IconName } from '@/common/icons';
 import { CertificationStatus } from '@/enums/certification';
+import { Hint } from '@/common/Hint';
 
 /** Status text the badge shows, which a control wrapping one names itself with. */
 export const CERTIFICATION_LABEL: Record<CertificationStatus, string> = {
@@ -128,12 +129,13 @@ export const CertificationBadge = ({
 	}
 
 	return (
-		<span
-			title={title}
-			className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${PILL_CLASS[status]} ${className}`}
-		>
-			<Icon name={IconName.Certification} className="h-6 w-6" />
-			{title}
-		</span>
+		<Hint text={title}>
+			<span
+				className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${PILL_CLASS[status]} ${className}`}
+			>
+				<Icon name={IconName.Certification} className="h-6 w-6" />
+				{title}
+			</span>
+		</Hint>
 	);
 };

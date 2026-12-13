@@ -27,6 +27,8 @@ export const useScrolled = <T extends HTMLElement>(): [RefObject<T | null>, bool
 		const parent = ref.current ? scrollParentOf(ref.current) : null;
 		if (parent == null) return;
 		const update = () => setScrolled(parent.scrollTop > 0);
+		// The scroller can already be scrolled when this mounts.
+		update();
 		parent.addEventListener('scroll', update, { passive: true });
 		return () => parent.removeEventListener('scroll', update);
 	}, []);

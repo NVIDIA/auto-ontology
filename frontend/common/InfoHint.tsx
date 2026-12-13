@@ -7,6 +7,7 @@
 import { Tooltip } from '@nvidia/foundations-react-core';
 
 import { Icon, IconName } from '@/common/icons';
+import { TOOLTIP_CLASS } from '@/common/Text';
 
 type InfoHintProps = {
 	/** The explanation, shown in a tooltip on hover or focus and used as the button's label. */
@@ -18,12 +19,7 @@ type InfoHintProps = {
  * system's Info icon: Text/Primary, and on hover a light-green pill with the action green.
  */
 export const InfoHint = ({ hint }: InfoHintProps) => (
-	<Tooltip
-		slotContent={hint}
-		side="bottom"
-		align="start"
-		className="z-[1000] max-w-[min(360px,90vw)] rounded-lg border border-divider bg-surface-default p-2 text-xs leading-5 text-body shadow-xl"
-	>
+	<Tooltip slotContent={hint} side="bottom" align="start" className={TOOLTIP_CLASS}>
 		<button
 			type="button"
 			aria-label={hint}

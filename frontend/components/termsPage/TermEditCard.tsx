@@ -107,9 +107,9 @@ export const TermEditCard = ({
 					{/* The name is not edited on the card: it is the same read-only title as the card shows. */}
 					<h2
 						className="min-w-0 truncate text-xl font-semibold text-body"
-						title={term.name}
+						title={draft.name ?? term.name}
 					>
-						{term.name}
+						{draft.name ?? term.name}
 					</h2>
 					<CertificationBadge status={term.certification} iconOnly focusable={false} />
 				</div>
@@ -145,7 +145,7 @@ export const TermEditCard = ({
 					onChange={(event) => onChange({ description: event.target.value })}
 					rows={Math.max(1, description.split('\n').length)}
 					placeholder="Add a description"
-					aria-label={`Description of ${term.name}`}
+					aria-label={`Description of ${draft.name ?? term.name}`}
 				/>
 			</div>
 

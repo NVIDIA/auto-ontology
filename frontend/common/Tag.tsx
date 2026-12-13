@@ -6,6 +6,7 @@ import type { CSSProperties } from 'react';
 
 import { Text } from '@/common/Text';
 import { Icon, IconName } from '@/common/icons';
+import { Hint } from '@/common/Hint';
 
 // A tag carries a name, so it is capped and clipped rather than allowed to
 // grow: one oversized value would otherwise take over the whole tag list.
@@ -88,15 +89,16 @@ export const Tag = ({
 		<span className={className} style={style}>
 			{content}
 			{onRemove != null && (
-				<button
-					type="button"
-					onClick={onRemove}
-					aria-label={`Remove ${label}`}
-					title={`Remove ${label}`}
-					className="-mr-1 ml-1 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded transition-colors hover:bg-action-light-hover"
-				>
-					<Icon name={IconName.CloseXSmall} className="h-6 w-6" aria-hidden />
-				</button>
+				<Hint text={`Remove ${label}`}>
+					<button
+						type="button"
+						onClick={onRemove}
+						aria-label={`Remove ${label}`}
+						className="-mr-1 ml-1 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded transition-colors hover:bg-action-light-hover"
+					>
+						<Icon name={IconName.CloseXSmall} className="h-6 w-6" aria-hidden />
+					</button>
+				</Hint>
 			)}
 		</span>
 	);

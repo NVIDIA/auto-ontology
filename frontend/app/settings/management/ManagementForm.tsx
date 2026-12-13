@@ -6,7 +6,7 @@
 
 import { SettingsSection } from '@/components/settings/SettingsSection';
 import { StickyPageHeader } from '@/common/StickyPageHeader';
-import { Text } from '@/common/Text';
+import { Text, TOOLTIP_CLASS } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -156,7 +156,7 @@ export const ManagementForm = ({
 						slotContent={PAGE_HINT}
 						side="bottom"
 						align="start"
-						className="z-[1000] max-w-[min(360px,90vw)] rounded-lg border border-[var(--color-menu-divider)] bg-surface-default p-2 text-xs leading-5 text-body shadow-xl"
+						className={TOOLTIP_CLASS}
 					>
 						<button
 							type="button"

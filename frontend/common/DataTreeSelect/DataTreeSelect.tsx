@@ -14,6 +14,7 @@ import { Spinner } from '@/common/Spinner';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { getTableType } from '@/components/dataPage/get-table-type';
 import { Text } from '@/common/Text';
+import { Hint } from '@/common/Hint';
 
 const treeRowClassName =
 	'flex min-h-9 items-center gap-2 rounded-lg px-2 text-sm text-heading hover:bg-action-light-hover';
@@ -366,9 +367,11 @@ export const DataTreeSelect = ({
 					onChange={onSelectionChange}
 				/>
 			)}
-			<span className="inline-flex shrink-0" title={catalogNodeInfo[node].title} aria-hidden>
-				<Icon name={catalogNodeInfo[node].icon} className="h-6 w-6 text-secondary" />
-			</span>
+			<Hint text={catalogNodeInfo[node].title}>
+				<span className="inline-flex shrink-0" aria-hidden>
+					<Icon name={catalogNodeInfo[node].icon} className="h-6 w-6 text-secondary" />
+				</span>
+			</Hint>
 			<Text text={label} />
 		</div>
 	);

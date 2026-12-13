@@ -41,6 +41,7 @@ import { OwnersSelect } from '@/common/OwnersSelect';
 import { findOwner, groupColorClass } from '@/lib/owners';
 import { ownerQueries } from '@/lib/queries/owners';
 import type { Owner } from '@/types/owners';
+import { Hint } from '@/common/Hint';
 
 const SORT_OPTIONS: SortMenuOption<'name'>[] = [{ key: 'name', label: 'Name' }];
 
@@ -66,9 +67,15 @@ const FieldLabel = ({
 		</label>
 		{hint ? <span className="text-sm text-secondary">{hint}</span> : null}
 		{info ? (
-			<span title={info} className="flex">
-				<Icon name={IconName.Info} className="h-4 w-4 text-secondary" aria-label={info} />
-			</span>
+			<Hint text={info}>
+				<span className="flex">
+					<Icon
+						name={IconName.Info}
+						className="h-4 w-4 text-secondary"
+						aria-label={info}
+					/>
+				</span>
+			</Hint>
 		) : null}
 	</div>
 );
