@@ -437,18 +437,21 @@ def claim_next_build() -> dict[str, Any] | None:
         .with_for_update(skip_locked=True)
         .scalar_subquery()
     )
-    claimed = store().query_write(
-        update(upload)
-        .where(upload.c.id == waiting)
-        .values(
-            status=ConversationUploadStatus.BUILDING.value,
-            build_heartbeat_at=func.now(),
-            build_claimed_at=func.clock_timestamp(),
-            error=None,
+    # One transaction, so the row is still locked when it is read back: read
+    # after the commit, it could already carry a later worker's claim.
+    with write_transaction():
+        claimed = store().query_write(
+            update(upload)
+            .where(upload.c.id == waiting)
+            .values(
+                status=ConversationUploadStatus.BUILDING.value,
+                build_heartbeat_at=func.now(),
+                build_claimed_at=func.clock_timestamp(),
+                error=None,
+            )
+            .returning(upload.c.id)
         )
-        .returning(upload.c.id)
-    )
-    return get_upload(str(claimed[0]["id"])) if claimed else None
+        return get_upload(str(claimed[0]["id"])) if claimed else None
 
 
 def _this_build(upload: Mapping[str, Any]) -> Any:
