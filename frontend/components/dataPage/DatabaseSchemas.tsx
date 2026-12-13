@@ -4,6 +4,9 @@
 
 'use client';
 
+import { Textarea } from '@/common/Input';
+import { Button } from '@/common/Button';
+import { ButtonTheme } from '@/enums/button';
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { datasources } from '@/api/datasources';
@@ -68,7 +71,7 @@ const SchemaCard = ({ databaseId, schema, owners, disabled = false }: SchemaCard
 						name={IconName.Schema}
 						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
 					/>
-					<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+					<span className="truncate text-xl leading-7 font-semibold text-[#171b20] dark:text-white">
 						{schema.schema_name}
 					</span>
 				</div>
@@ -110,7 +113,7 @@ const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEdi
 						name={IconName.Schema}
 						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
 					/>
-					<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+					<span className="truncate text-xl leading-7 font-semibold text-[#171b20] dark:text-white">
 						{schema.schema_name}
 					</span>
 				</div>
@@ -125,14 +128,13 @@ const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEdi
 			</div>
 			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
 			<div className="rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 py-1">
-				<textarea
+				<Textarea
 					value={description}
 					readOnly={disabled}
 					onChange={(event) => onChange({ description: event.target.value })}
 					rows={Math.max(1, description.split('\n').length)}
 					placeholder="Add a description"
 					aria-label={`Description of ${schema.schema_name}`}
-					className="block w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
 				/>
 			</div>
 			<SchemaStats schema={schema} />
@@ -325,6 +327,7 @@ export const DatabaseSchemas = ({
 			<CatalogToolbar
 				query={query}
 				onQueryChange={setQuery}
+				searchPlaceholder="Search Schemas…"
 				searchLabel={`Search schemas in ${database.name}`}
 				view={view}
 				onViewChange={setView}
@@ -360,13 +363,9 @@ export const DatabaseSchemas = ({
 					className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]"
 				>
 					<p>Couldn&apos;t load schemas.</p>
-					<button
-						type="button"
-						onClick={retry}
-						className="inline-flex h-9 items-center rounded-lg border border-[#76b900] px-4 text-[#76b900] transition-colors hover:border-transparent hover:bg-[var(--color-action-fill-hover)] hover:text-white dark:border-[#8ad21a] dark:text-[#8ad21a] dark:hover:bg-[var(--color-action-fill-hover)] dark:hover:text-[#202026]"
-					>
+					<Button theme={ButtonTheme.Outline} onClick={retry}>
 						Retry
-					</button>
+					</Button>
 				</div>
 			) : visible.length === 0 ? (
 				<NoResults className="flex-1" />

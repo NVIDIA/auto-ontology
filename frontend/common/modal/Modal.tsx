@@ -14,6 +14,8 @@ type ModalProps = {
 	className?: string;
 	overlayClassName?: string;
 	align?: 'center' | 'top';
+	/** When false, only the dialog's own controls close it: neither a click on the backdrop nor Escape does. */
+	dismissible?: boolean;
 };
 
 export const Modal = ({
@@ -23,6 +25,7 @@ export const Modal = ({
 	className = '',
 	overlayClassName,
 	align = 'center',
+	dismissible = false,
 }: ModalProps) => {
 	useEffect(() => {
 		if (!open) return;
@@ -34,13 +37,13 @@ export const Modal = ({
 	}, [open]);
 
 	useEffect(() => {
-		if (!open) return;
+		if (!open || !dismissible) return;
 		const handleKey = (e: KeyboardEvent) => {
 			if (e.key === 'Escape') onClose();
 		};
 		document.addEventListener('keydown', handleKey);
 		return () => document.removeEventListener('keydown', handleKey);
-	}, [open, onClose]);
+	}, [open, onClose, dismissible]);
 
 	if (!open) return null;
 
@@ -52,7 +55,7 @@ export const Modal = ({
 		>
 			<div
 				className="absolute inset-0 bg-black/40 transition-opacity"
-				onClick={onClose}
+				onClick={dismissible ? onClose : undefined}
 				aria-hidden
 			/>
 			<div

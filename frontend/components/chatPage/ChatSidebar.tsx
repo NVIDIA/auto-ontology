@@ -4,6 +4,7 @@
 
 'use client';
 
+import { TextInput } from '@/common/Input';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from '@/auth/auth-client';
@@ -74,7 +75,7 @@ function ConversationItem({
 					}}
 					className="flex items-center gap-1 px-1 py-1"
 				>
-					<input
+					<TextInput
 						ref={inputRef}
 						value={editValue}
 						onChange={(e) => setEditValue(e.target.value)}
@@ -85,7 +86,6 @@ function ConversationItem({
 								setEditing(false);
 							}
 						}}
-						className="min-w-0 flex-1 rounded border border-zinc-200 bg-surface-default px-2 py-1 text-sm text-heading outline-none focus:border-action dark:border-zinc-700 dark:bg-zinc-800 dark:focus:border-action"
 					/>
 				</form>
 			</li>
@@ -110,7 +110,7 @@ function ConversationItem({
 				items={[
 					{
 						label: 'Rename',
-						icon: <Icon name={IconName.Pencil} className="h-3.5 w-3.5" />,
+						icon: <Icon name={IconName.Pencil} className="h-6 w-6" />,
 						onClick: () => {
 							setEditValue(conv.title);
 							setEditing(true);
@@ -122,7 +122,7 @@ function ConversationItem({
 						? [
 								{
 									label: 'Delete',
-									icon: <Icon name={IconName.Trash} className="h-3.5 w-3.5" />,
+									icon: <Icon name={IconName.Trash} className="h-6 w-6" />,
 									onClick: () => setConfirmDelete(true),
 									danger: true,
 								} satisfies PopoverMenuItem,
@@ -138,7 +138,7 @@ function ConversationItem({
 						onClick={toggle}
 						aria-label="Conversation options"
 					>
-						<Icon name={IconName.DotsVertical} className="h-4 w-4" />
+						<Icon name={IconName.DotsVertical} className="h-6 w-6" />
 					</Button>
 				)}
 			/>
@@ -187,7 +187,7 @@ export const ChatSidebar = ({
 					onClick={onToggle}
 					aria-label="Toggle sidebar"
 				>
-					<Icon name={IconName.Menu} className="h-5 w-5" />
+					<Icon name={IconName.Menu} className="h-6 w-6" />
 				</Button>
 			</div>
 
@@ -208,7 +208,7 @@ export const ChatSidebar = ({
 			>
 				<div className="flex h-[65px] w-full shrink-0 items-center border-b border-zinc-200 px-4 dark:border-zinc-800">
 					<Link href="/" className="flex items-center gap-3">
-						<Icon name={IconName.NvidiaLogo} className="h-6 w-auto text-action" />
+						<Icon name={IconName.NvidiaLogo} className="h-6 w-auto text-action-text" />
 						<span className="text-sm font-semibold text-heading">Auto Ontology</span>
 					</Link>
 				</div>
@@ -222,7 +222,7 @@ export const ChatSidebar = ({
 						iconPosition="left"
 						full
 					>
-						<span className="text-xl text-action">+</span>
+						<span className="text-xl text-action-text">+</span>
 						New Chat
 					</Button>
 				</div>

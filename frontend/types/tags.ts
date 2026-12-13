@@ -14,6 +14,8 @@ export type TagAuthor = {
 	name: string;
 	/** What to print for an account with no name set, as elsewhere in the app. */
 	email: string;
+	/** Address of the account's photo, when it has one. */
+	image?: string | null;
 };
 
 export type Tag = {

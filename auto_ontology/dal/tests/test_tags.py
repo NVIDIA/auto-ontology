@@ -192,6 +192,38 @@ def test_the_listing_is_ordered_case_insensitively(prefix) -> None:
     assert names == [f"{prefix}-Alpha", f"{prefix}-beta", f"{prefix}-gamma"]
 
 
+def test_the_listing_can_be_reversed_and_ordered_by_date(prefix) -> None:
+    for name in (f"{prefix}-a", f"{prefix}-b", f"{prefix}-c"):
+        create_tag(name=name)
+
+    descending = [
+        row["name"] for row in list_tags(search=prefix, sort_by="name", descending=True)
+    ]
+    assert descending == [f"{prefix}-c", f"{prefix}-b", f"{prefix}-a"]
+
+    newest_first = [
+        row["name"]
+        for row in list_tags(search=prefix, sort_by="created", descending=True)
+    ]
+    assert sorted(newest_first) == [f"{prefix}-a", f"{prefix}-b", f"{prefix}-c"]
+    assert len(newest_first) == 3
+
+
+def test_an_unknown_sort_field_is_refused(prefix) -> None:
+    with pytest.raises(ValueError):
+        list_tags(sort_by="nonsense")
+
+
+def test_the_listing_filters_by_who_created_a_tag(prefix) -> None:
+    create_tag(name=f"{prefix}-mine", created_by=f"{prefix}-alice")
+    create_tag(name=f"{prefix}-theirs", created_by=f"{prefix}-bob")
+
+    mine = list_tags(search=prefix, created_by=f"{prefix}-alice")
+    assert [row["name"] for row in mine] == [f"{prefix}-mine"]
+    assert count_tags(search=prefix, created_by=f"{prefix}-alice") == 1
+    assert list_tags(search=prefix, modified_by=f"{prefix}-alice") == []
+
+
 def test_a_page_of_tags_is_a_window_on_one_order(prefix) -> None:
     """Two pages of one list: neither repeats a tag nor skips one."""
     for name in (f"{prefix}-c", f"{prefix}-a", f"{prefix}-b"):

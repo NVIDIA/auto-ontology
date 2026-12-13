@@ -192,10 +192,16 @@ The answer is compared column for column, so its shape is part of being right.
 even when the rows are right. For superlative or ranking questions (most, least, \
 top, highest, lowest, peak, best, worst), select ONLY the item named, the ranking \
 key OR the aggregated value, never both, and never add the ORDER BY metric unless \
-its value is asked. To name an entity a question asks about with who, which \
-or what, return one column: its name if it has one, else its key, not both.
-- If the user asks for a name, project the requested name fields and never add \
-IDs unless the user explicitly asks for them.
+its value is asked. To identify an entity the answer is about (who, which, \
+what, each or list), return its key and nothing else: its PRIMARY KEY, or, in a \
+table that does not store the entity itself, the column that references the \
+entity's table. That is ONE column when the key is one column, and every column \
+of the key -- and only those -- when the key is composite. Return its name or \
+title instead only when the user asks for a name or \
+title; a name column is often shared by several rows, so it does not identify \
+one.
+- Never add a name beside the key, or a key beside a requested name, unless the \
+user asks for both.
 - Keep the question's field order: project the requested outputs from left to \
 right in the order the user names them.
 - If evidence maps an answer concept to specific columns, keep that projection \
@@ -215,11 +221,9 @@ each row is counted, even when the same customer appears in several. When it \
 counts the entities behind those rows, such as the customers who placed \
 orders, count the entity's key with COUNT(DISTINCT ...).
 - When the question asks for an entity's general 'basic information', 'details' \
-or 'some info' without naming attributes, project ONE column that identifies \
-the entity, beside the requested metrics: its PRIMARY KEY, or, in a table that \
-does not store the entity itself, the one column that references the entity's \
-table. Not its name as well, no other key, and never every descriptive column \
-of the table.
+or 'some info' without naming attributes, project the ONE identifying column \
+described above beside the requested metrics, no other key, and never every \
+descriptive column of the table.
 - When a breakdown asks for both counts and percentages across several \
 categories, place all category counts together followed by all category \
 percentages, unless the user interleaves them.
@@ -392,6 +396,77 @@ def value_anchors_section(value_anchors: list[dict[str, str]] | None) -> str:
     return "\n".join(lines)
 
 
+#: For an episode whose every submission is graded by the caller, out of a
+#: budget it pays for asking, querying and submitting. The costs are not named
+#: here: they are the caller's, and the BUDGET line after each result states
+#: them along with what is left.
+_INTERACTIVE_RULES = """\
+GRADED, BUDGETED TASK
+Every submit is graded and you are told whether it was right. ask_user, run_sql \
+and submit are paid from a budget; the BUDGET line after each result says what \
+is left and what each costs. retrieve is free. When the budget cannot pay for a \
+submit, the task ends.
+
+Before you ask anything:
+{lookups}\
+- Ask the user only what the lookups leave open: which of several meanings is \
+intended, a threshold, formula or filter that nothing defines. A definition \
+settles its term only when it fits the data: when several columns could each \
+answer a term, or a definition does not match what the columns store, the \
+term is ambiguous -- ask which is meant. Describe each candidate by what it \
+means, in business words, never by table or column name.
+{ask_lines}\
+Then the query:
+- run_sql only for what you cannot know otherwise: stored values, a join's grain, \
+a draft's result. Each run is paid for.
+- submit once you are confident. The grader runs what you submit, so an error is \
+a wrong submission: run_sql first a draft you are unsure even runs. A wrong \
+submission comes back with feedback: fix \
+that query rather than starting over, and never submit one that was graded wrong.
+- A correct submission may be followed by a FOLLOW-UP QUESTION that builds on the \
+query just accepted: keep everything it does not change. Leave budget for it.
+"""
+
+_LOOKUP_LINES = {
+    "knowledge": (
+        "- retrieve with purpose=knowledge for each business term of the question: "
+        "the task's definitions and formulas, with the entries they build on.\n"
+    ),
+    "information": (
+        "- retrieve with purpose=information for what the semantic layer says about "
+        "it: terms, attributes and what each column means.\n"
+    ),
+}
+
+_ASK_LINES = (
+    "- Unless the question says which columns the result returns, ask that: the "
+    "result is graded column by column.\n"
+    "- One question per ask_user call, the one that matters most first.\n"
+    "- A question costs less than a wrong submission. Before you submit, list "
+    "the assumptions your query makes -- what each term of the question means, "
+    "each formula, filter and threshold, the output columns -- and ask about "
+    "every one nothing settled, while the budget still keeps enough for two "
+    "submits.\n"
+    "- Ask neutrally: name the readings you see, or ask what is meant, without "
+    "suggesting the one you guessed.\n"
+    "- When the result holds a computed number -- an average, a ratio, a "
+    "percentage, an age or a duration -- and the question does not say how it "
+    "is reported, ask: whole units or how many decimals, rounded or truncated, "
+    "and whether that applies to each value or to the final result.\n"
+    "- A wrong grade means one of those assumptions is wrong, often the one you "
+    "were surest of. Ask about it before submitting another variant.\n"
+)
+
+
+def interactive_rules(can_ask: bool, lookups: tuple[str, ...] = ()) -> str:
+    """:data:`_INTERACTIVE_RULES` for the lookups and asking this episode offers."""
+    lines = "".join(_LOOKUP_LINES[name] for name in LOOKUP_PURPOSES if name in lookups)
+    lines += "- retrieve with purpose=sql for the tables and columns to query.\n"
+    return _INTERACTIVE_RULES.format(
+        lookups=lines, ask_lines=_ASK_LINES if can_ask else ""
+    )
+
+
 USER_TEMPLATE = """\
 QUESTION
 {question}
@@ -448,7 +523,9 @@ RETRIEVE_TOOL = {
             "attribute found comes back as the table that stores it, with its "
             "columns, stored values and references; definitions come with "
             "their SQL. Also returns how new tables join to ones already "
-            "found, and tables that are near copies of them."
+            "found, and tables that are near copies of them. A join marked "
+            "/* unverified */ was inferred without checking the data: test it "
+            "with run_sql before relying on it."
         ),
         "parameters": {
             "type": "object",
@@ -767,11 +844,60 @@ _PURPOSE_HELP = {
         "question about what was decided, asked for, agreed or changed. It "
         "needs a query; there is no listing."
     ),
+    "knowledge": (
+        "knowledge searches the task's external knowledge: named business terms "
+        "with their definitions and formulas, and the entries each builds on. "
+        "Query with the term itself; an empty query lists every entry's name."
+    ),
+}
+
+#: The ``purpose`` values that only look something up. Offered beside ``sql``
+#: they add a view, not a way to answer: ``submit`` still needs SQL.
+LOOKUP_PURPOSES = ("information", "knowledge")
+
+
+#: A limit on when the evidence was recorded, for a conversation search. Two
+#: arguments because the question already says which: "through May 19" keeps
+#: the day and "before May 20" does not. The model fills in the day; the
+#: library reads it and applies it (see
+#: :mod:`auto_ontology.retrieval.conversation.cutoff`).
+#:
+#: The last sentence is the false trigger: a question *about* a date ("what
+#: did I book for May 19?") limits nothing.
+_CUTOFF_WHEN = (
+    "Only when the user limits what may be used as evidence by when it was "
+    "said or recorded ('using only entries recorded through May 19', 'as we "
+    "knew it on May 19', 'ignoring anything said after May 19'). A date or "
+    "range the question asks about is not a limit: 'until April 9', "
+    "'between April and May', 'what happened on May 19' all leave it out, "
+    "and later turns stay in. Take the year from the dates on the turns."
+)
+
+_CUTOFF_PARAMETERS = {
+    "recorded_through": {
+        "type": "string",
+        "description": (
+            "Conversation searches only. The last day whose turns may be "
+            f"used, that day included, as YYYY-MM-DD. {_CUTOFF_WHEN}"
+        ),
+    },
+    "recorded_before": {
+        "type": "string",
+        "description": (
+            "Conversation searches only. The first day whose turns may not be "
+            f"used, as YYYY-MM-DD: only turns recorded before it count. "
+            f"{_CUTOFF_WHEN}"
+        ),
+    },
 }
 
 
 def _retrieve_with_purpose_tool(purposes: tuple[str, ...]) -> dict:
-    """``retrieve`` with ``purpose``: each call picks one of *purposes*."""
+    """``retrieve`` with ``purpose``: each call picks one of *purposes*.
+
+    The cutoff arguments come with the ``conversation`` purpose and only with
+    it, so an episode without transcripts is offered the tool unchanged.
+    """
     function = RETRIEVE_TOOL["function"]
     parameters = function["parameters"]
     purpose = {
@@ -779,13 +905,18 @@ def _retrieve_with_purpose_tool(purposes: tuple[str, ...]) -> dict:
         "enum": list(purposes),
         "description": " ".join(_PURPOSE_HELP[name] for name in purposes),
     }
+    cutoff = _CUTOFF_PARAMETERS if "conversation" in purposes else {}
     return {
         "type": "function",
         "function": {
             **function,
             "parameters": {
                 **parameters,
-                "properties": {**parameters["properties"], "purpose": purpose},
+                "properties": {
+                    **parameters["properties"],
+                    "purpose": purpose,
+                    **cutoff,
+                },
             },
         },
     }
@@ -795,13 +926,19 @@ def purposes_for(
     calculation_answers: bool,
     information_answers: bool,
     conversation_answers: bool,
+    lookups: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
-    """The ``purpose`` values this episode may use, ``sql`` first when offered."""
+    """The ``purpose`` values this episode may use, ``sql`` first when offered.
+
+    *lookups* are the :data:`LOOKUP_PURPOSES` the episode offers as views only.
+    """
     names = ["sql"] if calculation_answers else []
-    if information_answers:
+    if information_answers or "information" in lookups:
         names.append("information")
     if conversation_answers:
         names.append("conversation")
+    if "knowledge" in lookups:
+        names.append("knowledge")
     return tuple(names)
 
 
@@ -837,15 +974,22 @@ def tools_for(
     information_answers: bool = False,
     conversation_answers: bool = False,
     ask_user: bool = False,
+    lookups: tuple[str, ...] = (),
 ) -> list[dict]:
     """The tools offered in *mode*; on the last turn, only the ones that answer.
 
     *ask_user* adds ``ask_user``, which never answers, so the last turn does
     not offer it. Only a ``sql`` episode offers it: ``predict`` builds its
     input from the question alone, so a reply would not reach the prediction.
+    *lookups* adds those views to ``retrieve``'s ``purpose``.
     """
     tools = _mode_tools(
-        mode, last_turn, calculation_answers, information_answers, conversation_answers
+        mode,
+        last_turn,
+        calculation_answers,
+        information_answers,
+        conversation_answers,
+        lookups,
     )
     if ask_user and mode == EpisodeMode.SQL and not last_turn:
         return [*tools, ASK_USER_TOOL]
@@ -858,6 +1002,7 @@ def _mode_tools(
     calculation_answers: bool,
     information_answers: bool,
     conversation_answers: bool,
+    lookups: tuple[str, ...] = (),
 ) -> list[dict]:
     if mode == EpisodeMode.PREDICT:
         return [PREDICT_TOOL] if last_turn else [RETRIEVE_TOOL, PREDICT_TOOL]
@@ -881,10 +1026,13 @@ def _mode_tools(
         retrieve = (
             _retrieve_with_purpose_tool(
                 purposes_for(
-                    calculation_answers, information_answers, conversation_answers
+                    calculation_answers,
+                    information_answers,
+                    conversation_answers,
+                    lookups,
                 )
             )
-            if prose
+            if prose or lookups
             else RETRIEVE_TOOL
         )
         # No run_sql with nothing to run it on. A tool that can only fail is

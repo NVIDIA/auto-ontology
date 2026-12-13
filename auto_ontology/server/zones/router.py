@@ -21,6 +21,10 @@ class ZoneCreate(BaseModel):
     description: str | None = None
     color: str
     items: list[str]
+    members: list[str] = []  # account and group ids assigned to the zone
+    # Who owns the zone: a user or group id, or null for nobody. Left out, it is
+    # the requesting user.
+    owner_id: str | None = None
     created_by: str  # user_id of the requesting user (must be admin)
 
 
@@ -29,6 +33,8 @@ class ZoneUpdate(BaseModel):
     description: str | None = None
     color: str | None = None
     items: list[str] | None = None
+    members: list[str] | None = None
+    owner_id: str | None = None  # null clears the owner; left out keeps it
 
 
 class ZoneStatusUpdate(BaseModel):
@@ -75,6 +81,14 @@ def create_zone(body: ZoneCreate) -> dict:
             description=body.description,
             color=body.color,
             item_ids=body.items,
+            # An explicit empty owner clears it, as PATCH does; leaving it out
+            # defaults to whoever created the zone.
+            owner_id=(
+                (body.owner_id or None)
+                if "owner_id" in body.model_fields_set
+                else body.created_by
+            ),
+            member_ids=body.members,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -101,11 +115,15 @@ def update_zone(zone_id: str, body: ZoneUpdate) -> dict:
     if "color" in provided_fields:
         field_updates["color"] = body.color
 
+    if "owner_id" in provided_fields:
+        field_updates["owner_id"] = body.owner_id or None
+
     try:
         row = dal.update_zone(
             zone_id=zone_id,
             updates=field_updates,
             item_ids=body.items if "items" in provided_fields else None,
+            member_ids=body.members if "members" in provided_fields else None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

@@ -244,7 +244,7 @@ def populate_conversation_graph(
     ledger.note("extract", graph, found=f"{len(windows)} window(s)")
 
     if check_against_turns:
-        _verify_extraction(graph, texts, ledger)
+        _verify_extraction(graph, texts, _turn_anchors(windows), ledger)
     _settle_names(graph, ledger, review=check_against_turns)
     _choose_subjects(
         graph, turns, ledger, agentic=subject_agent, check=check_against_turns
@@ -313,7 +313,10 @@ def populate_conversation_graph(
 
 
 def _verify_extraction(
-    graph: GraphDraft, texts: dict[int, str], ledger: _Ledger
+    graph: GraphDraft,
+    texts: dict[int, str],
+    anchors: dict[int, str | None],
+    ledger: _Ledger,
 ) -> None:
     """Read the extracted edges and citations back against their turns."""
     # Before consolidation renames anything: the edge is judged in the
@@ -359,7 +362,7 @@ def _verify_extraction(
     citations = verify_node_citations(graph.nodes, texts)
     # Built before the citations are detached, while the claims still name
     # the turns that contradict them -- that pairing is the whole input.
-    graph.nodes.extend(build_denials(citations, texts, graph.nodes))
+    graph.nodes.extend(build_denials(citations, texts, graph.nodes, anchors))
     detached = detach_bad_citations(citations)
     ledger.note(
         "verify nodes",
@@ -465,6 +468,10 @@ def _write_graph(
                 "type": node.type,
                 "kinds": node.kinds,
                 "description": node.description,
+                "description_sources": [
+                    {"text": source.text, "turn_indexes": list(source.turn_indexes)}
+                    for source in node.description_sources
+                ],
                 "attribute_key": node.key,
                 "value": node.value,
                 "turn_indexes": sorted(node.turn_indexes),
@@ -592,6 +599,14 @@ def _turn_texts(windows: list[Window]) -> dict[int, str]:
     return texts
 
 
+def _turn_anchors(windows: list[Window]) -> dict[int, str | None]:
+    """Turn index to its ``time_anchor``, from the same windows as the texts."""
+    anchors: dict[int, str | None] = {}
+    for window in windows:
+        anchors.update(zip(window.turn_indexes, window.anchors))
+    return anchors
+
+
 def _attach_subjects(
     stored: list[dict[str, Any]], statements: list[dict[str, Any]]
 ) -> None:
@@ -671,7 +686,7 @@ def _forget_vectors(
         if not stale:
             continue
         try:
-            vdb = factory(database_name=database_name)
+            vdb = factory()
             for vector_id in stale:
                 vdb.delete_by_id(vector_id)
         except Exception:
@@ -1059,7 +1074,7 @@ def _embed(
                 conversation_id,
             )
             return 0
-        vdb = get_conversation_semantic_vdb(database_name=database_name)
+        vdb = get_conversation_semantic_vdb()
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
         return int(vdb.run(records, upsert=True))
@@ -1136,7 +1151,7 @@ def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> in
                 conversation_id,
             )
             return 0
-        vdb = get_one_hop_path_vdb(database_name=database_name)
+        vdb = get_one_hop_path_vdb()
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
         # Under each path's own id, so re-embedding after re-adjudication

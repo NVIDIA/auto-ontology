@@ -262,9 +262,11 @@ export const Popover = ({
 				placement === 'above'
 					? { bottom: window.innerHeight - rect.top + GAP }
 					: { top: rect.bottom + GAP };
-			return align === PopoverAlign.Stretch
-				? { ...vertical, left: rect.left, width: rect.width }
-				: { ...vertical, right: window.innerWidth - rect.right };
+			if (align === PopoverAlign.Stretch) {
+				return { ...vertical, left: rect.left, width: rect.width };
+			}
+			if (align === PopoverAlign.Left) return { ...vertical, left: rect.left };
+			return { ...vertical, right: window.innerWidth - rect.right };
 		});
 	};
 

@@ -226,6 +226,7 @@ def update_column_attribute(
             "description": row.get("description"),
             "sample_values": row.get("sample_values"),
             "certified": row.get("certified", False),
+            "review_status": row.get("review_status"),
         },
         # The owning Term's aggregate badge depends on this attribute's flag,
         # so hand back the recomputed value rather than making the client

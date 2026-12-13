@@ -19,6 +19,7 @@
  */
 
 import { getPrisma } from '@/lib/prisma';
+import { userPhotoUrl } from '@/lib/userPhoto';
 import { userCan } from '@/auth/permissions';
 import { PROXY_CACHE_CONTROL } from '@/auth/proxy-backend';
 import type { ResolvedUser } from '@/auth/resolve-user';
@@ -41,8 +42,14 @@ export const authorsRequested = (req: Request, user: ResolvedUser): boolean =>
 	new URL(req.url).searchParams.get(AUTHORS_PARAM) === AUTHORS_PARAM_ON &&
 	userCan(user, { tag: ['manage'] });
 
-/** Only what a row needs: a name to print, and an email to fall back to. */
-const authorSelect = { id: true, name: true, email: true } as const;
+/** Only what a row needs: a name to print, an email to fall back to, and the photo to draw. */
+const authorSelect = {
+	id: true,
+	name: true,
+	email: true,
+	image: true,
+	updatedAt: true,
+} as const;
 
 type Row = Record<string, unknown>;
 
@@ -135,7 +142,12 @@ export const withTagAuthors = async (upstream: Response): Promise<Response> => {
 			where: { id: { in: ids } },
 			select: authorSelect,
 		});
-		authors = new Map(users.map((user) => [user.id, user]));
+		authors = new Map(
+			users.map((user) => [
+				user.id,
+				{ id: user.id, name: user.name, email: user.email, image: userPhotoUrl(user) },
+			]),
+		);
 	} catch {
 		return respond(body, upstream);
 	}

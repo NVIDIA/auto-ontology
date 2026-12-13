@@ -79,7 +79,7 @@ export const SEARCH_TYPE_TAB_LABEL: Record<SearchObjectType, string> = {
 
 export const SEARCH_TYPE_ICON: Record<SearchObjectType, IconName> = {
 	[SearchObjectType.Term]: IconName.Terms,
-	[SearchObjectType.Attribute]: IconName.Key,
+	[SearchObjectType.Attribute]: IconName.Attributes,
 	[SearchObjectType.SqlAttribute]: IconName.CodeBracket,
 	[SearchObjectType.Analysis]: IconName.ChartBar,
 	[SearchObjectType.PqlAnalysis]: IconName.ChartLine,

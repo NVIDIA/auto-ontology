@@ -153,6 +153,7 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 | --- | --- | --- | --- |
 | Sample up to 1,000 rows; mark a column unique when at least 95% of its sampled values are distinct (`distinct_ratio`); keep the lowest distinct values of suspected key columns | SQL | On | Needs a live connection. The sample runs when any of `data_profiling_enabled` (uniqueness and `distinct_ratio`), `columns_sample_values_enabled` (sample values) or `date_time_format_detection_enabled` is on; each saves only its own part |
 | Distinct values of low-cardinality columns | SQL | On | `distinct_value_probing_enabled` flag (**Settings → Management**); also needs `columns_sample_values_enabled` |
+| Find columns that hold no value: a column that is NULL in every sampled row is counted over the whole table, one `COUNT` statement per 500 columns. A column with no value is stored with an empty `sample_values` list, and text-to-SQL says so when it shows the column | SQL | On | Same flags as the distinct values step: `distinct_value_probing_enabled` and `columns_sample_values_enabled` |
 | Infer date formats from samples | Rules (`semantic/date_format.py`) | On | `date_time_format_detection_enabled` flag |
 | Find foreign key candidates; mark junction tables | LLM, merged with declared keys (`semantic/fk_suggester.py`) | On; a table is marked as a junction only when the `junction_tables_enabled` flag is on (on by default; env `JUNCTION_TABLES_ENABLED`) | — |
 | Write column descriptions | LLM (`semantic/deterministic.py`) | When the `description_generation_enabled` flag is on (on by default; env `DESCRIPTION_GENERATION_ENABLED`). Also gates the descriptions written for unmatched foreign key columns | — |
@@ -289,7 +290,12 @@ single-column join on a column whose sampled values repeat.
 `TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK=false` disables running up to four filters
 of an empty result on their own and, once per query, sending back the stored values for
 those that match nothing. Neither runs on the last answer attempt, and the
-empty-result check doesn't probe where queries are charged.
+empty-result check doesn't probe where queries are charged. The same setting
+covers a final query that returns, as a constant, what an earlier read of a
+table found nothing for (`SELECT NULL AS total` after a probe returned no
+rows): it reads no table, so it can't be recomputed when the data changes. It
+comes back once; submitted again, or on the last answer attempt, it is accepted
+and the answer says it is an observation of the current data.
 
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:
@@ -325,6 +331,7 @@ The ReAct agent doesn't ask clarifying questions.
 | `TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS` | 4 | Row counts one `retrieve` runs for near-copy tables |
 | `TEXT_TO_SQL_REACT_SIBLING_COUNT_TIMEOUT_S` | 5 | Seconds one of those row counts may run |
 | `TEXT_TO_SQL_REACT_SIBLINGS` | on | `false` stops `retrieve` from showing near-copy tables and their row counts |
+| `TEXT_TO_SQL_REACT_CLIP_CATALOG` | on | `retrieve` clips descriptions to 160 characters, definition SQL to 500 and sample values to 5; `false` shows them whole |
 | `TEXT_TO_SQL_REACT_MAX_PAGE_ROWS` | 100000 | Rows `grep` saves from one result |
 
 A repeated identical tool call isn't run again; the model is pointed to the

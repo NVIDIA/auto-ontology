@@ -159,7 +159,7 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 					<span className="truncate">{summary}</span>
 					<Icon
 						name={IconName.ChevronRight}
-						className="h-4 w-4 shrink-0 rotate-90 text-secondary"
+						className="h-6 w-6 shrink-0 rotate-90 text-secondary"
 					/>
 				</SelectButton>
 			)}

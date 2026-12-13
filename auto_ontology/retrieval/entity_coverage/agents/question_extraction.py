@@ -75,6 +75,7 @@ class QuestionExtractionAgent(BaseAgent):
         evidence = state.get("evidence") or ""
         # After this node (full mode), ``glossary`` means only the entries used.
         result: Dict[str, Any] = {"path_state": path_state, "glossary": []}
+        path_state.pop("question_extraction_failed", None)
 
         try:
             messages = [
@@ -100,6 +101,7 @@ class QuestionExtractionAgent(BaseAgent):
                 )
                 path_state["normalized_question"] = original_question
                 path_state["entities"] = [original_question]
+                path_state["question_extraction_failed"] = True
                 if self._include_subject:
                     path_state["subject"] = original_question
                 return result
@@ -158,6 +160,7 @@ class QuestionExtractionAgent(BaseAgent):
             )
             path_state["normalized_question"] = original_question
             path_state["entities"] = [original_question]
+            path_state["question_extraction_failed"] = True
             if self._include_subject:
                 path_state["subject"] = original_question
 

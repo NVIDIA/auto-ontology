@@ -84,7 +84,7 @@ def _run_semantic_compilation(
     summary = domain_summary or load_domain_summary(database_name)
 
     started = time.monotonic()
-    embedder = build_semantic_embedder(database_name, reset=False)
+    embedder = build_semantic_embedder(database_name)
 
     logger.info("=" * 60)
     logger.info(
@@ -107,6 +107,7 @@ def _run_semantic_compilation(
     except TableCompilationError as exc:
         table_failure = exc
         count = exc.compiled
+    failed_table_ids = table_failure.failed_table_ids if table_failure else frozenset()
 
     logger.info("=" * 60)
     logger.info("Semantic compilation finished — %d table visits", count)
@@ -157,7 +158,9 @@ def _run_semantic_compilation(
         logger.info("=" * 60)
         logger.info("Resolving semantic FK edges…")
         logger.info("=" * 60)
-        fk_count = resolve_semantic_fks(database_name)
+        fk_count = resolve_semantic_fks(
+            database_name, excluded_table_ids=failed_table_ids
+        )
         logger.info("Semantic FK edges created: %d", fk_count)
 
         later_stage = "unmatched FK attachment"
@@ -165,7 +168,10 @@ def _run_semantic_compilation(
         logger.info("Attaching unmatched FK columns…")
         logger.info("=" * 60)
         unmatched_count = attach_unmatched_fk_columns(
-            database_name, embedder, domain_summary=summary
+            database_name,
+            embedder,
+            domain_summary=summary,
+            excluded_table_ids=failed_table_ids,
         )
         logger.info("Unmatched FK columns attached: %d", unmatched_count)
 

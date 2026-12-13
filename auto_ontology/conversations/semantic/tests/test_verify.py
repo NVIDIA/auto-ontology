@@ -12,7 +12,11 @@ from typing import Any, Literal
 
 import pytest
 
-from auto_ontology.conversations.semantic.extract import EdgeDraft, NodeDraft
+from auto_ontology.conversations.semantic.extract import (
+    DescriptionSource,
+    EdgeDraft,
+    NodeDraft,
+)
 from auto_ontology.conversations.semantic.verify import (
     BATCH_EDGES,
     CitationReport,
@@ -505,6 +509,45 @@ class TestBuildDenials:
         assert built[0].turn_indexes == {35}
         assert built[0].verified_turn_indexes == {35}
         assert built[0].kinds == ["fact"]
+        # Written with the claim's description in view, which rests on 16.
+        assert built[0].description_sources == [
+            DescriptionSource(built[0].description, (16, 35))
+        ]
+
+    def test_a_denial_is_sourced_from_the_claims_pieces_and_its_turn(
+        self, answer: Answer
+    ) -> None:
+        answer([])
+        claim = statement(
+            "API key obtained",
+            {16, 35},
+            description="Key obtained.",
+            description_sources=[DescriptionSource("Key obtained.", (14, 15, 16))],
+        )
+        self._returns(
+            _Denial("Never obtained an API key", evidence="never actually obtained")
+        )
+
+        built = build_denials(_denies(claim), {35: TURN_35})
+
+        assert built[0].description_sources == [
+            DescriptionSource(built[0].description, (14, 15, 16, 35))
+        ]
+
+    def test_a_denial_is_dated_by_the_turn_that_made_it(self, answer: Answer) -> None:
+        answer([])
+        claim = statement("API key obtained", {16, 35}, description="Key obtained.")
+        self._returns(
+            _Denial("Never obtained an API key", evidence="never actually obtained")
+        )
+
+        built = build_denials(
+            _denies(claim),
+            {35: TURN_35},
+            anchors={16: "March-15-2024", 35: "April-05-2024"},
+        )
+
+        assert built[0].time_anchor == "April-05-2024"
 
     def test_a_quote_copied_from_the_fenced_turn_is_kept_as_said(
         self, answer: Answer
@@ -704,6 +747,26 @@ class TestBuildDenials:
 
         assert "STATEMENTS ALREADY TAKEN FROM THIS TURN" in seen[0]
         assert "Forecast caching on" in seen[0]
+
+    def test_a_denial_is_sourced_from_the_taken_statements_shown(
+        self, answer: Answer
+    ) -> None:
+        answer([])
+        self._returns(_Denial("Search caching off", evidence="never actually"))
+        claim = statement("Search caching on", {16, 35}, key="caching", value="yes")
+        other = statement(
+            "Forecast caching on",
+            {35},
+            key="caching",
+            value="yes",
+            description="Forecasts are cached.",
+            description_sources=[DescriptionSource("Forecasts are cached.", (35, 80))],
+        )
+
+        built = build_denials(_denies(claim), {35: TURN_35}, already=[claim, other])
+
+        # The writer saw the other statement's text, which rests on turn 80.
+        assert 80 in built[0].description_sources[0].turn_indexes
 
     def test_recorded_with_nothing_listed_is_reported_unresolved(
         self, answer: Answer, caplog: pytest.LogCaptureFixture

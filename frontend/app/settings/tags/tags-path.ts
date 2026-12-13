@@ -20,10 +20,9 @@ export const tagPath = (tagId: string): string =>
 	`${TAGS_PATH}?${FOCUS_PARAM}=${encodeURIComponent(tagId)}`;
 
 /** What separates the panel's content from its edges, wherever it is applied. */
-export const TAGS_PANEL_PADDING = 'px-7 py-6 sm:px-10 sm:py-7';
+export const TAGS_PANEL_PADDING = 'p-10';
 
-const TAGS_PANEL_FRAME =
-	'min-h-0 min-w-0 flex-1 bg-[linear-gradient(180deg,rgba(255,255,255,1)_0%,rgba(250,250,250,0.6)_100%)] dark:bg-[linear-gradient(180deg,rgba(9,9,11,1)_0%,rgba(24,24,27,0.5)_100%)]';
+const TAGS_PANEL_FRAME = 'min-h-0 min-w-0 flex-1 bg-surface-system ';
 
 /**
  * The settings panel, which does **not** scroll itself.
@@ -39,3 +38,15 @@ const TAGS_PANEL_FRAME =
  * past it.
  */
 export const TAGS_PANEL_CLASSNAME = `${TAGS_PANEL_FRAME} flex flex-col`;
+
+// The page holds as many rows as fit, so a tag list never scrolls. Heights in px:
+// a body row is the Table's h-9 plus its 1px divider; the rest is what surrounds
+// the rows — the panel's padding, the title, the toolbar, the pagination bar, the
+// gaps between them, the card's borders and its header — plus a little slack.
+// Nothing is counted under the pagination bar: it sits at the bottom of the
+// column, and the panel's own 40px padding (counted in the 80 below) is the
+// space under it.
+export const TAG_ROW_HEIGHT = 37;
+export const TAG_PAGE_CHROME = 80 + 28 + 36 + 40 + 3 * 20 + 2 + 33 + 8;
+export const MIN_TAG_PAGE_SIZE = 5;
+export const MAX_TAG_PAGE_SIZE = 50;

@@ -81,7 +81,7 @@ type SkeletonTableProps = {
 export const SkeletonTable = ({ columns = 4, rows = 8 }: SkeletonTableProps) => (
 	<div
 		aria-hidden
-		className="overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-700"
+		className="overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
 	>
 		<div className="grid grid-flow-col auto-cols-fr gap-4 bg-zinc-100 px-4 py-3 dark:bg-zinc-800">
 			{Array.from({ length: columns }).map((_, index) => (

@@ -31,6 +31,8 @@ export type CatalogToolbarProps = {
 	query: string;
 	onQueryChange: (query: string) => void;
 	searchLabel: string;
+	/** What the empty box says, e.g. "Search Data…". */
+	searchPlaceholder: string;
 	view: ConnectorView;
 	onViewChange: (view: ConnectorView) => void;
 	/** Shows the Download button when given. */

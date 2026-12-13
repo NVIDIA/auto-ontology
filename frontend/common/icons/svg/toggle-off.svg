@@ -1,0 +1,6 @@
+<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="AO-IL Toggle">
+<path id="track" d="M17.6765 17.0024H7.32353C4.91471 17.0024 3 14.9858 3 12.3884C3 9.79086 4.91471 8 7.32353 8H17.6765C20.0853 8 22 9.79086 22 12.3884C22 14.9858 20.0853 17.0024 17.6765 17.0024Z" fill-rule="evenodd" clip-rule="evenodd" fill="#5A5E64"/>
+<path id="knob" d="M7.5 16C9.433 16 11 14.433 11 12.5C11 10.567 9.433 9 7.5 9C5.567 9 4 10.567 4 12.5C4 14.433 5.567 16 7.5 16Z" fill-rule="evenodd" clip-rule="evenodd" fill="white"/>
+</g>
+</svg>

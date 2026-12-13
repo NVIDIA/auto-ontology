@@ -115,7 +115,7 @@ export const ChatInput = ({ onSend, onStop, isLoading }: ChatInputProps) => {
 						onClick={handleStop}
 						aria-label="Stop generation"
 					>
-						<Icon name={IconName.Stop} className="h-4 w-4" />
+						<Icon name={IconName.Stop} className="h-6 w-6" />
 					</Button>
 				) : (
 					<Button
@@ -127,7 +127,7 @@ export const ChatInput = ({ onSend, onStop, isLoading }: ChatInputProps) => {
 						disabled={!hasText}
 						aria-label="Send message"
 					>
-						<Icon name={IconName.Send} className="h-4 w-4" />
+						<Icon name={IconName.Send} className="h-6 w-6" />
 					</Button>
 				)}
 			</div>

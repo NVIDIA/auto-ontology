@@ -4,15 +4,14 @@
 
 'use client';
 
+import { Dropdown, TextInput } from '@/common/Input';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import { useState } from 'react';
-import { Button } from '@/common/Button';
-import { Modal } from '@/common/modal';
+import { ModalCreateNewItem } from '@/common/modal/ModalCreateNewItem';
+import { IconName } from '@/common/icons';
 import { Role } from '@/enums/auth';
-import { Size, ButtonTheme } from '@/enums/button';
 import type { UpdateUserInput, User } from '@/types/auth';
-
-const inputClass =
-	'w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-heading outline-none focus:border-action focus:ring-1 focus:ring-action disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-secondary dark:border-zinc-700 dark:bg-zinc-900 dark:disabled:bg-zinc-800';
 
 type EditUserModalProps = {
 	user: User;
@@ -22,6 +21,11 @@ type EditUserModalProps = {
 	onClose: () => void;
 	onEdit: (input: UpdateUserInput) => void;
 };
+
+const ROLE_OPTIONS = [
+	{ value: Role.Viewer, label: 'Viewer' },
+	{ value: Role.Admin, label: 'Admin' },
+];
 
 export const EditUserModal = ({
 	user,
@@ -35,71 +39,45 @@ export const EditUserModal = ({
 	const [role, setRole] = useState<Role>(user.role);
 
 	return (
-		<Modal open onClose={onClose} className="w-full max-w-md">
-			<form
-				className="space-y-4 p-5"
-				onSubmit={(event) => {
-					event.preventDefault();
-					onEdit({ name: name.trim(), role });
-				}}
-			>
-				<h2 className="text-sm font-semibold text-heading">Edit user</h2>
-				<p className="text-xs text-secondary">{user.email}</p>
+		<ModalCreateNewItem
+			open
+			onClose={onClose}
+			error={error}
+			icon={IconName.User}
+			title="Edit User"
+			submitLabel={submitting ? 'Saving…' : 'Save'}
+			canSubmit={!submitting && name.trim() !== ''}
+			submitting={submitting}
+			onSubmit={() => onEdit({ name: name.trim(), role })}
+		>
+			<Text as="p" variant={TextVariant.Caption}>
+				{user.email}
+			</Text>
 
-				<label className="block space-y-1.5" htmlFor="edit-user-name">
-					<span className="text-xs font-semibold text-body">Name</span>
-					<input
-						id="edit-user-name"
-						className={inputClass}
-						type="text"
-						required
-						autoComplete="off"
-						value={name}
-						onChange={(event) => setName(event.target.value)}
-					/>
-				</label>
+			<label className="block space-y-1.5" htmlFor="edit-user-name">
+				<span className="text-sm font-semibold text-heading">Name</span>
+				<TextInput
+					id="edit-user-name"
+					type="text"
+					required
+					autoComplete="off"
+					value={name}
+					onChange={(event) => setName(event.target.value)}
+				/>
+			</label>
 
-				<label className="block space-y-1.5" htmlFor="edit-user-role">
-					<span className="text-xs font-semibold text-body">Role</span>
-					<select
-						id="edit-user-role"
-						className={inputClass}
-						value={role}
-						disabled={roleLockedReason !== null}
-						onChange={(event) =>
-							setRole(event.target.value === Role.Admin ? Role.Admin : Role.Viewer)
-						}
-					>
-						<option value={Role.Viewer}>Viewer</option>
-						<option value={Role.Admin}>Admin</option>
-					</select>
-				</label>
+			<label className="block space-y-1.5" htmlFor="edit-user-role">
+				<span className="text-sm font-semibold text-heading">Role</span>
+				<Dropdown
+					id="edit-user-role"
+					value={role}
+					disabled={roleLockedReason !== null}
+					options={ROLE_OPTIONS}
+					onChange={setRole}
+				/>
+			</label>
 
-				{roleLockedReason ? (
-					<p className="text-xs text-secondary">{roleLockedReason}</p>
-				) : null}
-				{error ? <p className="text-xs text-error-text">{error}</p> : null}
-
-				<div className="flex justify-end gap-2">
-					<Button
-						theme={ButtonTheme.Secondary}
-						size={Size.SMALL}
-						type="button"
-						disabled={submitting}
-						onClick={onClose}
-					>
-						Cancel
-					</Button>
-					<Button
-						theme={ButtonTheme.Primary}
-						size={Size.SMALL}
-						type="submit"
-						disabled={submitting || !name.trim()}
-					>
-						{submitting ? 'Saving…' : 'Save'}
-					</Button>
-				</div>
-			</form>
-		</Modal>
+			{roleLockedReason ? <p className="text-xs text-secondary">{roleLockedReason}</p> : null}
+		</ModalCreateNewItem>
 	);
 };

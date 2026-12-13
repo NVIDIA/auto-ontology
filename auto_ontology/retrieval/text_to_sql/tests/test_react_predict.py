@@ -51,7 +51,7 @@ def kumo_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["run"] = question
         seen["organization"] = organization
         seen["origins"] = origins
-        return PREDICTED
+        return seen.get("result_response", PREDICTED)
 
     monkeypatch.setattr(kumo, "PredictionContext", _Built)
     monkeypatch.setattr(kumo, "build_prediction_context", build)
@@ -161,7 +161,7 @@ def test_predict_builds_over_the_tables_in_view(kumo_calls: dict[str, Any]) -> N
     observation, prediction = predict(ctx)
 
     assert observation == "Prediction complete."
-    assert prediction == Prediction(PREDICTED)
+    assert prediction == Prediction(PREDICTED, database="shop")
     assert kumo_calls["build"]["tables"] == [CUSTOMERS]
     assert kumo_calls["build"]["join_paths"] == ctx.join_paths
     assert kumo_calls["run"] == "Which customers will churn next month?"
@@ -271,8 +271,83 @@ def test_the_prediction_is_the_final_response(monkeypatch: pytest.MonkeyPatch) -
 
     assert result["decision"] == "predicted"
     assert result["path_state"]["final_response"] == PREDICTED
+    assert result["path_state"]["target_db"] == "shop"
     assert result["messages"][-1].content == PREDICTED["response"]
     assert pipeline.route_react(result) is None
+
+
+def test_a_failed_prediction_is_not_an_answer(kumo_calls: dict[str, Any]) -> None:
+    failed = {**PREDICTED, "response": "Prediction could not be completed."}
+    kumo_calls["result_response"] = {**failed, "answered": False}
+
+    _observation, prediction = predict(_ctx(seen_tables={"t1": CUSTOMERS}))
+
+    assert prediction == Prediction(failed, answered=False, database="shop")
+
+
+def test_a_prediction_names_the_database_it_was_built_over(
+    kumo_calls: dict[str, Any],
+) -> None:
+    """With two databases and none requested, the tables in view pick one."""
+
+    ctx = ToolContext(
+        connectors=[
+            SimpleNamespace(database_name="shop", dialect="sqlite"),
+            SimpleNamespace(database_name="warehouse", dialect="sqlite"),
+        ],
+        question="Which customers will churn next month?",
+        seen_tables={"t1": CUSTOMERS},
+    )
+
+    _observation, prediction = predict(ctx)
+
+    assert prediction is not None
+    assert prediction.database == "shop"
+
+
+def test_a_prediction_that_raised_is_not_an_answer(
+    kumo_calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("kumo down")
+
+    monkeypatch.setattr(kumo, "run_prediction", boom)
+
+    _observation, prediction = predict(_ctx(seen_tables={"t1": CUSTOMERS}))
+
+    assert prediction is not None
+    assert prediction.answered is False
+    assert "answered" not in prediction.response
+
+
+def test_an_unanswered_prediction_records_no_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored database marks a turn as answered; a prediction that only
+    explains why it failed is not one."""
+
+    prediction = Prediction(PREDICTED, answered=False)
+    episode = EpisodeResult(None, "predicted", 2, [], prediction=prediction)
+    monkeypatch.setattr(agent_module, "run_episode", lambda *a, **k: episode)
+
+    result = agent_module.ReactSQLAgent().execute(_state(prediction_override=True))
+
+    assert result["decision"] == "predicted"
+    assert result["path_state"]["target_db"] is None
+
+
+def test_a_routed_prediction_records_its_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prediction = Prediction(PREDICTED, database="warehouse")
+    episode = EpisodeResult(None, "predicted", 2, [], prediction=prediction)
+    monkeypatch.setattr(agent_module, "run_episode", lambda *a, **k: episode)
+    state = _state(prediction_override=True)
+    state["path_state"] = {}
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    assert result["path_state"]["target_db"] == "warehouse"
 
 
 def test_a_refusal_explains_an_unanswered_episode(
@@ -440,7 +515,7 @@ def test_an_earlier_sentence_filter_does_not_hide_the_forecast_origin(
 
     _, prediction = predict(ctx)
 
-    assert prediction == Prediction(PREDICTED)
+    assert prediction == Prediction(PREDICTED, database="shop")
     assert kumo_calls["origins"] == {"anchor_time": pd.Timestamp("2024-03-31")}
 
 
@@ -454,7 +529,7 @@ def test_a_numeric_horizon_is_not_a_second_forecast_origin(
 
     _, prediction = predict(ctx)
 
-    assert prediction == Prediction(PREDICTED)
+    assert prediction == Prediction(PREDICTED, database="shop")
     assert kumo_calls["origins"] == {"anchor_time": pd.Timestamp("2024-03-31")}
 
 
@@ -468,7 +543,7 @@ def test_a_dated_prediction_keeps_the_two_dates_separate(
 
     _, prediction = predict(ctx)
 
-    assert prediction == Prediction(PREDICTED)
+    assert prediction == Prediction(PREDICTED, database="shop")
     assert kumo_calls["origins"] == {
         "anchor_time": pd.Timestamp("2024-03-31"),
         "context_anchor_time": pd.Timestamp("2024-02-29"),

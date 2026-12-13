@@ -8,6 +8,8 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
+import { Text } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import { Modal } from './Modal';
 
 export type StepperFooterAction = {
@@ -16,6 +18,8 @@ export type StepperFooterAction = {
 	disabled?: boolean;
 	loading?: boolean;
 	variant?: 'primary' | 'outline';
+	/** Drawn at the left of the label. */
+	icon?: IconName;
 };
 
 export type ModalWithStepsProps = {
@@ -44,7 +48,7 @@ const stepStatusClass: Record<StepStatus, string> = {
 	[StepStatus.DISABLED]: 'pointer-events-none text-secondary dark:text-disabled',
 	[StepStatus.ACTIVE]: 'pointer-events-none font-semibold text-heading',
 	[StepStatus.COMPLETED]:
-		'cursor-pointer text-body hover:rounded-lg hover:bg-zinc-100 hover:text-action dark:text-secondary dark:hover:bg-zinc-800',
+		'cursor-pointer text-body hover:rounded-lg hover:bg-[var(--color-menu-header)] hover:text-action-text',
 	[StepStatus.INACTIVE]: 'pointer-events-none text-secondary',
 };
 
@@ -67,7 +71,7 @@ export const ModalWithSteps = ({
 	children,
 	footerActions,
 	alert = null,
-	className = 'flex w-[650px] max-w-full flex-col',
+	className = 'flex w-[760px] max-w-full flex-col overflow-hidden',
 }: ModalWithStepsProps) => {
 	const contentRef = useRef<HTMLDivElement>(null);
 
@@ -77,10 +81,10 @@ export const ModalWithSteps = ({
 
 	return (
 		<Modal open={open} onClose={onClose} className={className}>
-			<div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-700">
+			<div className="flex items-center justify-between rounded-t-xl border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex items-center gap-2">
-					<Icon name={titleIcon} className="h-5 w-5 text-body" />
-					<h3 className="text-sm font-semibold text-heading">{title}</h3>
+					<Icon name={titleIcon} className="h-6 w-6 text-body" />
+					<Text as="h2" variant={TextVariant.Heading} text={title} />
 				</div>
 				<Button
 					onClick={onClose}
@@ -89,14 +93,12 @@ export const ModalWithSteps = ({
 					iconOnly
 					aria-label="Close"
 				>
-					<svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor" aria-hidden>
-						<path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
-					</svg>
+					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</div>
 
 			<nav
-				className="flex min-h-[42px] flex-wrap items-center gap-1 px-5 py-2"
+				className="flex min-h-[42px] flex-wrap items-center gap-1 border-b border-[var(--color-menu-divider)] bg-surface-default px-5 py-2"
 				aria-label="Connection wizard steps"
 			>
 				{steps.map((label, index) => {
@@ -118,7 +120,7 @@ export const ModalWithSteps = ({
 							{index < steps.length - 1 && (
 								<Icon
 									name={IconName.ChevronRight}
-									className="h-3.5 w-3.5 shrink-0 text-disabled"
+									className="h-6 w-6 shrink-0 text-disabled"
 									aria-hidden
 								/>
 							)}
@@ -127,18 +129,14 @@ export const ModalWithSteps = ({
 				})}
 			</nav>
 
-			<div className="border-t border-zinc-200 dark:border-zinc-700" />
-
 			<div
 				ref={contentRef}
-				className="flex min-h-[405px] max-h-[min(70vh,520px)] flex-col overflow-y-auto p-3"
+				className="flex max-h-[min(70vh,520px)] flex-col overflow-y-auto bg-surface-system p-5"
 			>
 				{children}
 			</div>
 
-			<div className="border-t border-zinc-200 dark:border-zinc-700" />
-
-			<div className="flex min-h-[60px] items-center gap-3 px-4 py-3">
+			<div className="flex min-h-[60px] items-center gap-3 rounded-b-xl bg-surface-default px-4 py-3">
 				{alert != null && (
 					<p className="min-w-0 flex-1 rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
 						{alert}
@@ -147,6 +145,11 @@ export const ModalWithSteps = ({
 				<div className={`flex flex-1 justify-end gap-2 ${alert == null ? '' : 'shrink-0'}`}>
 					{footerActions.map((action) => {
 						const isPrimary = action.variant !== 'outline';
+						const icon =
+							action.icon ??
+							(isPrimary && action.label.startsWith('Save')
+								? IconName.Save
+								: undefined);
 						return (
 							<Button
 								key={action.label}
@@ -155,7 +158,11 @@ export const ModalWithSteps = ({
 								disabled={action.disabled}
 								theme={isPrimary ? ButtonTheme.Primary : ButtonTheme.Outline}
 								size={Size.REGULAR}
+								iconPosition={icon ? 'left' : undefined}
 							>
+								{icon && !action.loading && (
+									<Icon name={icon} className="h-6 w-6" aria-hidden />
+								)}
 								{action.loading ? `${action.label}…` : action.label}
 							</Button>
 						);

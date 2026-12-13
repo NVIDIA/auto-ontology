@@ -4,6 +4,7 @@
 
 'use client';
 
+import { Textarea } from '@/common/Input';
 import { useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -106,7 +107,7 @@ export const TermEditCard = ({
 						name={IconName.Terms}
 						className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]"
 					/>
-					<span className="truncate text-xl leading-5 font-semibold text-[#252a30] dark:text-white">
+					<span className="truncate text-xl leading-7 font-semibold text-[#252a30] dark:text-white">
 						{term.name}
 					</span>
 					<CertificationBadge status={term.certification} iconOnly focusable={false} />
@@ -135,14 +136,13 @@ export const TermEditCard = ({
 
 			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
 			<div className="mt-1 rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 py-1">
-				<textarea
+				<Textarea
 					value={description}
 					readOnly={disabled}
 					onChange={(event) => onChange({ description: event.target.value })}
 					rows={Math.max(1, description.split('\n').length)}
 					placeholder="Add a description"
 					aria-label={`Description of ${term.name}`}
-					className="block w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
 				/>
 			</div>
 

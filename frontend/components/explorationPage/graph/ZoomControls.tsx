@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import type { GraphController } from '@/components/explorationPage/graph/GraphCanvas';
 import { Button } from '@/common/Button';
 import { Size, ButtonTheme } from '@/enums/button';
+import { Icon, IconName } from '@/common/icons';
 
 type ZoomControlsProps = {
 	controller: GraphController | null;
@@ -89,14 +90,7 @@ export const ZoomControls = ({ controller }: ZoomControlsProps) => {
 					aria-label="Reset View to Initial Position"
 					title="Reset View to Initial Position"
 				>
-					<svg className="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor">
-						<path
-							d="M7 3H3v4M13 3h4v4M7 17H3v-4m10 4h4v-4"
-							strokeWidth="1.5"
-							strokeLinecap="round"
-							strokeLinejoin="round"
-						/>
-					</svg>
+					<Icon name={IconName.MaximizeView} className="h-6 w-6" aria-hidden />
 				</Button>
 			</div>
 		</div>

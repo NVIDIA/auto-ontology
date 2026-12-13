@@ -6,6 +6,8 @@ import type { ReactNode } from 'react';
 
 export type SidePanelLayoutProps = {
 	panel: ReactNode;
+	/** Icon-only rail shown under the expand button while collapsed. */
+	collapsedPanel?: ReactNode;
 	children: ReactNode;
 	panelAriaLabel?: string;
 	expandAriaLabel?: string;

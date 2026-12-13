@@ -164,8 +164,14 @@ def persist_assistant_result(
     analytics_id: str,
     response: str,
     sql_code: str | None,
+    target_db: str | None = None,
 ) -> None:
-    """Persist one final assistant turn and complete its analytics row."""
+    """Persist one final assistant turn and complete its analytics row.
+
+    *target_db* is the catalog database the answer was produced against. It is
+    left ``None`` for a run that failed, so a stored database means the turn
+    holds an answer rather than an error message.
+    """
 
     conversation_str = str(conversation_id)
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
@@ -179,18 +185,18 @@ def persist_assistant_result(
             cur.execute(
                 f"""
                 INSERT INTO {FRONTEND_SCHEMA}.messages
-                    (id, conversation_id, role, content, sql_code, created_at)
-                VALUES (%s, %s, 'assistant', %s, %s, NOW())
+                    (id, conversation_id, role, content, sql_code, target_db, created_at)
+                VALUES (%s, %s, 'assistant', %s, %s, %s, NOW())
                 """,
-                (str(uuid.uuid4()), conversation_str, response, sql_code),
+                (str(uuid.uuid4()), conversation_str, response, sql_code, target_db),
             )
             cur.execute(
                 f"""
                 UPDATE {FRONTEND_SCHEMA}.conversation_analytics
-                SET response = %s, sql = %s, response_timestamp = NOW()
+                SET response = %s, sql = %s, target_db = %s, response_timestamp = NOW()
                 WHERE id = %s AND user_id = %s
                 """,
-                (response, sql_code, analytics_id, user_id),
+                (response, sql_code, target_db, analytics_id, user_id),
             )
             cur.execute(
                 f"UPDATE {FRONTEND_SCHEMA}.conversations SET updated_at = NOW() WHERE id = %s",
@@ -261,18 +267,22 @@ def persist_analytics_result(
     user_id: str,
     response: str,
     sql_code: str | None,
+    target_db: str | None = None,
 ) -> None:
-    """Complete an analytics row for a stateless authenticated request."""
+    """Complete an analytics row for a stateless authenticated request.
+
+    *target_db* follows :func:`persist_assistant_result`.
+    """
 
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"""
                 UPDATE {FRONTEND_SCHEMA}.conversation_analytics
-                SET response = %s, sql = %s, response_timestamp = NOW()
+                SET response = %s, sql = %s, target_db = %s, response_timestamp = NOW()
                 WHERE id = %s AND user_id = %s
                 """,
-                (response, sql_code, analytics_id, user_id),
+                (response, sql_code, target_db, analytics_id, user_id),
             )
 
 

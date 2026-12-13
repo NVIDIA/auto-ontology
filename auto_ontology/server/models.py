@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -36,10 +36,12 @@ __all__ = [
     "ColumnAttribute",
     "ColumnRef",
     "ColumnSummary",
+    "ConversationUpload",
     "CustomAnalysis",
     "DataExplorationGraph",
     "DataGraphNode",
     "DatabaseSummary",
+    "DeletedConversationUpload",
     "EntityCoverageCandidate",
     "EntityCoverageResult",
     "ExplorationEdge",
@@ -65,6 +67,7 @@ __all__ = [
     "TableColumns",
     "TableExplorationDetails",
     "TableExplorationTerm",
+    "TableSemanticFk",
     "TableSqlQuery",
     "TableSummary",
     "Tag",
@@ -210,6 +213,8 @@ class Zone(ApiModel):
     color: str | None = None
     label: str | None = None
     enabled: bool | None = None
+    owner_id: str | None = None
+    members: list[str] = []
     items: list[ZoneItem | str] | None = None
 
 
@@ -539,6 +544,47 @@ class Rule(ApiModel):
 
 
 # ---------------------------------------------------------------------------
+# Conversation uploads
+# ---------------------------------------------------------------------------
+
+
+class ConversationUpload(ApiModel):
+    """A transcript uploaded through the app, and how far it has got.
+
+    ``database_name`` is the memory scope the turns were written under: the
+    database chat searches them from. ``status`` is one of ``ingesting``,
+    ``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already
+    means turn search answers from it, and ``error`` says why a ``failed`` one
+    stopped. ``uploaded_by`` is the uploader's user id from the gateway header,
+    null when the request carried none.
+    """
+
+    id: str
+    database_name: str
+    conversation_id: str
+    file_name: str
+    size_bytes: int
+    turns: int
+    status: str
+    error: str | None = None
+    uploaded_by: str | None = None
+    uploaded_at: datetime
+    graph_built_at: datetime | None = None
+
+
+class DeletedConversationUpload(ApiModel):
+    """What deleting an upload removed.
+
+    ``scope_removed`` is true when the transcript was the last thing in a scope
+    created for it, and the scope's database went with it.
+    """
+
+    database_name: str
+    conversation_id: str
+    scope_removed: bool
+
+
+# ---------------------------------------------------------------------------
 # Terms and attributes
 # ---------------------------------------------------------------------------
 
@@ -636,6 +682,9 @@ class ColumnAttribute(ApiModel):
     table_id: str | None = None
     sample_values: list[str] | None = None
     certified: bool | None = None
+    review_status: Literal["pending", "untracked", "current", "incompatible"] | None = (
+        None
+    )
     zones: list[ZoneChip] | None = None
     tags: list[TagChip] | None = None
     primary_column: ColumnRef | None = None
@@ -662,6 +711,9 @@ class SqlAttribute(ApiModel):
     sql: str | None = None
     sql_id: str | None = None
     certified: bool | None = None
+    review_status: Literal["pending", "untracked", "current", "incompatible"] | None = (
+        None
+    )
     term_id: str | None = None
     term_name: str | None = None
     database_name: str | None = None
@@ -836,12 +888,58 @@ class TableExplorationTerm(TermSummary):
     relationship_types: list[str] = Field(default_factory=list)
 
 
+class TableSemanticFk(ApiModel):
+    """One semantic FK leaving or reaching a table, and how it was made.
+
+    The edge runs from ``source_column`` to ``target_column``, the column that
+    owns the referenced attribute. ``method`` is ``declared`` (a database
+    constraint), ``llm_pick`` (the model's pick among vector-search hits, not
+    checked against values), ``value_confirmed`` (a vector-search hit whose key
+    holds the FK's values), ``value_match`` (the model's pick among keys
+    found by values alone), ``meaning_judged`` (the values matched only
+    because the key holds nearly every value in the FK's range, so the model
+    judged names and descriptions alone) or ``extension_key`` (the model
+    judged the source table an extension of the target's, and demoted its
+    key to reference it). ``containment`` is the share of the
+    FK's compared values found in the key, ``vector_distance`` the chosen
+    hit's retriever distance, ``join_verified`` whether joining the two
+    columns returned a row, and ``rationale`` the model's stated reason. Each
+    is ``None`` when it was not measured or the edge predates them.
+    ``data_backed`` is whether the data backs the edge: false for
+    ``llm_pick``, ``meaning_judged`` and an edge with no method, even when
+    ``join_verified`` is true, since one shared value is not a key
+    relationship. The SQL agent is shown join routes over the first two as
+    unverified.
+    """
+
+    source_table_id: str
+    source_table_name: str | None = None
+    source_schema_name: str | None = None
+    source_column_id: str
+    source_column_name: str | None = None
+    target_table_id: str
+    target_table_name: str | None = None
+    target_schema_name: str | None = None
+    target_column_id: str
+    target_column_name: str | None = None
+    column_attribute_id: str
+    use_in_join_paths: bool = True
+    method: str | None = None
+    containment: float | None = None
+    vector_distance: float | None = None
+    join_verified: bool | None = None
+    rationale: str | None = None
+    data_backed: bool = False
+
+
 class TableExplorationDetails(ApiModel):
-    """The table-detail modal: its SQL queries and one page of its Terms."""
+    """The table-detail modal: its SQL queries, one page of its Terms, and
+    the semantic FKs leaving or reaching it (outgoing first, capped)."""
 
     queries: list[TableSqlQuery] = Field(default_factory=list)
     terms: list[TableExplorationTerm] = Field(default_factory=list)
     terms_total: int | None = None
+    semantic_fks: list[TableSemanticFk] = Field(default_factory=list)
 
 
 class TermExplorationTable(ApiModel):

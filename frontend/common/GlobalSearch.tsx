@@ -310,6 +310,7 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 			open={open}
 			onClose={handleClose}
 			align="top"
+			dismissible
 			overlayClassName="px-[200px] pb-4 pt-16"
 			className="flex h-[min(40rem,80vh)] w-full flex-col overflow-hidden"
 		>
@@ -355,7 +356,7 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 				onClick={handleAdvancedSearch}
 				className="flex shrink-0 cursor-pointer items-center gap-2 border-t border-zinc-200 px-4 py-2.5 text-sm text-link transition-colors hover:bg-zinc-50 hover:text-link-hover dark:border-zinc-800 dark:hover:bg-zinc-900/60"
 			>
-				<Icon name={IconName.Filter} className="h-4 w-4 shrink-0" />
+				<Icon name={IconName.Filter} className="h-6 w-6 shrink-0" />
 				Advanced Search
 			</button>
 		</Modal>

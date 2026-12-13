@@ -41,6 +41,7 @@
     "attributes.find_column_attribute_by_column_id": "<attr:Film/film id/film_id>",
     "attributes.find_join_path__inventory_to_film": [
       {
+        "method": null,
         "source_column": "film_id",
         "source_database": "pagila",
         "source_schema": "public",
@@ -56,6 +57,7 @@
     ],
     "attributes.find_join_path__rental_to_customer": [
       {
+        "method": null,
         "source_column": "customer_id",
         "source_database": "pagila",
         "source_schema": "public",
@@ -6728,6 +6730,28 @@
           "sql": "SELECT f.title, count(r.rental_id) AS rentals FROM rental r JOIN inventory i ON i.inventory_id = r.inventory_id JOIN film f ON f.film_id = i.film_id GROUP BY f.title ORDER BY rentals DESC"
         }
       ],
+      "semantic_fks": [
+        {
+          "column_attribute_id": "<attr:Film/film id/film_id>",
+          "containment": null,
+          "data_backed": false,
+          "join_verified": null,
+          "method": null,
+          "rationale": null,
+          "source_column_id": "<col:pagila.public.inventory.film_id>",
+          "source_column_name": "film_id",
+          "source_schema_name": "public",
+          "source_table_id": "<table:pagila.public.inventory>",
+          "source_table_name": "inventory",
+          "target_column_id": "<col:pagila.public.film.film_id>",
+          "target_column_name": "film_id",
+          "target_schema_name": "public",
+          "target_table_id": "<table:pagila.public.film>",
+          "target_table_name": "film",
+          "use_in_join_paths": true,
+          "vector_distance": null
+        }
+      ],
       "terms": [
         {
           "description": "A motion picture available for rental.",
@@ -6899,6 +6923,7 @@
         "modified_by": null,
         "name": "films per category",
         "owner_id": null,
+        "review_status": "pending",
         "source": "bridgeTable",
         "sql": "SELECT c.name, count(fc.film_id) FROM film_category fc JOIN category c ON c.category_id = fc.category_id GROUP BY c.name",
         "tags": [],
@@ -6917,6 +6942,7 @@
         "modified_by": null,
         "name": "film count",
         "owner_id": null,
+        "review_status": "pending",
         "source": "sql",
         "sql": "SELECT count(film_id) FROM film",
         "tags": [],
@@ -6997,6 +7023,7 @@
       "modified_by": null,
       "name": "total revenue",
       "owner_id": null,
+      "review_status": "pending",
       "source": "manual",
       "sql": "SELECT sum(amount) FROM payment",
       "tags": [],
@@ -7018,6 +7045,7 @@
         "modified_by": null,
         "name": "films per category",
         "owner_id": null,
+        "review_status": "pending",
         "source": "bridgeTable",
         "sql": "SELECT c.name, count(fc.film_id) FROM film_category fc JOIN category c ON c.category_id = fc.category_id GROUP BY c.name",
         "term_id": "<term:Film>",
@@ -7035,6 +7063,7 @@
         "modified_by": null,
         "name": "film count",
         "owner_id": null,
+        "review_status": "pending",
         "source": "sql",
         "sql": "SELECT count(film_id) FROM film",
         "term_id": "<term:Film>",
@@ -7052,6 +7081,7 @@
         "modified_by": null,
         "name": "total revenue",
         "owner_id": null,
+        "review_status": "pending",
         "source": "manual",
         "sql": "SELECT sum(amount) FROM payment",
         "term_id": "<term:Payment>",
@@ -7069,6 +7099,7 @@
         "modified_by": null,
         "name": "customer lifetime value",
         "owner_id": null,
+        "review_status": "pending",
         "source": "table",
         "sql": "SELECT customer_id, sum(amount) FROM payment GROUP BY customer_id",
         "term_id": "<term:Customer>",
@@ -7623,6 +7654,7 @@
             "table_name": "inventory"
           }
         ],
+        "review_status": "pending",
         "sample_values": null,
         "source_column": "film_id",
         "table_id": "<table:pagila.public.film>",
@@ -7656,6 +7688,7 @@
           "table_name": "film"
         },
         "referenced_columns": [],
+        "review_status": "pending",
         "sample_values": null,
         "source_column": "rating",
         "table_id": "<table:pagila.public.film>",
@@ -7689,6 +7722,7 @@
           "table_name": "film"
         },
         "referenced_columns": [],
+        "review_status": "pending",
         "sample_values": null,
         "source_column": "title",
         "table_id": "<table:pagila.public.film>",
@@ -8116,7 +8150,9 @@
         }
       ],
       "label": "Zone",
-      "name": "Retired zone"
+      "members": [],
+      "name": "Retired zone",
+      "owner_id": null
     },
     "zones.get_zone_by_id__enabled": {
       "color": "#4f46e5",
@@ -8141,7 +8177,9 @@
         }
       ],
       "label": "Zone",
-      "name": "Film domain"
+      "members": [],
+      "name": "Film domain",
+      "owner_id": null
     },
     "zones.list_zones": [
       {
@@ -8150,7 +8188,9 @@
         "enabled": true,
         "id": "<zone:Cross database>",
         "label": "Zone",
-        "name": "Cross database"
+        "members": [],
+        "name": "Cross database",
+        "owner_id": null
       },
       {
         "color": "#4f46e5",
@@ -8158,7 +8198,9 @@
         "enabled": true,
         "id": "<zone:Film domain>",
         "label": "Zone",
-        "name": "Film domain"
+        "members": [],
+        "name": "Film domain",
+        "owner_id": null
       },
       {
         "color": "#dc2626",
@@ -8166,7 +8208,9 @@
         "enabled": false,
         "id": "<zone:Retired zone>",
         "label": "Zone",
-        "name": "Retired zone"
+        "members": [],
+        "name": "Retired zone",
+        "owner_id": null
       }
     ]
   }

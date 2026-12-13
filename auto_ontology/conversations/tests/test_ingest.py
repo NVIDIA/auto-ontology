@@ -98,7 +98,8 @@ def test_the_vectors_of_deleted_turns_are_dropped(upserts: list) -> None:
     ):
         ingest_conversation(_conversation(2), database_name="shared")
 
-    assert get_vdb.call_args.kwargs == {"database_name": "shared"}
+    # The store is not bound to a database; scoping is per call.
+    get_vdb.assert_called_with()
     assert vdb.deleted == ["turn-2", "turn-3"]
 
 
@@ -162,7 +163,8 @@ def test_run_ingest_embeds_and_writes(upserts: list) -> None:
         written = run_conversation_ingest(_conversation(2), database_name="beam_42")
 
     assert written == 3
-    assert get_vdb.call_args.kwargs == {"database_name": "beam_42"}
+    # The store is not bound to a database; scoping is per call.
+    get_vdb.assert_called_with()
     # Under each turn's id, so a re-ingest replaces rather than adds a copy.
     assert vdb.upserts == [True]
 

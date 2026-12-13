@@ -313,3 +313,64 @@ def test_missing_zone_reads_as_none(catalog) -> None:
     assert delete_zone(str(uuid.uuid4())) is False
     assert set_zone_enabled(str(uuid.uuid4()), False) is None
     assert update_zone(zone_id=str(uuid.uuid4()), updates={}, item_ids=None) is None
+
+
+# --------------------------------------------------------------------------
+# Owner and members
+# --------------------------------------------------------------------------
+
+
+def test_a_zone_keeps_its_owner_and_members(catalog) -> None:
+    zone = create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[],
+        owner_id="user-1",
+        member_ids=["user-2", "group-1", "user-2"],
+    )
+
+    fetched = get_zone_by_id(zone["id"])
+    assert fetched["owner_id"] == "user-1"
+    assert sorted(fetched["members"]) == ["group-1", "user-2"]
+    listed = next(z for z in list_zones() if z["id"] == zone["id"])
+    assert sorted(listed["members"]) == ["group-1", "user-2"]
+
+
+def test_update_with_none_members_leaves_them_and_a_list_replaces_them(catalog) -> None:
+    zone = create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[],
+        member_ids=["user-2"],
+    )
+
+    update_zone(zone_id=zone["id"], updates={"color": "#000"}, item_ids=None)
+    assert get_zone_by_id(zone["id"])["members"] == ["user-2"]
+
+    update_zone(zone_id=zone["id"], updates={}, item_ids=None, member_ids=["group-1"])
+    assert get_zone_by_id(zone["id"])["members"] == ["group-1"]
+
+    update_zone(zone_id=zone["id"], updates={}, item_ids=None, member_ids=[])
+    assert get_zone_by_id(zone["id"])["members"] == []
+
+
+def test_a_zone_owner_can_be_changed_and_cleared(catalog) -> None:
+    """``owner_id`` is an ordinary updatable field; ``None`` unassigns it."""
+    zone = create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db1"]],
+        owner_id="user-a",
+    )
+    assert zone["owner_id"] == "user-a"
+
+    changed = update_zone(
+        zone_id=zone["id"], updates={"owner_id": "user-b"}, item_ids=None
+    )
+    assert changed["owner_id"] == "user-b"
+
+    cleared = update_zone(zone_id=zone["id"], updates={"owner_id": None}, item_ids=None)
+    assert cleared["owner_id"] is None

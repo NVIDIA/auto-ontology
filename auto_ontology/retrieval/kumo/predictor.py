@@ -301,6 +301,7 @@ def _format_result(result: Any) -> dict[str, Any]:
         message = result.error or "KumoRFM could not answer this prediction."
         final = _error_response(f"Prediction could not be completed. {message}")
         final["sql_code"] = result.pql or ""
+        final["answered"] = False
         return final
 
     parts = [f"Prediction for: {result.question}"]

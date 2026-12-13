@@ -56,7 +56,11 @@ import sqlglot
 from sqlglot import exp
 
 from auto_ontology.catalog.constants import Labels
-from auto_ontology.dal.attributes import fetch_attr_column_contexts, find_join_path
+from auto_ontology.dal.attributes import (
+    fetch_attr_column_contexts,
+    find_join_path,
+    semantic_fk_is_data_backed,
+)
 from auto_ontology.dal.candidates import expand_info
 from auto_ontology.dal.datasources import (
     fetch_schema_ids_for_database,
@@ -66,7 +70,7 @@ from auto_ontology.dal.search import fetch_global_search, search_tokens
 from auto_ontology.dal.terms import fetch_semantic_coverage, fetch_term_table_pairs
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.data_access.candidates import _get_candidates_information
-from auto_ontology.retrieval.text_to_sql.react import config
+from auto_ontology.retrieval.text_to_sql.react import config, jsonb_render
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
 from auto_ontology.utils.column_types import is_string_type
@@ -118,7 +122,6 @@ _JOIN_PAIRS_PER_CALL = 10
 _MAX_DESCRIPTION_CHARS = 160
 _MAX_DEFINITION_CHARS = 500
 _MAX_SAMPLE_VALUES = 5
-
 # A word the model most likely copied from a schema rather than wrote in
 # English: it has an underscore, a hyphen, a digit, or a capital inside it.
 _IDENTIFIER_RE = re.compile(r"^(?=.*[_\-\d]|.+[A-Z]).+$")
@@ -324,9 +327,14 @@ def _name_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
                 break
     hits = [{"id": h["id"], "label": h["label"], "name": h.get("name")} for h in raw]
     extra = expand_info([{"id": h["id"], "label": h["label"]} for h in hits])
+    enriched: list[dict] = []
     for hit in hits:
-        hit.update(extra.get(hit["id"]) or extra.get(str(hit["id"])) or {})
-    return hits
+        fields = extra.get(hit["id"]) or extra.get(str(hit["id"]))
+        if hit["label"] == LABEL_SQL_ATTRIBUTE and not fields:
+            continue
+        hit.update(fields or {})
+        enriched.append(hit)
+    return enriched
 
 
 def _merge_hits(*searches: list[dict]) -> list[dict]:
@@ -445,8 +453,17 @@ def _with_own_descriptions(table: dict) -> dict:
     return {**table, "columns": columns}
 
 
+def _holds_no_value(column: dict) -> bool:
+    """Whether profiling proved *column* NULL in every row (``sample_values`` of ``[]``)."""
+    return column.get("sample_values") == []
+
+
 def _without_sample_values(table: dict) -> dict:
-    columns = [{**c, "sample_values": None} for c in table.get("columns") or []]
+    """*table* without its sample values; a column's "no value" mark is not one."""
+    columns = [
+        {**c, "sample_values": [] if _holds_no_value(c) else None}
+        for c in table.get("columns") or []
+    ]
     return {**table, "columns": columns}
 
 
@@ -456,7 +473,9 @@ def _qualified(table: dict) -> str:
 
 def _clip(text: Any, limit: int) -> str:
     collapsed = " ".join(str(text or "").split())
-    return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
+    if not config.catalog_clipping_enabled() or len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: limit - 1] + "…"
 
 
 def _sample_values(values: Any) -> str:
@@ -464,13 +483,23 @@ def _sample_values(values: Any) -> str:
         return ""
     if isinstance(values, str):
         values = [values]
-    shown = [repr(v) for v in list(values)[:_MAX_SAMPLE_VALUES]]
-    return ", ".join(shown)
+    if config.catalog_clipping_enabled():
+        values = list(values)[:_MAX_SAMPLE_VALUES]
+    return ", ".join(repr(v) for v in values)
 
 
 #: Tags a column the search matched, so a table that shows every column still
 #: says which of them the question is about -- opaque names give no other hint.
 _MATCH_MARK = " ← matches the query"
+
+
+#: Says a column held no value when it was profiled. It is a snapshot from
+#: compile time: a table loaded afterwards may fill the column, so the line is
+#: a hint to prefer another column and no ban on this one.
+_EMPTY_COLUMN_MARK = (
+    "no values when profiled at compile time; "
+    "prefer another column unless the question needs this one"
+)
 
 
 #: Marks a description or definition a person certified. The model is told to
@@ -506,12 +535,23 @@ def _column_line(
     key_marks: dict[str, str],
     matched: set[str] | frozenset[str] = frozenset(),
 ) -> str:
-    """One column; *matched* is the lowercase names the search matched."""
+    """One column; *matched* is the lowercase names the search matched.
+
+    A JSON column whose description documents its keys gets one more line per
+    key, with the expression that reads it (:mod:`.jsonb_render`).
+    """
     parts = [_column_head(column, key_marks)]
     if str(column.get("name") or "").lower() in matched:
         parts.append(_MATCH_MARK)
+    json_keys = jsonb_render.parse(column.get("description"), column.get("data_type"))
     details = []
-    if column.get("description"):
+    if _holds_no_value(column):
+        details.append(_EMPTY_COLUMN_MARK)
+    if json_keys is not None:
+        details.append(
+            _described(json_keys.summary, column.get("description_certified"))
+        )
+    elif column.get("description"):
         details.append(
             _described(column["description"], column.get("description_certified"))
         )
@@ -523,7 +563,16 @@ def _column_line(
         details.append(f"references {column['semantic_fk']}")
     if details:
         parts.append(" — " + "; ".join(details))
-    return "".join(parts)
+    line = "".join(parts)
+    if json_keys is None:
+        return line
+    keys = jsonb_render.key_lines(
+        str(column.get("name") or ""),
+        column.get("data_type"),
+        json_keys,
+        lambda text: _clip(text, _MAX_DESCRIPTION_CHARS),
+    )
+    return "\n".join([line, *keys])
 
 
 def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
@@ -611,13 +660,36 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
             line += _MATCH_MARK
         if column.get("semantic_fk"):
             line += f" — references {column['semantic_fk']}"
+        if _holds_no_value(column):
+            line += f" — {_EMPTY_COLUMN_MARK}"
         lines.append(line)
+    tail = []
     if hidden := len(columns) - len(kept):
-        lines.append(
+        tail.append(
             f"  … {hidden} more columns not shown; retrieve {_qualified(table)} "
             "to see all of them"
         )
-    return "\n".join(lines)
+    # The key lists are the only part that can grow without bound, so they get
+    # whatever room the table and column lines leave under the observation limit
+    # (less the separator _cap adds); otherwise _cap would drop the whole table.
+    room = config.max_observation_chars() - 2 - len("\n".join(lines + tail))
+    for column in kept:
+        json_keys = jsonb_render.parse(
+            column.get("description"), column.get("data_type")
+        )
+        if json_keys is None:
+            continue
+        name = str(column.get("name") or "")
+        line = f"  {name} keys: " + jsonb_render.key_names(
+            name, column.get("data_type"), json_keys
+        )
+        if len(line) + 1 > room:
+            if room - 1 > len(f"  {name} keys: ") + 1:
+                lines.append(line[: room - 2] + "…")
+            break
+        lines.append(line)
+        room -= len(line) + 1
+    return "\n".join(lines + tail)
 
 
 def _definition_block(hit: dict) -> str | None:
@@ -686,6 +758,11 @@ def _join_operand(
 
 
 def _hop_text(hop: dict, dialect: str = "") -> str:
+    """One join crossing; marked ``/* unverified */`` when its edge was found
+    by a method the data does not back. The mark is a SQL comment so a
+    condition copied into a query still runs. A hop with no method is not
+    marked: edges stored before methods were recorded carry none, declared
+    keys included."""
     left = ".".join(p for p in (hop.get("source_schema"), hop.get("source_table")) if p)
     right = ".".join(
         p for p in (hop.get("target_schema"), hop.get("target_table")) if p
@@ -707,6 +784,9 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
         trim=trim,
         dialect=dialect,
     )
+    method = hop.get("method")
+    if method is not None and not semantic_fk_is_data_backed(method):
+        return f"{source} = {target} /* unverified */"
     return f"{source} = {target}"
 
 
@@ -737,8 +817,8 @@ def _sql_tables(sql: str | None) -> set[tuple[str | None, str | None]]:
 def _tables_in_view(sql: str | None) -> set[tuple[str | None, str | None]]:
     """The tables a definition's SQL names *and* the model is shown.
 
-    The SQL is clipped for display (see :func:`_definition_block`), so a table
-    named only past the cut was never seen and must not count as in view.
+    The SQL may be clipped for display (see :func:`_definition_block`), so a
+    table named only past the cut was never seen and must not count as in view.
     """
     shown = _clip(sql, _MAX_DEFINITION_CHARS).lower()
     return {

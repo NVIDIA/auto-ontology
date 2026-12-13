@@ -28,6 +28,6 @@ export const DetailLinkButton = ({
 			aria-label={label}
 			title={label}
 		>
-			<Icon name={IconName.Link} className="h-3.5 w-3.5" />
+			<Icon name={IconName.Link} className="h-6 w-6" />
 		</Button>
 	) : null;

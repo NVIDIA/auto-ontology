@@ -9,10 +9,14 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
+    CONNECTOR_REGISTRY,
+    schema_filter,
+    configured_connection_strings,
     create_connector,
     invalidate_connectors_cache,
 )
@@ -30,6 +34,32 @@ from auto_ontology.dal.connections import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def is_env_source() -> bool:
+    """Whether connections are managed through the ``CONNECTION_STRINGS`` env."""
+    return bool(configured_connection_strings())
+
+
+def _display_connection_string(connection_string: str) -> str:
+    """Only the scheme and user of a connection string, e.g. ``postgresql://postgres:***``.
+
+    Host, path and query are dropped rather than masked: the query is where
+    keys, passphrases and truststores travel, and no name-based mask can be
+    trusted to catch every spelling of them.
+    """
+    parsed = urlsplit(connection_string)
+    if not parsed.scheme:
+        return "***"
+    if parsed.username:
+        return f"{parsed.scheme}://{parsed.username}:***"
+    return f"{parsed.scheme}://***"
+
+
+def list_env_connections() -> list[str]:
+    """The ``CONNECTION_STRINGS`` entries, reduced to their scheme and user."""
+    return [_display_connection_string(cs) for cs in configured_connection_strings()]
+
 
 # Credentials, stripped from every payload the UI receives. An edit form
 # therefore opens with these blank, which is why the update path reads blank as
@@ -90,9 +120,24 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     re-ingest — otherwise a newly excluded table stays in the catalog and
     retrieval keeps offering it, which is exactly what the operator used the
     pattern to prevent.
+
+    A connector can add other fields through
+    :meth:`~auto_ontology.connectors.base.SQLDatabase.ingest_scope_terms`;
+    Oracle adds the connecting user when there is no allowlist.
+
+    The allowlist is read the way the connector receives it, blank names
+    dropped, so ``[" "]`` is no allowlist here either.
     """
-    schemas = sorted(str(schema) for schema in (connection.get("schemas") or []))
-    return schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
+    schemas = sorted(schema_filter(connection) or [])
+    scope = schemas + [f"{key}={str(connection.get(key) or '')}" for key in FILTER_KEYS]
+    # Read the type the way ``build_connection_string`` does: the create path
+    # stores it as sent, so ``"Oracle"`` is a valid Oracle connection too.
+    connector_class = CONNECTOR_REGISTRY.get(
+        str(connection.get("type") or "").strip().lower()
+    )
+    if connector_class is not None:
+        scope += connector_class.ingest_scope_terms(connection, schemas)
+    return scope
 
 
 def _refresh_connection_caches() -> None:
@@ -157,7 +202,13 @@ def test_connection(
             raise LookupError(f"No connection found for database {replacing!r}")
         if database_name != replacing:
             raise ValueError("A connection's database name cannot be changed")
-        connection = _with_stored_secrets(connection, stored)
+        stored_type = str(stored.get("type") or "").strip()
+        incoming_type = str(connection.get("type") or "").strip()
+        if incoming_type and stored_type and incoming_type != stored_type:
+            raise ValueError("A connection's type cannot be changed")
+        connection = _with_stored_secrets(
+            {**connection, "type": stored_type or incoming_type}, stored
+        )
 
     requested_schema = str(connection.get("schema") or "").strip()
 
@@ -189,6 +240,12 @@ def test_connection(
         connector.close()
 
 
+def _validate_required_fields(connection: dict[str, Any]) -> None:
+    """Reject invalid Fabric settings before they can break the registry load."""
+    if str(connection.get("type") or "").strip().lower() == "fabric":
+        build_connection_string(connection)
+
+
 def create_connection(
     *,
     connection: dict[str, Any],
@@ -207,6 +264,7 @@ def create_connection(
     # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
     # a pattern that can never be honoured.
     from_connection(connection)
+    _validate_required_fields(connection)
 
     if _database_already_connected(database_name):
         raise ValueError(f"A connection for database {database_name!r} already exists")
@@ -269,6 +327,7 @@ def update_connection(
         },
         stored,
     )
+    _validate_required_fields(updated)
 
     if is_vault_configured():
         write_secret(database_name, updated)

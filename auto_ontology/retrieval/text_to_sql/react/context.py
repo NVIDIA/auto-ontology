@@ -13,10 +13,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import date
+from typing import TYPE_CHECKING, Any
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Citations, Reference
+
+if TYPE_CHECKING:
+    from auto_ontology.retrieval.text_to_sql.react.loop import Submission
 
 
 @dataclass(frozen=True)
@@ -29,6 +34,29 @@ class SqlRun:
     sql: str
     connector: SQLDatabase
     frame: Any
+
+
+class SubmitStatus:
+    """What the caller's grader made of a submission; see :class:`SubmitOutcome`."""
+
+    PASSED = "passed"
+    PHASE1_PASSED = "phase1_passed"
+    FAILED = "failed"
+    UNAFFORDABLE = "unaffordable"
+
+
+@dataclass(frozen=True)
+class SubmitOutcome:
+    """The reply of a caller that grades each submission itself.
+
+    ``PASSED`` and ``UNAFFORDABLE`` end the episode. ``FAILED`` hands
+    *message* back to the model to fix the query. ``PHASE1_PASSED`` starts the
+    next question in the same conversation: *follow_up* is that question.
+    """
+
+    status: str
+    message: str = ""
+    follow_up: str = ""
 
 
 @dataclass
@@ -94,14 +122,47 @@ class ToolContext:
     ``ask_user`` is for callers whose user can be asked, such as a benchmark's
     simulated user: it takes the model's question and returns the user's reply.
     The episode offers the ``ask_user`` tool only when it is set and
-    ``TEXT_TO_SQL_REACT_ASK_USER`` is on, and only in a ``sql`` episode.
+    ``TEXT_TO_SQL_REACT_ASK_USER`` is on or ``submit_sql`` is set, and only in
+    a ``sql`` episode.
     ``answered_questions`` holds the questions the user replied to; asking one
     again is refused, while a question whose call failed can be asked again.
+    ``can_ask`` is for a caller that charges for asking: False once the next
+    question could not be paid for, which takes ``ask_user`` off the tools.
+
+    ``information_lookup`` offers ``retrieve(purpose="information")`` as a view
+    only, unlike ``information_answers``: ``submit`` still needs SQL.
+    ``knowledge`` is a caller's own reference text, searched by
+    ``retrieve(purpose="knowledge")``: it takes the query and returns what it
+    found, and ``None`` means there is none.
+
+    ``submit_sql`` is for a caller that grades every submission itself, such as
+    a benchmark's checker. A submission the local checks accept is sent to it,
+    with the result it got, and its :class:`SubmitOutcome` decides whether the episode ends, fixes the
+    query, or goes on to a follow-up question. ``max_tool_calls`` overrides
+    :func:`config.max_tool_calls` for such an episode, which spans several
+    attempts and is bounded by the caller's budget rather than by the count.
+    ``graded_wrong`` holds the queries the grader failed for the current
+    question; ``follow_ups`` counts the follow-up questions started.
+    ``ask_before_resubmit`` is set by a wrong grade and cleared by the user's
+    next answer: while it is set and a question can still be paid for, a new
+    submission is refused without grading, so a wrong grade sends the model to
+    the user rather than to the next guess. ``submit_refusal`` is the caller's
+    own reason not to grade a submission yet, such as a budget it wants spent
+    on questions first; ``None`` from it, or no hook, grades the submission.
+    ``precision_asked`` records a question about rounding or decimals for the
+    current question, and ``precision_checked`` that a submission returning
+    an average or a ratio was sent back once to ask one (:mod:`.precision`).
 
     ``empty_result_checked`` holds the queries ``submit`` held back once for
     an empty result to check their filters, with the connector and result; the
     same query is accepted next, with that result on the same connector, and a
-    query on the last answer attempt is accepted without checking.
+    query on the last answer attempt is accepted without checking. A query sent
+    back as a snapshot keeps its result there too.
+
+    ``saw_empty_source_probe`` records when an exploratory read of a table finds
+    nothing, so a final query that returns the finding as a constant is sent
+    back (:mod:`.replayable`); ``snapshot_checked`` holds the queries sent back
+    once for it.
 
     ``fanout_refused`` holds the SQL texts ``submit`` refused once for a join
     that repeats an aggregate's rows; the same text is accepted the second time,
@@ -131,6 +192,24 @@ class ToolContext:
     is measured from. ``unread_refused`` holds the citations ``submit`` refused
     for naming turns that were not read -- empty until it does, which is at
     most once an episode, and only under :func:`config.citations_read_first`.
+
+    ``recorded_cutoff`` is the limit the user put on when the evidence was
+    recorded, as the first conversation search stated it. It holds for the
+    rest of the episode: a later search that leaves it out is still limited,
+    and one stating a different day is refused, because the question named one
+    limit and a second can only be a misreading of it. ``recorded_anchors`` and
+    ``recorded_bounds`` are the memory's stored dates and the latest day each
+    turn can have been said on, read once when the cutoff is accepted: the
+    dates do not change within an episode, and every search, read and
+    citation check under the cutoff judges turns by them.
+    ``cutoff_admits_nothing`` is the error for a cutoff that leaves no turn of
+    the memory, empty otherwise: such a cutoff is kept, searches without a
+    date repeat the error, and only while it is set may a restated date
+    replace the cutoff. ``cutoff_refused``
+    holds the citations ``submit`` refused once for naming turns outside it.
+    ``note_within_cutoff`` is whether a note was shown while the cutoff held:
+    one shown before it was stated may carry later turns, and ``note`` names
+    no turn the check could place.
     """
 
     connectors: list[SQLDatabase]
@@ -164,7 +243,20 @@ class ToolContext:
     shown_analyses: dict[str, dict[str, str]] = field(default_factory=dict)
     cost_status: Callable[[], str | None] | None = None
     can_run_queries: Callable[[], bool] | None = None
+    incompatible_reviewed_sql: Callable[[str, str], list[str]] | None = None
+    reviewed_sql_checks: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     ask_user: Callable[[str], str] | None = None
+    can_ask: Callable[[], bool] | None = None
+    information_lookup: bool = False
+    knowledge: Callable[[str], str] | None = None
+    submit_sql: Callable[[Submission], SubmitOutcome] | None = None
+    max_tool_calls: int | None = None
+    graded_wrong: set[str] = field(default_factory=set)
+    ask_before_resubmit: bool = False
+    submit_refusal: Callable[[], str | None] | None = None
+    precision_asked: bool = False
+    precision_checked: bool = False
+    follow_ups: int = 0
     answered_questions: set[str] = field(default_factory=set)
     empty_result_checked: dict[str, Any] = field(default_factory=dict)
     last_answer_attempt: bool = False
@@ -172,12 +264,20 @@ class ToolContext:
     last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
+    saw_empty_source_probe: bool = False
+    snapshot_checked: set[str] = field(default_factory=set)
     value_anchors_shown: bool = False
     shown: set[Reference] = field(default_factory=set)
     received: set[Reference] = field(default_factory=set)
     noted: set[Reference] = field(default_factory=set)
     citations: Citations | None = None
     unread_refused: tuple[str, ...] = ()
+    recorded_cutoff: RecordedCutoff | None = None
+    recorded_anchors: dict[tuple[str, int], str | None] = field(default_factory=dict)
+    recorded_bounds: dict[tuple[str, int], date | None] = field(default_factory=dict)
+    cutoff_admits_nothing: str = ""
+    cutoff_refused: tuple[str, ...] = ()
+    note_within_cutoff: bool = False
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

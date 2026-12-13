@@ -186,6 +186,91 @@ def test_a_column_without_a_type_is_kept() -> None:
     ]
 
 
+def test_a_table_description_with_a_comma_is_read_whole() -> None:
+    description = "Orders placed by customers, including returns"
+    text = build_table_text(
+        table_name="orders",
+        table_description=description,
+        columns=[{"column_name": "id", "data_type": "int"}],
+        schema_name="s",
+        database_name="db",
+    )
+
+    normalized = relevant_tables._normalize_table_to_relevant_shape(
+        {"id": "table-1", "label": Labels.TABLE, "text": text}
+    )
+
+    assert normalized["description"] == description
+    assert normalized["columns"] == [{"name": "id", "data_type": "int"}]
+
+
+def test_a_description_without_columns_is_read_to_the_end() -> None:
+    text = "table_name: orders, table_description: Orders, including returns"
+
+    normalized = relevant_tables._normalize_table_to_relevant_shape(
+        {"id": "table-1", "label": Labels.TABLE, "text": text}
+    )
+
+    assert normalized["description"] == "Orders, including returns"
+
+
+def test_a_multiline_description_keeps_every_column() -> None:
+    text = build_table_text(
+        table_name="orders",
+        table_description="Orders.\nOne row per order.",
+        columns=[
+            {
+                "column_name": "id",
+                "data_type": "int",
+                "description": "Primary key.\nAssigned by the app.",
+            },
+            {"column_name": "status", "data_type": "text"},
+        ],
+        schema_name="s",
+        database_name="db",
+    )
+
+    normalized = relevant_tables._normalize_table_to_relevant_shape(
+        {"id": "table-1", "label": Labels.TABLE, "text": text}
+    )
+
+    assert normalized["description"] == "Orders.\nOne row per order."
+    assert normalized["columns"] == [
+        {
+            "name": "id",
+            "data_type": "int",
+            "description": "Primary key.\nAssigned by the app.",
+        },
+        {"name": "status", "data_type": "text"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Historical columns:\n{name: legacy_id, data_type: int}\nNo longer present.",
+        "Historical, columns:\n{name: legacy_id, data_type: int}\nNo longer present.",
+    ],
+)
+def test_columns_in_the_description_are_not_read_as_the_table_columns(
+    description: str,
+) -> None:
+    text = build_table_text(
+        table_name="orders",
+        table_description=description,
+        columns=[{"column_name": "id", "data_type": "int"}],
+        schema_name="s",
+        database_name="db",
+    )
+
+    normalized = relevant_tables._normalize_table_to_relevant_shape(
+        {"id": "table-1", "label": Labels.TABLE, "text": text}
+    )
+
+    assert normalized["description"] == description
+    assert normalized["columns"] == [{"name": "id", "data_type": "int"}]
+
+
 def test_every_column_the_table_text_writes_is_read_back() -> None:
     columns = [
         {"column_name": "order_id", "data_type": "NUMBER(38,0)", "description": "Key"},
