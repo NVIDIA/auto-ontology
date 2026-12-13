@@ -14,6 +14,7 @@ no rows are ever read.
 from __future__ import annotations
 
 import os
+import threading
 import uuid
 
 import pytest
@@ -269,6 +270,39 @@ def test_a_failed_save_restores_the_detached_sql_link(world) -> None:
             raise RuntimeError("audit write failed")
 
     assert ca.fetch_custom_analyses_with_sql([analysis])[0]["sql"] == "SELECT 1"
+
+
+def test_a_second_save_waits_for_the_first_to_finish(world) -> None:
+    """Two saves of one analysis serialize on its row lock."""
+    analysis = world.analysis("revenue", sql="SELECT 1")
+    first_holds_lock = threading.Event()
+    release_first = threading.Event()
+    second_done = threading.Event()
+
+    def first() -> None:
+        with write_transaction():
+            ca.detach_existing_sql_edges(analysis)
+            first_holds_lock.set()
+            release_first.wait(timeout=10)
+
+    def second() -> None:
+        with write_transaction():
+            ca.detach_existing_sql_edges(analysis)
+        second_done.set()
+
+    t1 = threading.Thread(target=first)
+    t2 = threading.Thread(target=second)
+    t1.start()
+    assert first_holds_lock.wait(timeout=10)
+    t2.start()
+    try:
+        # The second save is parked on the row lock while the first is open.
+        assert not second_done.wait(timeout=1)
+    finally:
+        release_first.set()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+    assert second_done.is_set()
 
 
 def test_delete_removes_the_analysis_and_its_statement(world) -> None:
