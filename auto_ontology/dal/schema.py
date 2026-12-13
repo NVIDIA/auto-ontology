@@ -1070,6 +1070,9 @@ custom_analysis = Table(
     Column("name", Text, nullable=False, unique=True),
     Column("description", Text, nullable=True),
     _imported_id(),
+    # Whoever created the analysis owns it; the page filters and sorts on these.
+    _owner_id(),
+    *_edited(),
 )
 
 # HAS_SQL: CustomAnalysis -> Sql.
@@ -1100,6 +1103,8 @@ pql_analysis = Table(
     Column("description", Text, nullable=True),
     Column("pql", Text, nullable=True),
     _imported_id(),
+    _owner_id(),
+    *_edited(),
 )
 
 # Declared in auto_ontology/semantic/constants.py and referenced by reset.py's

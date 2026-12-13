@@ -133,7 +133,7 @@ export const CatalogToolbar = ({
 		<div
 			ref={ref}
 			// -mb-5 cancels the page's gap beneath it, so the cards start right under the line.
-			className={`sticky top-0 z-10 -mx-10 -mt-8 -mb-5 flex items-center gap-3 border-b bg-surface-system px-10 pt-8 pb-5 ${scrolled ? 'border-divider' : 'border-transparent'}`}
+			className={`sticky top-0 z-10 -mx-10 -mt-8 -mb-5 flex items-center gap-2 border-b bg-surface-system px-10 pt-8 pb-5 ${scrolled ? 'border-divider' : 'border-transparent'}`}
 		>
 			<InputsSearch
 				value={query}

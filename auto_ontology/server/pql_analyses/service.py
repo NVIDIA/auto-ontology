@@ -16,6 +16,12 @@ import logging
 import uuid
 from typing import Any
 
+from auto_ontology.dal import schema as tables
+from auto_ontology.dal.analysis_audit import (
+    fetch_audit,
+    record_created,
+    record_edited,
+)
 from auto_ontology.dal.pql_analyses import (
     PqlAnalysisNameConflict,
     PqlAnalysisPqlConflict,
@@ -57,6 +63,8 @@ def create_pql_analysis(
     name: str,
     description: str,
     pql: str,
+    *,
+    created_by: str | None = None,
 ) -> dict[str, Any]:
     """Create a fresh ``PqlAnalysis`` and embed it.
 
@@ -80,9 +88,16 @@ def create_pql_analysis(
 
     analysis_id = str(uuid.uuid4())
     upsert_pql_analysis_node(analysis_id, name, description, pql)
+    record_created(tables.pql_analysis, analysis_id, created_by)
     _embed(analysis_id)
 
-    return {"id": analysis_id, "name": name, "description": description, "pql": pql}
+    return {
+        "id": analysis_id,
+        "name": name,
+        "description": description,
+        "pql": pql,
+        **fetch_audit(tables.pql_analysis, analysis_id),
+    }
 
 
 def update_pql_analysis(
@@ -90,6 +105,8 @@ def update_pql_analysis(
     name: str,
     description: str,
     pql: str,
+    *,
+    modified_by: str | None = None,
 ) -> dict[str, Any] | None:
     """Replace name/description/pql of an existing ``PqlAnalysis`` by id.
 
@@ -114,13 +131,20 @@ def update_pql_analysis(
         )
 
     upsert_pql_analysis_node(analysis_id, name, description, pql)
+    record_edited(tables.pql_analysis, analysis_id, modified_by)
 
     from auto_ontology.vdb import get_semantic_vdb
 
     get_semantic_vdb().delete_by_id(analysis_id)
     _embed(analysis_id)
 
-    return {"id": analysis_id, "name": name, "description": description, "pql": pql}
+    return {
+        "id": analysis_id,
+        "name": name,
+        "description": description,
+        "pql": pql,
+        **fetch_audit(tables.pql_analysis, analysis_id),
+    }
 
 
 def delete_pql_analysis(analysis_id: str) -> dict[str, str] | None:

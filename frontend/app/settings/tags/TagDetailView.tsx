@@ -491,7 +491,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 						)}
 					</div>
 
-					<div className="flex items-center gap-3">
+					<div className="flex items-center gap-2">
 						<InputsSearch
 							value={query}
 							onChange={setQuery}

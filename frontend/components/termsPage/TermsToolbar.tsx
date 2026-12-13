@@ -47,7 +47,7 @@ export const TermsToolbar = ({
 }: TermsToolbarProps) => {
 	const isCard = viewMode === TermsViewMode.Card;
 	return (
-		<div className="mb-5 flex items-center gap-3">
+		<div className="mb-5 flex items-center gap-2">
 			<InputsSearch
 				value={searchQuery}
 				onChange={onSearchChange}

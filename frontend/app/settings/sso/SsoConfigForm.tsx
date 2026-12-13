@@ -13,6 +13,7 @@ import { TextVariant } from '@/enums/text';
 import { useState } from 'react';
 import { authApi, type SsoProvider } from '@/api/auth';
 import { Button } from '@/common/Button';
+import { ConfirmModal } from '@/common/modal';
 import { Icon, IconName } from '@/common/icons';
 import { Size, ButtonTheme } from '@/enums/button';
 import { ToastVariant } from '@/enums/toast';
@@ -35,6 +36,9 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 	const [message, setMessage] = useState<string | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 	const [deletingId, setDeletingId] = useState<string | null>(null);
+	// The provider whose delete is awaiting confirmation, and why a confirmed delete failed.
+	const [confirmingId, setConfirmingId] = useState<string | null>(null);
+	const [deleteError, setDeleteError] = useState<string | null>(null);
 	const [editMode, setEditMode] = useState(false);
 
 	const handleSubmit = async (event: React.FormEvent) => {
@@ -78,28 +82,22 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 	};
 
 	const handleDelete = async (id: string) => {
-		if (
-			!window.confirm(
-				`Delete SSO provider "${id}"? Users will no longer be able to sign in with it.`,
-			)
-		) {
-			return;
-		}
-
 		setError(null);
 		setMessage(null);
+		setDeleteError(null);
 		setDeletingId(id);
 
 		const result = await authApi.deleteProvider(id);
 
 		if (result.error) {
-			setError(result.error.message ?? 'Failed to delete the SSO provider.');
+			setDeleteError(result.error.message ?? 'Failed to delete the SSO provider.');
 			setDeletingId(null);
 			return;
 		}
 
 		setMessage(`SSO provider "${id}" deleted.`);
 		setDeletingId(null);
+		setConfirmingId(null);
 		setProviders(await authApi.listProviders());
 	};
 
@@ -161,7 +159,10 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 										theme={ButtonTheme.DangerSubtle}
 										size={Size.REGULAR}
 										type="button"
-										onClick={() => handleDelete(provider.provider_id)}
+										onClick={() => {
+											setDeleteError(null);
+											setConfirmingId(provider.provider_id);
+										}}
 										disabled={deletingId === provider.provider_id}
 									>
 										{deletingId === provider.provider_id
@@ -265,6 +266,22 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 				</SettingsSection>
 			</div>
 
+			<ConfirmModal
+				open={confirmingId !== null}
+				onCancel={() => {
+					if (deletingId === null) setConfirmingId(null);
+				}}
+				onConfirm={() => (confirmingId === null ? undefined : handleDelete(confirmingId))}
+				title="Delete SSO Provider"
+				message={
+					<>
+						Are you sure you want to delete <strong>{confirmingId}</strong>? Users will
+						no longer be able to sign in with it. This action cannot be undone.
+					</>
+				}
+				confirming={deletingId !== null}
+				error={deleteError}
+			/>
 			<Toast
 				open={error !== null}
 				message={error ?? ''}

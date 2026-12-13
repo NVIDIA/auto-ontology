@@ -468,7 +468,7 @@ const TagsList = () => {
 					    through a reload, which empties the rows for a moment: unmounting
 					    the sort menu then would close it mid-choice. */}
 							{hasLoaded && (tags.length > 0 || searching || loading) ? (
-								<div className="flex items-center gap-3">
+								<div className="flex items-center gap-2">
 									<InputsSearch
 										value={query}
 										onChange={setQuery}

@@ -251,7 +251,7 @@ export default function RulesSettingsPage() {
 					    no way to clear the query and get the rules back. */}
 										{hasLoaded &&
 										(rules.length > 0 || debouncedQuery !== '') ? (
-											<div className="flex items-center gap-3">
+											<div className="flex items-center gap-2">
 												<InputsSearch
 													value={query}
 													onChange={setQuery}

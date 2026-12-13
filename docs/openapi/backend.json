@@ -962,6 +962,29 @@
         "additionalProperties": true,
         "description": "A verified SQL example, joined with the text of its ``Sql`` node.",
         "properties": {
+          "created": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
           "description": {
             "anyOf": [
               {
@@ -977,6 +1000,29 @@
             "title": "Id",
             "type": "string"
           },
+          "modified": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified"
+          },
+          "modified_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified By"
+          },
           "name": {
             "anyOf": [
               {
@@ -987,6 +1033,17 @@
               }
             ],
             "title": "Name"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "sql": {
             "anyOf": [
@@ -3407,6 +3464,29 @@
         "additionalProperties": true,
         "description": "A verified PQL few-shot. The PQL text is a property, not a child node.",
         "properties": {
+          "created": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
           "description": {
             "anyOf": [
               {
@@ -3422,6 +3502,29 @@
             "title": "Id",
             "type": "string"
           },
+          "modified": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified"
+          },
+          "modified_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified By"
+          },
           "name": {
             "anyOf": [
               {
@@ -3432,6 +3535,17 @@
               }
             ],
             "title": "Name"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "pql": {
             "anyOf": [
@@ -7019,7 +7133,7 @@
     },
     "/api/custom-analyses": {
       "get": {
-        "description": "CustomAnalysis nodes joined with their HAS_SQL neighbour.\n\n*query*, when given, keeps the analyses whose name contains it\n(case-insensitive).\n\nAnalyses come back ordered by name, and *skip*/*limit* select one page of\nthat order; ``total`` counts every match, so a caller knows when to stop\nasking. Omitting *limit* returns every matching analysis.",
+        "description": "CustomAnalysis nodes joined with their HAS_SQL neighbour.\n\n*query*, when given, keeps the analyses whose name contains it\n(case-insensitive).\n\n*filter_owner_ids* keeps the analyses owned by any of the ids. Analyses come\nback ordered by *sort_by* (name by default, reversed with *descending*), and\n*skip*/*limit* select one page of that order; ``total`` counts every match, so a caller knows when to stop\nasking. Omitting *limit* returns every matching analysis.",
         "operationId": "list_custom_analyses_api_custom_analyses_get",
         "parameters": [
           {
@@ -7038,6 +7152,72 @@
               ],
               "description": "Case-insensitive substring filter on the analysis name.",
               "title": "Query"
+            }
+          },
+          {
+            "description": "What to order the analyses by. Ties fall back to name, then id.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "name",
+              "description": "What to order the analyses by. Ties fall back to name, then id.",
+              "enum": [
+                "name",
+                "created",
+                "modified",
+                "created_by"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reverse the order.",
+            "in": "query",
+            "name": "descending",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Reverse the order.",
+              "title": "Descending",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Comma-separated user or group ids, already ordered by name: what ``sort_by=created_by`` orders by.",
+            "in": "query",
+            "name": "creator_order",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user or group ids, already ordered by name: what ``sort_by=created_by`` orders by.",
+              "title": "Creator Order"
+            }
+          },
+          {
+            "description": "Comma-separated user or group ids: only analyses owned by any of them.",
+            "in": "query",
+            "name": "filter_owner_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user or group ids: only analyses owned by any of them.",
+              "title": "Filter Owner Ids"
             }
           },
           {
@@ -8391,7 +8571,7 @@
     },
     "/api/pql-analyses": {
       "get": {
-        "description": "PqlAnalysis nodes ``{id, name, description, pql}``.\n\n*query*, ``skip`` and ``limit`` behave as they do on ``/custom-analyses``:\na name filter over a page of the name order, with ``total`` counting\nevery match rather than the rows on this page.",
+        "description": "PqlAnalysis nodes ``{id, name, description, pql}``.\n\n*query*, *sort_by*, *descending*, *filter_owner_ids*, ``skip`` and ``limit``\nbehave as they do on ``/custom-analyses``: a filter over a page of the\nchosen order, with ``total`` counting every match rather than the rows on\nthis page.",
         "operationId": "list_pql_analyses_api_pql_analyses_get",
         "parameters": [
           {
@@ -8410,6 +8590,72 @@
               ],
               "description": "Case-insensitive substring filter on the analysis name.",
               "title": "Query"
+            }
+          },
+          {
+            "description": "What to order the analyses by. Ties fall back to name, then id.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "name",
+              "description": "What to order the analyses by. Ties fall back to name, then id.",
+              "enum": [
+                "name",
+                "created",
+                "modified",
+                "created_by"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reverse the order.",
+            "in": "query",
+            "name": "descending",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Reverse the order.",
+              "title": "Descending",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Comma-separated user or group ids, already ordered by name: what ``sort_by=created_by`` orders by.",
+            "in": "query",
+            "name": "creator_order",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user or group ids, already ordered by name: what ``sort_by=created_by`` orders by.",
+              "title": "Creator Order"
+            }
+          },
+          {
+            "description": "Comma-separated user or group ids: only analyses owned by any of them.",
+            "in": "query",
+            "name": "filter_owner_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user or group ids: only analyses owned by any of them.",
+              "title": "Filter Owner Ids"
             }
           },
           {

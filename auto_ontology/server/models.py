@@ -695,6 +695,11 @@ class CustomAnalysis(ApiModel):
     name: str | None = None
     description: str | None = None
     sql: str | None = None
+    owner_id: str | None = None
+    created: datetime | None = None
+    modified: datetime | None = None
+    created_by: str | None = None
+    modified_by: str | None = None
 
 
 class SqlValidationResult(ApiModel):
@@ -711,6 +716,11 @@ class PqlAnalysis(ApiModel):
     name: str | None = None
     description: str | None = None
     pql: str | None = None
+    owner_id: str | None = None
+    created: datetime | None = None
+    modified: datetime | None = None
+    created_by: str | None = None
+    modified_by: str | None = None
 
 
 # ---------------------------------------------------------------------------

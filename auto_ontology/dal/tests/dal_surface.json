@@ -1,4 +1,12 @@
 {
+  "analysis_audit": {
+    "analysis_order": "(table: 'Table', sort_by: 'str', descending: 'bool', creator_order: 'list[str] | None' = None) -> 'list'",
+    "audit_columns": "(table: 'Table') -> 'list'",
+    "fetch_audit": "(table: 'Table', analysis_id: 'str') -> 'dict[str, Any]'",
+    "owner_matching": "(table: 'Table', owner_ids: 'list[str] | None') -> 'list'",
+    "record_created": "(table: 'Table', analysis_id: 'str', created_by: 'str | None') -> 'None'",
+    "record_edited": "(table: 'Table', analysis_id: 'str', modified_by: 'str | None') -> 'None'"
+  },
   "attributes": {
     "column_participates_in_semantic_fk": "(col_id: 'str') -> 'bool'",
     "delete_column_attributes": "(column_id: 'str', attribute_ids: 'list[str]') -> 'list[str]'",
@@ -40,7 +48,7 @@
     "CustomAnalysisNameConflict": "class(Exception)",
     "CustomAnalysisSqlConflict": "class(Exception)",
     "CustomAnalysisSqlError": "class(SqlParseError)",
-    "count_custom_analyses": "(zone_ids: 'list[str] | None' = None, *, search: 'str | None' = None) -> 'int'",
+    "count_custom_analyses": "(zone_ids: 'list[str] | None' = None, *, search: 'str | None' = None, owner_ids: 'list[str] | None' = None) -> 'int'",
     "custom_analysis_exists": "(database_name: 'str | None' = None) -> 'bool'",
     "delete_custom_analysis_node": "(analysis_id: 'str') -> 'None'",
     "detach_existing_sql_edges": "(analysis_id: 'str') -> 'None'",
@@ -52,7 +60,7 @@
     "find_analysis_by_name": "(name: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "find_analysis_by_sql": "(sql: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "get_custom_analysis_by_id": "(analysis_id: 'str') -> 'str | None'",
-    "list_custom_analyses": "(zone_ids: 'list[str] | None' = None, *, search: 'str | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'"
+    "list_custom_analyses": "(zone_ids: 'list[str] | None' = None, *, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, creator_order: 'list[str] | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'"
   },
   "datasources": {
     "apply_metadata_batch": "(database_name: 'str', table_rows: 'list[dict]', column_rows: 'list[dict]', *, certify: 'bool' = False) -> 'None'",
@@ -151,14 +159,14 @@
   "pql_analyses": {
     "PqlAnalysisNameConflict": "class(Exception)",
     "PqlAnalysisPqlConflict": "class(Exception)",
-    "count_pql_analyses": "(*, search: 'str | None' = None) -> 'int'",
+    "count_pql_analyses": "(*, search: 'str | None' = None, owner_ids: 'list[str] | None' = None) -> 'int'",
     "delete_pql_analysis_node": "(analysis_id: 'str') -> 'None'",
     "embed_pql_analyses": "(embed_params: \"'EmbedParams'\", vdb: \"'PostgresVDB'\", analysis_id: 'str | None' = None, database_name: 'str | None' = None) -> 'None'",
     "fetch_pql_analyses_by_ids": "(analysis_ids: 'list[str]') -> 'dict[str, dict[str, str]]'",
     "find_pql_analysis_by_name": "(name: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "find_pql_analysis_by_pql": "(pql: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "get_pql_analysis_by_id": "(analysis_id: 'str') -> 'str | None'",
-    "list_pql_analyses": "(*, search: 'str | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "list_pql_analyses": "(*, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, creator_order: 'list[str] | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
     "upsert_pql_analysis_node": "(analysis_id: 'str', name: 'str', description: 'str', pql: 'str') -> 'None'"
   },
   "reset": {

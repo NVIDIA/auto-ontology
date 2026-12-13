@@ -262,7 +262,7 @@ export const AnalyticsView = () => {
 				<div
 					className={`sticky top-0 z-10 shrink-0 border-b bg-surface-system px-10 pt-6 ${scrolled ? 'border-divider' : 'border-transparent'}`}
 				>
-					<div className="mb-5 flex items-center gap-3">
+					<div className="mb-5 flex items-center gap-2">
 						<InputsSearch
 							value={searchQuery}
 							onChange={setSearchQuery}

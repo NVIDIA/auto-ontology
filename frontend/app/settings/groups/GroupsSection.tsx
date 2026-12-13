@@ -392,7 +392,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 									Groups
 								</Text>
 							</div>
-							<div className="flex items-center gap-3">
+							<div className="flex items-center gap-2">
 								<InputsSearch
 									value={query}
 									onChange={setQuery}
