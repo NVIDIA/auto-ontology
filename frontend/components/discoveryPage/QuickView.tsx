@@ -8,6 +8,7 @@ import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { tagPath } from '@/app/settings/tags/tags-path';
+import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { termsApi } from '@/api/terms';
 import { Button } from '@/common/Button';
 import { CertificationBadge } from '@/common/CertificationBadge';
@@ -56,6 +57,34 @@ const Card = ({
 		</h3>
 		<div className="px-3 py-2 text-sm text-body">{children}</div>
 	</section>
+);
+
+/** Opens a page in a new tab, as the panel's other links do. */
+const openInNewTab = (href: string): void => {
+	window.open(href, '_blank', 'noopener,noreferrer');
+};
+
+/** A titled card of clickable chips, for the Term's entities and related terms. */
+const ChipsCard = ({
+	icon,
+	title,
+	chips,
+}: {
+	icon: IconName;
+	title: string;
+	chips: { id: string; name: string; href: string }[];
+}) => (
+	<Card icon={icon} title={`${title} (${chips.length})`}>
+		{chips.length > 0 ? (
+			<div className="flex flex-wrap gap-2">
+				{chips.map((chip) => (
+					<Tag key={chip.id} label={chip.name} onClick={() => openInNewTab(chip.href)} />
+				))}
+			</div>
+		) : (
+			<p className="text-secondary">None</p>
+		)}
+	</Card>
 );
 
 const Person = ({ author }: { author: TagAuthor }) => {
@@ -229,6 +258,26 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps) => {
 						<p className="text-secondary">No tags</p>
 					)}
 				</Card>
+				<ChipsCard
+					icon={IconName.DataObjects}
+					title="Entities"
+					chips={(detail?.tables ?? []).map((table) => ({
+						id: table.id,
+						name: table.name,
+						href: catalogPathFromFocusId(
+							[table.db_id, table.schema_id, table.id].join('|'),
+						),
+					}))}
+				/>
+				<ChipsCard
+					icon={IconName.Connection}
+					title="Related Terms"
+					chips={(detail?.related_terms ?? []).map((related) => ({
+						id: related.id,
+						name: related.name,
+						href: `/terms?focus=${encodeURIComponent(related.id)}`,
+					}))}
+				/>
 				<Activity
 					icon={IconName.User}
 					title="Created by"
