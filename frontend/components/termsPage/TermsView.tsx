@@ -1423,6 +1423,18 @@ export const TermsView = () => {
 	const focusedColAttr =
 		colAttrId != null ? (columnAttrs.find((attr) => attr.id === colAttrId) ?? null) : null;
 
+	// An attribute page goes back up to its term; a term page goes back to the list.
+	const attrBack = {
+		href: focusId != null ? `/terms?focus=${encodeURIComponent(focusId)}` : '/terms',
+		label:
+			focusId != null
+				? (focusedTerm?.name ??
+					focusedSqlAttr?.term_name ??
+					focusedColAttr?.term_name ??
+					'Term')
+				: 'Glossary',
+	};
+
 	useBreadcrumbTrail(
 		termFocusTrail({
 			focusId,
@@ -1558,6 +1570,7 @@ export const TermsView = () => {
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						catalogStyle
+						back={attrBack}
 						key={sqlAttrId}
 						dataId={sqlAttrId}
 						getSinglePage={getSqlAttributeSinglePage}
@@ -1696,6 +1709,7 @@ export const TermsView = () => {
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						catalogStyle
+						back={attrBack}
 						key={colAttrId}
 						dataId={colAttrId}
 						getSinglePage={getColumnAttributeSinglePage}
@@ -1755,6 +1769,7 @@ export const TermsView = () => {
 				<main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 					<SinglePageView
 						catalogStyle
+						back={{ href: '/terms', label: 'Glossary' }}
 						key={focusId}
 						dataId={focusId}
 						getSinglePage={getSinglePage}

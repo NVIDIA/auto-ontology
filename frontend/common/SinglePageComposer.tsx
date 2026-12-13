@@ -15,7 +15,9 @@ import {
 	type ReactNode,
 } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { TOOLBAR_BUTTON } from '@/common/SortMenu';
 import { Spinner } from '@/common/Spinner';
 import type { Breadcrumb } from '@/types/breadcrumbs';
 import { ComposerColumnType, ComposerSectionKind } from '@/enums/datasources';
@@ -186,6 +188,8 @@ export type SinglePageComposerProps = {
 	 * grey canvas with compact cards, each with a ruled title row.
 	 */
 	catalogStyle?: boolean;
+	/** Adds the bordered back button ahead of the title, as on a tag's page. */
+	back?: { href: string; label: string };
 };
 
 /** The design's catalog card: a 32px title row over a 1px rule, then the body. */
@@ -1530,6 +1534,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 			hideEditToolbar = false,
 			headerActions,
 			catalogStyle = false,
+			back,
 		} = props;
 		const router = useRouter();
 
@@ -1910,6 +1915,17 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 		// title shrinks to its text to keep the two together.
 		const titleBlock = (
 			<div className="flex min-w-0 flex-1 items-center gap-2">
+				{back != null ? (
+					<Hint text={`Go back to ${back.label}`}>
+						<Link
+							href={back.href}
+							aria-label={`Go back to ${back.label}`}
+							className={`inline-flex shrink-0 items-center justify-center transition-colors ${TOOLBAR_BUTTON}`}
+						>
+							<Icon name={IconName.ChevronDoubleLeft} className="h-6 w-6" />
+						</Link>
+					</Hint>
+				) : null}
 				{headerIcon ? (
 					<Icon name={headerIcon} className="h-6 w-6 shrink-0 text-body" />
 				) : null}
