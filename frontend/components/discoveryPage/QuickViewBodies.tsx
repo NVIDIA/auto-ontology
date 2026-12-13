@@ -41,6 +41,8 @@ const unwrap = <T,>(res: { error?: unknown; data?: T }): T | null =>
 	res.error || res.data == null ? null : res.data;
 
 const STALE = 60_000;
+/** Largest `limit` the backend accepts on the columns route. */
+const COLUMN_PAGE_SIZE = 100;
 
 const termHref = (id: string) => `/terms?focus=${encodeURIComponent(id)}`;
 
@@ -333,13 +335,23 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 
 /** A column: its description, type, tags, and the attribute it carries. Found among its table's columns. */
 export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
-	const tableId = crumbOf(item, 'Table')?.id ?? null;
+	const tableId = crumbOf(item, 'Table')?.id ?? item.parent_id ?? null;
 	const column = useQuery({
 		queryKey: ['quick-view', 'column', item.id] as const,
 		queryFn: async () => {
 			if (tableId == null) return null;
-			const res = await datasources.getColumnsForTable(tableId, { limit: 500 });
-			return res.data?.find((row) => row.id === item.id) ?? null;
+			// The columns route caps `limit` at COLUMN_PAGE_SIZE, so page until the column turns up.
+			for (let skip = 0; ; skip += COLUMN_PAGE_SIZE) {
+				const res = await datasources.getColumnsForTable(tableId, {
+					skip,
+					limit: COLUMN_PAGE_SIZE,
+				});
+				const rows = res.data ?? [];
+				const found = rows.find((row) => row.id === item.id);
+				if (found != null) return found;
+				if (rows.length < COLUMN_PAGE_SIZE || skip + rows.length >= (res.total ?? 0))
+					return null;
+			}
 		},
 		enabled: tableId != null,
 		staleTime: STALE,
