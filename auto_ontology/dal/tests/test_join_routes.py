@@ -282,3 +282,37 @@ def test_a_failed_shared_context_read_falls_back_per_route(
     want = [a.find_join_path(*pair) for pair in pairs]
     assert all(want) and all(hop["source_table"] for hops in want for hop in hops)
     assert a.find_join_paths(pairs) == want
+
+
+@pytest.mark.parametrize("lookup", ["contexts", "columns"])
+def test_a_large_batch_stays_under_the_bind_parameter_limit(
+    monkeypatch: pytest.MonkeyPatch, lookup: str
+) -> None:
+    """Review of #1042: PostgreSQL refuses a statement with more than 65,535
+    bind parameters, and ``fetch_col_table_contexts`` swallows the error, so a
+    batch of 40,000 pairs got no routes. The ids are looked up in chunks."""
+    from sqlalchemy.dialects import postgresql
+
+    from auto_ontology.dal import datasources
+
+    seen: list[str] = []
+
+    class Limited:
+        def query_read(self, statement: Any, parameters: dict | None = None):
+            compiled = statement.compile(
+                dialect=postgresql.dialect(),
+                compile_kwargs={"render_postcompile": True},
+            )
+            if len(compiled.params) > 65_535:
+                raise RuntimeError("the number of bind parameters exceeds 65535")
+            seen.extend(v for v in compiled.params.values() if isinstance(v, str))
+            return []
+
+    monkeypatch.setattr(datasources, "store", lambda: Limited())
+    monkeypatch.setattr(a, "store", lambda: Limited())
+    ids = [f"col{i}" for i in range(80_000)]
+    if lookup == "contexts":
+        datasources.fetch_col_table_contexts(ids)
+    else:
+        a._join_columns(ids)
+    assert set(seen) == set(ids)

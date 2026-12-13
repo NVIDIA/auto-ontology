@@ -38,7 +38,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import review_status, with_review
-from auto_ontology.dal.datasources import fetch_col_table_contexts
+from auto_ontology.dal.datasources import MAX_BIND_IDS, fetch_col_table_contexts
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import CERTIFIED_STATUSES
 from auto_ontology.dal.tags import PII_TAG_NAME
@@ -1697,15 +1697,17 @@ def _join_columns(
     """
     if not node_ids:
         return {}, {}, set()
-    rows = store().query_read(
-        select(
-            s.catalog_column.c.id,
-            s.catalog_column.c.name,
-            s.catalog_column.c.data_type,
-            s.catalog_column.c.distinct_values,
-            s.catalog_column.c.sample_values,
-        ).where(s.catalog_column.c.id.in_(node_ids))
-    )
+    rows = []
+    for start in range(0, len(node_ids), MAX_BIND_IDS):
+        rows += store().query_read(
+            select(
+                s.catalog_column.c.id,
+                s.catalog_column.c.name,
+                s.catalog_column.c.data_type,
+                s.catalog_column.c.distinct_values,
+                s.catalog_column.c.sample_values,
+            ).where(s.catalog_column.c.id.in_(node_ids[start : start + MAX_BIND_IDS]))
+        )
     names = {r["id"]: r["name"] for r in rows}
     types = {r["id"]: r["data_type"] or "" for r in rows}
     padded = {
