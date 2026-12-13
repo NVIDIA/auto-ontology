@@ -7,6 +7,7 @@
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
+import { tagPath } from '@/app/settings/tags/tags-path';
 import { termsApi } from '@/api/terms';
 import { Button } from '@/common/Button';
 import { CertificationBadge } from '@/common/CertificationBadge';
@@ -211,7 +212,17 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps) => {
 					{tags.length > 0 ? (
 						<div className="flex flex-wrap gap-2">
 							{tags.map((tag) => (
-								<Tag key={tag.id} label={tag.name} />
+								<Tag
+									key={tag.id}
+									label={tag.name}
+									onClick={() =>
+										window.open(
+											tagPath(tag.id),
+											'_blank',
+											'noopener,noreferrer',
+										)
+									}
+								/>
 							))}
 						</div>
 					) : (
