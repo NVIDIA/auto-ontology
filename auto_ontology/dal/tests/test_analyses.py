@@ -15,19 +15,24 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import uuid
 
 import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select, text  # noqa: E402
 
 from auto_ontology.dal import connections as conn  # noqa: E402
 from auto_ontology.dal import custom_analyses as ca  # noqa: E402
 from auto_ontology.dal import pql_analyses as pa  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.session import store, write_transaction  # noqa: E402
+from auto_ontology.dal.session import (  # noqa: E402
+    get_engine,
+    store,
+    write_transaction,
+)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -290,14 +295,30 @@ def test_a_second_save_waits_for_the_first_to_finish(world) -> None:
             ca.detach_existing_sql_edges(analysis)
         second_done.set()
 
+    def second_is_blocked_in_postgres() -> bool:
+        with get_engine().connect() as connection:
+            waiting = connection.execute(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() "
+                    "AND wait_event_type = 'Lock' AND query ILIKE '%FOR UPDATE%'"
+                )
+            ).scalar_one()
+        return waiting > 0
+
     t1 = threading.Thread(target=first)
     t2 = threading.Thread(target=second)
     t1.start()
     assert first_holds_lock.wait(timeout=10)
     t2.start()
     try:
-        # The second save is parked on the row lock while the first is open.
-        assert not second_done.wait(timeout=1)
+        # Postgres itself reports the second save waiting on a lock, rather than
+        # the test inferring it from the thread not having finished yet.
+        deadline = time.monotonic() + 10
+        while not second_is_blocked_in_postgres():
+            assert time.monotonic() < deadline, "second save never blocked on the lock"
+            assert not second_done.is_set(), "second save finished without blocking"
+            time.sleep(0.05)
     finally:
         release_first.set()
         t1.join(timeout=10)
