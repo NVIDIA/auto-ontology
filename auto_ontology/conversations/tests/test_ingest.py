@@ -175,7 +175,31 @@ def test_reset_clears_only_this_conversation(upserts: list) -> None:
     with _embedding([pd.DataFrame([{"text": "t"}])], vdb):
         run_conversation_ingest(_conversation(1), database_name="shared")
 
-    assert vdb.cleared == [("shared", "42")]
+    assert [(db, conv) for db, conv, _keep in vdb.cleared] == [("shared", "42")]
+
+
+def test_reset_runs_after_every_write(upserts: list) -> None:
+    """#967: clearing first left nothing if a write failed in between."""
+    vdb = _FakeVdb()
+    chunks = [pd.DataFrame([{"text": "t"}]), pd.DataFrame([{"text": "u"}])]
+    with _embedding(chunks, vdb):
+        run_conversation_ingest(_conversation(2), database_name="shared")
+
+    assert vdb.calls == ["write", "write", "clear"]
+
+
+def test_a_refused_turn_keeps_its_previous_vector(upserts: list) -> None:
+    """#967: only ids that are not current turns are cleared.
+
+    A turn the endpoint refused gets no new record, but it is still one of the
+    conversation's turns, so its stored vector is spared.
+    """
+    vdb = _FakeVdb()
+    # Three turns, and the chunk comes back with records for only some of them.
+    with _embedding([pd.DataFrame([{"text": "t"}])], vdb, records=["r0", "r2"]):
+        run_conversation_ingest(_conversation(3), database_name="shared")
+
+    assert vdb.cleared == [("shared", "42", ["turn-0", "turn-1", "turn-2"])]
 
 
 def test_reset_can_be_turned_off(upserts: list) -> None:
@@ -205,15 +229,24 @@ class _FakeVdb:
     def __init__(self, written: int = 0) -> None:
         self._written = written
         self.deleted: list[str] = []
-        self.cleared: list[tuple[str, str]] = []
+        self.cleared: list[tuple[str, str, list[str] | None]] = []
         self.upserts: list[bool] = []
+        self.calls: list[str] = []
 
     def run(self, records: Any, *, upsert: bool = False) -> int:
         self.upserts.append(upsert)
+        self.calls.append("write")
         return self._written
 
-    def delete_by_conversation(self, database_name: str, conversation_id: str) -> int:
-        self.cleared.append((database_name, conversation_id))
+    def delete_by_conversation(
+        self,
+        database_name: str,
+        conversation_id: str,
+        *,
+        keep_ids: list[str] | None = None,
+    ) -> int:
+        self.cleared.append((database_name, conversation_id, keep_ids))
+        self.calls.append("clear")
         return 1
 
     def delete_by_id(self, node_id: str) -> int:

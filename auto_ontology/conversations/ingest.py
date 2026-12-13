@@ -182,7 +182,9 @@ def run_conversation_ingest(
 
     A turn's vector is written under its turn's id, so a re-ingest replaces it
     rather than adding a copy. *reset* also clears this conversation's other
-    vectors before the first write; the other conversations sharing the
+    vectors, once every chunk is written: those whose id is not one of its
+    current turns. A turn the embed endpoint refused is still a current turn,
+    so it keeps its previous vector (#967). The other conversations sharing the
     ``database_name`` keep theirs either way.
     """
     database_name = database_name.strip()
@@ -210,16 +212,20 @@ def run_conversation_ingest(
             # logged as a warning by the embed step; nothing to write.
             continue
         if vdb is None:
-            # Reset lazily, on the first chunk that actually has something to
-            # write -- resetting up front would delete the stored turns and
-            # then spend minutes embedding, so a bad key or a dead endpoint
-            # would leave retrieval with nothing instead of the previous run.
             vdb = get_conversation_vdb()
-            if reset:
-                vdb.delete_by_conversation(
-                    database_name, str(conversation.conversation_id)
-                )
         rows_written += vdb.run(records, upsert=True)
+
+    if reset and vdb is not None:
+        # After the writes, and only of ids that are not current turns. Clearing
+        # the conversation before writing dropped the previous vector of any
+        # turn the endpoint refused, and left nothing if a write failed in
+        # between (#967). A dead endpoint writes nothing and so deletes nothing,
+        # leaving retrieval the previous run rather than an empty index.
+        vdb.delete_by_conversation(
+            database_name,
+            str(conversation.conversation_id),
+            keep_ids=[str(turn_id) for turn_id in turns_df["id"]],
+        )
 
     logger.info(
         "Conversation ingestion finished for %s -- %d turn(s), "
