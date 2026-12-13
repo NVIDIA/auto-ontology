@@ -35,9 +35,9 @@ const certificationOf = (certified: GlobalSearchItem['certified']): Certificatio
 	return null;
 };
 
-/** The design's outlined action button in the header: "Single Page", "Exploration". */
+/** The design's outlined action button in the header, hovering like the app's outline buttons: filled. */
 const HEADER_LINK =
-	'inline-flex items-center gap-1 rounded-lg border border-action py-px pr-2 pl-1 text-sm text-action-text transition-colors hover:bg-action-light-hover';
+	'inline-flex items-center gap-1 rounded-lg border border-action py-px pr-2 pl-1 text-sm text-action-text transition-colors hover:border-transparent hover:bg-action-button-hover hover:text-on-button';
 
 /** One white card of the panel: a title row over a hairline, then its body. */
 const Card = ({
