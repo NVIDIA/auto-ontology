@@ -61,6 +61,7 @@ import { TermCard } from './TermCard';
 import { TermEditCard } from './TermEditCard';
 import { TermsTable } from './TermsTable';
 import { TermsToolbar } from './TermsToolbar';
+import { PageTitle } from '@/common/PageTitle';
 import type { TermFilterOptions } from '@/types/termsListing';
 import { SinglePageView, type SinglePageFormat } from '@/common/SinglePageView';
 import { SqlEditor } from '@/common/SqlBlock';
@@ -1871,8 +1872,11 @@ export const TermsView = () => {
 			{/* The toolbar stays put while the list scrolls beneath it. */}
 			{hasLoadedTerms && (
 				<div
-					className={`sticky top-0 z-10 shrink-0 border-b bg-surface-system px-10 pt-6 ${bodyScrolled ? 'border-divider' : 'border-transparent'}`}
+					className={`sticky top-0 z-10 shrink-0 border-b bg-surface-system px-10 pt-10 ${bodyScrolled ? 'border-divider' : 'border-transparent'}`}
 				>
+					<PageTitle icon={IconName.Terms} className="mb-5">
+						Glossary
+					</PageTitle>
 					<TermsToolbar
 						searchQuery={searchQuery}
 						onSearchChange={setSearchQuery}

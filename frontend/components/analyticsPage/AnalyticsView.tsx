@@ -11,6 +11,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { EmptyState, NoResults } from '@/common/EmptyState';
 import { FilterMenu, type FilterGroup } from '@/common/FilterMenu';
 import { InputsSearch } from '@/common/InputsSearch';
+import { PageTitle } from '@/common/PageTitle';
 import { SortMenu } from '@/common/SortMenu';
 import { ToastVariant } from '@/enums/toast';
 import { Icon, IconName } from '@/common/icons';
@@ -260,8 +261,11 @@ export const AnalyticsView = () => {
 			{/* The toolbar stays put while the table scrolls beneath it. */}
 			{!loading && total > 0 && (
 				<div
-					className={`sticky top-0 z-10 shrink-0 border-b bg-surface-system px-10 pt-6 ${scrolled ? 'border-divider' : 'border-transparent'}`}
+					className={`sticky top-0 z-10 shrink-0 border-b bg-surface-system px-10 pt-10 ${scrolled ? 'border-divider' : 'border-transparent'}`}
 				>
+					<PageTitle icon={IconName.ChartLine} className="mb-5">
+						Analytics
+					</PageTitle>
 					<div className="mb-5 flex items-center gap-2">
 						<InputsSearch
 							value={searchQuery}

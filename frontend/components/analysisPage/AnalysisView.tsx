@@ -29,6 +29,7 @@ import { ConfirmModal, ModalCreateNewItem, type ModalMessage } from '@/common/mo
 import { SqlCodeCard, SqlCodeEditor } from '@/common/SqlCodeCard';
 import { formatSql } from '@/lib/sql';
 import { Text } from '@/common/Text';
+import { PageTitle } from '@/common/PageTitle';
 import { TextVariant } from '@/enums/text';
 import { findOwner } from '@/lib/owners';
 import { ownerQueries } from '@/lib/queries/owners';
@@ -402,12 +403,15 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	return (
 		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
 			<InfiniteScroll
-				className="flex-1 bg-surface-system px-10 py-6"
+				className="flex-1 bg-surface-system px-10 pt-10 pb-6"
 				onLoadMore={loadMore}
 				isLoading={isLoadingMore}
 				hasMore={hasMore}
 				error={items.length > 0 ? error : null}
 			>
+				<PageTitle icon={IconName.Analyses} className="mb-5">
+					Analyses
+				</PageTitle>
 				<div className="mb-5 flex items-center gap-2">
 					<InputsSearch
 						value={searchQuery}

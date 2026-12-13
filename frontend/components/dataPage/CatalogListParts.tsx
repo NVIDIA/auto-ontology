@@ -9,6 +9,7 @@ import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
 import { InputsSearch } from '@/common/InputsSearch';
+import { PageTitle } from '@/common/PageTitle';
 import { useScrolled } from '@/hooks/useScrolled';
 import type { TagChip } from '@/types/tags';
 import { Spinner } from '@/common/Spinner';
@@ -119,6 +120,7 @@ export const EditActions = ({
 
 /** Search and the card/list switch: the toolbar of every catalog list page. */
 export const CatalogToolbar = ({
+	title,
 	query,
 	onQueryChange,
 	searchLabel,
@@ -133,30 +135,41 @@ export const CatalogToolbar = ({
 		<div
 			ref={ref}
 			// -mb-5 cancels the page's gap beneath it, so the cards start right under the line.
-			className={`sticky top-0 z-10 -mx-10 -mt-8 -mb-5 flex items-center gap-2 border-b bg-surface-system px-10 pt-8 pb-5 ${scrolled ? 'border-divider' : 'border-transparent'}`}
+			className={`sticky top-0 z-10 -mx-10 -mt-8 -mb-5 border-b bg-surface-system px-10 pb-5 ${title ? 'pt-10' : 'pt-8'} ${scrolled ? 'border-divider' : 'border-transparent'}`}
 		>
-			<InputsSearch
-				value={query}
-				onChange={onQueryChange}
-				placeholder={searchPlaceholder}
-				aria-label={searchLabel}
-				className="min-w-0 flex-1"
-			/>
-			<div className="flex shrink-0 items-center gap-2">
-				{/* The button shows the view it switches to, not the one on screen. */}
-				<ToolbarIconButton
-					disabled={editing != null}
-					icon={view === ConnectorView.Card ? IconName.ViewList : IconName.ViewCard}
-					label={
-						view === ConnectorView.Card ? 'Switch to list view' : 'Switch to card view'
-					}
-					onClick={() =>
-						onViewChange(
-							view === ConnectorView.Card ? ConnectorView.List : ConnectorView.Card,
-						)
-					}
+			{title ? (
+				<PageTitle icon={title.icon} className="mb-5">
+					{title.label}
+				</PageTitle>
+			) : null}
+			<div className="flex items-center gap-2">
+				<InputsSearch
+					value={query}
+					onChange={onQueryChange}
+					placeholder={searchPlaceholder}
+					aria-label={searchLabel}
+					className="min-w-0 flex-1"
 				/>
-				<EditActions onEdit={onEdit} editing={editing} />
+				<div className="flex shrink-0 items-center gap-2">
+					{/* The button shows the view it switches to, not the one on screen. */}
+					<ToolbarIconButton
+						disabled={editing != null}
+						icon={view === ConnectorView.Card ? IconName.ViewList : IconName.ViewCard}
+						label={
+							view === ConnectorView.Card
+								? 'Switch to list view'
+								: 'Switch to card view'
+						}
+						onClick={() =>
+							onViewChange(
+								view === ConnectorView.Card
+									? ConnectorView.List
+									: ConnectorView.Card,
+							)
+						}
+					/>
+					<EditActions onEdit={onEdit} editing={editing} />
+				</div>
 			</div>
 		</div>
 	);

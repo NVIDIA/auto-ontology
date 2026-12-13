@@ -63,6 +63,8 @@ export type ToolbarIconButtonProps = {
 };
 
 export type CatalogToolbarProps = {
+	/** The page title shown above the search row, on the top-level list only. */
+	title?: { icon: IconName; label: string };
 	query: string;
 	onQueryChange: (query: string) => void;
 	searchLabel: string;
