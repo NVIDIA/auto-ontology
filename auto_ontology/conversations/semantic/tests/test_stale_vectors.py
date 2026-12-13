@@ -120,14 +120,27 @@ class _Down:
         raise RuntimeError("vector store down")
 
 
+class _WriteDown:
+    def __init__(self) -> None:
+        self.deleted = False
+
+    def delete_by_conversation(self, *_: object) -> int:
+        self.deleted = True
+        return 0
+
+    def run(self, *_: object, **__: object) -> int:
+        raise RuntimeError("vector store down")
+
+
 def test_a_vector_write_that_fails_is_reported_rather_than_counted(
     monkeypatch: pytest.MonkeyPatch, stored: None
 ) -> None:
     import auto_ontology.utils as utils
     from auto_ontology.utils import embedding
 
-    monkeypatch.setattr(vdb, "get_conversation_semantic_vdb", lambda **_: _Down())
-    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: _Down())
+    nodes, paths = _WriteDown(), _WriteDown()
+    monkeypatch.setattr(vdb, "get_conversation_semantic_vdb", lambda **_: nodes)
+    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: paths)
     monkeypatch.setattr(utils, "get_embed_params", lambda: None)
     monkeypatch.setattr(
         embedding, "embed_texts", lambda texts, *_, **__: [[0.1] * 4 for _ in texts]
@@ -144,6 +157,8 @@ def test_a_vector_write_that_fails_is_reported_rather_than_counted(
         pipeline._embed_paths(database_name="beam", conversation_id="2", reset=True)
         is None
     )
+    # Past the delete, so it was the write that failed.
+    assert nodes.deleted and paths.deleted
 
 
 class _Watched:
