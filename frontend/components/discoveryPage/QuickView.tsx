@@ -20,6 +20,7 @@ import { OwnerLabel } from '@/common/OwnerLabel';
 import { Tag } from '@/common/Tag';
 import { UserAvatar } from '@/common/UserAvatar';
 import { ButtonTheme, Size } from '@/enums/button';
+import { AUTO_GENERATED_LABEL } from '@/constants/tags';
 import { CertificationStatus } from '@/enums/certification';
 import { SearchObjectType } from '@/enums/search';
 import { initials } from '@/lib/initials';
@@ -87,12 +88,16 @@ const ChipsCard = ({
 	</Card>
 );
 
-const Person = ({ author }: { author: TagAuthor }) => {
-	const name = author.name || author.email;
+/** Who saved it; "Auto Generated" when no account is on record, as the term page reads it. */
+const Person = ({ author }: { author: TagAuthor | null | undefined }) => {
+	const name = author?.name || author?.email || '';
+	const label = name || AUTO_GENERATED_LABEL;
 	return (
 		<span className="inline-flex min-w-0 items-center gap-1">
-			<UserAvatar image={author.image}>{initials(name)}</UserAvatar>
-			<span className="truncate">{name}</span>
+			<UserAvatar image={author?.image} muted={name === ''}>
+				{initials(label)}
+			</UserAvatar>
+			<span className="truncate">{label}</span>
 		</span>
 	);
 };
@@ -108,11 +113,11 @@ const Activity = ({
 	author: TagAuthor | null | undefined;
 	date: string | null | undefined;
 }) => {
-	if (author == null && date == null) return null;
+	if (date == null) return null;
 	return (
 		<Card icon={icon} title={title}>
 			<div className="flex flex-col gap-3">
-				{author != null && <Person author={author} />}
+				<Person author={author} />
 				{date != null && (
 					<span className="inline-flex items-center gap-1">
 						<Icon name={IconName.Date} className="h-6 w-6 shrink-0 text-secondary" />
