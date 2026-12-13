@@ -51,7 +51,7 @@ const Card = ({
 	title: string;
 	children: ReactNode;
 }) => (
-	<section className="overflow-hidden rounded-lg border border-divider bg-surface-default">
+	<section className="shrink-0 overflow-hidden rounded-lg border border-divider bg-surface-default">
 		<h3 className="flex h-8 items-center gap-1 border-b border-divider px-2 py-1 text-sm font-semibold text-body">
 			<Icon name={icon} className="h-6 w-6 shrink-0 text-secondary" />
 			<span className="min-w-0 truncate">{title}</span>
