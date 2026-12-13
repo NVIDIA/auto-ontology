@@ -168,6 +168,8 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps) => {
 					<Link
 						href={hrefForGlobalSearchItem(item)}
 						onClick={onNavigate}
+						target="_blank"
+						rel="noopener noreferrer"
 						className={HEADER_LINK}
 					>
 						<Icon name={IconName.Description} className="h-6 w-6 shrink-0" />
@@ -176,6 +178,8 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps) => {
 					<Link
 						href={`/exploration?semanticId=${encodeURIComponent(item.id)}`}
 						onClick={onNavigate}
+						target="_blank"
+						rel="noopener noreferrer"
 						className={HEADER_LINK}
 					>
 						<Icon name={IconName.Exploration} className="h-6 w-6 shrink-0" />
