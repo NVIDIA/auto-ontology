@@ -299,6 +299,26 @@ export function DataWorkspaceView() {
 		[router, treeFocusId],
 	);
 
+	// A table's page goes back to its schema's tables, a column's to its table.
+	const detailBack = (() => {
+		const resolved = resolveTreeNode(treeFocusId, treeDatabases);
+		if (resolved.type === DataModels.TABLE) {
+			const { database, schema } = resolved;
+			return {
+				href: catalogPathFromFocusId(`${database.id}|${schema.id}`),
+				label: schema.schema_name,
+			};
+		}
+		if (resolved.type === DataModels.COLUMN) {
+			const { database, schema, table } = resolved;
+			return {
+				href: catalogPathFromFocusId(`${database.id}|${schema.id}|${table.id}`),
+				label: table.name,
+			};
+		}
+		return undefined;
+	})();
+
 	// Breadcrumbs live in the top bar, so the workspace names the catalog node
 	// it has open rather than drawing a second trail of its own.
 	useBreadcrumbTrail(catalogTrail(treeFocusId, treeDatabases));
@@ -603,6 +623,7 @@ export function DataWorkspaceView() {
 				) : (
 					<SinglePageView
 						catalogStyle
+						back={detailBack}
 						dataId={workspaceDataId}
 						treeFocusId={treeFocusId}
 						treeDataEpoch={treeDataEpoch}
