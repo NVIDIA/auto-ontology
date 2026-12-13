@@ -891,10 +891,10 @@ export const GraphCanvas = ({
 			// Edges connected to the selected node switch to the primary colour at
 			// the same width; only a hovered edge is drawn wider.
 			let size = data.size;
-			if (isHovered) size = isStructural || data.kind === 'connection' ? 2.5 : 3.5;
+			if (isHovered) size = 2.5;
 
 			const color =
-				isConnected || (isHovered && data.kind === 'connection')
+				isConnected || (isHovered && !isStructural)
 					? edgeColors.active
 					: isDimmed
 						? edgeColors.dimmed
@@ -1368,7 +1368,7 @@ export const GraphCanvas = ({
 			// expansion first grafted this node would rip it out from under
 			// its own still-live children, orphaning them even though the
 			// node they're rooted on is still very much in active use. Never
-			// applies to a virtual origin like `LINK_PATH_ORIGIN_ID` (no real
+			// applies to a virtual origin (no real
 			// node exists for it) or a base-graph origin (already exempt from
 			// `nodeRefCount` entirely). Released in `removeExpansion` below.
 			if (origin != null && !baseNodeIds.has(originNodeId)) {
@@ -1611,14 +1611,18 @@ export const GraphCanvas = ({
 		const handleEnterEdge = ({ edge, event }: { edge: string; event: MouseCoords }) => {
 			hoveredEdgeIdRef.current = edge;
 			syncCanvasCursor();
+			// Only Data-layer connections get a tooltip; a Term-Term line just takes the hover colour.
 			if (graphology.getEdgeAttribute(edge, 'kind') === 'connection') {
 				onHoverEdge({ id: edge, x: event.x + 12, y: event.y + 16 });
 			}
+			// Repaint now: once the layout has settled nothing else would apply the hover colour.
+			renderer.refresh();
 		};
 		const handleLeaveEdge = () => {
 			hoveredEdgeIdRef.current = null;
 			onHoverEdge(null);
 			syncCanvasCursor();
+			renderer.refresh();
 		};
 		const handleCameraUpdated = () => {
 			onHoverNode(null);
