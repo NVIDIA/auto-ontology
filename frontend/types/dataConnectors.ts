@@ -4,7 +4,6 @@
 
 import type { MouseEvent, ReactNode } from 'react';
 import type { IconName } from '@/common/icons';
-import type { PageTitleCrumb } from '@/types/pageTitle';
 import type { ConnectorView } from '@/enums/connectorList';
 import type { Database, Schema, Table } from './datasources';
 import type { Owner } from './owners';
@@ -65,7 +64,7 @@ export type ToolbarIconButtonProps = {
 
 export type CatalogToolbarProps = {
 	/** The page title shown above the search row, on the top-level list only. */
-	title?: { icon: IconName; trail: PageTitleCrumb[] };
+	title?: { icon: IconName; label: string };
 	query: string;
 	onQueryChange: (query: string) => void;
 	searchLabel: string;

@@ -32,6 +32,7 @@ import type {
 } from '@/types/dataConnectors';
 import { OwnerPermission } from '@/types/owners';
 import type { Schema } from '@/types/datasources';
+import { connectorIcon } from './DataConnectorCards';
 import { CatalogToolbar, StatBox, RangeFooter, CARD_SURFACE } from './CatalogListParts';
 
 /** The design's date format for a schema's Added. */
@@ -314,10 +315,7 @@ export const DatabaseSchemas = ({
 	return (
 		<div className="flex min-h-full shrink-0 flex-col gap-5 bg-surface-system px-10 pt-8 pb-10">
 			<CatalogToolbar
-				title={{
-					icon: IconName.Database,
-					trail: [{ label: 'All Data', href: '/data' }, { label: database.name }],
-				}}
+				title={{ icon: connectorIcon(database), label: database.name }}
 				query={query}
 				onQueryChange={setQuery}
 				searchPlaceholder="Search Schemas…"
