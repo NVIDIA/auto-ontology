@@ -169,7 +169,11 @@ def test_meeting_table_found_at_a_smaller_opposite_depth(
             assert lazy.query(start, end) == a._find_table_join_hops(
                 start, end, "db"
             ), (start, end)
-    assert [hop[0] for hop in lazy.query("s", "t")] == ["s.a1_id", "a1.u1_id", "u1.t_id"]
+    assert [hop[0] for hop in lazy.query("s", "t")] == [
+        "s.a1_id",
+        "a1.u1_id",
+        "u1.t_id",
+    ]
 
 
 def _columns(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> list[list[str]]:
@@ -235,3 +239,20 @@ def test_batch_of_nothing_reads_nothing(
     assert a.find_join_paths([]) == []
     assert a.find_join_paths([("c_a", "c_a")]) == [[]]
     assert store.reads == 0 and calls == []
+
+
+def test_a_pair_that_fails_does_not_discard_the_others(
+    set_rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #1042: ranking the edges of one pair's tables raises, and only
+    that pair gets ``[]``; the other pair in the batch keeps its route."""
+    rows = [
+        _edge("a", "b"),
+        _edge("b", "c"),
+        _edge("z", "y", containment="not a number"),
+    ]
+    set_rows(rows)
+    _columns(monkeypatch, rows)
+    alone = a.find_join_paths([("c_a", "c_c")])
+    assert alone != [[]]
+    assert a.find_join_paths([("c_a", "c_c"), ("c_z", "c_y")]) == [*alone, []]

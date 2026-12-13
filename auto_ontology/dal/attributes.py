@@ -1888,7 +1888,8 @@ def find_join_paths(pairs: list[tuple[str, str]]) -> list[list[dict]]:
     The endpoints' contexts are fetched once, the semantic edges once per
     database, and the columns of every route are looked up together, so the
     statement count does not grow with the number of pairs. If a database's
-    search fails, its pairs get ``[]``.
+    edge read fails, its pairs get ``[]``; a pair whose search fails gets
+    ``[]`` alone.
     """
     out: list[list[dict]] = [[] for _ in pairs]
     ids = [col_id for pair in pairs if pair[0] != pair[1] for col_id in pair]
@@ -1919,7 +1920,6 @@ def find_join_paths(pairs: list[tuple[str, str]]) -> list[list[dict]]:
                 _SEMANTIC_TABLE_EDGES, {"database_id": database_id}
             )
             search = _LazyJoinRoutes(rows)
-            found = [search.query(anchor, dest) for _, anchor, dest in items]
         except Exception:
             logger.warning(
                 "find_join_path: query failed for database %s",
@@ -1927,9 +1927,19 @@ def find_join_paths(pairs: list[tuple[str, str]]) -> list[list[dict]]:
                 exc_info=True,
             )
             continue
-        routes.extend(
-            (i, hop_pairs) for (i, _, _), hop_pairs in zip(items, found) if hop_pairs
-        )
+        for i, anchor, dest in items:
+            try:
+                hop_pairs = search.query(anchor, dest)
+            except Exception:
+                logger.warning(
+                    "find_join_path: query failed for %s -> %s",
+                    anchor,
+                    dest,
+                    exc_info=True,
+                )
+                continue
+            if hop_pairs:
+                routes.append((i, hop_pairs))
     if not routes:
         return out
 
