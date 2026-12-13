@@ -337,7 +337,12 @@ def test_pql_upsert_is_by_id_and_overwrites(pql) -> None:
     pa.upsert_pql_analysis_node(
         pql.pql_id, f"{pql.prefix}-churn", "revised", "PREDICT y"
     )
-    rows = [r for r in pa.list_pql_analyses() if r["name"].startswith(pql.prefix)]
+    fields = ("id", "name", "description", "pql")
+    rows = [
+        {key: r[key] for key in fields}
+        for r in pa.list_pql_analyses()
+        if r["name"].startswith(pql.prefix)
+    ]
     assert rows == [
         {
             "id": pql.pql_id,
