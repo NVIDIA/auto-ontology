@@ -234,6 +234,9 @@ const GraphCanvas = dynamic(
 	{ ssr: false },
 );
 
+// Whether the reload-clears-selection rule has run for this document (see its effect).
+let reloadHandled = false;
+
 export const ExplorationView = () => {
 	const router = useRouter();
 	const searchParams = useSearchParams();
@@ -359,6 +362,7 @@ export const ExplorationView = () => {
 		Map<string, ExplorationLinkPathHopDto[]>
 	>(new Map());
 	// Edges whose hop lookup failed: told apart from a successful lookup with no hops.
+	const hopLookupTicketsRef = useRef(new Map<string, number>());
 	const [failedHopEdgeIds, setFailedHopEdgeIds] = useState<Set<string>>(new Set());
 	// Mirrors `selectedSemanticEdgeId` for the same reason every other ref
 	// in this file mirrors its state — `loadSemanticLinkPath`'s fetch can
@@ -553,10 +557,11 @@ export const ExplorationView = () => {
 	// A reload always starts with nothing selected: the URL's node id is dropped once, on
 	// the first render after the page was reloaded. Links from other pages (and back/forward)
 	// still arrive with their node selected.
-	const reloadHandledRef = useRef(false);
 	useEffect(() => {
-		if (reloadHandledRef.current) return;
-		reloadHandledRef.current = true;
+		// Once per document, not per mount: returning to this page by a client-side
+		// link remounts the view, and must not strip the node that link supplied.
+		if (reloadHandled) return;
+		reloadHandled = true;
 		const [navigation] = performance.getEntriesByType(
 			'navigation',
 		) as PerformanceNavigationTiming[];
@@ -1892,6 +1897,10 @@ export const ExplorationView = () => {
 	// spotlights the two terms and the line.
 	const loadSemanticLinkPath = useCallback(
 		async (sourceTermId: string, targetTermId: string, edgeId: string) => {
+			// Only the newest lookup of an edge may commit, so an older one that settles
+			// later cannot overwrite its hops or flag it as failed.
+			const ticket = (hopLookupTicketsRef.current.get(edgeId) ?? 0) + 1;
+			hopLookupTicketsRef.current.set(edgeId, ticket);
 			setFailedHopEdgeIds((previous) => {
 				if (!previous.has(edgeId)) return previous;
 				const next = new Set(previous);
@@ -1899,6 +1908,7 @@ export const ExplorationView = () => {
 				return next;
 			});
 			const response = await explorationApi.getSemanticLinkPath(sourceTermId, targetTermId);
+			if (hopLookupTicketsRef.current.get(edgeId) !== ticket) return;
 			if (response.error) {
 				setFailedHopEdgeIds((previous) => new Set(previous).add(edgeId));
 				return;

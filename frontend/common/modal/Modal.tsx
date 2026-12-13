@@ -33,9 +33,44 @@ export const Modal = ({
 	const dialogRef = useRef<HTMLDivElement>(null);
 	// Moves focus into the dialog so keyboard input does not reach the page behind it.
 	useEffect(() => {
+		if (!open) return;
 		const dialog = dialogRef.current;
+		const opener =
+			document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		// A field inside may already have taken focus (autoFocus): leave it there.
-		if (open && dialog != null && !dialog.contains(document.activeElement)) dialog.focus();
+		if (dialog != null && !dialog.contains(document.activeElement)) dialog.focus();
+		// Tab and Shift+Tab stay inside the dialog while it is open.
+		const handleTab = (event: KeyboardEvent) => {
+			if (event.key !== 'Tab' || dialog == null) return;
+			const focusable = Array.from(
+				dialog.querySelectorAll<HTMLElement>(
+					'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+				),
+			);
+			if (focusable.length === 0) {
+				event.preventDefault();
+				return;
+			}
+			const first = focusable[0];
+			const last = focusable[focusable.length - 1];
+			const active = document.activeElement;
+			if (event.shiftKey && (active === first || active === dialog)) {
+				event.preventDefault();
+				last.focus();
+			} else if (!event.shiftKey && active === last) {
+				event.preventDefault();
+				first.focus();
+			} else if (active != null && !dialog.contains(active)) {
+				event.preventDefault();
+				first.focus();
+			}
+		};
+		document.addEventListener('keydown', handleTab);
+		return () => {
+			document.removeEventListener('keydown', handleTab);
+			// Focus goes back to what opened the dialog.
+			if (opener?.isConnected) opener.focus();
+		};
 	}, [open]);
 
 	useEffect(() => {
