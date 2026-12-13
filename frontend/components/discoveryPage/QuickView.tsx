@@ -23,23 +23,6 @@ import { ownerQueries } from '@/lib/queries/owners';
 import type { GlobalSearchItem } from '@/types/search';
 import type { TagAuthor } from '@/types/tags';
 
-/** Where the Exploration graph opens on an object: the semantic layer or the data layer. */
-const explorationHref = (item: GlobalSearchItem): string | null => {
-	const id = encodeURIComponent(item.id);
-	switch (searchObjectTypeFromHit(item)) {
-		case SearchObjectType.Term:
-			return `/exploration?semanticId=${id}`;
-		case SearchObjectType.Db:
-		case SearchObjectType.Schema:
-		case SearchObjectType.Table:
-		case SearchObjectType.View:
-		case SearchObjectType.Column:
-			return `/exploration?view=data&dataId=${id}`;
-		default:
-			return null;
-	}
-};
-
 const certificationOf = (certified: GlobalSearchItem['certified']): CertificationStatus | null => {
 	if (certified === true || certified === CertificationStatus.Certified) {
 		return CertificationStatus.Certified;
@@ -117,17 +100,15 @@ type QuickViewProps = {
 };
 
 /**
- * Quick View: the panel a Discovery result opens beside the list, so an object
+ * Quick View: the panel a Discovery Term result opens beside the list, so an object
  * can be read without leaving the search. "Single Page" is the way through to
  * the object's own page.
  *
  * The search hit carries a name, a description and where the object lives; a
  * Term's owner, tags and history are read on top of that, the same way its own
- * page reads them. Other kinds show what the hit holds.
+ * page reads them. Terms only for now; the other kinds still open their page.
  */
 export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps) => {
-	const kind = searchObjectTypeFromHit(item);
-	const isTerm = kind === SearchObjectType.Term;
 	const termId = item.id;
 
 	const term = useQuery({
@@ -137,12 +118,12 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps) => {
 			if (res.error || !res.data) throw new Error(res.message ?? 'Failed to load the term.');
 			return res.data;
 		},
-		enabled: isTerm && termId !== '',
+		enabled: termId !== '',
 		staleTime: 60_000,
 	});
-	const owners = useQuery({ ...ownerQueries.all(), enabled: isTerm });
+	const owners = useQuery(ownerQueries.all());
 
-	const detail = isTerm ? term.data : undefined;
+	const detail = term.data;
 	const owner =
 		detail?.owner_id != null
 			? (owners.data?.find((o) => o.id === detail.owner_id) ?? null)
@@ -151,8 +132,6 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps) => {
 	const description = detail?.description ?? item.description;
 	const synonyms = detail?.synonyms ?? item.synonyms ?? [];
 	const tags = detail?.tags ?? [];
-	const location = item.breadcrumbs.map((crumb) => crumb.name).join(' / ');
-	const exploration = explorationHref(item);
 
 	return (
 		<aside
@@ -163,7 +142,7 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps) => {
 				<div className="flex items-center justify-between gap-2 px-1">
 					<div className="flex min-w-0 items-center gap-0.5">
 						<Icon
-							name={SEARCH_TYPE_ICON[kind] ?? IconName.Table}
+							name={SEARCH_TYPE_ICON[SearchObjectType.Term]}
 							className="h-6 w-6 shrink-0 text-secondary"
 						/>
 						<h2 className="min-w-0 truncate text-base font-semibold text-body">
@@ -191,12 +170,14 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps) => {
 						<Icon name={IconName.Description} className="h-6 w-6 shrink-0" />
 						Single Page
 					</Link>
-					{exploration != null && (
-						<Link href={exploration} onClick={onNavigate} className={HEADER_LINK}>
-							<Icon name={IconName.Exploration} className="h-6 w-6 shrink-0" />
-							Exploration
-						</Link>
-					)}
+					<Link
+						href={`/exploration?semanticId=${encodeURIComponent(item.id)}`}
+						onClick={onNavigate}
+						className={HEADER_LINK}
+					>
+						<Icon name={IconName.Exploration} className="h-6 w-6 shrink-0" />
+						Exploration
+					</Link>
 				</div>
 			</header>
 			<div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-5">
@@ -216,29 +197,20 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps) => {
 						</div>
 					</Card>
 				)}
-				{isTerm && (
-					<Card icon={IconName.UserRole} title="Term Owner">
-						<OwnerLabel owner={owner} />
-					</Card>
-				)}
-				{isTerm && (
-					<Card icon={IconName.Tag} title="Tags">
-						{tags.length > 0 ? (
-							<div className="flex flex-wrap gap-2">
-								{tags.map((tag) => (
-									<Tag key={tag.id} label={tag.name} />
-								))}
-							</div>
-						) : (
-							<p className="text-secondary">No tags</p>
-						)}
-					</Card>
-				)}
-				{location !== '' && (
-					<Card icon={SEARCH_TYPE_ICON[SearchObjectType.Schema]} title="Location">
-						<p className="wrap-anywhere">{location}</p>
-					</Card>
-				)}
+				<Card icon={IconName.UserRole} title="Term Owner">
+					<OwnerLabel owner={owner} />
+				</Card>
+				<Card icon={IconName.Tag} title="Tags">
+					{tags.length > 0 ? (
+						<div className="flex flex-wrap gap-2">
+							{tags.map((tag) => (
+								<Tag key={tag.id} label={tag.name} />
+							))}
+						</div>
+					) : (
+						<p className="text-secondary">No tags</p>
+					)}
+				</Card>
 				<Activity
 					icon={IconName.User}
 					title="Created by"
