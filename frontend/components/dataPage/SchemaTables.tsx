@@ -476,6 +476,7 @@ export const SchemaTables = ({
 		<TagCreationContext.Provider value={tagCreation}>
 			<div className="flex min-h-full shrink-0 flex-col gap-5 bg-surface-system px-10 pt-8 pb-10">
 				<CatalogToolbar
+					title={{ icon: IconName.Database, label: 'Data' }}
 					query={query}
 					onQueryChange={setQuery}
 					searchPlaceholder="Search Tables…"
