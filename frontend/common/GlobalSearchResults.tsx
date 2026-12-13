@@ -174,8 +174,7 @@ type GlobalSearchResultsProps = {
 	descriptionSearched: boolean;
 	onNavigate: () => void;
 	/**
-	 * Opens a Term's Quick View instead of its page, when given; every other
-	 * kind still opens its page. A click with a modifier key still follows the
+	 * Opens a hit's Quick View instead of its page, when given. A click with a modifier key still follows the
 	 * link, so "open in new tab" keeps working.
 	 */
 	onSelect?: (item: GlobalSearchItem) => void;
@@ -252,11 +251,7 @@ export const GlobalSearchResults = ({
 						href={href}
 						aria-current={selected ? 'true' : undefined}
 						onClick={(event) => {
-							if (
-								onSelect != null &&
-								kind === SearchObjectType.Term &&
-								isPlainClick(event)
-							) {
+							if (onSelect != null && isPlainClick(event)) {
 								event.preventDefault();
 								onSelect(item);
 								return;
