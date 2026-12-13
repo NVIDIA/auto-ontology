@@ -544,7 +544,7 @@ export const DiscoveryView = ({
 							</div>
 						</main>
 						{quickViewItem !== null && (
-							<div className="h-full w-[400px] shrink-0 border-l border-divider">
+							<div className="relative z-10 h-full w-[400px] shrink-0 border-l border-divider shadow-menu">
 								<QuickView
 									key={globalSearchItemKey(quickViewItem)}
 									item={quickViewItem}
