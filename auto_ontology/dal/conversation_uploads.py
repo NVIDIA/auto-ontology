@@ -56,6 +56,7 @@ __all__ = [
     "BUILD_LEASE",
     "DELETE_LEASE",
     "INGEST_LEASE",
+    "BuildSupersededError",
     "DeletedUpload",
     "NotBuildableError",
     "StartedUpload",
@@ -72,6 +73,7 @@ __all__ = [
     "get_upload",
     "heartbeat_build",
     "hold_for_delete",
+    "holds_build",
     "in_progress",
     "list_uploads",
     "request_rebuild",
@@ -153,6 +155,14 @@ class UploadConflictError(Exception):
                 else "already exists."
             )
         )
+
+
+class BuildSupersededError(Exception):
+    """A build's claim ended while it ran -- taken over, deleted or reset.
+
+    Raised by the build itself, before a write, once :func:`holds_build` says
+    the row is no longer its attempt's; nothing after that is written.
+    """
 
 
 class NotBuildableError(Exception):
@@ -445,6 +455,28 @@ def _this_build(upload: Mapping[str, Any]) -> Any:
         s.conversation_upload.c.status == ConversationUploadStatus.BUILDING.value,
         s.conversation_upload.c.build_claimed_at == upload["build_claimed_at"],
     )
+
+
+def holds_build(upload: Mapping[str, Any]) -> bool:
+    """Whether *upload*'s build attempt still has the row.
+
+    For a build to ask before it writes: one taken over, deleted or reset
+    while it ran must not write over what replaced it. Inside a write
+    transaction the row is locked ``FOR SHARE`` until the transaction ends, so
+    the claim cannot move between this answer and the writes after it -- a
+    takeover skips the row, and a delete waits.
+
+    Waits out a reset of the scope first, as the build's outcome write does:
+    the reset takes its lock and then the row, so taking them the other way
+    round would deadlock against it.
+    """
+    wait_for_reset(upload["database_name"])
+    held = store().query_read(
+        select(s.conversation_upload.c.id)
+        .where(_this_build(upload))
+        .with_for_update(read=True)
+    )
+    return bool(held)
 
 
 def heartbeat_build(upload: Mapping[str, Any]) -> bool:

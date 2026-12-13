@@ -209,6 +209,58 @@ def test_a_full_default_thread_pool_does_not_hold_up_a_build(
     assert queue.events[-1] == ("ready", "c1")
 
 
+def test_heartbeats_are_not_held_up_by_outcomes_waiting_on_a_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two outcome writes blocked on a scope reset leave the third build its beats."""
+    queue = _Queue("c3", "c1", "c2")
+    queue.install(monkeypatch)
+    release = threading.Event()
+    finish = queue.finish
+
+    def finish_after_the_reset(upload: Mapping[str, Any]) -> None:
+        if upload["conversation_id"] != "c3":
+            assert release.wait(5)
+        finish(upload)
+
+    monkeypatch.setattr(mod.uploads_dal, "finish_build", finish_after_the_reset)
+
+    def build(upload: Mapping[str, Any]) -> None:
+        if upload["conversation_id"] != "c3":
+            return
+        deadline = time.monotonic() + 5
+        while queue.events.count(("beat", "c3")) < 2:
+            assert time.monotonic() < deadline, "c3's heartbeat waited behind them"
+            time.sleep(0.005)
+        release.set()
+
+    _run(
+        mod.ConversationGraphScheduler(
+            heartbeat=timedelta(milliseconds=5), build=build, builds=3
+        )
+    )
+
+    assert sorted(c for event, c in queue.events if event == "ready") == [
+        "c1",
+        "c2",
+        "c3",
+    ]
+
+
+def test_a_build_that_lost_its_claim_records_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = _Queue("c1")
+    queue.install(monkeypatch)
+
+    def build(_upload: Mapping[str, Any]) -> None:
+        raise mod.uploads_dal.BuildSupersededError("taken over")
+
+    _run(mod.ConversationGraphScheduler(build=build))
+
+    assert queue.events == [("claim", "c1")]
+
+
 @pytest.mark.parametrize(("raw", "builds"), [("5", 5), ("three", 3), ("", 3)])
 def test_the_number_of_builds_is_read_without_failing(
     monkeypatch: pytest.MonkeyPatch, raw: str, builds: int

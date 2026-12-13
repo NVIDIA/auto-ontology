@@ -32,6 +32,8 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -61,14 +63,43 @@ from auto_ontology.conversations.semantic.windows import (
     build_windows,
 )
 from auto_ontology.conversations.store import fetch_turns
+from auto_ontology.dal.conversation_uploads import BuildSupersededError
+from auto_ontology.dal.session import write_transaction
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "BuildSupersededError",
     "GraphResult",
     "populate_conversation_graph",
     "relate_conversation",
 ]
+
+
+#: Asked before each write: ``False`` once the build is no longer the caller's.
+StillOurs = Callable[[], bool]
+
+
+def _hold(still_ours: StillOurs | None, conversation_id: str) -> None:
+    if still_ours is not None and not still_ours():
+        raise BuildSupersededError(
+            f"The build of conversation {conversation_id!r} was taken over, "
+            "deleted or reset while it ran; it stopped before writing more."
+        )
+
+
+@contextmanager
+def _held(still_ours: StillOurs | None, conversation_id: str) -> Iterator[None]:
+    """A transaction that asks *still_ours* before the writes inside it.
+
+    No transaction without anyone to ask: the writes are as they were.
+    """
+    if still_ours is None:
+        yield
+        return
+    with write_transaction():
+        _hold(still_ours, conversation_id)
+        yield
 
 
 @dataclass(frozen=True)
@@ -169,6 +200,7 @@ def populate_conversation_graph(
     window_chars: int = WINDOW_CHARS,
     check_against_turns: bool | None = None,
     subject_agent: bool = False,
+    still_ours: StillOurs | None = None,
 ) -> GraphResult:
     """Extract, relate, store and embed one transcript's graph.
 
@@ -212,6 +244,15 @@ def populate_conversation_graph(
     arrives as a description rather than as the turns that state it. Off by
     default: it is several calls a batch against one, and the common case does
     not need them.
+
+    *still_ours* is asked before every write, and raises
+    :class:`BuildSupersededError` once it answers ``False``. A worker whose
+    claim on the build lapsed cannot stop the thread running it, and without
+    this the thread would write a graph and vectors over the ones of the build
+    that replaced it. The graph's own writes ask inside their transaction, so
+    the answer holds for those writes (see
+    :func:`~auto_ontology.dal.conversation_uploads.holds_build`); the vector
+    store is not transactional, and is asked just before.
     """
     started = time.monotonic()
     if check_against_turns is None:
@@ -263,11 +304,19 @@ def populate_conversation_graph(
         database_name=database_name,
         conversation_id=conversation_id,
         reset_vectors=reset_vectors,
+        still_ours=still_ours,
     )
     statements = [row for row in stored if row["kinds"] != ["object"]]
     _attach_subjects(stored, statements)
     derived, semantic = _write_semantic_edges(
-        statements, stored, texts, ledger, check=check_against_turns, relate=relate
+        statements,
+        stored,
+        texts,
+        ledger,
+        check=check_against_turns,
+        relate=relate,
+        still_ours=still_ours,
+        conversation_id=conversation_id,
     )
 
     vectors = _embed(
@@ -275,11 +324,13 @@ def populate_conversation_graph(
         conversation_id=conversation_id,
         stored=stored,
         reset=reset_vectors,
+        still_ours=still_ours,
     )
     paths = _embed_paths(
         database_name=database_name,
         conversation_id=conversation_id,
         reset=reset_vectors,
+        still_ours=still_ours,
     )
 
     index_failed = tuple(
@@ -458,6 +509,7 @@ def _write_graph(
     database_name: str,
     conversation_id: str,
     reset_vectors: bool,
+    still_ours: StillOurs | None = None,
 ) -> list[dict[str, Any]]:
     """Replace the stored graph, and return the nodes that landed with their ids."""
     _check_writable(graph.nodes)
@@ -472,7 +524,42 @@ def _write_graph(
             database_name=database_name, conversation_id=conversation_id
         )
     )
-    node_ids = semantic_store.replace_graph(
+    with _held(still_ours, conversation_id):
+        node_ids = _replace_graph(graph, name_of, database_name, conversation_id)
+    # After the write rather than before it: a failed write rolls back to the
+    # old graph, which still needs its vectors.
+    if stale_nodes or stale_paths:
+        _hold(still_ours, conversation_id)
+        _forget_vectors(
+            database_name=database_name, node_ids=stale_nodes, path_ids=stale_paths
+        )
+
+    # The ids that landed, paired back with the fields derivation reads.
+    return [
+        {
+            "id": node_id,
+            "name": node.name,
+            "kinds": node.kinds,
+            "description": node.description,
+            "attribute_key": node.key,
+            "value": node.value,
+            "turn_indexes": sorted(node.turn_indexes),
+            "time_anchor": node.time_anchor,
+            "occurred_on": node.occurred_on,
+            "vector": node.vector,
+        }
+        for node in graph.nodes
+        if (node_id := node_ids.get(normalise_name(node.name)))
+    ]
+
+
+def _replace_graph(
+    graph: GraphDraft,
+    name_of: dict[str, Any],
+    database_name: str,
+    conversation_id: str,
+) -> dict[str, str]:
+    return semantic_store.replace_graph(
         database_name=database_name,
         conversation_id=conversation_id,
         nodes=[
@@ -515,30 +602,6 @@ def _write_graph(
             for edge in graph.edges
         ],
     )
-    # After the write rather than before it: a failed write rolls back to the
-    # old graph, which still needs its vectors.
-    if stale_nodes or stale_paths:
-        _forget_vectors(
-            database_name=database_name, node_ids=stale_nodes, path_ids=stale_paths
-        )
-
-    # The ids that landed, paired back with the fields derivation reads.
-    return [
-        {
-            "id": node_id,
-            "name": node.name,
-            "kinds": node.kinds,
-            "description": node.description,
-            "attribute_key": node.key,
-            "value": node.value,
-            "turn_indexes": sorted(node.turn_indexes),
-            "time_anchor": node.time_anchor,
-            "occurred_on": node.occurred_on,
-            "vector": node.vector,
-        }
-        for node in graph.nodes
-        if (node_id := node_ids.get(normalise_name(node.name)))
-    ]
 
 
 def _write_semantic_edges(
@@ -549,6 +612,8 @@ def _write_semantic_edges(
     *,
     check: bool,
     relate: bool,
+    still_ours: StillOurs | None = None,
+    conversation_id: str = "",
 ) -> tuple[list[Any], int]:
     """Derive, check and adjudicate the semantic edges, and write them.
 
@@ -575,11 +640,13 @@ def _write_semantic_edges(
             edges=-dropped,
             found=f"{fixed} turned round, {dropped} dropped before the write",
         )
-    semantic = semantic_store.write_edges(derived)
+    with _held(still_ours, conversation_id):
+        semantic = semantic_store.write_edges(derived)
     if relate and len(statements) > 1:
         _embed_for_relate(statements)
         ruled = relate_nodes(statements, skip=decided)
-        semantic_store.write_edges(ruled)
+        with _held(still_ours, conversation_id):
+            semantic_store.write_edges(ruled)
         # ``unrelated`` is a verdict, not a relation. The rows are kept so a
         # later pass does not buy the same answer twice, but counting them in
         # a column headed "edges" overstated this stage four to one -- 202
@@ -1021,6 +1088,7 @@ def _embed(
     conversation_id: str,
     stored: list[dict],
     reset: bool,
+    still_ours: StillOurs | None = None,
 ) -> int | None:
     """Write the nodes' vectors to ``vdb.conversation_semantic``.
 
@@ -1090,9 +1158,12 @@ def _embed(
             )
             return None
         vdb = get_conversation_semantic_vdb()
+        _hold(still_ours, conversation_id)
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
         return int(vdb.run(records, upsert=True))
+    except BuildSupersededError:
+        raise
     except Exception:
         logger.exception(
             "Could not index %d node(s) of conversation %s for search -- the "
@@ -1104,7 +1175,11 @@ def _embed(
 
 
 def _embed_paths(
-    *, database_name: str, conversation_id: str, reset: bool
+    *,
+    database_name: str,
+    conversation_id: str,
+    reset: bool,
+    still_ours: StillOurs | None = None,
 ) -> int | None:
     """Embed every edge as a path into ``vdb.1hop_pathes``.
 
@@ -1169,11 +1244,14 @@ def _embed_paths(
             )
             return None
         vdb = get_one_hop_path_vdb()
+        _hold(still_ours, conversation_id)
         if reset:
             vdb.delete_by_conversation(database_name, conversation_id)
         # Under each path's own id, so re-embedding after re-adjudication
         # replaces the paths it kept instead of adding a copy of each.
         return int(vdb.run(prepared, upsert=True))
+    except BuildSupersededError:
+        raise
     except Exception:
         logger.exception(
             "Could not index the paths of conversation %s -- the graph itself "

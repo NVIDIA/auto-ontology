@@ -144,3 +144,51 @@ def test_a_vector_write_that_fails_is_reported_rather_than_counted(
         pipeline._embed_paths(database_name="beam", conversation_id="2", reset=True)
         is None
     )
+
+
+class _Watched:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def delete_by_conversation(self, *_: object) -> int:
+        self.calls.append("delete")
+        return 0
+
+    def run(self, *_: object, **__: object) -> int:
+        self.calls.append("run")
+        return 0
+
+
+def test_a_build_that_lost_its_claim_touches_no_vectors(
+    monkeypatch: pytest.MonkeyPatch, stored: None
+) -> None:
+    import auto_ontology.utils as utils
+    from auto_ontology.dal.conversation_uploads import BuildSupersededError
+    from auto_ontology.utils import embedding
+
+    nodes, paths = _Watched(), _Watched()
+    monkeypatch.setattr(vdb, "get_conversation_semantic_vdb", lambda **_: nodes)
+    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: paths)
+    monkeypatch.setattr(utils, "get_embed_params", lambda: None)
+    monkeypatch.setattr(
+        embedding, "embed_texts", lambda texts, *_, **__: [[0.1] * 4 for _ in texts]
+    )
+    rows = [{**node, "turn_indexes": [0], "vector": [0.1] * 4} for node in NODES]
+
+    with pytest.raises(BuildSupersededError):
+        pipeline._embed(
+            database_name="beam",
+            conversation_id="2",
+            stored=rows,
+            reset=True,
+            still_ours=lambda: False,
+        )
+    with pytest.raises(BuildSupersededError):
+        pipeline._embed_paths(
+            database_name="beam",
+            conversation_id="2",
+            reset=True,
+            still_ours=lambda: False,
+        )
+
+    assert nodes.calls == paths.calls == []

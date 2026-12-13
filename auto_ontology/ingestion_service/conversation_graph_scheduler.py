@@ -26,11 +26,19 @@ it also caps the model calls of anything else in this service -- semantic
 compilation included -- at :data:`MAX_INFLIGHT`, if that is lower than their own.
 
 **Threads of its own.** Builds run on a pool sized to :data:`GRAPH_BUILDS`, and
-the claims, heartbeats and outcomes on a second small one, not on the default
+heartbeats on a second pool of the same size, one a lane, not on the default
 pool every other scheduler's ``asyncio.to_thread`` shares. A build holds its
 thread for tens of minutes; on the shared pool a few of them and the other
 schedulers could fill it, and a heartbeat queued behind them for longer than
 the lease would let another lane claim a transcript that is still building.
+Claims and outcomes have a third: an outcome waits out a scope reset, and on
+the heartbeats' threads two of those could hold up a third build's beat.
+
+**A build that lost its claim.** Its thread cannot be stopped, so it is told:
+the pipeline asks before each write whether the build is still this one's
+(:func:`~auto_ontology.dal.conversation_uploads.holds_build`), and stops with
+:class:`~auto_ontology.dal.conversation_uploads.BuildSupersededError`
+rather than write over the graph of the build that replaced it.
 
 **Restarts.** While a build runs its row gets a heartbeat; a process that dies
 stops it, and once it is :data:`~auto_ontology.dal.conversation_uploads.BUILD_LEASE`
@@ -87,8 +95,8 @@ def _graph_builds() -> int:
 #: is roughly how many times faster a queue of uploads drains.
 GRAPH_BUILDS = _graph_builds()
 
-#: Threads for the claims, heartbeats and outcomes. One write at a time per
-#: lane at most, and each is a single short statement.
+#: Threads for the claims and outcomes. One at a time per lane at most, and
+#: each is a single short statement -- unless a scope reset holds it.
 _STORE_THREADS = 2
 
 #: Model calls in flight across every build of a pass: one build's widest.
@@ -130,6 +138,7 @@ def build_graph(upload: Mapping[str, Any]) -> None:
         # A build that died part way may have left some of its vectors;
         # starting from none is what makes this one complete.
         reset_vectors=True,
+        still_ours=lambda: uploads_dal.holds_build(upload),
     )
     if result.index_failed:
         raise GraphNotIndexedError(
@@ -164,6 +173,9 @@ class ConversationGraphScheduler(IntervalScheduler):
         self._build_pool = ThreadPoolExecutor(
             max_workers=self._builds, thread_name_prefix="conversation-graph-build"
         )
+        self._beat_pool = ThreadPoolExecutor(
+            max_workers=self._builds, thread_name_prefix="conversation-graph-beat"
+        )
         self._store_pool = ThreadPoolExecutor(
             max_workers=_STORE_THREADS, thread_name_prefix="conversation-graph-store"
         )
@@ -188,8 +200,8 @@ class ConversationGraphScheduler(IntervalScheduler):
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
-        self._build_pool.shutdown(wait=False, cancel_futures=True)
-        self._store_pool.shutdown(wait=False, cancel_futures=True)
+        for pool in (self._build_pool, self._beat_pool, self._store_pool):
+            pool.shutdown(wait=False, cancel_futures=True)
 
     async def _in_pool(
         self,
@@ -294,6 +306,14 @@ class ConversationGraphScheduler(IntervalScheduler):
                         label,
                     )
             work.result()
+        except uploads_dal.BuildSupersededError:
+            # Not its outcome to record: the row is another attempt's, or gone.
+            logger.warning(
+                "%s: the build of %s stopped, as it was taken over, deleted or reset",
+                self.name,
+                label,
+            )
+            return False
         except Exception as exc:
             logger.exception("%s: building %s failed", self.name, label)
             error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
@@ -337,7 +357,7 @@ class ConversationGraphScheduler(IntervalScheduler):
         # A missed beat is not a failed build: the lease outlasts several.
         try:
             return await self._in_pool(
-                self._store_pool, uploads_dal.heartbeat_build, upload
+                self._beat_pool, uploads_dal.heartbeat_build, upload
             )
         except Exception:
             logger.warning(

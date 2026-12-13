@@ -123,3 +123,32 @@ def test_the_pipeline_writes_each_nodes_sources(
         ],
         [],
     ]
+
+
+def test_a_build_that_lost_its_claim_writes_no_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+
+    from auto_ontology.dal.conversation_uploads import BuildSupersededError
+
+    written: list[dict] = []
+    monkeypatch.setattr(
+        semantic_store, "replace_graph", lambda **kw: written.append(kw) or {}
+    )
+    monkeypatch.setattr(pipeline, "_stale_vectors", lambda **_: ([], []))
+    monkeypatch.setattr(pipeline, "write_transaction", nullcontext)
+    graph = GraphDraft(
+        nodes=[NodeDraft(name="Hashing", type="Technology", kinds=["object"])]
+    )
+
+    with pytest.raises(BuildSupersededError):
+        pipeline._write_graph(
+            graph,
+            database_name="beam",
+            conversation_id="1",
+            reset_vectors=False,
+            still_ours=lambda: False,
+        )
+
+    assert written == []
