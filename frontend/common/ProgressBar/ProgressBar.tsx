@@ -59,7 +59,7 @@ export const ProgressBar = ({
 				aria-valuemax={isIndeterminate ? undefined : 100}
 				aria-valuenow={isIndeterminate ? undefined : displayPercent}
 				aria-valuetext={isIndeterminate ? undefined : `${displayPercent}%`}
-				className={`overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700 ${trackSizeClasses[size]}`}
+				className={`overflow-hidden rounded-full bg-divider ${trackSizeClasses[size]}`}
 			>
 				{isIndeterminate ? (
 					<div

@@ -178,7 +178,7 @@ export const ChatSidebar = ({
 	return (
 		<>
 			{/* Mobile toggle */}
-			<div className="fixed top-3 left-3 z-30 overflow-hidden rounded-lg bg-surface-default shadow-md dark:bg-zinc-800 dark:shadow-shadow-key lg:hidden">
+			<div className="fixed top-3 left-3 z-30 overflow-hidden rounded-lg bg-surface-default shadow-md dark:shadow-shadow-key lg:hidden">
 				<Button
 					theme={ButtonTheme.IconNeutral}
 					size={Size.LARGE}
@@ -194,7 +194,7 @@ export const ChatSidebar = ({
 			{/* Backdrop for mobile */}
 			{isOpen && (
 				<div
-					className="fixed inset-0 z-20 bg-black/30 lg:hidden"
+					className="fixed inset-0 z-20 bg-shadow-backdrop lg:hidden"
 					onClick={onToggle}
 					aria-hidden
 				/>
@@ -202,11 +202,11 @@ export const ChatSidebar = ({
 
 			{/* Sidebar panel */}
 			<aside
-				className={`fixed inset-y-0 left-12 z-20 flex w-[296px] flex-col border-r border-zinc-200 bg-surface-default transition-transform duration-200 dark:border-zinc-800 dark:bg-zinc-950 lg:static lg:translate-x-0 ${
+				className={`fixed inset-y-0 left-12 z-20 flex w-[296px] flex-col border-r border-divider bg-surface-default transition-transform duration-200 lg:static lg:translate-x-0 ${
 					isOpen ? 'translate-x-0' : '-translate-x-full'
 				}`}
 			>
-				<div className="flex h-[65px] w-full shrink-0 items-center border-b border-zinc-200 px-4 dark:border-zinc-800">
+				<div className="flex h-[65px] w-full shrink-0 items-center border-b border-divider px-4">
 					<Link href="/" className="flex items-center gap-3">
 						<Icon name={IconName.NvidiaLogo} className="h-6 w-auto text-action-text" />
 						<span className="text-sm font-semibold text-heading">Auto Ontology</span>

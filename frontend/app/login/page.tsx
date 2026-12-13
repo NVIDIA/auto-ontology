@@ -217,7 +217,7 @@ const LoginForm = () => {
 };
 
 const LoginPage = () => (
-	<div className="flex h-full w-full items-center justify-center bg-surface-default p-6 dark:bg-zinc-950">
+	<div className="flex h-full w-full items-center justify-center bg-surface-default p-6">
 		<div className="flex flex-col items-center gap-6">
 			<div className="flex items-center gap-2">
 				<Icon name={IconName.NvidiaLogo} className="h-6 w-6" />

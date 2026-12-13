@@ -201,7 +201,7 @@ export const FileUploadModal = ({
 			>
 				{files.length === 0 ? (
 					<div>
-						<div className="flex h-[286px] flex-col items-center justify-center gap-2.5 border border-dashed border-text-edit bg-surface-text-edit px-3 py-5 text-center">
+						<div className="flex h-[286px] flex-col items-center justify-center gap-2.5 border border-dashed border-link bg-surface-upload px-3 py-5 text-center transition-colors hover:border-link hover:[&_button]:text-link-hover">
 							<div className="text-sm text-body">
 								<Text
 									as="p"
@@ -273,7 +273,7 @@ export const FileUploadModal = ({
 				/>
 			</div>
 
-			<div className="flex items-center justify-between gap-4 px-4 py-3">
+			<div className="flex items-center justify-between gap-4 border-t border-divider px-4 py-3">
 				{notice != null ? (
 					<div role="alert" className="flex min-w-0 items-center gap-1">
 						<Icon

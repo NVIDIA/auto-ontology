@@ -54,8 +54,8 @@ export const EditUserModal = ({
 				{user.email}
 			</Text>
 
-			<label className="block space-y-1.5" htmlFor="edit-user-name">
-				<span className="text-sm font-semibold text-heading">Name</span>
+			<label className="block space-y-1" htmlFor="edit-user-name">
+				<span className="block text-sm font-semibold text-body">Name</span>
 				<TextInput
 					id="edit-user-name"
 					type="text"
@@ -66,8 +66,8 @@ export const EditUserModal = ({
 				/>
 			</label>
 
-			<label className="block space-y-1.5" htmlFor="edit-user-role">
-				<span className="text-sm font-semibold text-heading">Role</span>
+			<label className="block space-y-1" htmlFor="edit-user-role">
+				<span className="block text-sm font-semibold text-body">Role</span>
 				<Dropdown
 					id="edit-user-role"
 					value={role}

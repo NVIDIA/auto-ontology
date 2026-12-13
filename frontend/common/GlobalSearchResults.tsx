@@ -188,7 +188,7 @@ export const GlobalSearchResultsSkeleton = () => (
 	<ul className="flex flex-col gap-2 p-3" aria-hidden>
 		{RESULT_SKELETON_TITLE_WIDTHS.map((titleWidth, index) => (
 			<li key={index}>
-				<div className="flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-xl border border-zinc-200 bg-surface-default px-3 py-2.5 dark:border-zinc-700 dark:bg-zinc-900">
+				<div className="flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-xl border border-divider bg-surface-default px-3 py-2.5">
 					<div className="flex min-w-0 items-center gap-2">
 						<SkeletonBlock
 							variant={SkeletonVariant.CIRCLE}
@@ -233,7 +233,7 @@ export const GlobalSearchResults = ({
 					<Link
 						href={href}
 						onClick={onNavigate}
-						className="flex min-w-0 cursor-pointer flex-col gap-1.5 overflow-hidden rounded-xl border border-zinc-200 bg-surface-default px-3 py-2.5 select-none [&_*]:cursor-pointer transition-colors hover:border-action/50 hover:bg-action-light-hover dark:border-zinc-700 dark:bg-zinc-900 dark:hover:border-action/40 dark:hover:bg-action-light-hover"
+						className="flex min-w-0 cursor-pointer flex-col gap-1.5 overflow-hidden rounded-xl border border-divider bg-surface-default px-3 py-2.5 select-none [&_*]:cursor-pointer transition-colors hover:border-action/50 hover:bg-action-light-hover dark:hover:border-action/40 dark:hover:bg-action-light-hover"
 					>
 						<div className="flex min-w-0 items-center gap-2 overflow-hidden">
 							<Icon name={typeIcon} className="h-6 w-6 shrink-0 text-secondary" />
@@ -245,7 +245,7 @@ export const GlobalSearchResults = ({
 							{status != null && (
 								<CertificationBadge status={status} iconOnly focusable={false} />
 							)}
-							<span className="ml-auto shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-semibold text-body dark:bg-zinc-800">
+							<span className="ml-auto shrink-0 rounded-full bg-surface-header px-2 py-0.5 text-xs font-semibold text-body">
 								{typeLabel}
 							</span>
 						</div>

@@ -28,7 +28,7 @@ export type TableColumn<T> = {
 	nowrap?: boolean;
 	/** Extra classes applied to the body cell (e.g. text colour). */
 	className?: string;
-	/** Extra classes applied to the header cell. */
+	/** Extra classes applied to the header cell (never alignment: titles are always left). */
 	headerClassName?: string;
 };
 
@@ -59,26 +59,17 @@ export type TableProps<T> = {
 	pagination?: TablePagination;
 	/** Column sizing strategy. Defaults to `fixed` (table-fixed). */
 	layout?: 'fixed' | 'auto';
-	/** Table text size class. Defaults to `text-sm`. */
-	textClassName?: string;
-	/** Padding applied to every header and body cell. Defaults to `px-4 py-3`. */
-	cellClassName?: string;
-	/** Overrides `cellClassName` for the header cells, for a table whose header is not as tall as its rows. */
-	headerCellClassName?: string;
-	/** Minimum table width, e.g. `min-w-[28rem]`. */
-	minWidthClass?: string;
-	/** Replaces the default outer card classes when set. */
-	containerClassName?: string;
-	/** Header row classes (text styling inherits into the cells). */
-	theadClassName?: string;
-	/** Body (`tbody`) classes. Defaults to a divided list. */
-	bodyClassName?: string;
-	/** Per-row classes. Defaults to hover styling. */
-	rowClassName?: string;
-	/** Wraps the table in a scroll container, e.g. `max-h-[478px] overflow-auto`. */
+	/** Extra classes for the scroll wrapper, e.g. `max-h-[478px] overflow-auto` (the header stays sticky). */
 	scrollClassName?: string;
-	/** Extra classes appended to the outer container (e.g. margins). */
+	/** The table sits inside another card: no border or rounded corners of its own. */
+	embedded?: boolean;
+	/** Extra classes appended to the outer card (e.g. margins). */
 	className?: string;
+	/**
+	 * Where a row opens when clicked (undefined for a row that is not clickable). A link, button
+	 * or field inside the row acts on its own; a modified click opens a new tab.
+	 */
+	rowHref?: (row: T) => string | undefined;
 	/** When set, rows become clickable and receive pointer/hover affordances. */
 	onRowClick?: (row: T, index: number) => void;
 	/**

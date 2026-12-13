@@ -4,7 +4,7 @@
 
 import { UserAvatar } from '@/common/UserAvatar';
 import { Icon, IconName } from '@/common/icons';
-import { groupColorClass } from '@/lib/owners';
+import { groupAvatarStyle } from '@/lib/owners';
 import type { Owner } from '@/types/owners';
 import { initials } from '@/lib/initials';
 
@@ -58,9 +58,11 @@ export const OwnerLabel = ({
 		>
 			{owner.kind === 'group' ? (
 				<span
-					className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-light ${groupColorClass(owner.color)}`}
+					className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
+					// The group's colour is user data, so it cannot be a Tailwind class; tint and glyph as on the Groups page.
+					style={groupAvatarStyle(owner.color)}
 				>
-					<Icon name={IconName.Users} className="h-6 w-6" />
+					<Icon name={IconName.Users} className="h-5 w-5" />
 				</span>
 			) : (
 				<UserAvatar size="md" image={owner.image}>

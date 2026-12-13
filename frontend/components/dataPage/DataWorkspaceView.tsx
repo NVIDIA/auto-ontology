@@ -442,18 +442,19 @@ export function DataWorkspaceView() {
 	);
 
 	const handleChildCertificationChange = useCallback(
-		async (_sectionId: string, rowId: string, certified: boolean) => {
+		async (_sectionId: string, rowId: string, certified: boolean): Promise<boolean> => {
 			const record = beginCelebration();
 			const res = await datasources.updateNode(rowId, {
 				description_certified: certified,
 			});
 			if (res.error) {
 				setCertError(res.message ?? 'Failed to update certification');
-				return;
+				return false;
 			}
 			setCertError(null);
 			record(rowId, certified);
 			applyNodePatch(rowId, { description_certified: certified });
+			return true;
 		},
 		[applyNodePatch, beginCelebration],
 	);
@@ -507,7 +508,7 @@ export function DataWorkspaceView() {
 	if (loadError) {
 		return (
 			<div className="mx-auto flex w-full max-w-lg flex-1 flex-col items-center justify-center px-4 py-16 text-center">
-				<div className="rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 shadow-xl shadow-error-bg dark:border-error-bg dark:bg-zinc-950/80 dark:shadow-none">
+				<div className="rounded-2xl border border-error-bg bg-surface-default/90 px-8 py-10 shadow-xl shadow-error-bg dark:border-error-bg dark:shadow-none">
 					<div
 						className="mx-auto mb-4 flex h-14 w-14 items-center justify-center"
 						aria-hidden
@@ -528,7 +529,7 @@ export function DataWorkspaceView() {
 	if (loading && databases.length === 0) {
 		return (
 			<div className="flex h-full flex-1" role="status" aria-label="Loading databases">
-				<aside className="w-[248px] shrink-0 border-r border-[#e9eaea] bg-white px-5 pt-12 dark:border-[#3a3a43] dark:bg-[#202026]">
+				<aside className="w-[248px] shrink-0 border-r border-divider bg-surface-default px-5 pt-12">
 					<SkeletonBlock className="mb-5 h-6 w-24" />
 					<SkeletonRows rows={8} />
 				</aside>
@@ -567,9 +568,21 @@ export function DataWorkspaceView() {
 				/>
 			}
 		>
-			<main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+			<main className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system">
 				{treeFocusId == null ? (
-					<DataConnectorCards databases={treeDatabases} owners={owners} />
+					<DataConnectorCards
+						databases={treeDatabases}
+						owners={owners}
+						onSaveDatabase={handleSaveSchema}
+						canEditDatabase={(database) =>
+							canEditEntity({
+								user: catalogActor,
+								permission: { catalog: ['edit'] },
+								ownerId: database.owner_id,
+								owners,
+							})
+						}
+					/>
 				) : focusedDatabase != null ? (
 					<DatabaseSchemas
 						key={focusedDatabase.id}
