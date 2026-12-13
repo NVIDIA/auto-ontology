@@ -52,6 +52,60 @@ def test_unique_result_columns_remain_unchanged(
     assert json.loads(response.result[0]) == [{"ID": 1, "Name": "Ada"}]
 
 
+def test_small_and_long_floats_survive_serialization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # pandas writes 10 decimals by default, which turns 3.2e-11 into 0.0.
+    frame = pd.DataFrame([[3.2e-11, 0.000012345678912]], columns=["rate", "share"])
+    monkeypatch.setattr(
+        sql_execution, "execute_chat_sql", lambda _connector, _sql: frame
+    )
+
+    response = sql_execution._run_sql(
+        "SELECT rate, share",
+        SimpleNamespace(dialect="postgres"),
+    )
+
+    assert response.error is None
+    assert json.loads(response.result[0]) == [
+        {"rate": 3.2e-11, "share": 0.000012345678912}
+    ]
+
+
+def test_ordinary_floats_are_written_without_trailing_digits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frame = pd.DataFrame([[1234567.1234, 123456.7, 19.99]], columns=["a", "b", "c"])
+    monkeypatch.setattr(
+        sql_execution, "execute_chat_sql", lambda _connector, _sql: frame
+    )
+
+    response = sql_execution._run_sql(
+        "SELECT a, b, c",
+        SimpleNamespace(dialect="postgres"),
+    )
+
+    assert response.result[0] == '[{"a":1234567.1234,"b":123456.7,"c":19.99}]'
+
+
+def test_a_float_near_the_double_limit_stays_valid_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # pandas rounds it past the largest double; reading that back gives inf,
+    # which json.dumps would write as the non-JSON token Infinity.
+    frame = pd.DataFrame([[1.7976931348623157e308]], columns=["big"])
+    monkeypatch.setattr(
+        sql_execution, "execute_chat_sql", lambda _connector, _sql: frame
+    )
+
+    response = sql_execution._run_sql(
+        "SELECT big",
+        SimpleNamespace(dialect="postgres"),
+    )
+
+    assert "Infinity" not in response.result[0]
+
+
 def test_metadata_errors_are_returned_as_query_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

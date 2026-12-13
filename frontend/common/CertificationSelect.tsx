@@ -10,6 +10,7 @@ import { Popover } from '@/common/Popover';
 import { CertificationStatus } from '@/enums/certification';
 import { Icon, IconName } from '@/common/icons';
 import { fieldStatus } from '@/lib/certification';
+import { Hint } from '@/common/Hint';
 
 export type CertificationSelectProps = {
 	/** Current value of the single boolean flag this control edits. */
@@ -78,7 +79,6 @@ export const CertificationSelect = ({
 							? 'Saving Certification…'
 							: `Set Certification (${CERTIFICATION_LABEL[status]})`
 					}
-					className={`group inline-flex items-center gap-1 rounded-lg transition-colors ${saving ? '' : 'hover:bg-action-light-hover'} ${saving ? 'cursor-default opacity-70' : 'cursor-pointer'}`}
 				>
 					<CertificationBadge status={status} iconOnly={!showLabel} decorative />
 					{/* No spinner: swapping the arrow for one moves the cell as the save starts. */}

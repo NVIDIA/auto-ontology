@@ -277,3 +277,51 @@ def test_foreign_key_survives_reingest(source_db: str) -> None:
     _ingest(source_db)
 
     assert catalog.foreign_keys(source_db) == {("customer_id", "customer_id")}
+
+
+def test_case_distinct_schemas_survive_reingestion(source_db: str) -> None:
+    from auto_ontology.catalog.store.schemas import get_schemas_ids_and_names
+    from auto_ontology.dal.session import store
+
+    _mutate(
+        source_db,
+        'CREATE SCHEMA "Sales"',
+        'CREATE TABLE "Sales".upper_orders (id integer)',
+    )
+    _ingest(source_db)
+    database_id = store().query_read(
+        "SELECT id FROM catalog_database WHERE name = :name", {"name": source_db}
+    )[0]["id"]
+    before = {
+        row["schema_name"]: row["schema_id"]
+        for row in get_schemas_ids_and_names(database_id)
+    }
+    _ingest(source_db)
+    unchanged = {
+        row["schema_name"]: row["schema_id"]
+        for row in get_schemas_ids_and_names(database_id)
+    }
+    assert unchanged == before
+
+    _mutate(
+        source_db, "CREATE SCHEMA sales", "CREATE TABLE sales.lower_orders (id integer)"
+    )
+    _ingest(source_db)
+    both = {
+        row["schema_name"]: row["schema_id"]
+        for row in get_schemas_ids_and_names(database_id)
+    }
+    assert both["Sales"] == before["Sales"]
+    assert both["Sales"] != both["sales"]
+    assert {"upper_orders", "lower_orders"} <= catalog.tables(source_db)
+
+    _mutate(source_db, 'DROP SCHEMA "Sales" CASCADE')
+    _ingest(source_db)
+    after = {
+        row["schema_name"]: row["schema_id"]
+        for row in get_schemas_ids_and_names(database_id)
+    }
+    assert "Sales" not in after
+    assert after["sales"] == both["sales"]
+    assert "upper_orders" not in catalog.tables(source_db)
+    assert "lower_orders" in catalog.tables(source_db)

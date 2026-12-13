@@ -4,6 +4,7 @@
 
 """Run SQL through an injected DB connector and package the result."""
 
+import json
 import logging
 from typing import Any, Optional
 
@@ -220,6 +221,25 @@ def _run_sql(
         )
 
 
+def _records_json(df: Any) -> str:
+    """*df* as a JSON array of row objects, with floats written briefly.
+
+    ``to_json`` writes a fixed number of decimals: its default of 10 turns a
+    rate like 3.2e-11 into 0.0, and its maximum of 15 pads 123456.7 out to
+    123456.700000000012. So write 15, read the text back, and let
+    ``json.dumps`` print each of those values the short way.
+    """
+    text = df.to_json(
+        orient="records", date_format="iso", default_handler=str, double_precision=15
+    )
+    try:
+        return json.dumps(json.loads(text), separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        # A value pandas rounded past the largest double reads back as inf,
+        # which has no JSON spelling; keep pandas' own text then.
+        return text
+
+
 def response_for_frame(
     sql: str,
     connector: SQLDatabase,
@@ -240,11 +260,7 @@ def response_for_frame(
     df = _deduplicate_result_columns(df)
     numeric_kinds = numeric_column_kinds(df) if record_numeric_kinds else []
     values_digest = result_values_digest(df) if record_numeric_kinds else None
-    payload = (
-        df.to_json(orient="records", date_format="iso", default_handler=str)
-        if len(df)
-        else "[]"
-    )
+    payload = _records_json(df) if len(df) else "[]"
     return QueryResponse(
         result=[payload],
         sliced=False,

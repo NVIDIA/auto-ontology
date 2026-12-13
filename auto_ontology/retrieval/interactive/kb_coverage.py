@@ -7,7 +7,7 @@
 Split out of clarify.py: this module owns the "does external knowledge cover
 this term" concern — parsing the formatted_kb string into entries, slimming
 it for cheap coverage prompts, and expanding parent entries with their
-children. Entity extraction / VDB resolution lives in entity_resolution.py;
+children. Matching the whole question against it lives in entity_resolution.py;
 clarification-turn orchestration lives in clarify.py.
 """
 

@@ -46,6 +46,7 @@ type ColumnAttributeUpdateResult = {
 		description: string | null;
 		sample_values?: string[] | null;
 		certified: boolean;
+		review_status?: ColumnAttribute['review_status'];
 	};
 	/** Owning term's aggregate status, recomputed server-side after the write. */
 	term_certification: CertificationStatus | null;

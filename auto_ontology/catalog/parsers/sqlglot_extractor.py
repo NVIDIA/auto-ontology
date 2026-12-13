@@ -128,8 +128,8 @@ class ExtractionResult:
 def _qualified_table_name(table: exp.Table) -> str:
     """Return the fully-qualified table name as ``schema.table`` when a schema is
     present in the AST, or just ``table`` otherwise."""
-    parts = [p for p in [table.db, table.name] if p]
-    return ".".join(parts).lower()
+    schema = table.meta.get("catalog_schema", table.db.lower())
+    return ".".join(part for part in (schema, table.name.lower()) if part)
 
 
 # Marker used in the per-scope alias maps for sources that are not real
@@ -733,6 +733,19 @@ def extract_tables_and_columns(
 
     dialect = dialect_used
 
+    for table in statement.find_all(exp.Table):
+        if not table.db:
+            continue
+        candidates = (
+            [table.db]
+            if table.db in all_schemas
+            else [key for key in all_schemas if key.casefold() == table.db.casefold()]
+        )
+        if all_schemas:
+            table.meta["catalog_schema"] = (
+                candidates[0] if len(candidates) == 1 else table.db
+            )
+
     ast_node_count = sum(1 for _ in statement.walk())
 
     # CTE names are virtual — not real source tables.
@@ -764,12 +777,10 @@ def extract_tables_and_columns(
     #      stopping as soon as all are resolved.
     table_to_schema: dict[str, str] = {}
     bare_tables: set[str] = set()
-    schema_keys_lower = {k.lower() for k in all_schemas}
-
     for tbl_key in source_table_names:
         if "." in tbl_key:
             schema_part, _ = tbl_key.split(".", 1)
-            if schema_part in schema_keys_lower:
+            if schema_part in all_schemas:
                 table_to_schema[tbl_key] = schema_part
         else:
             bare_tables.add(tbl_key)
@@ -777,10 +788,9 @@ def extract_tables_and_columns(
     for schema_key, s in all_schemas.items():
         if not bare_tables:
             break
-        skey = schema_key.lower()
         for tbl in list(bare_tables):
             if s.table_exists(tbl):
-                table_to_schema[tbl] = skey
+                table_to_schema[tbl] = schema_key
                 bare_tables.discard(tbl)
 
     result: dict[str, TableMatch] = {
@@ -907,7 +917,7 @@ def extract_tables_and_columns(
             df = s.columns_df
             if df is None or df.empty:
                 continue
-            skey = schema_name.lower()
+            skey = schema_name
             for _, row in df.iterrows():
                 col_n = str(row["column_name"]).lower()
                 tbl_n = str(row["table_name"]).lower()

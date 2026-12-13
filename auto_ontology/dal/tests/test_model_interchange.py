@@ -39,6 +39,11 @@ from sqlalchemy import select  # noqa: E402
 
 from auto_ontology.dal import model_interchange as mi  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
+from auto_ontology.dal.column_attribute_reviews import (  # noqa: E402
+    record_column_review,
+    review_status as column_review_status,
+    with_review as column_with_review,
+)
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 from auto_ontology.server.model_interchange.schemas import (  # noqa: E402
     AutoOntologyModelDocument,
@@ -579,6 +584,51 @@ def test_importing_onto_the_source_catalog_adopts_it(world) -> None:
     assert sum(summary["created"].values()) == 0, summary["created"]
 
 
+def _column_review_status(attr_id: str) -> str:
+    return store().query_read(
+        select(column_review_status().label("status"))
+        .select_from(column_with_review(s.column_attribute))
+        .where(s.column_attribute.c.id == attr_id)
+    )[0]["status"]
+
+
+@pytest.mark.parametrize("replace", [False, True], ids=["merge", "replace"])
+def test_an_import_that_adds_an_owning_column_needs_a_new_review(
+    world: World, replace: bool
+) -> None:
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attribute)
+        .values(certified=True)
+    )
+    with write_transaction():
+        record_column_review(world.attribute)
+    assert _column_review_status(world.attribute) == "current"
+    document = _document(world)
+    [term] = document.semantic_layer.terms
+    [attribute] = term.columns_attributes
+    term.columns_attributes.append(
+        attribute.model_copy(update={"column_id": world.customer_ref})
+    )
+
+    mi.apply_import_model(document, replace=replace)
+
+    owners = store().query_read(
+        select(s.column__has_attribute.c.column_id).where(
+            s.column__has_attribute.c.attribute_id == world.attribute
+        )
+    )
+    assert {row["column_id"] for row in owners} == {
+        world.order_id,
+        world.customer_ref,
+    }
+    assert _column_review_status(world.attribute) == "incompatible"
+
+    with write_transaction():
+        record_column_review(world.attribute)
+    assert _column_review_status(world.attribute) == "current"
+
+
 def test_reimport_updates_semantic_fk_join_path_selection(world) -> None:
     document = _document(world)
     document.semantic_layer.semantic_fks[0].use_in_join_paths = False
@@ -592,6 +642,92 @@ def test_reimport_updates_semantic_fk_join_path_selection(world) -> None:
         )
     )
     assert selected == [{"use_in_join_paths": False}]
+
+
+def _record_evidence(world) -> None:
+    store().query_write(
+        s.column__semantic_fk.update()
+        .where(
+            s.column__semantic_fk.c.column_id == world.customer_ref,
+            s.column__semantic_fk.c.attribute_id == world.attribute,
+        )
+        .values(
+            method="value_confirmed",
+            containment=0.97,
+            vector_distance=0.12,
+            join_verified=True,
+            rationale="holds the key's values",
+        )
+    )
+
+
+def _stored_evidence(world) -> list[dict]:
+    return store().query_read(
+        select(
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.containment,
+            s.column__semantic_fk.c.vector_distance,
+            s.column__semantic_fk.c.join_verified,
+            s.column__semantic_fk.c.rationale,
+        ).where(
+            s.column__semantic_fk.c.column_id == world.customer_ref,
+            s.column__semantic_fk.c.attribute_id == world.attribute,
+        )
+    )
+
+
+def test_semantic_fk_evidence_is_exported(world) -> None:
+    _record_evidence(world)
+
+    fk = _document(world).semantic_layer.semantic_fks[0]
+
+    assert (
+        fk.method,
+        fk.containment,
+        fk.vector_distance,
+        fk.join_verified,
+        fk.rationale,
+    ) == ("value_confirmed", 0.97, 0.12, True, "holds the key's values")
+
+
+def test_reimport_replaces_semantic_fk_evidence_it_carries(world) -> None:
+    _record_evidence(world)
+    document = _document(world)
+    fk = document.semantic_layer.semantic_fks[0]
+    fk.method = "declared"
+    fk.containment = fk.vector_distance = fk.join_verified = fk.rationale = None
+
+    mi.apply_import_model(document, replace=False)
+
+    assert _stored_evidence(world) == [
+        {
+            "method": "declared",
+            "containment": None,
+            "vector_distance": None,
+            "join_verified": None,
+            "rationale": None,
+        }
+    ]
+
+
+def test_reimport_without_evidence_keeps_the_stored_evidence(world) -> None:
+    _record_evidence(world)
+    document = _document(world)
+    fk = document.semantic_layer.semantic_fks[0]
+    fk.method = fk.containment = fk.vector_distance = fk.rationale = None
+    fk.join_verified = None
+
+    mi.apply_import_model(document, replace=False)
+
+    assert _stored_evidence(world) == [
+        {
+            "method": "value_confirmed",
+            "containment": 0.97,
+            "vector_distance": 0.12,
+            "join_verified": True,
+            "rationale": "holds the key's values",
+        }
+    ]
 
 
 def test_an_adopted_row_is_stamped_so_the_next_import_is_faster(world) -> None:

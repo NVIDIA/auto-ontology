@@ -45,6 +45,7 @@ The URL scheme selects the connector:
 | ------------- | --------------------------- | :-----------: |
 | PostgreSQL    | `postgresql://`, `postgres://` | yes        |
 | MySQL         | `mysql://`                  | yes           |
+| Oracle        | `oracle://`                 | yes           |
 | Databricks    | `databricks://`             | yes           |
 | Snowflake     | `snowflake://`              | yes           |
 | ClickHouse    | `clickhouse://`             | yes           |
@@ -52,6 +53,7 @@ The URL scheme selects the connector:
 | BigQuery      | `bigquery://`               | yes           |
 | Apache Kyuubi | `kyuubi://`                 | yes           |
 | HeavyDB       | `heavydb://`                | yes           |
+| Microsoft Fabric | `fabric://`              | yes           |
 | DuckDB        | `duckdb://`                 | no            |
 | SQLite        | `sqlite://`                 | no            |
 
@@ -99,6 +101,155 @@ downgrading:
    `DELETE /api/connections/{database_name}`. This also removes the catalog
    ingested from it.
 2. Remove any `bigquery://` entries from `CONNECTION_STRINGS`.
+
+After upgrading again, recreate the connections and re-ingest them.
+
+### Microsoft Fabric
+
+The `fabric` connector reads a Fabric Warehouse or a Lakehouse SQL analytics
+endpoint. Each connection names one warehouse or lakehouse. The connector runs
+read-only `SELECT` and `WITH` queries. Use `TOP` or `OFFSET/FETCH` for row
+limits. The connector rejects `LIMIT` before sending a query.
+
+#### Driver prerequisite
+
+Install the optional Python dependencies with `uv sync --extra fabric`.
+For containers, build with `docker build --build-arg WITH_FABRIC=true .`.
+For Compose, set `WITH_FABRIC=true` in `.env` before running
+`docker compose up -d --build`.
+
+These commands install `pyodbc` and `azure-identity`. Install Microsoft's
+ODBC Driver 18 for SQL Server separately in every API and ingestion runtime.
+The repository does not bundle or install the driver. Follow Microsoft's
+[driver installation guide](https://learn.microsoft.com/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server).
+
+Connection Test checks the API runtime. Run an ingestion to verify the driver
+and credentials in the ingestion runtime too.
+
+#### Connection fields
+
+In the UI, choose Microsoft Fabric. Enter the SQL endpoint host, warehouse or
+lakehouse name, client ID, client secret, and tenant ID. Copy the host from the
+item's SQL connection string setting. The port defaults to 1433. You can enter
+a schema or select schemas after testing the connection.
+
+```text
+fabric://<client_id>:<client_secret>@<workspace>.datawarehouse.fabric.microsoft.com[:1433]/<warehouse_or_lakehouse>?tenant_id=<tenant_id>
+```
+
+URL-encode the client secret. Connections use TLS with `Encrypt=yes`.
+The optional `driver` parameter defaults to `ODBC Driver 18 for SQL Server`.
+The optional `login_timeout` parameter sets the login timeout in seconds.
+Query timeouts cover lock waits and statement execution. Authentication and
+connection setup have separate timeouts and can extend the call. The connector
+deducts their elapsed time before submitting a query or retry.
+
+A schema allowlist selects exact names first. If no exact name exists, it
+matches without regard to case. Fabric can have distinct `Sales` and `sales`
+schemas. The connector preserves the names returned by Fabric.
+
+#### Authentication
+
+Fabric accepts Microsoft Entra ID identities. Both modes use a service principal
+with a client ID and secret.
+
+- `auth=token` is the default. The connector obtains an Entra token through
+  `azure-identity` and passes it to ODBC. This mode requires `tenant_id`.
+  Leave Fetch Entra Token in Process checked in the UI.
+- `auth=service_principal` lets the ODBC driver sign in with
+  `Authentication=ActiveDirectoryServicePrincipal`. This mode does not require
+  `tenant_id`. Uncheck Fetch Entra Token in Process to select it.
+
+For structured API connections, `token_auth` defaults to `true`. Set it to
+`false` to use driver sign-in.
+
+#### Permissions
+
+Give the service principal the Viewer workspace role, or share the warehouse or
+lakehouse with it and grant ReadData access through the SQL endpoint. Grant
+`SELECT` on any objects restricted by T-SQL permissions. A Fabric administrator
+must enable service-principal access in the tenant settings.
+
+Reading view SQL requires `VIEW DEFINITION` on the view or an enclosing scope.
+Read access alone does not expose `sys.sql_modules.definition`. See Microsoft's
+[definition permissions](https://learn.microsoft.com/sql/t-sql/functions/object-definition-transact-sql?view=fabric).
+The connector returns view definitions, but catalog ingestion does not yet
+retain that SQL.
+
+#### Query history
+
+Query-history ingestion is disabled by default. To enable it, check Ingest Query
+History in the UI, set `"include_query_history": true` in the structured API
+connection, or append `&include_query_history=true` to the URL.
+
+The connector reads recent successful statements from
+`queryinsights.exec_requests_history`. These can include other users' SQL and
+sensitive literal values. The catalog stores this SQL and uses it in embeddings.
+Schema and table filters do not restrict query history.
+
+After changing this option, start an ingestion manually. An ingestion already
+in progress keeps its original settings. Turning history off does not cancel
+that ingestion or remove SQL and embeddings already stored.
+
+Query Insights requires Contributor or higher. Under Viewer, ingestion logs
+one warning and continues without history. Authentication and connection
+failures still fail ingestion.
+
+### Oracle
+
+`oracle://user:password@host:1521/service_name`. The path is the **service
+name** (not a SID), and it is the connection's database name. The connector
+uses `python-oracledb` in thin mode, so no Oracle Instant Client is needed;
+Oracle Database 12.1 or later is required.
+
+Thin mode needs the account to have an 11g or 12c password verifier. An
+account that only has the 10g one is refused with `DPY-3015`; resetting its
+password on a database that allows the newer verifiers fixes that.
+
+Add `?protocol=tcps` to connect over TLS, for example
+`oracle://user:password@host:2484/service_name?protocol=tcps`. The server
+certificate is always verified: it must chain to a trusted CA and name the
+host. There is no option to skip verification, and a TLS connection that fails
+it fails rather than falling back to plain TCP.
+
+| Option | Meaning |
+|---|---|
+| `protocol` | `tcp` (the default) or `tcps`. |
+| `ssl_ca` | Path to a PEM file of CAs to trust instead of the system store. |
+| `ssl_ca_data` | The same CA as base64 PEM or DER bytes; what the connection form's upload sends. |
+| `ssl_server_cert_dn` | Match the certificate subject against this DN instead of the host name. |
+
+The `ssl_*` options need `protocol=tcps`, and an option the connector does not
+recognise is an error, so a typo cannot leave a connection unencrypted.
+
+`CONNECTION_STRINGS` splits entries at commas, so percent-encode the commas in a
+DN, and its `=` signs with them:
+
+```
+oracle://user:password@host:2484/service_name?protocol=tcps&ssl_server_cert_dn=CN%3Ddb.example.com%2CO%3DExample
+```
+Autonomous Database works over one-way TLS with no CA option once its network
+access list allows the host. Mutual TLS (a client wallet) is not supported yet.
+
+Without a schema allowlist only the connecting user's own schema is ingested.
+Pick other schemas in the UI to ingest them instead; the account needs `SELECT`
+on their tables, and reads metadata from the `ALL_*` dictionary views, so no
+DBA privileges are needed. Query history is not collected.
+
+Connect with an account that has only `SELECT` grants. The agent sends only
+`SELECT` and `WITH` queries, but a query can call any function the account can
+execute, and a function declared `AUTONOMOUS_TRANSACTION` can write even from
+inside a query. Only the account's grants rule that out.
+
+#### Rolling back to a release without Oracle
+
+A release without the Oracle connector cannot load an `oracle` connection, and
+one connection it cannot load leaves it with none at all. Before downgrading:
+
+1. Delete every Oracle connection saved through the API with
+   `DELETE /api/connections/{database_name}`. This also removes the catalog
+   ingested from it.
+2. Remove any `oracle://` entries from `CONNECTION_STRINGS`.
 
 After upgrading again, recreate the connections and re-ingest them.
 

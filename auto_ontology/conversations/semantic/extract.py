@@ -234,6 +234,19 @@ class GraphExtractionResult(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class DescriptionSource:
+    """One piece of a node's description and the turns it was written from.
+
+    The turns are every turn the writer had in view, not the node's whole turn
+    list: a description is written once and merged ones are joined, so this is
+    the only record of which words can rest on which turns.
+    """
+
+    text: str
+    turn_indexes: tuple[int, ...]
+
+
 @dataclass
 class NodeDraft:
     """A node accumulated across the windows that mention it."""
@@ -242,6 +255,9 @@ class NodeDraft:
     type: str
     kinds: list[str] = field(default_factory=list)
     description: str = ""
+    #: ``description`` in the pieces it was joined from, in order. Empty when
+    #: there is no description.
+    description_sources: list[DescriptionSource] = field(default_factory=list)
     key: str = ""
     value: str = ""
     occurred_on: date | None = None
@@ -846,6 +862,9 @@ def extract_graph(windows: list[Window]) -> GraphDraft:
     #: row even when that row is keyed by property and value.
     by_name: dict[str, tuple[str, str, str]] = {}
     edges: dict[tuple[str, str, str], EdgeDraft] = {}
+    #: Descriptions the provenance gate below turned away, counted so the
+    #: gate is measured rather than silent (compare report_unquoted_edges).
+    dropped_descriptions = 0
 
     for position, window in enumerate(windows, 1):
         result = _extract_window(window, nodes.values())
@@ -869,13 +888,30 @@ def extract_graph(windows: list[Window]) -> GraphDraft:
             # Before the identity, which is derived from the pair.
             _pair_key_and_value(item)
             identity = _node_key(item, kinds)
+            turns, quoted = _cited_turns(window, item.source_turns, item.evidence)
+            # Take the description only if this window cited at least one
+            # resolved turn for the node: the text carries no attribution
+            # of its own, so uncited text would ride on other turns'
+            # citations. A later citing window can still fill it in.
+            description = (item.description or "").strip() if turns else ""
+            if not description and (item.description or "").strip():
+                dropped_descriptions += 1
+            # Every turn in the window, not just the cited ones: the model
+            # wrote the text with all of them in view, so a window citing a
+            # March turn can still carry an April detail.
+            sources = (
+                [DescriptionSource(description, tuple(sorted(window.turn_indexes)))]
+                if description
+                else []
+            )
             draft = nodes.get(identity)
             if draft is None:
                 draft = NodeDraft(
                     name=item.name.strip(),
                     type=(item.type or "Thing").strip(),
                     kinds=kinds,
-                    description=(item.description or "").strip(),
+                    description=description,
+                    description_sources=sources,
                     key=normalise_name(item.key).replace(" ", "_"),
                     value=item.value.strip(),
                     occurred_on=parse_date(item.occurred_on),
@@ -887,13 +923,13 @@ def extract_graph(windows: list[Window]) -> GraphDraft:
                 # description wins, because it was written with the turn that
                 # introduced the node in view.
                 draft.kinds = _clean_kinds(draft.kinds + kinds)
-                if not draft.description and item.description:
-                    draft.description = item.description.strip()
+                if not draft.description and description:
+                    draft.description = description
+                    draft.description_sources = sources
                 if draft.occurred_on is None:
                     draft.occurred_on = parse_date(item.occurred_on)
             by_name.setdefault(name, identity)
 
-            turns, quoted = _cited_turns(window, item.source_turns, item.evidence)
             draft.turn_indexes |= turns
             if quoted is not None:
                 draft.verified_turn_indexes.add(quoted)
@@ -976,6 +1012,11 @@ def extract_graph(windows: list[Window]) -> GraphDraft:
         things,
         len(grounded) - things,
         len(kept_edges),
+    )
+    logger.info(
+        "Description provenance: dropped %d description(s) from window(s) "
+        "that cited no resolvable turn for their node.",
+        dropped_descriptions,
     )
     report_unquoted_edges(kept_edges)
     return GraphDraft(nodes=list(grounded.values()), edges=kept_edges)

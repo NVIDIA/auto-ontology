@@ -26,6 +26,7 @@ previous version of this code had two copies of it that drifted:
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any, TypedDict
 
 from sqlalchemy import (
@@ -45,6 +46,16 @@ from auto_ontology.dal import schema as s
 from auto_ontology.dal.attributes import fetch_column_attribute_columns_map
 from auto_ontology.dal.datasources import fetch_col_table_contexts
 from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.dal.column_attribute_reviews import (
+    effective_certified as column_effective_certified,
+    review_status as column_review_status,
+    with_review as column_with_review,
+)
+from auto_ontology.dal.sql_attribute_reviews import (
+    CERTIFIED_STATUSES,
+    effective_certified,
+    with_review,
+)
 from auto_ontology.dal.tags import TARGET_COLUMN_ATTRIBUTE, TARGET_TERM, fetch_tags_map
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
@@ -264,7 +275,11 @@ def _attribute_counts(
     """
 
     def counts(
-        link_table: Any, attribute_table: Any, extra: Any | None = None
+        link_table: Any,
+        attribute_table: Any,
+        is_certified: Any,
+        extra: Any | None = None,
+        certified_from: Callable[[Any], Any] = lambda source: source,
     ) -> tuple[Any, Any]:
         conditions = [
             link_table.c.term_id == s.term.c.id,
@@ -272,17 +287,18 @@ def _attribute_counts(
         ]
         if extra is not None:
             conditions.append(extra)
+        source = link_table.join(attribute_table, conditions[1])
         total = (
             select(func.count())
-            .select_from(link_table.join(attribute_table, conditions[1]))
+            .select_from(source)
             .where(*conditions)
             .correlate(s.term)
             .scalar_subquery()
         )
         certified = (
             select(func.count())
-            .select_from(link_table.join(attribute_table, conditions[1]))
-            .where(*conditions, attribute_table.c.certified.is_(True))
+            .select_from(certified_from(source))
+            .where(*conditions, is_certified)
             .correlate(s.term)
             .scalar_subquery()
         )
@@ -310,10 +326,18 @@ def _attribute_counts(
         )
 
     column_total, column_certified = counts(
-        s.column_attribute__term, s.column_attribute, column_visible
+        s.column_attribute__term,
+        s.column_attribute,
+        column_effective_certified(),
+        column_visible,
+        certified_from=column_with_review,
     )
     sql_total, sql_certified = counts(
-        s.sql_attribute__term, s.sql_attribute, sql_visible
+        s.sql_attribute__term,
+        s.sql_attribute,
+        effective_certified(),
+        sql_visible,
+        certified_from=with_review,
     )
 
     return column_total, column_certified, sql_total, sql_certified
@@ -1581,12 +1605,13 @@ def fetch_column_attributes_by_term_id(
             s.column_attribute.c.datatype,
             s.column_attribute.c.table_id,
             sample_values.label("sample_values"),
-            s.column_attribute.c.certified,
+            column_review_status().label("review_status"),
             s.column_attribute.c.created,
             s.column_attribute.c.modified,
             s.column_attribute.c.created_by,
             s.column_attribute.c.modified_by,
         )
+        .select_from(column_with_review(s.column_attribute))
         .where(*_column_attribute_scope(term_id, zone_ids))
         .order_by(s.column_attribute.c.name, s.column_attribute.c.id)
         .offset(skip)
@@ -1594,7 +1619,10 @@ def fetch_column_attributes_by_term_id(
     if limit is not None:
         statement = statement.limit(limit)
 
-    rows = [dict(r) for r in store().query_read(statement)]
+    rows = [
+        {**r, "certified": r["review_status"] in CERTIFIED_STATUSES}
+        for r in store().query_read(statement)
+    ]
     table_ids = [row["table_id"] for row in rows if row["table_id"]]
     zones_by_table = (
         fetch_table_zones_map(zone_ids=zone_ids, table_ids=list(set(table_ids)))
