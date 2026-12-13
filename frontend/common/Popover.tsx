@@ -286,13 +286,14 @@ export const Popover = ({
 		e.stopPropagation();
 		if (disabled) return;
 		setTrigger(e.currentTarget as HTMLElement);
-		const rect = e.currentTarget.getBoundingClientRect();
+		const target = e.currentTarget as HTMLElement;
+		const rect = target.getBoundingClientRect();
+		// Read now: the event's `currentTarget` is cleared by the time the updater below runs.
+		const box = (sideAnchor?.(target) ?? target).getBoundingClientRect();
 		setTriggerRect(rect);
 		setPosition((prev) => {
 			if (prev != null) return null;
 			if (placement === 'side') {
-				const anchor = sideAnchor?.(e.currentTarget as HTMLElement) ?? e.currentTarget;
-				const box = anchor.getBoundingClientRect();
 				return box.left + box.width / 2 < window.innerWidth / 2
 					? { top: box.top, left: box.right + GAP }
 					: { top: box.top, right: window.innerWidth - box.left + GAP };
