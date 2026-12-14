@@ -49,7 +49,11 @@ from auto_ontology.conversations.semantic.paths import graph_text
 from auto_ontology.conversations.store import fetch_turns, turn_anchors
 from auto_ontology.dal.schema import CONVERSATION_NODE_SUBJECT
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff, recorded_by
-from auto_ontology.retrieval.conversation.search import TurnHit, search_turns
+from auto_ontology.retrieval.conversation.search import (
+    TurnHit,
+    memory_filter,
+    search_turns,
+)
 from auto_ontology.utils.retriever import embed_query
 from auto_ontology.vdb import (
     CONVERSATION_SEMANTIC_VDB_COLLECTION,
@@ -123,7 +127,7 @@ def _query_vector(query: str) -> list[float] | None:
 
 
 def _matched_ids(
-    vector: list[float] | None, *, database_name: str, top_k: int
+    vector: list[float] | None, *, database_name: str | None, top_k: int
 ) -> list[str]:
     """Node ids matching *query*, nearest first, the subject excluded.
 
@@ -149,7 +153,7 @@ def _matched_ids(
     hits = shared_vdb(CONVERSATION_SEMANTIC_VDB_COLLECTION).retrieval(
         [vector],
         top_k=top_k + _SUBJECT_HEADROOM,
-        where={"database_name": database_name, "label": "Conversation"},
+        where=memory_filter(database_name),
     )
     found: list[str] = []
     for hit in hits[0] if hits else []:
@@ -162,7 +166,7 @@ def _matched_ids(
 
 
 def _matched_path_endpoints(
-    vector: list[float] | None, *, database_name: str, path_k: int
+    vector: list[float] | None, *, database_name: str | None, path_k: int
 ) -> list[str]:
     """Node ids sitting on the paths that match *query*, nearest path first.
 
@@ -200,7 +204,7 @@ def _matched_path_endpoints(
     hits = shared_vdb(ONE_HOP_PATH_VDB_COLLECTION).retrieval(
         [vector],
         top_k=path_k * _PATH_SCAN,
-        where={"database_name": database_name, "label": "Conversation"},
+        where=memory_filter(database_name),
     )
     # Insertion-ordered, so iterating the groups is still nearest-relation
     # first. Endpoints are collected per group rather than globally to keep a
@@ -231,7 +235,7 @@ def _matched_path_endpoints(
 def search_semantic(
     query: str,
     *,
-    database_name: str,
+    database_name: str | None,
     top_k: int = 5,
     widen: int = 0,
     node_k: int = 8,
@@ -274,6 +278,11 @@ def search_semantic(
     vector hits keep their distances and the node-only turns arrive with
     ``distance`` of ``None``, so a caller can still tell which route delivered
     what.
+
+    *database_name* of ``None`` searches every memory. Transcripts are then
+    named as :func:`~auto_ontology.conversations.store.transcript_id` writes
+    them, on the turns, the nodes and every key built from them, so turn 5 of
+    two memories' ``notes`` stays two turns.
 
     Returns empty hits when the memory has no semantic layer, rather than
     raising: a transcript that was ingested but never had the semantic pass run
@@ -444,7 +453,7 @@ def _by_relevance(
     return order
 
 
-def _sessions(database_name: str) -> dict[tuple[str, int], int] | None:
+def _sessions(database_name: str | None) -> dict[tuple[str, int], int] | None:
     """The turn-to-sitting map the note renders from, or nothing on failure.
 
     One small query per retrieval, which is the price of not denormalising the

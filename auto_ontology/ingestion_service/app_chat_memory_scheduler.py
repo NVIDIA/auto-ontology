@@ -4,7 +4,7 @@
 
 """Keeps the memory of chats asked in the app in step with the chats.
 
-Off unless ``app_chat_memory_enabled`` is on. Each pass reads which chats have
+Off unless ``app_conversation_enabled`` is on. Each pass reads which chats have
 answers and from which database (:func:`list_answered_chats`), and brings the
 ``conversation_upload`` rows of origin ``app`` level with them:
 
@@ -38,7 +38,7 @@ from auto_ontology.conversations.sources.app import (
 from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.infra.feature_flags import (
-    APP_CHAT_MEMORY_ENABLED_KEY,
+    APP_CONVERSATION_ENABLED_KEY,
     is_flag_enabled,
 )
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
@@ -175,7 +175,7 @@ class AppChatMemoryScheduler(IntervalScheduler):
         self._on_remembered = on_remembered
 
     async def _run_once(self) -> None:
-        if not await asyncio.to_thread(is_flag_enabled, APP_CHAT_MEMORY_ENABLED_KEY):
+        if not await asyncio.to_thread(is_flag_enabled, APP_CONVERSATION_ENABLED_KEY):
             return
         result = await asyncio.to_thread(sync_app_chat_memory)
         if result.remembered and self._on_remembered is not None:

@@ -789,13 +789,20 @@ def test_a_turn_number_that_is_not_a_number_is_said_to_be_one(
     assert reads == []
 
 
-def test_no_database_means_no_turn_to_read(
+def test_with_no_database_a_turn_is_read_by_its_memory_qualified_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reads = _stored(monkeypatch, [_row("h2h", 3, "a")])
+    """A search across memories names transcripts ``<memory>/<id>``, and a
+    read takes the name the search showed rather than a database it never had.
+    """
+    reads = _stored(monkeypatch, [_row("shop/h2h", 3, "Pickup runs 09:00.")])
+    unselected = ToolContext(connectors=[])
 
-    assert "No database selected" in read_turn(ToolContext(connectors=[]), "h2h", 3)
-    assert reads == []
+    text = read_turn(unselected, "shop/h2h", 3)
+
+    assert "Pickup runs 09:00." in text
+    assert reads == [{"database_name": None, "spans": [("shop/h2h", 3, 3)]}]
+    assert Reference(TURNS, "shop/h2h", "3") in unselected.received
 
 
 def test_the_search_says_which_of_its_turns_can_still_be_read(
@@ -836,7 +843,7 @@ def test_an_empty_query_is_an_error_not_a_listing(
     assert ctx.conversation_retrieved is False
 
 
-def test_no_database_means_nothing_to_search(
+def test_no_database_searches_every_memory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _found(monkeypatch, FakeHits())
@@ -844,9 +851,27 @@ def test_no_database_means_nothing_to_search(
     unselected = ToolContext(connectors=[])
     answer = conversation(unselected, "rate limit")
 
-    assert "No database selected" in answer
-    assert calls == []
-    assert unselected.conversation_retrieved is False
+    assert calls == [{"query": "rate limit", "database_name": None, "cutoff": None}]
+    assert "in any past conversation" in answer
+    assert unselected.conversation_retrieved is True
+
+
+def test_a_search_across_memories_shows_and_cites_qualified_transcripts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _found(
+        monkeypatch,
+        FakeHits(
+            turns=[FakeTurn(5, "cap?", "4,800", conversation_id="shop/notes")],
+            by_relevance=[("shop/notes", 5)],
+        ),
+    )
+    unselected = ToolContext(connectors=[])
+
+    text = conversation(unselected, "cap")
+
+    assert 'conversation="shop/notes"' in text
+    assert citations(unselected, ["shop/notes#5"]).read == ("shop/notes#5",)
 
 
 def test_a_citation_of_a_turn_the_search_read_out_is_support(

@@ -28,11 +28,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from auto_ontology.conversations.store import fetch_turns
+from auto_ontology.conversations.store import fetch_turns, transcript_id
 from auto_ontology.utils.retriever import embed_query
 from auto_ontology.vdb import CONVERSATION_VDB_COLLECTION, shared_vdb
 
-__all__ = ["TurnHit", "search_turns"]
+__all__ = ["TurnHit", "memory_filter", "search_turns"]
+
+
+def memory_filter(database_name: str | None) -> dict[str, str]:
+    """The vector ``where`` for conversational rows of one memory, or of all.
+
+    ``label`` is kept either way: it guards against anything else that is
+    ever written to these collections matching a conversational query.
+    """
+    if database_name is None:
+        return {"label": "Conversation"}
+    return {"database_name": database_name, "label": "Conversation"}
 
 
 @dataclass(frozen=True)
@@ -61,7 +72,7 @@ class TurnHit:
 def search_turns(
     query: str,
     *,
-    database_name: str,
+    database_name: str | None,
     top_k: int = 10,
     widen: int = 0,
     vector: list[float] | None = None,
@@ -77,6 +88,10 @@ def search_turns(
     *vector* is the query's embedding when the caller already has it, so a
     search running several routes embeds the query once.
 
+    *database_name* of ``None`` searches every memory, and names each hit's
+    transcript as :func:`~auto_ontology.conversations.store.transcript_id`
+    writes it.
+
     Returns an empty list when the query embeds to nothing or the memory holds
     no turns; neither is an error, and both are what an empty memory looks
     like before anything has been ingested into it.
@@ -91,15 +106,11 @@ def search_turns(
         return []
 
     hits = shared_vdb(CONVERSATION_VDB_COLLECTION).retrieval(
-        [vector],
-        top_k=top_k,
-        # Both predicates matter. `database_name` is the memory boundary and
-        # leaving it off would search every transcript in the store; `label`
-        # guards against anything else that is ever written to this
-        # collection matching a conversational query.
-        where={"database_name": database_name, "label": "Conversation"},
+        [vector], top_k=top_k, where=memory_filter(database_name)
     )
-    matched = _closest_by_turn(hits[0] if hits else [])
+    matched = _closest_by_turn(
+        hits[0] if hits else [], across_memories=database_name is None
+    )
     if not matched:
         return []
 
@@ -118,13 +129,18 @@ def search_turns(
     ]
 
 
-def _closest_by_turn(hits: list[dict[str, Any]]) -> dict[tuple[str, int], float]:
+def _closest_by_turn(
+    hits: list[dict[str, Any]], *, across_memories: bool = False
+) -> dict[tuple[str, int], float]:
     """Distance per ``(conversation_id, turn_index)``, keeping the nearest.
 
     A turn should not appear twice, but the vector store is free to hold two
     rows for one turn -- an interrupted re-ingest, a write that raced a reset
     -- and a duplicate here would widen into overlapping spans and emit the
     same exchange several times.
+
+    *across_memories* names each transcript with its memory, as a read across
+    memories does, so that two memories' ``notes`` stay two transcripts.
     """
     best: dict[tuple[str, int], float] = {}
     for hit in hits:
@@ -133,6 +149,11 @@ def _closest_by_turn(hits: list[dict[str, Any]]) -> dict[tuple[str, int], float]
         turn_index = metadata.get("turn_index")
         if conversation_id is None or turn_index is None:
             continue
+        if across_memories:
+            memory = metadata.get("database_name")
+            if not memory:
+                continue
+            conversation_id = transcript_id(str(memory), str(conversation_id))
         key = (str(conversation_id), int(turn_index))
         distance = float(hit.get("_distance", 0.0))
         if key not in best or distance < best[key]:

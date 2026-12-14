@@ -10,6 +10,13 @@ are the transcript as it was said, and that is what should reach a model.
 Reading them back also means retrieval can return a turn nobody searched for:
 a neighbour pulled in to give a hit its context has no vector of its own to
 come from.
+
+**``database_name`` of ``None`` reads every memory.** Transcript ids are only
+unique within one memory -- two uploads of ``notes.json`` under different
+scopes are both ``notes`` -- so a read across memories names each transcript
+:func:`transcript_id` style, ``<memory>/<conversation_id>``, and takes spans
+in the same form. Everything keyed by ``(conversation_id, turn_index)`` then
+stays unique without learning about memories at all.
 """
 
 from __future__ import annotations
@@ -17,46 +24,70 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
 
-__all__ = ["fetch_turns", "turn_anchors", "turn_count"]
+__all__ = [
+    "MEMORY_SEPARATOR",
+    "fetch_turns",
+    "in_memory",
+    "transcript_column",
+    "transcript_id",
+    "turn_anchors",
+    "turn_count",
+]
 
-# Columns every read returns, in transcript order. Named once so a caller can
-# rely on the shape without the query being repeated in three places.
-_COLUMNS = (
-    s.conversation.c.id,
-    s.conversation.c.conversation_id,
-    s.conversation.c.turn_index,
-    s.conversation.c.session_index,
-    s.conversation.c.question,
-    s.conversation.c.answer,
-    s.conversation.c.time_anchor,
-)
+#: Between a memory's name and a transcript id, in a read across memories.
+MEMORY_SEPARATOR = "/"
 
 
-def _scoped(database_name: str) -> Select[Any]:
-    """The join that scopes a read to one memory."""
-    return (
-        select(*_COLUMNS)
-        .select_from(
+def transcript_id(database_name: str, conversation_id: str) -> str:
+    """How a read across every memory names *conversation_id* of *database_name*."""
+    return f"{database_name}{MEMORY_SEPARATOR}{conversation_id}"
+
+
+def transcript_column(
+    database_name: str | None, conversation_id: ColumnElement[Any]
+) -> ColumnElement[Any]:
+    """*conversation_id* as a read scoped by *database_name* names it.
+
+    The stored id inside one memory; across every memory, prefixed with the
+    memory's name as :func:`transcript_id` writes it. The query must join
+    ``catalog_database`` for the second.
+    """
+    if database_name is not None:
+        return conversation_id
+    return s.catalog_database.c.name + MEMORY_SEPARATOR + conversation_id
+
+
+def in_memory(query: Select[Any], database_name: str | None) -> Select[Any]:
+    """*query* limited to *database_name*'s memory, or left across all of them."""
+    if database_name is None:
+        return query
+    return query.where(s.catalog_database.c.name == database_name)
+
+
+def _joined(database_name: str | None, *columns: Any) -> Select[Any]:
+    """*columns* over the turns of one memory, or of every memory."""
+    return in_memory(
+        select(*columns).select_from(
             s.conversation.join(
                 s.catalog_database,
                 s.catalog_database.c.id == s.conversation.c.database_id,
             )
-        )
-        .where(s.catalog_database.c.name == database_name)
+        ),
+        database_name,
     )
 
 
 def fetch_turns(
-    database_name: str,
+    database_name: str | None,
     *,
     spans: Sequence[tuple[str, int, int]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Read turns from one memory, ordered as the conversation ran.
+    """Read turns from one memory, or every one, ordered as the conversation ran.
 
     *spans* is a sequence of ``(conversation_id, low, high)`` windows, each
     inclusive; omit it to read everything. Windows rather than a list of
@@ -72,7 +103,17 @@ def fetch_turns(
     the only order these rows are useful in -- a reader has to know what was
     said before what -- so it is not left to the caller to remember.
     """
-    query = _scoped(database_name)
+    transcript = transcript_column(database_name, s.conversation.c.conversation_id)
+    query = _joined(
+        database_name,
+        s.conversation.c.id,
+        transcript.label("conversation_id"),
+        s.conversation.c.turn_index,
+        s.conversation.c.session_index,
+        s.conversation.c.question,
+        s.conversation.c.answer,
+        s.conversation.c.time_anchor,
+    )
     if spans is not None:
         if not spans:
             return []
@@ -80,7 +121,7 @@ def fetch_turns(
             or_(
                 *[
                     and_(
-                        s.conversation.c.conversation_id == conversation_id,
+                        transcript == conversation_id,
                         s.conversation.c.turn_index >= low,
                         s.conversation.c.turn_index <= high,
                     )
@@ -88,13 +129,11 @@ def fetch_turns(
                 ]
             )
         )
-    query = query.order_by(
-        s.conversation.c.conversation_id, s.conversation.c.turn_index
-    )
+    query = query.order_by(transcript, s.conversation.c.turn_index)
     return store().query_read(query)
 
 
-def turn_anchors(database_name: str) -> dict[tuple[str, int], str | None]:
+def turn_anchors(database_name: str | None) -> dict[tuple[str, int], str | None]:
     """Each turn's ``time_anchor``, keyed by ``(conversation_id, turn_index)``.
 
     The whole memory in one read of three columns: a graph node cites turns
@@ -102,18 +141,14 @@ def turn_anchors(database_name: str) -> dict[tuple[str, int], str | None]:
     dates would read every answer to use none of it.
     """
     rows = store().query_read(
-        select(
-            s.conversation.c.conversation_id,
+        _joined(
+            database_name,
+            transcript_column(database_name, s.conversation.c.conversation_id).label(
+                "conversation_id"
+            ),
             s.conversation.c.turn_index,
             s.conversation.c.time_anchor,
         )
-        .select_from(
-            s.conversation.join(
-                s.catalog_database,
-                s.catalog_database.c.id == s.conversation.c.database_id,
-            )
-        )
-        .where(s.catalog_database.c.name == database_name)
     )
     return {
         (str(row["conversation_id"]), int(row["turn_index"])): row["time_anchor"]
@@ -121,16 +156,7 @@ def turn_anchors(database_name: str) -> dict[tuple[str, int], str | None]:
     }
 
 
-def turn_count(database_name: str) -> int:
-    """How many turns this memory holds."""
-    rows = store().query_read(
-        select(func.count().label("turns"))
-        .select_from(
-            s.conversation.join(
-                s.catalog_database,
-                s.catalog_database.c.id == s.conversation.c.database_id,
-            )
-        )
-        .where(s.catalog_database.c.name == database_name)
-    )
+def turn_count(database_name: str | None) -> int:
+    """How many turns this memory, or every memory, holds."""
+    rows = store().query_read(_joined(database_name, func.count().label("turns")))
     return int(rows[0]["turns"]) if rows else 0

@@ -17,7 +17,7 @@ background schedulers via the app lifespan:
   conversations, one at a time, triggerable via
   ``POST /conversations/graph/build``.
 * :class:`AppChatMemoryScheduler` — remembers the app's quiet chats and
-  forgets deleted ones, when ``app_chat_memory_enabled`` is on. Runs every
+  forgets deleted ones, when ``app_conversation_enabled`` is on. Runs every
   10 minutes and after every :class:`DataScheduler` pass.
 
 Each runs once at startup, then every 24h measured from the previous run —

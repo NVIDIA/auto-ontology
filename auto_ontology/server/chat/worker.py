@@ -83,6 +83,7 @@ def _worker_loop(
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
 
         from auto_ontology.connectors import get_connectors
+        from auto_ontology.infra import feature_flags
         from auto_ontology.utils.llm_invoke import (
             get_llm_client,
             get_non_reasoning_llm_client,
@@ -197,6 +198,10 @@ def _worker_loop(
             }
             if target_db:
                 agent_payload["target_db"] = target_db
+            # Scoped to target_db when the agent starts with one, across every
+            # memory when it does not.
+            if feature_flags.is_flag_enabled(feature_flags.CONVERSATION_ENABLED_KEY):
+                agent_payload["conversation"] = True
             for event in stream_agent_response(agent_payload):
                 out_q.put((_TAG_EVENT, event))
         except BaseException as exc:  # noqa: BLE001 — surface to parent

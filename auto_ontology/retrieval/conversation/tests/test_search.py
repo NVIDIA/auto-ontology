@@ -87,6 +87,32 @@ def _stub(
         yield vdb, calls
 
 
+def test_one_memory_is_searched_by_its_name() -> None:
+    with _stub([], []) as (vdb, _):
+        search_turns("cap", database_name="shop")
+
+    assert vdb.where == {"database_name": "shop", "label": "Conversation"}
+
+
+def test_every_memory_is_searched_with_transcripts_named_by_memory() -> None:
+    """Two memories' ``notes`` are two transcripts, so a search across
+    memories reads each back under its memory's name."""
+    shop, crm = _hit(5, 0.1, "notes"), _hit(5, 0.2, "notes")
+    shop["metadata"]["database_name"] = "shop"
+    crm["metadata"]["database_name"] = "crm"
+    rows = [_row(5, "crm/notes"), _row(5, "shop/notes")]
+
+    with _stub([shop, crm], rows) as (vdb, calls):
+        result = search_turns("cap", database_name=None)
+
+    assert vdb.where == {"label": "Conversation"}
+    assert calls == [[("shop/notes", 5, 5), ("crm/notes", 5, 5)]]
+    assert {(hit.conversation_id, hit.distance) for hit in result} == {
+        ("shop/notes", 0.1),
+        ("crm/notes", 0.2),
+    }
+
+
 def test_hits_come_back_in_transcript_order_not_distance_order() -> None:
     """An answer must not arrive above the question that prompted it."""
     hits = [_hit(12, 0.21), _hit(3, 0.44), _hit(7, 0.33)]

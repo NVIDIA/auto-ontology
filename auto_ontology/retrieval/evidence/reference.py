@@ -109,8 +109,8 @@ class Citations:
 #: *scope* is the caller's authorization, not a hint: a reader is given it so
 #: that it can refuse a reference outside it, and resolving one is the only
 #: way evidence is reached. For conversations it is the database whose memory
-#: the episode is answering from.
-Reader = Callable[["Reference", str], "Excerpt | None"]
+#: the episode is answering from, or ``None`` when it answers from every one.
+Reader = Callable[["Reference", "str | None"], "Excerpt | None"]
 
 #: Reader per source kind, which each source registers as it is imported.
 #:
@@ -122,7 +122,7 @@ Reader = Callable[["Reference", str], "Excerpt | None"]
 READERS: dict[str, Reader] = {}
 
 
-def resolve(reference: Reference, scope: str) -> Excerpt | None:
+def resolve(reference: Reference, scope: str | None) -> Excerpt | None:
     """The evidence *reference* names, or ``None`` when it cannot be read.
 
     One ``None`` for every way of not reading it -- no reader for the kind, no
