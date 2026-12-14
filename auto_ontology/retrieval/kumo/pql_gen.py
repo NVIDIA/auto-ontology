@@ -1178,14 +1178,26 @@ def _run_entity_sql(connector: SQLDatabase, sql: str) -> pd.DataFrame:
 
     Raises:
         ValueError: *sql* is not a single side-effect-free read; the message
-            says why, so the PQL repair loop can show the model.
+            says why, so the PQL repair loop can show the model. SQL Server
+            queries must also remain within the connector's verified catalog.
     """
     from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
-    from auto_ontology.retrieval.text_to_sql.react.run_sql import check_read_query
+    from auto_ontology.retrieval.text_to_sql.react.run_sql import (
+        check_read_query,
+        sql_server_catalog_scope_problems,
+    )
 
-    problems = check_read_query(sql, getattr(connector, "dialect", None)).problems
-    if problems:
-        raise ValueError("Entity-selection SQL was not run: " + "; ".join(problems))
+    dialect = getattr(connector, "dialect", None)
+    check = check_read_query(sql, dialect)
+    if check.problems:
+        raise ValueError(
+            "Entity-selection SQL was not run: " + "; ".join(check.problems)
+        )
+    if check.statement is None:
+        raise ValueError("Entity-selection SQL was not run: SQL could not be verified.")
+    if dialect == "tsql":
+        if problems := sql_server_catalog_scope_problems(check.statement, connector):
+            raise ValueError("Entity-selection SQL was not run: " + "; ".join(problems))
     return execute_chat_sql(connector, sql, kind="KumoRFM entity SQL")
 
 

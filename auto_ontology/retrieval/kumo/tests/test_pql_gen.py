@@ -128,6 +128,14 @@ class _ReadOnlyConnector:
         return pd.DataFrame({"order_id": [1]})
 
 
+class _SqlServerReadOnlyConnector(_ReadOnlyConnector):
+    dialect = "tsql"
+
+    def __init__(self, bound_catalog: str | None = "Shop") -> None:
+        super().__init__()
+        self.bound_catalog = bound_catalog
+
+
 @pytest.mark.parametrize(
     "entity_sql",
     [
@@ -166,6 +174,70 @@ def test_resolve_indices_runs_entity_sql_read_only_and_capped() -> None:
     [(_sql, kwargs)] = connector.calls
     assert kwargs["read_only"] is True
     assert kwargs["timeout_s"] > 0
+
+
+@pytest.mark.parametrize(
+    ("entity_sql", "table_names"),
+    [
+        ("SELECT order_id FROM orders", None),
+        ("SELECT order_id FROM Shop.dbo.orders", None),
+        ("SELECT order_id FROM orders", {"orders": "[dbo].[orders]"}),
+    ],
+)
+def test_sql_server_entity_sql_allows_local_and_bound_catalogs(
+    entity_sql: str, table_names: dict[str, str] | None
+) -> None:
+    connector = _SqlServerReadOnlyConnector()
+
+    assert _resolve_indices(
+        "PREDICT orders.status FOR EACH orders.order_id",
+        entity_sql,
+        connector,
+        10,
+        table_names=table_names,
+    ) == ([1], 1)
+    assert len(connector.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("entity_sql", "table_names"),
+    [
+        ("SELECT order_id FROM Other.dbo.orders", None),
+        ("SELECT order_id FROM LinkedServer.Shop.dbo.orders", None),
+        ("SELECT order_id FROM orders", {"orders": "[Other].[dbo].[orders]"}),
+    ],
+)
+def test_sql_server_entity_sql_rejects_foreign_catalogs_before_execution(
+    entity_sql: str, table_names: dict[str, str] | None
+) -> None:
+    connector = _SqlServerReadOnlyConnector()
+
+    with pytest.raises(ValueError, match="Entity-selection SQL was not run"):
+        _resolve_indices(
+            "PREDICT orders.status FOR EACH orders.order_id",
+            entity_sql,
+            connector,
+            10,
+            table_names=table_names,
+        )
+
+    assert connector.calls == []
+
+
+def test_sql_server_entity_sql_requires_a_verified_catalog_binding() -> None:
+    connector = _SqlServerReadOnlyConnector(bound_catalog=None)
+
+    with pytest.raises(
+        ValueError, match="Could not verify the SQL Server database binding"
+    ):
+        _resolve_indices(
+            "PREDICT orders.status FOR EACH orders.order_id",
+            "SELECT order_id FROM orders",
+            connector,
+            10,
+        )
+
+    assert connector.calls == []
 
 
 def test_row_limit_rejection_is_a_context_capacity_error() -> None:
