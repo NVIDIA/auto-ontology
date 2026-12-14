@@ -12,7 +12,8 @@ import { EmptyState, NoResults } from '@/common/EmptyState';
 import { FilterMenu, type FilterGroup } from '@/common/FilterMenu';
 import { InputsSearch } from '@/common/InputsSearch';
 import { PageTitle } from '@/common/PageTitle';
-import { SortMenu } from '@/common/SortMenu';
+import { SortMenu, TOOLBAR_BUTTON } from '@/common/SortMenu';
+import { AnalyticsCard } from './AnalyticsCard';
 import { ToastVariant } from '@/enums/toast';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonTable } from '@/common/Skeleton';
@@ -133,6 +134,8 @@ export const AnalyticsView = () => {
 	const [direction, setDirection] = useState<SortDirection>('desc');
 	// Whether the list has scrolled, which is when the toolbar's divider shows.
 	const [scrolled, setScrolled] = useState(false);
+	// Cards are the default, as in the glossary; the button beside Sort switches to the table.
+	const [cardView, setCardView] = useState(true);
 
 	// The whole report is read once, as the download does, so that search,
 	// filters and sorting work across every row and not only the page on screen.
@@ -293,6 +296,19 @@ export const AnalyticsView = () => {
 									setDirection(nextDirection);
 								}}
 							/>
+							<button
+								type="button"
+								onClick={() => setCardView((current) => !current)}
+								aria-label={
+									cardView ? 'Switch to table view' : 'Switch to card view'
+								}
+								className={`inline-flex items-center justify-center transition-colors ${TOOLBAR_BUTTON}`}
+							>
+								<Icon
+									name={cardView ? IconName.ViewList : IconName.ViewCard}
+									className="h-6 w-6"
+								/>
+							</button>
 							{/* "Green Outline" from the design system's Buttons page. */}
 							<Button
 								theme={ButtonTheme.Outline}
@@ -332,7 +348,15 @@ export const AnalyticsView = () => {
 					visibleRows.length === 0 &&
 					filtering && <NoResults message="No Analytics Match The Search Or Filters" />}
 
-				{!loading && error == null && pageRows.length > 0 && (
+				{!loading && error == null && pageRows.length > 0 && cardView && (
+					<ul className="flex flex-col gap-4 pt-1">
+						{pageRows.map((row) => (
+							<AnalyticsCard key={row.id} row={row} />
+						))}
+					</ul>
+				)}
+
+				{!loading && error == null && pageRows.length > 0 && !cardView && (
 					<Table columns={COLUMNS} rows={pageRows} rowKey={(row) => row.id} />
 				)}
 
