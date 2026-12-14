@@ -29,12 +29,15 @@ export type SinglePageViewProps = {
 	onDataTableRowClick?: (sectionId: string, rowId: string) => void;
 	onEditSql?: (sectionId: string, sql: string) => void;
 	onSuggestDescription?: (sectionId: string) => Promise<string | null>;
-	onCertificationChange?: (id: string, certified: boolean) => void | Promise<void>;
+	onCertificationChange?: (
+		id: string,
+		certified: boolean,
+	) => void | boolean | Promise<void | boolean>;
 	onDataTableCertificationChange?: (
 		sectionId: string,
 		rowId: string,
 		certified: boolean,
-	) => void | Promise<void>;
+	) => void | boolean | Promise<void | boolean>;
 	canCertifyDataTableRow?: (sectionId: string, rowId: string, ownerId: string | null) => boolean;
 	inlineSaveSectionId?: string;
 	hideEditToolbar?: boolean;

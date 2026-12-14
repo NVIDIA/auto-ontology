@@ -4,16 +4,10 @@
 
 'use client';
 
+import { Table } from '@/common/Table';
+import type { TableColumn } from '@/types/table';
 import { NoResults } from '@/common/EmptyState';
-import {
-	CatalogToolbar,
-	RangeFooter,
-	TABLE_CELL,
-	TABLE_FRAME,
-	TABLE_HEADER_CELL,
-	LinkRow,
-	CARD_SURFACE,
-} from './CatalogListParts';
+import { CatalogToolbar, RangeFooter, CARD_SURFACE } from './CatalogListParts';
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Icon, IconName } from '@/common/icons';
@@ -23,10 +17,14 @@ import { ConnectionType } from '@/enums/connection';
 import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { useCatalogView } from '@/lib/data/use-catalog-view';
-import { connectorsToCsv, downloadTextFile, searchConnectors } from '@/lib/data/connector-list';
-import { findOwner } from '@/lib/owners';
+import { searchConnectors } from '@/lib/data/connector-list';
+import { findOwner, ownerChoices } from '@/lib/owners';
+import { OwnersSelect } from '@/common/OwnersSelect';
+import { OwnerPermission } from '@/types/owners';
 import type {
 	ConnectorCardProps,
+	ConnectorEdit,
+	ConnectorEditCardProps,
 	ConnectorListProps,
 	CardRowProps,
 	DataConnectorCardsProps,
@@ -40,10 +38,8 @@ const dateOrDash = (value: string | null | undefined): string =>
 
 const CardRow = ({ label, children }: CardRowProps) => (
 	<div className="flex h-8 items-center justify-between py-0.5 text-sm">
-		<span className="min-w-[70px] shrink-0 whitespace-nowrap text-[#5a5e64] dark:text-[#b8b8c1]">
-			{label}
-		</span>
-		<span className="min-w-0 text-[#2b3036] dark:text-[#f0f0f3]">{children}</span>
+		<span className="min-w-[70px] shrink-0 whitespace-nowrap text-secondary">{label}</span>
+		<span className="min-w-0 text-body">{children}</span>
 	</div>
 );
 
@@ -56,10 +52,13 @@ const connectorTypeLabel = (database: Database): string =>
 	database.dialect === ConnectionType.SNOWFLAKE ? 'Snowflake' : 'Database';
 
 /** One connector: its icon and name, then owner, created and last-pulled. */
-const ConnectorCard = ({ database, owners }: ConnectorCardProps) => {
+const ConnectorCard = ({ database, owners, disabled = false }: ConnectorCardProps) => {
 	return (
 		<Link
 			href={catalogPathFromFocusId(database.id)}
+			aria-disabled={disabled || undefined}
+			tabIndex={disabled ? -1 : undefined}
+			onClick={disabled ? (event) => event.preventDefault() : undefined}
 			className={`${CARD_SURFACE} flex flex-col gap-3 pt-5`}
 			data-testid={`connector-card-${database.name}`}
 		>
@@ -67,11 +66,9 @@ const ConnectorCard = ({ database, owners }: ConnectorCardProps) => {
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon
 						name={connectorIcon(database)}
-						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
+						className="h-6 w-6 shrink-0 text-heading"
 					/>
-					<span className="truncate text-sm text-[#171b20] dark:text-white">
-						{database.name}
-					</span>
+					<span className="truncate text-sm text-heading">{database.name}</span>
 				</div>
 			</div>
 			<div className="flex flex-col px-5 pb-5">
@@ -85,75 +82,189 @@ const ConnectorCard = ({ database, owners }: ConnectorCardProps) => {
 	);
 };
 
-/** The list layout: one row per connector, same fields as the card. */
-const ConnectorList = ({ databases, owners }: ConnectorListProps) => {
+/** One connector in edit mode: the owner can change. */
+const ConnectorEditCard = ({
+	database,
+	owners,
+	draft,
+	onChange,
+	disabled,
+}: ConnectorEditCardProps) => {
+	const ownerId = draft.owner_id !== undefined ? draft.owner_id : database.owner_id;
 	return (
-		<div className={TABLE_FRAME}>
-			<table className="w-full border-collapse text-sm">
-				<thead>
-					<tr>
-						<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Type</th>
-						<th className={TABLE_HEADER_CELL}>Name</th>
-						<th className={`${TABLE_HEADER_CELL} w-px`}>Owner</th>
-						<th className={`${TABLE_HEADER_CELL} w-px`}>Created At</th>
-						<th className={`${TABLE_HEADER_CELL} w-px`}>Last Pulled</th>
-					</tr>
-				</thead>
-				<tbody>
-					{databases.map((database) => (
-						<LinkRow key={database.id} href={catalogPathFromFocusId(database.id)}>
-							<td className={`${TABLE_CELL} whitespace-nowrap`}>
-								<Icon
-									name={connectorIcon(database)}
-									className="mx-auto h-6 w-6"
-									aria-hidden
-								/>
-								<span className="sr-only">{connectorTypeLabel(database)}</span>
-							</td>
-							<td className={TABLE_CELL}>
-								<Link
-									href={catalogPathFromFocusId(database.id)}
-									className="block truncate"
-								>
-									{database.name}
-								</Link>
-							</td>
-							<td className={`${TABLE_CELL} whitespace-nowrap`}>
-								<OwnerLabel
-									owner={findOwner(owners, database.owner_id)}
-									inheritColor
-								/>
-							</td>
-							<td className={`${TABLE_CELL} whitespace-nowrap`}>
-								{dateOrDash(database.created)}
-							</td>
-							<td className={`${TABLE_CELL} whitespace-nowrap`}>
-								{dateOrDash(database.pulled)}
-							</td>
-						</LinkRow>
-					))}
-				</tbody>
-			</table>
+		<div
+			className="flex flex-col gap-3 rounded-lg border border-divider bg-surface-default pt-5"
+			data-testid={`connector-edit-card-${database.name}`}
+		>
+			<div className="flex items-center pr-3 pl-4">
+				<div className="flex min-w-0 items-center gap-1">
+					<Icon
+						name={connectorIcon(database)}
+						className="h-6 w-6 shrink-0 text-heading"
+					/>
+					<span className="truncate text-sm text-heading">{database.name}</span>
+				</div>
+			</div>
+			<div className="flex flex-col px-5 pb-5">
+				<div className="flex items-center justify-between gap-3 py-0.5 text-sm">
+					<span className="min-w-[70px] shrink-0 whitespace-nowrap text-secondary">
+						Owner
+					</span>
+					<div className="w-56 min-w-0">
+						<OwnersSelect
+							owners={ownerChoices(
+								owners,
+								OwnerPermission.catalog,
+								database.owner_id,
+							)}
+							value={ownerId ?? ''}
+							onChange={(next) => onChange({ owner_id: next === '' ? null : next })}
+							disabled={disabled}
+						/>
+					</div>
+				</div>
+				<CardRow label="Created">{dateOrDash(database.created)}</CardRow>
+				<CardRow label="Last Pulled">{dateOrDash(database.pulled)}</CardRow>
+			</div>
 		</div>
 	);
 };
 
+/** The list layout: one row per connector, same fields as the card. */
+const ConnectorList = ({ databases, owners, edit }: ConnectorListProps) => {
+	const columns: TableColumn<Database>[] = [
+		{
+			key: 'type',
+			header: 'Type',
+			width: 'w-px',
+			nowrap: true,
+			cell: (database) => (
+				<>
+					<Icon name={connectorIcon(database)} className="h-6 w-6" aria-hidden />
+					<span className="sr-only">{connectorTypeLabel(database)}</span>
+				</>
+			),
+		},
+		{
+			key: 'name',
+			header: 'Name',
+			cell: (database) =>
+				// While editing, navigating would unmount the cards and drop the drafts.
+				edit != null ? (
+					<span className="block truncate">{database.name}</span>
+				) : (
+					<Link href={catalogPathFromFocusId(database.id)} className="block truncate">
+						{database.name}
+					</Link>
+				),
+		},
+		{
+			key: 'owner',
+			header: 'Owner',
+			width: 'w-px',
+			nowrap: true,
+			cell: (database) =>
+				edit?.canEdit(database) ? (
+					<OwnersSelect
+						owners={ownerChoices(owners, OwnerPermission.catalog, database.owner_id)}
+						value={
+							(edit.drafts[database.id]?.owner_id !== undefined
+								? edit.drafts[database.id]?.owner_id
+								: database.owner_id) ?? ''
+						}
+						onChange={(next) =>
+							edit.onChange(database, { owner_id: next === '' ? null : next })
+						}
+						disabled={edit.disabled}
+					/>
+				) : (
+					<OwnerLabel owner={findOwner(owners, database.owner_id)} inheritColor />
+				),
+		},
+		{
+			key: 'created',
+			header: 'Created At',
+			width: 'w-px',
+			nowrap: true,
+			cell: (database) => dateOrDash(database.created),
+		},
+		{
+			key: 'pulled',
+			header: 'Last Pulled',
+			width: 'w-px',
+			nowrap: true,
+			cell: (database) => dateOrDash(database.pulled),
+		},
+	];
+	return (
+		<Table
+			layout="auto"
+			columns={columns}
+			rows={databases}
+			rowKey={(database) => database.id}
+			rowHref={(database) => (edit != null ? undefined : catalogPathFromFocusId(database.id))}
+		/>
+	);
+};
+
 /** The "All Data" landing page: connectors as cards or a list, with a toolbar. */
-export const DataConnectorCards = ({ databases, owners }: DataConnectorCardsProps) => {
+export const DataConnectorCards = ({
+	databases,
+	owners,
+	onSaveDatabase,
+	canEditDatabase,
+}: DataConnectorCardsProps) => {
 	const [query, setQuery] = useState('');
 	const [view, setView] = useCatalogView();
+	// Edit mode: the changes not yet saved, by connector.
+	const [editing, setEditing] = useState(false);
+	const [drafts, setDrafts] = useState<Record<string, ConnectorEdit>>({});
+	const [saving, setSaving] = useState(false);
+	const [saveError, setSaveError] = useState<string | null>(null);
 
 	const visible = useMemo(() => searchConnectors(databases, query), [databases, query]);
 
-	const handleDownload = () =>
-		downloadTextFile(
-			'data-connectors.csv',
-			connectorsToCsv(visible, owners),
-			'text/csv;charset=utf-8',
-		);
+	const dirtyIds = Object.keys(drafts).filter((id) => Object.keys(drafts[id]).length > 0);
+	const discard = () => {
+		setEditing(false);
+		setDrafts({});
+		setSaveError(null);
+	};
+	const save = async () => {
+		if (onSaveDatabase == null) return;
+		setSaving(true);
+		setSaveError(null);
+		const done: string[] = [];
+		let failure: string | null = null;
+		for (const id of dirtyIds) {
+			const result = await onSaveDatabase(id, drafts[id]);
+			if (result.error) {
+				failure = result.message ?? 'Failed to save changes';
+				break;
+			}
+			done.push(id);
+		}
+		setSaving(false);
+		// Whatever landed is in the tree now; the rest stays as a draft to try again.
+		setDrafts((current) => {
+			const next = { ...current };
+			for (const id of done) delete next[id];
+			return next;
+		});
+		if (failure != null) {
+			setSaveError(failure);
+			return;
+		}
+		setEditing(false);
+	};
+	const patchDraft = (database: Database, patch: ConnectorEdit) =>
+		setDrafts((current) => ({
+			...current,
+			[database.id]: { ...current[database.id], ...patch },
+		}));
 
 	return (
-		<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#0b0b0d]">
+		<div className="flex min-h-full shrink-0 flex-col gap-5 bg-surface-system px-10 pt-8 pb-10">
 			<CatalogToolbar
 				query={query}
 				onQueryChange={setQuery}
@@ -161,27 +272,71 @@ export const DataConnectorCards = ({ databases, owners }: DataConnectorCardsProp
 				searchLabel="Search data connectors"
 				view={view}
 				onViewChange={setView}
-				onDownload={handleDownload}
-				downloadDisabled={visible.length === 0}
+				onEdit={
+					onSaveDatabase != null && databases.some((d) => canEditDatabase?.(d) ?? false)
+						? () => setEditing(true)
+						: undefined
+				}
+				editing={
+					editing
+						? {
+								onDiscard: discard,
+								onSave: () => void save(),
+								saving,
+								canSave: dirtyIds.length > 0,
+							}
+						: undefined
+				}
 			/>
+			{saveError != null ? (
+				<p role="alert" className="text-sm text-error-text">
+					{saveError}
+				</p>
+			) : null}
 			{visible.length === 0 ? (
 				<NoResults className="flex-1" />
 			) : (
 				<div className="flex flex-1 flex-col justify-between gap-5">
 					{view === ConnectorView.List ? (
-						<ConnectorList databases={visible} owners={owners} />
+						<ConnectorList
+							databases={visible}
+							owners={owners}
+							edit={
+								editing
+									? {
+											drafts,
+											canEdit: (database) =>
+												canEditDatabase?.(database) ?? false,
+											disabled: saving,
+											onChange: patchDraft,
+										}
+									: undefined
+							}
+						/>
 					) : (
 						<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-							{visible.map((database) => (
-								<ConnectorCard
-									key={database.id}
-									database={database}
-									owners={owners}
-								/>
-							))}
+							{visible.map((database) =>
+								editing && canEditDatabase?.(database) ? (
+									<ConnectorEditCard
+										key={database.id}
+										database={database}
+										owners={owners}
+										draft={drafts[database.id] ?? {}}
+										disabled={saving}
+										onChange={(patch) => patchDraft(database, patch)}
+									/>
+								) : (
+									<ConnectorCard
+										key={database.id}
+										database={database}
+										owners={owners}
+										disabled={editing}
+									/>
+								),
+							)}
 						</div>
 					)}
-					<RangeFooter count={visible.length} />
+					{view === ConnectorView.List ? <RangeFooter count={visible.length} /> : null}
 				</div>
 			)}
 		</div>
