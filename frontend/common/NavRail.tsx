@@ -31,7 +31,7 @@ const navItems: NavItem[] = [
 	{ designIcon: 'chat', href: '/chat', label: 'Chat' },
 	{ designIcon: 'discovery', href: '/discovery', label: 'Discovery' },
 	{ designIcon: 'glossary', href: '/terms', label: 'Glossary' },
-	{ designIcon: 'observability', href: '/analysis', label: 'Analysis' },
+	{ designIcon: 'observability', href: '/analysis', label: 'Analyses' },
 	{ designIcon: 'exploration', href: '/exploration', label: 'Exploration' },
 	{ designIcon: 'data', href: '/data', label: 'Data' },
 	{ icon: IconName.ChartLine, href: '/analytics', label: 'Analytics', adminOnly: true },
@@ -186,8 +186,8 @@ export const NavRail = ({
 	};
 
 	return (
-		<nav className="relative h-full w-[60px] shrink-0 border-r border-[#e9eaea] bg-surface-default font-sf dark:border-[#3a3a43] dark:bg-[#202026]">
-			<div className="group/rail absolute inset-y-0 left-0 flex w-full flex-col gap-3 overflow-hidden bg-surface-default px-3 py-4 hover:z-30 hover:w-[148px] hover:shadow-[0_2px_6px_rgba(80,80,80,0.25)] has-[:focus-visible]:z-30 has-[:focus-visible]:w-[148px] has-[:focus-visible]:shadow-[0_2px_6px_rgba(80,80,80,0.25)] dark:bg-[#202026] dark:hover:shadow-[0_2px_6px_rgba(0,0,0,0.4)] dark:has-[:focus-visible]:shadow-[0_2px_6px_rgba(0,0,0,0.4)]">
+		<nav className="relative h-full w-[60px] shrink-0 border-r border-divider bg-surface-default font-sf">
+			<div className="group/rail absolute inset-y-0 left-0 flex w-full flex-col gap-3 overflow-hidden bg-surface-default px-3 py-4 hover:z-30 hover:w-[148px] hover:shadow-menu has-[:focus-visible]:z-30 has-[:focus-visible]:w-[148px] has-[:focus-visible]:shadow-menu dark:has-[:focus-visible]:shadow-[0_2px_6px_rgba(0,0,0,0.4)]">
 				{visibleItems.map(renderItem)}
 			</div>
 		</nav>

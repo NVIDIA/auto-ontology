@@ -41,6 +41,7 @@ import { OwnersSelect } from '@/common/OwnersSelect';
 import { findOwner, groupColorClass } from '@/lib/owners';
 import { ownerQueries } from '@/lib/queries/owners';
 import type { Owner } from '@/types/owners';
+import { Hint } from '@/common/Hint';
 
 const SORT_OPTIONS: SortMenuOption<'name'>[] = [{ key: 'name', label: 'Name' }];
 
@@ -66,9 +67,15 @@ const FieldLabel = ({
 		</label>
 		{hint ? <span className="text-sm text-secondary">{hint}</span> : null}
 		{info ? (
-			<span title={info} className="flex">
-				<Icon name={IconName.Info} className="h-4 w-4 text-secondary" aria-label={info} />
-			</span>
+			<Hint text={info}>
+				<span className="flex">
+					<Icon
+						name={IconName.Info}
+						className="h-4 w-4 text-secondary"
+						aria-label={info}
+					/>
+				</span>
+			</Hint>
 		) : null}
 	</div>
 );
@@ -312,7 +319,7 @@ const ZoneCard = ({
 							{members.slice(0, MEMBER_STACK_LIMIT).map((member, index) => (
 								<span
 									key={member.id}
-									className={`rounded-full bg-surface-default p-0.5 ${index > 0 ? '-ml-1.5' : ''}`}
+									className={`rounded-full ring-2 ring-surface-default ${index > 0 ? '-ml-1' : ''}`}
 								>
 									<OwnerAvatar owner={member} />
 								</span>
@@ -813,7 +820,7 @@ export default function ZonesSettingsPage() {
 		<main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
 			<div className="flex w-full flex-1 flex-col gap-5">
 				{!loading && !isEmpty ? (
-					<>
+					<div className="sticky -top-10 z-10 -mx-10 -mt-10 flex flex-col gap-5 border-b border-divider bg-surface-system px-10 pt-10 pb-5">
 						<div className="flex items-center gap-3">
 							<Icon name={IconName.Zone} className="h-6 w-6 shrink-0 text-body" />
 							<Text as="h1" variant={TextVariant.PageTitle}>
@@ -854,7 +861,7 @@ export default function ZonesSettingsPage() {
 								Create New Zone
 							</Button>
 						</div>
-					</>
+					</div>
 				) : null}
 				<div className="flex flex-1 flex-col gap-5">
 					{error ? (
