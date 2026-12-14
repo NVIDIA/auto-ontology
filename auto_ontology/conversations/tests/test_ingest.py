@@ -66,6 +66,15 @@ def upserts() -> Iterator[list[tuple[Any, ...]]]:
             "auto_ontology.conversations.ingest._delete_turns_not_in",
             return_value=[],
         ),
+        patch(
+            "auto_ontology.conversations.ingest._indexable_turn_ids",
+            side_effect=lambda database_name, conversation_id: [
+                f"turn-{match['turn_index']}"
+                for label, match, values, _ in calls
+                if label == Labels.CONVERSATION
+                and (values["question"].strip() or values["answer"].strip())
+            ],
+        ),
     ):
         yield calls
 
@@ -216,6 +225,24 @@ def test_an_emptied_turn_loses_its_vector(upserts: list) -> None:
         run_conversation_ingest(conversation, database_name="shared")
 
     assert vdb.cleared == [("shared", "42", ["turn-0"])]
+
+
+def test_reset_keeps_the_turns_the_store_has_now(upserts: list) -> None:
+    """Not this run's own snapshot: an attempt that outlived its lease and was
+    replaced by a longer upload must not delete the newer turns' vectors."""
+    vdb = _FakeVdb()
+    newer = ["turn-0", "turn-1", "turn-2", "turn-3"]
+    with (
+        _embedding([pd.DataFrame([{"text": "t"}])], vdb),
+        patch(
+            "auto_ontology.conversations.ingest._indexable_turn_ids",
+            return_value=newer,
+        ) as indexable,
+    ):
+        run_conversation_ingest(_conversation(3), database_name="shared")
+
+    indexable.assert_called_once_with("shared", "42")
+    assert vdb.cleared == [("shared", "42", newer)]
 
 
 def test_reset_can_be_turned_off(upserts: list) -> None:

@@ -151,6 +151,33 @@ def _delete_turns_not_in(
     return [str(row["id"]) for row in rows]
 
 
+def _indexable_turn_ids(database_name: str, conversation_id: str) -> list[str]:
+    """The ids of the conversation's stored turns that have something said.
+
+    The turns that should have a vector, whichever run wrote them last. A turn
+    the embed endpoint refused is one of them; an emptied turn is not, the same
+    rule :class:`ConversationEmbeddingRowsOp` applies.
+    """
+    from sqlalchemy import or_, select
+
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.session import store
+
+    turn, database = s.conversation, s.catalog_database
+    rows = store().query_read(
+        select(turn.c.id)
+        .select_from(turn.join(database, database.c.id == turn.c.database_id))
+        .where(
+            database.c.name == database_name,
+            turn.c.conversation_id == conversation_id,
+            # Any non-blank character, as ``str.strip()`` decides it.
+            or_(turn.c.question.regexp_match(r"\S"), turn.c.answer.regexp_match(r"\S")),
+        )
+        .order_by(turn.c.turn_index)
+    )
+    return [str(row["id"]) for row in rows]
+
+
 def _forget_turn_vectors(*, database_name: str, turn_ids: list[str]) -> None:
     """Delete the vectors of removed turns, by id.
 
@@ -200,10 +227,6 @@ def run_conversation_ingest(
 
     turns_df = ingest_conversation(conversation, database_name=database_name)
     embed_rows = ConversationEmbeddingRowsOp(database_name=database_name)(turns_df)
-    # The turns that should have a vector: every one with something said, read
-    # before the endpoint can refuse any. An empty turn gets no row, so its old
-    # vector is not kept.
-    current_ids = [str(metadata.get("id")) for metadata in embed_rows["metadata"]]
 
     vdb = None
     rows_written = 0
@@ -225,10 +248,15 @@ def run_conversation_ingest(
         # turn the endpoint refused, and left nothing if a write failed in
         # between (#967). A dead endpoint writes nothing and so deletes nothing,
         # leaving retrieval the previous run rather than an empty index.
+        #
+        # The ids kept are read from the store now, not taken from this run's
+        # transcript: an attempt that outlived its lease and was replaced by a
+        # longer upload would otherwise delete the newer turns' vectors.
+        conversation_id = str(conversation.conversation_id)
         vdb.delete_by_conversation(
             database_name,
-            str(conversation.conversation_id),
-            keep_ids=current_ids,
+            conversation_id,
+            keep_ids=_indexable_turn_ids(database_name, conversation_id),
         )
 
     logger.info(
