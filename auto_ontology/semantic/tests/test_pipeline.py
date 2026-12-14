@@ -14,7 +14,21 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from auto_ontology.semantic.models import ProcessTableResult
-from auto_ontology.semantic.pipeline import compile_semantic_layer
+from auto_ontology.semantic.pipeline import (
+    TableCompilationError,
+    compile_semantic_layer,
+)
+
+
+def test_table_failure_message_caps_names_but_retains_the_full_list() -> None:
+    failed_tables = [f"sales.table_{index:02d}" for index in range(25)]
+
+    error = TableCompilationError(failed_tables, compiled=1, total=26)
+
+    assert error.failed_tables == failed_tables
+    assert "sales.table_19" in str(error)
+    assert "sales.table_20" not in str(error)
+    assert "and 5 more" in str(error)
 
 
 @patch("auto_ontology.semantic.pipeline.process_table")
@@ -101,9 +115,7 @@ def test_compile_skips_columnless_table(
     mock_process.assert_not_called()
 
 
-@patch(
-    "auto_ontology.semantic.pipeline.process_table", side_effect=RuntimeError("boom")
-)
+@patch("auto_ontology.semantic.pipeline.process_table")
 @patch("auto_ontology.semantic.pipeline.fetch_table_context")
 @patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
 @patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
@@ -111,15 +123,126 @@ def test_compile_continues_after_error(
     mock_fetch_tables: MagicMock,
     _mock_summary: MagicMock,
     mock_fetch_ctx: MagicMock,
-    _mock_process: MagicMock,
+    mock_process: MagicMock,
 ) -> None:
-    """process_table raising an exception should not abort the loop."""
-    mock_fetch_tables.return_value = [{"id": "t1", "name": "orders", "description": ""}]
+    """A table that raises does not stop the others from compiling."""
+    mock_fetch_tables.return_value = [
+        {"id": "t1", "name": "orders", "schema_name": "sales"},
+        {"id": "t2", "name": "customers", "schema_name": "sales"},
+    ]
     mock_fetch_ctx.return_value = {"columns": [{"name": "x"}], "fks": []}
 
-    count = compile_semantic_layer("dbx")
+    def fake_process(table: dict[str, Any], _ctx: Any, **_k: Any) -> ProcessTableResult:
+        if table["name"] == "orders":
+            raise RuntimeError("boom")
+        return ProcessTableResult()
 
-    assert count == 0
+    mock_process.side_effect = fake_process
+
+    with pytest.raises(TableCompilationError):
+        compile_semantic_layer("dbx")
+
+    assert mock_process.call_count == 2
+
+
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_failed_tables_fail_the_run_and_are_named(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A run where tables raised must not end on "Compilation complete".
+
+    Before, a raising table was counted like a skipped one, so a pass that lost
+    tables to a network drop still logged success and was recorded as
+    succeeded. The error names each failed table and keeps the compiled count.
+    """
+    mock_fetch_tables.return_value = [
+        {"id": "t1", "name": "orders", "schema_name": "sales"},
+        {"id": "t2", "name": "orders", "schema_name": "archive"},
+        {"id": "t3", "name": "customers", "schema_name": "sales"},
+    ]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "x"}], "fks": []}
+
+    def fake_process(table: dict[str, Any], _ctx: Any, **_k: Any) -> ProcessTableResult:
+        if table["name"] == "orders":
+            raise ConnectionError("network drop")
+        return ProcessTableResult()
+
+    mock_process.side_effect = fake_process
+
+    with caplog.at_level(logging.INFO, logger="auto_ontology.semantic.pipeline"):
+        with pytest.raises(TableCompilationError) as excinfo:
+            compile_semantic_layer("dbx")
+
+    assert excinfo.value.failed_tables == ["archive.orders", "sales.orders"]
+    assert excinfo.value.compiled == 1
+    assert excinfo.value.total == 3
+    assert "2 of 3 table(s) failed to compile" in str(excinfo.value)
+    text = caplog.text
+    assert "Compilation complete — " not in text
+    assert "1 table(s) processed, 2 failed: archive.orders, sales.orders" in text
+
+
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_failed_tables_are_logged_when_the_pass_is_cancelled(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mock_fetch_tables.return_value = [
+        {"id": "t1", "name": "orders", "schema_name": "sales"}
+    ]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "x"}], "fks": []}
+    mock_process.side_effect = RuntimeError("boom")
+
+    with (
+        patch(
+            "auto_ontology.semantic.pipeline.is_cancelled",
+            side_effect=[False, True],
+        ),
+        caplog.at_level(logging.INFO, logger="auto_ontology.semantic.pipeline"),
+        pytest.raises(TableCompilationError),
+    ):
+        compile_semantic_layer("dbx")
+
+    assert "Compilation cancelled with failures" in caplog.text
+    assert "1 failed: sales.orders" in caplog.text
+
+
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_skipped_tables_are_not_failures(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+) -> None:
+    """A columnless table is skipped on purpose and must not fail the run."""
+    mock_fetch_tables.return_value = [
+        {"id": "t1", "name": "empty_table"},
+        {"id": "t2", "name": "orders"},
+    ]
+    mock_fetch_ctx.side_effect = lambda table_id: (
+        {"columns": [], "fks": []}
+        if table_id == "t1"
+        else {"columns": [{"name": "x"}], "fks": []}
+    )
+    mock_process.return_value = ProcessTableResult()
+
+    assert compile_semantic_layer("dbx") == 1
 
 
 @patch("auto_ontology.semantic.pipeline.process_table")
@@ -160,3 +283,107 @@ def test_sql_attribute_failures_are_summarised(
         "failed for 2 table(s): archive.orders (Old Order); sales.orders (Order)"
         in errors[0]
     )
+
+
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_junction_and_description_flags_are_read_once_and_passed_to_every_table(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+) -> None:
+    mock_fetch_tables.return_value = [
+        {"id": "t1", "name": "orders", "description": ""},
+        {"id": "t2", "name": "customers", "description": ""},
+    ]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "amount"}], "fks": []}
+    reads: list[str] = []
+
+    def flag(key: str) -> bool:
+        reads.append(key)
+        return key == "description_generation_enabled"
+
+    with patch("auto_ontology.semantic.pipeline.is_flag_enabled", side_effect=flag):
+        compile_semantic_layer("dbx")
+
+    # One read per run, however many tables are compiled.
+    assert reads.count("junction_tables_enabled") == 1
+    assert reads.count("description_generation_enabled") == 1
+    for call in mock_process.call_args_list:
+        assert call.kwargs["mark_junction_tables"] is False
+        assert call.kwargs["generate_descriptions"] is True
+
+
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_sampling_flags_are_read_once_and_passed_to_every_table(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+) -> None:
+    mock_fetch_tables.return_value = [
+        {"id": "t1", "name": "orders", "description": ""},
+        {"id": "t2", "name": "customers", "description": ""},
+    ]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "amount"}], "fks": []}
+    reads: list[str] = []
+
+    def flag(key: str) -> bool:
+        reads.append(key)
+        return key in {"data_profiling_enabled", "date_time_format_detection_enabled"}
+
+    with patch("auto_ontology.semantic.pipeline.is_flag_enabled", side_effect=flag):
+        compile_semantic_layer("dbx")
+
+    for key in (
+        "data_profiling_enabled",
+        "columns_sample_values_enabled",
+        "date_time_format_detection_enabled",
+    ):
+        assert reads.count(key) == 1
+    for call in mock_process.call_args_list:
+        assert call.kwargs["profile_uniqueness"] is True
+        assert call.kwargs["capture_sample_values"] is False
+        assert call.kwargs["detect_date_formats"] is True
+
+
+@pytest.mark.parametrize(
+    ("enabled", "expected"),
+    [
+        ({"table_sql_attributes_enabled"}, True),
+        ({"sql_attributes_from_history_enabled"}, False),
+        (set(), False),
+    ],
+)
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_table_aggregations_follow_their_own_flag_only(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+    enabled: set[str],
+    expected: bool,
+) -> None:
+    mock_fetch_tables.return_value = [{"id": "t1", "name": "orders", "description": ""}]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "amount"}], "fks": []}
+    reads: list[str] = []
+
+    def flag(key: str) -> bool:
+        reads.append(key)
+        return key in enabled
+
+    with patch("auto_ontology.semantic.pipeline.is_flag_enabled", side_effect=flag):
+        compile_semantic_layer("dbx")
+
+    assert mock_process.call_args.kwargs["extract_table_sql_attributes"] is expected
+    # The history flag belongs to the cross-table pass, not to the per-table one.
+    assert "sql_attributes_from_history_enabled" not in reads

@@ -4,6 +4,7 @@
 
 import { Icon, IconName } from '@/common/icons';
 import { CertificationStatus } from '@/enums/certification';
+import { Hint } from '@/common/Hint';
 
 /** Status text the badge shows, which a control wrapping one names itself with. */
 export const CERTIFICATION_LABEL: Record<CertificationStatus, string> = {
@@ -12,19 +13,54 @@ export const CERTIFICATION_LABEL: Record<CertificationStatus, string> = {
 	[CertificationStatus.Certified]: 'Certified',
 };
 
+// "AO-IL Status Ribbon": the status colour for the text, the same colour at 20% behind it.
 const PILL_CLASS: Record<CertificationStatus, string> = {
-	[CertificationStatus.Certified]:
-		'border-[#76b900]/40 bg-[#76b900]/10 text-[#4d7a00] dark:border-[#76b900]/30 dark:bg-[#76b900]/15 dark:text-[#a3d63a]',
-	[CertificationStatus.Partial]:
-		'border-amber-300/60 bg-amber-100 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300',
-	[CertificationStatus.Pending]:
-		'border-zinc-200 bg-zinc-100 text-secondary dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400',
+	[CertificationStatus.Certified]: 'border-transparent bg-success-bg text-success',
+	[CertificationStatus.Partial]: 'border-transparent bg-warning-bg text-warning',
+	[CertificationStatus.Pending]: 'border-transparent bg-link-hover-bg text-link-hover',
 };
 
-const ICON_CLASS: Record<CertificationStatus, string> = {
-	[CertificationStatus.Certified]: 'text-[#76b900]',
-	[CertificationStatus.Partial]: 'text-amber-500',
-	[CertificationStatus.Pending]: 'text-secondary dark:text-zinc-500',
+/**
+ * The design system's "AO-IL Indication / Certification Status" icons, one per
+ * state in each theme.
+ */
+const AO_ICON_FILE: Record<CertificationStatus, string> = {
+	[CertificationStatus.Certified]: 'certified',
+	[CertificationStatus.Partial]: 'partial',
+	[CertificationStatus.Pending]: 'pending',
+};
+
+const AoCertificationIcon = ({
+	status,
+	className = '',
+}: {
+	status: CertificationStatus;
+	className?: string;
+}) => {
+	const file = AO_ICON_FILE[status];
+	/* Plain <img>s: static, fixed-size design icons that need no optimization. */
+	/* eslint-disable @next/next/no-img-element */
+	return (
+		<>
+			<img
+				src={`/certification/${file}.svg`}
+				alt=""
+				aria-hidden
+				width={24}
+				height={24}
+				className={`h-6 w-6 shrink-0 dark:hidden ${className}`}
+			/>
+			<img
+				src={`/certification/${file}-dark.svg`}
+				alt=""
+				aria-hidden
+				width={24}
+				height={24}
+				className={`hidden h-6 w-6 shrink-0 dark:block ${className}`}
+			/>
+		</>
+	);
+	/* eslint-enable @next/next/no-img-element */
 };
 
 export type CertificationBadgeProps = {
@@ -56,13 +92,23 @@ export const CertificationBadge = ({
 	const title = CERTIFICATION_LABEL[status];
 
 	if (iconOnly) {
+		// Named, so only a hover on this icon shows the tooltip: a plain `group` would
+		// answer to any enclosing card or row that is one too.
+		const tooltip = (
+			<span
+				aria-hidden
+				className="pointer-events-none absolute bottom-full left-1/2 z-[1000] mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-divider bg-surface-default px-2 py-1 text-xs font-semibold text-body opacity-0 shadow-lg transition-opacity duration-150 group-hover/cert:opacity-100 group-focus-visible/cert:opacity-100"
+			>
+				{title}
+			</span>
+		);
+
 		if (decorative) {
 			return (
-				<Icon
-					name={IconName.Certification}
-					aria-hidden
-					className={`h-4 w-4 shrink-0 ${ICON_CLASS[status]} ${className}`}
-				/>
+				<span className={`group/cert relative inline-flex shrink-0 ${className}`}>
+					<AoCertificationIcon status={status} />
+					{tooltip}
+				</span>
 			);
 		}
 
@@ -74,30 +120,22 @@ export const CertificationBadge = ({
 				// mouse, which on its own the badge answers by taking focus to
 				// reveal its tooltip.
 				tabIndex={focusable ? 0 : undefined}
-				className={`group relative inline-flex shrink-0 rounded outline-none focus-visible:ring-2 focus-visible:ring-[#76b900]/50 ${className}`}
+				className={`group/cert relative inline-flex shrink-0 rounded outline-none focus-visible:ring-2 focus-visible:ring-action/50 ${className}`}
 			>
-				<Icon
-					name={IconName.Certification}
-					aria-hidden
-					className={`h-4 w-4 ${ICON_CLASS[status]}`}
-				/>
-				<span
-					aria-hidden
-					className="pointer-events-none absolute bottom-full left-1/2 z-[1000] mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs font-medium text-body opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-				>
-					{title}
-				</span>
+				<AoCertificationIcon status={status} />
+				{tooltip}
 			</span>
 		);
 	}
 
 	return (
-		<span
-			title={title}
-			className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium ${PILL_CLASS[status]} ${className}`}
-		>
-			<Icon name={IconName.Certification} className="h-3.5 w-3.5" />
-			{title}
-		</span>
+		<Hint text={title}>
+			<span
+				className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold ${PILL_CLASS[status]} ${className}`}
+			>
+				<Icon name={IconName.Certification} className="h-6 w-6" />
+				{title}
+			</span>
+		</Hint>
 	);
 };

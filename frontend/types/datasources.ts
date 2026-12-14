@@ -50,6 +50,8 @@ export type Schema = {
 	description?: string;
 	/** A user id or a group id. Null when the schema is unassigned. */
 	owner_id?: string | null;
+	/** ISO timestamp the schema was added to the catalog. Null for one that predates it. */
+	created?: string | null;
 };
 
 export type Database = {
@@ -60,4 +62,10 @@ export type Database = {
 	description?: string;
 	/** A user id or a group id. Null when the database is unassigned. */
 	owner_id?: string | null;
+	/** The connector kind, e.g. `snowflake`, when one was recorded. */
+	dialect?: string | null;
+	/** ISO timestamp the database was added to the catalog. */
+	created?: string | null;
+	/** ISO timestamp of the last catalog pull. Null when never pulled. */
+	pulled?: string | null;
 };

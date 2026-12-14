@@ -23,8 +23,25 @@ follow as the evidence behind it.
 from __future__ import annotations
 
 import html
+import re
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import date
 
-from auto_ontology.retrieval.conversation import TurnHit, search_semantic
+from auto_ontology.conversations.store import fetch_turns, turn_anchors
+from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
+from auto_ontology.retrieval.conversation.cutoff import (
+    RecordedCutoff,
+    read_recorded,
+    recorded_by,
+)
+from auto_ontology.retrieval.evidence import (
+    READERS,
+    Citations,
+    Excerpt,
+    Reference,
+    resolve,
+)
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import _clip, _cut, _fit
@@ -79,6 +96,30 @@ def _turn_block(hit: TurnHit) -> str:
     )
 
 
+def _turn_read(hit: TurnHit, room: int | None) -> str:
+    """One turn as it was stored, for a reader that asked for this one turn.
+
+    Not :func:`_turn_block`, which is written for a search result: that clips
+    each field to :data:`_TURN_CHARS` and folds the whitespace, because it is
+    one of several turns sharing an observation and a pasted code block would
+    take the whole of it. A named read is the opposite situation -- one turn,
+    asked for by a reader that has already seen its question and wants the
+    rest -- and clipping it to 700 characters would hide a sentence said late
+    in a long answer, which is the failure the read exists to repair.
+
+    Still bounded, by the same ceiling a conversation search has, since an
+    observation that does not fit is not read either. ``_fence`` cuts at a
+    line end when it has to, so what comes back is the start of the turn
+    rather than its middle.
+    """
+    return _fence(
+        "turn",
+        _turn_attributes(hit),
+        f"ASKED: {hit.question}\n\nANSWERED: {hit.answer}",
+        room,
+    )
+
+
 def _turn_line(hit: TurnHit) -> str:
     """One turn as a single line: enough to ask for it, not enough to answer."""
     return _fence(
@@ -110,6 +151,108 @@ def _turn_attributes(hit: TurnHit) -> str:
     return "".join(parts)
 
 
+def _full_turns(hits: SemanticHits) -> set[tuple[str, int]]:
+    """Which turns are worth their body: the best matches, then the earliest.
+
+    Decided once, before anything is written, because the order the turns are
+    written in has nothing to say about it. They arrive sorted by transcript
+    position so that a reader meets a revision after the thing it revised;
+    taking the first few of that for the full tier gave the bodies to the
+    earliest turns and left the best match as a title, and a question whose
+    answer was said late read as unanswerable while the sentence holding it
+    sat one tier down.
+
+    Matches first, then transcript order until the tier is full. A widened
+    neighbour is not a match and is absent from ``by_relevance``, so a result
+    of nine turns around one match would otherwise show one answer where
+    three fit -- and the two spare places are better spent on neighbouring
+    turns than left empty.
+
+    Returned as a set rather than applied here, so that the count of what is
+    left as a title is taken from the same decision that hid them.
+    """
+    chosen = list(hits.by_relevance[:_FULL_TURNS])
+    for hit in hits.turns:
+        if len(chosen) >= _FULL_TURNS:
+            break
+        key = (hit.conversation_id, hit.turn_index)
+        if key not in chosen:
+            chosen.append(key)
+    return set(chosen)
+
+
+def _cutoff_dates(
+    ctx: ToolContext,
+) -> tuple[dict[tuple[str, int], str | None], dict[tuple[str, int], date | None]]:
+    """The memory's stored dates and their bounds, read once an episode.
+
+    ``_set_cutoff`` stores them when it accepts the cutoff; read here when it
+    was not the one that set it.
+    """
+    if not ctx.recorded_anchors and ctx.database_name:
+        ctx.recorded_anchors = turn_anchors(ctx.database_name)
+        ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
+    return ctx.recorded_anchors, ctx.recorded_bounds
+
+
+def _within_cutoff(
+    hits: SemanticHits,
+    cutoff: RecordedCutoff,
+    anchors: dict[tuple[str, int], str | None],
+    bounds: dict[tuple[str, int], date | None],
+) -> tuple[SemanticHits, str]:
+    """*hits* without the turns *cutoff* excludes, and a line saying so.
+
+    *anchors* is every turn's stored date and *bounds* the latest day each
+    can have been said on (see
+    :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`), so an
+    undated turn followed by one dated in time is kept. One that nothing
+    bounds in time is left out and counted apart from the later ones: nothing
+    shows it was said in time, and the reader is told that rather than left to
+    assume the turn was never there.
+
+    Filtered after the search, so a limit can leave fewer turns than were
+    asked for; the line says how many went, which is what tells the reader to
+    search again rather than conclude nothing was said. The count includes
+    the turns the graph filter withheld before any were fetched, each turn
+    once however many routes reached it, and the graph entries it took out of
+    the note.
+    """
+    kept: list[TurnHit] = []
+    excluded = set(hits.withheld_turns)
+    for hit in hits.turns:
+        key = (hit.conversation_id, hit.turn_index)
+        if cutoff.admits(bounds.get(key)):
+            kept.append(hit)
+        else:
+            excluded.add(key)
+    undated = sum(1 for key in excluded if read_recorded(anchors.get(key)) is None)
+    later = len(excluded) - undated
+    entries = hits.withheld_entries
+    left_out = []
+    if later:
+        left_out.append(f"{later} turn{'s' if later != 1 else ''} recorded later")
+    if undated:
+        left_out.append(
+            f"{undated} turn{'s' if undated != 1 else ''} with no recorded date"
+        )
+    if entries:
+        left_out.append(f"{entries} graph entr{'ies' if entries != 1 else 'y'}")
+    listed = ", ".join(left_out[:-1]) + " and " if len(left_out) > 1 else ""
+    line = f"Limited to evidence {cutoff.phrase()}" + (
+        f": {listed}{left_out[-1]} left out." if left_out else "."
+    )
+    keys = {(hit.conversation_id, hit.turn_index) for hit in kept}
+    return (
+        replace(
+            hits,
+            turns=kept,
+            by_relevance=[key for key in hits.by_relevance if key in keys],
+        ),
+        line,
+    )
+
+
 def conversation(ctx: ToolContext, query: str) -> str:
     """What past conversations on this database say about *query*.
 
@@ -127,23 +270,447 @@ def conversation(ctx: ToolContext, query: str) -> str:
     if not ctx.database_name:
         return "No database selected, so there are no conversations to search."
 
-    hits = search_semantic(query, database_name=ctx.database_name)
+    if ctx.recorded_cutoff is None:
+        hits = search_semantic(query, database_name=ctx.database_name, cutoff=None)
+    else:
+        anchors, bounds = _cutoff_dates(ctx)
+        hits = search_semantic(
+            query,
+            database_name=ctx.database_name,
+            cutoff=ctx.recorded_cutoff,
+            bounds=bounds,
+        )
     ctx.conversation_retrieved = True
+    limited = ""
+    if ctx.recorded_cutoff is not None:
+        hits, limited = _within_cutoff(hits, ctx.recorded_cutoff, anchors, bounds)
     if not hits.note and not hits.turns:
-        return (
+        nothing = (
             f"Nothing was said about {query!r} in this database's past "
             "conversations. They may hold nothing on it, or none may be "
             "recorded; either way the answer is not here."
         )
+        return f"{limited}\n\n{nothing}" if limited else nothing
 
     limit = config.max_conversation_observation_chars()
-    blocks = []
+    full = _full_turns(hits)
+    # First, so the cut at the end never takes it: a reader that does not know
+    # turns were withheld reads their absence as nothing having been said.
+    blocks = [limited] if limited else []
+    note = None
     if hits.note:
         # Clear of the 120 _fit holds back for its own trailer, so the note is
         # never cut a second time -- once _fence has wrapped it, a cut there
         # takes the closing fence with it.
-        room = max(limit - 200, 1)
-        blocks.append(_fence("conversation_note", "", hits.note, room))
-    for position, hit in enumerate(hits.turns):
-        blocks.append(_turn_block(hit) if position < _FULL_TURNS else _turn_line(hit))
-    return _fit(blocks, "turns", "narrow the query to see them", "\n\n", limit)
+        room = max(limit - 200 - len(limited), 1)
+        note = _fence("conversation_note", "", hits.note, room)
+        blocks.append(note)
+    # Said here, not only in the tool's description, because the description
+    # is read once and far from the moment it matters. Ahead of the turns
+    # rather than after them: _fit drops from the end, so a trailer would go
+    # missing on exactly the long results that have the most to read. No
+    # transcript name is quoted into it -- those are stored text, and a line
+    # the model reads as an instruction is the wrong place to interpolate any.
+    if hidden := len(hits.turns) - len(full):
+        blocks.append(
+            f"{hidden} of the turns below are shown by "
+            "question alone. read_turn, with the conversation and n from one "
+            "of their tags, reads that turn's answer."
+        )
+    for hit in hits.turns:
+        whole = (hit.conversation_id, hit.turn_index) in full
+        blocks.append(_turn_block(hit) if whole else _turn_line(hit))
+    rendered = _fit(blocks, "turns", "narrow the query to see them", "\n\n", limit)
+    # Without the limit line, which _remember would otherwise take for the
+    # first block and so never find the note leading the observation.
+    read = rendered.removeprefix(f"{limited}\n\n") if limited else rendered
+    _remember(ctx, hits, full, read, note)
+    return rendered
+
+
+def _remember(
+    ctx: ToolContext,
+    hits: SemanticHits,
+    full: set[tuple[str, int]],
+    rendered: str,
+    note: str | None,
+) -> None:
+    """Record what this search put in front of the model, and how much of it.
+
+    Read back off the rendered text rather than off the decisions above it,
+    because the two disagree: ``_fit`` drops the turns that would not fit the
+    observation and cuts the last one it keeps. A turn counted here that the
+    model never saw is a turn an answer could rest on with the words for it
+    never having been shown, which is the thing this is recorded against.
+
+    Hence two memberships. A turn whose opening tag survived was named, and
+    is something the model may ask to read. A turn whose whole block survived
+    was read, and is something an answer may rest on. A turn cut halfway is
+    the first and not the second: what is missing from it is exactly the part
+    that was not shown.
+
+    The note is recorded too, as its own kind, so that an answer taken from
+    it has something true to cite. So are the turns its lines name: a line
+    states what was said and ends ``(turn 33)``, and an answer resting on
+    that line and citing turn 33 is citing where the fact it was shown came
+    from, which is support of a kind a bare question line is not.
+
+    *note* is the note block as rendered, or ``None`` when there was none. It
+    is matched as the observation's first block, never searched for by its
+    tag: a stored turn can contain ``<conversation_note>`` too, and ``_fence``
+    escapes only the closing tag of the block it wraps.
+    """
+    if note is not None and rendered.startswith(note):
+        # Both sets, unlike a turn: the note has no title tier to be named by
+        # without being read. A note the room cut short still counts as read,
+        # because what the model has of it is the opening of real prose and
+        # not a heading that stands for prose it was never given.
+        reference = Reference(NOTE, ctx.database_name, "")
+        ctx.shown.add(reference)
+        ctx.received.add(reference)
+        ctx.noted |= _noted(hits, note)
+        if ctx.recorded_cutoff is not None:
+            ctx.note_within_cutoff = True
+    for hit in hits.turns:
+        if f"<turn{_turn_attributes(hit)}>" not in rendered:
+            continue
+        reference = Reference(TURNS, hit.conversation_id, str(hit.turn_index))
+        ctx.shown.add(reference)
+        whole = (hit.conversation_id, hit.turn_index) in full
+        if whole and _turn_block(hit) in rendered:
+            ctx.received.add(reference)
+
+
+#: How a note line names the turns it was taken from: ``(turn 33)`` or
+#: ``(turns 82, 127)``.
+_NOTE_TURNS = re.compile(r"\(turns? (\d+(?:, \d+)*)\)")
+
+
+def _noted(hits: SemanticHits, note: str) -> set[Reference]:
+    """The turns the rendered *note* block names, as references.
+
+    Read off what survived rendering, like the rest of :func:`_remember`: a
+    line the room cut is one the model never saw. A note line names its turns
+    by number alone, and numbers restart in every transcript, so they are
+    only placed when every node behind the note is from one transcript;
+    across several, nothing is noted and those citations stay unread.
+    """
+    transcripts = {
+        str(node["conversation_id"])
+        for node in hits.nodes
+        if node.get("conversation_id") is not None
+    }
+    if len(transcripts) != 1:
+        return set()
+    (transcript,) = transcripts
+    return {
+        Reference(TURNS, transcript, number)
+        for group in _NOTE_TURNS.findall(note)
+        for number in group.split(", ")
+    }
+
+
+#: The kind of source a conversation turn is, in an evidence reference.
+TURNS = "conversation"
+
+#: The kind of source the semantic layer's note is.
+#:
+#: Evidence in its own right, and the reason a citation check cannot simply
+#: demand a turn: the note is what says a number was revised or which of two
+#: statements came later, and an answer resting on it names no turn at all.
+#: It has no reader, so it cannot be reopened -- it is written per search
+#: from the graph rather than stored -- and the empty locator says as much.
+#: What a citation of it claims is that a note was put in front of the model
+#: this episode, which is the whole of what can be checked about it.
+NOTE = "conversation_note"
+
+
+def _stored_turn(reference: Reference, scope: str) -> Excerpt | None:
+    """Read one stored turn for the shared evidence path.
+
+    Registered under :data:`TURNS`, so that opening a turn and opening a
+    passage of a document are the same call with a different *kind*. The
+    locator is the turn number as text, which only this function knows how to
+    read: :func:`~auto_ontology.retrieval.evidence.resolve` passes it through.
+
+    A reference that names a *revision* is refused. Transcript turns are
+    written once and have none, so a revision here is a reference from
+    somewhere this is not -- and answering it with the only turn there is
+    would be citing content the reference did not name.
+    """
+    if reference.revision is not None:
+        return None
+    try:
+        index = int(reference.locator)
+    except (TypeError, ValueError):
+        return None
+
+    # Scoped to the episode's memory by *scope* and to one transcript by the
+    # source id. Turn numbers restart in every transcript, so without the
+    # second a number alone would reach into any of them.
+    rows = fetch_turns(scope, spans=[(reference.source_id, index, index)])
+    if not rows:
+        return None
+
+    row = rows[0]
+    hit = TurnHit(
+        conversation_id=str(row["conversation_id"]),
+        turn_index=int(row["turn_index"]),
+        session_index=row["session_index"],
+        time_anchor=row["time_anchor"],
+        question=row["question"] or "",
+        answer=row["answer"] or "",
+        distance=None,
+    )
+    room = config.max_conversation_observation_chars()
+    whole = _turn_read(hit, None)
+    said_on = f", said {hit.time_anchor}" if hit.time_anchor else ""
+    return Excerpt(
+        label=f"turn {hit.turn_index} of {hit.conversation_id}{said_on}",
+        text=_turn_read(hit, room),
+        truncated=len(whole) > room,
+    )
+
+
+READERS[TURNS] = _stored_turn
+
+
+def _outside_cutoff(ctx: ToolContext, conversation_id: str, index: int) -> str | None:
+    """Why the episode's cutoff excludes this turn, or ``None`` when it does not.
+
+    The same judgment a search makes (see :func:`_within_cutoff`), so a turn a
+    search left out cannot come back by name -- nor one a search showed before
+    the cutoff was stated.
+    """
+    cutoff = ctx.recorded_cutoff
+    if cutoff is None or not ctx.database_name:
+        return None
+    anchors, bounds = _cutoff_dates(ctx)
+    key = (str(conversation_id), int(index))
+    if cutoff.admits(bounds.get(key)):
+        return None
+    said_on = anchors.get(key)
+    when = (
+        f"was recorded on {said_on}"
+        if read_recorded(said_on) is not None
+        else "has no recorded date that places it inside it"
+    )
+    return f"turn {index} of {conversation_id} {when}"
+
+
+def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
+    """One turn in full, named rather than searched for.
+
+    The search shows three turns with their answers and the rest by question
+    alone, and the budget is the reason: a turn averages some 4,700 characters
+    and a dozen of them would be the whole observation. A model that can read
+    the one it means afterwards loses nothing to that -- it has the turn's
+    identity from the tag it was shown, so this is a lookup, with no embedding
+    and no second search to return something other than what was asked for.
+
+    What comes back is the turn as it was stored, not the search's clipped
+    form of it: see :func:`_turn_read`.
+
+    Sets ``ctx.conversation_retrieved``, as the search does, but only when a
+    turn came back, and adds the turn to ``ctx.received`` when it came back
+    whole: this is the one place a turn the search showed by its question
+    alone becomes something an answer may rest on. A turn too long for the
+    observation is only shown, like a search's turn cut halfway. A read that
+    found nothing is not evidence of anything, and joins neither.
+    """
+    if not ctx.database_name:
+        return "No database selected, so there are no conversations to read."
+    try:
+        index = int(turn)
+    except (TypeError, ValueError):
+        return f"Error: turn is a turn number, and {turn!r} is not one."
+
+    if (outside := _outside_cutoff(ctx, str(conversation), index)) is not None:
+        limit = ctx.recorded_cutoff.phrase()  # type: ignore[union-attr]
+        return (
+            f"Not read: this question is limited to evidence {limit}, and "
+            f"{outside}, so it is not evidence here."
+        )
+    reference = Reference(TURNS, str(conversation), str(index))
+    excerpt = resolve(reference, ctx.database_name)
+    if excerpt is None:
+        return (
+            f"No turn {index} in {str(conversation)[:_LINE_CHARS]!r}. The "
+            "conversation and n attributes of a turn a search returned name "
+            "one that can be read."
+        )
+
+    ctx.conversation_retrieved = True
+    # The same rule as a search's: a turn cut short is shown, not received,
+    # since what is missing from it is the part the model never saw.
+    ctx.shown.add(reference)
+    if not excerpt.truncated:
+        ctx.received.add(reference)
+    return excerpt.text
+
+
+#: What the model writes to cite the conversation note.
+NOTE_CITATION = "note"
+
+#: What separates a transcript from a turn number in a cited turn.
+#:
+#: The same two things ``read_turn`` takes, written as one string because a
+#: citation is a list of them and a list of pairs is a shape models get wrong
+#: far more often than they mistype a separator.
+_CITATION_SEPARATOR = "#"
+
+
+def _cited_reference(ctx: ToolContext, text: str) -> Reference | None:
+    """The reference a citation names, or ``None`` when it names nothing.
+
+    Unparsable and unknown are deliberately one answer. A citation that is
+    not a turn and not the note cites something this episode cannot have
+    shown, whether it is a typo, a hallucinated transcript or prose where an
+    identifier belongs, and in every case the answer leans on nothing.
+    """
+    text = (text or "").strip()
+    if text.lower() == NOTE_CITATION:
+        return Reference(NOTE, ctx.database_name, "")
+    source, separator, number = text.rpartition(_CITATION_SEPARATOR)
+    if not separator or not source:
+        return None
+    try:
+        return Reference(TURNS, source, str(int(number)))
+    except ValueError:
+        return None
+
+
+def citations(ctx: ToolContext, cited: Sequence[str] | str | None) -> Citations:
+    """A submission's citations, sorted by what the episode actually showed.
+
+    Checked, not enforced: see :func:`config.citations_recorded`. Every entry
+    lands in exactly one group, so the record reads back against the answer
+    without the reader having to repeat this work.
+
+    *cited* is the model's tool argument as sent. A lone string is taken as
+    one citation rather than iterated, which would cite its characters.
+    """
+    if isinstance(cited, str):
+        cited = [cited]
+    cited = [str(text) for text in cited or ()]
+    read: list[str] = []
+    noted: list[str] = []
+    unread: list[str] = []
+    unseen: list[str] = []
+    for text in cited or ():
+        reference = _cited_reference(ctx, text)
+        if reference is not None and reference in ctx.received:
+            read.append(text)
+        elif reference is not None and reference in ctx.noted:
+            noted.append(text)
+        elif reference is not None and reference in ctx.shown:
+            unread.append(text)
+        else:
+            unseen.append(text)
+    return Citations(
+        tuple(cited or ()),
+        tuple(read),
+        tuple(unread),
+        tuple(unseen),
+        tuple(noted),
+    )
+
+
+def cutoff_refusal(ctx: ToolContext) -> str | None:
+    """Why ``submit`` refuses citations outside the cutoff; ``None`` to accept.
+
+    Once, and not on the last answer attempt, as :func:`unread_refusal` is: a
+    model that cites the turn again has been told, and a refusal it cannot
+    answer would cost the answer. Not behind a flag, unlike that one -- the
+    limit is the user's, not a measurement's.
+
+    This catches what the search could not: a turn shown by a search made
+    before the limit was stated, and cited from that. The note likewise, when
+    every note shown came before the limit; one shown within it was filtered
+    and stays citable.
+    """
+    record = ctx.citations
+    if (
+        ctx.recorded_cutoff is None
+        or record is None
+        or ctx.cutoff_refused
+        or ctx.last_answer_attempt
+    ):
+        return None
+    outside: list[str] = []
+    reasons: list[str] = []
+    for text in record.cited:
+        reference = _cited_reference(ctx, text)
+        if reference is None:
+            continue
+        if reference.kind == NOTE:
+            if reference in ctx.shown and not ctx.note_within_cutoff:
+                outside.append(text)
+                reasons.append(
+                    "the note you cite came from a search made before the "
+                    "limit and may hold later turns; search again to get one "
+                    "within it"
+                )
+            continue
+        if reference.kind != TURNS:
+            continue
+        reason = _outside_cutoff(ctx, reference.source_id, int(reference.locator))
+        if reason:
+            outside.append(text)
+            reasons.append(reason)
+    if not outside:
+        return None
+    ctx.cutoff_refused = tuple(outside)
+    return (
+        f"Not accepted. This question is limited to evidence "
+        f"{ctx.recorded_cutoff.phrase()}, and {'; '.join(reasons)}. Answer "
+        "without them, take them out of cited, then submit again."
+    )
+
+
+def unread_refusal(ctx: ToolContext) -> str | None:
+    """Why ``submit`` refuses the citations just recorded; ``None`` to accept.
+
+    Under :func:`config.citations_read_first`, the first submission that
+    cites turns nothing shown supports -- neither read nor noted -- is
+    refused, naming them; any later one is accepted. The note is never named:
+    it has no rest to read, and when it was not shown there is nothing
+    ``read_turn`` could open for it. On the last answer attempt there is no
+    turn left to read in.
+
+    A citation of nothing the episode showed -- a typo, an invented
+    transcript, an attribute name where its value belongs -- is told the
+    format instead: ``read_turn`` cannot open what it names.
+    """
+    record = ctx.citations
+    if (
+        not config.citations_read_first()
+        or record is None
+        or ctx.unread_refused
+        or ctx.last_answer_attempt
+    ):
+        return None
+    unopened = tuple(
+        text
+        for text in record.unread + record.unseen
+        if text.strip().lower() != NOTE_CITATION
+    )
+    if not unopened:
+        return None
+    ctx.unread_refused = unopened
+    previewed = [text for text in unopened if text in record.unread]
+    unshown = [text for text in unopened if text not in record.unread]
+    reasons = []
+    if previewed:
+        reasons.append(
+            f"You cite {', '.join(previewed)} without having read the whole "
+            "turn. Read each with read_turn, or take it out of cited"
+        )
+    if unshown:
+        reasons.append(
+            f"{', '.join(repr(text) for text in unshown)} names no turn you "
+            "were shown: a turn is cited as the conversation value of its tag, "
+            "#, and its n, as in 7#29, and the conversation note as note. "
+            "Correct it or take it out of cited"
+        )
+    return f"Not accepted. {'. '.join(reasons)}, then submit again."

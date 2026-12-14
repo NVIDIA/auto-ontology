@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from auto_ontology.utils.column_types import (
+    is_string_type,
     sample_values_edit_error,
     sample_values_editable,
 )
@@ -114,3 +115,34 @@ def test_edit_error_covers_a_column_with_no_declared_type() -> None:
     error = sample_values_edit_error(None)
     assert error is not None
     assert "no declared type" in error
+
+
+@pytest.mark.parametrize(
+    "data_type", ["text", "varchar(255)", "character varying", "char(1)", "STRING"]
+)
+def test_character_columns_are_strings(data_type: str) -> None:
+    assert is_string_type(data_type) is True
+
+
+@pytest.mark.parametrize(
+    "data_type",
+    [
+        "json",
+        "jsonb",
+        "VARIANT",
+        "xml",
+        "integer",
+        "interval",
+        "text[]",
+        "ARRAY<STRING>",
+        "STRUCT<name STRING>",
+        "MAP<STRING, STRING>",
+        None,
+        "",
+    ],
+)
+def test_semi_structured_and_other_columns_are_not_strings(
+    data_type: str | None,
+) -> None:
+    """A JSONB value may be a bare string, but ``TRIM`` still rejects the column."""
+    assert is_string_type(data_type) is False
