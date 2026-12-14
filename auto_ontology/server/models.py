@@ -50,6 +50,7 @@ __all__ = [
     "ForeignKeyRef",
     "GlobalSearchBreadcrumb",
     "GlobalSearchItem",
+    "GlobalSearchTag",
     "GraphLink",
     "IdRef",
     "NodeUpdateResult",
@@ -155,6 +156,13 @@ class GlobalSearchBreadcrumb(ApiModel):
     id: str | None = None
 
 
+class GlobalSearchTag(ApiModel):
+    """A tag on a hit, for the chips on its card."""
+
+    id: str
+    name: str
+
+
 class GlobalSearchItem(ApiModel):
     """One global-search hit: identity plus optional certified/parent path.
 
@@ -171,6 +179,9 @@ class GlobalSearchItem(ApiModel):
     parent_id: str | None = None
     breadcrumbs: list[GlobalSearchBreadcrumb] = Field(default_factory=list)
     synonyms: list[str] = Field(default_factory=list)
+    modified: str | None = None
+    owner_id: str | None = None
+    tags: list[GlobalSearchTag] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

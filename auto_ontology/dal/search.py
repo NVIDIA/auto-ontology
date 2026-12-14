@@ -52,6 +52,7 @@ from sqlalchemy import (
     null,
     or_,
     select,
+    true,
     union,
     union_all,
 )
@@ -62,6 +63,7 @@ from auto_ontology.dal.column_attribute_reviews import (
     effective_certified as column_effective_certified,
     with_review as column_with_review,
 )
+from auto_ontology.dal.search_filters import NO_NARROWING, SearchNarrowing
 from auto_ontology.dal.session import store
 from auto_ontology.dal.sql_attribute_reviews import (
     effective_certified as sql_effective_certified,
@@ -325,7 +327,13 @@ def _like_pattern(token: str) -> str:
 
 
 def _contains_all(column, tokens: list[str]):
-    """*column* contains every token, case-insensitively."""
+    """*column* contains every token, case-insensitively.
+
+    No tokens is every row: an empty search term is how the Discovery panel
+    browses by filter alone, and ``and_()`` over nothing is deprecated.
+    """
+    if not tokens:
+        return true()
     return and_(
         *(column.ilike(_like_pattern(token), escape=_LIKE_ESCAPE) for token in tokens)
     )
@@ -344,7 +352,13 @@ def _text_match(table, tokens: list[str], include_description: bool):
     return or_(match, _contains_all(table.c.description, tokens))
 
 
-def _match_where(label: str, tokens: list[str], *, include_description: bool):
+def _match_where(
+    label: str,
+    tokens: list[str],
+    *,
+    include_description: bool,
+    include_tag_names: bool = False,
+):
     """Everything the query text is matched against, for one label.
 
     The single definition of "this row matched", which is what the three read
@@ -363,7 +377,11 @@ def _match_where(label: str, tokens: list[str], *, include_description: bool):
     it -- see :data:`_LABELS_WITHOUT_DESCRIPTION`.
     """
     described = include_description and label not in _LABELS_WITHOUT_DESCRIPTION
-    return _text_match(SEARCH_TABLES[label], tokens, described)
+    match = _text_match(SEARCH_TABLES[label], tokens, described)
+    if include_tag_names and tokens and label in _TAG_TARGET_COLUMNS:
+        # An object is also found by the name of a tag it carries, the way a Term is by an alias.
+        return or_(match, _tag_name_match(label, tokens))
+    return match
 
 
 def _certified_text():
@@ -417,6 +435,28 @@ def _tagged_exists(label: str, tag_ids: list[str] | None):
         select(literal(1))
         .select_from(s.tag_target)
         .where(column == table.c.id, *narrow)
+        .correlate(table)
+        .exists()
+    )
+
+
+def _tag_name_match(label: str, tokens: list[str]):
+    """EXISTS a tag on this entity whose name contains every token.
+
+    What "Search In Tags" asks for: typing ``PII`` finds the objects labelled
+    PII as well as those named for it. One tag has to carry all the tokens,
+    which is how the name and description matches treat their column.
+    Correlated on the same ``tag_target`` column :func:`_tagged_exists` reads,
+    so a label that cannot carry a tag never reaches here.
+    """
+    table = SEARCH_TABLES[label]
+    return (
+        select(literal(1))
+        .select_from(s.tag_target.join(s.tag, s.tag.c.id == s.tag_target.c.tag_id))
+        .where(
+            _TAG_TARGET_COLUMNS[label] == table.c.id,
+            _contains_all(s.tag.c.name, tokens),
+        )
         .correlate(table)
         .exists()
     )
@@ -676,9 +716,11 @@ def _synonym_term_select(
     *,
     tokens: list[str],
     include_description: bool,
+    include_tag_names: bool = False,
     tag_ids: list[str],
     include_untagged: bool,
     data_ids: list[str],
+    narrow: SearchNarrowing = NO_NARROWING,
 ):
     """Visible Terms reached *only* by their synonyms, or ``None``.
 
@@ -714,29 +756,46 @@ def _synonym_term_select(
         return None
     if _data_filter_rules_out(LABEL_TERM, data_ids):
         return None
+    if narrow.rules_out(LABEL_TERM):
+        return None
     aliased = _term_select(synonym_tokens).where(
         _term_is_visible(),
         _synonym_exists(synonym_tokens),
         not_(
             func.coalesce(
                 _match_where(
-                    LABEL_TERM, tokens, include_description=include_description
+                    LABEL_TERM,
+                    tokens,
+                    include_description=include_description,
+                    include_tag_names=include_tag_names,
                 ),
                 False,
             )
         ),
     )
     tagged = _tag_where(LABEL_TERM, tag_ids, include_untagged=include_untagged)
+    narrowed = narrow.where(LABEL_TERM)
+    if narrowed is not None:
+        aliased = aliased.where(narrowed)
     return aliased if tagged is None else aliased.where(tagged)
 
 
 def _table_where(
-    tokens: list[str], object_types: set[str], *, include_description: bool
+    tokens: list[str],
+    object_types: set[str],
+    *,
+    include_description: bool,
+    include_tag_names: bool = False,
 ):
     """The ``catalog_table`` filter, which serves two tabs from one table."""
     wants_table = Labels.TABLE in object_types
     wants_view = SEARCH_TYPE_VIEW in object_types
-    match = _match_where(Labels.TABLE, tokens, include_description=include_description)
+    match = _match_where(
+        Labels.TABLE,
+        tokens,
+        include_description=include_description,
+        include_tag_names=include_tag_names,
+    )
     if wants_table and wants_view:
         return match
     return and_(match, _is_view() if wants_view else ~_is_view())
@@ -747,10 +806,12 @@ def _hit_selects(
     object_types: set[str],
     *,
     include_description: bool,
+    include_tag_names: bool = False,
     synonym_tokens: list[str],
     tag_ids: list[str],
     include_untagged: bool,
     data_ids: list[str],
+    narrow: SearchNarrowing = NO_NARROWING,
 ) -> list[Any]:
     """One select per requested entity, ready to be unioned."""
     selects: list[Any] = []
@@ -771,15 +832,24 @@ def _hit_selects(
         if _data_filter_rules_out(label, data_ids):
             continue
 
+        if narrow.rules_out(label):
+            continue
+
         tagged = _tag_where(label, tag_ids, include_untagged=include_untagged)
         located = _data_where(label, data_ids)
-        match = _match_where(label, tokens, include_description=include_description)
+        narrowed = narrow.where(label)
+        match = _match_where(
+            label,
+            tokens,
+            include_description=include_description,
+            include_tag_names=include_tag_names,
+        )
 
         if label == LABEL_TERM:
             selects.append(
                 _term_select(synonym_tokens).where(
                     _term_is_visible(),
-                    _all_of(match, tagged, located),
+                    _all_of(match, tagged, located, narrowed),
                 )
             )
             continue
@@ -791,14 +861,18 @@ def _hit_selects(
                 .select_from(with_review(table))
                 .where(
                     _attribute_is_visible(label),
-                    _all_of(match, tagged, located),
+                    _all_of(match, tagged, located, narrowed),
                 )
             )
             continue
 
-        selects.append(_hit_select(table, label).where(_all_of(match, tagged, located)))
+        selects.append(
+            _hit_select(table, label).where(_all_of(match, tagged, located, narrowed))
+        )
 
-    if Labels.TABLE in object_types or SEARCH_TYPE_VIEW in object_types:
+    if (
+        Labels.TABLE in object_types or SEARCH_TYPE_VIEW in object_types
+    ) and not narrow.rules_out(Labels.TABLE):
         selects.append(
             _hit_select(
                 s.catalog_table,
@@ -807,12 +881,16 @@ def _hit_selects(
             ).where(
                 _all_of(
                     _table_where(
-                        tokens, object_types, include_description=include_description
+                        tokens,
+                        object_types,
+                        include_description=include_description,
+                        include_tag_names=include_tag_names,
                     ),
                     _tag_where(
                         Labels.TABLE, tag_ids, include_untagged=include_untagged
                     ),
                     _data_where(Labels.TABLE, data_ids),
+                    narrow.where(Labels.TABLE),
                 )
             )
         )
@@ -961,12 +1039,117 @@ def _list_rank(
     orders equal-length names by locale rules Python's ``str`` does not share.
     """
     name = func.lower(func.coalesce(name_col, ""))
+    if not tokens:
+        # No text to rank by (browsing by filter alone): A to Z by name, the
+        # same order the service's ``rank_key`` gives an empty term.
+        return (literal(0), literal(0), name.collate("C"))
     name_hit = _contains_all(name_col, tokens)
     return (
         case((name_hit, 0), (func.coalesce(synonym_hit_col, False), 1), else_=2),
         func.length(name),
         name.collate("C"),
     )
+
+
+#: Where each label keeps the owner and the last edit a hit card shows. A column is
+#: absent from the owner side and an attribute from the term side: neither stores
+#: one of its own, so :func:`_hit_meta` takes it from the table or the Term above.
+_HIT_OWNER_TABLES = {
+    Labels.DB: s.catalog_database,
+    Labels.SCHEMA: s.catalog_schema,
+    Labels.TABLE: s.catalog_table,
+    Labels.CUSTOM_ANALYSIS: s.custom_analysis,
+    LABEL_TERM: s.term,
+    LABEL_SQL_ATTRIBUTE: s.sql_attribute,
+    LABEL_PQL_ANALYSIS: s.pql_analysis,
+}
+_HIT_MODIFIED_TABLES = {
+    Labels.CUSTOM_ANALYSIS: s.custom_analysis,
+    LABEL_TERM: s.term,
+    LABEL_COLUMN_ATTRIBUTE: s.column_attribute,
+    LABEL_SQL_ATTRIBUTE: s.sql_attribute,
+    LABEL_PQL_ANALYSIS: s.pql_analysis,
+    LABEL_TAG: s.tag,
+}
+
+
+def _hit_meta(
+    ids_by_label: dict[str, list[str]], crumbs: dict[str, list[dict]]
+) -> dict[str, dict[str, Any]]:
+    """The owner, last edit and tags of each hit, for its card.
+
+    ``modified`` is when a person last saved the object, null when nobody has.
+    ``owner_id`` is the object's own, or for a column the table's and for a
+    column attribute its Term's. ``tags`` are the labels on it, by name; only
+    the kinds that can carry a tag have any. One query per table and per
+    level, as in :func:`_catalog_breadcrumbs`, never one per hit.
+    """
+    meta: dict[str, dict[str, Any]] = {}
+
+    def entry(hit_id: str) -> dict[str, Any]:
+        return meta.setdefault(hit_id, {"modified": None, "owner_id": None, "tags": []})
+
+    for label, ids in ids_by_label.items():
+        owner_table = _HIT_OWNER_TABLES.get(label)
+        modified_table = _HIT_MODIFIED_TABLES.get(label)
+        table = owner_table if owner_table is not None else modified_table
+        if table is None or not ids:
+            continue
+        columns = [table.c.id]
+        if owner_table is not None:
+            columns.append(table.c.owner_id)
+        if modified_table is not None:
+            columns.append(table.c.modified)
+        for row in store().query_read(select(*columns).where(table.c.id.in_(ids))):
+            item = entry(row["id"])
+            if owner_table is not None:
+                item["owner_id"] = row["owner_id"]
+            if modified_table is not None and row["modified"] is not None:
+                item["modified"] = row["modified"].isoformat()
+
+    # A column has the table's owner; a column attribute has its Term's.
+    inherited = (
+        (Labels.COLUMN, Labels.TABLE, s.catalog_table),
+        (LABEL_COLUMN_ATTRIBUTE, LABEL_TERM, s.term),
+    )
+    for label, parent_label, parent_table in inherited:
+        parent_of: dict[str, str] = {}
+        for hit_id in ids_by_label.get(label, []):
+            for crumb in crumbs.get(hit_id, []):
+                if crumb["type"] == parent_label and crumb.get("id"):
+                    parent_of[hit_id] = crumb["id"]
+        if not parent_of:
+            continue
+        owners = {
+            row["id"]: row["owner_id"]
+            for row in store().query_read(
+                select(parent_table.c.id, parent_table.c.owner_id).where(
+                    parent_table.c.id.in_(set(parent_of.values()))
+                )
+            )
+        }
+        for hit_id, parent_id in parent_of.items():
+            entry(hit_id)["owner_id"] = owners.get(parent_id)
+
+    for label, column in _TAG_TARGET_COLUMNS.items():
+        ids = ids_by_label.get(label, [])
+        if not ids:
+            continue
+        for row in store().query_read(
+            select(
+                column.label("target_id"),
+                s.tag.c.id.label("tag_id"),
+                s.tag.c.name.label("tag_name"),
+            )
+            .select_from(s.tag_target.join(s.tag, s.tag.c.id == s.tag_target.c.tag_id))
+            .where(column.in_(ids))
+            .order_by(s.tag.c.name, s.tag.c.id)
+        ):
+            tags = entry(row["target_id"])["tags"]
+            if all(tag["id"] != row["tag_id"] for tag in tags):
+                tags.append({"id": row["tag_id"], "name": row["tag_name"]})
+
+    return meta
 
 
 def _with_breadcrumbs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -981,6 +1164,7 @@ def _with_breadcrumbs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ids_by_label.setdefault(row["label"], []).append(row["id"])
 
     crumbs = _catalog_breadcrumbs(ids_by_label) | _attribute_breadcrumbs(ids_by_label)
+    meta = _hit_meta(ids_by_label, crumbs)
 
     out: list[dict[str, Any]] = []
     for row in rows:
@@ -997,6 +1181,9 @@ def _with_breadcrumbs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "certified": certified,
                 "breadcrumbs": crumbs.get(row["id"], []),
                 "synonyms": row["synonyms"] or [],
+                "modified": meta.get(row["id"], {}).get("modified"),
+                "owner_id": meta.get(row["id"], {}).get("owner_id"),
+                "tags": meta.get(row["id"], {}).get("tags", []),
             }
         )
     return out
@@ -1007,10 +1194,12 @@ def fetch_global_search(
     object_types: set[str],
     *,
     include_description: bool,
+    include_tag_names: bool = False,
     synonym_tokens: list[str] | None = None,
     tag_ids: list[str] | None = None,
     include_untagged: bool = False,
     data_ids: list[str] | None = None,
+    narrow: SearchNarrowing = NO_NARROWING,
     limit: int = LIST_LIMIT,
     synonym_limit: int | None = None,
 ) -> list[dict[str, Any]]:
@@ -1035,17 +1224,19 @@ def fetch_global_search(
     number of them, and every row past that bound costs a breadcrumb lookup and
     a normalisation to be discarded. ``None`` leaves it uncapped.
     """
-    if not tokens or not object_types:
+    if not object_types:
         return []
 
     selects = _hit_selects(
         tokens,
         object_types,
         include_description=include_description,
+        include_tag_names=include_tag_names,
         synonym_tokens=synonym_tokens or [],
         tag_ids=tag_ids or [],
         include_untagged=include_untagged,
         data_ids=data_ids or [],
+        narrow=narrow,
     )
     # ``union_all``: each branch reads a different table, so no row can appear
     # in two of them, and paying for a DISTINCT over 200 rows with an array
@@ -1066,9 +1257,11 @@ def fetch_global_search(
         object_types,
         tokens=tokens,
         include_description=include_description,
+        include_tag_names=include_tag_names,
         tag_ids=tag_ids or [],
         include_untagged=include_untagged,
         data_ids=data_ids or [],
+        narrow=narrow,
     )
     if synonym_select is not None:
         if synonym_limit is not None:
@@ -1098,10 +1291,12 @@ def count_global_search(
     object_types: set[str],
     *,
     include_description: bool,
+    include_tag_names: bool = False,
     synonym_tokens: list[str] | None = None,
     tag_ids: list[str] | None = None,
     include_untagged: bool = False,
     data_ids: list[str] | None = None,
+    narrow: SearchNarrowing = NO_NARROWING,
 ) -> dict[str, int]:
     """Hit counts by object type, uncapped.
 
@@ -1112,26 +1307,30 @@ def count_global_search(
     place. The ``DISTINCT`` stays because it costs nothing at this row count and
     the guarantee it used to provide now lives in another function.
     """
-    if not tokens or not object_types:
+    if not object_types:
         return {}
 
     selects = _hit_selects(
         tokens,
         object_types,
         include_description=include_description,
+        include_tag_names=include_tag_names,
         synonym_tokens=synonym_tokens or [],
         tag_ids=tag_ids or [],
         include_untagged=include_untagged,
         data_ids=data_ids or [],
+        narrow=narrow,
     )
     synonym_select = _synonym_term_select(
         synonym_tokens or [],
         object_types,
         tokens=tokens,
         include_description=include_description,
+        include_tag_names=include_tag_names,
         tag_ids=tag_ids or [],
         include_untagged=include_untagged,
         data_ids=data_ids or [],
+        narrow=narrow,
     )
     if synonym_select is not None:
         selects.append(synonym_select)
@@ -1159,10 +1358,12 @@ def matching_id_selects(
     object_types: set[str],
     *,
     include_description: bool,
+    include_tag_names: bool = False,
     synonym_tokens: list[str] | None = None,
     tag_ids: list[str] | None = None,
     include_untagged: bool = False,
     data_ids: list[str] | None = None,
+    narrow: SearchNarrowing = NO_NARROWING,
 ) -> dict[str, Select]:
     """The same match as the list, as one ``SELECT id`` per label — unexecuted.
 
@@ -1226,33 +1427,53 @@ def matching_id_selects(
             continue
         if _data_filter_rules_out(label, data):
             continue
+        if narrow.rules_out(label):
+            continue
 
         table = SEARCH_TABLES[label]
-        match = _match_where(label, tokens, include_description=include_description)
+        match = _match_where(
+            label,
+            tokens,
+            include_description=include_description,
+            include_tag_names=include_tag_names,
+        )
         tagged = _tag_where(label, tags, include_untagged=include_untagged)
         located = _data_where(label, data)
+        narrowed = narrow.where(label)
 
         if label == LABEL_TERM:
             if aliases:
                 match = or_(match, _synonym_exists(aliases))
             selects[label] = select(table.c.id).where(
-                _term_is_visible(), _all_of(match, tagged, located)
+                _term_is_visible(), _all_of(match, tagged, located, narrowed)
             )
         elif label in _ATTRIBUTE_TERM_LINKS:
-            selects[label] = select(table.c.id).where(
-                _attribute_is_visible(label), _all_of(match, tagged, located)
+            statement = select(table.c.id)
+            if narrow.needs_review_join:
+                # Certification reads the attribute's last review.
+                statement = statement.select_from(_ATTRIBUTE_REVIEWS[label][0](table))
+            selects[label] = statement.where(
+                _attribute_is_visible(label), _all_of(match, tagged, located, narrowed)
             )
         else:
-            selects[label] = select(table.c.id).where(_all_of(match, tagged, located))
+            selects[label] = select(table.c.id).where(
+                _all_of(match, tagged, located, narrowed)
+            )
 
-    if Labels.TABLE in object_types or SEARCH_TYPE_VIEW in object_types:
+    if (
+        Labels.TABLE in object_types or SEARCH_TYPE_VIEW in object_types
+    ) and not narrow.rules_out(Labels.TABLE):
         selects[Labels.TABLE] = select(s.catalog_table.c.id).where(
             _all_of(
                 _table_where(
-                    tokens, object_types, include_description=include_description
+                    tokens,
+                    object_types,
+                    include_description=include_description,
+                    include_tag_names=include_tag_names,
                 ),
                 _tag_where(Labels.TABLE, tags, include_untagged=include_untagged),
                 _data_where(Labels.TABLE, data),
+                narrow.where(Labels.TABLE),
             )
         )
 

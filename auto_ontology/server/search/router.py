@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -19,11 +21,41 @@ from auto_ontology.server.search.constants import TEXT_MATCH_CONTAINS
 router = APIRouter()
 
 
+class CountFilter(BaseModel):
+    """A numeric comparison against a count.
+
+    ``value_to`` is the upper bound of ``between`` and is required for it;
+    the other operators ignore it.
+    """
+
+    op: Literal["gt", "gte", "lt", "lte", "eq", "between"]
+    value: int
+    value_to: int | None = None
+
+
+#: The filters that narrow by an attribute of the object, as the service takes
+#: them -- everything in :class:`GlobalSearchFilters` bar the text match, the
+#: kinds, the tags and the data tree.
+_NARROWING_FIELDS = {
+    "owners",
+    "modified",
+    "documentation",
+    "zones",
+    "queries_count",
+    "data_types",
+    "columns_count",
+    "certification",
+    "attributes_count",
+    "conflicted",
+}
+
+
 class GlobalSearchFilters(BaseModel):
     """What a query is matched against, and which kinds of object it may hit.
 
     Two flags widen the match beyond an object's name: ``description`` adds
-    its description and ``synonyms`` adds a Term's aliases.
+    its description and ``synonyms`` adds a Term's aliases and the names of
+    the tags on an object.
 
     Their defaults differ, which is deliberate rather than an oversight.
     ``description`` is off because matching prose is the narrower, more
@@ -48,6 +80,29 @@ class GlobalSearchFilters(BaseModel):
     database, is among them. Only Table, View and Column live anywhere, so
     this one narrows the result to those three outright -- a Term picked out
     by an alias is dropped along with the rest.
+
+    The rest narrow by an attribute of the object and are all optional. Each
+    reaches only the kinds that have the attribute, and a kind that does not
+    is dropped while the filter is set -- a Tag has no owner, so ``owners``
+    returns no Tag:
+
+    ``owners`` holds owner ids (a user or a group), and may hold the
+    ``(blanks)`` sentinel for "nobody"; it matches the object's owner, a column's table's, or a column attribute's term's. ``modified``
+    is ``never`` or the current ``today`` / ``week`` / ``month`` / ``year``
+    and reaches Terms, attributes and analyses, the kinds that record an
+    edit. ``documentation`` is ``documented`` or ``undocumented``, judged on
+    the description. ``zones`` holds zone ids and may hold the ``(blanks)``
+    sentinel for "in no zone"; it reaches Database, Schema, Table, View and
+    Column, which sit in zones directly or through what they live under.
+
+    ``queries_count`` counts the stored SQL statements linked to a Table,
+    View, Column, SQL attribute or analysis; ``columns_count`` the columns of
+    a Table or View; ``attributes_count`` the attributes of a Term. Each is a
+    comparison (``op`` against ``value``, and ``value_to`` for ``between``).
+    ``data_types`` is a family of a Column's SQL type. ``certification``
+    reaches Terms (which can be partially certified) and attributes, where
+    ``error`` is a review found incompatible. ``conflicted`` keeps the SQL
+    attributes holding more than one SQL snippet.
     """
 
     description: bool = False
@@ -55,6 +110,23 @@ class GlobalSearchFilters(BaseModel):
     objects: list[str] | None = None
     tags: list[str] | None = None
     data: list[str] | None = None
+    owners: list[str] | None = None
+    modified: Literal["never", "today", "week", "month", "year"] | None = None
+    documentation: Literal["documented", "undocumented"] | None = None
+    zones: list[str] | None = None
+    queries_count: CountFilter | None = None
+    data_types: (
+        list[
+            Literal["text", "integer", "decimal", "datetime", "boolean", "unrecognized"]
+        ]
+        | None
+    ) = None
+    columns_count: CountFilter | None = None
+    certification: list[Literal["certified", "partial", "pending", "error"]] | None = (
+        None
+    )
+    attributes_count: CountFilter | None = None
+    conflicted: bool = False
 
 
 class GlobalSearchRequest(BaseModel):
@@ -74,9 +146,13 @@ def _run(
             "text_match_option": payload.text_match_option,
             "objects": payload.filters.objects,
             "include_description": payload.filters.description,
+            "include_tag_names": payload.filters.synonyms,
             "include_synonyms": payload.filters.synonyms,
             "tags": payload.filters.tags,
             "data": payload.filters.data,
+            "narrowing": payload.filters.model_dump(
+                include=_NARROWING_FIELDS, exclude_none=True
+            ),
         }
         if count:
             return search_service.global_search_count(**kwargs)
@@ -89,8 +165,9 @@ def _run(
 def post_global_search(payload: GlobalSearchRequest) -> dict:
     """Fulltext global search across catalog and semantic nodes.
 
-    Requires at least two characters after trimming. ``contains`` is the only
-    match option. Results are capped at 200 and ranked so names that contain
+    Needs at least two characters after trimming, or none at all: an empty term
+    matches every object and is narrowed by the filters alone. ``contains`` is
+    the only match option. Results are capped at 200 and ranked so names that contain
     every token sort first, then Terms an alias matched.
 
     ``filters.synonyms`` turns that alias matching off, which drops the Terms

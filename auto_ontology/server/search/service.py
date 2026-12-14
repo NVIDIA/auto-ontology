@@ -6,12 +6,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 from sqlalchemy import Select
 
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal import search as search_dal
+from auto_ontology.dal.search_filters import (
+    NarrowingError,
+    SearchNarrowing,
+    parse_narrowing,
+)
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.constants import LABEL_COLUMN_ATTRIBUTE, LABEL_SQL_ATTRIBUTE
 from auto_ontology.server.search.constants import (
@@ -77,6 +83,10 @@ def rank_key(search_term: str) -> Any:
 
     def _key(item: dict[str, Any]) -> tuple[int, int, str]:
         name = (item.get("name") or "").lower()
+        if not tokens:
+            # Browsing by filter alone: nothing was typed, so no hit is closer
+            # than another and relevance has nothing to say. A to Z by name.
+            return (0, 0, name)
         if tokens and all(token in name for token in tokens):
             bucket = 0
         elif item.get("synonyms"):
@@ -109,6 +119,11 @@ def _synonym_rescue_budget(limit: int) -> int:
     nothing left to rescue look identical from here.
     """
     return max(1, int(limit * _SYNONYM_RESCUE_SHARE))
+
+
+def _name_key(item: dict[str, Any]) -> tuple[str, str]:
+    """A to Z by name, ``id`` breaking ties so the order is stable."""
+    return ((item.get("name") or "").lower(), str(item.get("id") or ""))
 
 
 def _fit_list_limit(
@@ -195,6 +210,9 @@ def _normalize_item(
         "parent_id": parent_id,
         "breadcrumbs": crumbs,
         "synonyms": _matching_synonyms(row, synonym_tokens),
+        "modified": row.get("modified"),
+        "owner_id": row.get("owner_id"),
+        "tags": row.get("tags") or [],
     }
 
 
@@ -238,10 +256,15 @@ class _Prepared(NamedTuple):
     #: id belonging to neither table narrows the search to nothing, which is
     #: the same answer a deleted schema gives and needs no separate error.
     data_ids: list[str]
+    #: Owners, dates, counts and the other attribute filters, validated.
+    narrow: SearchNarrowing
 
 
 def _tokens_or_empty(search_term: str) -> list[str] | None:
     stripped = search_term.strip()
+    if stripped == "":
+        # Browsing by filter alone: no tokens, which the DAL reads as every row.
+        return []
     if len(stripped) < MIN_SEARCH_LENGTH:
         return None
     return search_dal.search_tokens(stripped) or None
@@ -255,6 +278,7 @@ def _prepare_search(
     include_synonyms: bool,
     tags: list[str] | None,
     data: list[str] | None,
+    narrowing: Mapping[str, Any] | None = None,
 ) -> _Prepared | None:
     """Validate and expand a query. ``None`` means nothing searchable.
 
@@ -285,8 +309,19 @@ def _prepare_search(
         search_dal.synonym_word_tokens(stripped) if include_synonyms else []
     )
     tag_ids, include_untagged = resolve_tag_filter(tags)
+    try:
+        narrow = parse_narrowing(narrowing)
+    except NarrowingError as exc:
+        raise SearchValidationError(str(exc)) from exc
     return _Prepared(
-        tokens, types, stripped, synonym_tokens, tag_ids, include_untagged, data or []
+        tokens,
+        types,
+        stripped,
+        synonym_tokens,
+        tag_ids,
+        include_untagged,
+        data or [],
+        narrow,
     )
 
 
@@ -297,8 +332,10 @@ def global_search(
     objects: list[str] | None,
     include_description: bool,
     include_synonyms: bool,
+    include_tag_names: bool = False,
     tags: list[str] | None = None,
     data: list[str] | None = None,
+    narrowing: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the list path: fulltext + enrichment, capped and ranked."""
     prepared = _prepare_search(
@@ -308,6 +345,7 @@ def global_search(
         include_synonyms=include_synonyms,
         tags=tags,
         data=data,
+        narrowing=narrowing,
     )
     if prepared is None:
         return {"data": [], "count": 0}
@@ -317,15 +355,19 @@ def global_search(
         prepared.tokens,
         prepared.types,
         include_description=include_description,
+        include_tag_names=include_tag_names,
         synonym_tokens=synonym_tokens,
         tag_ids=prepared.tag_ids,
         include_untagged=prepared.include_untagged,
         data_ids=prepared.data_ids,
+        narrow=prepared.narrow,
         limit=search_dal.LIST_LIMIT,
         synonym_limit=_synonym_rescue_budget(search_dal.LIST_LIMIT),
     )
     items = [_normalize_item(row, synonym_tokens=synonym_tokens) for row in rows]
     items = _fit_list_limit(items, search_term=prepared.stripped)
+    # Relevance decided which rows made the cap; the page itself reads A to Z.
+    items.sort(key=_name_key)
     return {"data": items, "count": len(items)}
 
 
@@ -336,8 +378,10 @@ def match_selects(
     objects: list[str] | None,
     include_description: bool,
     include_synonyms: bool,
+    include_tag_names: bool = False,
     tags: list[str] | None = None,
     data: list[str] | None = None,
+    narrowing: Mapping[str, Any] | None = None,
 ) -> dict[str, Select]:
     """The same match as :func:`global_search`, uncapped, as unexecuted
     statements — one ``SELECT id`` per object type.
@@ -378,8 +422,9 @@ def match_selects(
         include_synonyms=include_synonyms,
         tags=tags,
         data=data,
+        narrowing=narrowing,
     )
-    if prepared is None:
+    if prepared is None or not prepared.tokens:
         raise SearchValidationError(
             f"Search term {search_term!r} cannot be replayed; a rule's term "
             f"must be at least {MIN_SEARCH_LENGTH} characters and hold "
@@ -390,10 +435,12 @@ def match_selects(
         prepared.tokens,
         prepared.types,
         include_description=include_description,
+        include_tag_names=include_tag_names,
         synonym_tokens=prepared.synonym_tokens,
         tag_ids=prepared.tag_ids,
         include_untagged=prepared.include_untagged,
         data_ids=prepared.data_ids,
+        narrow=prepared.narrow,
     )
 
 
@@ -404,8 +451,10 @@ def global_search_count(
     objects: list[str] | None,
     include_description: bool,
     include_synonyms: bool,
+    include_tag_names: bool = False,
     tags: list[str] | None = None,
     data: list[str] | None = None,
+    narrowing: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the count path: same match as list, grouped by type, no cap."""
     prepared = _prepare_search(
@@ -415,6 +464,7 @@ def global_search_count(
         include_synonyms=include_synonyms,
         tags=tags,
         data=data,
+        narrowing=narrowing,
     )
     if prepared is None:
         return {"data": {}}
@@ -423,9 +473,11 @@ def global_search_count(
         prepared.tokens,
         prepared.types,
         include_description=include_description,
+        include_tag_names=include_tag_names,
         synonym_tokens=prepared.synonym_tokens,
         tag_ids=prepared.tag_ids,
         include_untagged=prepared.include_untagged,
         data_ids=prepared.data_ids,
+        narrow=prepared.narrow,
     )
     return {"data": counts}

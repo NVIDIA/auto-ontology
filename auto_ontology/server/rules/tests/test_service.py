@@ -240,6 +240,7 @@ def test_the_stored_search_is_what_gets_replayed() -> None:
         "include_synonyms": True,
         "tags": None,
         "data": None,
+        "narrowing": {},
     }
 
 
@@ -258,6 +259,8 @@ def test_stored_filters_reach_the_uncapped_search_too() -> None:
     assert match[0].kwargs["include_synonyms"] is False
     assert match[0].kwargs["tags"] == ["tag-9"]
     assert match[0].kwargs["data"] == ["schema-3"]
+    # The attribute filters ride in the same stored dict.
+    assert match[0].kwargs["narrowing"] == filters
 
 
 def test_every_rule_runs_and_the_labels_are_totalled() -> None:

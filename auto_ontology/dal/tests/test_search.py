@@ -272,10 +272,16 @@ def test_short_tokens_still_match_here(world: World) -> None:
     assert search.fetch_global_search(["am"], ALL_TYPES, include_description=False)
 
 
-def test_no_tokens_matches_nothing() -> None:
-    """An empty token list ANDs to true, which would return the whole catalog."""
-    assert search.fetch_global_search([], ALL_TYPES, include_description=False) == []
-    assert search.count_global_search([], ALL_TYPES, include_description=False) == {}
+def test_no_tokens_matches_every_row(world: World) -> None:
+    """An empty token list is "browse by filter alone", so it is every row.
+
+    The service is what turns an unsearchable term (one character, or only
+    separators) into an empty answer before it gets here; see
+    ``_tokens_or_empty``.
+    """
+    names = _names(search.fetch_global_search([], ALL_TYPES, include_description=False))
+    assert f"{world.prefix}_total_amount" in names
+    assert search.count_global_search([], ALL_TYPES, include_description=False)
 
 
 # --------------------------------------------------------------------------
@@ -456,6 +462,25 @@ def test_a_tag_is_a_hit_in_its_own_right(world: World) -> None:
     assert [(row["name"], row["label"]) for row in hits] == [
         (f"{world.prefix}_curated", search.LABEL_TAG)
     ]
+
+
+def test_tag_names_match_what_carries_the_tag_only_when_asked(world: World) -> None:
+    query = f"{world.prefix}_pii"
+    tag_only = _find(world, query, include_description=False)
+    assert _names(tag_only) == {query}
+
+    widened = _find(world, query, include_description=False, include_tag_names=True)
+    assert _names(widened) == {
+        query,
+        f"{world.prefix}_rental",
+        f"{world.prefix}_Revenue",
+    }
+
+
+def test_matching_tag_names_leaves_untagged_objects_out(world: World) -> None:
+    query = f"{world.prefix}_curated"
+    widened = _find(world, query, include_description=False, include_tag_names=True)
+    assert _names(widened) == {query, f"{world.prefix}_total_amount"}
 
 
 def test_searching_descriptions_does_not_break_the_tag_branch(world: World) -> None:

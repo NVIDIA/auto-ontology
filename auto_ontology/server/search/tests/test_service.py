@@ -533,7 +533,9 @@ def test_synonym_only_term_survives_list_cap(fetch: MagicMock) -> None:
     ids = [item["id"] for item in result["data"]]
     assert "term-syn" in ids
     assert len(result["data"]) == 3
-    assert result["data"][0]["id"] != "term-syn"
+    assert [i["name"].lower() for i in result["data"]] == sorted(
+        i["name"].lower() for i in result["data"]
+    )
 
 
 def _synonym_only_term(index: int) -> dict[str, Any]:
@@ -597,7 +599,7 @@ def test_synonym_rescue_cannot_evict_the_whole_page(fetch: MagicMock) -> None:
     )
     ids = [item["id"] for item in result["data"]]
     assert len(ids) == 4
-    assert ids[0] == "col-exact"
+    assert "col-exact" in ids
     assert sum(1 for item in result["data"] if item["synonyms"]) == 1
 
 
@@ -622,7 +624,7 @@ def test_synonym_rescue_claims_only_its_share_of_the_page(fetch: MagicMock) -> N
         include_synonyms=True,
     )
     assert len(result["data"]) == 20
-    assert result["data"][0]["id"] == "col-0"
+    assert "col-0" in {item["id"] for item in result["data"]}
     assert sum(1 for item in result["data"] if item["synonyms"]) == 2
 
 
@@ -671,3 +673,71 @@ def test_an_unmatched_alias_does_not_claim_the_middle_rank(fetch: MagicMock) -> 
     )
     assert [item["id"] for item in result["data"]] == ["col-short", "term-aliased"]
     assert result["data"][1]["synonyms"] == []
+
+
+def test_attribute_filters_reach_the_dal_validated() -> None:
+    with patch("auto_ontology.server.search.service.search_dal") as dal:
+        dal.search_tokens.side_effect = lambda term: term.split()
+        dal.fetch_global_search.return_value = []
+        dal.LIST_LIMIT = 200
+        global_search(
+            search_term="revenue",
+            text_match_option="contains",
+            objects=None,
+            include_description=False,
+            include_synonyms=True,
+            narrowing={"owners": ["u1"], "conflicted": True},
+        )
+    narrow = dal.fetch_global_search.call_args.kwargs["narrow"]
+    assert narrow.owners == ("u1",)
+    assert narrow.conflicted is True
+
+
+def test_an_unknown_attribute_filter_value_is_a_validation_error() -> None:
+    with pytest.raises(SearchValidationError, match="modified"):
+        global_search_count(
+            search_term="revenue",
+            text_match_option="contains",
+            objects=None,
+            include_description=False,
+            include_synonyms=True,
+            narrowing={"modified": "yesterday"},
+        )
+
+
+def test_an_empty_term_searches_by_filter_alone() -> None:
+    with patch("auto_ontology.server.search.service.search_dal") as dal:
+        dal.fetch_global_search.return_value = []
+        dal.LIST_LIMIT = 200
+        global_search(
+            search_term="  ",
+            text_match_option="contains",
+            objects=None,
+            include_description=False,
+            include_synonyms=True,
+            narrowing={"conflicted": True},
+        )
+    assert dal.fetch_global_search.call_args.args[0] == []
+
+
+def test_a_rule_cannot_replay_an_empty_term() -> None:
+    with pytest.raises(SearchValidationError):
+        match_selects(
+            search_term="",
+            text_match_option="contains",
+            objects=None,
+            include_description=False,
+            include_synonyms=True,
+        )
+
+
+def test_name_key_orders_a_to_z_ignoring_case_and_breaking_ties_by_id() -> None:
+    from auto_ontology.server.search.service import _name_key
+
+    items = [
+        {"id": "3", "name": "beta"},
+        {"id": "2", "name": "Alpha"},
+        {"id": "1", "name": "alpha"},
+    ]
+    items.sort(key=_name_key)
+    assert [i["id"] for i in items] == ["1", "2", "3"]
