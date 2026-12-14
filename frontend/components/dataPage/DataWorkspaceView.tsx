@@ -101,6 +101,7 @@ const catalogTrail = (focusId: string | null, databases: Database[]): Breadcrumb
  */
 const focusedTagType = (focusId: string | null): TagItemType | null => {
 	const depth = focusId?.split('|').filter((segment) => segment.length > 0).length ?? 0;
+	if (depth === 2) return TagItemType.Schema;
 	if (depth === 3) return TagItemType.Table;
 	if (depth === 4) return TagItemType.Column;
 	return null;
@@ -369,11 +370,13 @@ export function DataWorkspaceView() {
 			if (nextTagIds != null && tagType != null) {
 				const focused = resolveTreeNode(treeFocusId, databasesRef.current);
 				const current =
-					focused.type === DataModels.TABLE
-						? focused.table.tags
-						: focused.type === DataModels.COLUMN
-							? focused.column.tags
-							: [];
+					focused.type === DataModels.SCHEMA
+						? focused.schema.tags
+						: focused.type === DataModels.TABLE
+							? focused.table.tags
+							: focused.type === DataModels.COLUMN
+								? focused.column.tags
+								: [];
 				const { error, tags } = await syncTags({
 					type: tagType,
 					itemId: focusedEntityId,

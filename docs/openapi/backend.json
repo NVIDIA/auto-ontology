@@ -4082,6 +4082,13 @@
               }
             ],
             "title": "Tables Count"
+          },
+          "tags": {
+            "items": {
+              "$ref": "#/components/schemas/TagChip"
+            },
+            "title": "Tags",
+            "type": "array"
           }
         },
         "required": [
@@ -5733,7 +5740,7 @@
       },
       "TagItem": {
         "additionalProperties": true,
-        "description": "One object carrying a tag, whichever of the five kinds it is.\n\n``type`` is what tells them apart, as :class:`TagTargetType` spells the five.\n\n``path`` says where the object sits \u2014 ``database.schema`` for a Table,\n``database.schema.table`` for a Column, and the owning Term for either kind\nof attribute, which are properties of one in the same sense and so are\ndescribed the same way. Null only for a Term, which is a glossary entry\nrather than a catalog object and sits under nothing.\n\n``tagged_by`` and ``rule`` are where the label came from, for the page's\n\"Tagged By\" column: the account that applied it by hand, or the rule that\nmatched. At most one is set \u2014 a label has one source \u2014 and both null is an\nanswer rather than a gap: it is what an attach carrying no identity records,\nso the page reads it as \"Auto Generated\", the deployment having labelled\nthis itself. A row written before either column existed reads the same way,\nsince a label nobody claimed is a label nobody claimed.\n\n``tagged_by`` is an opaque Better Auth user id, resolved to a name by the\ngateway for the reason :class:`Tag`'s authors are: the accounts live in a\nschema this service does not own. An id that resolves to nothing reads as\n\"Auto Generated\" as well \u2014 these are not foreign keys, so an account can be\ndeleted and leave the label behind, and the column names a person or a rule\nor neither rather than spelling out which kind of nobody this is.\n\nThe four id fields are the same relationships as ids, which is what a link\nto the object's own page is built from: a Table and a Column are addressed\nby their whole catalog chain, an attribute by the Term whose page lists it,\nand a Term by its own id alone. Each kind fills only the ones it has.",
+        "description": "One object carrying a tag, whichever of the six kinds it is.\n\n``type`` is what tells them apart, as :class:`TagTargetType` spells the six.\n\n``path`` says where the object sits \u2014 ``database.schema`` for a Table,\n``database.schema.table`` for a Column, and the owning Term for either kind\nof attribute, which are properties of one in the same sense and so are\ndescribed the same way. Null only for a Term, which is a glossary entry\nrather than a catalog object and sits under nothing.\n\n``tagged_by`` and ``rule`` are where the label came from, for the page's\n\"Tagged By\" column: the account that applied it by hand, or the rule that\nmatched. At most one is set \u2014 a label has one source \u2014 and both null is an\nanswer rather than a gap: it is what an attach carrying no identity records,\nso the page reads it as \"Auto Generated\", the deployment having labelled\nthis itself. A row written before either column existed reads the same way,\nsince a label nobody claimed is a label nobody claimed.\n\n``tagged_by`` is an opaque Better Auth user id, resolved to a name by the\ngateway for the reason :class:`Tag`'s authors are: the accounts live in a\nschema this service does not own. An id that resolves to nothing reads as\n\"Auto Generated\" as well \u2014 these are not foreign keys, so an account can be\ndeleted and leave the label behind, and the column names a person or a rule\nor neither rather than spelling out which kind of nobody this is.\n\nThe four id fields are the same relationships as ids, which is what a link\nto the object's own page is built from: a Table and a Column are addressed\nby their whole catalog chain, an attribute by the Term whose page lists it,\nand a Term by its own id alone. Each kind fills only the ones it has.",
         "properties": {
           "database_id": {
             "anyOf": [
@@ -5876,9 +5883,10 @@
         "type": "object"
       },
       "TagTargetType": {
-        "description": "Which of the five things a tag points at.\n\nUsed on both sides of tagging: it is the ``type`` of a :class:`TagItem` a\ntag's page reads, and the ``type`` the attach and detach routes validate\nagainst \u2014 which is what makes an unknown kind a 422 from FastAPI's own\nvalidation, listing the five it does accept.\n\nThe five strings are also the keys ``auto_ontology.dal.tags`` resolves to a\n``tag_target`` column, and they are spelled out here rather than imported\nfrom it: this module is the shape of the API, and pulling a five-string\nvocabulary out of the DAL made every importer of it load SQLAlchemy and the\nwhole table metadata too. ``auto_ontology/server/tests/test_tag_target_type.py`` is\nwhat keeps the two spellings identical, since a kind the DAL has no column\nfor would answer 500 rather than the 422 this enum exists to produce.",
+        "description": "Which of the six things a tag points at.\n\nUsed on both sides of tagging: it is the ``type`` of a :class:`TagItem` a\ntag's page reads, and the ``type`` the attach and detach routes validate\nagainst \u2014 which is what makes an unknown kind a 422 from FastAPI's own\nvalidation, listing the six it does accept.\n\nThe six strings are also the keys ``auto_ontology.dal.tags`` resolves to a\n``tag_target`` column, and they are spelled out here rather than imported\nfrom it: this module is the shape of the API, and pulling a six-string\nvocabulary out of the DAL made every importer of it load SQLAlchemy and the\nwhole table metadata too. ``auto_ontology/server/tests/test_tag_target_type.py`` is\nwhat keeps the two spellings identical, since a kind the DAL has no column\nfor would answer 500 rather than the 422 this enum exists to produce.",
         "enum": [
           "term",
+          "schema",
           "table",
           "column",
           "column_attribute",
@@ -10747,7 +10755,7 @@
     },
     "/api/tags/{tag_id}/targets": {
       "get": {
-        "description": "Return the objects this tag labels, as one page across the five kinds.\n\nOrdered by name, case-insensitively, with *skip*/*limit* selecting one\nwindow of that order; ``total`` counts everything the tag labels, so a\ncaller knows when to stop asking. Omitting *limit* returns every object,\nwhich is what a caller wanting the whole list in one answer asks for.\n\nEach row says where its label came from -- the account that applied it or\nthe rule that matched -- which is the \"Tagged By\" column on the tag's page.\n\n404 for an unknown tag rather than an empty page: the page reads this beside\n:func:`get_tag`, and a tag that is gone should say so once rather than draw\nas a tag with nothing tagged. An *existing* tag with nothing tagged is the\nopposite case and answers 200 with an empty ``data``, which the page renders\nas its empty state.",
+        "description": "Return the objects this tag labels, as one page across the six kinds.\n\nOrdered by name, case-insensitively, with *skip*/*limit* selecting one\nwindow of that order; ``total`` counts everything the tag labels, so a\ncaller knows when to stop asking. Omitting *limit* returns every object,\nwhich is what a caller wanting the whole list in one answer asks for.\n\nEach row says where its label came from -- the account that applied it or\nthe rule that matched -- which is the \"Tagged By\" column on the tag's page.\n\n404 for an unknown tag rather than an empty page: the page reads this beside\n:func:`get_tag`, and a tag that is gone should say so once rather than draw\nas a tag with nothing tagged. An *existing* tag with nothing tagged is the\nopposite case and answers 200 with an empty ``data``, which the page renders\nas its empty state.",
         "operationId": "list_tag_targets_api_tags__tag_id__targets_get",
         "parameters": [
           {

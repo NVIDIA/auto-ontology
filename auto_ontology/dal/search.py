@@ -141,9 +141,9 @@ _VIEW_TYPES = (TableTypes.VIEW, TableTypes.MATERIALIZED_VIEW)
 
 #: The one ``tag_target`` column each label's labels live in.
 #:
-#: Absent for Database, Schema, the two analysis kinds and Tag itself, which is
-#: not an omission: ``tag_target`` has a column per taggable kind and those
-#: five have none, so nothing can carry a tag. :func:`_tag_where` reads the
+#: Absent for Database, the two analysis kinds and Tag itself, which is not an
+#: omission: ``tag_target`` has a column per taggable kind and those four have
+#: none, so nothing can carry a tag. :func:`_tag_where` reads the
 #: absence as "always untagged" rather than as a missing case -- see the note
 #: there.
 #:
@@ -152,6 +152,7 @@ _VIEW_TYPES = (TableTypes.VIEW, TableTypes.MATERIALIZED_VIEW)
 #: ``Labels.TABLE``'s column.
 _TAG_TARGET_COLUMNS = {
     LABEL_TERM: s.tag_target.c.term_id,
+    Labels.SCHEMA: s.tag_target.c.schema_id,
     Labels.TABLE: s.tag_target.c.table_id,
     Labels.COLUMN: s.tag_target.c.column_id,
     LABEL_COLUMN_ATTRIBUTE: s.tag_target.c.column_attribute_id,
@@ -497,7 +498,7 @@ def _tag_filter_rules_out(
     """Whether the tag filter leaves this label nothing to match.
 
     True only for a label with no ``tag_target`` column when the filter asks
-    for tagged objects: Database, Schema, the two analysis kinds and Tag carry
+    for tagged objects: Database, the two analysis kinds and Tag carry
     no labels at all, so a search narrowed to a tag has no business scanning
     them.
     They come back as soon as ``(blanks)`` is asked for, since an object that

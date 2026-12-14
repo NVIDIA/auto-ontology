@@ -96,7 +96,6 @@ def test_kinds_that_cannot_carry_a_tag_are_dropped() -> None:
     _applied, attach, _search = _apply(
         [
             {"id": "db1", "type": "Database"},
-            {"id": "s1", "type": "Schema"},
             {"id": "ca1", "type": "CustomAnalysis"},
             {"id": "pa1", "type": "PqlAnalysis"},
             {"id": "t1", "type": "Term"},
@@ -104,6 +103,12 @@ def test_kinds_that_cannot_carry_a_tag_are_dropped() -> None:
     )
 
     assert attach["targets"] == [("term", "t1")]
+
+
+def test_a_schema_is_labelled_as_a_schema() -> None:
+    _applied, attach, _search = _apply([{"id": "s1", "type": "Schema"}])
+
+    assert attach["targets"] == [("schema", "s1")]
 
 
 def test_a_hit_with_no_id_is_dropped_rather_than_labelled() -> None:
@@ -213,6 +218,7 @@ def test_every_taggable_kind_is_synced_and_the_rest_dropped() -> None:
 
     taggable = {
         "term": "select-term",
+        "schema": "select-schema",
         "table": "select-table",
         "column": "select-column",
         "column_attribute": "select-column-attribute",

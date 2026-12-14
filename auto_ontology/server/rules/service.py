@@ -48,6 +48,7 @@ from auto_ontology.dal import tags as tags_dal
 from auto_ontology.dal.tags import (
     TARGET_COLUMN,
     TARGET_COLUMN_ATTRIBUTE,
+    TARGET_SCHEMA,
     TARGET_SQL_ATTRIBUTE,
     TARGET_TABLE,
     TARGET_TERM,
@@ -65,10 +66,10 @@ logger = logging.getLogger(__name__)
 
 #: Which search hits can carry a tag, and as which kind of target.
 #:
-#: Global search answers over ten kinds and only five of them are taggable:
-#: Databases and Schemas are containers a tag is deliberately not applied to
-#: (see ``tag_target`` in ``auto_ontology/dal/schema.py``), and the two analysis kinds have
-#: no tag column at all. Hits of those kinds are dropped rather than refused --
+#: Global search answers over ten kinds and only six of them are taggable:
+#: Databases are a container a tag is deliberately not applied to (see
+#: ``tag_target`` in ``auto_ontology/dal/schema.py``), and the two analysis
+#: kinds have no tag column at all. Hits of those kinds are dropped rather than refused --
 #: a rule saved from the *All* tab legitimately matches them, and it still means
 #: "label what you can".
 #:
@@ -77,6 +78,7 @@ logger = logging.getLogger(__name__)
 #: one. See ``SEARCH_TYPE_VIEW`` in ``auto_ontology/dal/search.py``.
 TAGGABLE_SEARCH_TYPES: dict[str, str] = {
     LABEL_TERM: TARGET_TERM,
+    Labels.SCHEMA: TARGET_SCHEMA,
     Labels.TABLE: TARGET_TABLE,
     Labels.COLUMN: TARGET_COLUMN,
     LABEL_COLUMN_ATTRIBUTE: TARGET_COLUMN_ATTRIBUTE,
@@ -193,7 +195,7 @@ def _taggable_selects(selects: dict[str, Select]) -> dict[str, Select]:
 
     The same reduction :func:`_taggable_targets` performs on hits, one step
     earlier: these are statements, so a kind is dropped by not asking for it
-    rather than by discarding its rows. Databases, Schemas and the two
+    rather than by discarding its rows. Databases and the two
     analysis kinds have no ``tag_target`` column, and a rule saved from the
     *All* tab matches them legitimately -- it still means "label what you can".
     """
