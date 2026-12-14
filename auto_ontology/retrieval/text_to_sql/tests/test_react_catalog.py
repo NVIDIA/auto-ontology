@@ -327,6 +327,52 @@ def test_the_cast_names_the_dialects_text_type() -> None:
     )
 
 
+def test_an_oracle_cast_uses_the_connectors_comparable_text_type() -> None:
+    """Oracle spells TEXT as CLOB, which ``=`` refuses; the connector names
+    the type ``resolve_semantic_fks`` compared the columns as."""
+    assert tool._hop_text(_TEXT_TO_INTEGER, "oracle", "VARCHAR2(4000)") == (
+        "public.orders.customer_ref = CAST(public.customers.id AS VARCHAR2(4000))"
+    )
+
+
+def test_the_text_cast_type_is_the_connector_of_the_tables_database() -> None:
+    ctx = ToolContext(
+        connectors=[
+            SimpleNamespace(database_name="a", dialect="mysql"),
+            SimpleNamespace(
+                database_name="b", dialect="oracle", text_cast_type="VARCHAR2(4000)"
+            ),
+        ]
+    )
+
+    assert tool._text_cast_type(ctx, "b") == "VARCHAR2(4000)"
+    assert tool._text_cast_type(ctx, "a") == "TEXT"
+    assert tool._text_cast_type(ctx, "gone") == "TEXT"
+
+
+def test_a_join_route_casts_to_its_own_connectors_text_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tool, "find_join_path", lambda _a, _d: [_TEXT_TO_INTEGER])
+    ctx = ToolContext(
+        connectors=[
+            SimpleNamespace(database_name="a", dialect="mysql"),
+            SimpleNamespace(
+                database_name="b", dialect="oracle", text_cast_type="VARCHAR2(4000)"
+            ),
+        ]
+    )
+    tables = [
+        {"id": tid, "database_name": "b", "columns": [{"id": f"{tid}-c"}]}
+        for tid in ("t-orders", "t-customers")
+    ]
+
+    (route,) = tool._join_lines(ctx, tables, [])
+
+    assert "CAST(public.customers.id AS VARCHAR2(4000))" in route.line
+    assert "CLOB" not in route.line
+
+
 @pytest.mark.parametrize(
     ("method", "suffix"),
     [
