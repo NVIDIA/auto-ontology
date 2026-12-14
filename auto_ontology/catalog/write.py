@@ -29,7 +29,7 @@ from auto_ontology.catalog.store.schemas import (
     reset_pks,
 )
 from auto_ontology.catalog.services.schema import add_schema
-from auto_ontology.dal.session import write_transaction
+from auto_ontology.dal.session import savepoint, write_transaction
 
 logger = logging.getLogger(__name__)
 
@@ -179,9 +179,11 @@ def populate_partition_columns(
     logger.info("Adding partition columns.")
     # One unit, like the pk: between the reset and the write every table reads
     # "not settled". Unlike the pk, a failure is logged and the ingest goes on:
-    # the transaction is rolled back, so what an earlier ingest stored stays.
+    # the unit is rolled back, so what an earlier ingest stored stays. Under an
+    # outer write_transaction the unit is a SAVEPOINT, so the failure does not
+    # leave the outer transaction aborted for the statements that follow.
     try:
-        with write_transaction():
+        with savepoint():
             replace_partition_columns(partitions, database_name)
     except Exception:  # noqa: BLE001 - a hint must not fail the ingest
         logger.warning(

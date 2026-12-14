@@ -15,7 +15,7 @@ import pytest
 
 pytest.importorskip("psycopg")
 
-from sqlalchemy import select, update  # noqa: E402
+from sqlalchemy import select, text, update  # noqa: E402
 from sqlalchemy.exc import OperationalError  # noqa: E402
 
 from auto_ontology.catalog.constants import TableTypes  # noqa: E402
@@ -23,7 +23,7 @@ from auto_ontology.catalog.store import schemas  # noqa: E402
 from auto_ontology.catalog.store.rows import upsert_row  # noqa: E402
 from auto_ontology.catalog.write import populate_partition_columns  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 
 _FIELDS = ["table_schema", "table_name", "partition_columns"]
 
@@ -150,9 +150,32 @@ def test_an_ingest_leaves_other_databases_alone(db_names: list[str]) -> None:
     others = _tables(other, "shop", orders=TableTypes.BASE_TABLE)
     _set(others["orders"], ["order_day"])
 
-    populate_partition_columns(pd.DataFrame(columns=_FIELDS), ingested)
+    populate_partition_columns(
+        pd.DataFrame([("shop", "orders", [])], columns=_FIELDS), ingested
+    )
 
     assert _stored(others["orders"]) == ["order_day"]
+
+
+@pytest.mark.parametrize(
+    "partitions", [None, pd.DataFrame(columns=_FIELDS)], ids=["none", "no rows"]
+)
+def test_a_read_that_settles_no_table_keeps_what_is_stored(
+    db_names: list[str], partitions: pd.DataFrame | None
+) -> None:
+    """Such as a Databricks schema where every DESCRIBE failed or was refused."""
+    name = _database()
+    db_names.append(name)
+    ids = _tables(
+        name, "shop", orders=TableTypes.BASE_TABLE, customers=TableTypes.BASE_TABLE
+    )
+    _set(ids["orders"], ["order_day"])
+    _set(ids["customers"], [])
+
+    populate_partition_columns(partitions, name)
+
+    assert _stored(ids["orders"]) == ["order_day"]
+    assert _stored(ids["customers"]) == []
 
 
 def test_many_tables_are_written_in_several_statements(
@@ -210,3 +233,48 @@ def test_a_failed_write_keeps_what_is_stored_and_does_not_stop_the_ingest(
     # Rolled back as one unit: the reset did not stick either.
     assert _stored(ids["orders"]) == ["order_day"]
     assert any("Partition columns not stored" in r.getMessage() for r in caplog.records)
+
+
+def test_a_failed_write_inside_an_outer_transaction_leaves_it_usable(
+    db_names: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hint is written under a savepoint when a transaction is already open.
+
+    A statement Postgres rejects aborts the transaction it runs in; without the
+    savepoint every later statement of the outer transaction would fail too.
+    """
+    name = _database()
+    db_names.append(name)
+    ids = _tables(
+        name, "shop", orders=TableTypes.BASE_TABLE, customers=TableTypes.BASE_TABLE
+    )
+    _set(ids["orders"], ["order_day"])
+    real = schemas.store
+
+    class _RejectedSecondWrite:
+        """The reset goes through; Postgres rejects the write of the lists."""
+
+        def __init__(self) -> None:
+            self.writes = 0
+
+        def __getattr__(self, attribute: str) -> object:
+            return getattr(real(), attribute)
+
+        def query_write(self, statement: object, *args: object) -> object:
+            self.writes += 1
+            if self.writes == 2:
+                statement = text("SELECT 1 / 0")
+            return real().query_write(statement, *args)
+
+    rejected = _RejectedSecondWrite()
+    with write_transaction():
+        monkeypatch.setattr(schemas, "store", lambda: rejected)
+        populate_partition_columns(
+            pd.DataFrame([("shop", "orders", ["region"])], columns=_FIELDS), name
+        )
+        monkeypatch.setattr(schemas, "store", real)
+        # The outer transaction goes on and commits.
+        _set(ids["customers"], [])
+
+    assert _stored(ids["orders"]) == ["order_day"]
+    assert _stored(ids["customers"]) == []

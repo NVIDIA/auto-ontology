@@ -97,8 +97,28 @@ def _split_qualified(reference: str) -> tuple[str, str]:
     return schema, table
 
 
-#: ``Type`` values of ``DESCRIBE TABLE EXTENDED`` that are read as a table.
+#: ``Type`` values of ``DESCRIBE TABLE EXTENDED``, and ``table_type`` values of
+#: ``information_schema.tables``, that are read as a table.
 _DESCRIBED_TABLE_TYPES = frozenset({"MANAGED", "EXTERNAL"})
+
+#: The table format, ``Provider`` in DESCRIBE and ``data_source_format`` in
+#: ``information_schema.tables``, whose partition layout is read here.
+_DESCRIBED_FORMAT = "delta"
+
+
+def _partitions_are_read(relation_type: str, table_format: str) -> bool:
+    """Whether partition columns are settled for a relation of this type and format.
+
+    Only a managed or external Delta table. Both paths of
+    :meth:`DatabricksDatabase.get_partition_columns` apply this rule, so that
+    an Iceberg, Parquet or foreign table, a view or a relation of unknown kind
+    is left unsettled whichever path read it.
+    """
+    return (
+        relation_type.strip().upper() in _DESCRIBED_TABLE_TYPES
+        and table_format.strip().casefold() == _DESCRIBED_FORMAT
+    )
+
 
 #: The ``#`` headings of ``DESCRIBE TABLE EXTENDED`` whose meaning is known
 #: here. ``# col_name`` is a fourth, accepted only as the sub-heading that
@@ -267,9 +287,18 @@ def _described_partitions(described: pd.DataFrame) -> list[str] | None:
     if relation_type not in _DESCRIBED_TABLE_TYPES:
         raise _DescribeLayoutError(f"relation type {relation_type} is not interpreted")
     provider = detail("provider")
-    if provider.casefold() != "delta":
+    if not _partitions_are_read(relation_type, provider):
         raise _DescribeLayoutError(f"table format {provider} is not interpreted")
     return [by_folded[name.casefold()] for name in partitions]
+
+
+def _unresolved(name: str) -> re.Pattern[str]:
+    """How the warehouse says that the selected column *name* does not exist."""
+    return re.compile(
+        rf"with name `?{name}`? cannot be resolved"
+        rf"|cannot resolve '?`?{name}`?'?(?![\w`])",
+        re.IGNORECASE,
+    )
 
 
 #: How the warehouse says a selected column does not exist, naming
@@ -278,11 +307,10 @@ def _described_partitions(described: pd.DataFrame) -> list[str] | None:
 #: runtimes, ``cannot resolve 'partition_index'`` on older ones. The message
 #: may list ``partition_index`` among its suggestions for another missing
 #: column, so the name is matched where the missing column is named.
-_UNRESOLVED_PARTITION_INDEX = re.compile(
-    r"with name `?partition_index`? cannot be resolved"
-    r"|cannot resolve '?`?partition_index`?'?(?![\w`])",
-    re.IGNORECASE,
-)
+_UNRESOLVED_PARTITION_INDEX = _unresolved("partition_index")
+
+#: The same for ``data_source_format`` in ``information_schema.tables``.
+_UNRESOLVED_DATA_SOURCE_FORMAT = _unresolved("data_source_format")
 
 
 def _is_unresolved_partition_index(error: BaseException) -> bool:
@@ -290,12 +318,19 @@ def _is_unresolved_partition_index(error: BaseException) -> bool:
     return bool(_UNRESOLVED_PARTITION_INDEX.search(str(error)))
 
 
+def _is_unresolved_data_source_format(error: BaseException) -> bool:
+    """Whether *error* says that ``data_source_format`` is not a column."""
+    return bool(_UNRESOLVED_DATA_SOURCE_FORMAT.search(str(error)))
+
+
 def _indexed_partitions(columns: pd.DataFrame) -> pd.DataFrame:
     """Partition columns per relation from ``information_schema.columns`` rows.
 
     ``partition_index`` is the column's place in its table's partitioning,
     NULL for a column that is not a partition column. Every relation with a
-    row is settled: an empty list when none of its columns has an index.
+    row gets a list, an empty one when none of its columns has an index;
+    :meth:`DatabricksDatabase.get_partition_columns` then keeps only the
+    relations whose type and format :func:`_partitions_are_read` accepts.
     """
     if columns.empty:
         return pd.DataFrame(columns=_PARTITION_FIELDS)
@@ -417,6 +452,9 @@ class DatabricksDatabase(SQLDatabase):
         # Partition columns read by the catalog-wide get_columns(); see
         # :meth:`get_partition_columns`.
         self._indexed_partitions: pd.DataFrame | None = None
+        # Relations the catalog-wide get_tables() lists as managed or external
+        # Delta tables; only these are settled from _indexed_partitions.
+        self._partition_readable: set[tuple[str, str]] = set()
         # Connection held open across a batch of statements; see :meth:`reuse_connection`.
         self._shared_connection: Connection | None = None
 
@@ -1050,6 +1088,7 @@ class DatabricksDatabase(SQLDatabase):
         self._show_tables_cache = None
         self._described_relations = set()
         self._indexed_partitions = None
+        self._partition_readable = set()
         schema = self._single_schema()
         if schema:
             logger.info("databricks: listing tables via SHOW TABLES IN %s", schema)
@@ -1068,21 +1107,57 @@ class DatabricksDatabase(SQLDatabase):
         view = TableTypes.VIEW
         materialized_view = TableTypes.MATERIALIZED_VIEW
         catalog = _quoted_identifier(self._database_name)
-        return self._filter_by_schema(
-            self.execute(f"""
-                SELECT
-                    table_schema,
-                    table_name,
-                    CASE table_type
-                        WHEN 'VIEW' THEN '{view}'
-                        WHEN 'MATERIALIZED_VIEW' THEN '{materialized_view}'
-                        ELSE '{base_table}'
-                    END AS table_type
-                FROM {catalog}.information_schema.tables
-                WHERE {self._schema_condition()}
-                ORDER BY table_schema, table_name
-            """)
-        )
+
+        def read(*, formats: bool) -> pd.DataFrame:
+            # Before the CASE, so that table_type here is the source column and
+            # never the alias the CASE defines.
+            extra = "table_type AS source_type, data_source_format," if formats else ""
+            return self._filter_by_schema(
+                self.execute(f"""
+                    SELECT
+                        table_schema,
+                        table_name,{extra}
+                        CASE table_type
+                            WHEN 'VIEW' THEN '{view}'
+                            WHEN 'MATERIALIZED_VIEW' THEN '{materialized_view}'
+                            ELSE '{base_table}'
+                        END AS table_type
+                    FROM {catalog}.information_schema.tables
+                    WHERE {self._schema_condition()}
+                    ORDER BY table_schema, table_name
+                """)
+            )
+
+        # The source type and format decide which relations get_partition_columns
+        # settles, as Type and Provider do on the one-schema path. They ride on
+        # the listing the ingest already runs. A warehouse whose
+        # information_schema lacks data_source_format gets the listing without
+        # them, and then no relation is settled: the tables are what the ingest
+        # needs, the partitions only a hint.
+        try:
+            listed = read(formats=True)
+        except Exception as error:
+            if not _is_unresolved_data_source_format(error):
+                raise
+            logger.info(
+                "databricks: information_schema.tables has no data_source_format; "
+                "listing the tables without settling partition columns"
+            )
+            return read(formats=False)
+        extra = ["source_type", "data_source_format"]
+        if not set(extra) <= set(listed.columns):
+            return listed
+        self._partition_readable = {
+            (str(row_schema), str(table_name))
+            for row_schema, table_name, source_type, table_format in zip(
+                listed["table_schema"],
+                listed["table_name"],
+                listed["source_type"],
+                listed["data_source_format"],
+            )
+            if _partitions_are_read(_cell(source_type), _cell(table_format))
+        }
+        return listed.drop(columns=extra)
 
     def get_columns(self) -> pd.DataFrame:
         schema = self._single_schema()
@@ -1138,15 +1213,28 @@ class DatabricksDatabase(SQLDatabase):
         have run first. It issues no statement of its own once the extraction
         has read the columns.
 
-        A table whose DESCRIBE result is not understood, and every view the
-        DESCRIBE pass reads, has no row. The catalog-wide query has a row for
-        every relation it lists, views included; the catalog leaves views
-        unsettled whatever is reported for them.
+        Both paths give a row only for a managed or external Delta table (see
+        :func:`_partitions_are_read`): a view, another table format, a foreign
+        table or a relation whose kind is not known has no row, so it is left
+        unsettled. On the one-schema path that is read from ``Type`` and
+        ``Provider`` in the DESCRIBE result, and a result that is not
+        understood has no row either; on the catalog-wide path from
+        ``table_type`` and ``data_source_format`` in the listing of
+        :meth:`get_tables`.
         """
         schema = self._single_schema()
         if schema:
             return self._describe_pass(schema)[3]
-        return self._indexed_partitions
+        partitions = self._indexed_partitions
+        if partitions is None:
+            return None
+        keep = [
+            (str(row_schema), str(table_name)) in self._partition_readable
+            for row_schema, table_name in zip(
+                partitions["table_schema"], partitions["table_name"]
+            )
+        ]
+        return partitions.loc[keep].reset_index(drop=True)
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """Query history — disabled, returns nothing.

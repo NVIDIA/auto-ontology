@@ -1481,9 +1481,17 @@ def test_one_schema_reads_the_partitions_of_whole_results() -> None:
     ]
 
 
-def _catalog_wide(rows: list[tuple[Any, ...]]) -> tuple[DatabricksDatabase, list[str]]:
+def _catalog_wide(
+    rows: list[tuple[Any, ...]],
+    kinds: dict[tuple[str, str], tuple[str, Any]] | None = None,
+) -> tuple[DatabricksDatabase, list[str]]:
+    """Several schemas; *kinds* gives ``table_type`` and ``data_source_format``
+    of a relation in ``information_schema.tables``, a managed Delta table if
+    not named."""
     db = DatabricksDatabase(_connection_string(), schemas=["shop", "sales"])
     issued: list[str] = []
+    relations = list(dict.fromkeys((row[0], row[1]) for row in rows))
+    kinds = kinds or {}
 
     def fake_execute(sql_text: str, *args: Any, **kwargs: Any) -> pd.DataFrame:
         issued.append(" ".join(sql_text.split()))
@@ -1500,7 +1508,24 @@ def _catalog_wide(rows: list[tuple[Any, ...]]) -> tuple[DatabricksDatabase, list
                     "partition_index",
                 ],
             )
-        return pd.DataFrame(columns=["table_schema", "table_name", "table_type"])
+        return pd.DataFrame(
+            [
+                (
+                    schema,
+                    table,
+                    "TABLE",
+                    *kinds.get((schema, table), ("MANAGED", "DELTA")),
+                )
+                for schema, table in relations
+            ],
+            columns=[
+                "table_schema",
+                "table_name",
+                "table_type",
+                "source_type",
+                "data_source_format",
+            ],
+        )
 
     db.execute = fake_execute  # type: ignore[method-assign]
     return db, issued
@@ -1517,10 +1542,13 @@ def test_several_schemas_take_partitions_from_the_column_query() -> None:
         ]
     )
 
+    tables = db.get_tables()
     columns = db.get_columns()
     partitions = db.get_partition_columns()
 
-    (query,) = issued
+    listing, query = issued
+    assert "data_source_format" in listing
+    assert {"source_type", "data_source_format"}.isdisjoint(tables.columns)
     assert "partition_index" in query
     assert "partition_index" not in columns.columns
     assert list(columns["column_name"]) == [
@@ -1538,7 +1566,95 @@ def test_several_schemas_take_partitions_from_the_column_query() -> None:
         },
         {"table_schema": "sales", "table_name": "customers", "partition_columns": []},
     ]
-    assert len(issued) == 1  # nothing asked for the partitions alone
+    assert len(issued) == 2  # nothing asked for the partitions alone
+
+
+def _details(relation_type: str, provider: str | None) -> list[tuple[str, Any]]:
+    details = [("Catalog", "main"), ("Database", "shop"), ("Type", relation_type)]
+    return details + ([("Provider", provider)] if provider is not None else [])
+
+
+def test_both_paths_settle_only_managed_or_external_delta_tables() -> None:
+    """A table of another format or kind is left unsettled on either path."""
+    kinds: dict[str, tuple[str, str | None]] = {
+        "orders": ("MANAGED", "delta"),
+        "customers": ("EXTERNAL", "DELTA"),
+        "lake": ("MANAGED", "iceberg"),
+        "files": ("EXTERNAL", "parquet"),
+        "federated": ("FOREIGN", "MYSQL_FORMAT"),
+        "unknown": ("MANAGED", None),
+    }
+    one_schema, _issued = _describing_schema(
+        {
+            name: _extended(
+                ["id", "day"],
+                partitions=["day"] if name == "orders" else None,
+                details=_details(relation_type, provider),
+            )
+            for name, (relation_type, provider) in kinds.items()
+        }
+    )
+    one_schema.get_columns()
+    catalog_wide, _issued = _catalog_wide(
+        [
+            row
+            for name in kinds
+            for row in (
+                ("shop", name, "id", "bigint", False, 1, None),
+                ("shop", name, "day", "date", True, 2, 0 if name == "orders" else None),
+            )
+        ],
+        {("shop", name): kind for name, kind in kinds.items()},
+    )
+    catalog_wide.get_tables()
+    catalog_wide.get_columns()
+
+    for db in (one_schema, catalog_wide):
+        partitions = db.get_partition_columns()
+        assert partitions is not None
+        assert partitions.to_dict("records") == [
+            {
+                "table_schema": "shop",
+                "table_name": "orders",
+                "partition_columns": ["day"],
+            },
+            {
+                "table_schema": "shop",
+                "table_name": "customers",
+                "partition_columns": [],
+            },
+        ]
+
+
+def test_a_listing_without_data_source_format_still_lists_the_tables() -> None:
+    """The catalog-wide path then settles no relation, so nothing is replaced."""
+    db, issued = _catalog_wide([("shop", "orders", "order_day", "date", True, 1, 0)])
+    listed = db.execute
+    message = (
+        "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function "
+        "parameter with name `data_source_format` cannot be resolved. "
+        "SQLSTATE: 42703"
+    )
+
+    def without_format(sql_text: str, *args: Any, **kwargs: Any) -> pd.DataFrame:
+        if "data_source_format" in sql_text:
+            issued.append(" ".join(sql_text.split()))
+            raise ServerOperationError(message)
+        frame = listed(sql_text, *args, **kwargs)
+        return frame.drop(
+            columns=["source_type", "data_source_format"], errors="ignore"
+        )
+
+    db.execute = without_format  # type: ignore[method-assign]
+
+    tables = db.get_tables()
+    db.get_columns()
+    partitions = db.get_partition_columns()
+
+    assert list(tables["table_name"]) == ["orders"]
+    assert "data_source_format" in issued[0]
+    assert "data_source_format" not in issued[1]
+    assert partitions is not None and partitions.empty
 
 
 #: What a warehouse whose ``information_schema.columns`` has no

@@ -582,21 +582,28 @@ def replace_partition_columns(
 ) -> None:
     """Store each table's partition columns as this ingest read them.
 
-    Every relation of the database is first set to NULL, "not settled", and
-    then each table with a row in *partitions_df* gets its list, an empty one
-    for "settled, not partitioned". A table the connector could not settle is
-    left NULL rather than keeping an answer from an earlier ingest, as for
-    ``pk``. A view is reset too, so that a table re-created as a view does not
-    keep the table's answer, but is never given a list: nothing here settles
-    a view. The caller runs both writes in one transaction.
+    A frame that is ``None`` or has no rows reports nothing, and nothing is
+    written: every stored list stays as an earlier ingest left it. A connector
+    gives no rows when it settled no table, for instance when every DESCRIBE
+    of a Databricks schema failed or was refused, and one such read must not
+    erase the hints of an earlier good ingest.
+
+    Otherwise every relation of the database is first set to NULL, "not
+    settled", and then each table with a row in *partitions_df* gets its list,
+    an empty one for "settled, not partitioned". So once a read settles at
+    least one table, a table it could not settle is left NULL rather than
+    keeping an answer from an earlier ingest, as for ``pk``. A view is reset
+    too, so that a table re-created as a view does not keep the table's
+    answer, but is never given a list: nothing here settles a view. The caller
+    runs both writes in one transaction.
     """
+    if partitions_df is None or partitions_df.empty:
+        return
     store().query_write(
         update(s.catalog_table)
         .where(_tables_of(database_name))
         .values(partition_columns=None)
     )
-    if partitions_df is None or partitions_df.empty:
-        return
 
     ids = _table_ids_by_name(database_name)
     settled: dict[str, list[str]] = {}

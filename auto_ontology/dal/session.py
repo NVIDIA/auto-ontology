@@ -11,7 +11,8 @@ Two entry points, used by every read and write in the DAL:
   same split the DAL relies on for single-statement writes.
 * :func:`write_transaction` makes every statement in the block one unit of
   work. Nesting reuses the outermost scope, so a routine that calls another
-  transactional routine still commits once.
+  transactional routine still commits once. :func:`savepoint` is the one
+  exception: a block that may fail without aborting the outer transaction.
 
 **Pooling.** The DAL is called from three places with different concurrency
 shapes: FastAPI request handlers, ingestion ``ThreadPoolExecutor`` threads
@@ -236,3 +237,25 @@ def write_transaction() -> Iterator[None]:
             transaction.commit()
         finally:
             _active.reset(token)
+
+
+@contextmanager
+def savepoint() -> Iterator[None]:
+    """Run the block as a unit that may fail on its own.
+
+    Inside :func:`write_transaction` the block runs under a SAVEPOINT: an
+    exception rolls back only the block's statements and the outer transaction
+    stays usable, where Postgres would otherwise refuse every later statement
+    of the aborted transaction. Outside one, the block is a
+    :func:`write_transaction` of its own. The exception is re-raised either
+    way; a caller that swallows it may carry on writing.
+    """
+    active = _active.get()
+    if active is None:
+        with write_transaction():
+            yield
+        return
+    connection = active._connection
+    assert connection is not None  # an active transaction always holds one
+    with connection.begin_nested():
+        yield

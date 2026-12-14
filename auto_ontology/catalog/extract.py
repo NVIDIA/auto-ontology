@@ -120,8 +120,13 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
         "queries": queries,
     }
     # After the other reads, which a connector may answer it from. A connector
-    # that reports nothing, or fails to, leaves the stored partition columns as
-    # they are: they are a hint, and must not stop the ingest.
+    # that reports nothing (None, or a frame with no rows), or fails to, leaves
+    # the stored partition columns as they are: they are a hint, and must not
+    # stop the ingest. This is accepted knowingly: lists stored by an earlier
+    # ingest stay even when the source has stopped reporting them, for example
+    # a warehouse that no longer has partition_index, or a database moved to a
+    # connector that reports none. The next read that settles a table replaces
+    # every list of the database.
     try:
         partitions = connector.get_partition_columns()
     except Exception:  # noqa: BLE001 - a hint must not fail the ingest
