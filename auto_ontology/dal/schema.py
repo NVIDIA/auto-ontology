@@ -465,6 +465,10 @@ class ConversationUploadStatus(StrEnum):
     vanishing; a failed build is the one with turns. ``deleting`` holds the
     row while its vectors are cleared, so a replace cannot take it between the
     vectors and the rows.
+
+    It describes the upload, not what search sees: retrieval does not read it.
+    A graph answers once its rows are written and until a build replaces them,
+    so a rebuild back at ``ingested`` keeps serving the previous graph.
     """
 
     INGESTING = "ingesting"

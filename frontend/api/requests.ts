@@ -40,11 +40,19 @@ const extractServerMessage = (data: unknown): string | undefined => {
 	return typeof error === 'string' ? error : undefined;
 };
 
+const extractServerCode = (data: unknown): string | undefined => {
+	if (data == null || typeof data !== 'object') return undefined;
+	const { code } = data as { code?: unknown };
+	return typeof code === 'string' ? code : undefined;
+};
+
 const errorHandler = (err: AxiosError): ApiError => {
+	const code = err.response != null ? extractServerCode(err.response.data) : undefined;
 	return {
 		message: (err.response != null && extractServerMessage(err.response.data)) || err.message,
 		error: true,
 		...(err.response != null ? { status: err.response.status } : {}),
+		...(code != null ? { code } : {}),
 	};
 };
 

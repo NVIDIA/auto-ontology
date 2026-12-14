@@ -20,26 +20,49 @@ its widest, adjudication. Most of a build is extraction, which makes one call
 at a time, so overlapping builds is where the time goes; the shared bound is
 what keeps them off the endpoint's rate limit. Unbounded, they were not: an
 evaluation running eight at once saw 429s, which fail the builds rather than
-finish any of them sooner.
+finish any of them sooner. The bound is the process's (see
+:func:`~auto_ontology.utils.llm_invoke.limit_inflight`), so while a pass runs
+it also caps the model calls of anything else in this service -- semantic
+compilation included -- at :data:`MAX_INFLIGHT`, if that is lower than their own.
+
+**Threads of its own.** Builds run on a pool sized to :data:`GRAPH_BUILDS`, and
+heartbeats on a second pool of the same size, one a lane, not on the default
+pool every other scheduler's ``asyncio.to_thread`` shares. A build holds its
+thread for tens of minutes; on the shared pool a few of them and the other
+schedulers could fill it, and a heartbeat queued behind them for longer than
+the lease would let another lane claim a transcript that is still building.
+Claims and outcomes have a third: an outcome waits out a scope reset, and on
+the heartbeats' threads two of those could hold up a third build's beat.
+
+**A build that lost its claim.** Its thread cannot be stopped, so it is told:
+the pipeline asks before each write whether the build is still this one's
+(:func:`~auto_ontology.dal.conversation_uploads.holds_build`), and stops with
+:class:`~auto_ontology.dal.conversation_uploads.BuildSupersededError`
+rather than write over the graph of the build that replaced it.
 
 **Restarts.** While a build runs its row gets a heartbeat; a process that dies
 stops it, and once it is :data:`~auto_ontology.dal.conversation_uploads.BUILD_LEASE`
-old the next pass takes the row again. Nothing is resumed part way: a build
-replaces the transcript's whole graph and its vectors, so starting over is
-what makes a half-written one whole.
+old a pass takes the row again -- the timer's, at most
+:data:`GRAPH_POLL_INTERVAL` later, if no trigger comes first. Not the startup
+pass: a process restarted at once finds a heartbeat still inside its lease, and
+until it lapses the row stays ``building`` and a delete or rebuild of it is
+refused. Nothing is resumed part way: a build replaces the transcript's whole
+graph and its vectors, so starting over is what makes a half-written one whole.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 import threading
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 from auto_ontology.conversations.semantic.relate import ADJUDICATION_WORKERS
 from auto_ontology.dal import conversation_uploads as uploads_dal
@@ -48,9 +71,33 @@ from auto_ontology.utils.llm_invoke import limit_inflight
 
 logger = logging.getLogger(__name__)
 
+T = TypeVar("T")
+
+_DEFAULT_GRAPH_BUILDS = 3
+
+
+def _graph_builds() -> int:
+    # Read at import, so a bad value must not raise: it would stop the whole
+    # ingestion service, not just the graph builds.
+    raw = os.environ.get("CONVERSATION_GRAPH_BUILDS", str(_DEFAULT_GRAPH_BUILDS))
+    try:
+        return int(raw)
+    except ValueError:
+        logger.warning(
+            "CONVERSATION_GRAPH_BUILDS=%r is not a whole number; using %d",
+            raw,
+            _DEFAULT_GRAPH_BUILDS,
+        )
+        return _DEFAULT_GRAPH_BUILDS
+
+
 #: Builds run side by side. Each one's extraction is a call at a time, so this
 #: is roughly how many times faster a queue of uploads drains.
-GRAPH_BUILDS = int(os.environ.get("CONVERSATION_GRAPH_BUILDS", "3"))
+GRAPH_BUILDS = _graph_builds()
+
+#: Threads for the claims and outcomes. One at a time per lane at most, and
+#: each is a single short statement -- unless a scope reset holds it.
+_STORE_THREADS = 2
 
 #: Model calls in flight across every build of a pass: one build's widest.
 #: Per process -- the chart runs one ingestion service; each more replica adds
@@ -70,19 +117,34 @@ _MAX_ERROR_CHARS = 500
 Build = Callable[[Mapping[str, Any]], None]
 
 
+class GraphNotIndexedError(Exception):
+    """The graph was written, and some of its vectors were not."""
+
+
 def build_graph(upload: Mapping[str, Any]) -> None:
-    """Build one uploaded transcript's graph, replacing any it had."""
+    """Build one uploaded transcript's graph, replacing any it had.
+
+    Raises :class:`GraphNotIndexedError` when the graph landed and its vectors
+    did not. The pipeline only logs that, but here the old vectors were cleared
+    first, so the transcript would be listed ready while a route to it is gone.
+    """
     from auto_ontology.conversations.semantic.pipeline import (
         populate_conversation_graph,
     )
 
-    populate_conversation_graph(
+    result = populate_conversation_graph(
         database_name=upload["database_name"],
         conversation_id=upload["conversation_id"],
         # A build that died part way may have left some of its vectors;
         # starting from none is what makes this one complete.
         reset_vectors=True,
+        still_ours=lambda: uploads_dal.holds_build(upload),
     )
+    if result.index_failed:
+        raise GraphNotIndexedError(
+            f"The graph was built, but its {' and '.join(result.index_failed)} "
+            "could not be written for search. Rebuild it to try again."
+        )
 
 
 class ConversationGraphScheduler(IntervalScheduler):
@@ -108,6 +170,15 @@ class ConversationGraphScheduler(IntervalScheduler):
         self._drained = asyncio.Event()
         self._build_threads = 0
         self._builds_lock = threading.Lock()
+        self._build_pool = ThreadPoolExecutor(
+            max_workers=self._builds, thread_name_prefix="conversation-graph-build"
+        )
+        self._beat_pool = ThreadPoolExecutor(
+            max_workers=self._builds, thread_name_prefix="conversation-graph-beat"
+        )
+        self._store_pool = ThreadPoolExecutor(
+            max_workers=_STORE_THREADS, thread_name_prefix="conversation-graph-store"
+        )
 
     @property
     def builds_running(self) -> int:
@@ -129,6 +200,20 @@ class ConversationGraphScheduler(IntervalScheduler):
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
+        for pool in (self._build_pool, self._beat_pool, self._store_pool):
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    async def _in_pool(
+        self,
+        pool: ThreadPoolExecutor,
+        call: Callable[..., T],
+        *args: Any,
+        **kwargs: Any,
+    ) -> T:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            pool, functools.partial(call, *args, **kwargs)
+        )
 
     async def _run_once(self) -> None:
         started = time.monotonic()
@@ -166,7 +251,9 @@ class ConversationGraphScheduler(IntervalScheduler):
             # Cleared before the claim, so a trigger after it wakes this lane.
             self._trigger.clear()
             try:
-                upload = await asyncio.to_thread(uploads_dal.claim_next_build)
+                upload = await self._in_pool(
+                    self._store_pool, uploads_dal.claim_next_build
+                )
             except Exception:
                 logger.exception("%s: could not claim a build", self.name)
                 self._idle += 1
@@ -203,7 +290,9 @@ class ConversationGraphScheduler(IntervalScheduler):
         """Build *upload*'s graph and record how it went. Returns whether it did."""
         label = f"{upload['database_name']}/{upload['conversation_id']}"
         logger.info("%s: building %s", self.name, label)
-        work = asyncio.ensure_future(asyncio.to_thread(self._run_build, upload))
+        work = asyncio.ensure_future(
+            self._in_pool(self._build_pool, self._run_build, upload)
+        )
         alive = True
         try:
             while not (await asyncio.wait({work}, timeout=self._heartbeat))[0]:
@@ -217,12 +306,28 @@ class ConversationGraphScheduler(IntervalScheduler):
                         label,
                     )
             work.result()
+        except uploads_dal.BuildSupersededError:
+            # Not its outcome to record: the row is another attempt's, or gone.
+            logger.warning(
+                "%s: the build of %s stopped, as it was taken over, deleted or reset",
+                self.name,
+                label,
+            )
+            return False
         except Exception as exc:
             logger.exception("%s: building %s failed", self.name, label)
-            error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
-            await self._record(uploads_dal.fail_build, upload, error=error)
+            if alive:
+                error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
+                await self._record(uploads_dal.fail_build, upload, error=error)
             return False
-        await self._record(uploads_dal.finish_build, upload)
+        if not alive or not await self._record(uploads_dal.finish_build, upload):
+            logger.warning(
+                "%s: the build of %s finished, but it was taken over, deleted or "
+                "reset meanwhile; not recorded",
+                self.name,
+                label,
+            )
+            return False
         logger.info("%s: built %s", self.name, label)
         return True
 
@@ -237,16 +342,17 @@ class ConversationGraphScheduler(IntervalScheduler):
 
     async def _record(
         self, write: Callable[..., Any], upload: Mapping[str, Any], **values: Any
-    ) -> None:
+    ) -> bool:
         """Write a build's outcome, once more if the store fails.
 
-        Not raised: the pass would end with it. A write that fails twice leaves
-        the row ``building``, and it is built again once its lease runs out.
+        ``False`` when the row was no longer this build's to write. Not raised:
+        the pass would end with it. A write that fails twice leaves the row
+        ``building``, and it is built again once its lease runs out.
         """
         for attempt in (1, 2):
             try:
-                await asyncio.to_thread(write, upload, **values)
-                return
+                written = await self._in_pool(self._store_pool, write, upload, **values)
+                return written is not None
             except Exception:
                 if attempt == 2:
                     logger.exception(
@@ -254,12 +360,15 @@ class ConversationGraphScheduler(IntervalScheduler):
                         self.name,
                         upload["id"],
                     )
+        return True
 
     async def _beat(self, upload: Mapping[str, Any]) -> bool:
         """Refresh the build's lease. ``False`` once the build is no longer this one's."""
         # A missed beat is not a failed build: the lease outlasts several.
         try:
-            return await asyncio.to_thread(uploads_dal.heartbeat_build, upload)
+            return await self._in_pool(
+                self._beat_pool, uploads_dal.heartbeat_build, upload
+            )
         except Exception:
             logger.warning(
                 "%s: could not record a heartbeat for upload %s",

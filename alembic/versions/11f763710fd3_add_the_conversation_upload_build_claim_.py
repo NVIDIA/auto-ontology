@@ -5,7 +5,7 @@
 """add the conversation upload build claim time
 
 Revision ID: 11f763710fd3
-Revises: 79a68a9390ca
+Revises: 7a48e4e4fdf6
 Create Date: 2026-12-09 15:48:39.443414
 
 """
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "11f763710fd3"
-down_revision: Union[str, Sequence[str], None] = "79a68a9390ca"
+down_revision: Union[str, Sequence[str], None] = "7a48e4e4fdf6"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

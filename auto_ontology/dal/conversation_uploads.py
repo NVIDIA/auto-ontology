@@ -38,7 +38,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import and_, delete, exists, func, select, update
@@ -48,7 +48,7 @@ from auto_ontology.connectors.vault import has_secret
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.dal.scope_lock import wait_for_reset
-from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.dal.session import in_write_transaction, store, write_transaction
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,7 @@ __all__ = [
     "BUILD_LEASE",
     "DELETE_LEASE",
     "INGEST_LEASE",
+    "BuildSupersededError",
     "DeletedUpload",
     "NotBuildableError",
     "StartedUpload",
@@ -72,6 +73,7 @@ __all__ = [
     "get_upload",
     "heartbeat_build",
     "hold_for_delete",
+    "holds_build",
     "in_progress",
     "list_uploads",
     "request_rebuild",
@@ -156,6 +158,14 @@ class UploadConflictError(Exception):
         )
 
 
+class BuildSupersededError(Exception):
+    """A build's claim ended while it ran -- taken over, deleted or reset.
+
+    Raised by the build itself, before a write, once :func:`holds_build` says
+    the row is no longer its attempt's; nothing after that is written.
+    """
+
+
 class NotBuildableError(Exception):
     """The upload has no ingested turns to build a graph from."""
 
@@ -164,8 +174,11 @@ def in_progress(upload: Mapping[str, Any]) -> bool:
     """Whether *upload* is an ingest, a build or a delete still inside its lease.
 
     A delete that recorded an error has stopped: deleting it again may start now.
+    Measured on the database's clock, as :func:`claim_next_build` measures a
+    lapsed build: on two clocks a skew would let a build be taken over while
+    it still counts as running here, or the reverse.
     """
-    now = datetime.now(timezone.utc)
+    now = store().query_read(select(func.now().label("now")))[0]["now"]
     if upload["status"] == ConversationUploadStatus.BUILDING.value:
         heartbeat = upload["build_heartbeat_at"]
         return heartbeat is not None and bool(heartbeat > now - BUILD_LEASE)
@@ -427,18 +440,21 @@ def claim_next_build() -> dict[str, Any] | None:
         .with_for_update(skip_locked=True)
         .scalar_subquery()
     )
-    claimed = store().query_write(
-        update(upload)
-        .where(upload.c.id == waiting)
-        .values(
-            status=ConversationUploadStatus.BUILDING.value,
-            build_heartbeat_at=func.now(),
-            build_claimed_at=func.clock_timestamp(),
-            error=None,
+    # One transaction, so the row is still locked when it is read back: read
+    # after the commit, it could already carry a later worker's claim.
+    with write_transaction():
+        claimed = store().query_write(
+            update(upload)
+            .where(upload.c.id == waiting)
+            .values(
+                status=ConversationUploadStatus.BUILDING.value,
+                build_heartbeat_at=func.now(),
+                build_claimed_at=func.clock_timestamp(),
+                error=None,
+            )
+            .returning(upload.c.id)
         )
-        .returning(upload.c.id)
-    )
-    return get_upload(str(claimed[0]["id"])) if claimed else None
+        return get_upload(str(claimed[0]["id"])) if claimed else None
 
 
 def _this_build(upload: Mapping[str, Any]) -> Any:
@@ -448,6 +464,32 @@ def _this_build(upload: Mapping[str, Any]) -> Any:
         s.conversation_upload.c.status == ConversationUploadStatus.BUILDING.value,
         s.conversation_upload.c.build_claimed_at == upload["build_claimed_at"],
     )
+
+
+def holds_build(upload: Mapping[str, Any]) -> bool:
+    """Whether *upload*'s build attempt still has the row.
+
+    For a build to ask before it writes: one taken over, deleted or reset
+    while it ran must not write over what replaced it. Only inside a write
+    transaction, and raises outside one: the answer is only good while the
+    locks it takes are held, and they end with the transaction. Until then the
+    row is locked ``FOR SHARE``, so the claim cannot move between this answer
+    and the writes after it -- a takeover skips the row, and a delete waits --
+    and a reset of the scope waits too.
+
+    Waits out a reset of the scope first, as the build's outcome write does:
+    the reset takes its lock and then the row, so taking them the other way
+    round would deadlock against it.
+    """
+    if not in_write_transaction():
+        raise RuntimeError("holds_build answers only inside write_transaction()")
+    wait_for_reset(upload["database_name"])
+    held = store().query_read(
+        select(s.conversation_upload.c.id)
+        .where(_this_build(upload))
+        .with_for_update(read=True)
+    )
+    return bool(held)
 
 
 def heartbeat_build(upload: Mapping[str, Any]) -> bool:
@@ -489,7 +531,7 @@ def _set_build_status(
 
 
 def finish_build(upload: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Mark the graph built: graph retrieval answers from it from here on."""
+    """Mark the graph built. Retrieval does not wait on this; its rows already answer."""
     return _set_build_status(
         upload,
         status=ConversationUploadStatus.READY.value,
@@ -511,7 +553,8 @@ def request_rebuild(upload_id: str) -> dict[str, Any] | None:
     Raises :class:`UploadConflictError` while it is being processed, and
     :class:`NotBuildableError` when its ingest never finished: there are no
     turns to build from, and the remedy is uploading it again. One already
-    waiting is left as it is.
+    waiting is left as it is. Back at ``ingested``, a graph already built
+    still answers until the new build replaces it.
     """
     with write_transaction():
         locked = _lock_upload_by_id(upload_id)

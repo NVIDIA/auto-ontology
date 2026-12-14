@@ -19,7 +19,7 @@ import { ConfirmModal } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { SortMenu } from '@/common/SortMenu';
 import { Spinner } from '@/common/Spinner';
-import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
+import { Table } from '@/common/Table';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
 import { Toast } from '@/common/Toast';
@@ -150,13 +150,16 @@ export const FileManagementView = () => {
 		replace: boolean,
 	): Promise<UploadOutcome> => {
 		const res = await conversationUploadsApi.upload({ file, databaseName: scope, replace });
-		// Even a failed ingest is recorded as a row, so the list is re-read either way.
+		// A failed ingest is cleaned up, but one whose cleanup failed stays listed
+		// as failed, so the list is re-read either way.
 		refresh();
 		if (!res.error) return { ok: true };
 		return {
 			ok: false,
 			message: res.message ?? 'The file could not be uploaded.',
-			conflict: res.status === 409,
+			// Only a conversation that is already there can be replaced; one still
+			// being processed would refuse a replace too.
+			conflict: res.status === 409 && res.code === 'exists',
 		};
 	};
 
@@ -257,7 +260,7 @@ export const FileManagementView = () => {
 			width: 'w-px',
 			nowrap: true,
 			// Hugs the menu button: tighter side padding than the other columns.
-			headerClassName: 'px-2! text-right',
+			headerClassName: 'px-2!',
 			className: 'px-2!',
 			cell: (upload) => (
 				<span className="flex justify-end">
@@ -412,7 +415,6 @@ export const FileManagementView = () => {
 						layout="auto"
 						rows={pageRows}
 						rowKey={(upload) => upload.id}
-						containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 						pagination={
 							visible.length > PAGE_SIZE
 								? {

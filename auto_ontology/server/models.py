@@ -571,8 +571,6 @@ class ConversationUpload(ApiModel):
     uploaded_by: str | None = None
     uploaded_at: datetime
     graph_built_at: datetime | None = None
-    build_heartbeat_at: datetime | None = None
-    build_claimed_at: datetime | None = None
     origin: str = "upload"
 
 
@@ -586,6 +584,19 @@ class DeletedConversationUpload(ApiModel):
     database_name: str
     conversation_id: str
     scope_removed: bool
+
+
+class ConversationUploadConflict(ApiModel):
+    """Why an upload was refused with 409.
+
+    ``code`` is for a caller deciding what to offer: only ``exists`` is one that
+    uploading again with ``replace=true`` gets past. ``in_progress`` passes once
+    the ingest, build or delete ends, and ``lost`` means the upload was replaced,
+    deleted or reset while it ingested.
+    """
+
+    detail: str
+    code: Literal["exists", "in_progress", "lost"]
 
 
 # ---------------------------------------------------------------------------
@@ -823,6 +834,7 @@ class DataGraphNode(ApiModel):
     sql_count: int | None = None
     terms_count: int | None = None
     zones: list[ZoneChip] = Field(default_factory=list)
+    tag_ids: list[str] = Field(default_factory=list)
     relationship_count: int | None = None
 
 

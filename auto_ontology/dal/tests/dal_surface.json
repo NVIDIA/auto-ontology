@@ -51,6 +51,7 @@
     "verify_connectivity": "() -> 'None'"
   },
   "conversation_uploads": {
+    "BuildSupersededError": "class(Exception)",
     "DeletedUpload": "class(object)",
     "NotBuildableError": "class(Exception)",
     "StartedUpload": "class(object)",
@@ -67,6 +68,7 @@
     "get_upload": "(upload_id: 'str') -> 'dict[str, Any] | None'",
     "heartbeat_build": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "hold_for_delete": "(upload_id: 'str', *, attempt: 'Mapping[str, Any] | None' = None) -> 'dict[str, Any] | None'",
+    "holds_build": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "list_uploads": "() -> 'list[dict[str, Any]]'",
     "request_rebuild": "(upload_id: 'str') -> 'dict[str, Any] | None'",
@@ -244,6 +246,7 @@
     "StoreConn": "class(object)",
     "dispose_engine": "() -> 'None'",
     "get_engine": "() -> 'Engine'",
+    "in_write_transaction": "() -> 'bool'",
     "sqlalchemy_url": "() -> 'str'",
     "store": "() -> 'StoreConn'",
     "write_transaction": "() -> 'Iterator[None]'"

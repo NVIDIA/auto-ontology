@@ -18,6 +18,7 @@ import asyncio
 import threading
 import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any
 
@@ -58,12 +59,14 @@ class _Queue:
         self.events.append(("beat", upload["conversation_id"]))
         return True
 
-    def finish(self, upload: Mapping[str, Any]) -> None:
+    def finish(self, upload: Mapping[str, Any]) -> dict[str, Any]:
         self.events.append(("ready", upload["conversation_id"]))
+        return {**upload, "status": "ready"}
 
-    def fail(self, upload: Mapping[str, Any], *, error: str) -> None:
+    def fail(self, upload: Mapping[str, Any], *, error: str) -> dict[str, Any]:
         self.events.append(("failed", upload["conversation_id"]))
         self.errors[upload["conversation_id"]] = error
+        return {**upload, "status": "failed", "error": error}
 
 
 def _run(scheduler: mod.ConversationGraphScheduler) -> None:
@@ -181,6 +184,112 @@ def test_a_long_build_keeps_its_claim_alive(monkeypatch: pytest.MonkeyPatch) -> 
     assert queue.events[-1] == ("ready", "c1")
 
 
+def test_a_full_default_thread_pool_does_not_hold_up_a_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other schedulers' ``to_thread`` work cannot starve a heartbeat."""
+    queue = _Queue("c1")
+    queue.install(monkeypatch)
+    scheduler = mod.ConversationGraphScheduler(
+        heartbeat=timedelta(milliseconds=5), build=lambda _u: time.sleep(0.05)
+    )
+
+    async def with_the_default_pool_full() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        release = threading.Event()
+        occupied = loop.run_in_executor(None, release.wait)
+        try:
+            await asyncio.wait_for(scheduler._run_once(), timeout=5)
+        finally:
+            release.set()
+            await occupied
+
+    asyncio.run(with_the_default_pool_full())
+
+    assert len([event for event in queue.events if event[0] == "beat"]) >= 2
+    assert queue.events[-1] == ("ready", "c1")
+
+
+def test_heartbeats_are_not_held_up_by_outcomes_waiting_on_a_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two outcome writes blocked on a scope reset leave the third build its beats."""
+    queue = _Queue("c3", "c1", "c2")
+    queue.install(monkeypatch)
+    release = threading.Event()
+    waiting = threading.Semaphore(0)
+    finish = queue.finish
+
+    def finish_after_the_reset(upload: Mapping[str, Any]) -> dict[str, Any]:
+        if upload["conversation_id"] != "c3":
+            waiting.release()
+            assert release.wait(5)
+        return finish(upload)
+
+    monkeypatch.setattr(mod.uploads_dal, "finish_build", finish_after_the_reset)
+
+    def build(upload: Mapping[str, Any]) -> None:
+        if upload["conversation_id"] != "c3":
+            return
+        # Both outcome writes hold a store thread before any beat is counted,
+        # so a beat sharing their pool could not run.
+        for _ in range(2):
+            assert waiting.acquire(timeout=5), "an outcome write never blocked"
+        beats = queue.events.count(("beat", "c3"))
+        deadline = time.monotonic() + 5
+        while queue.events.count(("beat", "c3")) < beats + 2:
+            assert time.monotonic() < deadline, "c3's heartbeat waited behind them"
+            time.sleep(0.005)
+        release.set()
+
+    _run(
+        mod.ConversationGraphScheduler(
+            heartbeat=timedelta(milliseconds=5), build=build, builds=3
+        )
+    )
+
+    assert sorted(c for event, c in queue.events if event == "ready") == [
+        "c1",
+        "c2",
+        "c3",
+    ]
+
+
+def test_a_build_whose_outcome_was_refused_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = _Queue("c1")
+    queue.install(monkeypatch)
+    monkeypatch.setattr(mod.uploads_dal, "finish_build", lambda _upload: None)
+    scheduler = mod.ConversationGraphScheduler(build=lambda _u: None)
+
+    assert asyncio.run(scheduler._build_one(queue.claim())) is False
+
+
+def test_a_build_that_lost_its_claim_records_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = _Queue("c1")
+    queue.install(monkeypatch)
+
+    def build(_upload: Mapping[str, Any]) -> None:
+        raise mod.uploads_dal.BuildSupersededError("taken over")
+
+    _run(mod.ConversationGraphScheduler(build=build))
+
+    assert queue.events == [("claim", "c1")]
+
+
+@pytest.mark.parametrize(("raw", "builds"), [("5", 5), ("three", 3), ("", 3)])
+def test_the_number_of_builds_is_read_without_failing(
+    monkeypatch: pytest.MonkeyPatch, raw: str, builds: int
+) -> None:
+    monkeypatch.setenv("CONVERSATION_GRAPH_BUILDS", raw)
+
+    assert mod._graph_builds() == builds
+
+
 def test_a_missed_heartbeat_does_not_fail_the_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -221,7 +330,8 @@ def test_a_build_taken_over_stops_its_heartbeat(
     )
 
     assert len(beats) == 1
-    assert queue.events[-1] == ("ready", "c1")
+    # Finished, but not its outcome to record: the row is another attempt's.
+    assert queue.events == [("claim", "c1")]
 
 
 def test_an_outcome_the_store_refuses_once_is_written_again(
@@ -231,11 +341,11 @@ def test_an_outcome_the_store_refuses_once_is_written_again(
     queue.install(monkeypatch)
     calls: list[str] = []
 
-    def flaky(upload: Mapping[str, Any]) -> None:
+    def flaky(upload: Mapping[str, Any]) -> dict[str, Any]:
         calls.append(upload["conversation_id"])
         if len(calls) == 1:
             raise ConnectionError("store blip")
-        queue.finish(upload)
+        return queue.finish(upload)
 
     monkeypatch.setattr(mod.uploads_dal, "finish_build", flaky)
 
@@ -251,10 +361,10 @@ def test_an_outcome_that_cannot_be_written_does_not_end_the_pass(
     queue = _Queue("c1", "c2")
     queue.install(monkeypatch)
 
-    def down(upload: Mapping[str, Any]) -> None:
+    def down(upload: Mapping[str, Any]) -> dict[str, Any]:
         if upload["conversation_id"] == "c1":
             raise ConnectionError("store down")
-        queue.finish(upload)
+        return queue.finish(upload)
 
     monkeypatch.setattr(mod.uploads_dal, "finish_build", down)
 
@@ -309,9 +419,11 @@ def test_an_upload_queued_during_a_build_starts_in_an_idle_lane(
 
     asyncio.run(scenario())
 
-    assert [e for e in queue.events if e[0] != "claim"] == [
-        ("ready", "c2"),
+    # c1 ends as soon as c2 has started, so which outcome is written first is
+    # a race; that c2 did not wait for c1 is asserted inside the build.
+    assert sorted(e for e in queue.events if e[0] != "claim") == [
         ("ready", "c1"),
+        ("ready", "c2"),
     ]
 
 
@@ -386,3 +498,34 @@ def test_the_build_route_starts_or_nudges_the_worker(
 
     assert response.status_code == 202
     assert scheduler.events == events
+
+
+@pytest.mark.parametrize(
+    ("index_failed", "raises"), [((), False), (("path vectors",), True)]
+)
+def test_a_graph_whose_vectors_were_not_written_is_a_failed_build(
+    monkeypatch: pytest.MonkeyPatch, index_failed: tuple[str, ...], raises: bool
+) -> None:
+    from auto_ontology.conversations.semantic import pipeline
+
+    result = pipeline.GraphResult(
+        conversation_id="c1",
+        nodes=3,
+        things=1,
+        statements=2,
+        knowledge_edges=1,
+        derived_edges=0,
+        semantic_edges=0,
+        vectors=3,
+        paths=0,
+        seconds=1.0,
+        index_failed=index_failed,
+    )
+    monkeypatch.setattr(pipeline, "populate_conversation_graph", lambda **_: result)
+    upload = {"database_name": "scope", "conversation_id": "c1"}
+
+    if raises:
+        with pytest.raises(mod.GraphNotIndexedError, match="path vectors"):
+            mod.build_graph(upload)
+    else:
+        mod.build_graph(upload)

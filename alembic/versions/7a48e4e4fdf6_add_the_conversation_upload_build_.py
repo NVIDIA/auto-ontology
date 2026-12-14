@@ -5,7 +5,7 @@
 """add the conversation upload build heartbeat
 
 Revision ID: 7a48e4e4fdf6
-Revises: b5ca55d25e55
+Revises: a9e4c7d2b815
 Create Date: 2026-12-08 11:29:39.355948
 
 """
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "7a48e4e4fdf6"
-down_revision: Union[str, Sequence[str], None] = "b5ca55d25e55"
+down_revision: Union[str, Sequence[str], None] = "a9e4c7d2b815"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

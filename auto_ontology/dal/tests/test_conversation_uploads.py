@@ -44,7 +44,7 @@ from sqlalchemy import Table, func, select  # noqa: E402
 
 from auto_ontology.dal import conversation_uploads as dal  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -392,6 +392,54 @@ def test_a_build_taken_over_while_it_ran_writes_nothing_more(scope: str) -> None
     assert dal.fail_build(first, error="late") is None
     assert dal.heartbeat_build(second)
     assert dal.finish_build(second)["status"] == "ready"
+
+
+def test_only_the_build_holding_the_claim_holds_the_build(scope: str) -> None:
+    _waiting(scope)
+    first = _claim()
+    assert _holds(first)
+
+    second = _claim_after(_lapse(first))
+
+    assert not _holds(first)
+    assert _holds(second)
+    dal.finish_build(second)
+    assert not _holds(second)
+
+
+def _holds(upload: dict[str, Any]) -> bool:
+    with write_transaction():
+        return dal.holds_build(upload)
+
+
+def test_whether_a_build_holds_its_claim_is_asked_inside_a_transaction(
+    scope: str,
+) -> None:
+    _waiting(scope)
+
+    with pytest.raises(RuntimeError, match="write_transaction"):
+        dal.holds_build(_claim())
+
+
+def _claim_after(lapsed: dict) -> dict:
+    claimed = _claim()
+    assert claimed["id"] == lapsed["id"]
+    return claimed
+
+
+def test_a_claim_held_in_a_transaction_cannot_be_taken_until_it_ends(
+    scope: str,
+) -> None:
+    upload = _waiting(scope, age=1)
+    building = _lapse(_claim())
+    assert building["id"] == upload["id"]
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        with write_transaction():
+            assert dal.holds_build(building)
+            taken = other.submit(dal.claim_next_build).result(timeout=10)
+            assert taken is None or taken["id"] != upload["id"]
+        assert other.submit(_claim).result(timeout=10)["id"] == upload["id"]
 
 
 def test_a_build_whose_row_was_held_for_delete_writes_nothing(scope: str) -> None:

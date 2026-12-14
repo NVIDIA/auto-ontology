@@ -5,7 +5,7 @@
 """record where a conversation upload came from
 
 Revision ID: 562c6f1781fa
-Revises: 505ce7e7c645
+Revises: 11f763710fd3
 Create Date: 2026-12-10 18:25:36.330154
 
 """
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "562c6f1781fa"
-down_revision: Union[str, Sequence[str], None] = "505ce7e7c645"
+down_revision: Union[str, Sequence[str], None] = "11f763710fd3"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
