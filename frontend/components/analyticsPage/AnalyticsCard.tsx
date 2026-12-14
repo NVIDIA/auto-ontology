@@ -5,7 +5,6 @@
 import { Icon, IconName } from '@/common/icons';
 import { UserAvatar } from '@/common/UserAvatar';
 import { SqlCodeCard } from '@/common/SqlCodeCard';
-import { CARD_SURFACE } from '@/components/dataPage/CatalogListParts';
 import { initials } from '@/lib/initials';
 import type { ConversationAnalytics } from '@/types/analytics';
 
@@ -17,7 +16,7 @@ import type { ConversationAnalytics } from '@/types/analytics';
 export const AnalyticsCard = ({ row }: { row: ConversationAnalytics }) => {
 	const person = row.user.name || row.user.email;
 	return (
-		<li className={`${CARD_SURFACE} p-5`}>
+		<li className="rounded-lg border border-divider bg-surface-default p-5">
 			<div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.ChartLine} className="h-6 w-6 shrink-0 text-body" />
