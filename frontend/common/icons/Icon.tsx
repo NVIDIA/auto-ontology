@@ -51,6 +51,7 @@ import FileSvg from './svg/file.svg';
 import CodeBracketSvg from './svg/code-bracket.svg';
 import ExclamationSvg from './svg/exclamation.svg';
 import AliasSvg from './svg/alias.svg';
+import BiElementsSvg from './svg/bi-elements.svg';
 import DataObjectsSvg from './svg/data-objects.svg';
 import LightningSvg from './svg/lightning.svg';
 import DiscoverySvg from './svg/discovery.svg';
@@ -175,6 +176,7 @@ export enum IconName {
 	CodeBracket = 'code-bracket',
 	Alias = 'alias',
 	Exclamation = 'exclamation',
+	BiElements = 'bi-elements',
 	DataObjects = 'data-objects',
 	Lightning = 'lightning',
 	Discovery = 'discovery',
@@ -316,6 +318,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.CodeBracket]: CodeBracketSvg,
 	[IconName.Alias]: AliasSvg,
 	[IconName.Exclamation]: ExclamationSvg,
+	[IconName.BiElements]: BiElementsSvg,
 	[IconName.DataObjects]: DataObjectsSvg,
 	[IconName.Lightning]: LightningSvg,
 	[IconName.Discovery]: DiscoverySvg,

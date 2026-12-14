@@ -95,7 +95,7 @@ export const TermBody = ({ item }: { item: GlobalSearchItem }) => {
 			<TagsCard tags={detail?.tags ?? []} loading={loading} />
 			<ChipsCard
 				loading={loading}
-				icon={IconName.DataObjects}
+				icon={IconName.BiElements}
 				title="Entities"
 				chips={(detail?.tables ?? []).map((table) => ({
 					id: table.id,
@@ -163,7 +163,7 @@ export const AttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 			/>
 			<InfoCard
 				loading={links.isLoading}
-				icon={IconName.DataObjects}
+				icon={IconName.BiElements}
 				title="Entities"
 				rows={[
 					{
