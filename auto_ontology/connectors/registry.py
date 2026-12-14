@@ -113,33 +113,121 @@ def _redact_query_and_fragment(text: str) -> str:
     return base + question + _redact_query(query) + hash_sep + fragment
 
 
+def _first_authority_delimiter(text: str) -> int:
+    """Return the index of the first ``/``, ``?``, or ``#`` in *text*, or ``len(text)``."""
+    return min(
+        (i for ch in "/?#" if (i := text.find(ch)) != -1),
+        default=len(text),
+    )
+
+
+def _split_authority_prefix(connection_string: str) -> tuple[str, str] | None:
+    """Split a URL with an authority into ``(prefix, rest)``, or ``None``.
+
+    Recognizes both explicit schemes (``scheme://...``) and scheme-relative
+    URLs (``//...``), tolerating leading whitespace the same way ``urlparse``
+    does. Returns ``None`` when no authority prefix is present or when the
+    authority is empty (e.g. ``sqlite:///...`` or ``///...``).
+    """
+    start = len(connection_string) - len(connection_string.lstrip())
+    if connection_string.startswith("//", start):
+        prefix = connection_string[: start + 2]
+        rest = connection_string[start + 2 :]
+    else:
+        scheme_sep = connection_string.find("://", start)
+        if scheme_sep == -1 or any(
+            ch in connection_string[start:scheme_sep] for ch in "/?#"
+        ):
+            return None
+        prefix = connection_string[: scheme_sep + 3]
+        rest = connection_string[scheme_sep + 3 :]
+
+    if rest.startswith("/"):
+        return None
+    return prefix, rest
+
+
+def _is_ipv6_hostport(text: str) -> bool:
+    """Return True if *text* is a bracketed IPv6 literal with an optional port."""
+    if not text.startswith("["):
+        return False
+    close = text.find("]")
+    if close == -1:
+        return False
+    tail = text[close + 1 :]
+    return tail == "" or (tail.startswith(":") and tail[1:].isdigit())
+
+
+def _authority_looks_passwordless(authority: str) -> bool:
+    """Return True if *authority* has ``:`` only in a port or IPv6 literal."""
+    if _is_ipv6_hostport(authority):
+        return True
+    user_part, sep, host_part = authority.partition("@")
+    if not sep or ":" in user_part or "@" in host_part:
+        return False
+    if _is_ipv6_hostport(host_part):
+        return True
+    _, colon, port = host_part.rpartition(":")
+    return bool(colon) and port.isdigit()
+
+
+def _has_query_continuation(after: str) -> bool:
+    """Return True if *after* contains ``&key=value`` before any ``?`` or ``#``."""
+    end = min(
+        (i for ch in "?#" if (i := after.find(ch)) != -1),
+        default=len(after),
+    )
+    return any("=" in segment for segment in after[:end].split("&")[1:])
+
+
 def _find_userinfo_separator(rest: str) -> int:
     """Return the index of the ``@`` separating userinfo from host, or ``-1``.
 
     Scans ``@`` positions from right to left so passwords containing unencoded
     ``/``, ``?``, ``#``, or ``@`` stay inside the userinfo span, while an ``@``
-    inside a trailing ``?query`` value (such as an email address) is skipped.
+    inside a trailing ``?query`` value (such as an email address, even when
+    followed by ``/``) is skipped. An ``@`` within the strict authority (before
+    the first ``/``, ``?``, or ``#``) is always accepted even if the host is
+    malformed (e.g. contains ``&``), and a malformed host after an unencoded
+    password delimiter falls back conservatively rather than disabling masking.
     """
+    first_delim = _first_authority_delimiter(rest)
+    authority = rest[:first_delim]
+    first_colon = authority.find(":")
+    if first_colon == -1:
+        return -1
+
+    passwordless_authority = _authority_looks_passwordless(authority)
     end = len(rest)
+    fallback_at = -1
     while True:
-        at = rest.rfind("@", 0, end)
+        at = rest.rfind("@", first_colon + 1, end)
         if at == -1:
-            return -1
+            return fallback_at
+
+        if at < first_delim:
+            return at
 
         after = rest[at + 1 :]
-        host_end = min(
-            (i for ch in "/?#" if (i := after.find(ch)) != -1),
-            default=len(after),
-        )
-        hostport = after[:host_end]
-        if any(ch in hostport for ch in "&= \t\r\n"):
+        query_continues = _has_query_continuation(after)
+        q = rest.rfind("?", 0, at)
+        if q != -1 and query_continues:
             end = at
             continue
 
-        q = rest.rfind("?", 0, at)
-        if q != -1 and "=" in rest[q + 1 : at] and "/" not in after:
-            before_q = rest[:q]
-            if "@" in before_q or ":" not in before_q:
+        host_end = _first_authority_delimiter(after)
+        hostport = after[:host_end]
+        if (q != -1 or "#" in rest[:at]) and any(ch in hostport for ch in "&= \t\r\n"):
+            if query_continues or ("/" not in after and "?" not in after):
+                if fallback_at == -1 and not query_continues:
+                    fallback_at = at
+                end = at
+                continue
+
+        if q != -1 and "=" in rest[q + 1 : at]:
+            if passwordless_authority or (
+                "/" not in after and "?" not in after and "@" in rest[first_colon:q]
+            ):
                 end = at
                 continue
 
@@ -152,10 +240,10 @@ def redact_connection_string(connection_string: str) -> str:
     Connection strings carry a PAT (or, with per-user auth, a caller's exchanged
     Databricks token), so the raw value must never reach the logs or the UI.
 
-    Userinfo is masked by position (between ``://`` and the ``@`` preceding the
-    host) rather than via ``urlparse(...).password`` so passwords containing
-    unencoded URL delimiters (``/``, ``?``, ``#``, ``@``) or characters rejected
-    by ``urlparse`` are still redacted without raising.
+    Userinfo is masked by position (between ``://`` or scheme-relative ``//``
+    and the ``@`` preceding the host) rather than via ``urlparse(...).password``
+    so passwords containing unencoded URL delimiters (``/``, ``?``, ``#``, ``@``)
+    or characters rejected by ``urlparse`` are still redacted without raising.
 
     An uploaded Kyuubi truststore is also collapsed: it is base64 keystore bytes
     and runs to hundreds of kilobytes, which would otherwise be emitted verbatim
@@ -163,15 +251,11 @@ def redact_connection_string(connection_string: str) -> str:
     than the password slot — a BigQuery service-account key, a Snowflake private
     key and its passphrase, a Kyuubi truststore password — are masked by name.
     """
-    scheme_sep = connection_string.find("://")
-    if scheme_sep == -1:
+    split = _split_authority_prefix(connection_string)
+    if split is None:
         return _redact_query_and_fragment(connection_string)
 
-    prefix = connection_string[: scheme_sep + 3]
-    rest = connection_string[scheme_sep + 3 :]
-    if rest.startswith("/"):
-        return prefix + _redact_query_and_fragment(rest)
-
+    prefix, rest = split
     at = _find_userinfo_separator(rest)
     if at == -1:
         return prefix + _redact_query_and_fragment(rest)
@@ -179,9 +263,9 @@ def redact_connection_string(connection_string: str) -> str:
     userinfo = rest[:at]
     host_and_tail = rest[at + 1 :]
     username, colon, password = userinfo.partition(":")
-    if colon and password:
-        userinfo = f"{username}:***"
-    return f"{prefix}{userinfo}@{_redact_query_and_fragment(host_and_tail)}"
+    if not (colon and password):
+        return prefix + _redact_query_and_fragment(rest)
+    return f"{prefix}{username}:***@{_redact_query_and_fragment(host_and_tail)}"
 
 
 def schema_filter(connection: Mapping[str, Any]) -> list[str] | None:
