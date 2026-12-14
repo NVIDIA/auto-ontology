@@ -91,10 +91,14 @@ class _FakeEngine:
     def __init__(self) -> None:
         self.driver = _DriverConnection()
         self.begin_calls = 0
+        self.disposed = False
 
     def begin(self) -> contextlib.AbstractContextManager[Any]:
         self.begin_calls += 1
         return contextlib.nullcontext(_SQLAlchemyConnection(self.driver))
+
+    def dispose(self) -> None:
+        self.disposed = True
 
 
 @pytest.fixture
@@ -260,6 +264,40 @@ def test_overlong_promoted_metadata_fails_before_copy(
         vdb.write_to_index([record])
 
 
+def test_non_finite_metadata_fails_before_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vdb = PostgresVDB(connection_string="postgresql://unused")
+    monkeypatch.setattr(vdb, "_get_store", _unexpected)
+    record = _record("bad")
+    record["metadata"]["score"] = math.nan
+
+    with pytest.raises(ValueError, match="not JSON-safe"):
+        vdb.write_to_index([record])
+
+
+def test_nul_in_text_fails_before_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vdb = PostgresVDB(connection_string="postgresql://unused")
+    monkeypatch.setattr(vdb, "_get_store", _unexpected)
+
+    with pytest.raises(ValueError, match="NUL in text"):
+        vdb.write_to_index([_record("bad", text="bad\x00text")])
+
+
+def test_nul_in_metadata_fails_before_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vdb = PostgresVDB(connection_string="postgresql://unused")
+    monkeypatch.setattr(vdb, "_get_store", _unexpected)
+    record = _record("bad")
+    record["metadata"]["description"] = "bad\x00value"
+
+    with pytest.raises(ValueError, match="NUL in metadata"):
+        vdb.write_to_index([record])
+
+
 def test_copy_column_names_include_promoted_metadata_columns() -> None:
     assert _COPY_COLUMN_NAMES == (
         "langchain_id",
@@ -298,9 +336,11 @@ def test_write_path_uses_dedicated_sqlalchemy_engine(
 def test_write_engine_is_cached_per_normalized_connection_string(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    postgres._write_engine_for_url.cache_clear()
+    postgres.dispose_write_engines()
     monkeypatch.delenv("AUTO_ONTOLOGY_VDB_WRITE_POOL_SIZE", raising=False)
     monkeypatch.delenv("AUTO_ONTOLOGY_VDB_WRITE_MAX_OVERFLOW", raising=False)
+    monkeypatch.delenv("AUTO_ONTOLOGY_VDB_WRITE_POOL_TIMEOUT", raising=False)
+    monkeypatch.delenv("AUTO_ONTOLOGY_VDB_WRITE_CONNECT_TIMEOUT", raising=False)
     created: list[tuple[str, dict[str, Any]]] = []
 
     def create(url: str, **kwargs: Any) -> _FakeEngine:
@@ -319,8 +359,31 @@ def test_write_engine_is_cached_per_normalized_connection_string(
             "postgresql+psycopg://db-a/ontology",
             "postgresql+psycopg://db-b/ontology",
         ]
-        assert created[0][1]["pool_size"] == 2
+        assert created[0][1]["pool_size"] == 5
         assert created[0][1]["max_overflow"] == 0
+        assert created[0][1]["pool_timeout"] == 30
         assert created[0][1]["connect_args"] == {"connect_timeout": 3}
     finally:
-        postgres._write_engine_for_url.cache_clear()
+        postgres.dispose_write_engines()
+
+
+def test_dispose_write_engines_disposes_cached_engines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[_FakeEngine] = []
+
+    def create(url: str, **kwargs: Any) -> _FakeEngine:
+        engine = _FakeEngine()
+        created.append(engine)
+        return engine
+
+    monkeypatch.setattr(postgres, "create_engine", create)
+    postgres.dispose_write_engines()
+    try:
+        postgres._write_engine_for("postgresql://db-a/ontology")
+        postgres.dispose_write_engines()
+
+        assert all(engine.disposed for engine in created)
+        assert not postgres._WRITE_ENGINES
+    finally:
+        postgres.dispose_write_engines()

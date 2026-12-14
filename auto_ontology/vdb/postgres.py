@@ -13,6 +13,7 @@ Writes are converted to COPY rows; reads still go through
 from __future__ import annotations
 
 import asyncio
+import atexit
 import functools
 import json
 import logging
@@ -34,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 _DATABASE_METADATA_COLUMN = "database_name"
 _LABEL_METADATA_COLUMN = "label"
+_PROMOTED_METADATA_LENGTH = 100
 #: ``PGVectorStore``'s default, which ``_get_store`` does not override.
 _CONTENT_COLUMN = "content"
 
@@ -138,6 +140,7 @@ def _build_copy_rows(
         database_name = doc_metadata.pop(_DATABASE_METADATA_COLUMN, None)
         label = doc_metadata.pop(_LABEL_METADATA_COLUMN, None)
         record_id_label = doc_metadata.get("id")
+        _reject_nul(str(text or ""), record_id_label, "text")
         for position, value in enumerate(embedding):
             try:
                 number = float(value)
@@ -155,11 +158,14 @@ def _build_copy_rows(
             (_DATABASE_METADATA_COLUMN, database_name),
             (_LABEL_METADATA_COLUMN, label),
         ):
-            if field_value is not None and len(str(field_value)) > 100:
-                raise ValueError(
-                    f"record id {record_id_label!r} has {field_name} longer than "
-                    "100 characters"
-                )
+            if field_value is not None:
+                value_text = str(field_value)
+                _reject_nul(value_text, record_id_label, field_name)
+                if len(value_text) > _PROMOTED_METADATA_LENGTH:
+                    raise ValueError(
+                        f"record id {record_id_label!r} has {field_name} longer "
+                        f"than {_PROMOTED_METADATA_LENGTH} characters"
+                    )
 
         row_id = _row_id(doc_metadata) if upsert else None
         if upsert and row_id is None:
@@ -173,7 +179,7 @@ def _build_copy_rows(
                 embedding,
                 database_name,
                 label,
-                json.dumps(doc_metadata, default=str),
+                _metadata_json(doc_metadata, record_id_label),
             )
         )
 
@@ -186,6 +192,23 @@ def _dedupe_copy_rows(rows: list[_CopyRow]) -> tuple[list[_CopyRow], int]:
     for row in rows:
         deduped[row[0]] = row
     return list(deduped.values()), len(rows) - len(deduped)
+
+
+def _reject_nul(value: str, record_id: Any, field: str) -> None:
+    if "\x00" in value:
+        raise ValueError(f"record id {record_id!r} has NUL in {field}")
+
+
+def _metadata_json(metadata: dict[str, Any], record_id: Any) -> str:
+    try:
+        payload = json.dumps(metadata, default=str, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"record id {record_id!r} has metadata that is not JSON-safe"
+        ) from exc
+    if "\\u0000" in payload:
+        raise ValueError(f"record id {record_id!r} has NUL in metadata")
+    return payload
 
 
 def _copy_rows(
@@ -232,17 +255,42 @@ def _to_sync_url(url: str) -> str:
     return url
 
 
+_WRITE_ENGINES: list[Engine] = []
+_WRITE_ENGINES_LOCK = threading.Lock()
+
+
 @functools.cache
 def _write_engine_for_url(sync_url: str) -> Engine:
     """A process-wide bounded COPY pool for one normalized database URL."""
-    return create_engine(
+    engine = create_engine(
         sync_url,
-        pool_size=int(os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_POOL_SIZE", "2")),
+        pool_size=int(os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_POOL_SIZE", "5")),
         max_overflow=int(os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_MAX_OVERFLOW", "0")),
+        pool_timeout=int(os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_POOL_TIMEOUT", "30")),
         pool_pre_ping=True,
         pool_recycle=1800,
-        connect_args={"connect_timeout": 3},
+        connect_args={
+            "connect_timeout": int(
+                os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_CONNECT_TIMEOUT", "3")
+            )
+        },
     )
+    with _WRITE_ENGINES_LOCK:
+        _WRITE_ENGINES.append(engine)
+    return engine
+
+
+def dispose_write_engines() -> None:
+    """Dispose every cached COPY engine and clear the URL cache."""
+    with _WRITE_ENGINES_LOCK:
+        engines = list(_WRITE_ENGINES)
+        _WRITE_ENGINES.clear()
+    _write_engine_for_url.cache_clear()
+    for engine in engines:
+        engine.dispose()
+
+
+atexit.register(dispose_write_engines)
 
 
 def _write_engine_for(connection_string: str) -> Engine:
@@ -437,8 +485,16 @@ class PostgresVDB:
                 vector_size=self.vector_size,
                 schema_name=self.schema_name,
                 metadata_columns=[
-                    Column(_DATABASE_METADATA_COLUMN, "VARCHAR(100)", nullable=True),
-                    Column(_LABEL_METADATA_COLUMN, "VARCHAR(100)", nullable=True),
+                    Column(
+                        _DATABASE_METADATA_COLUMN,
+                        f"VARCHAR({_PROMOTED_METADATA_LENGTH})",
+                        nullable=True,
+                    ),
+                    Column(
+                        _LABEL_METADATA_COLUMN,
+                        f"VARCHAR({_PROMOTED_METADATA_LENGTH})",
+                        nullable=True,
+                    ),
                 ],
             )
             self._create_vector_index()
