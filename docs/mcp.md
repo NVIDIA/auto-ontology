@@ -252,18 +252,23 @@ empty results.
   `replace=true`, which can delete omitted semantic terms, column attributes,
   SQL attributes, and custom analyses in the imported databases (a term is
   deleted when all of its tables are collectively in the databases named by the
-  YAML, even across multiple named databases). Pass `replace=false` to skip
-  scoped deletions of omitted semantics; note that for any term included in the
-  YAML, an existing term–table link omitted from `represents` is still removed
-  (and the term disappears from glossary reads if that was its only table).
+  YAML, even across multiple named databases). An omitted column attribute whose
+  owning table (`table_id`) is in an imported database is deleted even if it
+  also links to columns in databases outside the import, and that deletion
+  cascades to remove those external column links too. Pass `replace=false` to
+  skip these scoped deletions of omitted semantics; note that for any term
+  included in the YAML, an existing term–table link omitted from `represents` is
+  still removed (and the term disappears from glossary reads if that was its
+  only table).
 - **MCP read & discovery tools (backed by the imported semantic layer)**:
   `search_terms`, `get_term`, `get_term_columns`, `get_term_sql_attributes`,
   `get_sql_attribute`, `describe_table`, and `check_readiness`. Note that with
   imported terms and a catalog, `check_readiness` can report `ready=true`
   without checking reasoning-model availability — that verdict reflects only the
   catalog/glossary/connection checks the signed-in account was permitted to
-  perform (any `403` probe lands in `unverified`), not that `ask_question` will
-  succeed.
+  perform (a `403` from the connections or databases probe lands in
+  `unverified`, whereas a `403` from the semantic-compilation status probe adds
+  a blocker and sets `ready=false`), not that `ask_question` will succeed.
 
 ### What requires a Reasoning Model
 
