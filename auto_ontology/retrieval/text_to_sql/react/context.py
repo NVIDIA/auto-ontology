@@ -212,10 +212,16 @@ class ToolContext:
     ``note_within_cutoff`` is whether a note was shown while the cutoff held:
     one shown before it was stated may carry later turns, and ``note`` names
     no turn the check could place.
+
+    ``database_chosen`` is whether the request named ``database_name``, rather
+    than the episode defaulting to the one connected database. Only a chosen
+    database scopes conversation memory: memories are filed under databases
+    that need no connection, and a default would hide every one of them.
     """
 
     connectors: list[SQLDatabase]
     database_name: str | None = None
+    database_chosen: bool = True
     numeric_type_alignment: bool = False
     calculation_answers: bool = True
     information_answers: bool = False
@@ -281,6 +287,11 @@ class ToolContext:
     cutoff_admits_nothing: str = ""
     cutoff_refused: tuple[str, ...] = ()
     note_within_cutoff: bool = False
+
+    @property
+    def memory_scope(self) -> str | None:
+        """The memory conversation tools read: the chosen database, else every one."""
+        return self.database_name if self.database_chosen else None
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

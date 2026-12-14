@@ -856,6 +856,17 @@ def test_no_database_searches_every_memory(
     assert unselected.conversation_retrieved is True
 
 
+def test_a_database_the_episode_defaulted_to_still_searches_every_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _found(monkeypatch, FakeHits())
+
+    defaulted = ToolContext(connectors=[], database_name="shop", database_chosen=False)
+    conversation(defaulted, "rate limit")
+
+    assert calls == [{"query": "rate limit", "database_name": None, "cutoff": None}]
+
+
 def test_a_search_across_memories_shows_and_cites_qualified_transcripts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -190,7 +190,7 @@ def _cutoff_dates(
     was not the one that set it.
     """
     if not ctx.recorded_dates_read and not ctx.recorded_anchors:
-        ctx.recorded_anchors = turn_anchors(ctx.database_name)
+        ctx.recorded_anchors = turn_anchors(ctx.memory_scope)
         ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
     ctx.recorded_dates_read = True
     return ctx.recorded_anchors, ctx.recorded_bounds
@@ -273,12 +273,12 @@ def conversation(ctx: ToolContext, query: str) -> str:
         return "Error: say what to look for. A conversation search needs a query."
 
     if ctx.recorded_cutoff is None:
-        hits = search_semantic(query, database_name=ctx.database_name, cutoff=None)
+        hits = search_semantic(query, database_name=ctx.memory_scope, cutoff=None)
     else:
         anchors, bounds = _cutoff_dates(ctx)
         hits = search_semantic(
             query,
-            database_name=ctx.database_name,
+            database_name=ctx.memory_scope,
             cutoff=ctx.recorded_cutoff,
             bounds=bounds,
         )
@@ -289,7 +289,7 @@ def conversation(ctx: ToolContext, query: str) -> str:
     if not hits.note and not hits.turns:
         where = (
             "this database's past conversations"
-            if ctx.database_name
+            if ctx.memory_scope
             else "any past conversation"
         )
         nothing = (
@@ -372,7 +372,7 @@ def _remember(
         # without being read. A note the room cut short still counts as read,
         # because what the model has of it is the opening of real prose and
         # not a heading that stands for prose it was never given.
-        reference = Reference(NOTE, ctx.database_name or "", "")
+        reference = Reference(NOTE, ctx.memory_scope or "", "")
         ctx.shown.add(reference)
         ctx.received.add(reference)
         ctx.noted |= _noted(hits, note)
@@ -538,7 +538,7 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
             f"{outside}, so it is not evidence here."
         )
     reference = Reference(TURNS, str(conversation), str(index))
-    excerpt = resolve(reference, ctx.database_name)
+    excerpt = resolve(reference, ctx.memory_scope)
     if excerpt is None:
         return (
             f"No turn {index} in {str(conversation)[:_LINE_CHARS]!r}. The "
@@ -576,7 +576,7 @@ def _cited_reference(ctx: ToolContext, text: str) -> Reference | None:
     """
     text = (text or "").strip()
     if text.lower() == NOTE_CITATION:
-        return Reference(NOTE, ctx.database_name or "", "")
+        return Reference(NOTE, ctx.memory_scope or "", "")
     source, separator, number = text.rpartition(_CITATION_SEPARATOR)
     if not separator or not source:
         return None

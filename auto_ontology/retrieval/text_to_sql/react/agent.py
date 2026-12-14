@@ -104,6 +104,7 @@ class ReactSQLAgent(BaseAgent):
         ctx = ToolContext(
             connectors=list(state.get("connectors") or []),
             database_name=path_state.get("target_db"),
+            database_chosen=path_state.get("target_db_chosen", True),
             numeric_type_alignment=bool(state.get("numeric_type_alignment")),
             calculation_answers=sources["calculation"],
             information_answers=sources["information"],
