@@ -41,9 +41,9 @@ class ImportEmbedBuffer:
     # committed. The flush writes only those whose (id, database) has no vector,
     # so a retry repairs an import whose embed failed after it committed (#970).
     backfill_rows: list[dict[str, Any]] = field(default_factory=list)
-    # The same for the data collection: matched tables by database, and the
-    # rows built for them (with all their columns) from the stored catalog.
-    matched_table_ids: dict[str, list[str]] = field(default_factory=dict)
+    # The same for the data collection: the matched tables, and the rows built
+    # for them (with all their columns) from the stored catalog.
+    matched_table_ids: list[str] = field(default_factory=list)
     data_backfill_rows: list[dict[str, Any]] = field(default_factory=list)
     backfill_failed: bool = False
 
@@ -353,7 +353,11 @@ def _backfill(vdb: Any, rows: list[dict[str, Any]]) -> int:
     backfill = _missing_rows(vdb, rows)
     if not backfill:
         return 0
-    embedded = embed_rows(backfill, get_embed_params(), what="backfilled")
+    params = get_embed_params()
+    # A row without the stamp counts as current, so an unstamped repair would
+    # hide a later model switch from catalog sync.
+    stamp_embed_model(backfill, params)
+    embedded = embed_rows(backfill, params, what="backfilled")
     # The check above holds no lock, and the store appends: an overlapping
     # import or edit may have written the same placement since. Clearing it
     # first keeps that from leaving two vectors; normally it deletes nothing.

@@ -1722,9 +1722,7 @@ def _import_catalog(
                             }
                         )
                     if not tbl_created:
-                        embed_buffer.matched_table_ids.setdefault(
-                            schema_db_name, []
-                        ).append(live_table_id)
+                        embed_buffer.matched_table_ids.append(live_table_id)
                     if tbl_created:
                         embed_buffer.data_rows.append(
                             build_table_data_row(
@@ -2302,18 +2300,33 @@ def _queue_data_backfill_rows(embed_buffer: ImportEmbedBuffer) -> None:
     """Build data-collection rows for the matched tables and their columns.
 
     The same repair as :func:`_queue_backfill_rows`, for table and column
-    search: built from the stored catalog, one database at a time, and written
-    by the flush only where ``(id, database)`` has no vector.
+    search: built from the stored catalog and written by the flush only where
+    ``(id, database)`` has no vector. Each row is labelled with the database
+    the catalog stores it under, not the name the document gave its schema.
     """
-    for database_name, table_ids in sorted(embed_buffer.matched_table_ids.items()):
-        for start in range(0, len(table_ids), _ID_BATCH):
-            tables_df, columns_df, _ = fetch_tables_and_columns_by_node_ids(
-                table_ids[start : start + _ID_BATCH]
-            )
-            if tables_df.empty and columns_df.empty:
-                continue
+    table_ids = embed_buffer.matched_table_ids
+    for start in range(0, len(table_ids), _ID_BATCH):
+        tables_df, columns_df, _ = fetch_tables_and_columns_by_node_ids(
+            table_ids[start : start + _ID_BATCH]
+        )
+
+        def in_database(frame: Any, name: str) -> Any:
+            if frame.empty:
+                return frame
+            return frame[frame["database_name"] == name]
+
+        names = {
+            name
+            for frame in (tables_df, columns_df)
+            if not frame.empty
+            for name in frame["database_name"]
+        }
+        for database_name in sorted(names):
             rows = CatalogEmbeddingRowsOp(database_name=database_name).process(
-                (tables_df, columns_df)
+                (
+                    in_database(tables_df, database_name),
+                    in_database(columns_df, database_name),
+                )
             )
             embed_buffer.data_backfill_rows.extend(rows.to_dict(orient="records"))
 

@@ -1345,7 +1345,7 @@ def test_an_identical_import_queues_its_matched_rows_for_backfill(
 
 
 def test_an_identical_import_queues_its_matched_tables_for_backfill(
-    world, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Table and column search get the same repair, from the stored catalog."""
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
@@ -1371,7 +1371,30 @@ def test_an_identical_import_queues_its_matched_tables_for_backfill(
         assert (node_id, world.prefix) in backfill
 
 
-def test_committed_rows_are_read_in_batches(world, monkeypatch) -> None:
+def test_matched_tables_are_labelled_with_their_stored_database(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not with whatever name the document gave the schema's database."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    monkeypatch.setattr(mi, "embeddings_configured", lambda: True)
+    document = _document(world)
+    for db in document.data_layer.databases:
+        for schema in db.schemas:
+            schema.database_name = "an-alias"
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(document, replace=True, embed_buffer=buffer)
+
+    assert buffer.data_backfill_rows
+    assert {row["metadata"]["database_name"] for row in buffer.data_backfill_rows} == {
+        world.prefix
+    }
+
+
+def test_committed_rows_are_read_in_batches(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Each id is a bind parameter; one read of every id fails past 65,535."""
     ids = [world.term, world.attribute]
     whole = mi._committed_semantic_rows(ids)
@@ -1381,7 +1404,7 @@ def test_committed_rows_are_read_in_batches(world, monkeypatch) -> None:
     assert mi._committed_semantic_rows(ids) == whole
 
 
-def test_committed_rows_for_more_ids_than_postgres_binds(world) -> None:
+def test_committed_rows_for_more_ids_than_postgres_binds(world: World) -> None:
     ids = [world.term, *(f"absent-{i}" for i in range(70_000))]
 
     rows, built = mi._committed_semantic_rows(ids)

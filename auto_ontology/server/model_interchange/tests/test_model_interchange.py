@@ -13,6 +13,8 @@ reads."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import io
 import zipfile
 from contextlib import contextmanager
@@ -914,7 +916,9 @@ def test_flush_embeds_then_replaces_vectors(monkeypatch: pytest.MonkeyPatch) -> 
             return 1
 
     monkeypatch.setattr(embed, "resolve", lambda *_: "key")
-    monkeypatch.setattr(embed, "get_embed_params", lambda: None)
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
     monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
     monkeypatch.setattr(
         embed,
@@ -949,7 +953,9 @@ def test_a_failed_embed_keeps_the_old_vectors(monkeypatch: pytest.MonkeyPatch) -
         raise RuntimeError("embedding endpoint down")
 
     monkeypatch.setattr(embed, "resolve", lambda *_: "key")
-    monkeypatch.setattr(embed, "get_embed_params", lambda: None)
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
     monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
     monkeypatch.setattr(embed, "embed_rows", failing_embed)
     buffer = embed.ImportEmbedBuffer(
@@ -982,7 +988,9 @@ def _backfill_flush(
             return 1
 
     monkeypatch.setattr(embed, "resolve", lambda *_: "key")
-    monkeypatch.setattr(embed, "get_embed_params", lambda: None)
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
     monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
     monkeypatch.setattr(
         embed,
@@ -1052,7 +1060,9 @@ def test_matched_tables_are_repaired_in_the_data_collection(
         return FakeVDB
 
     monkeypatch.setattr(embed, "resolve", lambda *_: "key")
-    monkeypatch.setattr(embed, "get_embed_params", lambda: None)
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
     monkeypatch.setattr(embed, "get_semantic_vdb", fake_vdb("semantic", set()))
     monkeypatch.setattr(embed, "get_data_vdb", fake_vdb("data", {("t1", "a")}))
     monkeypatch.setattr(embed, "embed_rows", lambda rows, params, what: rows)
@@ -1071,6 +1081,8 @@ def test_matched_tables_are_repaired_in_the_data_collection(
     result = embed.flush_import_embeddings(buffer)
 
     assert writes == [("data", [("c1", "a")])]
+    # Stamped like any catalog writer's rows, so a model switch is still seen.
+    assert buffer.data_backfill_rows[1]["metadata"]["embed_model"] == "m"
     assert result["data_rows"] == 1
     assert result["semantic_rows"] == 0
     assert result["backfilled"] == 1
@@ -1096,7 +1108,9 @@ def test_a_failed_backfill_does_not_cost_the_import_its_own_rows(
         return rows
 
     monkeypatch.setattr(embed, "resolve", lambda *_: "key")
-    monkeypatch.setattr(embed, "get_embed_params", lambda: None)
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
     monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
     monkeypatch.setattr(embed, "embed_rows", embed_or_fail)
     monkeypatch.setattr(
