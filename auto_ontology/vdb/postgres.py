@@ -14,11 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import atexit
-import functools
 import json
 import logging
 import math
 import os
+import re
 import threading
 import time
 import uuid
@@ -206,9 +206,12 @@ def _metadata_json(metadata: dict[str, Any], record_id: Any) -> str:
         raise ValueError(
             f"record id {record_id!r} has metadata that is not JSON-safe"
         ) from exc
-    if "\\u0000" in payload:
+    if _NUL_ESCAPE.search(payload):
         raise ValueError(f"record id {record_id!r} has NUL in metadata")
     return payload
+
+
+_NUL_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")
 
 
 def _copy_rows(
@@ -255,37 +258,41 @@ def _to_sync_url(url: str) -> str:
     return url
 
 
-_WRITE_ENGINES: list[Engine] = []
+_WRITE_ENGINES: dict[str, Engine] = {}
 _WRITE_ENGINES_LOCK = threading.Lock()
 
 
-@functools.cache
 def _write_engine_for_url(sync_url: str) -> Engine:
     """A process-wide bounded COPY pool for one normalized database URL."""
-    engine = create_engine(
-        sync_url,
-        pool_size=int(os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_POOL_SIZE", "5")),
-        max_overflow=int(os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_MAX_OVERFLOW", "0")),
-        pool_timeout=int(os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_POOL_TIMEOUT", "30")),
-        pool_pre_ping=True,
-        pool_recycle=1800,
-        connect_args={
-            "connect_timeout": int(
-                os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_CONNECT_TIMEOUT", "3")
-            )
-        },
-    )
     with _WRITE_ENGINES_LOCK:
-        _WRITE_ENGINES.append(engine)
+        engine = _WRITE_ENGINES.get(sync_url)
+        if engine is None:
+            engine = create_engine(
+                sync_url,
+                pool_size=int(os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_POOL_SIZE", "5")),
+                max_overflow=int(
+                    os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_MAX_OVERFLOW", "0")
+                ),
+                pool_timeout=int(
+                    os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_POOL_TIMEOUT", "30")
+                ),
+                pool_pre_ping=True,
+                pool_recycle=1800,
+                connect_args={
+                    "connect_timeout": int(
+                        os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_CONNECT_TIMEOUT", "3")
+                    )
+                },
+            )
+            _WRITE_ENGINES[sync_url] = engine
     return engine
 
 
 def dispose_write_engines() -> None:
     """Dispose every cached COPY engine and clear the URL cache."""
     with _WRITE_ENGINES_LOCK:
-        engines = list(_WRITE_ENGINES)
+        engines = list(_WRITE_ENGINES.values())
         _WRITE_ENGINES.clear()
-    _write_engine_for_url.cache_clear()
     for engine in engines:
         engine.dispose()
 
