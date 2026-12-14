@@ -85,6 +85,9 @@ _FORBIDDEN_FUNCTIONS = frozenset(
 )
 _FORBIDDEN_FUNCTION_PREFIXES = ("pg_", "dblink", "lo_")
 _ALLOWED_PG_FUNCTIONS = frozenset({"pg_typeof", "pg_column_size", "pg_size_pretty"})
+_SQL_SERVER_PASS_THROUGH_FUNCTIONS = frozenset(
+    {"openquery", "openrowset", "opendatasource"}
+)
 
 
 class CatalogNames(Protocol):
@@ -394,7 +397,15 @@ def catalog_scope_problems(
 def sql_server_catalog_scope_problems(
     statement: exp.Expression, connector: SQLDatabase
 ) -> list[str]:
-    """Require a verified SQL Server catalog and reject out-of-scope references."""
+    """Require a verified SQL Server catalog and reject remote query sources."""
+    pass_through = [
+        f"Not allowed: SQL Server pass-through function {name.upper()}()."
+        for func in statement.find_all(exp.Func)
+        if (name := _function_name(func)) in _SQL_SERVER_PASS_THROUGH_FUNCTIONS
+    ]
+    if pass_through:
+        return list(dict.fromkeys(pass_through))[:_MAX_PROBLEMS]
+
     catalog = bound_catalog(connector)
     if not catalog:
         return ["Could not verify the SQL Server database binding."]

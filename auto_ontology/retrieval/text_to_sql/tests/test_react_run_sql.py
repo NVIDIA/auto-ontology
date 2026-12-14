@@ -271,6 +271,29 @@ def test_check_query_requires_a_sql_server_database_binding(
     ]
 
 
+@pytest.mark.parametrize(
+    "entity_source",
+    [
+        "OPENQUERY()",
+        "OPENROWSET()",
+        "OPENDATASOURCE().sales.orders",
+    ],
+)
+def test_run_sql_refuses_sql_server_pass_through_functions(
+    monkeypatch: pytest.MonkeyPatch, entity_source: str
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "orders")
+
+    text = tool.run_sql(ctx, f"SELECT order_id FROM {entity_source}")
+
+    assert "Not allowed: SQL Server pass-through function" in text
+    assert connector.executed == []
+    assert ctx.sql_runs == 0
+
+
 @pytest.mark.parametrize("catalog", ["CatalogB", "cataloga"])
 def test_sql_server_catalog_scope_checks_the_exact_bound_name(catalog: str) -> None:
     reference = exp.Table(

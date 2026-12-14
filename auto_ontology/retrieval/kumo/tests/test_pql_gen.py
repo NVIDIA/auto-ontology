@@ -240,6 +240,33 @@ def test_sql_server_entity_sql_requires_a_verified_catalog_binding() -> None:
     assert connector.calls == []
 
 
+@pytest.mark.parametrize(
+    ("function_name", "entity_sql"),
+    [
+        ("OPENQUERY", "SELECT order_id FROM openquery()"),
+        ("OPENROWSET", "SELECT order_id FROM OPENROWSET()"),
+        ("OPENDATASOURCE", "SELECT order_id FROM OPENDATASOURCE().sales.orders"),
+    ],
+)
+def test_sql_server_entity_sql_rejects_pass_through_functions(
+    function_name: str, entity_sql: str
+) -> None:
+    connector = _SqlServerReadOnlyConnector()
+
+    with pytest.raises(
+        ValueError,
+        match=f"SQL Server pass-through function {function_name}",
+    ):
+        _resolve_indices(
+            "PREDICT orders.status FOR EACH orders.order_id",
+            entity_sql,
+            connector,
+            10,
+        )
+
+    assert connector.calls == []
+
+
 def test_row_limit_rejection_is_a_context_capacity_error() -> None:
     """It must reach the neighbourhood backoff, not escape into the PQL regenerate loop."""
     assert _is_context_capacity_error(_ROW_LIMIT_ERROR)
