@@ -316,19 +316,42 @@ def get_connectors() -> list[SQLDatabase]:
         # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Fabric, and Oracle); it is
         # inert for retrieval, which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
+        #
+        # One connection that cannot be built must not take the others with it:
+        # a saved connection can name a type this runtime cannot serve (an older
+        # image without its driver, a missing trust setting), and the catalog is
+        # shared across runtimes. Such a connection is skipped and logged.
+        specs: list[tuple[str, list[str] | None, TableFilter]] = []
+        catalog_connections = 0
+        # A skipped connection may be a transient failure (the source was briefly
+        # unreachable), so a partial list is returned but not cached: the next
+        # call retries the ones that were left out.
+        incomplete = False
         try:
-            specs: list[tuple[str, list[str] | None, TableFilter]] = [
-                (
-                    build_connection_string(conn),
-                    schema_filter(conn),
-                    _table_filter(conn),
-                )
-                for conn in list_connections()
-            ]
+            for conn in list_connections():
+                catalog_connections += 1
+                try:
+                    specs.append(
+                        (
+                            build_connection_string(conn),
+                            schema_filter(conn),
+                            _table_filter(conn),
+                        )
+                    )
+                except Exception:
+                    incomplete = True
+                    logger.exception(
+                        "Skipping catalog connection %r (type %r): cannot build "
+                        "its connection string",
+                        conn.get("database"),
+                        conn.get("type"),
+                    )
         except Exception:
             logger.exception("Failed to load connection strings from the catalog")
-            specs = []
-        if not specs:
+        # The environment is a fallback for an empty or unreadable catalog only.
+        # When the catalog has connections and every one failed, mixing in the
+        # environment would answer for connections nobody configured here.
+        if not specs and not catalog_connections:
             # CONNECTION_STRINGS carries no connection dict, so an env-configured
             # connection cannot express a table filter.
             raw = os.environ.get("CONNECTION_STRINGS", "")
@@ -346,7 +369,19 @@ def get_connectors() -> list[SQLDatabase]:
         loaded: list[SQLDatabase] = []
         seen_database_names: set[str] = set()
         for cs, schemas, table_filter in specs:
-            connector = create_connector(cs, schemas=schemas, table_filter=table_filter)
+            try:
+                connector = create_connector(
+                    cs, schemas=schemas, table_filter=table_filter
+                )
+            except Exception:
+                incomplete = True
+                # create_connector already logged the failure with the
+                # connection string redacted; keep the remaining connections.
+                logger.error(
+                    "Skipping connection %s: its connector could not be created",
+                    redact_connection_string(cs),
+                )
+                continue
             database_name = connector.database_name
             if database_name in seen_database_names:
                 logger.warning(
@@ -357,5 +392,7 @@ def get_connectors() -> list[SQLDatabase]:
                 )
             seen_database_names.add(database_name)
             loaded.append(connector)
+        if incomplete:
+            return loaded
         _connectors = loaded
     return list(_connectors)

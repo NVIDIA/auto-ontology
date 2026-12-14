@@ -338,3 +338,21 @@ def test_invalid_vector_in_replacement_batch_preserves_existing_rows(
 
     assert _count(vdb) == 1
     assert _row_ids(vdb, "old")
+
+
+def test_erasing_a_database_needs_no_valid_embedding_setting(vdb: PostgresVDB) -> None:
+    """Cleanup after a disconnect must not depend on the embedding model's size."""
+    vdb.run(to_vdb_records([_turn("a", "c1", 0)]), upsert=True)
+    for bad_size in (2, "not-a-number"):
+        erasing = PostgresVDB(
+            connection_string=vdb.connection_string,
+            collection_name=vdb.collection_name,
+            schema_name=vdb.schema_name,
+            vector_size=bad_size,
+        )
+        erasing.prepare_reset()
+        assert erasing.delete_by_database("other") == []
+        assert _count(vdb) == 1
+
+    assert len(erasing.delete_by_database("shared")) == 1
+    assert _count(vdb) == 0

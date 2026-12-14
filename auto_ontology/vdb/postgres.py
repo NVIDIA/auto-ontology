@@ -409,12 +409,15 @@ class PostgresVDB:
         self._get_store()
         return self.collection_name
 
-    def prepare_reset(self, *, scoped: bool) -> None:
-        """Check an existing collection before the caller deletes its catalog rows."""
-        if scoped:
-            self._get_store(create_if_missing=False)
-        else:
-            self.validate_collection_dimensions()
+    def prepare_reset(self) -> None:
+        """Fail before the caller deletes catalog rows if the store is unreachable.
+
+        Erasing vectors needs no embedding model, so this deliberately does not
+        read ``EMBEDDING_DIMENSIONS`` or compare it with the stored column: an
+        unusable embedding setting must not keep a disconnected database's graph
+        and vectors from being removed.
+        """
+        self._table_exists()
 
     # ------------------------------------------------------------------
     # Read / write
@@ -500,10 +503,11 @@ class PostgresVDB:
         """Delete all rows whose ``database_name`` column matches ``database_name``.
 
         Returns the list of deleted row IDs (empty if the table doesn't exist
-        or no rows match).
+        or no rows match). Plain SQL rather than the vector store: erasing rows
+        needs no embedding model, so an invalid or mismatched
+        ``EMBEDDING_DIMENSIONS`` must not block it.
         """
-        store = self._get_store(create_if_missing=False)
-        if store is None:
+        if not self._table_exists():
             logger.info(
                 "PostgresVDB.delete_by_database: collection %s not found, "
                 "nothing to delete",
@@ -511,20 +515,20 @@ class PostgresVDB:
             )
             return []
 
-        filter: dict[str, Any] = {
-            _DATABASE_METADATA_COLUMN: database_name,
-        }
-
-        existing = store.get(
-            where=filter,
-            include=[],
-        )
-        ids = list(existing.get("ids", []) or [])
-        if not ids:
-            return []
-
-        store.delete(filter=filter)
-        return ids
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                # Identifiers are internal config, composed as in delete_by_id.
+                cur.execute(
+                    sql.SQL(
+                        "DELETE FROM {table} WHERE {database} = %s "
+                        "RETURNING langchain_id::text"
+                    ).format(
+                        table=sql.Identifier(self.schema_name, self.collection_name),
+                        database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                    ),
+                    (database_name,),
+                )
+                return [row[0] for row in cur.fetchall()]
 
     def delete_all(self) -> int:
         """Delete every row in the collection.
