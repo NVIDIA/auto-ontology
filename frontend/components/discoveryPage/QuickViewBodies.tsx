@@ -16,6 +16,7 @@ import { IconName } from '@/common/icons';
 import { SearchObjectType } from '@/enums/search';
 import { TagItemType } from '@/enums/tags';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
+import { findOwner } from '@/lib/owners';
 import { ownerQueries } from '@/lib/queries/owners';
 import type { GlobalSearchItem } from '@/types/search';
 import {
@@ -275,6 +276,9 @@ export const AnalysisBody = ({ item }: { item: GlobalSearchItem }) => {
 		},
 		staleTime: STALE,
 	});
+	const owner = findOwner(owners.data ?? [], analysis.data?.owner_id);
+	const creator =
+		owner == null ? null : { id: owner.id, name: owner.name, email: '', image: owner.image };
 	return (
 		<>
 			<DescriptionCard text={item.description} />
@@ -283,17 +287,12 @@ export const AnalysisBody = ({ item }: { item: GlobalSearchItem }) => {
 				code={analysis.data?.code}
 				loading={analysis.isLoading}
 			/>
-			<OwnerCard
-				title="Analysis Owner"
-				ownerId={analysis.data?.owner_id}
-				owners={owners.data}
-				loading={analysis.isLoading || owners.isLoading}
-			/>
-			<DateCard
-				icon={IconName.Date}
-				title="Created"
+			<Activity
+				icon={IconName.User}
+				title="Created by"
+				author={creator}
 				date={analysis.data?.created}
-				loading={analysis.isLoading}
+				loading={analysis.isLoading || owners.isLoading}
 			/>
 		</>
 	);

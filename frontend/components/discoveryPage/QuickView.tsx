@@ -79,7 +79,9 @@ const headerLinks = (item: GlobalSearchItem, kind: SearchObjectType): HeaderLink
 						SearchObjectType.Column,
 				  ].includes(kind)
 				? { label: 'Data', icon: IconName.DataObjects, href: page }
-				: { label: 'Single Page', icon: IconName.Description, href: page };
+				: kind === SearchObjectType.Analysis || kind === SearchObjectType.PqlAnalysis
+					? { label: 'Analyses Page', icon: IconName.Analyses, href: page }
+					: { label: 'Single Page', icon: IconName.Description, href: page };
 	return [
 		main,
 		...(exploration != null
