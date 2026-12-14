@@ -258,6 +258,17 @@ def test_database_defaults_to_default() -> None:
     assert _parse_connection_string("pinot://broker")["database"] == "default"
 
 
+@pytest.mark.parametrize("database", [None, "", "  "])
+def test_factory_defaults_a_blank_database(database: object) -> None:
+    connection = _connection()
+    if database is None:
+        del connection["database"]
+    else:
+        connection["database"] = database
+    url = build_connection_string(connection)
+    assert url == "pinot://broker.example.com:8099/default"
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -518,6 +529,16 @@ def test_single_stage_warns_on_a_possible_implicit_limit(
     assert warnings[0].getMessage().endswith("Statement: SELECT city FROM trips")
 
 
+def test_single_stage_keeps_rows_when_sqlglot_cannot_tokenize() -> None:
+    # An unterminated literal raises sqlglot's TokenError, which is not a
+    # ParseError. The broker's answer must still come back.
+    db, cluster = _database("pinot://broker.example.com:8099/default?multistage=false")
+    # Ten rows, the implicit cap, so the LIMIT check parses the SQL.
+    cluster.queue(_result([("city", "STRING")], [[str(i)] for i in range(10)]))
+    frame = db.execute("SELECT city FROM trips WHERE city = 'a")
+    assert len(frame) == 10
+
+
 def test_unreachable_broker_reads_as_infrastructure() -> None:
     db, _ = _database()
 
@@ -625,6 +646,37 @@ def test_ping_fails_when_the_controller_is_down() -> None:
     cluster.controller_status = 503
     with pytest.raises(PinotError, match="controller"):
         db.ping()
+
+
+def _refuse_controller(db: PinotDatabase, cluster: _FakeCluster) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if ":9000" in str(request.url):
+            raise httpx.ConnectError("TLS handshake failed", request=request)
+        return cluster.handle(request)
+
+    db._client = httpx.Client(transport=httpx.MockTransport(handle))
+
+
+def test_unreachable_inferred_controller_names_the_controller_setting() -> None:
+    # With a token the inferred controller is https://, while a stock
+    # controller serves plain http on 9000.
+    db, cluster = _database(password="tok")
+    _refuse_controller(db, cluster)
+    with pytest.raises(PinotError) as error:
+        db.ping()
+    message = str(error.value)
+    assert "https://broker.example.com:9000" in message
+    assert "controller=" in message and "http_scheme=http" in message
+
+
+def test_unreachable_explicit_controller_has_no_hint() -> None:
+    db, cluster = _database(
+        "pinot://broker.example.com:8099/default?controller=controller.example.com:9000"
+    )
+    _refuse_controller(db, cluster)
+    with pytest.raises(PinotError) as error:
+        db.ping()
+    assert "controller=" not in str(error.value)
 
 
 # ----------------------------------------------------------------------

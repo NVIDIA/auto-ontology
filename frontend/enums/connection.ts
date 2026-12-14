@@ -412,6 +412,7 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			label: 'Database',
 			placeholder: 'default',
 			hint: 'The Pinot database to ingest. Clusters without logical databases (before Pinot 1.1) keep every table in default.',
+			optional: true,
 		},
 		{
 			key: 'http_scheme',

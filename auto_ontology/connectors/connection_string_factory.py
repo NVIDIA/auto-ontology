@@ -349,7 +349,9 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         # The host is the broker, which runs queries. A pasted scheme is kept as
         # the transport, since the broker port alone rarely implies TLS.
         scheme_from_host, host, port_from_host = _pinot_broker(connection)
-        database = _require(connection, "database")
+        # Optional, as in the URL: a cluster without logical databases keeps
+        # every table in "default".
+        database = str(connection.get("database") or "").strip() or "default"
         explicit_port = str(connection.get("port") or "").strip()
         port = (
             _pinot_port(explicit_port)

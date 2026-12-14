@@ -321,6 +321,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     return {
         "broker_url": f"{http_scheme}://{_authority(parsed.hostname, port)}",
         "controller_url": controller_url,
+        "controller_inferred": not _param(query, "controller"),
         "database": unquote(parsed.path.strip("/")) or DEFAULT_DATABASE,
         "username": username,
         "password": password,
@@ -342,7 +343,9 @@ def _has_outer_limit(sql: str) -> bool:
     """
     try:
         statement = sqlglot.parse_one(sql, read="trino")
-    except sqlglot.errors.ParseError:
+    except sqlglot.errors.SqlglotError:
+        # TokenError (an unterminated quote, say) is not a ParseError, and this
+        # runs after the broker answered: it must not lose a valid result.
         return True
     return statement.args.get("limit") is not None
 
@@ -515,6 +518,11 @@ class PinotDatabase(SQLDatabase):
         except ValueError:
             body = None
 
+        # Every Pinot error code (QueryErrorCode) maps to an HTTP error status,
+        # and the non-fatal conditions are flags such as
+        # numGroupsWarningLimitReached, not exceptions entries. So any entry
+        # means the query failed or some servers or segments did not answer,
+        # and a resultTable next to it may be a prefix of the real answer.
         exceptions = _exceptions(body)
         if exceptions:
             codes = {_error_code(exception) for exception in exceptions}
@@ -561,8 +569,19 @@ class PinotDatabase(SQLDatabase):
         try:
             response = client.get(f"{controller_url}{path}")
         except httpx.HTTPError as error:
+            hint = ""
+            if self._settings.get("controller_inferred"):
+                # With credentials the inferred URL is https://, while a stock
+                # controller serves plain http on 9000.
+                hint = (
+                    ". No controller URL was set, so it was derived from the "
+                    "broker host and protocol; set Controller URL (controller=) "
+                    "to the controller's address, and use http_scheme=http if "
+                    "the controller only serves plain http"
+                )
             raise PinotError(
-                f"Could not connect to Pinot controller at {controller_url}: {error!r}"
+                f"Could not connect to Pinot controller at {controller_url}: "
+                f"{error!r}{hint}"
             ) from error
         if response.status_code == 404:
             return None
