@@ -1098,6 +1098,31 @@
         "title": "ConversationUpload",
         "type": "object"
       },
+      "ConversationUploadConflict": {
+        "additionalProperties": true,
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested.",
+        "properties": {
+          "code": {
+            "enum": [
+              "exists",
+              "in_progress",
+              "lost"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail",
+          "code"
+        ],
+        "title": "ConversationUploadConflict",
+        "type": "object"
+      },
       "CustomAnalysis": {
         "additionalProperties": true,
         "description": "A verified SQL example, joined with the text of its ``Sql`` node.",
@@ -1324,6 +1349,13 @@
               }
             ],
             "title": "Table Type"
+          },
+          "tag_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tag Ids",
+            "type": "array"
           },
           "terms_count": {
             "anyOf": [
@@ -7435,7 +7467,7 @@
         ]
       },
       "post": {
-        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once every turn is written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.",
+        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once every turn is written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.\nIts graph is then built in the background, through ``building`` to\n``ready``, or ``failed`` with the error.",
         "operationId": "upload_conversation_api_conversation_uploads_post",
         "parameters": [
           {
@@ -7473,7 +7505,14 @@
             "description": "Successful Response"
           },
           "409": {
-            "description": "The conversation exists and replace was not set, it is still being ingested or deleted, or it was replaced, deleted or reset while this upload ingested"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationUploadConflict"
+                }
+              }
+            },
+            "description": "The conversation exists and replace was not set, it is still being ingested, built or deleted, or it was replaced, deleted or reset while this upload ingested; ``code`` says which"
           },
           "413": {
             "description": "The file is larger than the upload limit"
@@ -7482,7 +7521,7 @@
             "description": "The file is not a readable transcript"
           },
           "502": {
-            "description": "The upload was recorded and its ingest failed"
+            "description": "Ingesting failed. The upload is normally not kept; one that could not be cleared stays listed as ``failed``, to delete"
           }
         },
         "summary": "Upload Conversation",
@@ -7521,7 +7560,7 @@
             "description": "No such upload"
           },
           "409": {
-            "description": "The conversation is still being ingested or deleted"
+            "description": "The conversation is still being ingested, built or deleted"
           },
           "422": {
             "content": {
@@ -7582,6 +7621,55 @@
           }
         },
         "summary": "Get Conversation Upload",
+        "tags": [
+          "conversation-uploads"
+        ]
+      }
+    },
+    "/api/conversation-uploads/{upload_id}/rebuild": {
+      "post": {
+        "description": "Build an uploaded conversation's graph again, in the background.\n\nFor a build that failed, or a graph to refresh. Returns the upload back in\nstatus ``ingested``, waiting for its build; one already waiting is\nreturned as it is. A graph already built keeps answering until the new\none replaces it. An upload whose ingest failed has no turns to build from\nand must be uploaded again.",
+        "operationId": "rebuild_conversation_graph_api_conversation_uploads__upload_id__rebuild_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "title": "Upload Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "409": {
+            "description": "The conversation is still being processed, or has no ingested turns to build from"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rebuild Conversation Graph",
         "tags": [
           "conversation-uploads"
         ]

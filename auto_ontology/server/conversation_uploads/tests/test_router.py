@@ -132,6 +132,56 @@ def test_service_outcomes_map_to_statuses(
     assert response.json()["detail"] == str(error)
 
 
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (service.ConversationExistsError("scope", "c1"), "exists"),
+        (service.UploadInProgressError("scope", "c1"), "in_progress"),
+        (service.UploadLostError("scope", "c1"), "lost"),
+    ],
+)
+def test_a_conflict_says_whether_replacing_would_get_past_it(
+    client: TestClient,
+    role: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    code: str,
+) -> None:
+    monkeypatch.setattr(service, "upload_conversation", MagicMock(side_effect=error))
+
+    response = _post(client)
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": str(error), "code": code}
+
+
+def test_a_narrower_conflict_keeps_its_code(
+    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Replaced(service.UploadLostError):
+        pass
+
+    error = Replaced("scope", "c1")
+    monkeypatch.setattr(service, "upload_conversation", MagicMock(side_effect=error))
+
+    response = _post(client)
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": str(error), "code": "lost"}
+
+
+def test_scheduling_fields_stay_out_of_the_response(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = {**UPLOAD, "build_heartbeat_at": None, "build_claimed_at": None}
+    monkeypatch.setattr(uploads_router.uploads_dal, "list_uploads", lambda: [row])
+
+    listed = client.get("/api/conversation-uploads").json()["data"][0]
+
+    assert "build_heartbeat_at" not in listed
+    assert "build_claimed_at" not in listed
+
+
 def test_uploads_are_listed_with_a_count(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -213,6 +263,59 @@ def test_a_delete_that_cannot_happen_yet_says_why(
 
     assert response.status_code == status
     assert response.json()["detail"] == str(error)
+
+
+def _rebuild(client: TestClient, user: str = "admin-1"):
+    return client.post(
+        "/api/conversation-uploads/u1/rebuild", headers={_USER_HEADER: user}
+    )
+
+
+def test_a_rebuild_is_accepted_and_returns_the_queued_upload(
+    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queued = {**UPLOAD, "status": "ingested"}
+    monkeypatch.setattr(service, "rebuild_conversation_graph", lambda _id: queued)
+
+    response = _rebuild(client)
+
+    assert response.status_code == 202
+    assert response.json()["data"]["status"] == "ingested"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        (service.UploadInProgressError("scope", "c1"), 409),
+        (service.NotBuildableError("no ingested turns"), 409),
+        (None, 404),
+    ],
+)
+def test_a_rebuild_that_cannot_happen_says_why(
+    client: TestClient,
+    role: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: Exception | None,
+    status: int,
+) -> None:
+    monkeypatch.setattr(
+        service,
+        "rebuild_conversation_graph",
+        MagicMock(side_effect=outcome) if outcome else MagicMock(return_value=None),
+    )
+
+    assert _rebuild(client).status_code == status
+
+
+def test_a_viewer_cannot_rebuild(
+    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    role[0] = "viewer"
+    rebuild = MagicMock()
+    monkeypatch.setattr(service, "rebuild_conversation_graph", rebuild)
+
+    assert _rebuild(client, "viewer-1").status_code == 403
+    rebuild.assert_not_called()
 
 
 def test_deleting_a_missing_upload_is_404(
