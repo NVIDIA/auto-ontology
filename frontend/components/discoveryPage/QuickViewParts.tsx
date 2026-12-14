@@ -415,7 +415,7 @@ export const FieldsCard = ({
 			<p className="px-3 py-2 text-sm text-secondary">None</p>
 		) : (
 			<table className="w-full table-fixed text-left text-sm text-body">
-				<thead className="bg-surface-header text-xs font-semibold text-secondary">
+				<thead className="bg-surface-header text-sm font-semibold text-secondary">
 					<tr>
 						<th className="w-[34%] px-3 py-1.5">{typeHeader}</th>
 						<th className="px-3 py-1.5">Name</th>
