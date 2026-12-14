@@ -153,6 +153,20 @@ _TIMEOUT_SQLSTATES = frozenset({"HYT00", "S1T00"})
 # it for a source that reported no keys.
 _UNSUPPORTED_SQLSTATES = frozenset({"IM001", "HYC00", "HY096", "S1C00", "S1096"})
 
+# SQLSTATEs that mean the connection itself failed or the statement timed out,
+# as opposed to the statement being wrong for this engine. An optional query
+# (such as the view-text lookup) skips the latter but never these.
+_CONNECTION_SQLSTATE_CLASSES = ("08",)
+_TIMEOUT_OR_LINK_SQLSTATES = frozenset({"HYT00", "HYT01", "S1T00"})
+
+
+def _is_connection_failure(error: BaseException) -> bool:
+    state = _sqlstate(error) or ""
+    return state.startswith(_CONNECTION_SQLSTATE_CLASSES) or (
+        state in _TIMEOUT_OR_LINK_SQLSTATES
+    )
+
+
 # ODBC's SQL_NULLABLE codes.
 _SQL_NO_NULLS = 0
 _SQL_NULLABLE = 1
@@ -984,7 +998,16 @@ class ODBCDatabase(SQLDatabase):
         for query in queries:
             try:
                 found = self.execute(query)
-            except Exception:  # noqa: BLE001 - no information_schema.views here
+            except self._pyodbc.Error as exc:
+                # A lost connection or a timeout is not "no view text here".
+                if _is_connection_failure(exc):
+                    raise
+                # Anything else means this engine has no such view (drivers
+                # report that as 42S02, 37000 or a generic HY000), so the next
+                # form is tried; the log says which form failed and why.
+                logger.debug(
+                    "ODBC view text unavailable from %r (%s)", query, _sqlstate(exc)
+                )
                 continue
             for row in found.itertuples(index=False, name=None):
                 if len(row) > 3 and not self._in_scope(row[3]):

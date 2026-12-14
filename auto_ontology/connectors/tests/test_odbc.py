@@ -997,7 +997,11 @@ def test_a_password_without_a_user_is_kept() -> None:
     settings = _parse_connection_string(url)
     assert (settings["user"], settings["password"]) == ("", "p@ss")
     assert _odbc_connection_string(settings) == "DSN=d;PWD=p@ss"
-    assert "p@ss" not in redact_connection_string(url)
+    # The URL carries the password percent-encoded; redaction must mask it.
+    assert "p%40ss" in url
+    redacted = redact_connection_string(url)
+    assert "p%40ss" not in redacted and "p@ss" not in redacted
+    assert redacted == "odbc://:***@/?dsn=d"
     # Neither given: no userinfo at all.
     assert build_connection_string({"type": "odbc", "dsn": "d"}) == "odbc:///?dsn=d"
 
@@ -1165,3 +1169,54 @@ def test_a_pyodbc_without_decimal_mode_still_connects(fake: SimpleNamespace) -> 
     assert not hasattr(fake.conn, "decimal_mode")
     ODBCDatabase(URL)  # nothing to set; pyodbc < 5.4 reads decimals as text
     assert not hasattr(fake.conn, "decimal_mode")
+
+
+# ----------------------------------------------------------------------
+# View text: a missing view is skipped, a lost connection is not
+# ----------------------------------------------------------------------
+
+_QUALIFIED_VIEWS = 'SELECT table_schema, table_name, view_definition FROM "Demo".information_schema.views'
+
+
+def test_view_text_falls_back_and_logs_when_the_qualified_form_fails(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _populate(fake.conn)
+    del fake.conn.responses[_QUALIFIED_VIEWS]
+    fake.conn.responses[
+        "SELECT table_schema, table_name, view_definition, table_catalog "
+        "FROM information_schema.views"
+    ] = (
+        ["table_schema", "table_name", "view_definition", "table_catalog"],
+        [("demo", "OrderView", "create view ...", "Demo")],
+    )
+    original = FakeCursor.execute
+
+    def missing(self: FakeCursor, sql: str, *params: Any) -> FakeCursor:
+        if sql == _QUALIFIED_VIEWS:
+            raise FakeError("42S02", "no such table")
+        return original(self, sql, *params)
+
+    monkeypatch.setattr(FakeCursor, "execute", missing)
+    with caplog.at_level("DEBUG", logger="auto_ontology.connectors.odbc"):
+        views = ODBCDatabase(URL).get_views()
+    assert views["view_definition"].tolist() == ["create view ..."]
+    assert "42S02" in caplog.text
+
+
+@pytest.mark.parametrize("state", ["08S01", "08003", "HYT00", "S1T00"])
+def test_a_lost_connection_during_view_text_is_raised(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, state: str
+) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL)
+    original = FakeCursor.execute
+
+    def lost(self: FakeCursor, sql: str, *params: Any) -> FakeCursor:
+        if "information_schema.views" in sql:
+            raise FakeError(state, "link failure")
+        return original(self, sql, *params)
+
+    monkeypatch.setattr(FakeCursor, "execute", lost)
+    with pytest.raises(FakeError, match="link failure"):
+        db.get_views()
