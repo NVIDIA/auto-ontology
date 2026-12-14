@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 import pandas as pd
@@ -17,6 +18,7 @@ from auto_ontology.catalog.extract import (
     create_dataframe,
     data_for_populate_tabular,
 )
+from auto_ontology.catalog.table_filter import TableFilter
 
 
 def _connector(tables: list[dict], columns: list[dict]) -> SimpleNamespace:
@@ -125,7 +127,46 @@ def test_reported_partitions_reach_the_catalog_write() -> None:
 
     data = data_for_populate_tabular(_reporting(partitions))
 
-    assert data["partitions"] is partitions
+    pd.testing.assert_frame_equal(data["partitions"], partitions)
+
+
+def test_partitions_of_tables_the_filter_left_out_do_not_reach_the_write() -> None:
+    """A row for an excluded table goes; an included table's empty list stays."""
+    connector = _reporting(
+        pd.DataFrame(
+            [("sales", "orders", []), ("sales", "hidden", ["day"])],
+            columns=["table_schema", "table_name", "partition_columns"],
+        )
+    )
+    listed = [
+        {"table_schema": "sales", "table_name": name} for name in ("orders", "hidden")
+    ]
+    connector.get_tables = lambda: pd.DataFrame(listed)
+    connector.get_columns = lambda: pd.DataFrame(
+        [{**row, "column_name": "day", "ordinal_position": 1} for row in listed]
+    )
+    connector.table_filter = TableFilter(deny=re.compile("^hidden$"))
+
+    data = data_for_populate_tabular(connector)
+
+    assert list(data["tables"]["table_name"]) == ["orders"]
+    assert data["partitions"].to_dict("records") == [
+        {"table_schema": "sales", "table_name": "orders", "partition_columns": []}
+    ]
+
+
+def test_partitions_of_only_excluded_tables_leave_an_empty_frame() -> None:
+    """The store then changes nothing, so included tables keep their lists."""
+    connector = _reporting(
+        pd.DataFrame(
+            [("sales", "hidden", ["day"])],
+            columns=["table_schema", "table_name", "partition_columns"],
+        )
+    )
+
+    data = data_for_populate_tabular(connector)
+
+    assert data["partitions"].empty
 
 
 def test_a_connector_that_reports_no_partitions_leaves_them_out() -> None:

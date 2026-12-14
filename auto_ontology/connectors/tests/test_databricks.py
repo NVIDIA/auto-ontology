@@ -13,6 +13,7 @@ import pytest
 from pytest import MonkeyPatch
 
 from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.catalog.extract import data_for_populate_tabular
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.databricks import (
@@ -1626,26 +1627,53 @@ def test_both_paths_settle_only_managed_or_external_delta_tables() -> None:
         ]
 
 
-def test_a_listing_without_data_source_format_still_lists_the_tables() -> None:
-    """The catalog-wide path then settles no relation, so nothing is replaced."""
-    db, issued = _catalog_wide([("shop", "orders", "order_day", "date", True, 1, 0)])
-    listed = db.execute
-    message = (
-        "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function "
-        "parameter with name `data_source_format` cannot be resolved. "
-        "SQLSTATE: 42703"
-    )
+#: Failures of the query that adds a hint column. The plain query runs after
+#: any of them: the first two say the column is missing, the others do not.
+_HINT_QUERY_FAILURES = {
+    "missing, current": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, "
+    "or function parameter with name `{column}` cannot be resolved. Did you mean "
+    "one of the following? [`table_name`, `column_name`]. SQLSTATE: 42703",
+    "missing, older": "cannot resolve '{column}' given input columns: "
+    "[table_schema, table_name, column_name]",
+    "a denial": "[INSUFFICIENT_PERMISSIONS] User does not have SELECT on "
+    "Column '{column}'.",
+    "unforeseen wording": "[INTERNAL_ERROR] The column {column} is not available "
+    "on this endpoint.",
+}
 
-    def without_format(sql_text: str, *args: Any, **kwargs: Any) -> pd.DataFrame:
-        if "data_source_format" in sql_text:
+
+def _refusing(
+    db: DatabricksDatabase, issued: list[str], refused: str, message: str
+) -> None:
+    """Make *db* raise *message* for every statement naming *refused*.
+
+    The plain query's answer then lacks *refused*, and ``source_type`` with
+    ``data_source_format``, which the listing selects together.
+    """
+    answer = db.execute
+    dropped = [refused, "source_type"] if refused == "data_source_format" else [refused]
+
+    def refusing(sql_text: str, *args: Any, **kwargs: Any) -> pd.DataFrame:
+        if refused in sql_text:
             issued.append(" ".join(sql_text.split()))
             raise ServerOperationError(message)
-        frame = listed(sql_text, *args, **kwargs)
-        return frame.drop(
-            columns=["source_type", "data_source_format"], errors="ignore"
-        )
+        frame = answer(sql_text, *args, **kwargs)
+        return frame.drop(columns=dropped, errors="ignore")
 
-    db.execute = without_format  # type: ignore[method-assign]
+    db.execute = refusing  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize(
+    "message", list(_HINT_QUERY_FAILURES.values()), ids=list(_HINT_QUERY_FAILURES)
+)
+def test_any_failure_of_the_listing_with_formats_falls_back_to_the_plain_listing(
+    message: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The catalog-wide path then settles no relation, so nothing is replaced."""
+    db, issued = _catalog_wide([("shop", "orders", "order_day", "date", True, 1, 0)])
+    _refusing(
+        db, issued, "data_source_format", message.format(column="data_source_format")
+    )
 
     tables = db.get_tables()
     db.get_columns()
@@ -1655,84 +1683,81 @@ def test_a_listing_without_data_source_format_still_lists_the_tables() -> None:
     assert "data_source_format" in issued[0]
     assert "data_source_format" not in issued[1]
     assert partitions is not None and partitions.empty
+    assert any(r.levelname == "WARNING" for r in caplog.records)
 
 
-#: What a warehouse whose ``information_schema.columns`` has no
-#: ``partition_index`` answers, in the form a Unity Catalog warehouse gives
-#: for a column it does not have, and in the older form.
-_NO_PARTITION_INDEX = {
-    "current": "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or "
-    "function parameter with name `partition_index` cannot be resolved. Did you "
-    "mean one of the following? [`ordinal_position`, `column_name`]. "
-    "SQLSTATE: 42703; line 1 pos 46",
-    "older": "cannot resolve 'partition_index' given input columns: "
-    "[table_schema, table_name, column_name]",
-}
-
-
-def _without_partition_index(
-    error: Exception,
-) -> tuple[DatabricksDatabase, list[str]]:
-    """Several schemas, on a warehouse that refuses any query naming partition_index."""
+def test_a_failure_of_the_plain_listing_too_fails_the_listing() -> None:
     db = DatabricksDatabase(_connection_string(), schemas=["shop", "sales"])
     issued: list[str] = []
 
-    def fake_execute(sql_text: str, *args: Any, **kwargs: Any) -> pd.DataFrame:
+    def failing(sql_text: str, *args: Any, **kwargs: Any) -> pd.DataFrame:
         issued.append(" ".join(sql_text.split()))
-        if "partition_index" in sql_text:
-            raise error
-        return pd.DataFrame(
-            [("shop", "orders", "order_id", "bigint", False, 1)],
-            columns=[
-                "table_schema",
-                "table_name",
-                "column_name",
-                "data_type",
-                "is_nullable",
-                "ordinal_position",
-            ],
-        )
+        raise ServerOperationError(f"[INSUFFICIENT_PERMISSIONS] call {len(issued)}")
 
-    db.execute = fake_execute  # type: ignore[method-assign]
-    return db, issued
+    db.execute = failing  # type: ignore[method-assign]
+
+    with pytest.raises(ServerOperationError, match="call 2"):
+        db.get_tables()
+
+    assert len(issued) == 2
+    assert "data_source_format" in issued[0]
+    assert "data_source_format" not in issued[1]
 
 
 @pytest.mark.parametrize(
-    "message", list(_NO_PARTITION_INDEX.values()), ids=list(_NO_PARTITION_INDEX)
+    "message", list(_HINT_QUERY_FAILURES.values()), ids=list(_HINT_QUERY_FAILURES)
 )
-def test_a_column_query_without_partition_index_still_reads_the_columns(
-    message: str,
+def test_any_failure_of_the_column_query_with_partition_index_falls_back(
+    message: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    db, issued = _without_partition_index(ServerOperationError(message))
+    db, issued = _catalog_wide([("shop", "orders", "order_day", "date", True, 1, 0)])
+    _refusing(db, issued, "partition_index", message.format(column="partition_index"))
 
     columns = db.get_columns()
 
     assert len(issued) == 2
     assert "partition_index" in issued[0]
     assert "partition_index" not in issued[1]
-    assert list(columns["column_name"]) == ["order_id"]
+    assert list(columns["column_name"]) == ["order_day"]
     assert "partition_index" not in columns.columns
     assert db.get_partition_columns() is None
+    assert any(r.levelname == "WARNING" for r in caplog.records)
 
 
-@pytest.mark.parametrize(
-    "message",
-    [
-        # Another column is missing; partition_index is only a suggestion.
-        "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function "
-        "parameter with name `full_data_type` cannot be resolved. Did you mean one "
-        "of the following? [`partition_index`, `data_type`]. SQLSTATE: 42703",
-        "[INSUFFICIENT_PERMISSIONS] User does not have USE CATALOG on Catalog 'main'.",
-    ],
-    ids=["another column", "a denial"],
-)
-def test_any_other_failure_of_the_column_query_still_fails_it(message: str) -> None:
-    db, issued = _without_partition_index(ServerOperationError(message))
+def test_a_failure_of_the_plain_column_query_too_fails_the_column_read() -> None:
+    db = DatabricksDatabase(_connection_string(), schemas=["shop", "sales"])
+    issued: list[str] = []
 
-    with pytest.raises(ServerOperationError):
+    def failing(sql_text: str, *args: Any, **kwargs: Any) -> pd.DataFrame:
+        issued.append(" ".join(sql_text.split()))
+        raise ServerOperationError(f"[INSUFFICIENT_PERMISSIONS] call {len(issued)}")
+
+    db.execute = failing  # type: ignore[method-assign]
+
+    with pytest.raises(ServerOperationError, match="call 2"):
         db.get_columns()
 
-    assert len(issued) == 1
+    assert len(issued) == 2
+    assert "partition_index" in issued[0]
+    assert "partition_index" not in issued[1]
+
+
+def test_an_ingest_where_both_hint_queries_are_denied_still_succeeds() -> None:
+    """The extraction the catalog write consumes, end to end on the connector."""
+    db, issued = _catalog_wide(
+        [
+            ("shop", "orders", "order_id", "bigint", False, 1, None),
+            ("shop", "orders", "order_day", "date", True, 2, 0),
+        ]
+    )
+    _refusing(db, issued, "data_source_format", "[INSUFFICIENT_PERMISSIONS] denied")
+    _refusing(db, issued, "partition_index", "[INSUFFICIENT_PERMISSIONS] denied")
+
+    data = data_for_populate_tabular(db)
+
+    assert list(data["tables"]["table_name"]) == ["orders"]
+    assert list(data["columns"]["column_name"]) == ["order_id", "order_day"]
+    assert "partitions" not in data
 
 
 def test_partitions_are_not_reported_before_the_column_query_runs() -> None:

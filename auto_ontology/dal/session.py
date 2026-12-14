@@ -38,7 +38,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from sqlalchemy import Connection, create_engine, text
+from sqlalchemy import Connection, NestedTransaction, create_engine, text
 from sqlalchemy.engine import Engine
 
 from auto_ontology.infra.postgres import get_postgres_connection_string
@@ -201,6 +201,18 @@ class StoreConn:
     ) -> list[dict[str, Any]]:
         return self.query(statement, parameters)
 
+    def begin_nested(self) -> NestedTransaction:
+        """Open a SAVEPOINT on this handle's transaction.
+
+        Raises:
+            RuntimeError: the handle holds no connection, so there is no
+                transaction to nest in. :func:`store` returns such a handle
+                outside :func:`write_transaction`.
+        """
+        if self._connection is None:
+            raise RuntimeError("a SAVEPOINT needs an open write_transaction()")
+        return self._connection.begin_nested()
+
 
 def store() -> StoreConn:
     """Return the active transaction, or an autocommitting handle."""
@@ -255,7 +267,5 @@ def savepoint() -> Iterator[None]:
         with write_transaction():
             yield
         return
-    connection = active._connection
-    assert connection is not None  # an active transaction always holds one
-    with connection.begin_nested():
+    with active.begin_nested():
         yield

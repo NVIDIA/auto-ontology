@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Each ingest replaces the partition columns of a database's tables; views stay unset."""
+"""An ingest stores the partition columns of the tables it settled; views stay unset."""
 
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ def _stored(table_id: str) -> list[str] | None:
     return rows[0]["partition_columns"]
 
 
-def test_an_ingest_writes_the_list_the_empty_list_or_null(
+def test_an_ingest_writes_the_list_or_the_empty_list_and_keeps_the_rest(
     db_names: list[str],
 ) -> None:
     name = _database()
@@ -95,7 +95,8 @@ def test_an_ingest_writes_the_list_the_empty_list_or_null(
         customers=TableTypes.BASE_TABLE,
         events=TableTypes.BASE_TABLE,
     )
-    # An answer from an earlier ingest that this one cannot settle.
+    # An answer from an earlier ingest for a table this one read but left
+    # unsettled (another format, or a DESCRIBE that was refused).
     _set(ids["events"], ["event_day"])
 
     populate_partition_columns(
@@ -111,14 +112,37 @@ def test_an_ingest_writes_the_list_the_empty_list_or_null(
 
     assert _stored(ids["orders"]) == ["order_day", "region"]
     assert _stored(ids["customers"]) == []
-    assert _stored(ids["events"]) is None
+    assert _stored(ids["events"]) == ["event_day"]
+
+
+def test_an_ingest_of_one_schema_keeps_the_lists_of_the_others(
+    db_names: list[str],
+) -> None:
+    """A scoped ingest reports only its schemas; the others keep their hints."""
+    name = _database()
+    db_names.append(name)
+    read = _tables(name, "shop", orders=TableTypes.BASE_TABLE)
+    skipped = _tables(
+        name, "sales", invoices=TableTypes.BASE_TABLE, refunds=TableTypes.BASE_TABLE
+    )
+    _set(skipped["invoices"], ["invoice_day"])
+    _set(skipped["refunds"], [])
+
+    populate_partition_columns(
+        pd.DataFrame([("shop", "orders", ["order_day"])], columns=_FIELDS), name
+    )
+
+    assert _stored(read["orders"]) == ["order_day"]
+    assert _stored(skipped["invoices"]) == ["invoice_day"]
+    assert _stored(skipped["refunds"]) == []
 
 
 def test_views_are_reset_and_never_settled(db_names: list[str]) -> None:
     """Ingestion does not settle a view, whatever the connector reports for it.
 
-    A view's earlier list is cleared: it may be the answer for a table that
-    has since been re-created as a view under the same name.
+    A view's earlier list is cleared, reported or not, once a read settles any
+    table: it may be the answer for a table that has since been re-created as
+    a view under the same name.
     """
     name = _database()
     db_names.append(name)
@@ -128,8 +152,10 @@ def test_views_are_reset_and_never_settled(db_names: list[str]) -> None:
         orders_view=TableTypes.VIEW,
         daily=TableTypes.MATERIALIZED_VIEW,
     )
+    elsewhere = _tables(name, "sales", invoices_view=TableTypes.VIEW)
     _set(ids["orders_view"], ["order_day"])
     _set(ids["daily"], [])
+    _set(elsewhere["invoices_view"], ["invoice_day"])
 
     populate_partition_columns(
         pd.DataFrame(
@@ -141,6 +167,7 @@ def test_views_are_reset_and_never_settled(db_names: list[str]) -> None:
 
     assert _stored(ids["orders_view"]) is None
     assert _stored(ids["daily"]) is None
+    assert _stored(elsewhere["invoices_view"]) is None
 
 
 def test_an_ingest_leaves_other_databases_alone(db_names: list[str]) -> None:
@@ -197,42 +224,75 @@ def test_many_tables_are_written_in_several_statements(
     assert [_stored(ids[f"t{n}"]) for n in range(5)] == [[f"day{n}"] for n in range(5)]
 
 
+_real_store = schemas.store
+
+
+class _FailingWrite:
+    """Passes writes to the real store until the *failing*-th, which raises."""
+
+    def __init__(self, failing: int) -> None:
+        self.failing = failing
+        self.writes = 0
+
+    def __getattr__(self, attribute: str) -> object:
+        return getattr(_real_store(), attribute)
+
+    def query_write(self, statement: object, *args: object) -> object:
+        self.writes += 1
+        if self.writes == self.failing:
+            raise RuntimeError("connection lost")
+        return _real_store().query_write(statement, *args)
+
+
+def _two_batches(db_names: list[str], monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Two tables with stored lists, written one per statement."""
+    monkeypatch.setattr(schemas, "_PARTITION_ROWS_PER_STATEMENT", 1)
+    name = _database()
+    db_names.append(name)
+    ids = _tables(
+        name, "shop", orders=TableTypes.BASE_TABLE, customers=TableTypes.BASE_TABLE
+    )
+    _set(ids["orders"], ["order_day"])
+    _set(ids["customers"], ["signup_day"])
+    return {"name": name, **ids}
+
+
+_NEW_LISTS = pd.DataFrame(
+    [("shop", "orders", ["region"]), ("shop", "customers", [])], columns=_FIELDS
+)
+
+
 def test_a_failed_write_keeps_what_is_stored_and_does_not_stop_the_ingest(
     db_names: list[str],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    name = _database()
-    db_names.append(name)
-    ids = _tables(name, "shop", orders=TableTypes.BASE_TABLE)
-    _set(ids["orders"], ["order_day"])
-    real = schemas.store
-
-    class _FailingSecondWrite:
-        """The reset goes through, the write of the lists does not."""
-
-        def __init__(self) -> None:
-            self.writes = 0
-
-        def __getattr__(self, attribute: str) -> object:
-            return getattr(real(), attribute)
-
-        def query_write(self, statement: object, *args: object) -> object:
-            self.writes += 1
-            if self.writes == 2:
-                raise RuntimeError("connection lost")
-            return real().query_write(statement, *args)
-
-    failing = _FailingSecondWrite()
+    ids = _two_batches(db_names, monkeypatch)
+    # The view reset and the first batch go through, the second batch does not.
+    failing = _FailingWrite(failing=3)
     monkeypatch.setattr(schemas, "store", lambda: failing)
 
-    populate_partition_columns(
-        pd.DataFrame([("shop", "orders", ["region"])], columns=_FIELDS), name
-    )
+    populate_partition_columns(_NEW_LISTS, ids["name"])
 
-    # Rolled back as one unit: the reset did not stick either.
+    # Rolled back as one unit: the first batch did not stick either.
     assert _stored(ids["orders"]) == ["order_day"]
+    assert _stored(ids["customers"]) == ["signup_day"]
     assert any("Partition columns not stored" in r.getMessage() for r in caplog.records)
+
+
+def test_the_store_function_alone_is_one_unit(
+    db_names: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Called outside any transaction, it opens its own instead of autocommitting."""
+    ids = _two_batches(db_names, monkeypatch)
+    failing = _FailingWrite(failing=3)
+    monkeypatch.setattr(schemas, "store", lambda: failing)
+
+    with pytest.raises(RuntimeError, match="connection lost"):
+        schemas.replace_partition_columns(_NEW_LISTS, ids["name"])
+
+    assert _stored(ids["orders"]) == ["order_day"]
+    assert _stored(ids["customers"]) == ["signup_day"]
 
 
 def test_a_failed_write_inside_an_outer_transaction_leaves_it_usable(
@@ -252,7 +312,7 @@ def test_a_failed_write_inside_an_outer_transaction_leaves_it_usable(
     real = schemas.store
 
     class _RejectedSecondWrite:
-        """The reset goes through; Postgres rejects the write of the lists."""
+        """The view reset goes through; Postgres rejects the write of the lists."""
 
         def __init__(self) -> None:
             self.writes = 0

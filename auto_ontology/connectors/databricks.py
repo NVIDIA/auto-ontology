@@ -292,37 +292,6 @@ def _described_partitions(described: pd.DataFrame) -> list[str] | None:
     return [by_folded[name.casefold()] for name in partitions]
 
 
-def _unresolved(name: str) -> re.Pattern[str]:
-    """How the warehouse says that the selected column *name* does not exist."""
-    return re.compile(
-        rf"with name `?{name}`? cannot be resolved"
-        rf"|cannot resolve '?`?{name}`?'?(?![\w`])",
-        re.IGNORECASE,
-    )
-
-
-#: How the warehouse says a selected column does not exist, naming
-#: ``partition_index``: ``[UNRESOLVED_COLUMN...] A column, variable, or function
-#: parameter with name `partition_index` cannot be resolved`` on current
-#: runtimes, ``cannot resolve 'partition_index'`` on older ones. The message
-#: may list ``partition_index`` among its suggestions for another missing
-#: column, so the name is matched where the missing column is named.
-_UNRESOLVED_PARTITION_INDEX = _unresolved("partition_index")
-
-#: The same for ``data_source_format`` in ``information_schema.tables``.
-_UNRESOLVED_DATA_SOURCE_FORMAT = _unresolved("data_source_format")
-
-
-def _is_unresolved_partition_index(error: BaseException) -> bool:
-    """Whether *error* says that ``partition_index`` is not a column."""
-    return bool(_UNRESOLVED_PARTITION_INDEX.search(str(error)))
-
-
-def _is_unresolved_data_source_format(error: BaseException) -> bool:
-    """Whether *error* says that ``data_source_format`` is not a column."""
-    return bool(_UNRESOLVED_DATA_SOURCE_FORMAT.search(str(error)))
-
-
 def _indexed_partitions(columns: pd.DataFrame) -> pd.DataFrame:
     """Partition columns per relation from ``information_schema.columns`` rows.
 
@@ -1130,18 +1099,19 @@ class DatabricksDatabase(SQLDatabase):
 
         # The source type and format decide which relations get_partition_columns
         # settles, as Type and Provider do on the one-schema path. They ride on
-        # the listing the ingest already runs. A warehouse whose
-        # information_schema lacks data_source_format gets the listing without
-        # them, and then no relation is settled: the tables are what the ingest
-        # needs, the partitions only a hint.
+        # the listing the ingest already runs. If that query fails for any
+        # reason (a warehouse whose information_schema lacks data_source_format,
+        # a denial, a wording not foreseen here), the plain listing runs, and
+        # then no relation is settled: the tables are what the ingest needs, the
+        # partitions only a hint. Only a failure of the plain listing fails it.
         try:
             listed = read(formats=True)
-        except Exception as error:
-            if not _is_unresolved_data_source_format(error):
-                raise
-            logger.info(
-                "databricks: information_schema.tables has no data_source_format; "
-                "listing the tables without settling partition columns"
+        except Exception as error:  # noqa: BLE001 - a hint must not fail the listing
+            logger.warning(
+                "databricks: listing the tables with table_type and "
+                "data_source_format failed (%s); listing them without, so no "
+                "partition columns are settled",
+                error,
             )
             return read(formats=False)
         extra = ["source_type", "data_source_format"]
@@ -1186,17 +1156,17 @@ class DatabricksDatabase(SQLDatabase):
 
         # partition_index is a column of Unity Catalog's information_schema,
         # which this query already needs (a Hive metastore catalog has none),
-        # so the partitions cost no statement of their own. A warehouse whose
-        # information_schema lacks it gets the query without it: the columns
-        # are what the ingest needs, the partitions only a hint.
+        # so the partitions cost no statement of their own. If the query with it
+        # fails for any reason, the plain query runs: the columns are what the
+        # ingest needs, the partitions only a hint. Only a failure of the plain
+        # query fails the column read.
         try:
             columns = read(partition_index=True)
-        except Exception as error:
-            if not _is_unresolved_partition_index(error):
-                raise
-            logger.info(
-                "databricks: information_schema.columns has no partition_index; "
-                "reading the columns without partition columns"
+        except Exception as error:  # noqa: BLE001 - a hint must not fail the read
+            logger.warning(
+                "databricks: reading the columns with partition_index failed "
+                "(%s); reading them without partition columns",
+                error,
             )
             return read(partition_index=False)
         if "partition_index" not in columns.columns:

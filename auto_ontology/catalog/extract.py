@@ -122,11 +122,11 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
     # After the other reads, which a connector may answer it from. A connector
     # that reports nothing (None, or a frame with no rows), or fails to, leaves
     # the stored partition columns as they are: they are a hint, and must not
-    # stop the ingest. This is accepted knowingly: lists stored by an earlier
-    # ingest stay even when the source has stopped reporting them, for example
-    # a warehouse that no longer has partition_index, or a database moved to a
-    # connector that reports none. The next read that settles a table replaces
-    # every list of the database.
+    # stop the ingest. A table with no row keeps its stored list too. This is
+    # accepted knowingly: a list stored by an earlier ingest stays when the
+    # source stops reporting it, for example a warehouse that no longer has
+    # partition_index, or a database moved to a connector that reports none,
+    # until a later read settles that table again.
     try:
         partitions = connector.get_partition_columns()
     except Exception:  # noqa: BLE001 - a hint must not fail the ingest
@@ -137,8 +137,27 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
         )
         partitions = None
     if partitions is not None:
-        data["partitions"] = partitions
+        data["partitions"] = _of_listed_relations(partitions, tables)
     return data
+
+
+def _of_listed_relations(
+    partitions: pd.DataFrame, tables: pd.DataFrame
+) -> pd.DataFrame:
+    """The rows of *partitions* for relations in the (filtered) *tables*.
+
+    A connector may report a table that the table filter then left out of the
+    inventory; its row must not reach the store. A row with an empty list, a
+    listed table that is not partitioned, is kept.
+    """
+    if partitions.empty:
+        return partitions
+    listed = _relation_keys(tables)
+    keep = [
+        (str(schema), str(table)) in listed
+        for schema, table in zip(partitions["table_schema"], partitions["table_name"])
+    ]
+    return partitions.loc[keep].reset_index(drop=True)
 
 
 def extract_tabular_db_data(connector: "SQLDatabase | None" = None) -> dict[str, Any]:

@@ -269,8 +269,8 @@ class SQLDatabase(ABC):
         Expected columns: ``table_schema``, ``table_name`` and
         ``partition_columns``, a list of column names in partition order, empty
         for a table that is not partitioned. A table the connector cannot
-        settle has no row. A frame with no rows, like ``None``, reports
-        nothing: the catalog keeps what an earlier ingest stored.
+        settle has no row, and the catalog keeps what an earlier ingest
+        stored for it. A frame with no rows, like ``None``, reports nothing.
         """
         return None
 

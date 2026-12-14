@@ -43,7 +43,7 @@ from auto_ontology.catalog.normalize import normalize_columns, normalize_tables
 from auto_ontology.catalog.store.registry import entity_spec
 from auto_ontology.catalog.store.rows import upsert_row
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.dal.session import savepoint, store, write_transaction
 
 logger = logging.getLogger(__name__)
 
@@ -580,52 +580,58 @@ def _partitionable_tables_of(database_name: str) -> ColumnElement[bool]:
 def replace_partition_columns(
     partitions_df: pd.DataFrame | None, database_name: str
 ) -> None:
-    """Store each table's partition columns as this ingest read them.
+    """Store the partition columns of the tables this ingest settled.
 
-    A frame that is ``None`` or has no rows reports nothing, and nothing is
-    written: every stored list stays as an earlier ingest left it. A connector
-    gives no rows when it settled no table, for instance when every DESCRIBE
-    of a Databricks schema failed or was refused, and one such read must not
-    erase the hints of an earlier good ingest.
+    Each table with a row in *partitions_df* gets its list, an empty one for
+    "settled, not partitioned". Every other table keeps what is stored: one in
+    a schema this ingest did not read, and one the connector read but left
+    unsettled (a format it does not interpret, or a DESCRIBE that failed or
+    was refused). A frame that is ``None`` or has no rows therefore changes
+    nothing. The cost is accepted knowingly: a table whose partitions the
+    source stops reporting keeps its last list, which is a hint, until a read
+    settles it again.
 
-    Otherwise every relation of the database is first set to NULL, "not
-    settled", and then each table with a row in *partitions_df* gets its list,
-    an empty one for "settled, not partitioned". So once a read settles at
-    least one table, a table it could not settle is left NULL rather than
-    keeping an answer from an earlier ingest, as for ``pk``. A view is reset
-    too, so that a table re-created as a view does not keep the table's
-    answer, but is never given a list: nothing here settles a view. The caller
-    runs both writes in one transaction.
+    A view never holds a list: nothing here settles a view, and when a read
+    settles any table, every view of the database is set to NULL, so that a
+    table re-created as a view does not keep the table's answer.
+
+    The writes run as one unit under :func:`savepoint`: inside an open
+    :func:`write_transaction` as a SAVEPOINT, otherwise in a transaction of
+    their own, so a failed batch leaves every stored list as it was.
     """
     if partitions_df is None or partitions_df.empty:
         return
-    store().query_write(
-        update(s.catalog_table)
-        .where(_tables_of(database_name))
-        .values(partition_columns=None)
-    )
-
-    ids = _table_ids_by_name(database_name)
-    settled: dict[str, list[str]] = {}
-    for row in partitions_df.to_dict(orient="records"):
-        table_id = ids.get((row["table_schema"], row["table_name"]))
-        if table_id is not None:
-            settled[table_id] = [str(name) for name in row["partition_columns"]]
-    rows = list(settled.items())
-    for start in range(0, len(rows), _PARTITION_ROWS_PER_STATEMENT):
-        incoming = sa_values(
-            column("table_id", Text),
-            column("partition_columns", ARRAY(Text)),
-            name="incoming",
-        ).data(rows[start : start + _PARTITION_ROWS_PER_STATEMENT])
+    with savepoint():
         store().query_write(
             update(s.catalog_table)
             .where(
-                s.catalog_table.c.id == incoming.c.table_id,
-                _partitionable_tables_of(database_name),
+                _tables_of(database_name),
+                s.catalog_table.c.table_type.in_(_UNPARTITIONED_TYPES),
             )
-            .values(partition_columns=incoming.c.partition_columns)
+            .values(partition_columns=None)
         )
+
+        ids = _table_ids_by_name(database_name)
+        settled: dict[str, list[str]] = {}
+        for row in partitions_df.to_dict(orient="records"):
+            table_id = ids.get((row["table_schema"], row["table_name"]))
+            if table_id is not None:
+                settled[table_id] = [str(name) for name in row["partition_columns"]]
+        rows = list(settled.items())
+        for start in range(0, len(rows), _PARTITION_ROWS_PER_STATEMENT):
+            incoming = sa_values(
+                column("table_id", Text),
+                column("partition_columns", ARRAY(Text)),
+                name="incoming",
+            ).data(rows[start : start + _PARTITION_ROWS_PER_STATEMENT])
+            store().query_write(
+                update(s.catalog_table)
+                .where(
+                    s.catalog_table.c.id == incoming.c.table_id,
+                    _partitionable_tables_of(database_name),
+                )
+                .values(partition_columns=incoming.c.partition_columns)
+            )
 
 
 def _append_to_pk(column, value):
