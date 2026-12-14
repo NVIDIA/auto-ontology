@@ -89,6 +89,10 @@ from auto_ontology.connectors.registry import (
             "snowflake://alice@corp.com:***@acct/db",
         ),
         (
+            "snowflake://alice@corp.com:p?k=v@acct?private_key=KEY",
+            "snowflake://alice@corp.com:***@acct?private_key=***",
+        ),
+        (
             "snowflake://user:p?w@acct?%70rivate_key=PEM&warehouse=WH",
             "snowflake://user:***@acct?%70rivate_key=***&warehouse=WH",
         ),
@@ -115,6 +119,98 @@ from auto_ontology.connectors.registry import (
         (
             "sqlite:///tmp/a:b/user@host.db",
             "sqlite:///tmp/a:b/user@host.db",
+        ),
+        (
+            "snowflake://u:SECRET@bad&host/db",
+            "snowflake://u:***@bad&host/db",
+        ),
+        (
+            "snowflake://u:SECRET@bad=host/db",
+            "snowflake://u:***@bad=host/db",
+        ),
+        (
+            "snowflake://u:SECRET@bad host/db",
+            "snowflake://u:***@bad host/db",
+        ),
+        (
+            "snowflake://u:p/SECRET@bad&host/db",
+            "snowflake://u:***@bad&host/db",
+        ),
+        (
+            "snowflake://u:p?SECRET@bad&host/db",
+            "snowflake://u:***@bad&host/db",
+        ),
+        (
+            "snowflake://u:p?SECRET@bad&host",
+            "snowflake://u:***@bad&host",
+        ),
+        (
+            "snowflake://u:SECRET@bad&host/db?email=bob@example.com&private_key=KEY",
+            "snowflake://u:***@bad&host/db?email=bob@example.com&private_key=***",
+        ),
+        (
+            "snowflake://u@acct?private_key=KEY&note=bob@example.com/path",
+            "snowflake://u@acct?private_key=***&note=bob@example.com/path",
+        ),
+        (
+            "snowflake://u@acct?note=bob@example.com/path&private_key=KEY",
+            "snowflake://u@acct?note=bob@example.com/path&private_key=***",
+        ),
+        (
+            "snowflake://u@acct:443?private_key=KEY&note=bob@example.com/path",
+            "snowflake://u@acct:443?private_key=***&note=bob@example.com/path",
+        ),
+        (
+            "snowflake://u:SECRET@acct?note=bob@example.com/path&private_key=KEY",
+            "snowflake://u:***@acct?note=bob@example.com/path&private_key=***",
+        ),
+        (
+            "bigquery://proj?credentials=KEY&sa=bot@proj.iam.gserviceaccount.com/path",
+            "bigquery://proj?credentials=***&sa=bot@proj.iam.gserviceaccount.com/path",
+        ),
+        (
+            "bigquery://proj?credentials=KEY&sa=bot@proj.iam.gserviceaccount.com&credentials_file=/secrets/sa.json",
+            "bigquery://proj?credentials=***&sa=bot@proj.iam.gserviceaccount.com&credentials_file=***",
+        ),
+        (
+            'bigquery://proj?credentials={"type":"service_account","private_key":"KEY","client_email":"bot@proj.iam.gserviceaccount.com","token_uri":"https://oauth2.googleapis.com/token"}&location=US',
+            "bigquery://proj?credentials=***&location=US",
+        ),
+        (
+            "bigquery://proj?credentials=KEY&note=foo:bar@example.com/path",
+            "bigquery://proj?credentials=***&note=foo:bar@example.com/path",
+        ),
+        (
+            "bigquery://proj?credentials=KEY#bob@example.com/path",
+            "bigquery://proj?credentials=***#bob@example.com/path",
+        ),
+        (
+            "postgresql://[::1]:5432/t?token=SECRET&email=bob@example.com/path",
+            "postgresql://[::1]:5432/t?token=***&email=bob@example.com/path",
+        ),
+        (
+            "//user:secret@host/db",
+            "//user:***@host/db",
+        ),
+        (
+            " //user:secret@host/db",
+            " //user:***@host/db",
+        ),
+        (
+            "//user:p/ss@host/db?token=SECRET",
+            "//user:***@host/db?token=***",
+        ),
+        (
+            "//user:secret@bad&host/db",
+            "//user:***@bad&host/db",
+        ),
+        (
+            "//user:secret@host/db?redirect=https://other",
+            "//user:***@host/db?redirect=https://other",
+        ),
+        (
+            "///tmp/a:b/user@host.db",
+            "///tmp/a:b/user@host.db",
         ),
     ],
 )
@@ -250,6 +346,76 @@ def test_create_connector_masks_port_parse_value_error_from_password(
     assert "postgresql://user:***@db.example/test" in str(exc)
     assert "top-secret" not in str(exc)
     assert "top-secret" not in caplog.text
+
+
+def test_connector_failure_redacts_malformed_host_password(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connection_string = "snowflake://u:TOPSECRET@bad&host/db"
+    with caplog.at_level(logging.ERROR), pytest.raises(ValueError, match="warehouse"):
+        create_connector(connection_string)
+
+    assert "snowflake://u:***@bad&host/db" in caplog.text
+    assert "TOPSECRET" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "connection_string, secret, expected_logged",
+    [
+        (
+            "snowflake://u@acct?private_key=TOPSECRET_KEY&note=bob@example.com/path",
+            "TOPSECRET_KEY",
+            "snowflake://u@acct?private_key=***&note=bob@example.com/path",
+        ),
+        (
+            "snowflake://u:TOPSECRET_PW@acct?private_key=TOPSECRET_KEY&note=bob@example.com/path",
+            "TOPSECRET",
+            None,
+        ),
+        (
+            "bigquery://proj?credentials=TOPSECRET_KEY&sa=bot@proj.iam.gserviceaccount.com/path",
+            "TOPSECRET_KEY",
+            "bigquery://proj?credentials=***&sa=bot@proj.iam.gserviceaccount.com/path",
+        ),
+        (
+            'bigquery://proj?credentials={"type":"service_account","private_key":"TOPSECRET_KEY","client_email":"bot@proj.iam.gserviceaccount.com","token_uri":"https://evil.example/token"}&credentials_file=/secrets/sa.json',
+            "TOPSECRET_KEY",
+            "bigquery://proj?credentials=***&credentials_file=***",
+        ),
+    ],
+)
+def test_connector_failure_redacts_query_secrets_with_slash_after_at(
+    connection_string: str,
+    secret: str,
+    expected_logged: str | None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.ERROR), pytest.raises(ValueError):
+        create_connector(connection_string)
+
+    assert secret not in caplog.text
+    if expected_logged is not None:
+        assert expected_logged in caplog.text
+
+
+@pytest.mark.parametrize(
+    "connection_string, expected_logged",
+    [
+        ("//user:TOPSECRET@host/db", "//user:***@host/db"),
+        ("//user:TOPSECRET\u2100pw@host/db", "//user:***@host/db"),
+    ],
+)
+def test_connector_failure_redacts_scheme_relative_userinfo(
+    connection_string: str,
+    expected_logged: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.ERROR), pytest.raises(ValueError) as exc_info:
+        create_connector(connection_string)
+
+    assert expected_logged in caplog.text
+    assert "TOPSECRET" not in caplog.text
+    assert "TOPSECRET" not in str(exc_info.value)
 
 
 def test_parse_connection_strings_accepts_commas_and_newlines() -> None:
