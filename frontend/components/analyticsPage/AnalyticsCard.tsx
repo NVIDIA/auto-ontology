@@ -2,7 +2,6 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { formatDate } from '@/common/date';
 import { Icon, IconName } from '@/common/icons';
 import { UserAvatar } from '@/common/UserAvatar';
 import { CARD_SURFACE, StatBox } from '@/components/dataPage/CatalogListParts';
@@ -12,7 +11,7 @@ import type { ConversationAnalytics } from '@/types/analytics';
 /**
  * One recorded question as a card, laid out like the glossary's term card: the
  * question as the title row with who asked it, the reasoning as its description,
- * then the stat boxes (when, and the SQL that answered).
+ * then the SQL that answered it in a stat box.
  */
 export const AnalyticsCard = ({ row }: { row: ConversationAnalytics }) => {
 	const person = row.user.name || row.user.email;
@@ -22,7 +21,7 @@ export const AnalyticsCard = ({ row }: { row: ConversationAnalytics }) => {
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.ChartLine} className="h-6 w-6 shrink-0 text-body" />
 					<h2
-						className="min-w-0 truncate text-xl font-semibold text-body"
+						className="min-w-0 truncate text-xl leading-7 font-semibold text-body"
 						title={row.question ?? ''}
 					>
 						{row.question || '—'}
@@ -51,10 +50,7 @@ export const AnalyticsCard = ({ row }: { row: ConversationAnalytics }) => {
 				)}
 			</div>
 
-			<div className="mt-3 grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-3">
-				<StatBox icon={IconName.ChartLine} label="Timestamp">
-					{formatDate(row.question_timestamp)}
-				</StatBox>
+			<div className="mt-3">
 				<StatBox icon={IconName.CodeBracket} label="SQL">
 					<span className="block truncate font-mono" title={row.sql ?? ''}>
 						{row.sql || '—'}
