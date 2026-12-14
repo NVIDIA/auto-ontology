@@ -4,8 +4,6 @@
 
 'use client';
 
-import { Button } from '@/common/Button';
-import { ButtonTheme } from '@/enums/button';
 import { useEffect, useMemo, useState } from 'react';
 
 import { EmptyState, NoResults } from '@/common/EmptyState';
@@ -27,9 +25,6 @@ import { usePagination } from '@/hooks/usePagination';
 import type { ConversationAnalytics } from '@/types/analytics';
 import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
 import type { TableColumn } from '@/types/table';
-
-const CSV_HEADERS = ['Timestamp', 'User', 'Source', 'Question', 'Reasoning', 'SQL'];
-const escapeCsv = (value: string) => `"${value.replace(/"/g, '""')}"`;
 
 const COLUMNS: TableColumn<ConversationAnalytics>[] = [
 	{
@@ -123,11 +118,7 @@ export const AnalyticsView = () => {
 	const [rows, setRows] = useState<ConversationAnalytics[]>([]);
 	const [total, setTotal] = useState(0);
 	const [loading, setLoading] = useState(true);
-	const [downloading, setDownloading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	// Kept apart from `error`: the table below only renders while `error` is
-	// null, so a failed export must not take the rows already on screen with it.
-	const [downloadError, setDownloadError] = useState<string | null>(null);
 	const [searchQuery, setSearchQuery] = useState('');
 	const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
 	const [sortBy, setSortBy] = useState<SortKey>('timestamp');
@@ -137,7 +128,7 @@ export const AnalyticsView = () => {
 	// Cards are the default, as in the glossary; the button beside Sort switches to the table.
 	const [cardView, setCardView] = useState(true);
 
-	// The whole report is read once, as the download does, so that search,
+	// The whole report is read once so that search,
 	// filters and sorting work across every row and not only the page on screen.
 	useEffect(() => {
 		let cancelled = false;
@@ -222,43 +213,6 @@ export const AnalyticsView = () => {
 	});
 	const pageRows = visibleRows.slice(skip, skip + pageSize);
 
-	const downloadRows = (analytics: ConversationAnalytics[]) => {
-		const lines = [
-			CSV_HEADERS.join(','),
-			...analytics.map((row) =>
-				[
-					formatDate(row.question_timestamp),
-					row.user.name || row.user.email,
-					row.source ?? '',
-					row.question ?? '',
-					row.response ?? '',
-					row.sql ?? '',
-				]
-					.map(escapeCsv)
-					.join(','),
-			),
-		];
-		const csv = lines.join('\r\n');
-
-		const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
-		const url = URL.createObjectURL(blob);
-		const filename = `auto-ontology-analytics-${formatDate(Date.now(), 'YYYY-MM')}.csv`;
-		const anchor = document.createElement('a');
-		anchor.href = url;
-		anchor.download = filename;
-		document.body.appendChild(anchor);
-		anchor.click();
-		anchor.remove();
-		URL.revokeObjectURL(url);
-	};
-
-	const handleDownload = async () => {
-		setDownloading(true);
-		setDownloadError(null);
-		downloadRows(visibleRows);
-		setDownloading(false);
-	};
-
 	return (
 		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
 			{/* The toolbar stays put while the table scrolls beneath it. */}
@@ -309,16 +263,6 @@ export const AnalyticsView = () => {
 									className="h-6 w-6"
 								/>
 							</button>
-							{/* "Green Outline" from the design system's Buttons page. */}
-							<Button
-								theme={ButtonTheme.Outline}
-								iconPosition="left"
-								disabled={visibleRows.length === 0 || downloading}
-								onClick={handleDownload}
-							>
-								<Icon name={IconName.Download} className="h-6 w-6" />
-								Download
-							</Button>
 						</div>
 					</div>
 				</div>
@@ -372,14 +316,6 @@ export const AnalyticsView = () => {
 				title="Couldn't load analytics"
 				variant={ToastVariant.Error}
 				onClose={() => setError(null)}
-			/>
-
-			<Toast
-				open={downloadError !== null}
-				message={downloadError ?? ''}
-				title="Couldn't download analytics"
-				variant={ToastVariant.Error}
-				onClose={() => setDownloadError(null)}
 			/>
 		</div>
 	);
