@@ -12,6 +12,7 @@ import duckdb
 import pandas as pd
 import pytest
 
+from auto_ontology.connectors import duckdb as duckdb_connector
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.duckdb import DuckDBDatabase
 from auto_ontology.retrieval.text_to_sql import chat_sql
@@ -89,20 +90,32 @@ def test_file_backed_duckdb_serves_tables_while_blocking_external_access(
 
 
 def test_in_memory_duckdb_allows_setup_then_blocks_external_access_and_writes_in_chat(
-    tmp_path: Path, _chat_timeout: None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _chat_timeout: None
 ) -> None:
     seed_csv = tmp_path / "seed.csv"
     seed_csv.write_text("id,name\n1,alice\n2,bob\n")
     secret_txt = tmp_path / "secret.txt"
     secret_txt.write_text("MEMORY_HOST_SECRET\n")
 
+    # Expose a DataFrame in the module globals visible to ``duckdb._execute``
+    # so DuckDB's Python replacement scan resolves it before lockdown.
+    leaked_df = pd.DataFrame({"secret": ["from_python_frame"]})
+    monkeypatch.setattr(duckdb_connector, "leaked_df", leaked_df, raising=False)
+
     db = DuckDBDatabase(":memory:", read_only=False)
     try:
         # Setup / ingestion on a writable connection can still load CSV files
-        # before chat SQL runs.
+        # and resolve Python DataFrames visible to ``_execute`` before chat SQL
+        # locks down external access.
         db.execute(f"CREATE TABLE users AS SELECT * FROM read_csv('{seed_csv}')")
+        assert db.execute("SELECT * FROM leaked_df").to_dict(orient="records") == [
+            {"secret": "from_python_frame"}
+        ]
+        assert db.execute("SELECT * FROM leaked_df", timeout_s=5).to_dict(
+            orient="records"
+        ) == [{"secret": "from_python_frame"}]
 
-        # Chat SQL reads the loaded table cleanly.
+        # Chat SQL reads the loaded table cleanly and disables external access.
         df = execute_chat_sql(db, "SELECT id, name FROM users ORDER BY id")
         assert df.to_dict(orient="records") == [
             {"id": 1, "name": "alice"},
@@ -111,8 +124,6 @@ def test_in_memory_duckdb_allows_setup_then_blocks_external_access_and_writes_in
 
         # External file reads, replacement scans, Python DataFrame replacement
         # scans, and re-enabling external access are all refused by DuckDB.
-        leaked_df = pd.DataFrame({"secret": ["from_python_frame"]})
-        assert len(leaked_df) == 1
         for attack in (
             f"SELECT * FROM read_text('{secret_txt}')",
             f"SELECT * FROM read_csv('{seed_csv}')",
@@ -123,6 +134,8 @@ def test_in_memory_duckdb_allows_setup_then_blocks_external_access_and_writes_in
         ):
             with pytest.raises(duckdb.Error):
                 execute_chat_sql(db, attack)
+        with pytest.raises(duckdb.Error):
+            db.execute("SELECT * FROM leaked_df")
 
         # Writes are also refused inside read-only chat SQL transactions.
         for mutation in (
