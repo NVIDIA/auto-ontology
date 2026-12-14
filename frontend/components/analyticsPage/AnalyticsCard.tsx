@@ -4,14 +4,15 @@
 
 import { Icon, IconName } from '@/common/icons';
 import { UserAvatar } from '@/common/UserAvatar';
-import { CARD_SURFACE, StatBox } from '@/components/dataPage/CatalogListParts';
+import { SqlCodeCard } from '@/common/SqlCodeCard';
+import { CARD_SURFACE } from '@/components/dataPage/CatalogListParts';
 import { initials } from '@/lib/initials';
 import type { ConversationAnalytics } from '@/types/analytics';
 
 /**
  * One recorded question as a card, laid out like the glossary's term card: the
  * question as the title row with who asked it, the reasoning as its description,
- * then the SQL that answered it in a stat box.
+ * then the SQL that answered it in the same "SQL Code" card the Analyses page uses.
  */
 export const AnalyticsCard = ({ row }: { row: ConversationAnalytics }) => {
 	const person = row.user.name || row.user.email;
@@ -50,13 +51,9 @@ export const AnalyticsCard = ({ row }: { row: ConversationAnalytics }) => {
 				)}
 			</div>
 
-			<div className="mt-3">
-				<StatBox icon={IconName.CodeBracket} label="SQL">
-					<span className="block truncate font-mono" title={row.sql ?? ''}>
-						{row.sql || '—'}
-					</span>
-				</StatBox>
-			</div>
+			{row.sql != null && row.sql.trim() !== '' && (
+				<SqlCodeCard code={row.sql} className="mt-3" />
+			)}
 		</li>
 	);
 };
