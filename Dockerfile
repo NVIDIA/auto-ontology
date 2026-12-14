@@ -20,7 +20,7 @@
 # installs only the `fabric` Python extra. Install the required system
 # driver separately on top of the image; see docs/connections.md.
 #
-# SQL Server pyodbc proof of concept (off by default):
+# Microsoft SQL Server connector (off by default):
 #
 #   docker build --build-arg WITH_MSSQL_ODBC=true -t auto-ontology:latest .
 #
@@ -93,6 +93,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ############################
 FROM $BASE_IMG:$BASE_IMG_TAG AS runtime
 
+ARG WITH_FABRIC
+ARG WITH_MSSQL_ODBC
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:${PATH}" \
@@ -100,12 +103,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # The pinned base image predates later Ubuntu security fixes (libssl3, gpgv,
 # ...), so apply them before installing anything on top.
-RUN apt-get update \
+RUN runtime_packages="ca-certificates libpq5 tini" \
+ && if [ "$WITH_FABRIC" = "true" ] || [ "$WITH_MSSQL_ODBC" = "true" ]; then \
+        runtime_packages="$runtime_packages unixodbc"; \
+    fi \
+ && apt-get update \
  && apt-get upgrade -y --no-install-recommends \
- && apt-get install -y --no-install-recommends \
-        ca-certificates \
-        libpq5 \
-        tini \
+ && apt-get install -y --no-install-recommends $runtime_packages \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 1000 auto_ontology \
  && useradd  --system --uid 1000 --gid auto_ontology --home /app --shell /usr/sbin/nologin auto_ontology
@@ -114,8 +118,6 @@ WORKDIR /app
 
 COPY --from=builder /opt/python /opt/python
 COPY --from=builder /opt/venv /opt/venv
-COPY freetds.conf /etc/freetds/freetds.conf
-ENV FREETDSCONF=/etc/freetds/freetds.conf
 COPY --chown=auto_ontology:auto_ontology auto_ontology/ ./auto_ontology/
 COPY --chown=auto_ontology:auto_ontology pyproject.toml ./
 # Fail the image build if the generated permission resource is absent or invalid.

@@ -45,7 +45,7 @@ The URL scheme selects the connector:
 | ------------- | --------------------------- | :-----------: |
 | PostgreSQL    | `postgresql://`, `postgres://` | yes        |
 | MySQL         | `mysql://`                  | yes           |
-| Microsoft SQL Server | `mssql://`        | yes           |
+| Microsoft SQL Server | `mssql://`, `sqlserver://`, `mssql+pyodbc://`, `sqlserver+pyodbc://` | yes |
 | Oracle        | `oracle://`                 | yes           |
 | Databricks    | `databricks://`             | yes           |
 | Snowflake     | `snowflake://`              | yes           |
@@ -58,11 +58,37 @@ The URL scheme selects the connector:
 | DuckDB        | `duckdb://`                 | no            |
 | SQLite        | `sqlite://`                 | no            |
 
-Microsoft SQL Server connections use SQL authentication through `pymssql`/FreeTDS.
+### Microsoft SQL Server
+
+Microsoft SQL Server connections use SQL authentication through `pyodbc` and
+Microsoft ODBC Driver 18 for SQL Server. UI-managed connections use `mssql://`.
+For `CONNECTION_STRINGS`, `mssql://` and `sqlserver://` also accept the explicit
+`+pyodbc` suffix and select the same driver.
 The UI accepts the server, port (1433 by default), user, password, and database
 separately. URL-based `CONNECTION_STRINGS` should percent-encode reserved
-characters in credentials and database names. The connector requests read-only
-intent, requires TLS, and uses SQL Server's `tsql` dialect.
+characters in credentials and database names. The connector uses SQL Server's
+`tsql` dialect with `?` parameter markers.
+
+#### Driver prerequisite
+
+Install the Python dependency with `uv sync --extra mssql-odbc`. For containers,
+build with `docker build --build-arg WITH_MSSQL_ODBC=true .`. For Compose, set
+`WITH_MSSQL_ODBC=true` in `.env` before running `docker compose up -d --build`.
+
+Install Microsoft ODBC Driver 18 separately in every API and ingestion runtime.
+Follow Microsoft's
+[driver installation guide](https://learn.microsoft.com/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-the-sql-server).
+Use Connection Test to check the API runtime, then verify ingestion to check the
+driver and credentials in the ingestion runtime.
+
+#### TLS and permissions
+
+The connector requires encryption and validates the server certificate. Make
+the issuing CA trusted in both runtimes and use a hostname covered by the
+certificate. The connector requests read-only application intent. Grant the SQL
+login read access only to the allowed objects in the configured database.
+
+#### Editing a SQL Server connection
 
 An existing UI-managed SQL Server connection is bound to its saved host and
 port. You can rotate credentials in place. An update that omits a saved
@@ -98,38 +124,6 @@ replacement is in place.
    ingestion-service instances and wait for them to exit before repeating step
    2. A timed-out request can still have started a cleanup, and a second
    queued cleanup could delete the replacement's catalog.
-
-Grant the SQL login read access only to the allowed objects in the configured
-database. SQL Server operations share a FreeTDS timeout lock. The connector
-uses a 30-second budget by default. It limits how long a request can wait for
-the lock and uses the remaining time to set driver timeouts, which are rounded
-up to whole seconds.
-
-The Docker image loads the bundled [`freetds.conf`](../freetds.conf) to validate
-the server certificate against the system CA store and the configured server
-hostname. The file also sets a 30-second timeout for statements the driver issues
-during connection setup. For a backend running outside the image, set
-`FREETDSCONF` to the absolute path of that file or an equivalent FreeTDS
-configuration before starting the backend. Make the issuing CA trusted by the
-client's TLS library, or specify
-a trusted PEM CA bundle with `ca file` in the FreeTDS configuration. Use a DNS name
-covered by the server certificate, or provision a matching IP subject alternative
-name for an IP connection.
-
-#### pyodbc proof of concept
-
-The opt-in SQL Server driver can be selected for environment-managed connections
-with `mssql+pyodbc://` or `sqlserver+pyodbc://`. Install the Python extra with
-`uv sync --extra mssql-odbc` or build the API and ingestion images with
-`WITH_MSSQL_ODBC=true`. Microsoft ODBC Driver 18 must also be installed in both
-runtimes using Microsoft's
-[driver installation guide](https://learn.microsoft.com/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server).
-The ODBC path uses SQL authentication, encrypted connections with
-server-certificate validation, and `?` parameter markers. UI-managed `mssql://`
-connections continue to use the existing driver while the POC is validated.
-
-The registry lives in
-[`auto_ontology/connectors/registry.py`](../auto_ontology/connectors/registry.py).
 
 ### BigQuery
 
