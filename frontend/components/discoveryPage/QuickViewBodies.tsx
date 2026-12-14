@@ -12,13 +12,16 @@ import { pqlAnalyses } from '@/api/pqlAnalyses';
 import { sqlAttributesApi } from '@/api/sqlAttributes';
 import { tagsApi } from '@/api/tags';
 import { termsApi } from '@/api/terms';
-import { IconName } from '@/common/icons';
+import { Icon, IconName } from '@/common/icons';
+import { Tag } from '@/common/Tag';
+import { Text } from '@/common/Text';
 import { SearchObjectType } from '@/enums/search';
 import { TagItemType } from '@/enums/tags';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { ownerQueries } from '@/lib/queries/owners';
 import type { GlobalSearchItem } from '@/types/search';
 import {
+	Card,
 	Activity,
 	ChipsCard,
 	CodeCard,
@@ -71,10 +74,14 @@ export const TermBody = ({ item }: { item: GlobalSearchItem }) => {
 	});
 	const owners = useQuery(ownerQueries.all());
 	const detail = term.data;
+	const loading = term.isLoading;
 	const synonyms = detail?.synonyms ?? item.synonyms ?? [];
 	return (
 		<>
-			<DescriptionCard text={detail?.description ?? item.description} />
+			<DescriptionCard
+				text={detail?.description ?? item.description}
+				loading={loading && !item.description}
+			/>
 			{synonyms.length > 0 && (
 				<ChipsCard
 					icon={IconName.Alias}
@@ -82,9 +89,15 @@ export const TermBody = ({ item }: { item: GlobalSearchItem }) => {
 					chips={synonyms.map((synonym) => ({ id: synonym, name: synonym }))}
 				/>
 			)}
-			<OwnerCard title="Term Owner" ownerId={detail?.owner_id} owners={owners.data} />
-			<TagsCard tags={detail?.tags ?? []} />
+			<OwnerCard
+				title="Term Owner"
+				ownerId={detail?.owner_id}
+				owners={owners.data}
+				loading={loading || owners.isLoading}
+			/>
+			<TagsCard tags={detail?.tags ?? []} loading={loading} />
 			<ChipsCard
+				loading={loading}
 				icon={IconName.DataObjects}
 				title="Entities"
 				chips={(detail?.tables ?? []).map((table) => ({
@@ -96,6 +109,7 @@ export const TermBody = ({ item }: { item: GlobalSearchItem }) => {
 				}))}
 			/>
 			<ChipsCard
+				loading={loading}
 				icon={IconName.Connection}
 				title="Related Terms"
 				chips={(detail?.related_terms ?? []).map((related) => ({
@@ -109,12 +123,14 @@ export const TermBody = ({ item }: { item: GlobalSearchItem }) => {
 				title="Created by"
 				author={detail?.created_by_user}
 				date={detail?.created}
+				loading={loading}
 			/>
 			<Activity
 				icon={IconName.Refresh}
 				title="Last Modified"
 				author={detail?.modified_by_user}
 				date={detail?.modified}
+				loading={loading}
 			/>
 		</>
 	);
@@ -142,8 +158,14 @@ export const AttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 	return (
 		<>
 			<DescriptionCard text={item.description} />
-			<OwnerCard title="Term Owner" ownerId={parent.data?.owner_id} owners={owners.data} />
+			<OwnerCard
+				title="Term Owner"
+				ownerId={parent.data?.owner_id}
+				owners={owners.data}
+				loading={parent.isLoading || owners.isLoading}
+			/>
 			<InfoCard
+				loading={links.isLoading}
 				icon={IconName.DataObjects}
 				title="Entities"
 				rows={[
@@ -154,11 +176,16 @@ export const AttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 					},
 				]}
 			/>
-			{term != null && (
+			{(links.isLoading || term != null) && (
 				<ChipsCard
+					loading={links.isLoading}
 					icon={IconName.Terms}
 					title="Related Terms"
-					chips={[{ id: term.id, name: term.name ?? term.id, href: termHref(term.id) }]}
+					chips={
+						term == null
+							? []
+							: [{ id: term.id, name: term.name ?? term.id, href: termHref(term.id) }]
+					}
 				/>
 			)}
 		</>
@@ -176,21 +203,38 @@ export const SqlAttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 	const detail = attribute.data;
 	return (
 		<>
-			<DescriptionCard text={detail?.description ?? item.description} />
-			<CodeCard title="SQL Code (Definition)" code={detail?.sql ?? detail?.expression} />
-			<OwnerCard title="Term Owner" ownerId={detail?.owner_id} owners={owners.data} />
-			<TagsCard tags={detail?.tags ?? []} />
-			{detail != null && (
+			<DescriptionCard
+				text={detail?.description ?? item.description}
+				loading={attribute.isLoading && !item.description}
+			/>
+			<CodeCard
+				title="SQL Code (Definition)"
+				code={detail?.sql ?? detail?.expression}
+				loading={attribute.isLoading}
+			/>
+			<OwnerCard
+				title="Term Owner"
+				ownerId={detail?.owner_id}
+				owners={owners.data}
+				loading={attribute.isLoading || owners.isLoading}
+			/>
+			<TagsCard tags={detail?.tags ?? []} loading={attribute.isLoading} />
+			{(attribute.isLoading || detail != null) && (
 				<ChipsCard
+					loading={attribute.isLoading}
 					icon={IconName.Terms}
 					title="Related Terms"
-					chips={[
-						{
-							id: detail.term_id,
-							name: detail.term_name,
-							href: termHref(detail.term_id),
-						},
-					]}
+					chips={
+						detail == null
+							? []
+							: [
+									{
+										id: detail.term_id,
+										name: detail.term_name,
+										href: termHref(detail.term_id),
+									},
+								]
+					}
 				/>
 			)}
 			<Activity
@@ -198,12 +242,14 @@ export const SqlAttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 				title="Created by"
 				author={detail?.created_by_user}
 				date={detail?.created}
+				loading={attribute.isLoading}
 			/>
 			<Activity
 				icon={IconName.Refresh}
 				title="Last Modified"
 				author={detail?.modified_by_user}
 				date={detail?.modified}
+				loading={attribute.isLoading}
 			/>
 		</>
 	);
@@ -235,13 +281,23 @@ export const AnalysisBody = ({ item }: { item: GlobalSearchItem }) => {
 	return (
 		<>
 			<DescriptionCard text={item.description} />
-			<CodeCard title={isPql ? 'PQL Code' : 'SQL Code'} code={analysis.data?.code} />
+			<CodeCard
+				title={isPql ? 'PQL Code' : 'SQL Code'}
+				code={analysis.data?.code}
+				loading={analysis.isLoading}
+			/>
 			<OwnerCard
 				title="Analysis Owner"
 				ownerId={analysis.data?.owner_id}
 				owners={owners.data}
+				loading={analysis.isLoading || owners.isLoading}
 			/>
-			<DateCard icon={IconName.Date} title="Created" date={analysis.data?.created} />
+			<DateCard
+				icon={IconName.Date}
+				title="Created"
+				date={analysis.data?.created}
+				loading={analysis.isLoading}
+			/>
 		</>
 	);
 };
@@ -283,8 +339,12 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 	const showTags = fields.some((field) => (field.tags ?? []).length > 0);
 	return (
 		<>
-			<DescriptionCard text={detail?.description ?? item.description} />
+			<DescriptionCard
+				text={detail?.description ?? item.description}
+				loading={table.isLoading && !item.description}
+			/>
 			<OwnerCard
+				loading={table.isLoading || owners.isLoading}
 				title={
 					item.table_type != null && item.table_type !== 'base table'
 						? 'View Owner'
@@ -293,8 +353,9 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 				ownerId={detail?.owner_id}
 				owners={owners.data}
 			/>
-			<TagsCard tags={detail?.tags ?? []} />
+			<TagsCard tags={detail?.tags ?? []} loading={table.isLoading} />
 			<InfoCard
+				loading={table.isLoading || links.isLoading}
 				icon={IconName.Info}
 				title="Statistics"
 				rows={[
@@ -316,6 +377,7 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 				]}
 			/>
 			<ChipsCard
+				loading={links.isLoading}
 				icon={IconName.Terms}
 				title="Related Terms"
 				chips={terms.map((term) => ({
@@ -325,7 +387,12 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 				}))}
 			/>
 			<FieldsCard
-				title={`Fields (${detail?.columns_count ?? fields.length})`}
+				title={
+					columns.isLoading
+						? 'Fields'
+						: `Fields (${detail?.columns_count ?? fields.length})`
+				}
+				loading={columns.isLoading}
 				rows={fields}
 				showTags={showTags}
 			/>
@@ -366,8 +433,9 @@ export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
 	return (
 		<>
 			<DescriptionCard text={detail?.description ?? item.description} />
-			<TagsCard tags={detail?.tags ?? []} />
+			<TagsCard tags={detail?.tags ?? []} loading={column.isLoading} />
 			<InfoCard
+				loading={column.isLoading}
 				icon={IconName.Info}
 				title="Information"
 				rows={[
@@ -383,8 +451,9 @@ export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
 					},
 				]}
 			/>
-			{(detail?.sample_values ?? []).length > 0 && (
+			{(column.isLoading || (detail?.sample_values ?? []).length > 0) && (
 				<ChipsCard
+					loading={column.isLoading}
 					icon={IconName.SampleValues}
 					title="Sample Values"
 					chips={(detail?.sample_values ?? []).map((value) => ({
@@ -394,6 +463,7 @@ export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
 				/>
 			)}
 			<InfoCard
+				loading={links.isLoading}
 				icon={IconName.CodeBracket}
 				title="Popularity"
 				rows={[
@@ -409,11 +479,16 @@ export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
 					},
 				]}
 			/>
-			{attribute != null && (
+			{(links.isLoading || attribute != null) && (
 				<ChipsCard
+					loading={links.isLoading}
 					icon={IconName.Attributes}
 					title="Related Attributes"
-					chips={[{ id: attribute.id, name: attribute.name ?? attribute.id }]}
+					chips={
+						attribute == null
+							? []
+							: [{ id: attribute.id, name: attribute.name ?? attribute.id }]
+					}
 				/>
 			)}
 		</>
@@ -441,19 +516,37 @@ export const TagBody = ({ item }: { item: GlobalSearchItem }) => {
 	}));
 	return (
 		<>
+			<Card icon={IconName.Info} title="Information">
+				<div className="flex flex-col gap-2">
+					<span className="inline-flex min-w-0 items-center gap-1 font-semibold">
+						<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-secondary" />
+						<Text>{detail?.name ?? item.name ?? ''}</Text>
+					</span>
+					<span>
+						<Tag label="Tag" outline />
+					</span>
+				</div>
+			</Card>
 			<Activity
 				icon={IconName.User}
 				title="Created by"
 				author={detail?.created_by_user}
 				date={detail?.created}
+				loading={tag.isLoading}
 			/>
 			<Activity
 				icon={IconName.Refresh}
 				title="Last Modified"
 				author={detail?.modified_by_user}
 				date={detail?.modified}
+				loading={tag.isLoading}
 			/>
-			<FieldsCard title={`Fields (${fields.length})`} rows={fields} showTags={false} />
+			<FieldsCard
+				title={targets.isLoading ? 'Fields' : `Fields (${fields.length})`}
+				rows={fields}
+				showTags={false}
+				loading={targets.isLoading}
+			/>
 		</>
 	);
 };
@@ -472,9 +565,24 @@ export const DatabaseBody = ({ item }: { item: GlobalSearchItem }) => {
 	const detail = database.data;
 	return (
 		<>
-			<OwnerCard title="Database Owner" ownerId={detail?.owner_id} owners={owners.data} />
-			<DateCard icon={IconName.Date} title="Created At" date={detail?.created} />
-			<DateCard icon={IconName.Refresh} title="Last Pulled" date={detail?.pulled} />
+			<OwnerCard
+				title="Database Owner"
+				ownerId={detail?.owner_id}
+				owners={owners.data}
+				loading={database.isLoading || owners.isLoading}
+			/>
+			<DateCard
+				icon={IconName.Date}
+				title="Created At"
+				date={detail?.created}
+				loading={database.isLoading}
+			/>
+			<DateCard
+				icon={IconName.Refresh}
+				title="Last Pulled"
+				date={detail?.pulled}
+				loading={database.isLoading}
+			/>
 		</>
 	);
 };
@@ -496,12 +604,30 @@ export const SchemaBody = ({ item }: { item: GlobalSearchItem }) => {
 	const detail = schema.data;
 	return (
 		<>
-			<DescriptionCard text={detail?.description ?? item.description} />
-			<OwnerCard title="Schema Owner" ownerId={detail?.owner_id} owners={owners.data} />
-			{detail != null && (
-				<ValueCard icon={IconName.Table} title="Tables" value={detail.tables_count} />
+			<DescriptionCard
+				text={detail?.description ?? item.description}
+				loading={schema.isLoading && !item.description}
+			/>
+			<OwnerCard
+				title="Schema Owner"
+				ownerId={detail?.owner_id}
+				owners={owners.data}
+				loading={schema.isLoading || owners.isLoading}
+			/>
+			{(schema.isLoading || detail != null) && (
+				<ValueCard
+					icon={IconName.Table}
+					title="Tables"
+					value={detail?.tables_count}
+					loading={schema.isLoading}
+				/>
 			)}
-			<DateCard icon={IconName.Date} title="Added" date={detail?.created} />
+			<DateCard
+				icon={IconName.Date}
+				title="Added"
+				date={detail?.created}
+				loading={schema.isLoading}
+			/>
 		</>
 	);
 };
