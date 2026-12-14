@@ -230,7 +230,7 @@ def delete_semantic_layer(database_name: str | None = None) -> int:
     caller reports it as "embeddings removed". The row count is logged.
     """
     semantic_vdb = get_semantic_vdb()
-    semantic_vdb.prepare_reset(scoped=database_name is not None)
+    semantic_vdb.prepare_reset()
     with write_transaction():
         _delete_semantic_rows(database_name)
     return _delete_semantic_vectors(database_name, semantic_vdb)
@@ -318,7 +318,7 @@ def delete_data_layer(database_name: str | None = None) -> int:
     transaction; the embeddings follow it, for the reason given on
     :func:`_delete_semantic_vectors`.
     """
-    data_vdbs = _prepare_data_vector_stores(database_name)
+    data_vdbs = _prepare_data_vector_stores()
     with write_transaction():
         _delete_data_rows(database_name)
     return _delete_data_vectors(database_name, data_vdbs)
@@ -387,8 +387,8 @@ def _delete_data_rows(database_name: str | None = None) -> int:
     return deleted
 
 
-def _prepare_data_vector_stores(database_name: str | None) -> tuple[PostgresVDB, ...]:
-    """Check the catalog, conversation turn, node, and path collections."""
+def _prepare_data_vector_stores() -> tuple[PostgresVDB, ...]:
+    """Check the catalog, conversation turn, node, and path stores are reachable."""
     stores = (
         get_data_vdb(),
         get_conversation_vdb(),
@@ -396,7 +396,7 @@ def _prepare_data_vector_stores(database_name: str | None) -> tuple[PostgresVDB,
         get_one_hop_path_vdb(),
     )
     for vdb in stores:
-        vdb.prepare_reset(scoped=database_name is not None)
+        vdb.prepare_reset()
     return stores
 
 
@@ -437,8 +437,8 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
     """
     with hold_scope(database_name):
         semantic_vdb = get_semantic_vdb()
-        semantic_vdb.prepare_reset(scoped=database_name is not None)
-        data_vdbs = _prepare_data_vector_stores(database_name)
+        semantic_vdb.prepare_reset()
+        data_vdbs = _prepare_data_vector_stores()
 
         # Both layers in one transaction. Previously each delete autocommitted,
         # so a failure part-way through left the semantic layer gone and the

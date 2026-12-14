@@ -82,7 +82,7 @@ class _StubVdb:
         self.deleted_all = 0
         self.deleted_databases: list[str] = []
 
-    def prepare_reset(self, *, scoped: bool) -> None:
+    def prepare_reset(self) -> None:
         pass
 
     def delete_all(self) -> int:
