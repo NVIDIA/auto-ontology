@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { SearchObjectType } from '@/enums/search';
+import type { CountFilter, DocumentationFilter, ModifiedFilter } from '@/types/search';
 
 /**
  * The Discovery panel's filters, as the screen holds them.
@@ -48,6 +49,23 @@ export type DiscoveryFilters = {
 	 * views and columns live under a schema, so nothing else can match.
 	 */
 	data: string[] | null;
+	/**
+	 * Owner ids a hit may have, as the filters above: null is everyone and an
+	 * empty list (Deselect All) matches nothing.
+	 */
+	owners: string[] | null;
+	/** Null is any time, including never edited — the design's "Anytime". */
+	modified: ModifiedFilter | null;
+	/** Null is "All". */
+	documentation: DocumentationFilter | null;
+	/** Families of a column's SQL type; see `DataTypeFilter`. Null is all. */
+	dataTypes: string[] | null;
+	columnsCount: CountFilter | null;
+	/** `CertificationFilter` values. Null is all. */
+	certification: string[] | null;
+	attributesCount: CountFilter | null;
+	/** Also match a Term's synonyms. On unless somebody turns it off. */
+	synonyms: boolean;
 };
 
 /**

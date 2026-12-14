@@ -36,7 +36,7 @@ import { ComposerColumnType, ComposerSectionKind } from '@/enums/datasources';
 import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
 import { TagItemType } from '@/enums/tags';
 import { ToastVariant } from '@/enums/toast';
-import { attributeStatus, fieldStatus } from '@/lib/certification';
+import { attributeStatus, attributesRollup, fieldStatus } from '@/lib/certification';
 import { useCelebrateOnSave } from '@/hooks/useCelebrateOnSave';
 import {
 	TAGS_SECTION_ID,
@@ -105,12 +105,6 @@ type SqlAttributeDeleteTarget = {
  * Each is a 8px card with a Background/System stroke and a 20px default-surface body: a 24px
  * circle and title bar with a 182px tags bar, a description bar, then four 72px stat boxes.
  */
-/** The Certification card's Attributes cell: all certified, none, or some. */
-const attributesRollup = (attrs: { certified: boolean }[]): CertificationStatus => {
-	const certified = attrs.filter((attr) => attr.certified).length;
-	if (attrs.length === 0 || certified === 0) return CertificationStatus.Pending;
-	return certified === attrs.length ? CertificationStatus.Certified : CertificationStatus.Partial;
-};
 
 const LOADING_SKELETON_OPACITIES = ['opacity-100', 'opacity-60', 'opacity-40'] as const;
 
@@ -423,6 +417,7 @@ export const TermsView = () => {
 			certifications: Object.values(CertificationStatus).map((status) => ({
 				value: status,
 				label: CERTIFICATION_LABEL[status],
+				certification: status,
 			})),
 		}),
 		[tagList, owners],
@@ -1366,34 +1361,42 @@ export const TermsView = () => {
 							certification: attributeStatus(attr),
 						})),
 					},
-					{
-						type: ComposerSectionKind.DATA_TABLE,
-						id: 'sql_attributes',
-						title: `SQL Attributes (${termSqlAttrs.length})`,
-						icon: IconName.CodeBracket,
-						rowIdKey: 'id',
-						layout: 'auto',
-						// Attributes are ordered by name or certification only.
-						sortKeys: ['name', 'certification'],
-						columns: [
-							{ key: 'name', label: 'Name', width: 'w-1/4' },
-							{ key: 'description', label: 'Description', truncate: true },
-							{
-								key: 'certification',
-								label: 'Certified',
-								type: ComposerColumnType.CERTIFICATION,
-								align: 'center',
-								width: 'w-44',
-							},
-						],
-						rows: termSqlAttrs.map((attr) => ({
-							id: attr.id,
-							name: attr.name,
-							description: attr.description ?? '',
-							certification: attributeStatus(attr),
-						})),
-						emptyMessage: 'SQL Attribute Does Not Exist',
-					},
+					// A term with no SQL attributes has nothing to show, so the card is left out.
+					...(termSqlAttrs.length > 0
+						? [
+								{
+									type: ComposerSectionKind.DATA_TABLE,
+									id: 'sql_attributes',
+									title: `SQL Attributes (${termSqlAttrs.length})`,
+									icon: IconName.CodeBracket,
+									rowIdKey: 'id',
+									layout: 'auto',
+									// Attributes are ordered by name or certification only.
+									sortKeys: ['name', 'certification'],
+									columns: [
+										{ key: 'name', label: 'Name', width: 'w-1/4' },
+										{
+											key: 'description',
+											label: 'Description',
+											truncate: true,
+										},
+										{
+											key: 'certification',
+											label: 'Certified',
+											type: ComposerColumnType.CERTIFICATION,
+											align: 'center',
+											width: 'w-44',
+										},
+									],
+									rows: termSqlAttrs.map((attr) => ({
+										id: attr.id,
+										name: attr.name,
+										description: attr.description ?? '',
+										certification: attributeStatus(attr),
+									})),
+								},
+							]
+						: []),
 				],
 				leftPanel: entitySidePanel({
 					owner: entityOwnerSection(

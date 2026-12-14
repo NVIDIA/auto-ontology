@@ -7,7 +7,7 @@
 import { Table } from '@/common/Table';
 import type { TableColumn } from '@/types/table';
 import { NoResults } from '@/common/EmptyState';
-import { CatalogToolbar, RangeFooter, CARD_SURFACE } from './CatalogListParts';
+import { CatalogToolbar, useCatalogSort, RangeFooter, CARD_SURFACE } from './CatalogListParts';
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Icon, IconName } from '@/common/icons';
@@ -18,6 +18,7 @@ import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { useCatalogView } from '@/lib/data/use-catalog-view';
 import { searchConnectors } from '@/lib/data/connector-list';
+import type { SortMenuOption } from '@/types/sortMenu';
 import { findOwner, ownerChoices } from '@/lib/owners';
 import { OwnersSelect } from '@/common/OwnersSelect';
 import { OwnerPermission } from '@/types/owners';
@@ -50,6 +51,12 @@ export const connectorIcon = (database: Database): IconName =>
 /** The connector's type as text, for assistive technology. */
 const connectorTypeLabel = (database: Database): string =>
 	database.dialect === ConnectionType.SNOWFLAKE ? 'Snowflake' : 'Database';
+
+const CONNECTOR_SORT_OPTIONS: SortMenuOption<'name' | 'created' | 'pulled'>[] = [
+	{ key: 'name', label: 'Name' },
+	{ key: 'created', label: 'Created' },
+	{ key: 'pulled', label: 'Last Pulled' },
+];
 
 /** One connector: its icon and name, then owner, created and last-pulled. */
 const ConnectorCard = ({ database, owners, disabled = false }: ConnectorCardProps) => {
@@ -222,7 +229,17 @@ export const DataConnectorCards = ({
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
 
-	const visible = useMemo(() => searchConnectors(databases, query), [databases, query]);
+	const matching = useMemo(() => searchConnectors(databases, query), [databases, query]);
+	const { sorted: visible, sortControl } = useCatalogSort(
+		matching,
+		CONNECTOR_SORT_OPTIONS,
+		{
+			name: (database) => database.name,
+			created: (database) => database.created,
+			pulled: (database) => database.pulled,
+		},
+		'name',
+	);
 
 	const dirtyIds = Object.keys(drafts).filter((id) => Object.keys(drafts[id]).length > 0);
 	const discard = () => {
@@ -273,6 +290,7 @@ export const DataConnectorCards = ({
 				searchLabel="Search data connectors"
 				view={view}
 				onViewChange={setView}
+				sortControl={sortControl}
 				onEdit={
 					onSaveDatabase != null && databases.some((d) => canEditDatabase?.(d) ?? false)
 						? () => setEditing(true)

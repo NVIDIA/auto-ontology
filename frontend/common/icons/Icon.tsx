@@ -50,11 +50,13 @@ import FileSvg from './svg/file.svg';
 import CodeBracketSvg from './svg/code-bracket.svg';
 import ExclamationSvg from './svg/exclamation.svg';
 import AliasSvg from './svg/alias.svg';
+import BiElementsSvg from './svg/bi-elements.svg';
 import DataObjectsSvg from './svg/data-objects.svg';
 import LightningSvg from './svg/lightning.svg';
 import DiscoverySvg from './svg/discovery.svg';
 import FilterSvg from './svg/filter.svg';
 import FilterFilledSvg from './svg/filter-filled.svg';
+import FiltersSvg from './svg/filters.svg';
 import SnowflakeSvg from './svg/snowflake.svg';
 import ViewCardSvg from './svg/view-card.svg';
 import ViewListSvg from './svg/view-list.svg';
@@ -93,6 +95,7 @@ import MaximizeViewSvg from './svg/maximize-view.svg';
 import CollapseDiagonalSvg from './svg/collapse-diagonal.svg';
 import ExpandDiagonalSvg from './svg/expand-diagonal.svg';
 import ExpandSvg from './svg/expand.svg';
+import LastUsedSvg from './svg/last-used.svg';
 import FocusSvg from './svg/focus.svg';
 import ArrowsSwitchSvg from './svg/arrows-switch.svg';
 import GridDotsSvg from './svg/grid-dots.svg';
@@ -175,11 +178,14 @@ export enum IconName {
 	CodeBracket = 'code-bracket',
 	Alias = 'alias',
 	Exclamation = 'exclamation',
+	BiElements = 'bi-elements',
 	DataObjects = 'data-objects',
 	Lightning = 'lightning',
 	Discovery = 'discovery',
 	Filter = 'filter',
 	FilterFilled = 'filter-filled',
+	/** The design's "System / Filters": three sliders, ahead of the Advanced Search link. */
+	Filters = 'filters',
 	Snowflake = 'snowflake',
 	ViewCard = 'view-card',
 	ViewList = 'view-list',
@@ -230,6 +236,8 @@ export enum IconName {
 	ExpandDiagonal = 'expand-diagonal',
 	/** The design system's "AO-IL System / Expand": open a block full size in a pop-up. */
 	Expand = 'expand',
+	/** The design system's "AO-IL System / Last Used": a clock, ahead of when something was last edited. */
+	LastUsed = 'last-used',
 	/** Four inward corner arrows: focus an item on the graph. */
 	Focus = 'focus',
 	/** The design system's "Arrows": two opposed arrows, used to switch between two views. */
@@ -318,11 +326,13 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.CodeBracket]: CodeBracketSvg,
 	[IconName.Alias]: AliasSvg,
 	[IconName.Exclamation]: ExclamationSvg,
+	[IconName.BiElements]: BiElementsSvg,
 	[IconName.DataObjects]: DataObjectsSvg,
 	[IconName.Lightning]: LightningSvg,
 	[IconName.Discovery]: DiscoverySvg,
 	[IconName.Filter]: FilterSvg,
 	[IconName.FilterFilled]: FilterFilledSvg,
+	[IconName.Filters]: FiltersSvg,
 	[IconName.Snowflake]: SnowflakeSvg,
 	[IconName.ViewCard]: ViewCardSvg,
 	[IconName.ViewList]: ViewListSvg,
@@ -361,6 +371,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.CollapseDiagonal]: CollapseDiagonalSvg,
 	[IconName.ExpandDiagonal]: ExpandDiagonalSvg,
 	[IconName.Expand]: ExpandSvg,
+	[IconName.LastUsed]: LastUsedSvg,
 	[IconName.Focus]: FocusSvg,
 	[IconName.ArrowsSwitch]: ArrowsSwitchSvg,
 	[IconName.GridDots]: GridDotsSvg,

@@ -109,7 +109,7 @@ export const SinglePageView = ({
 
 	if (loading) {
 		return (
-			<div className="flex flex-1" role="status" aria-label="Loading details">
+			<div className="flex min-h-0 w-full flex-1" role="status" aria-label="Loading details">
 				<SkeletonDetail />
 			</div>
 		);

@@ -162,6 +162,8 @@
 	 * a dark-mode value.
 	 */
 	--shadow-menu: 0 2px 6px 0 var(--color-shadow-menu);
+	/* "Shadow - Backdrop": the resting shadow of a clickable card. */
+	--shadow-backdrop: 0 0 6px 0 var(--color-shadow-backdrop);
 
 	--animate-progress-indeterminate: progress-indeterminate 1.4s ease-in-out infinite;
 }
@@ -221,7 +223,7 @@
 	--color-surface-notification: #1b1b1d;
 	--color-surface-default: #202026;
 	--color-surface-code: #0d0d0f;
-	--color-surface-text-edit: rgb(155 189 190 / 0.12);
+	--color-surface-text-edit: rgb(120 170 235 / 0.12);
 	--color-surface-upload: #252c3a;
 	--color-surface-popup: #2a2a31;
 	--color-overlay-popup: rgb(42 42 49 / 0.5);

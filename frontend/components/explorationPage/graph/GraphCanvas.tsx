@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { UndirectedGraph } from 'graphology';
 import Sigma from 'sigma';
@@ -239,7 +239,7 @@ const NODE_TYPE_COLOR_DARK = objectFills(NODE_TYPE_ACCENT_COLOR_DARK, CANVAS_BAC
 // reads as the exact same node, just faded. Kept low so active/connected
 // nodes (drawn at full color) stand out clearly against the dimmed ones
 // rather than reading as a similar, only-slightly-lighter hue.
-const NODE_DIMMED_OPACITY = 0.5;
+const NODE_DIMMED_OPACITY = 0.3;
 
 // Flat, opaque fade of every colour in `colors` toward `canvas`.
 const fadeToward = (colors: Record<NodeType, string>, canvas: string) =>
@@ -278,7 +278,7 @@ const NODE_TYPE_BORDER_COLOR_DIMMED_DARK: Record<NodeType, string> = fadeToward(
 const EDGE_DIMMED_OPACITY_LIGHT = 0.8;
 const EDGE_DIMMED_OPACITY_DARK = 0.7;
 // How much of a dimmed node's icon and caption stays visible.
-const NODE_DIMMED_CONTENT_ALPHA = 0.7;
+const NODE_DIMMED_CONTENT_ALPHA = 0.4;
 
 const getEdgeColors = (isDark: boolean) => {
 	const canvasBackground = isDark ? CANVAS_BACKGROUND_DARK : CANVAS_BACKGROUND_LIGHT;
@@ -289,12 +289,6 @@ const getEdgeColors = (isDark: boolean) => {
 		dimmed: mixTowardColor(edgeColor(isDark), canvasBackground, dimmedOpacity),
 	};
 };
-
-// How much closer than the "whole graph" fit the camera starts by default —
-// applied once, right after the initial fit/center, so the first thing a
-// user sees is already legibly zoomed in rather than the entire (often
-// sparse-looking) graph shrunk to fit the container.
-const INITIAL_ZOOM_IN_FACTOR = 1.5;
 
 // How close the camera is ever allowed to zoom in — the `minCameraRatio`
 // Sigma setting below.
@@ -599,15 +593,78 @@ export const GraphCanvas = ({
 	visibleDataIds,
 	showDetails,
 	showEdges,
-	onSelectNode,
-	onSelectEdge,
-	onClickNode,
-	onDoubleClickNode,
-	onHoverNode,
-	onHoverEdge,
-	onOpenConnection,
-	onControllerChange,
+	onSelectNode: onSelectNodeProp,
+	onSelectEdge: onSelectEdgeProp,
+	onClickNode: onClickNodeProp,
+	onDoubleClickNode: onDoubleClickNodeProp,
+	onHoverNode: onHoverNodeProp,
+	onHoverEdge: onHoverEdgeProp,
+	onOpenConnection: onOpenConnectionProp,
+	onControllerChange: onControllerChangeProp,
 }: GraphCanvasProps) => {
+	// The mount effect below rebuilds the renderer, which throws away the camera: the zoom and
+	// the spot the user was looking at. The parent hands these over as fresh closures whenever
+	// its own state moves (coming back to the tab refreshes some of it), so they are called
+	// through a ref instead of being dependencies, and only a new `graph` rebuilds the view.
+	const callbacksRef = useRef({
+		onSelectNode: onSelectNodeProp,
+		onSelectEdge: onSelectEdgeProp,
+		onClickNode: onClickNodeProp,
+		onDoubleClickNode: onDoubleClickNodeProp,
+		onHoverNode: onHoverNodeProp,
+		onHoverEdge: onHoverEdgeProp,
+		onOpenConnection: onOpenConnectionProp,
+		onControllerChange: onControllerChangeProp,
+	});
+	useEffect(() => {
+		callbacksRef.current = {
+			onSelectNode: onSelectNodeProp,
+			onSelectEdge: onSelectEdgeProp,
+			onClickNode: onClickNodeProp,
+			onDoubleClickNode: onDoubleClickNodeProp,
+			onHoverNode: onHoverNodeProp,
+			onHoverEdge: onHoverEdgeProp,
+			onOpenConnection: onOpenConnectionProp,
+			onControllerChange: onControllerChangeProp,
+		};
+	});
+	const stable = useMemo(
+		() => ({
+			onSelectNode: ((...args) =>
+				callbacksRef.current.onSelectNode(...args)) as GraphCanvasProps['onSelectNode'],
+			onSelectEdge: ((...args) =>
+				callbacksRef.current.onSelectEdge(...args)) as GraphCanvasProps['onSelectEdge'],
+			onClickNode: ((...args) =>
+				callbacksRef.current.onClickNode(...args)) as GraphCanvasProps['onClickNode'],
+			onDoubleClickNode: ((...args) =>
+				callbacksRef.current.onDoubleClickNode(
+					...args,
+				)) as GraphCanvasProps['onDoubleClickNode'],
+			onHoverNode: ((...args) =>
+				callbacksRef.current.onHoverNode(...args)) as GraphCanvasProps['onHoverNode'],
+			onHoverEdge: ((...args) =>
+				callbacksRef.current.onHoverEdge(...args)) as GraphCanvasProps['onHoverEdge'],
+			onOpenConnection: ((...args) =>
+				callbacksRef.current.onOpenConnection(
+					...args,
+				)) as GraphCanvasProps['onOpenConnection'],
+			onControllerChange: ((...args) =>
+				callbacksRef.current.onControllerChange(
+					...args,
+				)) as GraphCanvasProps['onControllerChange'],
+		}),
+		[],
+	);
+	const {
+		onSelectNode,
+		onSelectEdge,
+		onClickNode,
+		onDoubleClickNode,
+		onHoverNode,
+		onHoverEdge,
+		onOpenConnection,
+		onControllerChange,
+	} = stable;
 	const containerRef = useRef<HTMLDivElement>(null);
 	const activeNodeIdRef = useRef<string | null>(activeNodeId);
 	const highlightedPathRef = useRef<{ nodeIds: Set<string>; edgeKeys: Set<string> } | null>(null);
@@ -1721,17 +1778,9 @@ export const GraphCanvas = ({
 			// (pan/zoom to see it) instead of dragging the whole graph's scale
 			// along with it.
 			renderer.setCustomBBox(renderer.getBBox());
-			void renderer
-				.getCamera()
-				.animatedReset()
-				.then(() => {
-					// Zoom in a bit further as the actual default starting view,
-					// rather than leaving the user at the (often zoomed-far-out)
-					// whole-graph fit.
-					void renderer
-						.getCamera()
-						.animatedZoom({ duration: 300, factor: INITIAL_ZOOM_IN_FACTOR });
-				});
+			// Always opens at 100%, centred on the whole graph: the reset is the default
+			// view, so nothing is zoomed in further and no node is brought to the middle.
+			void renderer.getCamera().animatedReset();
 			if (containerRef.current) {
 				containerRef.current.style.transition = 'opacity 300ms ease-out';
 				containerRef.current.style.opacity = '1';

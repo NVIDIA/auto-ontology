@@ -72,6 +72,8 @@ export type CatalogToolbarProps = {
 	searchPlaceholder: string;
 	view: ConnectorView;
 	onViewChange: (view: ConnectorView) => void;
+	/** The sort-by button beside the search box, when the list can be sorted. */
+	sortControl?: ReactNode;
 	/** Shows the Download button when given. */
 	onDownload?: () => void;
 	downloadDisabled?: boolean;
@@ -96,7 +98,11 @@ export type DatabaseSchemasProps = {
 export type CanEditSchema = (schema: Schema) => boolean;
 
 /** What edit mode can change on a schema. */
-export type SchemaEdit = { description?: string; owner_id?: string | null };
+export type SchemaEdit = {
+	description?: string;
+	owner_id?: string | null;
+	tags?: TagChip[];
+};
 
 /** One schema as a read-only card. */
 export type SchemaCardProps = {
@@ -164,6 +170,13 @@ export type SchemaTablesProps = {
 	onSaveTable?: (table: Table, edit: TableEdit) => Promise<TableSaveResult>;
 	/** Whether the signed-in user may edit this table; edit mode leaves the others read-only. */
 	canEditTable?: (table: Table) => boolean;
+	/** Saves the schema's own tags from edit mode; the schema's tags row is editable only when this is given. */
+	onSaveSchemaTags?: (
+		schema: Schema,
+		tags: TagChip[],
+	) => Promise<{ error?: boolean; message?: string }>;
+	/** Whether the signed-in user may edit the schema's own tags. */
+	canEditSchemaTags?: boolean;
 };
 
 export type StatBoxProps = { icon: IconName; label: string; children: ReactNode };

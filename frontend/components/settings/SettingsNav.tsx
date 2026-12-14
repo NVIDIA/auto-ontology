@@ -58,6 +58,11 @@ const IMPORT_EXPORT_NAV_ITEM: NavItem = {
 	href: '/settings/import-export',
 	icon: IconName.Upload,
 };
+const FILE_MANAGEMENT_NAV_ITEM: NavItem = {
+	label: 'File Management',
+	href: '/settings/file-management',
+	icon: IconName.File,
+};
 
 const rowClassName = (selected: boolean) =>
 	`flex items-center gap-1 rounded-lg py-1.5 pl-1 pr-2 text-sm no-underline transition-colors ${
@@ -93,7 +98,7 @@ export const SettingsNav = ({ collapsed = false }: SettingsNavProps) => {
 			title: 'Access & Security',
 			items: [USERS_NAV_ITEM, GROUPS_NAV_ITEM, SSO_NAV_ITEM],
 		},
-		{ title: 'Data Management', items: [IMPORT_EXPORT_NAV_ITEM] },
+		{ title: 'Data Management', items: [FILE_MANAGEMENT_NAV_ITEM, IMPORT_EXPORT_NAV_ITEM] },
 	];
 
 	const isSelected = (item: NavItem) =>

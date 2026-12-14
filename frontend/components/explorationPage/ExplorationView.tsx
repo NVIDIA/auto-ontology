@@ -2605,7 +2605,7 @@ export const ExplorationView = () => {
 				/>
 			)}
 
-			{activeNode?.layer === ExplorationLayer.Semantic && (
+			{!loading && activeNode?.layer === ExplorationLayer.Semantic && (
 				<ActiveTermCard
 					key={activeNode.id}
 					node={activeNode}
@@ -2618,7 +2618,7 @@ export const ExplorationView = () => {
 				/>
 			)}
 
-			{activeNode?.layer === ExplorationLayer.Data && (
+			{!loading && activeNode?.layer === ExplorationLayer.Data && (
 				<ActiveDataCard
 					key={activeNode.id}
 					node={activeNode}
@@ -2637,7 +2637,7 @@ export const ExplorationView = () => {
 				/>
 			)}
 
-			{activeNode == null && activeExpansionTermNode != null && (
+			{!loading && activeNode == null && activeExpansionTermNode != null && (
 				<ActiveTermCard
 					key={activeExpansionTermNode.id}
 					node={activeExpansionTermNode}
@@ -2656,7 +2656,8 @@ export const ExplorationView = () => {
 				/>
 			)}
 
-			{activeNode == null &&
+			{!loading &&
+				activeNode == null &&
 				activeExpansionTermNode == null &&
 				activeExpansionEntity != null && (
 					<ActiveExpansionCard

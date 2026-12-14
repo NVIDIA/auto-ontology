@@ -12,10 +12,12 @@ import { formatDate } from '@/common/date';
 import { EmptyState } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
 import { DatePicker, TextInput } from '@/common/Input';
-import { ProductSpinner } from '@/common/Spinner';
+import { SkeletonBlock } from '@/common/Skeleton';
+import { SkeletonVariant } from '@/enums/skeleton';
 import { TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import { Text } from '@/common/Text';
 import { UserAvatar } from '@/common/UserAvatar';
+import { useScrolled } from '@/hooks/useScrolled';
 import { Toast } from '@/common/Toast';
 import { SettingsRow } from '@/components/settings/SettingsRow';
 import { SettingsSection } from '@/components/settings/SettingsSection';
@@ -47,6 +49,57 @@ const Avatar = ({ name, image }: { name: string; image: string | null }) => (
 );
 
 type ProfileUser = NonNullable<ReturnType<typeof useSession>['data']>['user'];
+
+/** The page while the session loads: the sticky title, then the Personal Details card with its photo and fields. */
+const ProfileSkeleton = () => (
+	<main
+		role="status"
+		aria-label="Loading profile"
+		className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system"
+	>
+		<div className="shrink-0 border-b border-transparent px-10 pt-10 pb-5">
+			<div className="mx-auto flex w-full max-w-[900px] items-center gap-3">
+				<SkeletonBlock
+					onPage
+					variant={SkeletonVariant.CIRCLE}
+					className="h-6 w-6 shrink-0"
+				/>
+				<SkeletonBlock onPage className="h-6 w-32" />
+			</div>
+		</div>
+		<div aria-hidden className="px-10 pt-5 pb-10">
+			<div className="mx-auto w-full max-w-[900px] space-y-5">
+				{[0, 1].map((card) => (
+					<div
+						key={card}
+						className="rounded-lg border border-divider bg-surface-default p-5"
+					>
+						<div className="mb-5 flex items-center justify-between gap-3">
+							<div className="space-y-2">
+								<SkeletonBlock className="h-5 w-40" />
+								<SkeletonBlock className="h-3.5 w-72 max-w-full" />
+							</div>
+							<SkeletonBlock
+								variant={SkeletonVariant.RECTANGLE}
+								className="h-9 w-20 shrink-0"
+							/>
+						</div>
+						<div className="flex items-center gap-4">
+							<SkeletonBlock
+								variant={SkeletonVariant.CIRCLE}
+								className="h-16 w-16 shrink-0"
+							/>
+							<div className="flex-1 space-y-2">
+								<SkeletonBlock className="h-4 w-1/3" />
+								<SkeletonBlock className="h-3.5 w-1/4" />
+							</div>
+						</div>
+					</div>
+				))}
+			</div>
+		</div>
+	</main>
+);
 
 const ProfileForm = ({
 	user,
@@ -136,241 +189,273 @@ const ProfileForm = ({
 		);
 	};
 
+	const [headerRef, scrolled] = useScrolled<HTMLDivElement>();
+
 	return (
-		<main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system p-10">
-			<div className="mx-auto w-full max-w-[900px] space-y-5">
-				<div className="flex items-center gap-3">
+		<main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-surface-system">
+			{/* The title stays put while the page scrolls beneath it, like the other pages'. */}
+			<div
+				ref={headerRef}
+				className={`sticky top-0 z-10 shrink-0 border-b bg-surface-system px-10 pt-10 pb-5 ${scrolled ? 'border-divider' : 'border-transparent'}`}
+			>
+				<div className="mx-auto flex w-full max-w-[900px] items-center gap-3">
 					<Icon name={IconName.UserRole} className="h-6 w-6 shrink-0 text-body" />
 					<Text as="h1" variant={TextVariant.PageTitle}>
 						My Profile
 					</Text>
 				</div>
-
-				<SettingsSection
-					title="Personal Details"
-					hint="Your photo and name are shown across the app. Your email and role are managed by an administrator."
-					bodyClassName="flex flex-col gap-5"
-					action={
-						editing ? (
-							<div className="flex items-center gap-2">
-								<Button
-									theme={ButtonTheme.Outline}
-									size={Size.REGULAR}
-									type="button"
-									disabled={saving}
-									onClick={handleCancel}
-								>
-									Cancel
-								</Button>
-								<Button
-									theme={ButtonTheme.Primary}
-									size={Size.REGULAR}
-									type="button"
-									disabled={!canSave}
-									loading={saving}
-									iconPosition="left"
-									onClick={() => {
-										void handleSave();
-									}}
-								>
-									<Icon name={IconName.Save} className="h-6 w-6" />
-									Save Changes
-								</Button>
-							</div>
-						) : (
-							<Button
-								theme={ButtonTheme.Primary}
-								size={Size.REGULAR}
-								type="button"
-								iconPosition="left"
-								onClick={() => setEditing(true)}
-							>
-								<Icon name={IconName.Edit} className="h-6 w-6" />
-								Edit
-							</Button>
-						)
-					}
-				>
-					<div className="flex items-center gap-4">
-						{editing ? (
-							<button
-								type="button"
-								onClick={() => fileRef.current?.click()}
-								aria-label="Change Photo"
-								title="Change Photo"
-								className="group relative shrink-0 cursor-pointer rounded-full"
-							>
-								<Avatar name={trimmedName || user.name} image={image} />
-								<span className="absolute inset-0 flex items-center justify-center rounded-full bg-overlay-popup opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
-									<Icon
-										name={IconName.Pencil}
-										className="h-6 w-6 text-light"
-										aria-hidden
-									/>
-								</span>
-							</button>
-						) : (
-							<Avatar name={trimmedName || user.name} image={image} />
-						)}
-						{editing ? (
-							<div className="flex flex-col items-start justify-center gap-2">
+			</div>
+			<div className="px-10 pt-5 pb-10">
+				<div className="mx-auto w-full max-w-[900px] space-y-5">
+					<SettingsSection
+						title="Personal Details"
+						hint="Your photo and name are shown across the app. Your email and role are managed by an administrator."
+						bodyClassName="flex flex-col gap-5"
+						action={
+							editing ? (
 								<div className="flex items-center gap-2">
 									<Button
 										theme={ButtonTheme.Outline}
 										size={Size.REGULAR}
 										type="button"
-										iconPosition="left"
-										onClick={() => fileRef.current?.click()}
+										disabled={saving}
+										onClick={handleCancel}
 									>
-										<Icon name={IconName.Edit} className="h-6 w-6" />
-										{image ? 'Change Photo' : 'Add Photo'}
+										Cancel
 									</Button>
-									{image ? (
+									<Button
+										theme={ButtonTheme.Primary}
+										size={Size.REGULAR}
+										type="button"
+										disabled={!canSave}
+										loading={saving}
+										iconPosition="left"
+										onClick={() => {
+											void handleSave();
+										}}
+									>
+										<Icon name={IconName.Save} className="h-6 w-6" />
+										Save Changes
+									</Button>
+								</div>
+							) : (
+								<Button
+									theme={ButtonTheme.Primary}
+									size={Size.REGULAR}
+									type="button"
+									iconPosition="left"
+									onClick={() => setEditing(true)}
+								>
+									<Icon name={IconName.Edit} className="h-6 w-6" />
+									Edit
+								</Button>
+							)
+						}
+					>
+						<div className="flex items-center gap-4">
+							{editing ? (
+								<button
+									type="button"
+									onClick={() => fileRef.current?.click()}
+									aria-label="Change Photo"
+									title="Change Photo"
+									className="group relative shrink-0 cursor-pointer rounded-full"
+								>
+									<Avatar name={trimmedName || user.name} image={image} />
+									<span className="absolute inset-0 flex items-center justify-center rounded-full bg-overlay-popup opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+										<Icon
+											name={IconName.Pencil}
+											className="h-6 w-6 text-light"
+											aria-hidden
+										/>
+									</span>
+								</button>
+							) : (
+								<Avatar name={trimmedName || user.name} image={image} />
+							)}
+							{editing ? (
+								<div className="flex flex-col items-start justify-center gap-2">
+									<div className="flex items-center gap-2">
 										<Button
 											theme={ButtonTheme.Outline}
 											size={Size.REGULAR}
 											type="button"
-											onClick={() => setImage(null)}
+											iconPosition="left"
+											onClick={() => fileRef.current?.click()}
 										>
-											Remove
+											<Icon name={IconName.Edit} className="h-6 w-6" />
+											{image ? 'Change Photo' : 'Add Photo'}
 										</Button>
-									) : null}
+										{image ? (
+											<Button
+												theme={ButtonTheme.Outline}
+												size={Size.REGULAR}
+												type="button"
+												onClick={() => setImage(null)}
+											>
+												Remove
+											</Button>
+										) : null}
+									</div>
+									<Text
+										as="p"
+										variant={TextVariant.Note}
+										text="JPG, PNG or GIF, up to 5 MB"
+									/>
 								</div>
-								<Text
-									as="p"
-									variant={TextVariant.Note}
-									text="JPG, PNG or GIF, up to 5 MB"
+							) : null}
+							<input
+								ref={fileRef}
+								type="file"
+								accept="image/*"
+								className="hidden"
+								onChange={(event) => {
+									void handlePhoto(event);
+								}}
+							/>
+						</div>
+
+						{editing ? (
+							<div className="flex flex-col gap-3">
+								<SettingsRow
+									title="Name"
+									icon={IconName.User}
+									htmlFor="profile-name"
+									editable
+								>
+									<TextInput
+										id="profile-name"
+										value={name}
+										onChange={(event) => setName(event.target.value)}
+										error={trimmedName === ''}
+										autoComplete="name"
+									/>
+								</SettingsRow>
+								<SettingsRow
+									title="Birthday"
+									icon={IconName.Birthday}
+									htmlFor="profile-birthday"
+									editable
+								>
+									<DatePicker
+										id="profile-birthday"
+										value={birthday}
+										max={new Date().toISOString().slice(0, 10)}
+										onChange={setBirthday}
+									/>
+								</SettingsRow>
+								<SettingsRow
+									title="Email Address"
+									icon={IconName.Envelope}
+									htmlFor="profile-email"
+								>
+									<TextInput
+										id="profile-email"
+										value={user.email}
+										disabled
+										readOnly
+									/>
+								</SettingsRow>
+								<SettingsRow
+									title="Role"
+									icon={IconName.UserRole}
+									htmlFor="profile-role"
+								>
+									<TextInput
+										id="profile-role"
+										value={roleLabel(user.role)}
+										disabled
+										readOnly
+									/>
+								</SettingsRow>
+							</div>
+						) : (
+							<div className="flex flex-col gap-3">
+								<SettingsRow
+									title="Name"
+									icon={IconName.User}
+									description={user.name}
+								/>
+								<SettingsRow
+									title="Birthday"
+									icon={IconName.Birthday}
+									description={
+										user.birthday
+											? formatDate(user.birthday, 'MMMM D, YYYY')
+											: ''
+									}
+								/>
+								<SettingsRow
+									title="Email Address"
+									icon={IconName.Envelope}
+									description={user.email}
+								/>
+								<SettingsRow
+									title="Role"
+									icon={IconName.UserRole}
+									description={roleLabel(user.role)}
 								/>
 							</div>
-						) : null}
-						<input
-							ref={fileRef}
-							type="file"
-							accept="image/*"
-							className="hidden"
-							onChange={(event) => {
-								void handlePhoto(event);
-							}}
-						/>
-					</div>
-
-					{editing ? (
-						<div className="flex flex-col gap-3">
-							<SettingsRow
-								title="Name"
-								icon={IconName.User}
-								htmlFor="profile-name"
-								editable
-							>
-								<TextInput
-									id="profile-name"
-									value={name}
-									onChange={(event) => setName(event.target.value)}
-									error={trimmedName === ''}
-									autoComplete="name"
-								/>
-							</SettingsRow>
-							<SettingsRow
-								title="Birthday"
-								icon={IconName.Birthday}
-								htmlFor="profile-birthday"
-								editable
-							>
-								<DatePicker
-									id="profile-birthday"
-									value={birthday}
-									max={new Date().toISOString().slice(0, 10)}
-									onChange={setBirthday}
-								/>
-							</SettingsRow>
-							<SettingsRow
-								title="Email Address"
-								icon={IconName.Envelope}
-								htmlFor="profile-email"
-							>
-								<TextInput
-									id="profile-email"
-									value={user.email}
-									disabled
-									readOnly
-								/>
-							</SettingsRow>
-							<SettingsRow
-								title="Role"
-								icon={IconName.UserRole}
-								htmlFor="profile-role"
-							>
-								<TextInput
-									id="profile-role"
-									value={roleLabel(user.role)}
-									disabled
-									readOnly
-								/>
-							</SettingsRow>
-						</div>
-					) : (
-						<div className="flex flex-col gap-3">
-							<SettingsRow
-								title="Name"
-								icon={IconName.User}
-								description={user.name}
-							/>
-							<SettingsRow
-								title="Birthday"
-								icon={IconName.Birthday}
-								description={
-									user.birthday ? formatDate(user.birthday, 'MMMM D, YYYY') : ''
-								}
-							/>
-							<SettingsRow
-								title="Email Address"
-								icon={IconName.Envelope}
-								description={user.email}
-							/>
-							<SettingsRow
-								title="Role"
-								icon={IconName.UserRole}
-								description={roleLabel(user.role)}
-							/>
-						</div>
-					)}
-				</SettingsSection>
-
-				{canSeeGroups ? (
-					<SettingsSection
-						title="My Groups"
-						hint="The groups you are a member of. Your access comes from their roles."
-						bodyClassName="flex flex-col gap-3"
-					>
-						{groups == null ? (
-							<ProductSpinner aria-label="Loading groups" />
-						) : groups.length === 0 ? (
-							<EmptyState
-								variant={EmptyStateVariant.Inline}
-								title="Not A Member Of Any Group Yet"
-								icon={IconName.Users}
-								className={`w-full ${TABLE_CARD_CONTAINER_CLASSNAME}`}
-							/>
-						) : (
-							groups.map((group) => (
-								<SettingsRow
-									key={group.id}
-									title={group.name}
-									description={
-										group.description || `Role: ${roleLabel(group.role)}`
-									}
-									leading={
-										<span
-											aria-hidden="true"
-											className="size-3 shrink-0 rounded-full"
-											style={{ backgroundColor: group.color }}
-										/>
-									}
-								/>
-							))
 						)}
 					</SettingsSection>
-				) : null}
+
+					{canSeeGroups ? (
+						<SettingsSection
+							title="My Groups"
+							hint="The groups you are a member of. Your access comes from their roles."
+							bodyClassName="flex flex-col gap-3"
+						>
+							{groups == null ? (
+								<div
+									role="status"
+									aria-label="Loading groups"
+									className="flex flex-col gap-3"
+								>
+									{[0, 1, 2].map((row) => (
+										<div
+											key={row}
+											aria-hidden
+											className="flex items-center gap-3"
+										>
+											<SkeletonBlock
+												variant={SkeletonVariant.CIRCLE}
+												className="size-3 shrink-0"
+											/>
+											<div className="flex-1 space-y-2">
+												<SkeletonBlock className="h-4 w-1/4" />
+												<SkeletonBlock className="h-3.5 w-1/2" />
+											</div>
+										</div>
+									))}
+								</div>
+							) : groups.length === 0 ? (
+								<EmptyState
+									variant={EmptyStateVariant.Inline}
+									title="Not A Member Of Any Group Yet"
+									icon={IconName.Users}
+									className={`w-full ${TABLE_CARD_CONTAINER_CLASSNAME}`}
+								/>
+							) : (
+								groups.map((group) => (
+									<SettingsRow
+										key={group.id}
+										title={group.name}
+										description={
+											group.description || `Role: ${roleLabel(group.role)}`
+										}
+										leading={
+											<span
+												aria-hidden="true"
+												className="size-3 shrink-0 rounded-full"
+												style={{ backgroundColor: group.color }}
+											/>
+										}
+									/>
+								))
+							)}
+						</SettingsSection>
+					) : null}
+				</div>
 			</div>
 		</main>
 	);
@@ -390,11 +475,7 @@ export const ProfileView = () => {
 
 	const user = session?.user;
 	if (user == null) {
-		return (
-			<div className="flex h-full items-center justify-center">
-				<ProductSpinner aria-label="Loading profile" />
-			</div>
-		);
+		return <ProfileSkeleton />;
 	}
 	// Keyed by what is stored, so the form starts over from the account after a save.
 	return (

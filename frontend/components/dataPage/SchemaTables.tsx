@@ -27,7 +27,6 @@ import { NoResults } from '@/common/EmptyState';
 import { TagOverflow } from '@/common/TagOverflow';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
-import { SkeletonCard } from '@/common/Skeleton';
 import { TagPicker } from '@/common/TagPicker';
 import { addTagToVocabulary, tagQueries } from '@/lib/queries/tags';
 import { CertificationStatus } from '@/enums/certification';
@@ -35,6 +34,7 @@ import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { useCatalogView } from '@/lib/data/use-catalog-view';
 import { searchTables } from '@/lib/data/table-list';
+import type { SortMenuOption } from '@/types/sortMenu';
 import { mergeSaved, partialTableEdit, shownTables } from '@/lib/data/table-save';
 import { findOwner, ownerChoices } from '@/lib/owners';
 import { OwnersSelect } from '@/common/OwnersSelect';
@@ -50,7 +50,15 @@ import type {
 import type { Table } from '@/types/datasources';
 import type { TagChip } from '@/types/tags';
 import { OwnerPermission } from '@/types/owners';
-import { CatalogToolbar, RangeFooter, StatBox, CARD_SURFACE, TagsRow } from './CatalogListParts';
+import {
+	CatalogCardsSkeleton,
+	CatalogToolbar,
+	useCatalogSort,
+	RangeFooter,
+	StatBox,
+	CARD_SURFACE,
+	TagsRow,
+} from './CatalogListParts';
 
 const certificationOf = (table: Table): CertificationStatus =>
 	table.description_certified === true
@@ -127,6 +135,12 @@ const TableTagsEditor = ({ tableId, tags, onChange, disabled }: TableTagsEditorP
 	);
 };
 
+const TABLE_SORT_OPTIONS: SortMenuOption<'name' | 'columns' | 'terms'>[] = [
+	{ key: 'name', label: 'Name' },
+	{ key: 'columns', label: 'Columns' },
+	{ key: 'terms', label: 'Terms' },
+];
+
 /** One table as a card: name, certification, tags and owner, then its columns and terms. */
 const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardProps) => (
 	<Link
@@ -139,7 +153,9 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 		<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
 			<div className="flex min-w-40 flex-1 items-center gap-1">
 				<Icon name={IconName.Table} className="h-6 w-6 shrink-0 text-heading" />
-				<span className="truncate text-xl font-semibold text-heading">{table.name}</span>
+				<span className="truncate text-xl leading-7 font-semibold text-heading">
+					{table.name}
+				</span>
 				<CertificationBadge status={certificationOf(table)} iconOnly focusable={false} />
 				<span className="sr-only">
 					{table.description_certified === true ? 'Certified' : 'Not certified'}
@@ -181,7 +197,7 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 			<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
 				<div className="flex min-w-40 flex-1 items-center gap-1">
 					<Icon name={IconName.Table} className="h-6 w-6 shrink-0 text-heading" />
-					<span className="truncate text-xl font-semibold text-heading">
+					<span className="truncate text-xl leading-7 font-semibold text-heading">
 						{table.name}
 					</span>
 					<CertificationBadge status={certificationOf(table)} iconOnly decorative />
@@ -327,12 +343,43 @@ const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProp
 };
 
 /** A schema's page: its tables as cards or a list, with a toolbar. */
+/** The schema's own tags, under the toolbar: read-only until edit mode, then the picker opens. */
+const SchemaTagsRow = ({
+	tags,
+	schemaId,
+	editable,
+	onChange,
+	disabled,
+}: {
+	tags: TagChip[];
+	schemaId: string;
+	editable: boolean;
+	onChange: (next: TagChip[]) => void;
+	disabled: boolean;
+}) => (
+	<TagsRow
+		tags={tags}
+		editor={
+			editable ? (
+				<TableTagsEditor
+					tableId={schemaId}
+					tags={tags}
+					onChange={onChange}
+					disabled={disabled}
+				/>
+			) : undefined
+		}
+	/>
+);
+
 export const SchemaTables = ({
 	database,
 	schema,
 	owners,
 	onSaveTable,
 	canEditTable,
+	onSaveSchemaTags,
+	canEditSchemaTags = false,
 }: SchemaTablesProps) => {
 	const [query, setQuery] = useState('');
 	const [view, setView] = useCatalogView();
@@ -352,6 +399,12 @@ export const SchemaTables = ({
 	const [saved, setSaved] = useState<Record<string, TableEdit>>({});
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
+	// The schema's own tags as staged in edit mode, until Save writes them; null when untouched.
+	const [schemaTagsDraft, setSchemaTagsDraft] = useState<TagChip[] | null>(null);
+	const schemaTagsRef = useRef<TagChip[]>(schema.tags ?? []);
+	useEffect(() => {
+		schemaTagsRef.current = schema.tags ?? [];
+	}, [schema.tags]);
 	// Changes each time edit mode starts or ends, for work that outlives the session it began in.
 	const [sessionState, setSessionState] = useState({ editing, id: 0 });
 	if (sessionState.editing !== editing) setSessionState({ editing, id: sessionState.id + 1 });
@@ -372,16 +425,28 @@ export const SchemaTables = ({
 	}, []);
 	// The tables as last rendered, for a draft update that runs after they have changed.
 	const tablesRef = useRef<Table[]>([]);
-	const addTag = useCallback((tableId: string, tag: TagChip) => {
-		setDrafts((current) => {
-			const held =
-				current[tableId]?.tags ??
-				tablesRef.current.find((t) => t.id === tableId)?.tags ??
-				[];
-			if (held.some((item) => item.id === tag.id)) return current;
-			return { ...current, [tableId]: { ...current[tableId], tags: [...held, tag] } };
-		});
-	}, []);
+	const schemaId = schema.id;
+	const addTag = useCallback(
+		(tableId: string, tag: TagChip) => {
+			if (tableId === schemaId) {
+				// The schema's own tags editor shares this context; its draft lives apart from the tables'.
+				setSchemaTagsDraft((current) => {
+					const held = current ?? schemaTagsRef.current;
+					return held.some((item) => item.id === tag.id) ? current : [...held, tag];
+				});
+				return;
+			}
+			setDrafts((current) => {
+				const held =
+					current[tableId]?.tags ??
+					tablesRef.current.find((t) => t.id === tableId)?.tags ??
+					[];
+				if (held.some((item) => item.id === tag.id)) return current;
+				return { ...current, [tableId]: { ...current[tableId], tags: [...held, tag] } };
+			});
+		},
+		[schemaId],
+	);
 	const tagCreation = useMemo(
 		() => ({ track: trackCreation, session: () => editSession.current, addTag }),
 		[trackCreation, addTag],
@@ -425,7 +490,17 @@ export const SchemaTables = ({
 		setFetched(null);
 		setAttempt((n) => n + 1);
 	};
-	const visible = useMemo(() => searchTables(tables, query), [tables, query]);
+	const matching = useMemo(() => searchTables(tables, query), [tables, query]);
+	const { sorted: visible, sortControl } = useCatalogSort(
+		matching,
+		TABLE_SORT_OPTIONS,
+		{
+			name: (table) => table.name,
+			columns: (table) => table.columns_count,
+			terms: (table) => table.terms_count,
+		},
+		'name',
+	);
 
 	const canEdit = (table: Table): boolean => canEditTable?.(table) ?? false;
 	const dirtyIds = Object.keys(drafts).filter((id) => Object.keys(drafts[id]).length > 0);
@@ -435,6 +510,7 @@ export const SchemaTables = ({
 	const discard = () => {
 		setEditing(false);
 		setDrafts({});
+		setSchemaTagsDraft(null);
 		setSaveError(null);
 	};
 	const save = async () => {
@@ -445,7 +521,15 @@ export const SchemaTables = ({
 		// What a failed save left on a table, for one the tree does not hold.
 		const partial: Record<string, TableEdit> = {};
 		let failure: string | null = null;
-		for (const id of dirtyIds) {
+		if (schemaTagsDraft != null && onSaveSchemaTags != null) {
+			const result = await onSaveSchemaTags(schema, schemaTagsDraft);
+			if (result.error) {
+				failure = result.message ?? 'Failed to save changes';
+			} else {
+				setSchemaTagsDraft(null);
+			}
+		}
+		for (const id of failure == null ? dirtyIds : []) {
 			const table = tables.find((candidate) => candidate.id === id);
 			if (table == null) continue;
 			const result = await onSaveTable(table, drafts[id]);
@@ -487,14 +571,22 @@ export const SchemaTables = ({
 					searchLabel={`Search tables in ${schema.schema_name}`}
 					view={view}
 					onViewChange={setView}
-					onEdit={onSaveTable != null && tables.some(canEdit) ? startEditing : undefined}
+					sortControl={sortControl}
+					onEdit={
+						(onSaveTable != null && tables.some(canEdit)) ||
+						(onSaveSchemaTags != null && canEditSchemaTags)
+							? startEditing
+							: undefined
+					}
 					editing={
 						editing
 							? {
 									onDiscard: discard,
 									onSave: () => void save(),
 									saving,
-									canSave: dirtyIds.length > 0 && creatingTags === 0,
+									canSave:
+										(dirtyIds.length > 0 || schemaTagsDraft != null) &&
+										creatingTags === 0,
 								}
 							: undefined
 					}
@@ -504,9 +596,20 @@ export const SchemaTables = ({
 						{saveError}
 					</p>
 				) : null}
+				{(editing && onSaveSchemaTags != null) || (schema.tags ?? []).length > 0 ? (
+					<SchemaTagsRow
+						tags={
+							editing ? (schemaTagsDraft ?? schema.tags ?? []) : (schema.tags ?? [])
+						}
+						schemaId={schema.id}
+						editable={editing && canEditSchemaTags && onSaveSchemaTags != null}
+						onChange={setSchemaTagsDraft}
+						disabled={saving}
+					/>
+				) : null}
 				{loading ? (
 					<div role="status" aria-label="Loading tables">
-						<SkeletonCard rows={3} />
+						<CatalogCardsSkeleton count={4} />
 					</div>
 				) : failed ? (
 					<div

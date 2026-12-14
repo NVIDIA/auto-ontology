@@ -22,6 +22,11 @@ export type GlobalSearchItem = {
 	parent_id: string | null;
 	breadcrumbs: GlobalSearchBreadcrumb[];
 	synonyms?: string[];
+	/** When a person last saved the object (ISO), null when nobody has. */
+	modified?: string | null;
+	/** The account or group that owns it, or null when nobody does. */
+	owner_id?: string | null;
+	tags?: { id: string; name: string }[];
 };
 
 /**
@@ -35,6 +40,26 @@ export type GlobalSearchItem = {
  * `objects`, `tags` and `data` narrow instead, and omitting any of them
  * narrows by nothing.
  */
+/** A numeric comparison. `value_to` is the upper bound of `between` only. */
+export type CountFilterOp = 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'between';
+
+export type CountFilter = {
+	op: CountFilterOp;
+	value: number;
+	value_to?: number;
+};
+
+export type ModifiedFilter = 'never' | 'today' | 'week' | 'month' | 'year';
+export type DocumentationFilter = 'documented' | 'undocumented';
+export type DataTypeFilter =
+	| 'text'
+	| 'integer'
+	| 'decimal'
+	| 'datetime'
+	| 'boolean'
+	| 'unrecognized';
+export type CertificationFilter = 'certified' | 'partial' | 'pending' | 'error';
+
 export type GlobalSearchFilters = {
 	description?: boolean;
 	synonyms?: boolean;
@@ -58,6 +83,23 @@ export type GlobalSearchFilters = {
 	 * reached by an alias included.
 	 */
 	data?: string[];
+	/**
+	 * The attribute filters. Each narrows by something only some kinds have and
+	 * drops the kinds that do not while it is set — see `GlobalSearchFilters` in
+	 * `auto_ontology/server/search/router.py` for which kind answers which.
+	 */
+	/** Owner ids (a user or a group), plus `UNASSIGNED_OWNER_FILTER` for nobody. */
+	owners?: string[];
+	modified?: ModifiedFilter;
+	documentation?: DocumentationFilter;
+	/** Zone ids, plus `UNZONED_FILTER` for "in no zone". */
+	zones?: string[];
+	queries_count?: CountFilter;
+	data_types?: DataTypeFilter[];
+	columns_count?: CountFilter;
+	certification?: CertificationFilter[];
+	attributes_count?: CountFilter;
+	conflicted?: boolean;
 };
 
 export type GlobalSearchRequest = {

@@ -16,6 +16,11 @@ export type InputsSearchProps = {
 	/** Key presses in the field, for a caller that acts on Enter. */
 	onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
 	className?: string;
+	/**
+	 * The search row of a dropdown menu: no border, rounding or focus ring, just the
+	 * placeholder and the icon at the far end over a hairline, like any other menu item.
+	 */
+	borderless?: boolean;
 	'aria-label'?: string;
 };
 
@@ -25,7 +30,7 @@ export type InputsSearchProps = {
  * on hover or while typing, and a Close X (light-green tile with a green X on
  * hover) once there is something to clear.
  * Colours are the AO-IL Theme Light / Dark values. The design has no focus
- * state, so keyboard focus is shown with the Grey 300 - Strong token as a border plus a 1px ring.
+ * state, so keyboard focus is shown with the Grey 300 - Strong token as a 1px border.
  */
 export const InputsSearch = ({
 	value,
@@ -35,13 +40,23 @@ export const InputsSearch = ({
 	autoFocus = false,
 	onKeyDown,
 	className = '',
+	borderless = false,
 	'aria-label': ariaLabel,
 }: InputsSearchProps) => (
 	<div
-		className={`group flex h-9 items-center justify-between rounded-lg border border-divider bg-surface-default px-1.5 transition-colors focus-within:border-divider-strong focus-within:ring-1 focus-within:ring-divider-strong ${className}`}
+		className={`group flex h-9 items-center justify-between bg-surface-default transition-colors ${
+			borderless
+				? 'border-b border-[var(--color-menu-divider)] pr-2 pl-4'
+				: 'rounded-lg px-1.5 border border-divider focus-within:border-divider-strong'
+		} ${className}`}
 	>
-		<div className="flex min-w-0 flex-1 items-center gap-1">
-			<Icon name={IconName.Search} className="h-6 w-6 shrink-0 text-body" aria-hidden />
+		<div
+			className={`flex min-w-0 flex-1 items-center gap-1 ${borderless ? 'flex-row-reverse' : ''}`}
+		>
+			{/* A dropdown's search row shows the clear button instead once there is text. */}
+			{!(borderless && value !== '') && (
+				<Icon name={IconName.Search} className="h-6 w-6 shrink-0 text-body" aria-hidden />
+			)}
 			<input
 				type="text"
 				value={value}

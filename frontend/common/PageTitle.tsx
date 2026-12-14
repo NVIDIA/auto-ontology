@@ -19,7 +19,9 @@ type PageTitleProps = {
 
 /** The page title every list page opens with: the page's icon and name, as on the settings pages. */
 export const PageTitle = ({ icon, children, back, className = '' }: PageTitleProps) => (
-	<div className={`flex min-w-0 items-center ${back != null ? 'gap-2' : 'gap-3'} ${className}`}>
+	<div
+		className={`flex h-9 min-w-0 items-center ${back != null ? 'gap-2' : 'gap-3'} ${className}`}
+	>
 		{back != null && (
 			<Hint text={`Go back to ${back.label}`}>
 				<Link

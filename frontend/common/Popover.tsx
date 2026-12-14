@@ -195,6 +195,8 @@ export const Popover = ({
 		// panel's own scroll, which has to be left alone.
 		const handleScroll = (e: Event) => {
 			if (panelRef.current?.contains(e.target as Node)) return;
+			// A panel opened from this one (a dropdown inside a pop-up) scrolls on its own.
+			if ((e.target as Element).closest?.('[data-popover-panel]')) return;
 			close();
 		};
 		document.addEventListener('mousedown', handleMouseDown);
@@ -236,23 +238,36 @@ export const Popover = ({
 		items[next].focus({ preventScroll: true });
 	};
 
-	// For `auto`: once the panel is on screen and its height is known, hang it above
-	// the trigger when it would run off the bottom and the top has more room.
+	// The trigger's box, read when the panel opens.
 	const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
 	// For `side`: the anchor's box, read when the panel opens.
 	const [sideBox, setSideBox] = useState<DOMRect | null>(null);
+	// Keeps the panel inside the window's bottom edge, whatever opened it. One that does not fit
+	// where it was put hangs the other side of its trigger when that has more room (`auto` and
+	// `below`), and one that fits on neither side takes the room it has and scrolls.
 	useLayoutEffect(() => {
 		const rect = triggerRect;
 		const panel = panelRef.current;
-		if (placement !== 'auto' || position?.top == null || rect == null || panel == null) return;
-		const below = window.innerHeight - rect.bottom - GAP;
-		const above = rect.top - GAP;
-		if (panel.offsetHeight > below && above > below) {
-			setPosition({
-				...position,
-				top: undefined,
-				bottom: window.innerHeight - rect.top + GAP,
-			});
+		if (placement === 'side' || position == null || rect == null || panel == null) return;
+		if (position.maxHeight != null) return;
+		const natural = Math.max(panel.offsetHeight, panel.scrollHeight);
+		if (position.top != null) {
+			const room = window.innerHeight - EDGE_MARGIN - position.top;
+			if (natural <= room) return;
+			const above = rect.top - GAP - EDGE_MARGIN;
+			if (above > room) {
+				setPosition({
+					...position,
+					top: undefined,
+					bottom: window.innerHeight - rect.top + GAP,
+					...(natural > above ? { maxHeight: above, overflowY: 'auto' as const } : {}),
+				});
+			} else {
+				setPosition({ ...position, maxHeight: room, overflowY: 'auto' });
+			}
+		} else if (position.bottom != null) {
+			const room = window.innerHeight - EDGE_MARGIN - position.bottom;
+			if (natural > room) setPosition({ ...position, maxHeight: room, overflowY: 'auto' });
 		}
 	}, [placement, position, triggerRect]);
 
@@ -385,7 +400,17 @@ export const Popover = ({
 				createPortal(
 					<div
 						ref={panelRef}
-						style={position}
+						data-popover-panel
+						// `--popover-room` is the height from the panel's top edge to the window's bottom
+						// edge, for content that sizes itself to the room it has: calc(var(--popover-room) - 40px).
+						style={{
+							...position,
+							...(position.top != null
+								? ({
+										'--popover-room': `${window.innerHeight - position.top}px`,
+									} as React.CSSProperties)
+								: {}),
+						}}
 						onKeyDown={menu ? handleMenuKeyDown : undefined}
 						className={`fixed z-[1000] ${surfaceClassName} ${panelClassName}`}
 					>

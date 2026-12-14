@@ -17,11 +17,12 @@ export const isViewTableType = (tableType: string | null | undefined): boolean =
  *
  * Raw `type` rather than the tab a hit is shown under: a view arrives as a
  * `Table` whose `table_type` says so and is labelled as one, which is why
- * `View` is deliberately absent. Databases and Schemas are containers a tag is
+ * `View` is deliberately absent. Databases are a container a tag is
  * not applied to, and the two analysis kinds have no tag column at all.
  */
 const TAGGABLE_SEARCH_TYPES = new Set<SearchObjectType>([
 	SearchObjectType.Term,
+	SearchObjectType.Schema,
 	SearchObjectType.Table,
 	SearchObjectType.Column,
 	SearchObjectType.Attribute,
@@ -104,3 +105,86 @@ export const SEARCH_TYPE_TAB_ORDER: SearchObjectType[] = [
 	SearchObjectType.Column,
 	SearchObjectType.Tag,
 ];
+
+/**
+ * The AO "System Tags - Textual" colours of each kind of hit (✓System Tags page,
+ * Tags - Light and Tags - Dark): the type's Object BG colour at 20% as the fill,
+ * and its Object Visual colour as the text.
+ *
+ * Literal hex rather than classes because the colours are not static class
+ * names; they are handed to the tag as CSS variables. A kind with no tag of its
+ * own borrows the nearest one the design has, as the Exploration legend does:
+ * a SQL attribute wears Metric's, and both analyses wear Analysis's.
+ */
+export type SearchTypeTagColors = {
+	fill: string;
+	text: string;
+	fillDark: string;
+	textDark: string;
+};
+
+const ANALYSIS_TAG: SearchTypeTagColors = {
+	fill: '#bb3bdc33',
+	text: '#a123c1',
+	fillDark: '#b160e833',
+	textDark: '#c284ed',
+};
+
+export const SEARCH_TYPE_TAG_COLORS: Record<SearchObjectType, SearchTypeTagColors> = {
+	[SearchObjectType.Term]: {
+		fill: '#47bac533',
+		text: '#27737a',
+		fillDark: '#5ec4dc33',
+		textDark: '#5ec4dc',
+	},
+	[SearchObjectType.Attribute]: {
+		fill: '#21843d33',
+		text: '#1d7335',
+		fillDark: '#3ca35933',
+		textDark: '#43b663',
+	},
+	[SearchObjectType.SqlAttribute]: {
+		fill: '#f3c65b33',
+		text: '#845e03',
+		fillDark: '#4c4432',
+		textDark: '#f5ca63',
+	},
+	[SearchObjectType.Analysis]: ANALYSIS_TAG,
+	[SearchObjectType.PqlAnalysis]: ANALYSIS_TAG,
+	[SearchObjectType.Db]: {
+		fill: '#2da9d733',
+		text: '#1c7292',
+		fillDark: '#47bce833',
+		textDark: '#47bce8',
+	},
+	[SearchObjectType.Schema]: {
+		fill: '#7cd49f33',
+		text: '#287b49',
+		fillDark: '#90dec433',
+		textDark: '#90dec4',
+	},
+	[SearchObjectType.Table]: {
+		fill: '#f19f7a33',
+		text: '#b94714',
+		fillDark: '#f4aa9033',
+		textDark: '#f4aa90',
+	},
+	[SearchObjectType.View]: {
+		fill: '#7ac29733',
+		text: '#377750',
+		fillDark: '#70c1d733',
+		textDark: '#70c1d7',
+	},
+	[SearchObjectType.Column]: {
+		fill: '#da308b33',
+		text: '#b62171',
+		fillDark: '#e34ba033',
+		textDark: '#ea77b7',
+	},
+	[SearchObjectType.Tag]: {
+		fill: '#a7cb7733',
+		text: '#58762d',
+		fillDark: '#b6d48b33',
+		textDark: '#b6d48b',
+	},
+};

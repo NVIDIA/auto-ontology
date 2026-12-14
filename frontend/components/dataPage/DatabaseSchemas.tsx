@@ -9,18 +9,23 @@ import type { TableColumn } from '@/types/table';
 import { Textarea } from '@/common/Input';
 import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { datasources } from '@/api/datasources';
 import { NoResults } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { formatDate } from '@/common/date';
-import { SkeletonCard } from '@/common/Skeleton';
 import { ConnectorView } from '@/enums/connectorList';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { tagsApi } from '@/api/tags';
+import { TagOverflow } from '@/common/TagOverflow';
+import { TagPicker } from '@/common/TagPicker';
+import { addTagToVocabulary, tagQueries } from '@/lib/queries/tags';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { useCatalogView } from '@/lib/data/use-catalog-view';
 import { searchSchemas } from '@/lib/data/schema-list';
+import type { SortMenuOption } from '@/types/sortMenu';
 import { findOwner, ownerChoices } from '@/lib/owners';
 import { OwnersSelect } from '@/common/OwnersSelect';
 import type {
@@ -32,10 +37,25 @@ import type {
 } from '@/types/dataConnectors';
 import { OwnerPermission } from '@/types/owners';
 import type { Schema } from '@/types/datasources';
+import type { TagChip } from '@/types/tags';
 import { connectorIcon } from './DataConnectorCards';
-import { CatalogToolbar, StatBox, RangeFooter, CARD_SURFACE } from './CatalogListParts';
+import {
+	CatalogCardsSkeleton,
+	CatalogToolbar,
+	useCatalogSort,
+	StatBox,
+	RangeFooter,
+	CARD_SURFACE,
+	TagsRow,
+} from './CatalogListParts';
 
 /** The design's date format for a schema's Added. */
+const SCHEMA_SORT_OPTIONS: SortMenuOption<'name' | 'tables' | 'created'>[] = [
+	{ key: 'name', label: 'Name' },
+	{ key: 'tables', label: 'Tables' },
+	{ key: 'created', label: 'Created' },
+];
+
 const addedOrNa = (value: string | null | undefined): string =>
 	value ? formatDate(value, 'DD/MM/YYYY') : 'NA';
 
@@ -53,6 +73,52 @@ const SchemaStats = ({ schema }: { schema: Schema }) => (
 	</div>
 );
 
+/** The pencil beside a schema's tags: opens the tag picker, which edits the card's draft. */
+const SchemaTagsEditor = ({
+	tags,
+	onChange,
+	disabled,
+}: {
+	tags: TagChip[];
+	onChange: (next: TagChip[]) => void;
+	disabled: boolean;
+}) => {
+	const queryClient = useQueryClient();
+	const { data: vocabulary = [] } = useQuery(tagQueries.vocabulary());
+	// Read after `create` has awaited the API: the picker stays usable meanwhile.
+	const latest = useRef(tags);
+	useEffect(() => {
+		latest.current = tags;
+	}, [tags]);
+	const apply = (next: TagChip[]) => {
+		latest.current = next;
+		onChange(next);
+	};
+	const create = async (name: string): Promise<{ error?: string }> => {
+		const response = await tagsApi.create({ name });
+		if (response.error) return { error: response.message ?? 'Failed to create the tag.' };
+		const tag = response.data;
+		if (tag == null) return { error: 'Failed to create the tag.' };
+		const chip = { id: tag.id, name: tag.name, created: tag.created };
+		await addTagToVocabulary(queryClient, chip);
+		apply([...latest.current, chip]);
+		return {};
+	};
+	return (
+		<div className={disabled ? 'pointer-events-none opacity-60' : undefined}>
+			<TagPicker
+				disabled={disabled}
+				trigger="edit"
+				selected={tags}
+				options={vocabulary}
+				onAdd={(tag) => apply([...latest.current, tag])}
+				onRemove={(tag) => apply(latest.current.filter((item) => item.id !== tag.id))}
+				onCreate={create}
+			/>
+		</div>
+	);
+};
+
 /** One schema as a card: its name and owner, then how many tables it holds. */
 const SchemaCard = ({ databaseId, schema, owners, disabled = false }: SchemaCardProps) => {
 	const className = `${CARD_SURFACE} flex flex-col gap-2 p-5`;
@@ -62,13 +128,16 @@ const SchemaCard = ({ databaseId, schema, owners, disabled = false }: SchemaCard
 			<div className="flex items-center gap-5">
 				<div className="flex min-w-0 flex-1 items-center gap-1">
 					<Icon name={IconName.Schema} className="h-6 w-6 shrink-0 text-heading" />
-					<span className="truncate text-xl font-semibold text-heading">
+					<span className="truncate text-xl leading-7 font-semibold text-heading">
 						{schema.schema_name}
 					</span>
 				</div>
-				<span className="shrink-0 text-sm text-body">
-					<OwnerLabel owner={findOwner(owners, schema.owner_id)} inheritColor />
-				</span>
+				<div className="flex shrink-0 flex-wrap items-center gap-3">
+					<TagsRow tags={schema.tags ?? []} />
+					<span className="text-sm text-body">
+						<OwnerLabel owner={findOwner(owners, schema.owner_id)} inheritColor />
+					</span>
+				</div>
 			</div>
 			{schema.description ? (
 				<p className="py-1 text-sm whitespace-pre-wrap wrap-anywhere text-body">
@@ -93,6 +162,7 @@ const SchemaCard = ({ databaseId, schema, owners, disabled = false }: SchemaCard
 const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEditCardProps) => {
 	const ownerId = draft.owner_id !== undefined ? draft.owner_id : schema.owner_id;
 	const description = draft.description ?? schema.description ?? '';
+	const tags = draft.tags ?? schema.tags ?? [];
 	return (
 		<div
 			className="flex flex-col gap-2 rounded-lg border border-divider bg-surface-default p-5  "
@@ -101,17 +171,29 @@ const SchemaEditCard = ({ schema, owners, draft, onChange, disabled }: SchemaEdi
 			<div className="flex items-center gap-5">
 				<div className="flex min-w-0 flex-1 items-center gap-1">
 					<Icon name={IconName.Schema} className="h-6 w-6 shrink-0 text-heading" />
-					<span className="truncate text-xl font-semibold text-heading">
+					<span className="truncate text-xl leading-7 font-semibold text-heading">
 						{schema.schema_name}
 					</span>
 				</div>
-				<div className="w-56 shrink-0">
-					<OwnersSelect
-						owners={ownerChoices(owners, OwnerPermission.catalog, schema.owner_id)}
-						value={ownerId ?? ''}
-						onChange={(next) => onChange({ owner_id: next === '' ? null : next })}
-						disabled={disabled}
+				<div className="flex shrink-0 flex-wrap items-center gap-3">
+					<TagsRow
+						tags={tags}
+						editor={
+							<SchemaTagsEditor
+								tags={tags}
+								onChange={(next) => onChange({ tags: next })}
+								disabled={disabled}
+							/>
+						}
 					/>
+					<div className="w-56 shrink-0">
+						<OwnersSelect
+							owners={ownerChoices(owners, OwnerPermission.catalog, schema.owner_id)}
+							value={ownerId ?? ''}
+							onChange={(next) => onChange({ owner_id: next === '' ? null : next })}
+							disabled={disabled}
+						/>
+					</div>
 				</div>
 			</div>
 			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design; the field inside draws no box of its own. */}
@@ -158,6 +240,14 @@ const SchemaList = ({ databaseId, schemas, owners, edit }: SchemaListProps) => {
 						{schema.schema_name}
 					</Link>
 				),
+		},
+		{
+			// Tags take what the other columns leave, and give way with "…".
+			key: 'tags',
+			header: 'Tags',
+			width: 'w-full',
+			className: 'max-w-0 whitespace-nowrap',
+			cell: (schema) => <TagOverflow tags={(schema.tags ?? []).map((tag) => tag.name)} />,
 		},
 		{
 			key: 'owner',
@@ -271,7 +361,17 @@ export const DatabaseSchemas = ({
 		setFetched(null);
 		setAttempt((n) => n + 1);
 	};
-	const visible = useMemo(() => searchSchemas(schemas, query), [schemas, query]);
+	const matching = useMemo(() => searchSchemas(schemas, query), [schemas, query]);
+	const { sorted: visible, sortControl } = useCatalogSort(
+		matching,
+		SCHEMA_SORT_OPTIONS,
+		{
+			name: (schema) => schema.schema_name,
+			tables: (schema) => schema.tables_count,
+			created: (schema) => schema.created,
+		},
+		'name',
+	);
 
 	const dirtyIds = Object.keys(drafts).filter((id) => Object.keys(drafts[id]).length > 0);
 	const discard = () => {
@@ -326,6 +426,7 @@ export const DatabaseSchemas = ({
 				searchLabel={`Search schemas in ${database.name}`}
 				view={view}
 				onViewChange={setView}
+				sortControl={sortControl}
 				onEdit={
 					onSaveSchema != null &&
 					schemas.some((schema) => canEditSchema?.(schema) ?? false)
@@ -350,7 +451,7 @@ export const DatabaseSchemas = ({
 			) : null}
 			{loading ? (
 				<div role="status" aria-label="Loading schemas">
-					<SkeletonCard rows={3} />
+					<CatalogCardsSkeleton count={4} />
 				</div>
 			) : failed ? (
 				<div

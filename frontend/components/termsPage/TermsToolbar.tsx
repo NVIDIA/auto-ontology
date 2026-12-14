@@ -23,7 +23,12 @@ const SORT_OPTIONS = [
 
 const FILTER_GROUPS = [
 	{ key: 'ownerIds', label: 'Owners', options: 'owners' },
-	{ key: 'certifications', label: 'Certification', options: 'certifications' },
+	{
+		key: 'certifications',
+		label: 'Certification',
+		options: 'certifications',
+		allLabel: 'All Status',
+	},
 	{ key: 'tagIds', label: 'Tags', options: 'tags' },
 ] as const;
 
@@ -61,6 +66,7 @@ export const TermsToolbar = ({
 						key: group.key,
 						label: group.label,
 						options: filterOptions[group.options],
+						allLabel: 'allLabel' in group ? group.allLabel : undefined,
 					}))}
 					selected={filters}
 					onChange={(key, values) =>

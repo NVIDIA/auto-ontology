@@ -106,7 +106,7 @@ export const TermEditCard = ({
 					<Icon name={IconName.Terms} className="h-6 w-6 shrink-0 text-body" />
 					{/* The name is not edited on the card: it is the same read-only title as the card shows. */}
 					<h2
-						className="min-w-0 truncate text-xl font-semibold text-body"
+						className="min-w-0 truncate text-xl leading-7 font-semibold text-body"
 						title={draft.name ?? term.name}
 					>
 						{draft.name ?? term.name}

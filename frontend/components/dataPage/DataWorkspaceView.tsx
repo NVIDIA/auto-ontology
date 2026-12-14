@@ -8,12 +8,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { SidePanelLayout } from '@/common/SidePanelLayout';
+import { DataWorkspaceSkeleton } from './CatalogListParts';
 import type { NodePatch } from '@/api/types';
 import type { BreadcrumbItem } from '@/common/Breadcrumbs';
 import { EmptyState } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
 import { useBreadcrumbTrail } from '@/contexts/BreadcrumbContext';
-import { SkeletonBlock, SkeletonCard, SkeletonRows } from '@/common/Skeleton';
 import { DataModels } from '@/enums/datasources';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { TagItemType } from '@/enums/tags';
@@ -397,12 +397,30 @@ export function DataWorkspaceView() {
 	// so the node reads the same everywhere.
 	const handleSaveSchema = useCallback(
 		async (schemaId: string, patch: SchemaEdit) => {
-			const nodePatch = { ...patch } as NodePatch;
-			const res = await datasources.updateNode(schemaId, nodePatch);
-			if (res.error) {
-				return { error: true, message: res.message ?? 'Failed to save changes' };
+			const { tags: nextTags, ...nodeEdit } = patch;
+			const nodePatch = { ...nodeEdit } as NodePatch;
+			if (Object.keys(nodePatch).length > 0) {
+				const res = await datasources.updateNode(schemaId, nodePatch);
+				if (res.error) {
+					return { error: true, message: res.message ?? 'Failed to save changes' };
+				}
+				applyNodePatch(schemaId, nodePatch as CatalogNodePatch);
 			}
-			applyNodePatch(schemaId, nodePatch as CatalogNodePatch);
+			if (nextTags != null) {
+				// Tags are their own writes, against a different endpoint.
+				const current =
+					databasesRef.current
+						.flatMap((database) => database.schemas)
+						.find((schema) => schema.id === schemaId)?.tags ?? [];
+				const { error, tags } = await syncTags({
+					type: TagItemType.Schema,
+					itemId: schemaId,
+					current,
+					nextIds: nextTags.map((tag) => tag.id),
+				});
+				applyNodePatch(schemaId, { tags });
+				if (error != null) return { error: true, message: error };
+			}
 			return { error: false };
 		},
 		[applyNodePatch],
@@ -547,18 +565,7 @@ export function DataWorkspaceView() {
 	}
 
 	if (loading && databases.length === 0) {
-		return (
-			<div className="flex h-full flex-1" role="status" aria-label="Loading databases">
-				<aside className="w-[248px] shrink-0 border-r border-divider bg-surface-default px-5 pt-12">
-					<SkeletonBlock className="mb-5 h-6 w-24" />
-					<SkeletonRows rows={8} />
-				</aside>
-				<main className="flex flex-1 flex-col gap-4 p-6">
-					<SkeletonCard rows={4} />
-					<SkeletonCard rows={4} />
-				</main>
-			</div>
-		);
+		return <DataWorkspaceSkeleton />;
 	}
 
 	if (!workspaceDb) {
@@ -619,6 +626,8 @@ export function DataWorkspaceView() {
 						owners={owners}
 						onSaveTable={handleSaveTable}
 						canEditTable={canEditTable}
+						onSaveSchemaTags={(schema, tags) => handleSaveSchema(schema.id, { tags })}
+						canEditSchemaTags={canEditSchema(focusedSchema.schema)}
 					/>
 				) : (
 					<SinglePageView

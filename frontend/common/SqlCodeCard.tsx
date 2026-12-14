@@ -10,34 +10,11 @@ import { Button, CopyButton } from '@/common/Button';
 import { Modal } from '@/common/modal';
 import { ButtonTheme, Size } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
-import { tokenizeSql, type SqlTokenType } from '@/lib/sql';
-
-const TOKEN_CLASS: Record<SqlTokenType, string> = {
-	// The error red lightened for the always-dark code block, where it is too dim as is.
-	keyword: 'text-[color-mix(in_srgb,var(--color-error)_65%,white)]',
-	word: 'text-on-main',
-	string: 'text-action-text',
-	number: 'text-link-hover',
-	operator: 'text-link-hover',
-	punctuation: 'text-disabled',
-	comment: 'text-disabled italic',
-	space: '',
-};
+import { HighlightedSql as Highlighted } from '@/common/HighlightedSql';
 
 // `font-mono` is spelled out: a `pre` defaults to monospace but a textarea inherits the page's
 // sans-serif, and the editor's two layers only line up (caret, selection) when the fonts match.
-const CODE_TEXT = 'p-3 font-mono text-xs whitespace-pre-wrap wrap-anywhere';
-
-/** The code with its keywords, operators, strings and numbers coloured. */
-const Highlighted = ({ code }: { code: string }) => (
-	<>
-		{tokenizeSql(code).map((token, index) => (
-			<span key={index} className={TOKEN_CLASS[token.type]}>
-				{token.text}
-			</span>
-		))}
-	</>
-);
+const CODE_TEXT = 'p-3 font-mono text-sm whitespace-pre-wrap wrap-anywhere';
 
 /** The "SQL Code" card: an icon, a title and expand and copy buttons over a dark code block. */
 const Card = ({
@@ -141,7 +118,7 @@ export const SqlCodeCard = ({
 	<Card title={title} copyText={code} className={className}>
 		{/* The padding sits on the wrapper, not the scroller: padded, the scroller's own height would show part of a fifth row. Four rows exactly (16px each), the rest scrolls inside, and the bar is always drawn (the `-scroll` overflow and the WebKit pseudo-elements keep macOS from hiding it). */}
 		<div className="rounded-lg bg-surface-code py-3">
-			<pre className="max-h-16 overflow-y-scroll px-3 font-mono text-xs whitespace-pre-wrap wrap-anywhere [scrollbar-color:var(--color-disabled)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-disabled [&::-webkit-scrollbar-track]:bg-transparent">
+			<pre className="max-h-16 overflow-y-scroll px-3 font-mono text-sm whitespace-pre-wrap wrap-anywhere [scrollbar-color:var(--color-disabled)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-disabled [&::-webkit-scrollbar-track]:bg-transparent">
 				<code>
 					<Highlighted code={code} />
 				</code>

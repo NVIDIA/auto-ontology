@@ -2,11 +2,14 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+'use client';
+
 import type { CSSProperties } from 'react';
 
 import { Text } from '@/common/Text';
 import { Icon, IconName } from '@/common/icons';
 import { Hint } from '@/common/Hint';
+import { useRuledTagIds } from '@/hooks/useRuledTagIds';
 
 // A tag carries a name, so it is capped and clipped rather than allowed to
 // grow: one oversized value would otherwise take over the whole tag list.
@@ -35,6 +38,8 @@ type TagStyleProps = {
 	muted?: boolean;
 	/** Outlined, not filled: a tag that can be picked rather than one already chosen. */
 	outline?: boolean;
+	/** The tag's id: when a rule applies it, a lightning icon follows the label. */
+	tagId?: string;
 };
 
 /**
@@ -63,7 +68,10 @@ export const Tag = ({
 	muted = false,
 	outline = false,
 	onRemove,
+	tagId,
 }: TagProps) => {
+	const ruledIds = useRuledTagIds();
+	const ruled = tagId != null && ruledIds.has(tagId);
 	const accent = !muted && color != null && color !== '';
 	const interactive = onClick != null;
 	const className = [
@@ -76,7 +84,14 @@ export const Tag = ({
 		.filter(Boolean)
 		.join(' ');
 	const style = accent ? accentStyle(color as string) : undefined;
-	const content = <Text text={label} />;
+	const content = (
+		<>
+			<Text text={label} />
+			{ruled ? (
+				<Icon name={IconName.Lightning} className="-mr-1 h-5 w-5 shrink-0" aria-hidden />
+			) : null}
+		</>
+	);
 
 	if (interactive) {
 		return (

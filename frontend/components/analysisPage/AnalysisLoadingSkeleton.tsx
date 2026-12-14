@@ -95,3 +95,35 @@ export const AnalysisLoadingSkeleton = ({
 		)}
 	</div>
 );
+
+/** The page before its view has loaded: the title and search row over the card list, as `AnalysisView` lays them out. */
+export const AnalysisPageSkeleton = () => (
+	<div
+		role="status"
+		aria-label="Loading analyses"
+		className="flex h-full w-full flex-col bg-surface-system px-10 pt-10 pb-6"
+	>
+		<div aria-hidden className="mb-5 flex h-9 items-center gap-3">
+			<SkeletonBlock onPage variant={SkeletonVariant.CIRCLE} className="h-6 w-6 shrink-0" />
+			<SkeletonBlock onPage className="h-6 w-32" />
+		</div>
+		<div aria-hidden className="mb-5 flex items-center gap-2">
+			<SkeletonBlock
+				onPage
+				variant={SkeletonVariant.RECTANGLE}
+				className="h-9 min-w-0 flex-1"
+			/>
+			<SkeletonBlock
+				onPage
+				variant={SkeletonVariant.RECTANGLE}
+				className="h-9 w-9 shrink-0"
+			/>
+			<SkeletonBlock
+				onPage
+				variant={SkeletonVariant.RECTANGLE}
+				className="h-9 w-[104px] shrink-0"
+			/>
+		</div>
+		<AnalysisLoadingSkeleton view="card" label="Loading analyses" />
+	</div>
+);

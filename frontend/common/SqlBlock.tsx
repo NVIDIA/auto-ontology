@@ -4,6 +4,7 @@
 
 'use client';
 
+import { HighlightedSql } from '@/common/HighlightedSql';
 import { CopyButton } from '@/common/Button';
 
 export type SqlBlockProps = {
@@ -21,8 +22,10 @@ export const SqlBlock = ({ sql, label = 'SQL', className }: SqlBlockProps) => (
 		className={`group relative overflow-hidden rounded-lg bg-surface-code ${className ?? ''}`}
 	>
 		<CopyButton className="absolute top-1.5 right-2 text-disabled!" text={sql} />
-		<pre className="p-3 pr-10 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
-			<code>{sql}</code>
+		<pre className="p-3 pr-10 text-sm whitespace-pre-wrap wrap-anywhere text-action-text">
+			<code>
+				<HighlightedSql code={sql} />
+			</code>
 		</pre>
 	</div>
 );
@@ -54,7 +57,7 @@ export const SqlEditor = ({
 			rows={rows}
 			spellCheck={false}
 			aria-label={label}
-			className="block w-full resize-none bg-transparent p-3 text-xs text-action-text outline-none placeholder:text-disabled"
+			className="block w-full resize-none bg-transparent p-3 text-sm text-action-text outline-none placeholder:text-disabled"
 		/>
 	</div>
 );

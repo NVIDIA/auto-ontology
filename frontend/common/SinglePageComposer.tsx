@@ -45,7 +45,7 @@ import { TagOverflow } from '@/common/TagOverflow';
 import { Table } from '@/common/Table';
 import { Text, TOOLTIP_CLASS } from '@/common/Text';
 import { Tooltip } from '@nvidia/foundations-react-core';
-import { SqlBlock } from '@/common/SqlBlock';
+import { SqlCodeCard } from '@/common/SqlCodeCard';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { columnTypeIcon } from '@/lib/data/column-type-icon';
 import { datasources } from '@/api/datasources';
@@ -411,7 +411,7 @@ const SideChipsCard = ({
 			title={`${section.title} (${chips.length})`}
 			icon={
 				section.type === ComposerSectionKind.ENTITY_CHIPS
-					? IconName.DataObjects
+					? IconName.BiElements
 					: IconName.Connection
 			}
 		>
@@ -421,7 +421,7 @@ const SideChipsCard = ({
 				) : (
 					chips.map((chip) => (
 						<li key={chip.id} className="max-w-full">
-							<Tag label={chip.name} onClick={chip.onClick} />
+							<Tag label={chip.name} tagId={chip.id} onClick={chip.onClick} />
 						</li>
 					))
 				)}
@@ -874,6 +874,7 @@ const EditableEntityTagsCard = ({
 						<li key={tag.id}>
 							<Tag
 								label={tag.name}
+								tagId={tag.id}
 								onRemove={() => apply(tags.filter((t) => t.id !== tag.id))}
 							/>
 						</li>
@@ -955,7 +956,7 @@ const EntityTagsSection = ({ section }: { section: ComposerEntityTagsSection }) 
 			<ul className="mt-3 flex flex-wrap gap-2">
 				{section.tags.map((tag) => (
 					<li key={tag.id}>
-						<Tag label={tag.name} />
+						<Tag label={tag.name} tagId={tag.id} />
 					</li>
 				))}
 			</ul>
@@ -1466,9 +1467,9 @@ function renderComposerSection(
 			);
 		case ComposerSectionKind.SQL_BLOCK:
 			return (
-				<div className="rounded-lg border border-divider bg-surface-default/90 p-5">
+				<div>
 					{isEditingActive && section.editable === true && (
-						<div className="mb-3 flex justify-end">
+						<div className="mb-2 flex justify-end">
 							<div className="flex shrink-0 items-center gap-1">
 								<Button
 									theme={ButtonTheme.Icon}
@@ -1491,9 +1492,12 @@ function renderComposerSection(
 						</div>
 					)}
 					{section.sql.trim() !== '' ? (
-						<SqlBlock sql={section.sql} />
+						// The same "SQL Code" card as the Analyses: a header with the copy and expand buttons.
+						<SqlCodeCard code={section.sql} />
 					) : (
-						<p className="mt-3 text-sm italic text-secondary">—</p>
+						<p className="rounded-lg border border-divider bg-surface-default/90 p-5 text-sm italic text-secondary">
+							—
+						</p>
 					)}
 				</div>
 			);
@@ -1963,7 +1967,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				) : (
 					<div className="min-w-0">
 						{catalogStyle ? (
-							<h1 className="-mb-1 truncate pb-1 text-xl font-semibold text-heading">
+							<h1 className="truncate py-1 text-xl leading-7 font-semibold text-heading">
 								{title}
 							</h1>
 						) : (

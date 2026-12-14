@@ -27,6 +27,27 @@ const UnassignedIcon = () => (
 	</span>
 );
 
+/** Just the owner's avatar: a photo or initials, the group glyph, or the unassigned mark. */
+export const OwnerAvatar = ({ owner }: { owner?: OwnerLabelOwner | null }) => {
+	if (owner == null) return <UnassignedIcon />;
+	if (owner.kind === 'group') {
+		return (
+			<span
+				className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
+				// The group's colour is user data, so it cannot be a Tailwind class.
+				style={groupAvatarStyle(owner.color)}
+			>
+				<Icon name={IconName.Users} className="h-5 w-5" />
+			</span>
+		);
+	}
+	return (
+		<UserAvatar size="md" image={owner.image}>
+			{initials(owner.name)}
+		</UserAvatar>
+	);
+};
+
 /** The owner's name, or "Unassigned" when the id names nobody. */
 export const OwnerLabel = ({
 	owner,
