@@ -391,6 +391,16 @@ def catalog_scope_problems(
     return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
 
 
+def sql_server_catalog_scope_problems(
+    statement: exp.Expression, connector: SQLDatabase
+) -> list[str]:
+    """Require a verified SQL Server catalog and reject out-of-scope references."""
+    catalog = bound_catalog(connector)
+    if not catalog:
+        return ["Could not verify the SQL Server database binding."]
+    return catalog_scope_problems(statement, catalog, "tsql")
+
+
 def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResult:
     """:func:`check_sql` against *connector*'s catalog, then against what is in view."""
     catalog = catalog_for(ctx, connector)
@@ -398,13 +408,12 @@ def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResu
     check = check_sql(sql, dialect, catalog)
     if check.problems or check.statement is None:
         return check
-    if bound := bound_catalog(connector):
+    if dialect == "tsql":
+        if problems := sql_server_catalog_scope_problems(check.statement, connector):
+            return CheckResult(problems, check.statement)
+    elif bound := bound_catalog(connector):
         if problems := catalog_scope_problems(check.statement, bound, dialect):
             return CheckResult(problems, check.statement)
-    elif dialect == "tsql":
-        return CheckResult(
-            ["Could not verify the SQL Server database binding."], check.statement
-        )
     if problems := _stale_reviewed_sql(ctx, connector, sql):
         return CheckResult(problems, check.statement)
     return CheckResult(tables_not_shown(check.statement, ctx, catalog), check.statement)
