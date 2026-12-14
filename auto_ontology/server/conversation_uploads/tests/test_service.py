@@ -216,9 +216,16 @@ class _Store:
     unless replacing, and one that is ingesting is refused either way.
     """
 
-    def __init__(self, *, exists: bool = False, in_progress: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        exists: bool = False,
+        in_progress: bool = False,
+        discard_fails: bool = False,
+    ) -> None:
         self.exists = exists
         self.in_progress = in_progress
+        self.discard_fails = discard_fails
         self.calls: list[tuple[str, Any]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -229,6 +236,12 @@ class _Store:
         monkeypatch.setattr(dal, "fail_upload", self.fail)
         monkeypatch.setattr(dal, "delete_conversation_graph", self.drop_graph)
         monkeypatch.setattr(service, "_forget_vectors", self.forget)
+        monkeypatch.setattr(service, "delete_conversation_upload", self.discard)
+        monkeypatch.setattr(
+            service.ingestion,
+            "trigger_conversation_graph_build",
+            lambda: self.calls.append(("trigger_build", None)),
+        )
 
     def start(
         self, *, replace: bool, **values: Any
@@ -251,6 +264,12 @@ class _Store:
     def fail(self, upload: dict[str, Any], *, error: str) -> dict[str, Any]:
         self.calls.append(("fail", error))
         return {"id": upload["id"], "status": "failed", "error": error}
+
+    def discard(self, upload_id: str, *, attempt: dict[str, Any]) -> None:
+        assert attempt["status"] == "failed"
+        self.calls.append(("discard", upload_id))
+        if self.discard_fails:
+            raise service.VectorCleanupError("pgvector down")
 
     def drop_graph(self, database_name: str, conversation_id: str) -> int:
         self.calls.append(("drop_graph", (database_name, conversation_id)))
@@ -294,7 +313,7 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
     upload = _upload()
 
     assert upload == {"id": "u1", "status": "ingested", "turns": 2}
-    assert store.names() == ["start", "finish"]
+    assert store.names() == ["start", "finish", "trigger_build"]
     assert held_while_ingesting == ["launch_plan"]
     assert shared == ["launch_plan", "/launch_plan"]
     start = store.calls[0][1]
@@ -356,7 +375,14 @@ def test_replacing_drops_the_old_graph_before_the_turns_are_renumbered(
 
     _upload(replace=True)
 
-    assert store.names() == ["start", "drop_graph", "forget", "ingest", "finish"]
+    assert store.names() == [
+        "start",
+        "drop_graph",
+        "forget",
+        "ingest",
+        "finish",
+        "trigger_build",
+    ]
     assert store.calls[2][1] == (
         "launch_plan",
         "launch_plan",
@@ -364,10 +390,11 @@ def test_replacing_drops_the_old_graph_before_the_turns_are_renumbered(
     )
 
 
-def test_a_failed_ingest_is_recorded_on_the_upload(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("discard_fails", [False, True])
+def test_a_failed_ingest_is_told_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, discard_fails: bool
 ) -> None:
-    store = _Store()
+    store = _Store(discard_fails=discard_fails)
     store.install(monkeypatch)
 
     def explode(*_a: Any, **_k: Any) -> None:
@@ -378,10 +405,29 @@ def test_a_failed_ingest_is_recorded_on_the_upload(
     with pytest.raises(service.IngestFailedError) as caught:
         _upload()
 
-    assert store.names() == ["start", "fail"]
+    assert store.names() == ["start", "fail", "discard"]
+    assert store.calls[2][1] == "u1"
     assert caught.value.upload["status"] == "failed"
     assert str(caught.value).startswith("embedding endpoint returned 401")
     assert len(store.calls[1][1]) == 500
+
+
+def test_a_failed_ingest_whose_row_was_taken_deletes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    store.install(monkeypatch)
+    monkeypatch.setattr(service.uploads_dal, "fail_upload", lambda *_a, **_k: None)
+
+    def explode(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("embedding endpoint down")
+
+    monkeypatch.setattr(service, "run_conversation_ingest", explode)
+
+    with pytest.raises(service.IngestFailedError, match="embedding endpoint down"):
+        _upload()
+
+    assert "discard" not in store.names()
 
 
 @pytest.mark.parametrize(("embedded", "fails"), [(0, True), (1, True), (2, False)])
@@ -395,7 +441,7 @@ def test_turns_left_without_vectors_fail_the_upload(
     if fails:
         with pytest.raises(service.IngestFailedError, match=f"Only {embedded} of 2"):
             _upload()
-        assert store.names() == ["start", "fail"]
+        assert store.names() == ["start", "fail", "discard"]
     else:
         assert _upload()["status"] == "ingested"
 
@@ -414,6 +460,34 @@ def test_a_turn_with_nothing_said_is_not_expected_to_have_a_vector(
     ]
 
     assert _upload(raw=_raw(blank_then_said))["turns"] == 2
+
+
+@pytest.mark.parametrize(
+    ("queued", "triggers"), [({"id": "u1", "status": "ingested"}, 1), (None, 0)]
+)
+def test_a_rebuild_is_queued_and_the_builder_nudged(
+    monkeypatch: pytest.MonkeyPatch, queued: Any, triggers: int
+) -> None:
+    nudged: list[None] = []
+    monkeypatch.setattr(service.uploads_dal, "request_rebuild", lambda _id: queued)
+    monkeypatch.setattr(
+        service.ingestion,
+        "trigger_conversation_graph_build",
+        lambda: nudged.append(None),
+    )
+
+    assert service.rebuild_conversation_graph("u1") == queued
+    assert len(nudged) == triggers
+
+
+def test_a_rebuild_while_building_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    def busy(_id: str) -> None:
+        raise service.UploadConflictError("scope", "c1", in_progress=True)
+
+    monkeypatch.setattr(service.uploads_dal, "request_rebuild", busy)
+
+    with pytest.raises(service.UploadInProgressError):
+        service.rebuild_conversation_graph("u1")
 
 
 def test_an_upload_taken_away_while_ingesting_is_not_reported_done(
@@ -437,7 +511,7 @@ HELD = {
 
 
 def _held(monkeypatch: pytest.MonkeyPatch, order: list[str] | None = None) -> None:
-    def hold(upload_id: str) -> dict[str, Any]:
+    def hold(upload_id: str, **_k: Any) -> dict[str, Any]:
         if order is not None:
             order.append(f"hold:{upload_id}")
         return HELD
@@ -484,7 +558,7 @@ def test_a_failed_vector_cleanup_keeps_the_rows_for_a_retry(
     monkeypatch.setattr(service, "_forget_vectors", broken)
     monkeypatch.setattr(
         service.uploads_dal,
-        "fail_upload",
+        "fail_delete",
         lambda held, *, error: failed.append(error),
     )
     monkeypatch.setattr(
@@ -499,7 +573,7 @@ def test_a_failed_vector_cleanup_keeps_the_rows_for_a_retry(
 def test_an_upload_still_held_is_not_deleted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def taken(_upload_id: str) -> None:
+    def taken(_upload_id: str, **_k: Any) -> None:
         raise service.UploadConflictError("scope", "c1", in_progress=True)
 
     monkeypatch.setattr(service.uploads_dal, "hold_for_delete", taken)
@@ -528,7 +602,7 @@ def test_deleting_a_missing_upload_touches_no_vectors(
 ) -> None:
     if gone == "before":
         monkeypatch.setattr(service.uploads_dal, "get_upload", lambda _id: None)
-    monkeypatch.setattr(service.uploads_dal, "hold_for_delete", lambda _id: None)
+    monkeypatch.setattr(service.uploads_dal, "hold_for_delete", lambda _id, **_k: None)
     monkeypatch.setattr(
         service, "_forget_vectors", lambda *_a, **_k: pytest.fail("vectors touched")
     )

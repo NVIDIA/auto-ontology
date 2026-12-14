@@ -1098,42 +1098,29 @@
         "title": "ConversationUpload",
         "type": "object"
       },
-      "CountFilter": {
-        "description": "A numeric comparison against a count.\n\n``value_to`` is the upper bound of ``between`` and is required for it;\nthe other operators ignore it.",
+      "ConversationUploadConflict": {
+        "additionalProperties": true,
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested.",
         "properties": {
-          "op": {
+          "code": {
             "enum": [
-              "gt",
-              "gte",
-              "lt",
-              "lte",
-              "eq",
-              "between"
+              "exists",
+              "in_progress",
+              "lost"
             ],
-            "title": "Op",
+            "title": "Code",
             "type": "string"
           },
-          "value": {
-            "title": "Value",
-            "type": "integer"
-          },
-          "value_to": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Value To"
+          "detail": {
+            "title": "Detail",
+            "type": "string"
           }
         },
         "required": [
-          "op",
-          "value"
+          "detail",
+          "code"
         ],
-        "title": "CountFilter",
+        "title": "ConversationUploadConflict",
         "type": "object"
       },
       "CustomAnalysis": {
@@ -2489,53 +2476,8 @@
         "type": "object"
       },
       "GlobalSearchFilters": {
-        "description": "What a query is matched against, and which kinds of object it may hit.\n\nTwo flags widen the match beyond an object's name: ``description`` adds\nits description and ``synonyms`` adds a Term's aliases and the names of\nthe tags on an object.\n\nTheir defaults differ, which is deliberate rather than an oversight.\n``description`` is off because matching prose is the narrower, more\nsurprising behaviour to opt into. ``synonyms`` is on because alias\nmatching is what this endpoint did for its whole life before the flag\nexisted, and defaulting it off would quietly take Terms away from every\ncaller that does not send the flag.\n\n``objects``, ``tags`` and ``data`` all narrow rather than widen, and\n``None`` for any of them means no narrowing -- an empty list would\notherwise have to mean \"nothing\", which is not a search anyone asks for.\n\n``tags`` holds tag ids, and may hold ``UNTAGGED_FILTER_VALUE`` beside them\nfor the objects carrying no tag at all. Any one of the entries is enough\nfor a hit, so ticking two tags widens the selection within the narrowing.\nOnly five kinds can carry a tag, so a search narrowed to a tag returns no\nDatabase, Schema or analysis -- they come back only when the untagged\nsentinel is present, since a kind that cannot be tagged is untagged.\n\n``data`` holds database ids and schema ids together, and narrows to what\nlives under them: a row matches if its own schema, or that schema's\ndatabase, is among them. Only Table, View and Column live anywhere, so\nthis one narrows the result to those three outright -- a Term picked out\nby an alias is dropped along with the rest.\n\nThe rest narrow by an attribute of the object and are all optional. Each\nreaches only the kinds that have the attribute, and a kind that does not\nis dropped while the filter is set -- a Tag has no owner, so ``owners``\nreturns no Tag:\n\n``owners`` holds owner ids (a user or a group), and may hold the\n``(blanks)`` sentinel for \"nobody\"; it matches the object's owner, a column's table's, or a column attribute's term's. ``modified``\nis ``never`` or the current ``today`` / ``week`` / ``month`` / ``year``\nand reaches Terms, attributes and analyses, the kinds that record an\nedit. ``documentation`` is ``documented`` or ``undocumented``, judged on\nthe description. ``zones`` holds zone ids and may hold the ``(blanks)``\nsentinel for \"in no zone\"; it reaches Database, Schema, Table, View and\nColumn, which sit in zones directly or through what they live under.\n\n``queries_count`` counts the stored SQL statements linked to a Table,\nView, Column, SQL attribute or analysis; ``columns_count`` the columns of\na Table or View; ``attributes_count`` the attributes of a Term. Each is a\ncomparison (``op`` against ``value``, and ``value_to`` for ``between``).\n``data_types`` is a family of a Column's SQL type. ``certification``\nreaches Terms (which can be partially certified) and attributes, where\n``error`` is a review found incompatible. ``conflicted`` keeps the SQL\nattributes holding more than one SQL snippet.",
+        "description": "What a query is matched against, and which kinds of object it may hit.\n\nTwo flags widen the match beyond an object's name: ``description`` adds\nits description and ``synonyms`` adds a Term's aliases.\n\nTheir defaults differ, which is deliberate rather than an oversight.\n``description`` is off because matching prose is the narrower, more\nsurprising behaviour to opt into. ``synonyms`` is on because alias\nmatching is what this endpoint did for its whole life before the flag\nexisted, and defaulting it off would quietly take Terms away from every\ncaller that does not send the flag.\n\n``objects``, ``tags`` and ``data`` all narrow rather than widen, and\n``None`` for any of them means no narrowing -- an empty list would\notherwise have to mean \"nothing\", which is not a search anyone asks for.\n\n``tags`` holds tag ids, and may hold ``UNTAGGED_FILTER_VALUE`` beside them\nfor the objects carrying no tag at all. Any one of the entries is enough\nfor a hit, so ticking two tags widens the selection within the narrowing.\nOnly five kinds can carry a tag, so a search narrowed to a tag returns no\nDatabase, Schema or analysis -- they come back only when the untagged\nsentinel is present, since a kind that cannot be tagged is untagged.\n\n``data`` holds database ids and schema ids together, and narrows to what\nlives under them: a row matches if its own schema, or that schema's\ndatabase, is among them. Only Table, View and Column live anywhere, so\nthis one narrows the result to those three outright -- a Term picked out\nby an alias is dropped along with the rest.",
         "properties": {
-          "attributes_count": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/CountFilter"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "certification": {
-            "anyOf": [
-              {
-                "items": {
-                  "enum": [
-                    "certified",
-                    "partial",
-                    "pending",
-                    "error"
-                  ],
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Certification"
-          },
-          "columns_count": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/CountFilter"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "conflicted": {
-            "default": false,
-            "title": "Conflicted",
-            "type": "boolean"
-          },
           "data": {
             "anyOf": [
               {
@@ -2550,65 +2492,10 @@
             ],
             "title": "Data"
           },
-          "data_types": {
-            "anyOf": [
-              {
-                "items": {
-                  "enum": [
-                    "text",
-                    "integer",
-                    "decimal",
-                    "datetime",
-                    "boolean",
-                    "unrecognized"
-                  ],
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Data Types"
-          },
           "description": {
             "default": false,
             "title": "Description",
             "type": "boolean"
-          },
-          "documentation": {
-            "anyOf": [
-              {
-                "enum": [
-                  "documented",
-                  "undocumented"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Documentation"
-          },
-          "modified": {
-            "anyOf": [
-              {
-                "enum": [
-                  "never",
-                  "today",
-                  "week",
-                  "month",
-                  "year"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Modified"
           },
           "objects": {
             "anyOf": [
@@ -2623,30 +2510,6 @@
               }
             ],
             "title": "Objects"
-          },
-          "owners": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Owners"
-          },
-          "queries_count": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/CountFilter"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "synonyms": {
             "default": true,
@@ -2666,20 +2529,6 @@
               }
             ],
             "title": "Tags"
-          },
-          "zones": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Zones"
           }
         },
         "title": "GlobalSearchFilters",
@@ -2725,17 +2574,6 @@
             "title": "Id",
             "type": "string"
           },
-          "modified": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Modified"
-          },
           "name": {
             "anyOf": [
               {
@@ -2746,17 +2584,6 @@
               }
             ],
             "title": "Name"
-          },
-          "owner_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Owner Id"
           },
           "parent_id": {
             "anyOf": [
@@ -2786,13 +2613,6 @@
               }
             ],
             "title": "Table Type"
-          },
-          "tags": {
-            "items": {
-              "$ref": "#/components/schemas/GlobalSearchTag"
-            },
-            "title": "Tags",
-            "type": "array"
           },
           "type": {
             "title": "Type",
@@ -2826,26 +2646,6 @@
           "search_term"
         ],
         "title": "GlobalSearchRequest",
-        "type": "object"
-      },
-      "GlobalSearchTag": {
-        "additionalProperties": true,
-        "description": "A tag on a hit, for the chips on its card.",
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "name"
-        ],
-        "title": "GlobalSearchTag",
         "type": "object"
       },
       "GraphLink": {
@@ -7781,7 +7581,7 @@
         ]
       },
       "post": {
-        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once every turn is written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.",
+        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once every turn is written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.\nIts graph is then built in the background, through ``building`` to\n``ready``, or ``failed`` with the error.",
         "operationId": "upload_conversation_api_conversation_uploads_post",
         "parameters": [
           {
@@ -7819,7 +7619,14 @@
             "description": "Successful Response"
           },
           "409": {
-            "description": "The conversation exists and replace was not set, it is still being ingested or deleted, or it was replaced, deleted or reset while this upload ingested"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationUploadConflict"
+                }
+              }
+            },
+            "description": "The conversation exists and replace was not set, it is still being ingested, built or deleted, or it was replaced, deleted or reset while this upload ingested; ``code`` says which"
           },
           "413": {
             "description": "The file is larger than the upload limit"
@@ -7828,7 +7635,7 @@
             "description": "The file is not a readable transcript"
           },
           "502": {
-            "description": "The upload was recorded and its ingest failed"
+            "description": "Ingesting failed. The upload is normally not kept; one that could not be cleared stays listed as ``failed``, to delete"
           }
         },
         "summary": "Upload Conversation",
@@ -7867,7 +7674,7 @@
             "description": "No such upload"
           },
           "409": {
-            "description": "The conversation is still being ingested or deleted"
+            "description": "The conversation is still being ingested, built or deleted"
           },
           "422": {
             "content": {
@@ -7928,6 +7735,55 @@
           }
         },
         "summary": "Get Conversation Upload",
+        "tags": [
+          "conversation-uploads"
+        ]
+      }
+    },
+    "/api/conversation-uploads/{upload_id}/rebuild": {
+      "post": {
+        "description": "Build an uploaded conversation's graph again, in the background.\n\nFor a build that failed, or a graph to refresh. Returns the upload back in\nstatus ``ingested``, waiting for its build; one already waiting is\nreturned as it is. A graph already built keeps answering until the new\none replaces it. An upload whose ingest failed has no turns to build from\nand must be uploaded again.",
+        "operationId": "rebuild_conversation_graph_api_conversation_uploads__upload_id__rebuild_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "title": "Upload Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataResponse_ConversationUpload_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No such upload"
+          },
+          "409": {
+            "description": "The conversation is still being processed, or has no ingested turns to build from"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rebuild Conversation Graph",
         "tags": [
           "conversation-uploads"
         ]
@@ -9987,7 +9843,7 @@
     },
     "/api/search/global-search": {
       "post": {
-        "description": "Fulltext global search across catalog and semantic nodes.\n\nNeeds at least two characters after trimming, or none at all: an empty term\nmatches every object and is narrowed by the filters alone. ``contains`` is\nthe only match option. Results are capped at 200 and ranked so names that contain\nevery token sort first, then Terms an alias matched.\n\n``filters.synonyms`` turns that alias matching off, which drops the Terms\nreached only by one and empties the ``synonyms`` reported on every hit --\nwith it off, no alias caused a hit, so there is none to name.\n\n``filters.tags`` narrows to the objects carrying one of those tags, or --\nfor the untagged sentinel among them -- carrying none. Labels a rule\napplied count the same as labels applied by hand.\n\n``filters.data`` narrows to what lives under the given databases and\nschemas, which leaves Tables, Views and Columns and nothing else.",
+        "description": "Fulltext global search across catalog and semantic nodes.\n\nRequires at least two characters after trimming. ``contains`` is the only\nmatch option. Results are capped at 200 and ranked so names that contain\nevery token sort first, then Terms an alias matched.\n\n``filters.synonyms`` turns that alias matching off, which drops the Terms\nreached only by one and empties the ``synonyms`` reported on every hit --\nwith it off, no alias caused a hit, so there is none to name.\n\n``filters.tags`` narrows to the objects carrying one of those tags, or --\nfor the untagged sentinel among them -- carrying none. Labels a rule\napplied count the same as labels applied by hand.\n\n``filters.data`` narrows to what lives under the given databases and\nschemas, which leaves Tables, Views and Columns and nothing else.",
         "operationId": "post_global_search_api_search_global_search_post",
         "requestBody": {
           "content": {
