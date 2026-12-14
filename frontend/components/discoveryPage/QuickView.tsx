@@ -193,8 +193,6 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps): ReactN
 							key={link.label}
 							href={link.href}
 							onClick={onNavigate}
-							target="_blank"
-							rel="noopener noreferrer"
 							className={HEADER_LINK}
 						>
 							<Icon name={link.icon} className="h-6 w-6 shrink-0" />

@@ -5,6 +5,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
+import { useRouter } from 'next/navigation';
 import { formatDate } from '@/common/date';
 import { SkeletonBlock } from '@/common/Skeleton';
 import { SkeletonVariant } from '@/enums/skeleton';
@@ -20,11 +21,6 @@ import { initials } from '@/lib/initials';
 import type { Owner } from '@/types/owners';
 import type { TagAuthor, TagChip } from '@/types/tags';
 import { tagPath } from '@/app/settings/tags/tags-path';
-
-/** Opens a page in a new tab, as the panel's links do. */
-export const openInNewTab = (href: string): void => {
-	window.open(href, '_blank', 'noopener,noreferrer');
-};
 
 /** Placeholder bars shaped like the content a card will hold once it loads. */
 const CardSkeleton = ({
@@ -125,7 +121,7 @@ export const DescriptionCard = ({
 	</Card>
 );
 
-/** A titled card of clickable chips; each opens its page in a new tab. */
+/** A titled card of clickable chips; each opens its page. */
 export const ChipsCard = ({
 	icon,
 	title,
@@ -136,50 +132,56 @@ export const ChipsCard = ({
 	title: string;
 	chips: { id: string; name: string; href?: string }[];
 	loading?: boolean;
-}) => (
-	<Card icon={icon} title={loading ? title : `${title} (${chips.length})`}>
-		{loading ? (
-			<CardSkeleton shape="chips" />
-		) : chips.length > 0 ? (
-			<div className="flex flex-wrap gap-2">
-				{chips.map((chip) =>
-					chip.href == null ? (
-						<Tag key={chip.id} label={chip.name} />
-					) : (
-						<Tag
-							key={chip.id}
-							label={chip.name}
-							onClick={() => openInNewTab(chip.href as string)}
-						/>
-					),
-				)}
-			</div>
-		) : (
-			<p className="text-secondary">None</p>
-		)}
-	</Card>
-);
+}) => {
+	const router = useRouter();
+	return (
+		<Card icon={icon} title={loading ? title : `${title} (${chips.length})`}>
+			{loading ? (
+				<CardSkeleton shape="chips" />
+			) : chips.length > 0 ? (
+				<div className="flex flex-wrap gap-2">
+					{chips.map((chip) =>
+						chip.href == null ? (
+							<Tag key={chip.id} label={chip.name} />
+						) : (
+							<Tag
+								key={chip.id}
+								label={chip.name}
+								onClick={() => router.push(chip.href as string)}
+							/>
+						),
+					)}
+				</div>
+			) : (
+				<p className="text-secondary">None</p>
+			)}
+		</Card>
+	);
+};
 
 /** The "Tags" card: the object's own tags, each opening its tag page. */
-export const TagsCard = ({ tags, loading = false }: { tags: TagChip[]; loading?: boolean }) => (
-	<Card icon={IconName.Tag} title="Tags">
-		{loading ? (
-			<CardSkeleton shape="chips" />
-		) : tags.length > 0 ? (
-			<div className="flex flex-wrap gap-2">
-				{tags.map((tag) => (
-					<Tag
-						key={tag.id}
-						label={tag.name}
-						onClick={() => openInNewTab(tagPath(tag.id))}
-					/>
-				))}
-			</div>
-		) : (
-			<p className="text-secondary">No tags</p>
-		)}
-	</Card>
-);
+export const TagsCard = ({ tags, loading = false }: { tags: TagChip[]; loading?: boolean }) => {
+	const router = useRouter();
+	return (
+		<Card icon={IconName.Tag} title="Tags">
+			{loading ? (
+				<CardSkeleton shape="chips" />
+			) : tags.length > 0 ? (
+				<div className="flex flex-wrap gap-2">
+					{tags.map((tag) => (
+						<Tag
+							key={tag.id}
+							label={tag.name}
+							onClick={() => router.push(tagPath(tag.id))}
+						/>
+					))}
+				</div>
+			) : (
+				<p className="text-secondary">No tags</p>
+			)}
+		</Card>
+	);
+};
 
 /** An owner card, "Term Owner", "Table Owner" and so on, resolved against the owner directory. */
 export const OwnerCard = ({
