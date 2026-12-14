@@ -34,14 +34,17 @@ class _StreamWorker:
         serial: int,
         *,
         gate: threading.Event | None = None,
+        gate_timeout: float = 10.0,
         events: list[dict[str, Any]] | None = None,
         submit_error: BaseException | None = None,
         events_error: BaseException | None = None,
+        kill_gate: threading.Event | None = None,
     ) -> None:
         self.serial = serial
         self._alive = True
         self._startup_error: str | None = None
         self._gate = gate
+        self._gate_timeout = gate_timeout
         self._events = list(
             events
             if events is not None
@@ -49,7 +52,10 @@ class _StreamWorker:
         )
         self._submit_error = submit_error
         self._events_error = events_error
+        self._kill_gate = kill_gate
         self.started = threading.Event()
+        self.kill_started = threading.Event()
+        self.submitted = False
         self.kill_calls = 0
 
     @property
@@ -65,13 +71,17 @@ class _StreamWorker:
     def submit(self, *args: Any, **kwargs: Any) -> None:
         if self._submit_error is not None:
             raise self._submit_error
+        self.submitted = True
 
     def events(self) -> Generator[dict[str, Any] | None, None, None]:
         self.started.set()
         if self._gate is not None:
+            deadline = time.monotonic() + self._gate_timeout
             while not self._gate.wait(timeout=0.02):
                 if not self._alive:
                     return
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("test stream gate timed out")
                 yield None
         if not self._alive:
             return
@@ -84,6 +94,9 @@ class _StreamWorker:
 
     def kill(self) -> None:
         self.kill_calls += 1
+        self.kill_started.set()
+        if self._kill_gate is not None:
+            self._kill_gate.wait(timeout=5.0)
         self._alive = False
         if self._gate is not None:
             self._gate.set()
@@ -96,7 +109,7 @@ class _PreparedStub:
 
 
 @pytest.fixture
-def chat_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def chat_client(monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
     """FastAPI test client with chat router dependencies stubbed out."""
     monkeypatch.setattr(router, "semantic_layer_calculated", lambda: True)
     monkeypatch.setattr(router, "_resolve_chat_target_db", lambda db: db)
@@ -151,32 +164,37 @@ def test_stateless_completions_returns_503_with_retry_after_when_pool_saturated(
         return resp.status_code, resp.text, resp.headers.get("retry-after")
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        f1 = executor.submit(post_stateless)
-        f2 = executor.submit(post_stateless)
+        try:
+            f1 = executor.submit(post_stateless)
+            f2 = executor.submit(post_stateless)
 
-        # Wait until both bounded workers are actively running.
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            if len(created) == 2 and all(w.started.is_set() for w in created):
-                break
-            time.sleep(0.01)
-        assert len(created) == 2
-        assert pool.active_count == 2
+            # Wait until both bounded workers are actively running.
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                if len(created) == 2 and all(w.started.is_set() for w in created):
+                    break
+                time.sleep(0.01)
+            assert len(created) == 2
+            assert pool.active_count == 2
 
-        # A 3rd concurrent stateless request must get 503 + Retry-After immediately
-        # without spawning a 3rd worker.
-        overflow = chat_client.post("/api/chat/completions", json={"question": "burst"})
-        assert overflow.status_code == 503
-        assert overflow.headers.get("retry-after") == "5"
-        assert "busy" in overflow.json()["detail"].lower()
-        assert len(created) == 2
+            # A 3rd concurrent stateless request must get 503 + Retry-After
+            # immediately without spawning a 3rd worker.
+            overflow = chat_client.post(
+                "/api/chat/completions", json={"question": "burst"}
+            )
+            assert overflow.status_code == 503
+            assert overflow.headers.get("retry-after") == "5"
+            assert "busy" in overflow.json()["detail"].lower()
+            assert len(created) == 2
 
-        # Finish the 2 in-flight streams and verify both complete cleanly.
-        gate.set()
-        s1, body1, _ = f1.result(timeout=5.0)
-        s2, body2, _ = f2.result(timeout=5.0)
-        assert s1 == 200 and "[DONE]" in body1
-        assert s2 == 200 and "[DONE]" in body2
+            # Finish the 2 in-flight streams and verify both complete cleanly.
+            gate.set()
+            s1, body1, _ = f1.result(timeout=5.0)
+            s2, body2, _ = f2.result(timeout=5.0)
+            assert s1 == 200 and "[DONE]" in body1
+            assert s2 == 200 and "[DONE]" in body2
+        finally:
+            gate.set()
 
     _wait_for_active(pool, 0)
 
@@ -209,40 +227,43 @@ def test_same_conversation_conflict_returns_409_even_when_pool_is_full(
     headers = {_USER_HEADER: "user-1"}
 
     with ThreadPoolExecutor(max_workers=1) as executor:
-        running = executor.submit(
-            chat_client.post,
-            "/api/chat/completions",
-            json={"question": "q1", "conversation_id": conv_id},
-            headers=headers,
-        )
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and not (
-            created and created[0].started.is_set()
-        ):
-            time.sleep(0.01)
-        assert len(created) == 1
+        try:
+            running = executor.submit(
+                chat_client.post,
+                "/api/chat/completions",
+                json={"question": "q1", "conversation_id": conv_id},
+                headers=headers,
+            )
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not (
+                created and created[0].started.is_set()
+            ):
+                time.sleep(0.01)
+            assert len(created) == 1
 
-        # Same conversation gets 409 (not 503) and spawns nothing.
-        dup = chat_client.post(
-            "/api/chat/completions",
-            json={"question": "q2", "conversation_id": conv_id},
-            headers=headers,
-        )
-        assert dup.status_code == 409
-        assert len(created) == 1
+            # Same conversation gets 409 (not 503) and spawns nothing.
+            dup = chat_client.post(
+                "/api/chat/completions",
+                json={"question": "q2", "conversation_id": conv_id},
+                headers=headers,
+            )
+            assert dup.status_code == 409
+            assert len(created) == 1
 
-        # A *different* conversation hits the pool cap and gets 503 + Retry-After.
-        other = chat_client.post(
-            "/api/chat/completions",
-            json={"question": "q3", "conversation_id": other_conv_id},
-            headers=headers,
-        )
-        assert other.status_code == 503
-        assert other.headers.get("retry-after") == "5"
-        assert len(created) == 1
+            # A *different* conversation hits the pool cap and gets 503 + Retry-After.
+            other = chat_client.post(
+                "/api/chat/completions",
+                json={"question": "q3", "conversation_id": other_conv_id},
+                headers=headers,
+            )
+            assert other.status_code == 503
+            assert other.headers.get("retry-after") == "5"
+            assert len(created) == 1
 
-        gate.set()
-        assert running.result(timeout=5.0).status_code == 200
+            gate.set()
+            assert running.result(timeout=5.0).status_code == 200
+        finally:
+            gate.set()
 
     _wait_for_active(pool, 0)
 
@@ -369,26 +390,29 @@ def test_chat_cancel_frees_pool_slot_for_next_request(
     headers = {_USER_HEADER: "user-1"}
 
     with ThreadPoolExecutor(max_workers=1) as executor:
-        running = executor.submit(
-            chat_client.post,
-            "/api/chat/completions",
-            json={"question": "long", "conversation_id": conv_id},
-            headers=headers,
-        )
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and not (
-            created and created[0].started.is_set()
-        ):
-            time.sleep(0.01)
-        assert pool.active_count == 1
+        try:
+            running = executor.submit(
+                chat_client.post,
+                "/api/chat/completions",
+                json={"question": "long", "conversation_id": conv_id},
+                headers=headers,
+            )
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not (
+                created and created[0].started.is_set()
+            ):
+                time.sleep(0.01)
+            assert pool.active_count == 1
 
-        cancel_resp = chat_client.post(
-            f"/api/chat/cancel?conversation_id={conv_id}",
-            headers=headers,
-        )
-        assert cancel_resp.status_code == 200
-        assert cancel_resp.json() == {"cancelled": True}
-        assert running.result(timeout=5.0).status_code == 200
+            cancel_resp = chat_client.post(
+                f"/api/chat/cancel?conversation_id={conv_id}",
+                headers=headers,
+            )
+            assert cancel_resp.status_code == 200
+            assert cancel_resp.json() == {"cancelled": True}
+            assert running.result(timeout=5.0).status_code == 200
+        finally:
+            gate.set()
 
     _wait_for_active(pool, 0)
     assert created[0].kill_calls == 1
@@ -550,25 +574,28 @@ def test_cancel_during_prepare_conversation_skips_submit(
     headers = {_USER_HEADER: "user-1"}
 
     with ThreadPoolExecutor(max_workers=1) as executor:
-        running = executor.submit(
-            chat_client.post,
-            "/api/chat/completions",
-            json={"question": "q", "conversation_id": conv_id},
-            headers=headers,
-        )
-        assert prep_entered.wait(timeout=2.0)
+        try:
+            running = executor.submit(
+                chat_client.post,
+                "/api/chat/completions",
+                json={"question": "q", "conversation_id": conv_id},
+                headers=headers,
+            )
+            assert prep_entered.wait(timeout=2.0)
 
-        cancel_resp = chat_client.post(
-            f"/api/chat/cancel?conversation_id={conv_id}",
-            headers=headers,
-        )
-        assert cancel_resp.status_code == 200
-        assert cancel_resp.json() == {"cancelled": True}
+            cancel_resp = chat_client.post(
+                f"/api/chat/cancel?conversation_id={conv_id}",
+                headers=headers,
+            )
+            assert cancel_resp.status_code == 200
+            assert cancel_resp.json() == {"cancelled": True}
 
-        prep_continue.set()
-        resp = running.result(timeout=5.0)
-        assert resp.status_code == 200
-        assert resp.text == "data: [DONE]\n\n"
+            prep_continue.set()
+            resp = running.result(timeout=5.0)
+            assert resp.status_code == 200
+            assert resp.text == "data: [DONE]\n\n"
+        finally:
+            prep_continue.set()
 
     assert submitted is False
     assert worker.kill_calls == 1
@@ -605,21 +632,305 @@ def test_router_waits_within_acquire_timeout_and_succeeds(
     threading.Thread(target=release_soon, daemon=True).start()
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        f1 = executor.submit(
-            chat_client.post, "/api/chat/completions", json={"question": "first"}
-        )
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and not (
-            created and created[0].started.is_set()
-        ):
-            time.sleep(0.01)
-        f2 = executor.submit(
-            chat_client.post, "/api/chat/completions", json={"question": "second"}
-        )
-        r1 = f1.result(timeout=5.0)
-        r2 = f2.result(timeout=5.0)
+        try:
+            f1 = executor.submit(
+                chat_client.post, "/api/chat/completions", json={"question": "first"}
+            )
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not (
+                created and created[0].started.is_set()
+            ):
+                time.sleep(0.01)
+            f2 = executor.submit(
+                chat_client.post, "/api/chat/completions", json={"question": "second"}
+            )
+            r1 = f1.result(timeout=5.0)
+            r2 = f2.result(timeout=5.0)
+        finally:
+            gate.set()
 
     assert r1.status_code == 200 and "[DONE]" in r1.text
     assert r2.status_code == 200 and "[DONE]" in r2.text
     assert len(created) == 1
+    _wait_for_active(pool, 0)
+
+
+def test_pump_thread_start_failure_after_submit_retires_worker(
+    chat_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CWE-488: a submitted worker whose pump thread fails to start must be retired."""
+    submitted_worker = _StreamWorker(serial=1)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: submitted_worker)
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    class _FailingPumpThread(threading.Thread):
+        def start(self) -> None:
+            if getattr(self, "_target", None) is router._pump:
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    monkeypatch.setattr(router.threading, "Thread", _FailingPumpThread)
+
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        chat_client.post("/api/chat/completions", json={"question": "secret query"})
+
+    assert submitted_worker.submitted is True
+    assert submitted_worker.kill_calls == 1
+    assert submitted_worker.is_alive() is False
+    assert pool._standby is None
+    assert pool.active_count == 0
+    assert router._active_slots == {}
+
+
+def test_setup_failure_before_submit_still_returns_worker_alive(
+    chat_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Failures before ``submit()`` may still return the clean worker as standby."""
+    clean_worker = _StreamWorker(serial=1)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: clean_worker)
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    def raise_access(**_kw: Any) -> Any:
+        raise ConversationAccessError("forbidden")
+
+    monkeypatch.setattr(router, "prepare_conversation", raise_access)
+    resp = chat_client.post(
+        "/api/chat/completions",
+        json={"question": "q", "conversation_id": str(uuid.uuid4())},
+        headers={_USER_HEADER: "user-1"},
+    )
+    assert resp.status_code == 404
+    assert clean_worker.submitted is False
+    assert clean_worker.kill_calls == 0
+    assert pool._standby is clean_worker
+    assert pool.active_count == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_setup_cleanup_runs_off_event_loop_and_survives_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Failed-setup ``_release()`` must not block the loop or be dropped on cancel."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(router, "semantic_layer_calculated", lambda: True)
+    monkeypatch.setattr(router, "_resolve_chat_target_db", lambda db: db)
+    monkeypatch.setattr(router, "_subject_token", lambda _req: None)
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: None
+    )
+    router._active_slots.clear()
+
+    kill_gate = threading.Event()
+    failing = _StreamWorker(
+        serial=1,
+        submit_error=OSError("broken pipe"),
+        kill_gate=kill_gate,
+    )
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: failing)
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    class _DummyRequest:
+        headers: dict[str, str] = {}
+
+    req = router.ChatRequest(question="q")
+    task = asyncio.create_task(router.chat_completions(req, _DummyRequest()))  # type: ignore[arg-type]
+
+    try:
+        # Wait for cleanup kill() to start on the cleanup executor while
+        # proving the event loop remains responsive.
+        ticks = 0
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not failing.kill_started.is_set():
+            await asyncio.sleep(0.01)
+            ticks += 1
+        assert failing.kill_started.is_set()
+
+        # Run additional event-loop turns while kill() is still blocked.
+        for _ in range(5):
+            await asyncio.sleep(0.01)
+            ticks += 1
+        assert ticks >= 5
+
+        # Even if the task is cancelled mid-cleanup, cleanup finishes off-loop.
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        kill_gate.set()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and pool.active_count != 0:
+            await asyncio.sleep(0.01)
+
+        assert failing.kill_calls == 1
+        assert pool.active_count == 0
+        assert router._active_slots == {}
+    finally:
+        kill_gate.set()
+        router._active_slots.clear()
+
+
+@pytest.mark.asyncio
+async def test_chat_cancel_runs_even_when_default_executor_and_pool_are_saturated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop (``chat_cancel``) stays independent of saturated acquire/default threads."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    loop = asyncio.get_running_loop()
+    tiny_default = ThreadPoolExecutor(max_workers=1)
+    tiny_acquire = ThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(tiny_default)
+    monkeypatch.setattr(router, "_acquire_executor", tiny_acquire)
+
+    default_blocker = threading.Event()
+    default_entered = threading.Event()
+
+    def occupy_default_executor() -> None:
+        default_entered.set()
+        default_blocker.wait(timeout=5.0)
+
+    blocker_fut = loop.run_in_executor(None, occupy_default_executor)
+    waiting_acquire: asyncio.Task[worker_module.WorkerLease] | None = None
+
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not default_entered.is_set():
+            await asyncio.sleep(0.01)
+        assert default_entered.is_set()
+
+        gate = threading.Event()
+        created: list[_StreamWorker] = []
+
+        def make_worker() -> _StreamWorker:
+            w = _StreamWorker(
+                serial=len(created) + 1,
+                gate=gate if not created else None,
+            )
+            created.append(w)
+            return w
+
+        monkeypatch.setattr(worker_module, "PrewarmedWorker", make_worker)
+        pool = WarmPool(max_workers=1, acquire_timeout=5.0)
+        monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+        conv_id = uuid.uuid4()
+        active_lease = pool.acquire_lease()
+        slot = router._Slot(
+            key=f"user-1:{conv_id}",
+            worker=active_lease.worker,
+            lease=active_lease,
+            user_id="user-1",
+            conversation_id=conv_id,
+            analytics_id="a1",
+            question="running",
+            client_alive=threading.Event(),
+            cancelled=threading.Event(),
+            released=threading.Event(),
+        )
+        slot.client_alive.set()
+        router._active_slots[slot.key] = slot
+
+        # Saturate the 1-thread acquire executor with a waiter blocked on timeout=5.0.
+        waiting_acquire = asyncio.create_task(router._acquire_worker(pool))
+        await asyncio.sleep(0.05)
+
+        class _DummyRequest:
+            headers: dict[str, str] = {_USER_HEADER: "user-1"}
+
+        # Stop must complete immediately without waiting for the 5s acquire
+        # timeout, the saturated acquire executor, or the saturated default executor.
+        start = time.monotonic()
+        res = await router.chat_cancel(conv_id, _DummyRequest())  # type: ignore[arg-type]
+        elapsed = time.monotonic() - start
+
+        assert res == {"cancelled": True}
+        assert elapsed < 1.0
+        assert created[0].kill_calls == 1
+
+        # And the waiting acquire unblocks immediately on the freed slot.
+        next_lease = await asyncio.wait_for(waiting_acquire, timeout=2.0)
+        assert next_lease.worker is created[1]
+        pool.return_alive(next_lease)
+        assert pool.active_count == 0
+    finally:
+        default_blocker.set()
+        if waiting_acquire is not None and not waiting_acquire.done():
+            waiting_acquire.cancel()
+        await blocker_fut
+        tiny_acquire.shutdown(wait=True)
+        tiny_default.shutdown(wait=True)
+        router._active_slots.clear()
+
+
+def test_preempting_orphan_prevents_competing_request_from_stealing_slot(
+    chat_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Preempting an orphan must reserve its freed slot for the replacement."""
+    kill_gate = threading.Event()
+    created: list[_StreamWorker] = []
+
+    def make_worker() -> _StreamWorker:
+        w = _StreamWorker(
+            serial=len(created) + 1,
+            kill_gate=kill_gate if not created else None,
+        )
+        created.append(w)
+        return w
+
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", make_worker)
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    conv_id = uuid.uuid4()
+    orphan_lease = pool.acquire_lease()
+    orphan_worker = created[0]
+    orphan_slot = router._Slot(
+        key=f"user-1:{conv_id}",
+        worker=orphan_lease.worker,
+        lease=orphan_lease,
+        user_id="user-1",
+        conversation_id=conv_id,
+        analytics_id="a1",
+        question="old",
+        client_alive=threading.Event(),  # cleared -> orphaned
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    router._active_slots[orphan_slot.key] = orphan_slot
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        try:
+            preempt_fut = executor.submit(
+                chat_client.post,
+                "/api/chat/completions",
+                json={"question": "follow-up", "conversation_id": str(conv_id)},
+                headers={_USER_HEADER: "user-1"},
+            )
+            assert orphan_worker.kill_started.wait(timeout=2.0)
+
+            # A competing caller arriving mid-preemption gets 503 and cannot
+            # steal the slot from the preempting follow-up.
+            competing = chat_client.post(
+                "/api/chat/completions", json={"question": "intruder"}
+            )
+            assert competing.status_code == 503
+
+            kill_gate.set()
+            resp = preempt_fut.result(timeout=5.0)
+            assert resp.status_code == 200
+            assert "[DONE]" in resp.text
+        finally:
+            kill_gate.set()
+
+    assert orphan_worker.kill_calls == 1
     _wait_for_active(pool, 0)

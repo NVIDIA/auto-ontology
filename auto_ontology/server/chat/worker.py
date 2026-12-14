@@ -29,6 +29,7 @@ conversations cold-start on demand until the cap is reached, after which
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import logging
 import math
 import multiprocessing as mp
@@ -59,6 +60,15 @@ _QUEUE_POLL_S = 0.25
 
 # Grace window between SIGTERM and SIGKILL.
 _TERMINATE_GRACE_S = 1.0
+
+# Background reaper polling cadence when a retiring subprocess does not confirm
+# exit immediately after ``kill()``.
+_REAP_POLL_INITIAL_S = 0.05
+_REAP_POLL_MAX_S = 0.5
+
+# Maximum time ``WarmPool.shutdown()`` waits for in-flight startup threads to
+# unwind after terminating their children.
+_SHUTDOWN_STARTUP_WAIT_S = 0.5
 
 # Bounded concurrency configuration for ``WarmPool``.
 # Each worker is a full Python subprocess importing LangChain, retrievers, and
@@ -131,11 +141,13 @@ def _parse_acquire_timeout(raw: str | None) -> float:
             DEFAULT_ACQUIRE_TIMEOUT_S,
         )
         return DEFAULT_ACQUIRE_TIMEOUT_S
-    if not math.isfinite(value) or value < 0:
+    if not math.isfinite(value) or value < 0 or value > threading.TIMEOUT_MAX:
         logger.warning(
-            "Invalid %s=%r (must be finite and >= 0); falling back to default %.1fs",
+            "Invalid %s=%r (must be finite, >= 0, and <= %s); "
+            "falling back to default %.1fs",
             CHAT_WORKER_ACQUIRE_TIMEOUT_ENV,
             raw,
+            threading.TIMEOUT_MAX,
             DEFAULT_ACQUIRE_TIMEOUT_S,
         )
         return DEFAULT_ACQUIRE_TIMEOUT_S
@@ -154,8 +166,11 @@ def _validate_timeout(value: float, *, name: str) -> float:
         or not isinstance(value, (int, float))
         or not math.isfinite(value)
         or value < 0
+        or value > threading.TIMEOUT_MAX
     ):
-        raise ValueError(f"{name} must be a finite non-negative number")
+        raise ValueError(
+            f"{name} must be a finite non-negative number <= {threading.TIMEOUT_MAX}"
+        )
     return float(value)
 
 
@@ -500,20 +515,47 @@ class PrewarmedWorker:
             proc.join(timeout=_TERMINATE_GRACE_S)
 
 
+@dataclass(frozen=True)
+class WorkerLease:
+    """Distinct lease token representing a single checkout from ``WarmPool``.
+
+    Matching ``return_alive()`` and ``replace()`` against a per-checkout lease
+    keeps releases idempotent across worker reuse: if checkout A returns a
+    worker and checkout B reuses it, a stale release from A is ignored instead
+    of terminating B's live worker.
+    """
+
+    worker: PrewarmedWorker
+    lease_id: int
+
+
+def _is_worker_exited(worker: PrewarmedWorker) -> bool:
+    """Return True only when *worker* is confirmed no longer alive."""
+    try:
+        return not worker.is_alive()
+    except Exception:  # noqa: BLE001 — uncertain liveness must not free capacity
+        logger.exception("Failed to check chat worker liveness")
+        return False
+
+
 class WarmPool:
     """Bounded pool of chat workers with one prewarmed standby spare.
 
-    * ``acquire(timeout=...)`` — reserve one of ``max_workers`` concurrent
-      slots, then take the warm standby (or cold-start synchronously if none
-      is ready). Raises ``WorkerPoolExhaustedError`` when all slots remain
-      occupied past *timeout* without spawning another subprocess.
-    * ``return_alive(w)`` — request finished naturally; release ``w``'s slot
-      and, if ``w`` is still healthy, seat it as the standby (waking any
+    * ``acquire(timeout=...)`` / ``acquire_lease(timeout=...)`` — reserve one
+      of ``max_workers`` concurrent slots, then take the warm standby (or
+      cold-start synchronously if none is ready). Raises
+      ``WorkerPoolExhaustedError`` when all slots remain occupied past
+      *timeout* without spawning another subprocess.
+    * ``return_alive(w)`` — request finished naturally; release the checkout's
+      slot and, if ``w`` is still healthy, seat it as the standby (waking any
       waiting caller so it reuses ``w`` warm). Otherwise retire ``w`` or spawn
-      a replacement standby in the background. Idempotent.
+      a replacement standby in the background. Idempotent per checkout lease.
     * ``replace(w)`` — request was cancelled or failed; kill ``w``, release
-      its slot once terminated, and ensure a standby replacement is warming.
-      Idempotent.
+      its slot only once exit is confirmed, and ensure a standby replacement is
+      warming. Idempotent per checkout lease.
+    * ``replace_and_acquire_lease(w)`` — atomically retire ``w`` and retain
+      its capacity slot for the caller's replacement worker so competing
+      requests cannot steal the slot in between.
 
     Standby prewarming is tracked separately from active request slots so up
     to ``max_workers`` requests may execute concurrently while keeping at most
@@ -538,18 +580,34 @@ class WarmPool:
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._standby: PrewarmedWorker | None = None
-        # Checked-out workers keyed by object identity so release/replace is
-        # strictly idempotent and can never over-release capacity.
-        self._active_workers: dict[int, PrewarmedWorker] = {}
+        # Checked-out workers keyed by unique per-checkout lease ID so
+        # release/replace is strictly idempotent per checkout even when a
+        # worker is returned and reused by another caller.
+        self._next_lease_id = 0
+        self._active_leases: dict[int, PrewarmedWorker] = {}
+        # Reverse index for legacy callers releasing by bare PrewarmedWorker.
+        self._worker_lease_ids: dict[int, int] = {}
         # Reserved slots currently cold-starting or terminating outside the
-        # lock, counted alongside ``_active_workers`` so live worker processes
+        # lock, counted alongside ``_active_leases`` so live worker processes
         # never exceed ``max_workers``.
         self._starting = 0
-        self._retiring = 0
-        # Deduplicate concurrent background standby spawns and discard any
-        # stale standby spawned before ``refresh()``.
+        # Subprocesses currently waiting on readiness, tracked immediately on
+        # construction so ``shutdown()`` and ``refresh()`` can terminate them.
+        self._starting_acquire_workers: dict[int, PrewarmedWorker] = {}
+        self._starting_standby_workers: dict[int, PrewarmedWorker] = {}
+        # Retiring request workers retained until ``is_alive()`` is False so
+        # capacity is never released while the child still holds resources.
+        self._retiring_workers: dict[int, PrewarmedWorker] = {}
+        # Retiring standby workers retained until exit so refresh generations
+        # preserve the single-standby budget.
+        self._standby_retiring: dict[int, PrewarmedWorker] = {}
+        # Coalesce concurrent standby spawns and refreshes across generations.
         self._standby_generation = 0
-        self._spawning_generation = -1
+        self._standby_spawning = False
+        self._standby_pending = False
+        # Single background reaper for retiring children that outlive kill().
+        self._reaper_running = False
+        self._reaper_stop = threading.Event()
         self._closed = False
         self._spawn_async()
 
@@ -567,84 +625,521 @@ class WarmPool:
     def active_count(self) -> int:
         """Number of worker capacity slots currently occupied."""
         with self._cond:
-            return len(self._active_workers) + self._starting + self._retiring
+            self._reap_exited_retiring_locked()
+            return self._occupied_locked()
 
     def _occupied_locked(self) -> int:
-        return len(self._active_workers) + self._starting + self._retiring
+        return len(self._active_leases) + self._starting + len(self._retiring_workers)
+
+    def _pop_active_locked(
+        self, target: PrewarmedWorker | WorkerLease
+    ) -> PrewarmedWorker | None:
+        if isinstance(target, WorkerLease):
+            worker = self._active_leases.pop(target.lease_id, None)
+            if worker is None:
+                return None
+            if self._worker_lease_ids.get(id(worker)) == target.lease_id:
+                del self._worker_lease_ids[id(worker)]
+            return worker
+        lease_id = self._worker_lease_ids.pop(id(target), None)
+        if lease_id is None:
+            return None
+        return self._active_leases.pop(lease_id, None)
+
+    def _register_lease_locked(self, worker: PrewarmedWorker) -> WorkerLease:
+        self._next_lease_id += 1
+        lease_id = self._next_lease_id
+        self._active_leases[lease_id] = worker
+        self._worker_lease_ids[id(worker)] = lease_id
+        return WorkerLease(worker=worker, lease_id=lease_id)
+
+    def _reap_exited_retiring_locked(self) -> bool:
+        exited_ids = [
+            wid
+            for wid, worker in self._retiring_workers.items()
+            if _is_worker_exited(worker)
+        ]
+        if not exited_ids:
+            return False
+        for wid in exited_ids:
+            self._retiring_workers.pop(wid, None)
+        self._cond.notify_all()
+        return True
+
+    def _reap_exited_standby_retiring_locked(self) -> bool:
+        exited_ids = [
+            wid
+            for wid, worker in self._standby_retiring.items()
+            if _is_worker_exited(worker)
+        ]
+        if not exited_ids:
+            return False
+        for wid in exited_ids:
+            self._standby_retiring.pop(wid, None)
+        self._cond.notify_all()
+        return True
+
+    def _should_spawn_standby_locked(
+        self, *, reaped_active: bool, reaped_standby: bool
+    ) -> bool:
+        if self._closed:
+            return False
+        if self._standby is not None and not _is_worker_exited(self._standby):
+            return False
+        if self._standby is not None:
+            self._standby = None
+        if self._standby_spawning or self._standby_retiring:
+            if reaped_active:
+                self._standby_pending = True
+            return False
+        if reaped_active or (reaped_standby and self._standby_pending):
+            self._standby_pending = False
+            return True
+        return False
+
+    def _ensure_reaper(self) -> None:
+        with self._cond:
+            if self._closed or self._reaper_running:
+                return
+            if not self._retiring_workers and not self._standby_retiring:
+                return
+            self._reaper_running = True
+        try:
+            threading.Thread(target=self._reap_loop, daemon=True).start()
+        except BaseException:
+            with self._cond:
+                self._reaper_running = False
+            raise
+
+    def _reap_loop(self) -> None:
+        delay = _REAP_POLL_INITIAL_S
+        while True:
+            self._reaper_stop.wait(timeout=delay)
+            with self._cond:
+                reaped_active = self._reap_exited_retiring_locked()
+                reaped_standby = self._reap_exited_standby_retiring_locked()
+                spawn_needed = self._should_spawn_standby_locked(
+                    reaped_active=reaped_active,
+                    reaped_standby=reaped_standby,
+                )
+                pending = list(self._retiring_workers.values()) + list(
+                    self._standby_retiring.values()
+                )
+                if not pending or self._closed:
+                    self._reaper_running = False
+                    should_exit = True
+                else:
+                    should_exit = False
+            if spawn_needed:
+                self._spawn_async()
+            if should_exit:
+                return
+
+            any_progress = False
+            for worker in pending:
+                if _is_worker_exited(worker):
+                    any_progress = True
+                    continue
+                try:
+                    worker.kill()
+                except Exception as exc:  # noqa: BLE001 — keep retrying until exit
+                    logger.warning(
+                        "Retry kill failed for retiring chat worker: %s", exc
+                    )
+                if _is_worker_exited(worker):
+                    any_progress = True
+
+            with self._cond:
+                reaped_active = self._reap_exited_retiring_locked()
+                reaped_standby = self._reap_exited_standby_retiring_locked()
+                spawn_needed = self._should_spawn_standby_locked(
+                    reaped_active=reaped_active,
+                    reaped_standby=reaped_standby,
+                )
+                has_more = bool(self._retiring_workers or self._standby_retiring)
+                if not has_more or self._closed:
+                    self._reaper_running = False
+                    should_exit = True
+                else:
+                    should_exit = False
+            if spawn_needed:
+                self._spawn_async()
+            if should_exit:
+                return
+
+            delay = (
+                _REAP_POLL_INITIAL_S
+                if any_progress
+                else min(delay * 2, _REAP_POLL_MAX_S)
+            )
+
+    def _finish_retirement(
+        self, worker: PrewarmedWorker, *, spawn_standby: bool
+    ) -> bool:
+        """Release *worker*'s retiring slot only once exit is confirmed."""
+        exited = _is_worker_exited(worker)
+        should_spawn = False
+        need_reaper = False
+        with self._cond:
+            if exited:
+                self._retiring_workers.pop(id(worker), None)
+                self._cond.notify_all()
+                if (
+                    spawn_standby
+                    and not self._closed
+                    and (self._standby is None or _is_worker_exited(self._standby))
+                ):
+                    self._standby = None
+                    should_spawn = True
+            else:
+                logger.warning(
+                    "Retiring chat worker still alive after kill(); "
+                    "keeping capacity slot reserved until exit"
+                )
+                need_reaper = not self._closed
+        if need_reaper:
+            self._ensure_reaper()
+        if should_spawn:
+            self._spawn_async()
+        return exited
+
+    def _retire_worker(
+        self, worker: PrewarmedWorker, *, spawn_standby: bool = True
+    ) -> None:
+        try:
+            worker.kill()
+        finally:
+            self._finish_retirement(worker, spawn_standby=spawn_standby)
+
+    def _finish_standby_retirement(
+        self, worker: PrewarmedWorker, *, trigger_spawn: bool
+    ) -> bool:
+        exited = _is_worker_exited(worker)
+        should_spawn = False
+        need_reaper = False
+        with self._cond:
+            if exited:
+                self._standby_retiring.pop(id(worker), None)
+                self._cond.notify_all()
+                if trigger_spawn:
+                    should_spawn = self._should_spawn_standby_locked(
+                        reaped_active=False,
+                        reaped_standby=True,
+                    )
+            else:
+                logger.warning(
+                    "Retiring standby chat worker still alive after kill(); "
+                    "deferring replacement until exit"
+                )
+                need_reaper = not self._closed
+        if need_reaper:
+            self._ensure_reaper()
+        if should_spawn:
+            self._spawn_async()
+        return exited
+
+    def _retire_standby_worker(
+        self, worker: PrewarmedWorker, *, trigger_spawn: bool = True
+    ) -> None:
+        try:
+            worker.kill()
+        finally:
+            self._finish_standby_retirement(worker, trigger_spawn=trigger_spawn)
 
     def _spawn_async(self) -> None:
         with self._cond:
             if self._closed:
                 return
-            if self._standby is not None and self._standby.is_alive():
+            self._reap_exited_standby_retiring_locked()
+            if self._standby is not None and not _is_worker_exited(self._standby):
+                self._standby_pending = False
                 return
-            if self._spawning_generation == self._standby_generation:
+            if self._standby_spawning or self._standby_retiring:
+                # A prior standby is still loading or exiting; coalesce into a
+                # single spawn of the newest generation once it exits.
+                self._standby_pending = True
                 return
             generation = self._standby_generation
-            self._spawning_generation = generation
+            self._standby_spawning = True
+            self._standby_pending = False
 
         try:
             threading.Thread(
-                target=self._spawn_sync,
+                target=self._run_standby_spawn,
                 args=(generation,),
                 daemon=True,
             ).start()
         except BaseException:
             with self._cond:
-                if self._spawning_generation == generation:
-                    self._spawning_generation = -1
+                self._standby_spawning = False
+                self._cond.notify_all()
             raise
 
-    def _spawn_sync(self, generation: int | None = None) -> None:
-        if generation is None:
-            with self._cond:
-                generation = self._standby_generation
-
-        worker: PrewarmedWorker | None = None
+    def _run_standby_spawn(self, generation: int) -> None:
         try:
-            worker = PrewarmedWorker()
+            self._spawn_sync(generation)
+        finally:
+            respawn = False
+            with self._cond:
+                self._standby_spawning = False
+                self._reap_exited_standby_retiring_locked()
+                if (
+                    not self._closed
+                    and self._standby_pending
+                    and not self._standby_retiring
+                    and (self._standby is None or _is_worker_exited(self._standby))
+                ):
+                    self._standby = None
+                    self._standby_pending = False
+                    respawn = True
+                self._cond.notify_all()
+            if respawn:
+                self._spawn_async()
+
+    def _spawn_sync(self, generation: int | None = None) -> None:
+        with self._cond:
+            if self._closed:
+                return
+            if generation is None:
+                generation = self._standby_generation
+            if generation != self._standby_generation:
+                return
+
+        worker = PrewarmedWorker()
+        with self._cond:
+            if self._closed or generation != self._standby_generation:
+                self._standby_retiring[id(worker)] = worker
+                obsolete = True
+            else:
+                self._starting_standby_workers[id(worker)] = worker
+                obsolete = False
+
+        if obsolete:
+            try:
+                self._retire_standby_worker(worker, trigger_spawn=False)
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to kill obsolete standby chat worker")
+            return
+
+        try:
             # Block here (off the request path) until imports complete, so
             # ``acquire()`` is more likely to hand back a fully warm worker.
             # We don't enforce a timeout — initial imports can be slow on
             # cold caches and we'd rather wait than serve a half-warm one.
-            if not worker.drain_until_ready():
+            ready = worker.drain_until_ready()
+        except BaseException:
+            claimed = False
+            with self._cond:
+                if self._starting_standby_workers.pop(id(worker), None) is not None:
+                    self._standby_retiring[id(worker)] = worker
+                    claimed = True
+            if claimed:
+                try:
+                    self._retire_standby_worker(worker, trigger_spawn=False)
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "Failed to retire standby chat worker after startup error"
+                    )
+            raise
+
+        if not ready:
+            claimed = False
+            with self._cond:
+                if self._starting_standby_workers.pop(id(worker), None) is not None:
+                    self._standby_retiring[id(worker)] = worker
+                    claimed = True
+            if claimed:
                 # Don't keep a worker that failed to start as the standby;
                 # ``acquire()`` cold-starts one and reports the failure.
                 logger.error(
                     "Standby chat worker failed to start: %s", worker.startup_error
                 )
-                worker.kill()
-                worker = None
+                try:
+                    self._retire_standby_worker(worker, trigger_spawn=False)
+                except Exception:  # noqa: BLE001
+                    logger.exception("Failed to kill failed standby chat worker")
+            return
+
+        retire = False
+        with self._cond:
+            claimed = self._starting_standby_workers.pop(id(worker), None) is not None
+            if not claimed:
+                # Ownership was already transferred to refresh() or shutdown().
                 return
-            with self._cond:
-                if (
-                    not self._closed
-                    and generation == self._standby_generation
-                    and (self._standby is None or not self._standby.is_alive())
-                ):
-                    self._standby = worker
-                    worker = None
-                    return
-        finally:
-            with self._cond:
-                if self._spawning_generation == generation:
-                    self._spawning_generation = -1
+            if (
+                not self._closed
+                and generation == self._standby_generation
+                and (self._standby is None or _is_worker_exited(self._standby))
+            ):
+                self._standby = worker
+                return
             # A concurrent return_alive filled the slot first, refresh() moved
             # on, or shutdown() closed the pool — drop the spare.
-            if worker is not None:
-                worker.kill()
+            self._standby_retiring[id(worker)] = worker
+            retire = True
 
-    def _cold_start(self) -> PrewarmedWorker:
-        worker = PrewarmedWorker()
-        if not worker.drain_until_ready():
+        if retire:
+            try:
+                self._retire_standby_worker(worker, trigger_spawn=False)
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to kill surplus standby chat worker")
+
+    def _finish_acquire_from_reserved_slot(
+        self, standby: PrewarmedWorker | None
+    ) -> WorkerLease:
+        """Complete an acquire that already incremented ``_starting``."""
+        if standby is not None and not _is_worker_exited(standby):
+            with self._cond:
+                self._starting -= 1
+                if self._closed:
+                    self._retiring_workers[id(standby)] = standby
+                    self._cond.notify_all()
+                    closed_during_start = True
+                else:
+                    lease = self._register_lease_locked(standby)
+                    closed_during_start = False
+            if closed_during_start:
+                try:
+                    self._retire_worker(standby, spawn_standby=False)
+                except Exception:  # noqa: BLE001
+                    logger.exception("Failed to kill standby worker after shutdown")
+                raise WorkerPoolExhaustedError("Chat worker pool is shut down")
+            return lease
+
+        if standby is not None:
+            try:
+                standby.kill()
+            except Exception:  # noqa: BLE001
+                logger.warning("Failed to clean up dead standby chat worker")
+
+        try:
+            worker = PrewarmedWorker()
+        except BaseException:
+            with self._cond:
+                self._starting -= 1
+                self._cond.notify_all()
+            raise
+
+        with self._cond:
+            if self._closed:
+                self._starting -= 1
+                self._retiring_workers[id(worker)] = worker
+                self._cond.notify_all()
+                closed_before_ready = True
+            else:
+                self._starting_acquire_workers[id(worker)] = worker
+                closed_before_ready = False
+
+        if closed_before_ready:
+            try:
+                self._retire_worker(worker, spawn_standby=False)
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to kill cold-start worker after shutdown")
+            raise WorkerPoolExhaustedError("Chat worker pool is shut down")
+
+        try:
+            ready = worker.drain_until_ready()
+        except BaseException:
+            claimed = False
+            with self._cond:
+                self._starting -= 1
+                if self._starting_acquire_workers.pop(id(worker), None) is not None:
+                    self._retiring_workers[id(worker)] = worker
+                    claimed = True
+                self._cond.notify_all()
+            if claimed:
+                try:
+                    self._retire_worker(worker, spawn_standby=False)
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "Failed to retire chat worker after readiness error"
+                    )
+            raise
+
+        if not ready:
+            with self._cond:
+                claimed = (
+                    self._starting_acquire_workers.pop(id(worker), None) is not None
+                )
+                if self._closed:
+                    self._starting -= 1
+                    if claimed:
+                        self._retiring_workers[id(worker)] = worker
+                    self._cond.notify_all()
+                    closed_during_start = True
+                else:
+                    closed_during_start = False
+
+            if closed_during_start:
+                if claimed:
+                    try:
+                        self._retire_worker(worker, spawn_standby=False)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("Failed to kill worker after pool shutdown")
+                raise WorkerPoolExhaustedError("Chat worker pool is shut down")
+
             # Hand the failed worker back anyway: its ``events()`` raises the
             # startup error, which the router streams as an error event, and
             # releasing it frees the slot and spawns a replacement standby.
             logger.error("Chat worker failed to start: %s", worker.startup_error)
-            worker.kill()
-        return worker
+            if claimed:
+                try:
+                    worker.kill()
+                except BaseException:
+                    with self._cond:
+                        self._starting -= 1
+                        self._retiring_workers[id(worker)] = worker
+                        self._cond.notify_all()
+                    self._finish_retirement(worker, spawn_standby=False)
+                    raise
 
-    def acquire(self, timeout: float | None = None) -> PrewarmedWorker:
+            with self._cond:
+                self._starting -= 1
+                if self._closed:
+                    if not _is_worker_exited(worker):
+                        self._retiring_workers[id(worker)] = worker
+                        need_retire = True
+                    else:
+                        need_retire = False
+                    self._cond.notify_all()
+                    closed_after_kill = True
+                else:
+                    lease = self._register_lease_locked(worker)
+                    closed_after_kill = False
+                    need_retire = False
+            if closed_after_kill:
+                if need_retire:
+                    try:
+                        self._retire_worker(worker, spawn_standby=False)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("Failed to kill failed worker after shutdown")
+                raise WorkerPoolExhaustedError("Chat worker pool is shut down")
+            return lease
+
+        with self._cond:
+            claimed = self._starting_acquire_workers.pop(id(worker), None) is not None
+            self._starting -= 1
+            if self._closed:
+                if claimed:
+                    self._retiring_workers[id(worker)] = worker
+                self._cond.notify_all()
+                closed_during_start = True
+            else:
+                lease = self._register_lease_locked(worker)
+                closed_during_start = False
+
+        if closed_during_start:
+            if claimed:
+                try:
+                    self._retire_worker(worker, spawn_standby=False)
+                except Exception:  # noqa: BLE001
+                    logger.exception("Failed to kill worker after pool shutdown")
+            raise WorkerPoolExhaustedError("Chat worker pool is shut down")
+
+        return lease
+
+    def acquire_lease(self, timeout: float | None = None) -> WorkerLease:
+        """Reserve a capacity slot and return a distinct per-checkout lease."""
         wait_timeout = (
             self._acquire_timeout
             if timeout is None
@@ -654,13 +1149,16 @@ class WarmPool:
         standby: PrewarmedWorker | None = None
 
         with self._cond:
-            while not self._closed and self._occupied_locked() >= self._max_workers:
+            while not self._closed:
+                self._reap_exited_retiring_locked()
+                if self._occupied_locked() < self._max_workers:
+                    break
                 if deadline is None:
                     raise WorkerPoolExhaustedError(max_workers=self._max_workers)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise WorkerPoolExhaustedError(max_workers=self._max_workers)
-                self._cond.wait(timeout=remaining)
+                self._cond.wait(timeout=min(remaining, threading.TIMEOUT_MAX))
 
             if self._closed:
                 raise WorkerPoolExhaustedError("Chat worker pool is shut down")
@@ -671,145 +1169,201 @@ class WarmPool:
             # Reserve the capacity slot atomically before spawning outside the lock.
             self._starting += 1
 
-        try:
-            if standby is not None and standby.is_alive():
-                worker = standby
-            else:
-                if standby is not None:
-                    standby.kill()
-                worker = self._cold_start()
-        except BaseException:
-            with self._cond:
-                self._starting -= 1
-                self._cond.notify()
-            raise
+        return self._finish_acquire_from_reserved_slot(standby)
 
+    def acquire(self, timeout: float | None = None) -> PrewarmedWorker:
+        """Reserve a capacity slot and return a warm or cold-started worker."""
+        return self.acquire_lease(timeout=timeout).worker
+
+    def replace_and_acquire_lease(
+        self,
+        worker: PrewarmedWorker | WorkerLease,
+        *,
+        timeout: float | None = None,
+    ) -> WorkerLease:
+        """Retire *worker* and retain its slot for the replacement checkout.
+
+        Used by orphan preemption so a single-worker pool cannot have its freed
+        slot stolen by an unrelated request between retiring the orphaned run
+        and acquiring the replacement worker.
+        """
+        wait_timeout = (
+            self._acquire_timeout
+            if timeout is None
+            else _validate_timeout(timeout, name="timeout")
+        )
         with self._cond:
-            self._starting -= 1
+            if self._closed:
+                raise WorkerPoolExhaustedError("Chat worker pool is shut down")
+            old_worker = self._pop_active_locked(worker)
+            if old_worker is not None:
+                self._retiring_workers[id(old_worker)] = old_worker
+
+        if old_worker is None:
+            return self.acquire_lease(timeout=wait_timeout)
+
+        try:
+            old_worker.kill()
+        except Exception:  # noqa: BLE001 — still verify whether child exited
+            logger.exception("Failed to kill preempted chat worker")
+
+        if not _is_worker_exited(old_worker):
+            # Keep the retiring child accounted for so capacity is never
+            # exceeded; fall back to normal acquisition against any other slot.
+            self._ensure_reaper()
+            return self.acquire_lease(timeout=wait_timeout)
+
+        standby: PrewarmedWorker | None = None
+        with self._cond:
+            self._retiring_workers.pop(id(old_worker), None)
             if self._closed:
                 self._cond.notify_all()
-                closed_during_start = True
-            else:
-                self._active_workers[id(worker)] = worker
-                closed_during_start = False
+                raise WorkerPoolExhaustedError("Chat worker pool is shut down")
+            if self._standby is not None:
+                standby = self._standby
+                self._standby = None
+            # Atomically transfer the retired slot to the replacement checkout
+            # without releasing it to competing callers.
+            self._starting += 1
 
-        if closed_during_start:
-            worker.kill()
-            raise WorkerPoolExhaustedError("Chat worker pool is shut down")
-
-        return worker
+        return self._finish_acquire_from_reserved_slot(standby)
 
     @contextmanager
     def checkout(self, timeout: float | None = None) -> Iterator[PrewarmedWorker]:
         """Acquire a worker and guarantee release/replacement on scope exit."""
-        worker = self.acquire(timeout=timeout)
+        lease = self.acquire_lease(timeout=timeout)
         try:
-            yield worker
+            yield lease.worker
         except BaseException:
-            self.replace(worker)
+            self.replace(lease)
             raise
         else:
-            self.return_alive(worker)
+            self.return_alive(lease)
 
-    def return_alive(self, worker: PrewarmedWorker) -> None:
-        worker_id = id(worker)
+    def return_alive(self, worker: PrewarmedWorker | WorkerLease) -> None:
         retire_worker = False
         should_spawn = False
 
         with self._cond:
-            tracked = self._active_workers.pop(worker_id, None)
+            tracked = self._pop_active_locked(worker)
             if tracked is None:
                 return
 
-            has_startup_error = getattr(worker, "startup_error", None) is not None
-            alive = worker.is_alive()
+            has_startup_error = getattr(tracked, "startup_error", None) is not None
+            exited = _is_worker_exited(tracked)
 
             if self._closed:
                 retire_worker = True
-                self._retiring += 1
-            elif not alive:
-                self._cond.notify()
-                if self._standby is None or not self._standby.is_alive():
+                self._retiring_workers[id(tracked)] = tracked
+            elif exited:
+                self._cond.notify_all()
+                if self._standby is None or _is_worker_exited(self._standby):
                     self._standby = None
                     should_spawn = True
             elif has_startup_error:
                 retire_worker = True
-                self._retiring += 1
-            elif self._standby is None or not self._standby.is_alive():
+                self._retiring_workers[id(tracked)] = tracked
+            elif self._standby is None or _is_worker_exited(self._standby):
                 # Seat the warm worker before waking a waiter so it is reused
                 # directly without paying a cold start.
-                self._standby = worker
-                self._cond.notify()
+                self._standby = tracked
+                self._cond.notify_all()
             else:
                 retire_worker = True
-                self._retiring += 1
+                self._retiring_workers[id(tracked)] = tracked
 
         if retire_worker:
-            try:
-                worker.kill()
-            finally:
-                with self._cond:
-                    self._retiring -= 1
-                    self._cond.notify()
-                    if not self._closed and (
-                        self._standby is None or not self._standby.is_alive()
-                    ):
-                        self._standby = None
-                        should_spawn = True
-
-        if should_spawn:
+            self._retire_worker(tracked, spawn_standby=True)
+        elif should_spawn:
             self._spawn_async()
 
-    def replace(self, worker: PrewarmedWorker) -> None:
-        worker_id = id(worker)
+    def replace(self, worker: PrewarmedWorker | WorkerLease) -> None:
         with self._cond:
-            tracked = self._active_workers.pop(worker_id, None)
+            tracked = self._pop_active_locked(worker)
             if tracked is None:
                 return
-            # Hold the slot until the subprocess has terminated so a slow
-            # SIGTERM grace window cannot push live workers above max_workers.
-            self._retiring += 1
+            # Hold the slot until the subprocess is confirmed exited so a slow
+            # SIGTERM grace window or kill error cannot exceed max_workers.
+            self._retiring_workers[id(tracked)] = tracked
 
-        try:
-            worker.kill()
-        finally:
-            should_spawn = False
-            with self._cond:
-                self._retiring -= 1
-                self._cond.notify()
-                if not self._closed and (
-                    self._standby is None or not self._standby.is_alive()
-                ):
-                    self._standby = None
-                    should_spawn = True
-            if should_spawn:
-                self._spawn_async()
+        self._retire_worker(tracked, spawn_standby=True)
 
     def refresh(self) -> None:
         """Replace the warm standby worker so the next request loads fresh connectors."""
+        to_retire: list[PrewarmedWorker] = []
         with self._cond:
             if self._closed:
                 return
             self._standby_generation += 1
-            standby = self._standby
-            self._standby = None
-        if standby is not None:
-            standby.kill()
+            if self._standby is not None:
+                to_retire.append(self._standby)
+                self._standby_retiring[id(self._standby)] = self._standby
+                self._standby = None
+            if self._starting_standby_workers:
+                for starting in self._starting_standby_workers.values():
+                    to_retire.append(starting)
+                    self._standby_retiring[id(starting)] = starting
+                self._starting_standby_workers.clear()
+            self._standby_pending = True
+
+        for worker in to_retire:
+            try:
+                self._retire_standby_worker(worker, trigger_spawn=False)
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to kill standby chat worker during refresh")
+
         self._spawn_async()
 
     def shutdown(self) -> None:
         """Tear down on server shutdown so we don't leak orphaned subprocs."""
+        to_kill: list[PrewarmedWorker] = []
         with self._cond:
             self._closed = True
-            standby = self._standby
-            self._standby = None
-            active = list(self._active_workers.values())
-            self._active_workers.clear()
+            self._standby_pending = False
+            if self._standby is not None:
+                to_kill.append(self._standby)
+                self._standby = None
+            if self._active_leases:
+                to_kill.extend(self._active_leases.values())
+                self._active_leases.clear()
+                self._worker_lease_ids.clear()
+            if self._starting_standby_workers:
+                to_kill.extend(self._starting_standby_workers.values())
+                self._starting_standby_workers.clear()
+            if self._starting_acquire_workers:
+                to_kill.extend(self._starting_acquire_workers.values())
+                self._starting_acquire_workers.clear()
+            retiring_snapshot = list(self._retiring_workers.values()) + list(
+                self._standby_retiring.values()
+            )
             self._cond.notify_all()
-        if standby is not None:
-            standby.kill()
-        for worker in active:
-            worker.kill()
+        self._reaper_stop.set()
+
+        for worker in to_kill:
+            try:
+                worker.kill()
+            except Exception:  # noqa: BLE001 — keep tearing down remaining children
+                logger.exception("Failed to kill chat worker during shutdown")
+
+        for worker in retiring_snapshot:
+            if _is_worker_exited(worker):
+                continue
+            try:
+                worker.kill()
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to kill retiring chat worker during shutdown")
+
+        deadline = time.monotonic() + _SHUTDOWN_STARTUP_WAIT_S
+        with self._cond:
+            self._reap_exited_retiring_locked()
+            self._reap_exited_standby_retiring_locked()
+            while self._starting > 0 or self._standby_spawning:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cond.wait(timeout=min(remaining, threading.TIMEOUT_MAX))
+            self._reap_exited_retiring_locked()
+            self._reap_exited_standby_retiring_locked()
 
 
 _pool: WarmPool | None = None
