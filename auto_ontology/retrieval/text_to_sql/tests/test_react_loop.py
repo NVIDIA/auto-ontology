@@ -443,6 +443,33 @@ def test_short_answer_rules_reach_the_system_prompt(ctx: ToolContext) -> None:
     assert "OUTPUT SHAPE" not in model.seen[1][0].content
 
 
+def test_short_answer_rules_preserve_entity_representation() -> None:
+    rules = " ".join(prompts.SHORT_ANSWER_RULES.split())
+
+    # Human-facing who/which/list questions get readable labels, including
+    # every part of a person's name, rather than an internal key.
+    assert "human-facing" in rules
+    assert "name or title columns" in rules
+    assert "every part of the name" in rules
+    assert "return its key and nothing else" not in rules
+    # Explicit identifiers and evidence-mapped keys still win; other
+    # entities keep the key default, so this is not a name-first default.
+    assert "explicitly asks for an id" in rules
+    assert "evidence names that key as the output" in rules
+    assert "key remains the default" in rules
+    assert "LEFT JOIN on the key to a one-to-one label column" in rules
+    # Duplicate labels keep distinct entities at the asked grain; both
+    # means both, in the order named.
+    assert "do not use DISTINCT or GROUP BY on the label alone" in rules
+    assert "event rows stay event rows" in rules
+    assert "overrides the general GROUP BY guidance" in rules
+    assert "asks for both" in rules
+    assert "both in the order named" in rules
+    assert "item named follows the entity rule" in rules
+    assert "label or key as applicable" in rules
+    assert "null label is not a reason to substitute the key" in rules
+
+
 def test_a_prediction_episode_ignores_sql_shaping_inputs(ctx: ToolContext) -> None:
     model = ScriptedModel([AIMessage(content="no tools")] * 3)
 
