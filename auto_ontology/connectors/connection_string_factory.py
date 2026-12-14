@@ -471,11 +471,22 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             pairs = [(str(name), str(value)) for name, value in attributes.items()]
         else:
             raise ValueError("ODBC 'attributes' must be KEY=VALUE lines or an object")
+        # Imported here: the odbc module is only needed for ODBC connections.
+        from auto_ontology.connectors.odbc import (
+            FORM_OWNED_PARAMS,
+            validate_attribute_name,
+        )
+
         for name, value in pairs:
             if name.lower() in ("pwd", "password"):
                 raise ValueError(
                     "Set the ODBC password in 'password', not 'attributes'"
                 )
+            if name.lower() in FORM_OWNED_PARAMS:
+                raise ValueError(
+                    f"Set the ODBC {name!r} in its own field, not 'attributes'"
+                )
+            validate_attribute_name(name)
             params.append(f"{_enc(name)}={_enc(value)}")
         # The connection's identity is its ``database``; the connector reports it
         # as its database name so SQL routes to the right connection.

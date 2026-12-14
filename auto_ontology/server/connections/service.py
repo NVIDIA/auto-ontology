@@ -242,8 +242,15 @@ def test_connection(
 
 def _validate_required_fields(connection: dict[str, Any]) -> None:
     """Reject invalid Fabric or ODBC settings before they can break the registry load."""
-    if str(connection.get("type") or "").strip().lower() in ("fabric", "odbc"):
+    conn_type = str(connection.get("type") or "").strip().lower()
+    if conn_type in ("fabric", "odbc"):
         build_connection_string(connection)
+    if conn_type == "odbc":
+        # The connector checks this again at connect time; checking at save
+        # keeps an unapproved driver or File DSN out of the catalog altogether.
+        from auto_ontology.connectors.odbc import check_native_selector
+
+        check_native_selector(connection)
 
 
 def create_connection(

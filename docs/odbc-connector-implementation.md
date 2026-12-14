@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # ODBC connector implementation guide
 
 For maintainers. This explains how the `odbc://` connector in
@@ -52,16 +58,25 @@ These are the three connection-string forms of the ODBC specification: a User or
 DSN (which scope it comes from is the driver manager's business), a File DSN and a direct
 DSN-less connection. `_parse_connection_string` enforces:
 
-- **Exactly one** of `dsn`, `filedsn`, `driver`.
+- **Exactly one** of `dsn`, `filedsn`, `driver`. `check_native_selector` refuses a
+  `driver` not listed in `ODBC_ALLOWED_DRIVERS` (and any driver path) and a `filedsn`
+  outside `ODBC_FILEDSN_DIRS`. It runs in `__init__` before `pyodbc.connect`, and at
+  save time from the connections service.
 - **Reserved parameters** (`_RESERVED_PARAMS`) are the connector's own: the three form
   selectors above, `catalog`, `dialect`, `metadata_database`, `login_timeout`, `readonly`
-  and `autocommit`. Every other
+  and `autocommit`. Each may appear once: a repeat is refused rather than resolved,
+  so a free-form attribute cannot override the routing name. Every other
   query parameter is passed to the driver verbatim as an ODBC attribute, so per-driver
   keywords (`Server`, `Host`, `Address`, `Database`, …) need no support in the connector.
 - **No password in the query string.** `PWD` and `Password` are refused
   (`_FORBIDDEN_PARAMS`). Only the URL's userinfo is redacted from logs, so that is the
   only place a password may travel. The factory repeats the rule for the form's
-  `attributes`.
+  `attributes`, and also refuses there the reserved parameters the form sets from
+  its own fields (`FORM_OWNED_PARAMS`).
+- **Attribute names** are checked by `validate_attribute_name`, in the factory and the
+  parser: a keyword grammar (no `;`, `=` or braces, which would start another
+  attribute after URL decoding), no credential-like names (attributes are stored in
+  plain text), and no `SAVEFILE`.
 - **Quoting.** `_odbc_value` brace-quotes a value only when it needs it (it is empty, contains `;`,
   `{` or `}`, or has edge whitespace; some drivers, Virtuoso's included, reject braces on
   attributes they parse by hand), so plain values stay readable in the connection string.
@@ -102,9 +117,12 @@ A user can always override with `dialect=`.
 ## 6. Introspection
 
 Each method calls an ODBC catalog function through `_catalog_rows`, which opens a cursor
-under the lock and returns an empty list if the function raises. `pyodbc` does not expose
-`SQLGetFunctions`, so "not supported" is detected by calling the function and treating an
-error as no rows.
+under the lock. `pyodbc` does not expose `SQLGetFunctions`, so "not supported" is
+detected by calling the function: a "not supported" SQLSTATE (`_UNSUPPORTED_SQLSTATES`:
+`IM001`, `HYC00`, `HY096` and their ODBC 2 spellings) yields no rows, and any other
+error is raised. A failed read must not look like an empty source, or ingestion would
+clear the keys it already knows. Only the `SQL_ALL_CATALOGS` lookup in `get_schemas`
+passes `probe=True`, because its failure only skips the catalog-name check.
 
 Result sets mix ODBC 2 names (`table_qualifier`, `table_owner`) and ODBC 3 names
 (`table_cat`, `table_schem`) depending on driver and function, so **columns are read by
@@ -245,7 +263,9 @@ one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`), as described i
    name to `_dialect_for` (and to `_APPROXIMATE_DIALECT_DBMS` if sqlglot has no matching
    dialect).
 3. If a catalog call returns nothing, check the driver's own catalog behaviour before
-   special-casing: `_catalog_rows` already treats an error as unsupported.
+   special-casing: `_catalog_rows` treats only the "not supported" SQLSTATEs as no
+   rows. If a driver reports "not supported" under another state, add that state to
+   `_UNSUPPORTED_SQLSTATES` rather than swallowing errors.
 4. If foreign keys disappear outside the default catalog, the driver probably resolves
    relative to the current catalog; `_switch_catalog` covers that when the driver accepts
    attribute 109.

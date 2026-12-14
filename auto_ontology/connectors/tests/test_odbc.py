@@ -761,3 +761,191 @@ def test_factory_builds_a_file_dsn_url_and_rejects_mixing() -> None:
     assert _parse_connection_string(url)["filedsn"] == "/x/virt.dsn"
     with pytest.raises(ValueError, match="exactly one"):
         build_connection_string({"type": "odbc", "dsn": "a", "filedsn": "/b"})
+
+
+# ----------------------------------------------------------------------
+# One identity per connection, and attribute names that stay attributes
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name", ["metadata_database", "Metadata_Database", "dsn", "Driver", "catalog"]
+)
+def test_factory_refuses_form_owned_parameters_as_attributes(name: str) -> None:
+    with pytest.raises(ValueError, match="its own field"):
+        build_connection_string(
+            {
+                "type": "odbc",
+                "dsn": "d",
+                "database": "mine",
+                "attributes": {name: "other"},
+            }
+        )
+
+
+def test_a_repeated_reserved_parameter_is_refused_not_first_wins() -> None:
+    with pytest.raises(ValueError, match="more than once"):
+        _parse_connection_string(
+            "odbc://u@/?dsn=d&metadata_database=other&metadata_database=mine"
+        )
+    with pytest.raises(ValueError, match="more than once"):
+        _parse_connection_string("odbc://u@/?dsn=d&DSN=e")
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["X=1;DSN=other", "X;PWD=s", "A{B}", " Server", "Server ", "", "1Port", "SAVEFILE"],
+)
+def test_malformed_or_unsafe_attribute_names_are_refused(name: str) -> None:
+    with pytest.raises(ValueError):
+        build_connection_string({"type": "odbc", "dsn": "d", "attributes": {name: "v"}})
+
+
+def test_an_encoded_attribute_name_cannot_smuggle_a_second_attribute() -> None:
+    # %3B is ';' and %3D is '=' once the URL is decoded.
+    with pytest.raises(ValueError, match="not valid"):
+        _parse_connection_string("odbc://u@/?dsn=d&X%3D1%3BPWD=s")
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["TrustStorePwd", "SecretKey", "Token", "API_KEY", "AccessKey", "Credentials"],
+)
+def test_secret_bearing_attribute_names_are_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="credential"):
+        build_connection_string({"type": "odbc", "dsn": "d", "attributes": {name: "v"}})
+    with pytest.raises(ValueError, match="credential"):
+        _parse_connection_string(f"odbc://u@/?dsn=d&{name}=v")
+
+
+def test_ordinary_attribute_names_still_pass() -> None:
+    url = build_connection_string(
+        {
+            "type": "odbc",
+            "dsn": "d",
+            "attributes": "Server Name=h\nPort=1111\nSSL.Mode=require\nlogin_timeout=5",
+        }
+    )
+    settings = _parse_connection_string(url)
+    assert settings["attributes"] == [
+        ("Server Name", "h"),
+        ("Port", "1111"),
+        ("SSL.Mode", "require"),
+    ]
+    assert settings["login_timeout"] == 5
+
+
+# ----------------------------------------------------------------------
+# Native selectors approved by the deployment
+# ----------------------------------------------------------------------
+
+
+def test_a_dsn_needs_no_approval(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ODBC_ALLOWED_DRIVERS", raising=False)
+    monkeypatch.delenv("ODBC_FILEDSN_DIRS", raising=False)
+    ODBCDatabase(URL)
+    assert fake.seen[0].startswith("DSN=MyDSN")
+
+
+def test_an_unlisted_driver_is_refused_before_connecting(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ODBC_ALLOWED_DRIVERS", raising=False)
+    with pytest.raises(ValueError, match="ODBC_ALLOWED_DRIVERS"):
+        ODBCDatabase("odbc://u@/?driver=Some+Driver")
+    assert fake.seen is None
+
+
+def test_a_listed_driver_connects(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setenv(
+        "ODBC_ALLOWED_DRIVERS", "PostgreSQL Unicode, Virtuoso ODBC Driver"
+    )
+    ODBCDatabase("odbc://u@/?driver=virtuoso+odbc+driver&Host=h")
+    assert fake.seen[0].startswith("Driver=virtuoso odbc driver;Host=h")
+
+
+@pytest.mark.parametrize(
+    "driver", ["/tmp/evil.so", "..\\evil.dll", "libevil.dylib", "./x"]
+)
+def test_a_driver_path_is_refused_even_when_listed(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, driver: str
+) -> None:
+    monkeypatch.setenv("ODBC_ALLOWED_DRIVERS", driver)
+    with pytest.raises(ValueError, match="not a path"):
+        ODBCDatabase(f"odbc://u@/?driver={driver}")
+    assert fake.seen is None
+
+
+def test_a_file_dsn_must_sit_in_an_approved_directory(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, tmp_path: Any
+) -> None:
+    approved = tmp_path / "dsn"
+    approved.mkdir()
+    (approved / "virt.dsn").write_text("[ODBC]\n")
+    monkeypatch.delenv("ODBC_FILEDSN_DIRS", raising=False)
+    with pytest.raises(ValueError, match="ODBC_FILEDSN_DIRS"):
+        ODBCDatabase(f"odbc://u@/?filedsn={approved / 'virt.dsn'}")
+
+    monkeypatch.setenv("ODBC_FILEDSN_DIRS", str(approved))
+    ODBCDatabase(f"odbc://u@/?filedsn={approved / 'virt.dsn'}")
+    for outside in (tmp_path / "virt.dsn", approved / ".." / "virt.dsn"):
+        with pytest.raises(ValueError, match="outside"):
+            ODBCDatabase(f"odbc://u@/?filedsn={outside}")
+    with pytest.raises(ValueError, match="absolute"):
+        ODBCDatabase("odbc://u@/?filedsn=virt.dsn")
+
+
+def test_saving_an_unapproved_driver_is_refused(monkeypatch: MonkeyPatch) -> None:
+    from auto_ontology.server.connections.service import _validate_required_fields
+
+    monkeypatch.delenv("ODBC_ALLOWED_DRIVERS", raising=False)
+    with pytest.raises(ValueError, match="ODBC_ALLOWED_DRIVERS"):
+        _validate_required_fields({"type": "odbc", "driver": "Any"})
+    _validate_required_fields({"type": "odbc", "dsn": "Any"})
+
+
+# ----------------------------------------------------------------------
+# A failed catalog read is an error, not an empty source
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["get_pks", "get_fks", "get_tables", "get_columns"])
+def test_a_failed_catalog_read_raises_instead_of_reporting_nothing(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, method: str
+) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL)
+    function = {
+        "get_pks": "primaryKeys",
+        "get_fks": "foreignKeys",
+        "get_tables": "tables",
+        "get_columns": "columns",
+    }[method]
+    original = FakeCursor._catalog
+
+    def failing(self: FakeCursor, name: str, **kwargs: Any) -> FakeCursor:
+        if name == function:
+            raise FakeError("08S01", "communication link failure")
+        return original(self, name, **kwargs)
+
+    monkeypatch.setattr(FakeCursor, "_catalog", failing)
+    with pytest.raises(FakeError, match="communication link failure"):
+        getattr(db, method)()
+
+
+def test_get_schemas_fails_rather_than_listing_none_on_a_failed_read(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL)
+
+    def failing(self: FakeCursor, name: str, **kwargs: Any) -> FakeCursor:
+        raise FakeError("HY000", "general error")
+
+    monkeypatch.setattr(FakeCursor, "_catalog", failing)
+    with pytest.raises(FakeError):
+        db.get_schemas()

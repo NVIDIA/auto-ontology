@@ -268,7 +268,7 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 
 | Parameter | Meaning |
 |---|---|
-| `dsn`, `filedsn` or `driver` | Exactly one is required. See "Connection forms". |
+| `dsn`, `filedsn` or `driver` | Exactly one is required. `filedsn` and `driver` must be approved by the deployment; see "Approving drivers and File DSNs". |
 | `catalog` | The catalog (qualifier) this connection covers; the driver's default if omitted. |
 | `dialect` | A sqlglot dialect name, overriding the one inferred from the engine. |
 | `metadata_database` | The connection's name for routing. The UI sets it from "Connection Name". |
@@ -276,8 +276,39 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 | `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. |
 | anything else | Passed to the driver verbatim as an ODBC attribute (`Server`, `Port`, `Database`, ...). |
 
+Each parameter above may appear only once. In the connection form, the
+"Attributes" field cannot set `dsn`, `filedsn`, `driver`, `catalog`, `dialect` or
+`metadata_database`: those have their own fields, and a second value would change
+what the connection is routed by.
+
 The password goes in the URL's userinfo, never in the query string: only the
 userinfo is redacted from logs, so `PWD=` and `Password=` parameters are refused.
+Attribute names are checked too:
+
+- A name holds letters, digits, `_`, `.`, `-` and inner spaces only. A `;`, `=`
+  or brace would end the attribute and start another in the native connection
+  string, so it is refused.
+- Names that look like credentials (containing `pwd`, `passw`, `secret`, `token`,
+  `apikey`, `accesskey`, `privatekey` or `credential`) are refused. Attributes are
+  stored and returned in plain text to anyone who can read the connection; put
+  driver-specific secrets in the DSN instead.
+- `SAVEFILE` is refused: the driver manager would write a File DSN to that path.
+
+#### Approving drivers and File DSNs
+
+Both driver managers load whatever `Driver=` names, and unixODBC also accepts a
+path to a shared library there. A File DSN can name any driver. So the deployment,
+not whoever saves a connection, decides which of these are allowed:
+
+| Setting | Effect |
+|---|---|
+| `ODBC_ALLOWED_DRIVERS` | Comma-separated driver names from `odbcinst.ini` (case ignored) that `driver=` may use. Unset: no DSN-less connections. A path is always refused. |
+| `ODBC_FILEDSN_DIRS` | Directories (comma- or path-separator-separated) that may hold File DSNs. `filedsn=` must be an absolute path inside one of them. Unset: no File DSNs. |
+
+A `dsn=` connection needs no approval: the DSN is defined by the operator in
+`odbc.ini`. The check runs when a connection is saved and again before every
+connect, in the API and the ingestion runtime alike, so set these the same way in
+both.
 
 Install the optional dependency with `uv sync --extra odbc`. A driver manager
 (unixODBC or iODBC) and the DBMS's ODBC driver are system packages, installed
@@ -298,6 +329,9 @@ both driver managers, against OpenLink Virtuoso:
 | File DSN | `filedsn=/path/x.dsn` | **fails** (`IM002`) | works |
 | Direct, by driver name | `driver=Name&HOST=...` (also `Address=`, `SERVER=`) | works | works |
 | Direct, by driver path | `driver=/path/driver.so&...` | works | fails |
+
+The connector refuses the last form (see "Approving drivers and File DSNs"); the
+row records what the driver managers do.
 
 \* Virtuoso-specific, measured on both driver managers: see "A System DSN can lose driver options" under Caveats.
 

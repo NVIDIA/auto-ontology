@@ -21,10 +21,13 @@ These are the connection-string forms of the ODBC specification: a User or Syste
 DSN (``DSN=``, which scope it comes from is the driver manager's business), a File
 DSN (``FILEDSN=``) and a direct, DSN-less connection (``DRIVER=``).
 
-* Exactly one of ``dsn``, ``filedsn`` or ``driver`` is required. Every other query parameter that is not
-  reserved below is passed to the driver verbatim as an ODBC attribute, so
-  per-driver keywords (``Server``, ``Host``, ``Address``, ``Database`` ...) need
-  no support here.
+* Exactly one of ``dsn``, ``filedsn`` or ``driver`` is required. ``driver`` and
+  ``filedsn`` must be approved by the deployment (``ODBC_ALLOWED_DRIVERS``,
+  ``ODBC_FILEDSN_DIRS``; see :func:`check_native_selector`). Every other query
+  parameter that is not reserved below is passed to the driver verbatim as an
+  ODBC attribute, so per-driver keywords (``Server``, ``Host``, ``Address``,
+  ``Database`` ...) need no support here. Attribute names are checked
+  (:func:`validate_attribute_name`); a reserved parameter may appear only once.
 * ``user`` and ``password`` go in the URL's userinfo and become ``UID`` / ``PWD``.
   A ``PWD`` or ``Password`` query parameter is refused: only userinfo is
   redacted from logs.
@@ -56,7 +59,8 @@ Driver quirks this connector absorbs
   ODBC 3 names (``table_cat``, ``table_schem``) depending on the driver and the
   function, so columns are read by position, which the standard fixes.
 * ``pyodbc`` does not expose ``SQLGetFunctions``, so catalog support is probed by
-  calling the function and treating an error as "not supported".
+  calling the function: a "not supported" SQLSTATE (``IM001``, ``HYC00``,
+  ``HY096``) yields no rows, and any other error is raised as a failed read.
 * Primary and foreign keys are fetched per table, because ``SQLForeignKeys``
   needs a table name on most drivers.
 """
@@ -65,6 +69,8 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import re
 import threading
 import time
 from typing import Any, Mapping, Optional
@@ -128,6 +134,12 @@ _APPROXIMATE_DIALECT_DBMS = ("virtuoso",)
 # S1T00 in ODBC 2 drivers.
 _TIMEOUT_SQLSTATES = frozenset({"HYT00", "S1T00"})
 
+# SQLSTATEs that mean "this catalog function or option is not supported", in
+# ODBC 3 and ODBC 2 spellings. Only these make a catalog call yield no rows;
+# any other error is a failed read and is raised, so ingestion never mistakes
+# it for a source that reported no keys.
+_UNSUPPORTED_SQLSTATES = frozenset({"IM001", "HYC00", "HY096", "S1C00", "S1096"})
+
 # ODBC's SQL_NULLABLE codes.
 _SQL_NO_NULLS = 0
 _SQL_NULLABLE = 1
@@ -163,6 +175,39 @@ _RESERVED_PARAMS = frozenset(
     }
 )
 _FORBIDDEN_PARAMS = frozenset({"pwd", "password"})
+
+# Reserved parameters the connection form sets from its own fields. Given again
+# as free-form attributes they would compete with those fields (a second
+# ``metadata_database`` would change the name the connection is routed by), so
+# the form refuses them there.
+FORM_OWNED_PARAMS = frozenset(
+    {"dsn", "filedsn", "driver", "catalog", "dialect", "metadata_database"}
+)
+
+# An ODBC attribute keyword: letters, digits, ``_``, ``.``, ``-`` and inner
+# spaces. Anything else (``;``, ``=``, braces) could end the attribute and start
+# another once the URL is decoded, so it is refused rather than escaped: the
+# connection-string grammar has no quoting for keywords.
+_ATTRIBUTE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.\- ]*")
+
+# Keywords that carry a secret. Only ``password`` (in the URL's userinfo) is
+# stored as one and redacted, so driver-specific secrets are refused as plain
+# attributes instead of being returned to anyone who can read the connection.
+_SECRET_ATTRIBUTE = re.compile(
+    r"pwd|passw|secret|token|api_?key|access_?key|private_?key|credential",
+    re.IGNORECASE,
+)
+
+# Keywords the driver manager acts on itself, outside the driver: ``SAVEFILE``
+# writes a File DSN to a path of the caller's choosing.
+_DRIVER_MANAGER_PARAMS = frozenset({"savefile"})
+
+# Deployment settings that approve native selectors. A DSN is resolved from the
+# driver manager's own odbc.ini and is always allowed; ``driver=`` and
+# ``filedsn=`` name native code or a file on the host, so the deployment must
+# list what it allows.
+ALLOWED_DRIVERS_ENV = "ODBC_ALLOWED_DRIVERS"
+FILEDSN_DIRS_ENV = "ODBC_FILEDSN_DIRS"
 
 _TABLE_COLUMNS = ["table_schema", "table_name", "table_type"]
 _COLUMN_COLUMNS = [
@@ -239,6 +284,79 @@ def _odbc_value(value: str) -> str:
     return value
 
 
+def validate_attribute_name(name: str) -> None:
+    """Refuse an attribute keyword that is malformed, secret-bearing or unsafe.
+
+    Raises ValueError. Used both when a connection is saved and when its URL is
+    parsed, so a hand-written ``odbc://`` URL is held to the same rules.
+    """
+    if name != name.strip() or not _ATTRIBUTE_NAME.fullmatch(name):
+        raise ValueError(
+            f"ODBC attribute name {name!r} is not valid: use letters, digits, "
+            "'_', '.', '-' and inner spaces only"
+        )
+    if name.lower() in _DRIVER_MANAGER_PARAMS:
+        raise ValueError(f"ODBC attribute {name!r} is not allowed")
+    if _SECRET_ATTRIBUTE.search(name):
+        raise ValueError(
+            f"ODBC attribute {name!r} looks like a credential. Attributes are "
+            "stored and returned in plain text; put the password in 'password' "
+            "and configure other secrets in the DSN"
+        )
+
+
+def _env_list(name: str, separators: str = ",") -> list[str]:
+    raw = os.environ.get(name, "")
+    for separator in separators[1:]:
+        raw = raw.replace(separator, separators[0])
+    return [item.strip() for item in raw.split(separators[0]) if item.strip()]
+
+
+def check_native_selector(settings: Mapping[str, Any]) -> None:
+    """Refuse a ``driver=`` or ``filedsn=`` the deployment has not approved.
+
+    Both driver managers accept a filesystem path as ``Driver=`` and load it as
+    a shared library, and a File DSN can name any driver, so these selectors
+    are approved by deployment settings, not by whoever saves a connection:
+
+    * ``driver=`` must be a driver *name* listed in ``ODBC_ALLOWED_DRIVERS``
+      (comma-separated, compared ignoring case), never a path;
+    * ``filedsn=`` must be an absolute path inside a directory listed in
+      ``ODBC_FILEDSN_DIRS`` (separated by ``,`` or the OS path separator).
+
+    ``dsn=`` is always allowed: the DSN is defined by the operator in odbc.ini.
+    Raises ValueError.
+    """
+    driver = str(settings.get("driver") or "").strip()
+    filedsn = str(settings.get("filedsn") or "").strip()
+    if driver:
+        if any(c in driver for c in "/\\") or driver.lower().endswith(
+            (".so", ".dylib", ".dll")
+        ):
+            raise ValueError(
+                "ODBC 'driver' must be a driver name from odbcinst.ini, not a path"
+            )
+        allowed = {name.casefold() for name in _env_list(ALLOWED_DRIVERS_ENV)}
+        if driver.casefold() not in allowed:
+            raise ValueError(
+                f"ODBC driver {driver!r} is not approved for DSN-less connections. "
+                f"The deployment lists approved drivers in {ALLOWED_DRIVERS_ENV}; "
+                "otherwise use a DSN"
+            )
+    if filedsn:
+        roots = [
+            os.path.realpath(d) for d in _env_list(FILEDSN_DIRS_ENV, "," + os.pathsep)
+        ]
+        if not os.path.isabs(filedsn):
+            raise ValueError("ODBC 'filedsn' must be an absolute path")
+        target = os.path.realpath(filedsn)
+        if not any(os.path.commonpath([root, target]) == root for root in roots):
+            raise ValueError(
+                f"ODBC File DSN {filedsn!r} is outside the directories approved "
+                f"in {FILEDSN_DIRS_ENV}; otherwise use a DSN"
+            )
+
+
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     """Split an ``odbc://`` URL into settings. Raises ValueError when unusable."""
     parsed = urlparse(connection_string)
@@ -256,8 +374,14 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
                 "not the query string, so it is redacted from logs"
             )
         if lowered in _RESERVED_PARAMS:
-            reserved.setdefault(lowered, value)
+            # One value each: keeping the first of two would let a free-form
+            # attribute override a field the form sets, such as the name the
+            # connection is routed by.
+            if lowered in reserved:
+                raise ValueError(f"ODBC parameter {name!r} is given more than once")
+            reserved[lowered] = value
         else:
+            validate_attribute_name(name)
             attributes.append((name, value))
 
     dsn = reserved.get("dsn", "").strip()
@@ -389,6 +513,9 @@ class ODBCDatabase(SQLDatabase):
         self, connection_string: str, schemas: list[str] | None = None
     ) -> None:
         settings = _parse_connection_string(connection_string)
+        # Before anything native runs: this is the path every consumer takes
+        # (the connection test, the chat workers and ingestion alike).
+        check_native_selector(settings)
         pyodbc = _import_pyodbc()
         self._pyodbc = pyodbc
         self._settings = settings
@@ -617,14 +744,26 @@ class ODBCDatabase(SQLDatabase):
             return TableTypes.VIEW
         return TableTypes.BASE_TABLE
 
-    def _catalog_rows(self, function: str, **kwargs: Any) -> list[Any]:
-        """Run an ODBC catalog function; an unsupported one yields no rows."""
+    def _catalog_rows(
+        self, function: str, *, probe: bool = False, **kwargs: Any
+    ) -> list[Any]:
+        """Run an ODBC catalog function.
+
+        A function the driver does not support (an ``_UNSUPPORTED_SQLSTATES``
+        error) yields no rows; any other error is raised, because an empty
+        result would tell ingestion the source has no tables or keys and it
+        would clear what it already knows. ``probe=True`` is for optional
+        lookups whose failure only skips a check.
+        """
         with self._lock:
             cursor = self.conn.cursor()
             try:
                 return list(getattr(cursor, function)(**kwargs).fetchall())
             except self._pyodbc.Error as exc:
-                logger.debug("ODBC %s unavailable (%s)", function, _sqlstate(exc))
+                state = _sqlstate(exc)
+                if not probe and state not in _UNSUPPORTED_SQLSTATES:
+                    raise
+                logger.debug("ODBC %s unavailable (%s)", function, state)
                 return []
             finally:
                 cursor.close()
@@ -660,7 +799,9 @@ class ODBCDatabase(SQLDatabase):
         """Every catalog the driver offers (``SQL_ALL_CATALOGS``); empty if none."""
         return [
             str(row[0])
-            for row in self._catalog_rows("tables", catalog="%", schema="", table="")
+            for row in self._catalog_rows(
+                "tables", probe=True, catalog="%", schema="", table=""
+            )
             if row[0]
         ]
 
