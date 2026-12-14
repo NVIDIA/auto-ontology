@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -209,3 +210,15 @@ def test_a_language_override_wins_over_the_text_default(tmp_path: Path) -> None:
 
     [plain] = sources.read_passages(tmp_path, [tmp_path / "rules.txt"])
     assert plain.language is None and plain.symbols == []
+
+
+def test_tracked_sources_ignore_a_directory_replaced_by_a_symlink(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repo"
+    init_repo(root, {"docs/policy.md": "Policy.", "secrets/policy.md": "Secret."})
+    shutil.rmtree(root / "docs")
+    (root / "docs").symlink_to(root / "secrets")  # docs/policy.md -> secret text
+
+    paths = sources.tracked_sources(root, exclude=["secrets/*"])
+    assert paths == []

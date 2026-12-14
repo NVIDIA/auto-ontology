@@ -382,6 +382,7 @@ def tracked_sources(
     """Select supported Git-tracked files still present in the working tree."""
     exclude = (*DEFAULT_EXCLUDES, *exclude)
     stdout = _git(root, "ls-files", "-z", error="Could not list Git-tracked sources")
+    resolved_root = root.resolve()
     selected: list[Path] = []
     skipped_by_language: Counter[str] = Counter()
     for name in stdout.split(b"\0"):
@@ -392,6 +393,9 @@ def tracked_sources(
             or not is_source(relative, languages)
             or path.is_symlink()
             or not path.is_file()
+            # A symlinked parent directory would let a name that passed the
+            # filters below read a different file than the one Git tracks.
+            or path.resolve() != resolved_root / relative
             or (include and not any(fnmatchcase(relative, p) for p in include))
             or any(fnmatchcase(relative, pattern) for pattern in exclude)
         ):
