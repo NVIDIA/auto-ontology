@@ -1963,7 +1963,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				) : (
 					<div className="min-w-0">
 						{catalogStyle ? (
-							<h1 className="-mb-1 truncate pb-1 text-xl font-semibold text-heading">
+							<h1 className="truncate py-1 text-xl leading-7 font-semibold text-heading">
 								{title}
 							</h1>
 						) : (
