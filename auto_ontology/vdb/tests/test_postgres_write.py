@@ -11,7 +11,6 @@ remains opt-in.
 
 from __future__ import annotations
 
-import contextlib
 import math
 import uuid
 from typing import Any
@@ -46,60 +45,6 @@ def _record(
 
 def _unexpected(*args: Any, **kwargs: Any) -> Any:
     pytest.fail("the COPY write path must not touch the database")
-
-
-class _RecordingCursor:
-    def __init__(self) -> None:
-        self.rows: list[tuple[Any, ...]] = []
-        self.statements: list[str] = []
-
-    def __enter__(self) -> "_RecordingCursor":
-        return self
-
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        return None
-
-    def copy(self, statement: Any) -> "_RecordingCursor":
-        self.statements.append(str(statement))
-        return self
-
-    def write_row(self, row: tuple[Any, ...]) -> None:
-        self.rows.append(row)
-
-    def execute(self, statement: Any, params: Any = None) -> None:
-        self.statements.append(str(statement))
-
-
-class _DriverConnection:
-    def __init__(self) -> None:
-        self.recording = _RecordingCursor()
-
-    def cursor(self) -> _RecordingCursor:
-        return self.recording
-
-
-class _DriverHandle:
-    def __init__(self, driver: _DriverConnection) -> None:
-        self.driver_connection = driver
-
-
-class _SQLAlchemyConnection:
-    def __init__(self, driver: _DriverConnection) -> None:
-        self.connection = _DriverHandle(driver)
-
-
-class _FakeEngine:
-    def __init__(self) -> None:
-        self.driver = _DriverConnection()
-        self.begin_calls = 0
-        self.disposed = False
-
-    def begin(self) -> contextlib.AbstractContextManager[Any]:
-        self.begin_calls += 1
-        return contextlib.nullcontext(_SQLAlchemyConnection(self.driver))
-
-    def dispose(self) -> None:
-        self.disposed = True
 
 
 @pytest.fixture
@@ -312,83 +257,3 @@ def test_copy_column_names_include_promoted_metadata_columns() -> None:
         "label",
         "langchain_metadata",
     )
-
-
-@pytest.mark.parametrize("upsert", [False, True])
-def test_write_path_uses_dedicated_sqlalchemy_engine(
-    monkeypatch: pytest.MonkeyPatch,
-    upsert: bool,
-) -> None:
-    engine = _FakeEngine()
-    monkeypatch.setattr(postgres, "_write_engine_for", lambda connection_string: engine)
-    monkeypatch.setattr(postgres.psycopg, "connect", _unexpected)
-
-    vdb = PostgresVDB(connection_string="postgresql://unused")
-    monkeypatch.setattr(vdb, "_get_store", lambda: object())
-
-    written = vdb.write_to_index([_record("r1", text="row")], upsert=upsert)
-
-    assert written == 1
-    assert engine.begin_calls == 1
-    assert engine.driver.recording.rows[0][1] == "row"
-    if upsert:
-        assert any(
-            "CREATE TEMP TABLE" in sql for sql in engine.driver.recording.statements
-        )
-        assert any("INSERT INTO" in sql for sql in engine.driver.recording.statements)
-
-
-def test_write_engine_is_cached_per_normalized_connection_string(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    postgres.dispose_write_engines()
-    monkeypatch.delenv("AUTO_ONTOLOGY_VDB_WRITE_POOL_SIZE", raising=False)
-    monkeypatch.delenv("AUTO_ONTOLOGY_VDB_WRITE_MAX_OVERFLOW", raising=False)
-    monkeypatch.delenv("AUTO_ONTOLOGY_VDB_WRITE_POOL_TIMEOUT", raising=False)
-    monkeypatch.delenv("AUTO_ONTOLOGY_VDB_WRITE_CONNECT_TIMEOUT", raising=False)
-    created: list[tuple[str, dict[str, Any]]] = []
-
-    def create(url: str, **kwargs: Any) -> _FakeEngine:
-        created.append((url, kwargs))
-        return _FakeEngine()
-
-    monkeypatch.setattr(postgres, "create_engine", create)
-    try:
-        first = postgres._write_engine_for("postgresql://db-a/ontology")
-        same = postgres._write_engine_for("postgresql+psycopg://db-a/ontology")
-        other = postgres._write_engine_for("postgresql://db-b/ontology")
-
-        assert first is same
-        assert first is not other
-        assert [url for url, _ in created] == [
-            "postgresql+psycopg://db-a/ontology",
-            "postgresql+psycopg://db-b/ontology",
-        ]
-        assert created[0][1]["pool_size"] == 5
-        assert created[0][1]["max_overflow"] == 0
-        assert created[0][1]["pool_timeout"] == 30
-        assert created[0][1]["connect_args"] == {"connect_timeout": 3}
-    finally:
-        postgres.dispose_write_engines()
-
-
-def test_dispose_write_engines_disposes_cached_engines(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    created: list[_FakeEngine] = []
-
-    def create(url: str, **kwargs: Any) -> _FakeEngine:
-        engine = _FakeEngine()
-        created.append(engine)
-        return engine
-
-    monkeypatch.setattr(postgres, "create_engine", create)
-    postgres.dispose_write_engines()
-    try:
-        postgres._write_engine_for("postgresql://db-a/ontology")
-        postgres.dispose_write_engines()
-
-        assert all(engine.disposed for engine in created)
-        assert not postgres._WRITE_ENGINES
-    finally:
-        postgres.dispose_write_engines()

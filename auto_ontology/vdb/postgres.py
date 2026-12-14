@@ -13,7 +13,6 @@ Writes are converted to COPY rows; reads still go through
 from __future__ import annotations
 
 import asyncio
-import atexit
 import json
 import logging
 import math
@@ -28,8 +27,6 @@ import psycopg
 from psycopg import sql
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
-from sqlalchemy import create_engine
-from sqlalchemy.engine import Engine
 
 logger = logging.getLogger(__name__)
 
@@ -245,66 +242,6 @@ def _to_async_url(url: str) -> str:
     return url
 
 
-def _to_sync_url(url: str) -> str:
-    """Convert a libpq-style URL to a sync SQLAlchemy psycopg URL."""
-    if "+psycopg" in url:
-        return url
-    if "+asyncpg" in url:
-        return url.replace("+asyncpg", "+psycopg", 1)
-    if url.startswith("postgresql://"):
-        return url.replace("postgresql://", "postgresql+psycopg://", 1)
-    if url.startswith("postgres://"):
-        return url.replace("postgres://", "postgresql+psycopg://", 1)
-    return url
-
-
-_WRITE_ENGINES: dict[str, Engine] = {}
-_WRITE_ENGINES_LOCK = threading.Lock()
-
-
-def _write_engine_for_url(sync_url: str) -> Engine:
-    """A process-wide bounded COPY pool for one normalized database URL."""
-    with _WRITE_ENGINES_LOCK:
-        engine = _WRITE_ENGINES.get(sync_url)
-        if engine is None:
-            engine = create_engine(
-                sync_url,
-                pool_size=int(os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_POOL_SIZE", "5")),
-                max_overflow=int(
-                    os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_MAX_OVERFLOW", "0")
-                ),
-                pool_timeout=int(
-                    os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_POOL_TIMEOUT", "30")
-                ),
-                pool_pre_ping=True,
-                pool_recycle=1800,
-                connect_args={
-                    "connect_timeout": int(
-                        os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_CONNECT_TIMEOUT", "3")
-                    )
-                },
-            )
-            _WRITE_ENGINES[sync_url] = engine
-    return engine
-
-
-def dispose_write_engines() -> None:
-    """Dispose every cached COPY engine and clear the URL cache."""
-    with _WRITE_ENGINES_LOCK:
-        engines = list(_WRITE_ENGINES.values())
-        _WRITE_ENGINES.clear()
-    for engine in engines:
-        engine.dispose()
-
-
-atexit.register(dispose_write_engines)
-
-
-def _write_engine_for(connection_string: str) -> Engine:
-    """The cached write engine for *connection_string*'s target database."""
-    return _write_engine_for_url(_to_sync_url(connection_string))
-
-
 def _instrument_engine(engine: PGEngine) -> None:
     """Time every SQL statement this engine executes.
 
@@ -384,10 +321,8 @@ class PostgresVDB:
     underlying table so it can be used as a filter for bulk deletes and
     similarity searches.
 
-    COPY writes borrow a transaction from a process-wide SQLAlchemy pool
-    dedicated to this store's connection string and use its psycopg driver
-    connection. They do not open a private database connection per write, and
-    the pooled connection is returned when the transaction exits.
+    COPY writes open a short-lived ``psycopg`` connection for each write call.
+    The connection is closed when the write transaction exits.
     """
 
     # Tells upstream ``search_semantic_index`` to build per-query metadata
@@ -665,18 +600,27 @@ class PostgresVDB:
     def _direct_copy(self, rows: list[_CopyRow], batch_size: int) -> None:
         """COPY rows straight into the target table."""
         target = sql.Identifier(self.schema_name, self.collection_name)
-        with _write_engine_for(self.connection_string).begin() as conn:
-            driver_connection = conn.connection.driver_connection
-            with driver_connection.cursor() as cur:
+        with psycopg.connect(
+            self.connection_string,
+            connect_timeout=int(
+                os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_CONNECT_TIMEOUT", "3")
+            ),
+        ) as conn:
+            with conn.cursor() as cur:
                 _copy_rows(cur, target, rows, batch_size)
+            conn.commit()
 
     def _upsert_copy(self, rows: list[_CopyRow], batch_size: int) -> None:
         """COPY rows to a temporary table, then upsert them into the target."""
         target = sql.Identifier(self.schema_name, self.collection_name)
         stage = sql.Identifier(f"_vdb_stage_{uuid.uuid4().hex}")
-        with _write_engine_for(self.connection_string).begin() as conn:
-            driver_connection = conn.connection.driver_connection
-            with driver_connection.cursor() as cur:
+        with psycopg.connect(
+            self.connection_string,
+            connect_timeout=int(
+                os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_CONNECT_TIMEOUT", "3")
+            ),
+        ) as conn:
+            with conn.cursor() as cur:
                 cur.execute(_CREATE_STAGE_SQL.format(stage, target))
                 _copy_rows(cur, stage, rows, batch_size)
                 cur.execute(
@@ -684,6 +628,7 @@ class PostgresVDB:
                         target, _COPY_COLUMNS, _COPY_SELECT_COLUMNS, stage
                     )
                 )
+            conn.commit()
 
     def delete_by_database(self, database_name: str) -> list[str]:
         """Delete all rows whose ``database_name`` column matches ``database_name``.
