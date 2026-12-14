@@ -217,12 +217,39 @@ def test_metadata_methods_return_expected_empty_shapes(
     assert "'base table'" in statements[0]
     assert "IS_NULLABLE" in statements[1]
     assert "AS BIT" in statements[1]
-    assert "INFORMATION_SCHEMA.VIEWS" in statements[2]
+    views_sql = statements[2]
+    assert "FROM sys.views AS v" in views_sql
+    assert "JOIN sys.schemas AS s ON s.schema_id = v.schema_id" in views_sql
+    assert "LEFT JOIN sys.sql_modules AS m ON m.object_id = v.object_id" in views_sql
+    assert "m.definition AS view_definition" in views_sql
+    assert "s.name NOT IN ('INFORMATION_SCHEMA', 'sys')" in views_sql
+    assert "v.is_ms_shipped = 0" in views_sql
     assert "PRIMARY KEY" in statements[3]
     assert "sys.foreign_key_columns" in statements[4]
     assert "parent_column_id" in statements[4]
     assert "referenced_column_id" in statements[4]
     assert "INFORMATION_SCHEMA.KEY_COLUMN_USAGE" not in statements[4]
+
+
+def test_get_views_preserves_long_and_unavailable_definitions(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    definition = "CREATE VIEW dbo.long_view AS SELECT '" + "x" * 5000 + "' AS value"
+    columns = ["table_schema", "table_name", "view_definition"]
+    rows = [("dbo", "long_view", definition), ("dbo", "private_view", None)]
+
+    def connect(_connection_string: str, **_kwargs: Any) -> FakeConnection:
+        return FakeConnection(
+            cursor=FakeCursor(description=[(column,) for column in columns], rows=rows)
+        )
+
+    _mock_pyodbc(monkeypatch, connect)
+    database = MSSQLDatabase("mssql://analyst:secret@db.example.com/sales")
+
+    result = database.get_views()
+
+    assert result.columns.tolist() == columns
+    assert list(result.itertuples(index=False, name=None)) == rows
 
 
 def test_get_fks_discovers_reference_to_standalone_unique_index(

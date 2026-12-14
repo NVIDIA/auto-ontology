@@ -221,15 +221,19 @@ class MSSQLDatabase(SQLDatabase):
         return pd.DataFrame(columns=["end_time", "query_text"])
 
     def get_views(self) -> pd.DataFrame:
-        """Return view definitions that the current login can see."""
+        """Read full view definitions from the catalog, subject to login visibility."""
         return self.execute(
             """
             SELECT
-                TABLE_SCHEMA AS table_schema,
-                TABLE_NAME AS table_name,
-                VIEW_DEFINITION AS view_definition
-            FROM INFORMATION_SCHEMA.VIEWS
-            ORDER BY TABLE_SCHEMA, TABLE_NAME
+                s.name AS table_schema,
+                v.name AS table_name,
+                m.definition AS view_definition
+            FROM sys.views AS v
+            JOIN sys.schemas AS s ON s.schema_id = v.schema_id
+            LEFT JOIN sys.sql_modules AS m ON m.object_id = v.object_id
+            WHERE s.name NOT IN ('INFORMATION_SCHEMA', 'sys')
+              AND v.is_ms_shipped = 0
+            ORDER BY s.name, v.name
             """
         )
 
