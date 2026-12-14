@@ -3397,7 +3397,8 @@
           "id": "<schema:pagila.analytics>",
           "owner_id": null,
           "schema_name": "analytics",
-          "tables_count": 3
+          "tables_count": 3,
+          "tags": []
         },
         {
           "created": "<redacted>",
@@ -3405,7 +3406,8 @@
           "id": "<schema:pagila.public>",
           "owner_id": null,
           "schema_name": "public",
-          "tables_count": 23
+          "tables_count": 23,
+          "tags": []
         }
       ],
       "schemas_count": 2

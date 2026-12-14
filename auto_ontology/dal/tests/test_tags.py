@@ -927,6 +927,7 @@ def test_renaming_the_tag_leaves_its_labels_alone(tagged) -> None:
 
     assert set(tagged.items()) == {
         TARGET_TERM,
+        TARGET_SCHEMA,
         TARGET_TABLE,
         TARGET_COLUMN,
         TARGET_COLUMN_ATTRIBUTE,
