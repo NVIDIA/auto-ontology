@@ -160,20 +160,25 @@ def test_get_connectors_passes_the_filter_to_every_connector(monkeypatch) -> Non
     assert captured["table_filter"].keep("tmp_orders") is False
 
 
-def test_get_connectors_skips_a_connection_it_cannot_build(monkeypatch) -> None:
+def test_get_connectors_skips_a_connection_it_cannot_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """One saved connection this runtime cannot serve must not hide the others."""
     from auto_ontology.connectors import registry
 
-    def fake_build(conn):
+    def fake_build(conn: dict[str, str]) -> str:
         if conn["type"] == "mssql":
             raise ValueError("Unsupported database type: 'mssql'")
         return f"sqlite:///{conn['database']}"
 
     created: list[str] = []
+    state = {"driver_installed": False}
 
-    def fake_create_connector(cs, schemas=None, table_filter=None):
-        if cs.endswith("broken"):
-            raise RuntimeError("driver missing")
+    def fake_create_connector(
+        cs: str, schemas: list[str] | None = None, table_filter: object = None
+    ) -> SimpleNamespace:
+        if cs.endswith("flaky") and not state["driver_installed"]:
+            raise RuntimeError("source unreachable")
         created.append(cs)
         return SimpleNamespace(database_name=cs, close=lambda: None)
 
@@ -183,19 +188,30 @@ def test_get_connectors_skips_a_connection_it_cannot_build(monkeypatch) -> None:
         "auto_ontology.dal.connections.list_connections",
         lambda: [
             {"database": "sales", "type": "mssql"},
-            {"database": "broken", "type": "sqlite"},
+            {"database": "flaky", "type": "sqlite"},
             {"database": "ok", "type": "sqlite"},
         ],
     )
     monkeypatch.setenv("CONNECTION_STRINGS", "sqlite:///from_env")
     monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
 
-    try:
-        loaded = registry.get_connectors()
-        # A partial list is not cached, so the skipped connections are retried.
-        assert registry._connectors is None
-    finally:
-        monkeypatch.setattr(registry, "_connectors", None)
+    first = registry.get_connectors()
+    assert [c.database_name for c in first] == ["sqlite:///ok"]
 
-    assert [c.database_name for c in loaded] == ["sqlite:///ok"]
+    # Within the retry interval nothing is re-attempted and the cached
+    # connector is handed back as is.
+    again = registry.get_connectors()
+    assert again[0] is first[0]
     assert created == ["sqlite:///ok"]
+
+    # Once the interval passes the flaky source is retried and joins the cache;
+    # the healthy connector is kept, not rebuilt. The mssql one still cannot
+    # be built and stays pending.
+    state["driver_installed"] = True
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    healed = registry.get_connectors()
+    assert [c.database_name for c in healed] == ["sqlite:///ok", "sqlite:///flaky"]
+    assert healed[0] is first[0]
+    assert len(registry._pending) == 1

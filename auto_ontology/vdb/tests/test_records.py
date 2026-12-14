@@ -350,7 +350,6 @@ def test_erasing_a_database_needs_no_valid_embedding_setting(vdb: PostgresVDB) -
             schema_name=vdb.schema_name,
             vector_size=bad_size,
         )
-        erasing.prepare_reset()
         assert erasing.delete_by_database("other") == []
         assert _count(vdb) == 1
 

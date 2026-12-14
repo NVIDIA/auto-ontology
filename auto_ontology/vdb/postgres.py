@@ -409,16 +409,6 @@ class PostgresVDB:
         self._get_store()
         return self.collection_name
 
-    def prepare_reset(self) -> None:
-        """Fail before the caller deletes catalog rows if the store is unreachable.
-
-        Erasing vectors needs no embedding model, so this deliberately does not
-        read ``EMBEDDING_DIMENSIONS`` or compare it with the stored column: an
-        unusable embedding setting must not keep a disconnected database's graph
-        and vectors from being removed.
-        """
-        self._table_exists()
-
     # ------------------------------------------------------------------
     # Read / write
     # ------------------------------------------------------------------
