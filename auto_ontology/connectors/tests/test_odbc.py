@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import os
 import sys
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pytest
 from pytest import MonkeyPatch
@@ -582,6 +584,36 @@ def test_live_non_ascii_text_round_trips(live_db: ODBCDatabase) -> None:
 
 
 @_live
+@pytest.mark.parametrize(
+    ("literal", "sql_type", "expected"),
+    [
+        ("12345.6789", "DECIMAL(10,4)", "12345.6789"),
+        ("-0.000001", "NUMERIC(18,6)", "-0.000001"),
+        # More digits than a float64 holds: a float on the way would round it.
+        ("123456789012345678.123456", "DECIMAL(24,6)", "123456789012345678.123456"),
+        ("42", "NUMERIC(5,0)", "42"),
+        ("0.10", "DECIMAL(4,2)", "0.10"),
+    ],
+)
+def test_live_decimal_and_numeric_values_come_back_exact(
+    live_db: ODBCDatabase, literal: str, sql_type: str, expected: str
+) -> None:
+    got = live_db.execute(f"SELECT CAST({literal} AS {sql_type}) AS x").iloc[0, 0]
+    # Never through a float. A scale-0 value may come back as an integer, which
+    # some drivers report NUMERIC(p, 0) as; that is exact too.
+    assert not isinstance(got, (float, np.floating)), type(got)
+    assert Decimal(str(got)) == Decimal(expected)
+
+
+@_live
+def test_live_a_bound_decimal_round_trips_exactly(live_db: ODBCDatabase) -> None:
+    sent = Decimal("1234567890.123456789")
+    got = live_db.execute("SELECT CAST(? AS DECIMAL(19,9)) AS x", [sent]).iloc[0, 0]
+    assert isinstance(got, Decimal), type(got)
+    assert got == sent
+
+
+@_live
 def test_live_connection_is_usable_after_a_failed_statement(
     live_db: ODBCDatabase,
 ) -> None:
@@ -973,6 +1005,8 @@ def test_a_password_without_a_user_is_kept() -> None:
 def test_identifiers_lose_only_trailing_padding() -> None:
     assert _text("Orders   ") == "Orders"  # CHAR-padded catalog column
     assert _text(" Orders") == " Orders"  # a distinct name, kept as is
+    assert _text("Orders\t") == "Orders\t"  # only space padding is removed
+    assert _text("Orders\n ") == "Orders\n"
     assert _text(None) is None
     assert _label("  VARCHAR ") == "VARCHAR"
 
@@ -1102,3 +1136,32 @@ def test_qualify_on_a_schemaless_engine_works_before_any_scan(
     db = ODBCDatabase("odbc://u@/?dsn=MySQL")
     assert db.qualify("shop", "Orders") == '"shop"."Orders"'
     assert db.qualify(None, "Orders") == '"Orders"'
+
+
+# ----------------------------------------------------------------------
+# DECIMAL and NUMERIC reading
+# ----------------------------------------------------------------------
+
+
+def test_decimals_are_read_as_text_by_default(fake: SimpleNamespace) -> None:
+    fake.conn.decimal_mode = "binary"  # pyodbc's own default
+    ODBCDatabase(URL)
+    assert fake.conn.decimal_mode == "text"
+
+
+@pytest.mark.parametrize("mode", ["binary", "locale", "TEXT"])
+def test_decimal_mode_can_be_chosen(fake: SimpleNamespace, mode: str) -> None:
+    fake.conn.decimal_mode = "binary"
+    ODBCDatabase(f"{URL}&decimal_mode={mode}")
+    assert fake.conn.decimal_mode == mode.lower()
+
+
+def test_an_unknown_decimal_mode_is_refused() -> None:
+    with pytest.raises(ValueError, match="decimal_mode"):
+        _parse_connection_string(f"{URL}&decimal_mode=float")
+
+
+def test_a_pyodbc_without_decimal_mode_still_connects(fake: SimpleNamespace) -> None:
+    assert not hasattr(fake.conn, "decimal_mode")
+    ODBCDatabase(URL)  # nothing to set; pyodbc < 5.4 reads decimals as text
+    assert not hasattr(fake.conn, "decimal_mode")

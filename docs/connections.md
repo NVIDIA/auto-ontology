@@ -274,6 +274,7 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 | `metadata_database` | The connection's name for routing. The UI sets it from "Connection Name". |
 | `login_timeout` | Seconds; default 30. |
 | `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. |
+| `decimal_mode` | How DECIMAL and NUMERIC values are read: `text` (default), `binary` or `locale`. See "Decimals are read as text". |
 | anything else | Passed to the driver verbatim as an ODBC attribute (`Server`, `Port`, `Database`, ...). |
 
 Each parameter above may appear only once. In the connection form, the
@@ -445,6 +446,15 @@ skipped, and CI does not install the extra.
   choice, not something the connector can correct.
 - **Statement timeouts** use `SQL_ATTR_QUERY_TIMEOUT` in whole seconds, rounded up,
   and depend on the driver honouring it.
+- **Decimals are read as text.** pyodbc 5.4 and later default to reading DECIMAL and
+  NUMERIC into a `SQL_NUMERIC_STRUCT` (`decimal_mode = 'binary'`). The Virtuoso ODBC
+  driver 08.03.3321 fills that struct with its own internal numeric format, so every
+  value came back as `Decimal('-0')`, with no error, on both unixODBC and iODBC. The
+  connector therefore sets `decimal_mode` to `text`, which every driver supports and
+  which is how pyodbc read decimals before 5.4; values then come back exact, including
+  ones with more digits than a float holds. Bound `Decimal` parameters were not
+  affected. Set `decimal_mode=binary` for a driver known to fill the struct correctly,
+  or `locale` for one that formats numbers with grouping separators.
 - **Read-only is advisory.** `readonly=true` sets `SQL_ATTR_ACCESS_MODE`, which
   drivers may ignore, so the connector does not claim engine-enforced read-only
   (`supports_read_only` is false).

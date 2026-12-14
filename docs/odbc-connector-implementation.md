@@ -63,8 +63,8 @@ DSN-less connection. `_parse_connection_string` enforces:
   outside `ODBC_FILEDSN_DIRS`. It runs in `__init__` before `pyodbc.connect`, and at
   save time from the connections service.
 - **Reserved parameters** (`_RESERVED_PARAMS`) are the connector's own: the three form
-  selectors above, `catalog`, `dialect`, `metadata_database`, `login_timeout`, `readonly`
-  and `autocommit`. Each may appear once: a repeat is refused rather than resolved,
+  selectors above, `catalog`, `dialect`, `metadata_database`, `login_timeout`, `readonly`,
+  `autocommit` and `decimal_mode`. Each may appear once: a repeat is refused rather than resolved,
   so a free-form attribute cannot override the routing name. Every other
   query parameter is passed to the driver verbatim as an ODBC attribute, so per-driver
   keywords (`Server`, `Host`, `Address`, `Database`, …) need no support in the connector.
@@ -91,7 +91,9 @@ textarea) or as an object, and maps the form's `database` to `metadata_database`
 1. Parse the URL and import `pyodbc`.
 2. `pyodbc.connect(...)` with the built connection string and `autocommit`, `readonly`
    and `login_timeout` from the URL. A `pyodbc.Error` passes through `_iodbc_hint`
-   (section 8).
+   (section 8). Then `conn.decimal_mode` is set (default `DEFAULT_DECIMAL_MODE`,
+   `text`): pyodbc's own default, `binary`, silently reads every Virtuoso decimal as
+   `-0`. A pyodbc without the attribute (< 5.4) already reads text.
 3. Read `SQL_DBMS_NAME`, `SQL_DBMS_VER`, `SQL_IDENTIFIER_QUOTE_CHAR` and
    `SQL_CATALOG_NAME_SEPARATOR` with `SQLGetInfo`.
 4. Choose the dialect: the `dialect=` override, else `_dialect_for(dbms_name)` (section 5).

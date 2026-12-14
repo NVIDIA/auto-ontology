@@ -40,6 +40,9 @@ DSN (``FILEDSN=``) and a direct, DSN-less connection (``DRIVER=``).
   ``SQL_DBMS_NAME``. ``metadata_database`` overrides :attr:`database_name`.
   ``login_timeout`` is in seconds. ``readonly=true`` asks the driver for
   ``SQL_ATTR_ACCESS_MODE=READ_ONLY`` -- advisory, since drivers may ignore it.
+* ``decimal_mode`` (``text``, ``binary`` or ``locale``) is pyodbc's
+  ``Connection.decimal_mode``: how DECIMAL and NUMERIC values are read. The
+  default here is ``text``, not pyodbc's ``binary``; see ``DEFAULT_DECIMAL_MODE``.
 
 Driver-manager settings are the driver manager's, not this connector's: it passes
 no encodings, DSN overrides or wide-character options to pyodbc, so a DSN, an
@@ -84,6 +87,16 @@ from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 logger = logging.getLogger(__name__)
 
 DEFAULT_LOGIN_TIMEOUT_S = 30
+
+# How DECIMAL and NUMERIC values are read (pyodbc >= 5.4, ``decimal_mode``).
+# pyodbc's default, ``binary``, has the driver fill a SQL_NUMERIC_STRUCT, and a
+# driver that fills it wrongly turns every value into a wrong number without an
+# error: the Virtuoso ODBC driver 08.03.3321 writes its own internal numeric
+# format there, which pyodbc reads as Decimal('-0') (verified on unixODBC and
+# iODBC). Converting DECIMAL to text is a conversion every driver must support,
+# and is how pyodbc read decimals before 5.4, so it is the default here.
+DEFAULT_DECIMAL_MODE = "text"
+_DECIMAL_MODES = frozenset({"text", "binary", "locale"})
 
 # Dialect used when the DBMS name is not recognised and no ``dialect=`` is
 # given. It must be a sqlglot dialect name: ``test_registry_dialects`` reads it
@@ -173,6 +186,7 @@ _RESERVED_PARAMS = frozenset(
         "login_timeout",
         "readonly",
         "autocommit",
+        "decimal_mode",
     }
 )
 _FORBIDDEN_PARAMS = frozenset({"pwd", "password"})
@@ -397,6 +411,14 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         )
 
     login_timeout = reserved.get("login_timeout")
+    decimal_mode = (
+        reserved.get("decimal_mode", "").strip().lower() or DEFAULT_DECIMAL_MODE
+    )
+    if decimal_mode not in _DECIMAL_MODES:
+        raise ValueError(
+            f"ODBC decimal_mode {decimal_mode!r} is not one of "
+            + ", ".join(sorted(_DECIMAL_MODES))
+        )
     return {
         "dsn": dsn,
         "filedsn": filedsn,
@@ -414,6 +436,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         in ("1", "true", "yes"),
         "autocommit": reserved.get("autocommit", "true").strip().lower()
         not in ("0", "false", "no"),
+        "decimal_mode": decimal_mode,
     }
 
 
@@ -465,10 +488,11 @@ def _text(value: Any) -> Any:
 
     Some drivers (Informix's among them) return owner and table names from
     fixed-width ``CHAR`` catalog columns, padded with trailing blanks; left
-    in, a key's table would not match its table row. Only trailing blanks
-    are removed, so names that differ by leading whitespace stay distinct.
+    in, a key's table would not match its table row. Only trailing spaces,
+    the padding character, are removed: names that differ by leading
+    whitespace, or by trailing tabs or other characters, stay distinct.
     """
-    return value.rstrip() if isinstance(value, str) else value
+    return value.rstrip(" ") if isinstance(value, str) else value
 
 
 def _label(value: Any) -> Any:
@@ -547,6 +571,9 @@ class ODBCDatabase(SQLDatabase):
             if hint is None:
                 raise
             raise ODBCConfigurationError(hint) from exc
+        # A pyodbc older than 5.4 has no decimal_mode and always reads text.
+        if hasattr(self.conn, "decimal_mode"):
+            self.conn.decimal_mode = settings["decimal_mode"]
         self._dbms_name = str(self._getinfo(_SQL_DBMS_NAME) or "")
         self._dbms_version = str(self._getinfo(_SQL_DBMS_VER) or "")
         self._quote = (
