@@ -28,13 +28,22 @@ def _chat(cid: str, *, at: datetime = _QUIET, db: str = "sales") -> AnsweredChat
     return AnsweredChat(f"app:{cid}", db, f"chat {cid}", at)
 
 
-def _row(cid: str, *, at: datetime, db: str = "sales") -> dict[str, Any]:
+def _row(
+    cid: str,
+    *,
+    at: datetime,
+    db: str = "sales",
+    status: str = "ready",
+    turns: int = 1,
+) -> dict[str, Any]:
     return {
         "id": f"row-{cid}",
         "database_name": db,
         "conversation_id": f"app:{cid}",
         "uploaded_at": at,
         "origin": "app",
+        "status": status,
+        "turns": turns,
     }
 
 
@@ -111,6 +120,27 @@ def test_a_chat_remembered_since_its_last_answer_is_not_written_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     world = _World([_chat("c1")], [_row("c1", at=_QUIET + timedelta(seconds=1))])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
+
+
+@pytest.mark.parametrize(
+    ("status", "turns"), [("deleting", 1), ("failed", 0), ("ingesting", 0)]
+)
+def test_a_chat_an_ingest_left_half_done_is_written_again(
+    monkeypatch: pytest.MonkeyPatch, status: str, turns: int
+) -> None:
+    after = _QUIET + timedelta(seconds=1)
+    world = _World([_chat("c1")], [_row("c1", at=after, status=status, turns=turns)])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult(remembered=1)
+
+
+def test_a_failed_build_is_left_for_a_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
+    after = _QUIET + timedelta(seconds=1)
+    world = _World([_chat("c1")], [_row("c1", at=after, status="failed", turns=3)])
     world.install(monkeypatch)
 
     assert _sync() == mod.SyncResult()

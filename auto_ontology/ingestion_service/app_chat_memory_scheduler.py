@@ -26,16 +26,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from auto_ontology.conversations.sources.app import (
     AppChatSource,
     list_answered_chats,
 )
 from auto_ontology.dal import conversation_uploads as uploads_dal
-from auto_ontology.dal.schema import ConversationOrigin
+from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.infra.feature_flags import (
     APP_CHAT_MEMORY_ENABLED_KEY,
     is_flag_enabled,
@@ -53,12 +54,34 @@ SYNC_INTERVAL = timedelta(minutes=10)
 
 _APP = ConversationOrigin.APP.value
 
+_HOLDING = frozenset(
+    {
+        ConversationUploadStatus.INGESTED.value,
+        ConversationUploadStatus.BUILDING.value,
+        ConversationUploadStatus.READY.value,
+    }
+)
+
 
 @dataclass(frozen=True)
 class SyncResult:
     remembered: int = 0
     forgotten: int = 0
     failed: int = 0
+
+
+def _holds_the_turns(row: Mapping[str, Any]) -> bool:
+    """Whether *row* has the chat's turns, so it is only behind on newer answers.
+
+    Not one an ingest left half done -- ``ingesting``, ``deleting``, or
+    ``failed`` without turns -- which nothing else retries. A ``failed`` build
+    keeps its turns and is left for a rebuild or the chat's next answer:
+    retried here, it would repeat minutes of model calls every pass.
+    """
+    status = row["status"]
+    if status == ConversationUploadStatus.FAILED.value:
+        return bool(row["turns"])
+    return status in _HOLDING
 
 
 def _key(database_name: str, conversation_id: str) -> tuple[str, str]:
@@ -83,7 +106,11 @@ def sync_app_chat_memory(
         if chat.last_answer_at > now - idle:
             continue
         row = rows.get(_key(chat.database_name, chat.conversation_id))
-        if row is not None and row["uploaded_at"] >= chat.last_answer_at:
+        if (
+            row is not None
+            and _holds_the_turns(row)
+            and row["uploaded_at"] >= chat.last_answer_at
+        ):
             continue
         # Only a database the catalog still has: the memory is not a reason to
         # bring back one that was removed.
@@ -103,8 +130,9 @@ def sync_app_chat_memory(
             )
             remembered += 1
         except Exception:
-            # Left for the next pass: an ingest that failed leaves no row, and
-            # one refused while the graph builds is still behind the chat.
+            # Left for the next pass: a row an ingest failed to clear does not
+            # hold the turns, and one refused while the graph builds is still
+            # behind the chat.
             logger.warning(
                 "app-chat-memory: could not remember %s in %s",
                 chat.conversation_id,
