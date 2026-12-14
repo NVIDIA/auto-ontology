@@ -228,11 +228,11 @@ compiled; confirm with `check_readiness`. It also appears when a
 **Client shows no tools** — check the client's MCP logs. The server logs to
 stderr.
 
-## Running without a server-side chat model (embedding-only MCP mode)
+## Running without a reasoning model (embedding-only MCP mode)
 
 If you use an external coding agent (such as Claude Code, Codex, or Cursor) to
 do SQL and ontology reasoning directly over MCP, you can run Auto-Ontology with
-only an embedding endpoint configured and no server-side chat model.
+only an embedding endpoint configured and no reasoning model.
 
 In this mode, automated semantic compilation is disabled, so the glossary is
 populated by importing a hand-authored or previously exported ontology YAML
@@ -242,7 +242,7 @@ Catalog ingest alone does not create semantic terms; without either semantic
 compilation or an imported `semantic_layer`, the glossary MCP read tools return
 empty results.
 
-### What works without a chat model
+### What works without a reasoning model
 
 - **Startup & catalog ingest**: database connection, schema extraction, and
   embedding generation.
@@ -260,15 +260,15 @@ empty results.
   `search_terms`, `get_term`, `get_term_columns`, `get_term_sql_attributes`,
   `get_sql_attribute`, `describe_table`, and `check_readiness`. Note that with
   imported terms and a catalog, `check_readiness` can report `ready=true`
-  without checking chat-model availability — that verdict reflects only the
+  without checking reasoning-model availability — that verdict reflects only the
   catalog/glossary/connection checks the signed-in account was permitted to
   perform (any `403` probe lands in `unverified`), not that `ask_question` will
   succeed.
 
-### What requires a server-side chat model
+### What requires a Reasoning Model
 
 - **`ask_question`**: end-to-end server-side question answering and SQL
   synthesis.
 - **Semantic compilation**: LLM-assisted ontology generation and enrichment.
 - **`check_answerable` grading**: question entity extraction and coverage
-  grading rely on a chat model.
+  grading rely on a reasoning model.
