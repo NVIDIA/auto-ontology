@@ -12,16 +12,13 @@ import { pqlAnalyses } from '@/api/pqlAnalyses';
 import { sqlAttributesApi } from '@/api/sqlAttributes';
 import { tagsApi } from '@/api/tags';
 import { termsApi } from '@/api/terms';
-import { Icon, IconName } from '@/common/icons';
-import { Tag } from '@/common/Tag';
-import { Text } from '@/common/Text';
+import { IconName } from '@/common/icons';
 import { SearchObjectType } from '@/enums/search';
 import { TagItemType } from '@/enums/tags';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { ownerQueries } from '@/lib/queries/owners';
 import type { GlobalSearchItem } from '@/types/search';
 import {
-	Card,
 	Activity,
 	ChipsCard,
 	CodeCard,
@@ -126,7 +123,7 @@ export const TermBody = ({ item }: { item: GlobalSearchItem }) => {
 				loading={loading}
 			/>
 			<Activity
-				icon={IconName.Refresh}
+				icon={IconName.LastUsed}
 				title="Last Modified"
 				author={detail?.modified_by_user}
 				date={detail?.modified}
@@ -245,7 +242,7 @@ export const SqlAttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 				loading={attribute.isLoading}
 			/>
 			<Activity
-				icon={IconName.Refresh}
+				icon={IconName.LastUsed}
 				title="Last Modified"
 				author={detail?.modified_by_user}
 				date={detail?.modified}
@@ -516,17 +513,6 @@ export const TagBody = ({ item }: { item: GlobalSearchItem }) => {
 	}));
 	return (
 		<>
-			<Card icon={IconName.Info} title="Information">
-				<div className="flex flex-col gap-2">
-					<span className="inline-flex min-w-0 items-center gap-1 font-semibold">
-						<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-secondary" />
-						<Text>{detail?.name ?? item.name ?? ''}</Text>
-					</span>
-					<span>
-						<Tag label="Tag" outline />
-					</span>
-				</div>
-			</Card>
 			<Activity
 				icon={IconName.User}
 				title="Created by"
@@ -535,7 +521,7 @@ export const TagBody = ({ item }: { item: GlobalSearchItem }) => {
 				loading={tag.isLoading}
 			/>
 			<Activity
-				icon={IconName.Refresh}
+				icon={IconName.LastUsed}
 				title="Last Modified"
 				author={detail?.modified_by_user}
 				date={detail?.modified}
