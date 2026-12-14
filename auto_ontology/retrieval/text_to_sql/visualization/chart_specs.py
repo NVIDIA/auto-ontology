@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime
 from typing import Any
 
@@ -26,6 +27,11 @@ RANKING_TYPES = frozenset({"hbar", "delta"})
 # Types whose x axis is a sequence. Dropping rows out of the middle would draw a
 # line between points that are not adjacent, so these keep a contiguous window.
 ORDERED_TYPES = frozenset({"line", "area"})
+# Year-first period text whose sort order is time order: ISO 8601 dates and
+# timestamps (2025-01, 2025-01-31T09:00:00), and quarters and weeks (2025-Q1, 2025-W05).
+_ISO_DATE_TEXT = re.compile(
+    r"\d{4}(-(\d{2}(-\d{2})?|Q[1-4]|W\d{2}))?([ T][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?"
+)
 
 
 def _to_cell(value: Any) -> str | int | float | None:
@@ -145,6 +151,20 @@ def _is_constant(data: list[dict[str, Any]], key: str) -> bool:
     return len(values) > 1 and len(set(values)) == 1
 
 
+def _sorts_into_sequence(values: list[Any]) -> bool:
+    """True when sorting ``values`` puts them in the order of the axis they label.
+
+    Numbers, dates and ISO 8601 text do. Display labels do not: "Apr" sorts
+    before "Jan", and "Q1 2026" before "Q4 2025". For those the SQL's ORDER BY is
+    the only sequence there is.
+    """
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+        return True
+    if all(isinstance(v, date) for v in values):
+        return True
+    return all(isinstance(v, str) and _ISO_DATE_TEXT.fullmatch(v) for v in values)
+
+
 def _aggregate(
     df: pd.DataFrame,
     x_col: str,
@@ -167,14 +187,12 @@ def _aggregate(
         logger.info("aggregate: %r holds no numeric measure — skip", y_col)
         return [], []
     work[y_col] = y_numeric
+    ordered = ordered and _sorts_into_sequence(work[x_col].tolist())
 
     if hue_col:
         x_order = list(dict.fromkeys(work[x_col].tolist()))
         if ordered:
-            try:
-                x_order = sorted(x_order)
-            except TypeError:
-                pass  # mixed types (e.g. ints and strings): keep first-seen order
+            x_order = sorted(x_order)
         pivot = (
             work.groupby([x_col, hue_col], dropna=False, sort=ordered)[y_col]
             .sum()
