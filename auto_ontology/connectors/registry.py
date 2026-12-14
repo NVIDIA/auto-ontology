@@ -9,7 +9,8 @@ from __future__ import annotations
 import logging
 import os
 import re
-from typing import Any, Mapping
+import time
+from typing import Any, Callable, Mapping
 from urllib.parse import unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
@@ -65,7 +66,17 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "bigquery": BigQueryDatabase,
 }
 
+_Spec = tuple[str, "list[str] | None", TableFilter]
+
 _connectors: list[SQLDatabase] | None = None
+
+#: Connections that could not be loaded, each a callable yielding its
+#: ``(connection_string, schemas, table_filter)`` spec. They are retried, and the
+#: ones that load join ``_connectors``, so the healthy connectors are cached
+#: (and closed on invalidation) like any other.
+_pending: list[Callable[[], _Spec]] = []
+_retry_after: float = 0.0
+_RETRY_INTERVAL_S = 30.0
 
 
 def parse_connection_strings(raw: str) -> list[str]:
@@ -162,7 +173,9 @@ def _table_filter(connection: dict) -> TableFilter:
 
 def invalidate_connectors_cache() -> None:
     """Drop cached connectors so the next :func:`get_connectors` reloads."""
-    global _connectors
+    global _connectors, _pending, _retry_after
+    _pending = []
+    _retry_after = 0.0
     if _connectors is not None:
         for connector in _connectors:
             try:
@@ -297,6 +310,39 @@ def get_connectors_for_subject_token(
     return loaded
 
 
+def _load_connector(source: Callable[[], _Spec], loaded: list[SQLDatabase]) -> bool:
+    """Build one connector from *source* and append it to *loaded*.
+
+    ``False`` when the connection cannot be loaded: it is logged and skipped so
+    the remaining connections still load.
+    """
+    try:
+        cs, schemas, table_filter = source()
+    except Exception:
+        logger.exception("Skipping a connection: cannot build its connection string")
+        return False
+    try:
+        connector = create_connector(cs, schemas=schemas, table_filter=table_filter)
+    except Exception:
+        # create_connector already logged the failure with the connection
+        # string redacted.
+        logger.error(
+            "Skipping connection %s: its connector could not be created",
+            redact_connection_string(cs),
+        )
+        return False
+    database_name = connector.database_name
+    if any(other.database_name == database_name for other in loaded):
+        logger.warning(
+            "Duplicate connector database_name %r — NeMo routes SQL by "
+            "database_name, so only one connector per name can be used. "
+            "Set metadata_database on the connection string to disambiguate.",
+            database_name,
+        )
+    loaded.append(connector)
+    return True
+
+
 def get_connectors() -> list[SQLDatabase]:
     """Return cached connectors for all configured connections.
 
@@ -306,60 +352,46 @@ def get_connectors() -> list[SQLDatabase]:
     Each connector's ``database_name`` must therefore be unique across the
     returned list — use ``metadata_database`` on Snowflake URLs (or distinct
     physical databases) when wiring multiple connections.
+
+    A connection that cannot be loaded is skipped rather than failing the rest:
+    a saved connection can name a type this runtime cannot serve (an older image
+    without its driver, a missing trust setting), and the catalog is shared
+    across runtimes. Skipped connections are retried every
+    ``_RETRY_INTERVAL_S`` seconds and join the cache once they load.
     """
-    global _connectors
+    global _connectors, _pending, _retry_after
     if _connectors is None:
         from auto_ontology.dal.connections import list_connections
 
-        # Each spec is (connection_string, schema_allowlist, table_filter). The
-        # schema filter is honoured only during ingestion introspection
+        # Each source yields (connection_string, schema_allowlist, table_filter).
+        # The schema filter is honoured only during ingestion introspection
         # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Fabric, and Oracle); it is
         # inert for retrieval, which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
-        #
-        # One connection that cannot be built must not take the others with it:
-        # a saved connection can name a type this runtime cannot serve (an older
-        # image without its driver, a missing trust setting), and the catalog is
-        # shared across runtimes. Such a connection is skipped and logged.
-        specs: list[tuple[str, list[str] | None, TableFilter]] = []
-        catalog_connections = 0
-        # A skipped connection may be a transient failure (the source was briefly
-        # unreachable), so a partial list is returned but not cached: the next
-        # call retries the ones that were left out.
-        incomplete = False
+        sources: list[Callable[[], _Spec]] = []
         try:
-            for conn in list_connections():
-                catalog_connections += 1
-                try:
-                    specs.append(
-                        (
-                            build_connection_string(conn),
-                            schema_filter(conn),
-                            _table_filter(conn),
-                        )
-                    )
-                except Exception:
-                    incomplete = True
-                    logger.exception(
-                        "Skipping catalog connection %r (type %r): cannot build "
-                        "its connection string",
-                        conn.get("database"),
-                        conn.get("type"),
-                    )
+            sources = [
+                lambda conn=conn: (
+                    build_connection_string(conn),
+                    schema_filter(conn),
+                    _table_filter(conn),
+                )
+                for conn in list_connections()
+            ]
         except Exception:
             logger.exception("Failed to load connection strings from the catalog")
         # The environment is a fallback for an empty or unreadable catalog only.
-        # When the catalog has connections and every one failed, mixing in the
-        # environment would answer for connections nobody configured here.
-        if not specs and not catalog_connections:
+        # When the catalog has connections and every one fails to load, mixing in
+        # the environment would answer for connections nobody configured here.
+        if not sources:
             # CONNECTION_STRINGS carries no connection dict, so an env-configured
             # connection cannot express a table filter.
             raw = os.environ.get("CONNECTION_STRINGS", "")
-            specs = [
-                (connection_string, None, TableFilter())
-                for connection_string in parse_connection_strings(raw)
+            sources = [
+                lambda cs=cs: (cs, None, TableFilter())
+                for cs in parse_connection_strings(raw)
             ]
-        if not specs:
+        if not sources:
             logger.warning(
                 "No connections configured. Add CONNECTION_STRINGS to your .env "
                 "or create a connection in Settings → Connections."
@@ -367,32 +399,12 @@ def get_connectors() -> list[SQLDatabase]:
             return []
 
         loaded: list[SQLDatabase] = []
-        seen_database_names: set[str] = set()
-        for cs, schemas, table_filter in specs:
-            try:
-                connector = create_connector(
-                    cs, schemas=schemas, table_filter=table_filter
-                )
-            except Exception:
-                incomplete = True
-                # create_connector already logged the failure with the
-                # connection string redacted; keep the remaining connections.
-                logger.error(
-                    "Skipping connection %s: its connector could not be created",
-                    redact_connection_string(cs),
-                )
-                continue
-            database_name = connector.database_name
-            if database_name in seen_database_names:
-                logger.warning(
-                    "Duplicate connector database_name %r — NeMo routes SQL by "
-                    "database_name, so only one connector per name can be used. "
-                    "Set metadata_database on the connection string to disambiguate.",
-                    database_name,
-                )
-            seen_database_names.add(database_name)
-            loaded.append(connector)
-        if incomplete:
-            return loaded
+        _pending = [source for source in sources if not _load_connector(source, loaded)]
+        _retry_after = time.monotonic() + _RETRY_INTERVAL_S
         _connectors = loaded
+    elif _pending and time.monotonic() >= _retry_after:
+        _pending = [
+            source for source in _pending if not _load_connector(source, _connectors)
+        ]
+        _retry_after = time.monotonic() + _RETRY_INTERVAL_S
     return list(_connectors)

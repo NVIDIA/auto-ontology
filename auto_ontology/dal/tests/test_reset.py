@@ -82,9 +82,6 @@ class _StubVdb:
         self.deleted_all = 0
         self.deleted_databases: list[str] = []
 
-    def prepare_reset(self) -> None:
-        pass
-
     def delete_all(self) -> int:
         self.deleted_all += 1
         return 7
@@ -378,21 +375,22 @@ def test_the_semantic_reset_leaves_the_catalog_standing(world) -> None:
     assert _exists(s.catalog_column, shop.column)
 
 
-@pytest.mark.parametrize("scoped", [False, True])
-def test_invalid_embedding_dimensions_preserve_semantic_rows(
-    world, scoped: bool, monkeypatch: pytest.MonkeyPatch
+def test_an_invalid_embedding_setting_does_not_block_a_scoped_reset(
+    world, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Erasing vectors needs no embedding model, so the setting is not consulted.
+
+    Scoped only: the unscoped form would empty the real semantic collection.
+    """
     _, make = world
     shop = make("shop")
     term = shop.term("Order")
     monkeypatch.setattr(r, "get_semantic_vdb", get_semantic_vdb)
     monkeypatch.setenv("EMBEDDING_DIMENSIONS", "")
 
-    # If the guard regresses, keep the unscoped case from changing the fixture.
-    with _rolled_back():
-        with pytest.raises(ValueError, match="EMBEDDING_DIMENSIONS"):
-            r.delete_semantic_layer(shop.name if scoped else None)
-        assert _exists(s.term, term)
+    r.delete_semantic_layer(shop.name)
+
+    assert not _exists(s.term, term)
 
 
 def test_delete_all_data_removes_the_semantic_rows_too(world) -> None:
