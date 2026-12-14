@@ -213,25 +213,50 @@ def test_blank_texts_are_not_sent(endpoint) -> None:
     assert json.loads(seen[0].content)["input"] == ["a", "b"]
 
 
-def test_a_media_data_uri_is_sent_as_text(endpoint) -> None:
-    # The hosted embedder parses these as inline images and 422s; seaborn, sphinx
-    # and yt-dlp sources contain them.
+def test_an_inline_image_in_the_text_is_sent_as_text(endpoint: Endpoint) -> None:
+    """Two would make a multimodal endpoint reject the whole batch as images."""
     seen = endpoint(_ok)
-    texts = [
-        'src="data:image/png;base64," + png',
-        "url('data:image/svg+xml;charset=utf-8,<svg/>')",
-        'uses a "DATA:image/png;base64"',
-        "data:text/plain",
-    ]
+    code = (
+        'return {"a": f"data:image/png;base64,{x}", "b": f"DATA:image/jpeg;base64,{y}"}'
+    )
 
-    embed_texts(texts, _params(), "passage")
+    embed_texts([code, "data: plain"], _params(), "passage")
 
-    assert json.loads(seen[0].content)["input"] == [
-        'src="data: image/png;base64," + png',
-        "url('data: image/svg+xml;charset=utf-8,<svg/>')",
-        'uses a "DATA: image/png;base64"',
-        "data:text/plain",
-    ]
+    sent = json.loads(seen[0].content)["input"]
+    assert sent[0] == code.replace("data:image", "data: image").replace(
+        "DATA:image", "data: image"
+    )
+    assert sent[1] == "data: plain"
+
+
+def test_an_inline_image_is_dropped_and_the_words_around_it_kept(
+    endpoint: Endpoint,
+) -> None:
+    """Embedded as text, its base64 would push the question past truncation."""
+    seen = endpoint(_ok)
+    turn = f"See ![chart](data:image/png;base64,{'iVBORw0KGgo' * 2000}==) why so low?"
+
+    embed_texts([turn], _params(), "passage")
+
+    assert json.loads(seen[0].content)["input"] == ["See ![chart]([image]) why so low?"]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "data:image/png;charset=utf-8;base64,",
+        "data:image/svg+xml;name=chart.svg;charset=utf-8;base64,",
+    ],
+)
+def test_an_inline_image_with_mime_parameters_is_dropped(
+    endpoint: Endpoint, prefix: str
+) -> None:
+    seen = endpoint(_ok)
+    turn = f"See ![chart]({prefix}{'iVBORw0KGgo' * 2000}==) why so low?"
+
+    embed_texts([turn], _params(), "passage")
+
+    assert json.loads(seen[0].content)["input"] == ["See ![chart]([image]) why so low?"]
 
 
 def test_nothing_to_send_makes_no_request(endpoint) -> None:

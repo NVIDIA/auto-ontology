@@ -185,11 +185,28 @@ def _text_prefix(model_name: str, input_type: InputType) -> str:
     return ""
 
 
-# The hosted embedder is multimodal: it parses a media data URI anywhere in a text
-# input ("data:image/png;base64,...", "data:image/svg+xml;charset=utf-8,<svg...")
-# as an inline image and rejects the request with 422 (seaborn, sphinx and yt-dlp
-# sources contain them). A space after "data:" keeps the text and stops that.
-_MEDIA_DATA_URI = re.compile(r"data:(?=(?:image|audio|video)/)", re.IGNORECASE)
+#: The start of an inline image. A multimodal endpoint reads one anywhere in a
+#: text as an attached image, whatever ``modality`` says, and rejects the whole
+#: request for a text that has two -- code that builds a data URI is enough.
+#: Every text embedded here is rewritten, not just conversation turns, so a
+#: stored vector is of the rewritten text and a query must be embedded here too.
+#: Not anchored to a word start: the endpoint finds the prefix inside a word as
+#: well (``metadata:image/...``), and breaking it there costs one space.
+_INLINE_IMAGE = re.compile(r"data:(?=image/)", re.IGNORECASE)
+
+#: A whole inline image: its base64 would fill the input as text, and
+#: ``truncate="END"`` would cut the words after it -- often the question. Any
+#: MIME parameters may come before ``;base64``, as in
+#: ``data:image/png;charset=utf-8;base64,``.
+_IMAGE_PAYLOAD = re.compile(
+    r"data:image/[\w.+-]+(?:;[\w.+-]+=[^;,\s]*)*;base64,[A-Za-z0-9+/]{64,}={0,2}",
+    re.IGNORECASE,
+)
+
+
+def _no_inline_images(text: str) -> str:
+    """*text* with every inline image dropped and every inline-image prefix broken."""
+    return _INLINE_IMAGE.sub("data: ", _IMAGE_PAYLOAD.sub("[image]", text))
 
 
 def embed_texts(
@@ -209,10 +226,7 @@ def embed_texts(
     ingest-sized ``params.request_timeout_s`` and ``_REQUEST_RETRIES``; a caller
     with its own retry loop passes ``retries=0`` so the two do not multiply.
     """
-    stripped = [
-        _MEDIA_DATA_URI.sub(r"\g<0> ", text.strip()) if isinstance(text, str) else ""
-        for text in texts
-    ]
+    stripped = [text.strip() if isinstance(text, str) else "" for text in texts]
     to_send = [i for i, text in enumerate(stripped) if text]
     vectors: list[list[float] | None] = [None] * len(texts)
     if not to_send:
@@ -227,7 +241,7 @@ def embed_texts(
     def _embed_batch(indices: tuple[int, ...]) -> None:
         response = client.embeddings.create(
             model=params.model_name,
-            input=[prefix + stripped[i] for i in indices],
+            input=[prefix + _no_inline_images(stripped[i]) for i in indices],
             encoding_format="float",
             extra_body={
                 "input_type": input_type,

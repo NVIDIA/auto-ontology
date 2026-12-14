@@ -5,8 +5,7 @@
 import type { ReactNode } from 'react';
 import { Icon, type IconName } from '@/common/icons';
 
-const ROW_CLASS =
-	'rounded-lg border border-[#e9eaea] bg-white px-4 py-3 dark:border-[#2e2e33] dark:bg-[#18181b]';
+const ROW_CLASS = 'rounded-lg border border-divider bg-surface-default px-4 py-3  ';
 
 /** A row that can be edited while the page is in edit mode: the text-edit ground and a dotted line. */
 const EDIT_FIELD_CLASS = 'settings-edit-field';

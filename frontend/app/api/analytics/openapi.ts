@@ -21,6 +21,7 @@ export const analyticsRow = z.object({
 		id: z.string(),
 		name: z.string(),
 		email: z.string(),
+		image: z.string().nullable().describe("The account's photo, if one is set."),
 		role: z.string().describe('`admin` or `viewer`; `viewer` when the column is null.'),
 	}),
 });
