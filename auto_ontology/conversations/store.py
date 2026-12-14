@@ -14,8 +14,8 @@ come from.
 **``database_name`` of ``None`` reads every memory.** Transcript ids are only
 unique within one memory -- two uploads of ``notes.json`` under different
 scopes are both ``notes`` -- so a read across memories names each transcript
-:func:`transcript_id` style, ``<memory>/<conversation_id>``, and takes spans
-in the same form. Everything keyed by ``(conversation_id, turn_index)`` then
+:func:`transcript_id` style, ``<memory>/<conversation_id>`` with the memory's
+name escaped, and takes spans in the same form. Everything keyed by ``(conversation_id, turn_index)`` then
 stays unique without learning about memories at all.
 """
 
@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, and_, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, false, func, or_, select
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
@@ -33,6 +33,8 @@ __all__ = [
     "MEMORY_SEPARATOR",
     "fetch_turns",
     "in_memory",
+    "matches_transcript",
+    "split_transcript_id",
     "transcript_column",
     "transcript_id",
     "turn_anchors",
@@ -42,10 +44,26 @@ __all__ = [
 #: Between a memory's name and a transcript id, in a read across memories.
 MEMORY_SEPARATOR = "/"
 
+# Escaped in the memory's name, so the first separator in a qualified id is
+# always the one between the two parts; "%" first, or "%2F" would not round-trip.
+_ESCAPES = (("%", "%25"), (MEMORY_SEPARATOR, "%2F"))
+
 
 def transcript_id(database_name: str, conversation_id: str) -> str:
     """How a read across every memory names *conversation_id* of *database_name*."""
+    for raw, escaped in _ESCAPES:
+        database_name = database_name.replace(raw, escaped)
     return f"{database_name}{MEMORY_SEPARATOR}{conversation_id}"
+
+
+def split_transcript_id(qualified: str) -> tuple[str, str] | None:
+    """``(database_name, conversation_id)`` of a :func:`transcript_id`, if it is one."""
+    database_name, separator, conversation_id = qualified.partition(MEMORY_SEPARATOR)
+    if not separator:
+        return None
+    for raw, escaped in reversed(_ESCAPES):
+        database_name = database_name.replace(escaped, raw)
+    return database_name, conversation_id
 
 
 def transcript_column(
@@ -59,7 +77,26 @@ def transcript_column(
     """
     if database_name is not None:
         return conversation_id
-    return s.catalog_database.c.name + MEMORY_SEPARATOR + conversation_id
+    name: ColumnElement[Any] = s.catalog_database.c.name
+    for raw, escaped in _ESCAPES:
+        name = func.replace(name, raw, escaped)
+    return name + MEMORY_SEPARATOR + conversation_id
+
+
+def matches_transcript(
+    database_name: str | None, conversation_id: ColumnElement[Any], named: str
+) -> ColumnElement[bool]:
+    """Whether a row is the transcript *named* as :func:`transcript_column` names it.
+
+    Matched on the stored columns rather than the qualified expression, which
+    no index covers. The query must join ``catalog_database``.
+    """
+    if database_name is not None:
+        return conversation_id == named
+    parts = split_transcript_id(named)
+    if parts is None:
+        return false()
+    return and_(s.catalog_database.c.name == parts[0], conversation_id == parts[1])
 
 
 def in_memory(query: Select[Any], database_name: str | None) -> Select[Any]:
@@ -121,7 +158,11 @@ def fetch_turns(
             or_(
                 *[
                     and_(
-                        transcript == conversation_id,
+                        matches_transcript(
+                            database_name,
+                            s.conversation.c.conversation_id,
+                            conversation_id,
+                        ),
                         s.conversation.c.turn_index >= low,
                         s.conversation.c.turn_index <= high,
                     )

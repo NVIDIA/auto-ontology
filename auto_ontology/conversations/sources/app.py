@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -62,33 +62,43 @@ def turns_from_app_messages(
     """Pair one chat's stored messages into the turns *database_name* answered.
 
     *rows* are ``messages`` rows in the order they were written. A question is
-    paired with the first answer after it; a newer question before any answer
+    paired with the answers after it; a newer question before any answer
     replaces it, since the first was cancelled or failed and has nothing to
-    pair with. Turns are numbered in the order kept, so ``index`` runs from 0
-    without gaps across this database's turns even when the chat visited
-    others in between.
+    pair with. Every answer *database_name* gave to one question is one turn,
+    the later ones appended to the first: a second answer is still an answer
+    to that question, and one from another database must not take the
+    question with it. A question with no text is not a turn. Turns are
+    numbered in the order kept, so ``index`` runs from 0 without gaps across
+    this database's turns even when the chat visited others in between.
     """
     turns: list[Turn] = []
     pending: Mapping[str, Any] | None = None
+    answered = False
     for row in rows:
         role = row.get("role")
         if role == "user":
-            pending = row
+            pending, answered = row, False
             continue
-        target_db = row.get("target_db")
-        if role != "assistant" or pending is None or not target_db:
+        if role != "assistant" or pending is None:
             continue
-        question, pending = pending, None
-        if target_db != database_name:
+        if row.get("target_db") != database_name:
+            continue
+        question = str(pending.get("content") or "").strip()
+        if not question:
+            continue
+        if answered:
+            last = turns[-1]
+            turns[-1] = replace(last, answer=f"{last.answer}\n\n{_answer_text(row)}")
             continue
         turns.append(
             Turn(
-                question=str(question.get("content") or "").strip(),
+                question=question,
                 answer=_answer_text(row),
                 index=len(turns),
-                time_anchor=_date_of(question.get("created_at")),
+                time_anchor=_date_of(pending.get("created_at")),
             )
         )
+        answered = True
     return turns
 
 
@@ -134,7 +144,6 @@ class AnsweredChat:
 
     conversation_id: str
     database_name: str
-    title: str
     last_answer_at: datetime
 
 
@@ -145,12 +154,10 @@ def list_answered_chats() -> list[AnsweredChat]:
     """
     rows = _read(
         f"""
-        SELECT m.conversation_id, m.target_db, c.title,
-               MAX(m.created_at) AS last_answer_at
+        SELECT m.conversation_id, m.target_db, MAX(m.created_at) AS last_answer_at
         FROM {FRONTEND_SCHEMA}.messages m
-        JOIN {FRONTEND_SCHEMA}.conversations c ON c.id = m.conversation_id
         WHERE m.role = 'assistant' AND m.target_db IS NOT NULL
-        GROUP BY m.conversation_id, m.target_db, c.title
+        GROUP BY m.conversation_id, m.target_db
         """,
         (),
     )
@@ -159,7 +166,6 @@ def list_answered_chats() -> list[AnsweredChat]:
             AnsweredChat(
                 conversation_id=f"{APP_PREFIX}{row['conversation_id']}",
                 database_name=str(row["target_db"]),
-                title=str(row["title"] or ""),
                 last_answer_at=row["last_answer_at"],
             )
             for row in rows

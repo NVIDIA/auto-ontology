@@ -144,9 +144,13 @@ def _read_env_flag(name: str) -> bool | None:
 # until an admin turns the toggle on.
 PII_DETECTION_ENABLED_KEY = "pii_detection_enabled"
 
-# Whether the chat agent searches conversation memory -- the chosen database's,
-# or every database's when none is chosen -- and memory builds check their
-# edges against the turns they came from.
+# Whether conversation graph building checks its edges back against the turns
+# they came from. Opt-in by its registry default: it is extra model calls on
+# every build, and an instance that has never chosen pays for nothing it did
+# not ask for.
+CONVERSATION_VERIFY_ENABLED_KEY = "conversation_verify_enabled"
+
+# Whether the chat agent searches conversation memory.
 CONVERSATION_ENABLED_KEY = "conversation_enabled"
 
 # Whether app chats become conversation memory for the database that answered them.

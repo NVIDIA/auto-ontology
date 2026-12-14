@@ -318,9 +318,10 @@ def _set_cutoff(
         )
     if ctx.recorded_cutoff == cutoff:
         return ctx.cutoff_admits_nothing or None
-    if not ctx.recorded_anchors:
+    if not ctx.recorded_dates_read and not ctx.recorded_anchors:
         ctx.recorded_anchors = turn_anchors(ctx.database_name)
         ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
+    ctx.recorded_dates_read = True
     # Kept even when it holds nothing; only then may a restated date replace
     # it, which is how a misread year is corrected.
     ctx.recorded_cutoff = cutoff

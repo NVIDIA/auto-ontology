@@ -1165,6 +1165,24 @@ def test_the_memory_s_dates_are_read_once_under_a_cutoff(
     assert reads == ["shop"]
 
 
+def test_a_memory_with_no_dates_is_read_once_too(
+    limited: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, FakeHits())
+    reads: list[str] = []
+
+    def anchors(database_name: str) -> dict:
+        reads.append(database_name)
+        return {}
+
+    monkeypatch.setattr(conv_module, "turn_anchors", anchors)
+
+    conversation(limited, "reservations")
+    conversation(limited, "hotel")
+
+    assert reads == ["shop"]
+
+
 def _note_search(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
     _found(
         monkeypatch,

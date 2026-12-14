@@ -12,7 +12,11 @@ from typing import Any
 
 from sqlalchemy import and_, delete, insert, or_, select
 
-from auto_ontology.conversations.store import in_memory, transcript_column
+from auto_ontology.conversations.store import (
+    in_memory,
+    matches_transcript,
+    transcript_column,
+)
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 
@@ -91,7 +95,11 @@ def fetch_nodes(
         database_name,
     )
     if conversation_id is not None:
-        query = query.where(transcript == conversation_id)
+        query = query.where(
+            matches_transcript(
+                database_name, s.conversation_node.c.conversation_id, conversation_id
+            )
+        )
     if ids is not None:
         if not ids:
             return []

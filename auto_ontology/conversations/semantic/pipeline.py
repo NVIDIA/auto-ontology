@@ -220,7 +220,7 @@ def populate_conversation_graph(
     user-assistant turn. The default packs several turns together, which on a
     BEAM transcript came out as one to four of them -- the turns are long.
 
-    *check_against_turns* defaults to the ``conversation_enabled`` feature flag, and
+    *check_against_turns* defaults to the ``conversation_verify_enabled`` feature flag, and
     an explicit ``True`` or ``False`` overrides it. That way an instance can
     turn the check on without a code change, while a caller measuring a graph
     pins what it wants and is unaffected by a row someone else toggled.
@@ -257,11 +257,11 @@ def populate_conversation_graph(
     started = time.monotonic()
     if check_against_turns is None:
         from auto_ontology.infra.feature_flags import (
-            CONVERSATION_ENABLED_KEY,
+            CONVERSATION_VERIFY_ENABLED_KEY,
             is_flag_enabled,
         )
 
-        check_against_turns = is_flag_enabled(CONVERSATION_ENABLED_KEY)
+        check_against_turns = is_flag_enabled(CONVERSATION_VERIFY_ENABLED_KEY)
         logger.info(
             "Verification is %s by configuration.",
             "on" if check_against_turns else "off",

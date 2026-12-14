@@ -129,12 +129,20 @@
       "description": "Predictive questions via KumoRFM."
     },
     {
+      "key": "conversation_verify_enabled",
+      "name": "Fact-check Conversation Memory",
+      "group": "Retrieval",
+      "category": "Conversations - population",
+      "default": false,
+      "description": "Checks each fact in conversation memory against the turns it came from and drops the ones they contradict. Applies to uploads and app chats; builds take longer."
+    },
+    {
       "key": "conversation_enabled",
       "name": "Conversation Memory",
       "group": "Retrieval",
       "category": "Conversations - Retrieval",
       "default": false,
-      "description": "Lets the chat agent answer from conversation memory: the selected database's, or every database's when none is selected, including other users' remembered chats. Memory builds also fact-check each fact against its turns, which makes them slower."
+      "description": "Lets the chat agent answer from conversation memory, including what other users said in remembered app chats."
     },
     {
       "key": "app_conversation_enabled",

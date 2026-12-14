@@ -25,7 +25,7 @@ _QUIET = _NOW - mod.IDLE - timedelta(minutes=1)
 
 
 def _chat(cid: str, *, at: datetime = _QUIET, db: str = "sales") -> AnsweredChat:
-    return AnsweredChat(f"app:{cid}", db, f"chat {cid}", at)
+    return AnsweredChat(f"app:{cid}", db, at)
 
 
 def _row(
@@ -55,16 +55,19 @@ class _World:
         *,
         catalog: tuple[str, ...] = ("Sales",),
         failing: tuple[str, ...] = (),
+        busy: tuple[str, ...] = (),
     ) -> None:
         self.chats = chats
         self.rows = list(rows)
         self.catalog = catalog
         self.failing = failing
+        self.busy = busy
+        self.chats_read = 0
         self.remembered: list[tuple[str, str, str, int]] = []
         self.forgotten: list[str] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(mod, "list_answered_chats", lambda: self.chats)
+        monkeypatch.setattr(mod, "list_answered_chats", self.list_chats)
         monkeypatch.setattr(mod.uploads_dal, "list_uploads", lambda: self.rows)
         monkeypatch.setattr(mod.uploads_dal, "find_database_name", self.find)
         monkeypatch.setattr(
@@ -75,6 +78,10 @@ class _World:
             mod.uploads_service, "delete_conversation_upload", self.forget
         )
 
+    def list_chats(self) -> list[AnsweredChat]:
+        self.chats_read += 1
+        return self.chats
+
     def find(self, name: str) -> str | None:
         return next((db for db in self.catalog if db.lower() == name.lower()), None)
 
@@ -84,6 +91,8 @@ class _World:
     def remember(self, turns: list[Turn], **kw: Any) -> dict[str, Any]:
         if kw["transcript"] in self.failing:
             raise RuntimeError("embedding endpoint down")
+        if kw["transcript"] in self.busy:
+            raise mod.uploads_service.UploadInProgressError("Sales", kw["transcript"])
         assert kw["origin"] == "app"
         self.remembered.append((kw["scope"], kw["transcript"], kw["label"], len(turns)))
         return {}
@@ -92,8 +101,8 @@ class _World:
         self.forgotten.append(upload_id)
 
 
-def _sync() -> mod.SyncResult:
-    return mod.sync_app_chat_memory(now=_NOW)
+def _sync(*, remember: bool = True) -> mod.SyncResult:
+    return mod.sync_app_chat_memory(now=_NOW, remember=remember)
 
 
 def test_a_quiet_chat_is_remembered_under_the_catalog_name(
@@ -103,7 +112,17 @@ def test_a_quiet_chat_is_remembered_under_the_catalog_name(
     world.install(monkeypatch)
 
     assert _sync() == mod.SyncResult(remembered=1)
-    assert world.remembered == [("Sales", "app:c1", "chat c1", 1)]
+    # Named by its id, never its title: the title is usually the first question.
+    assert world.remembered == [("Sales", "app:c1", "App chat c1", 1)]
+
+
+def test_a_chat_whose_memory_is_busy_waits_without_failing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("c1")], busy=("app:c1",))
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
 
 
 def test_a_chat_still_going_is_left_until_it_is_quiet(
@@ -190,13 +209,41 @@ def test_a_chat_that_fails_does_not_stop_the_others(
     assert [entry[1] for entry in world.remembered] == ["app:c2"]
 
 
-def test_nothing_runs_while_the_flag_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_with_the_flag_off_a_deleted_chat_is_still_forgotten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("kept")], [_row("gone", at=_QUIET)])
+    world.install(monkeypatch)
+
+    assert _sync(remember=False) == mod.SyncResult(forgotten=1)
+    assert world.forgotten == ["row-gone"]
+    assert world.remembered == []
+
+
+def test_with_the_flag_off_and_no_app_memory_no_chat_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("c1")])
+    world.install(monkeypatch)
+
+    assert _sync(remember=False) == mod.SyncResult()
+    assert world.chats_read == 0
+
+
+def test_the_flag_decides_whether_a_pass_remembers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[bool] = []
     monkeypatch.setattr(mod, "is_flag_enabled", lambda _key: False)
     monkeypatch.setattr(
-        mod, "sync_app_chat_memory", lambda **_k: pytest.fail("synced while off")
+        mod,
+        "sync_app_chat_memory",
+        lambda **kw: calls.append(kw["remember"]) or mod.SyncResult(),
     )
 
     asyncio.run(mod.AppChatMemoryScheduler()._run_once())
+
+    assert calls == [False]
 
 
 def test_remembering_a_chat_starts_its_graph_build(

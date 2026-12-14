@@ -48,7 +48,7 @@ def test_an_unpinned_build_takes_the_flag(
     with caplog.at_level("INFO"):
         _build()
 
-    assert consulted == ["conversation_enabled"]
+    assert consulted == ["conversation_verify_enabled"]
     # The only sign an operator gets, so it says which way it went rather than
     # that a decision was made.
     assert "Verification is on by configuration." in caplog.text

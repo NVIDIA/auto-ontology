@@ -189,9 +189,10 @@ def _cutoff_dates(
     ``_set_cutoff`` stores them when it accepts the cutoff; read here when it
     was not the one that set it.
     """
-    if not ctx.recorded_anchors:
+    if not ctx.recorded_dates_read and not ctx.recorded_anchors:
         ctx.recorded_anchors = turn_anchors(ctx.database_name)
         ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
+    ctx.recorded_dates_read = True
     return ctx.recorded_anchors, ctx.recorded_bounds
 
 

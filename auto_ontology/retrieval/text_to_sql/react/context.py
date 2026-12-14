@@ -202,6 +202,8 @@ class ToolContext:
     turn can have been said on, read once when the cutoff is accepted: the
     dates do not change within an episode, and every search, read and
     citation check under the cutoff judges turns by them.
+    ``recorded_dates_read`` says they were read, so a memory with no turns is
+    not read again on every call.
     ``cutoff_admits_nothing`` is the error for a cutoff that leaves no turn of
     the memory, empty otherwise: such a cutoff is kept, searches without a
     date repeat the error, and only while it is set may a restated date
@@ -275,6 +277,7 @@ class ToolContext:
     recorded_cutoff: RecordedCutoff | None = None
     recorded_anchors: dict[tuple[str, int], str | None] = field(default_factory=dict)
     recorded_bounds: dict[tuple[str, int], date | None] = field(default_factory=dict)
+    recorded_dates_read: bool = False
     cutoff_admits_nothing: str = ""
     cutoff_refused: tuple[str, ...] = ()
     note_within_cutoff: bool = False

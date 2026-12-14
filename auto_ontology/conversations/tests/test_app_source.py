@@ -63,6 +63,37 @@ def test_a_question_and_its_answer_become_one_turn() -> None:
     assert turns[0].time_anchor == "2026-12-01"
 
 
+def test_a_second_answer_to_one_question_joins_its_turn() -> None:
+    turns = turns_from_app_messages(
+        [_user("how many orders?"), _answer("42"), _answer("43, recounted")],
+        database_name="sales",
+    )
+
+    assert [(t.question, t.answer) for t in turns] == [
+        ("how many orders?", "42\n\n43, recounted")
+    ]
+
+
+def test_an_answer_from_another_database_does_not_take_the_question() -> None:
+    rows = [_user("how many orders?"), _answer("7", "hr"), _answer("42", "sales")]
+
+    assert [t.answer for t in turns_from_app_messages(rows, database_name="hr")] == [
+        "7"
+    ]
+    assert [t.answer for t in turns_from_app_messages(rows, database_name="sales")] == [
+        "42"
+    ]
+
+
+def test_a_question_with_no_text_is_not_a_turn() -> None:
+    turns = turns_from_app_messages(
+        [_user("   "), _answer("42"), _user("and today?"), _answer("5")],
+        database_name="sales",
+    )
+
+    assert [(t.question, t.index) for t in turns] == [("and today?", 0)]
+
+
 def test_errors_and_chart_bubbles_are_not_memory() -> None:
     """Neither carries a database, which is how an answer is recognised."""
     turns = turns_from_app_messages(
@@ -172,24 +203,17 @@ def test_answered_chats_are_listed_per_database_with_the_prefix(
     def read(sql: str, _params: tuple[Any, ...]) -> list[dict[str, Any]]:
         seen.append(sql)
         return [
-            {
-                "conversation_id": chat,
-                "target_db": "sales",
-                "title": "Q3",
-                "last_answer_at": _DAY,
-            },
-            {
-                "conversation_id": chat,
-                "target_db": "hr",
-                "title": None,
-                "last_answer_at": _DAY,
-            },
+            {"conversation_id": chat, "target_db": "sales", "last_answer_at": _DAY},
+            {"conversation_id": chat, "target_db": "hr", "last_answer_at": _DAY},
         ]
 
     monkeypatch.setattr(app, "_read", read)
 
     assert list_answered_chats() == [
-        AnsweredChat(f"{APP_PREFIX}{chat}", "hr", "", _DAY),
-        AnsweredChat(f"{APP_PREFIX}{chat}", "sales", "Q3", _DAY),
+        AnsweredChat(f"{APP_PREFIX}{chat}", "hr", _DAY),
+        AnsweredChat(f"{APP_PREFIX}{chat}", "sales", _DAY),
     ]
+    # The title is usually the user's first question, and an upload's name is
+    # shown to anyone who may read uploads.
+    assert "title" not in seen[0]
     assert "target_db IS NOT NULL" in seen[0]

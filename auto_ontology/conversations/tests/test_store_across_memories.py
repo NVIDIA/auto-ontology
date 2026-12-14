@@ -19,6 +19,7 @@ from auto_ontology.conversations.semantic.store import (
 )
 from auto_ontology.conversations.store import (
     fetch_turns,
+    split_transcript_id,
     transcript_id,
     turn_anchors,
     turn_count,
@@ -116,3 +117,47 @@ def test_nodes_across_memories_carry_their_memory(
         ("notes", f"cap in {second}")
     ]
     assert {node["conversation_id"] for node in fetch_nodes(None)} >= {a, b}
+
+
+@pytest.mark.parametrize("name", ["sales", "a/b", "100%", "a%2Fb/%25"])
+def test_a_qualified_id_splits_back_into_its_parts(name: str) -> None:
+    assert split_transcript_id(transcript_id(name, "b/c")) == (name, "b/c")
+
+
+def test_a_memory_whose_name_holds_the_separator_stays_apart(
+    memories: tuple[str, str],
+) -> None:
+    """Memory ``m`` with transcript ``b/c`` against memory ``m/b`` with ``c``."""
+    first, _ = memories
+    slashed = f"{first}/b"
+    store().query_write(s.catalog_database.insert().values(name=slashed))
+    try:
+        ids = {
+            name: store().query_read(
+                select(s.catalog_database.c.id).where(s.catalog_database.c.name == name)
+            )[0]["id"]
+            for name in (first, slashed)
+        }
+        for name, conversation_id in ((first, "b/c"), (slashed, "c")):
+            store().query_write(
+                s.conversation.insert().values(
+                    database_id=ids[name],
+                    conversation_id=conversation_id,
+                    turn_index=0,
+                    session_index=1,
+                    question="q",
+                    answer=f"{conversation_id} in {name}",
+                )
+            )
+        a, b = transcript_id(first, "b/c"), transcript_id(slashed, "c")
+
+        assert a != b
+        for qualified, answer in ((a, f"b/c in {first}"), (b, f"c in {slashed}")):
+            rows = fetch_turns(None, spans=[(qualified, 0, 0)])
+            assert [(row["conversation_id"], row["answer"]) for row in rows] == [
+                (qualified, answer)
+            ]
+    finally:
+        store().query_write(
+            delete(s.catalog_database).where(s.catalog_database.c.name == slashed)
+        )

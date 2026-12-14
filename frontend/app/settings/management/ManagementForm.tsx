@@ -32,6 +32,7 @@ const SEMANTIC_COMPILATION_KEY = 'semantic_compilation_enabled' satisfies Featur
 const AGENT_FLAGS: FeatureFlagKey[] = [
 	'visualization_enabled',
 	'kumo_prediction_enabled',
+	'conversation_verify_enabled',
 	'conversation_enabled',
 	'app_conversation_enabled',
 ];

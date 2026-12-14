@@ -57,9 +57,21 @@ class DataScheduler(IntervalScheduler):
     async def _run_once(self) -> None:
         try:
             await self._ingest()
-        finally:
-            if self._on_finished is not None:
-                self._on_finished()
+        except asyncio.CancelledError:
+            raise
+        except BaseException:
+            self._notify_finished()
+            raise
+        self._notify_finished()
+
+    def _notify_finished(self) -> None:
+        # A failing callback must not replace the pass's own outcome.
+        if self._on_finished is None:
+            return
+        try:
+            self._on_finished()
+        except Exception:
+            logger.exception("%s: on_finished callback failed", self.name)
 
     async def _ingest(self) -> None:
         # Reload connectors each pass so newly added connections are picked up

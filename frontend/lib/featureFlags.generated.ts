@@ -23,6 +23,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	semantic_compilation_enabled: false,
 	visualization_enabled: true,
 	kumo_prediction_enabled: false,
+	conversation_verify_enabled: false,
 	conversation_enabled: false,
 	app_conversation_enabled: false,
 };
@@ -133,11 +134,17 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		category: "Structured - Retrieval",
 		description: "Predictive questions via KumoRFM.",
 	},
+	conversation_verify_enabled: {
+		name: "Fact-check Conversation Memory",
+		group: "Retrieval",
+		category: "Conversations - population",
+		description: "Checks each fact in conversation memory against the turns it came from and drops the ones they contradict. Applies to uploads and app chats; builds take longer.",
+	},
 	conversation_enabled: {
 		name: "Conversation Memory",
 		group: "Retrieval",
 		category: "Conversations - Retrieval",
-		description: "Lets the chat agent answer from conversation memory: the selected database's, or every database's when none is selected, including other users' remembered chats. Memory builds also fact-check each fact against its turns, which makes them slower.",
+		description: "Lets the chat agent answer from conversation memory, including what other users said in remembered app chats.",
 	},
 	app_conversation_enabled: {
 		name: "Learn from App Chats",
