@@ -17,11 +17,12 @@ export const isViewTableType = (tableType: string | null | undefined): boolean =
  *
  * Raw `type` rather than the tab a hit is shown under: a view arrives as a
  * `Table` whose `table_type` says so and is labelled as one, which is why
- * `View` is deliberately absent. Databases and Schemas are containers a tag is
+ * `View` is deliberately absent. Databases are a container a tag is
  * not applied to, and the two analysis kinds have no tag column at all.
  */
 const TAGGABLE_SEARCH_TYPES = new Set<SearchObjectType>([
 	SearchObjectType.Term,
+	SearchObjectType.Schema,
 	SearchObjectType.Table,
 	SearchObjectType.Column,
 	SearchObjectType.Attribute,

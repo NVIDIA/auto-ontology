@@ -354,14 +354,38 @@ def test_any_one_of_the_tags_is_enough(world: World) -> None:
 def test_a_tag_filter_leaves_out_the_kinds_that_cannot_carry_one(
     world: World,
 ) -> None:
-    """``tag_target`` has no column for a Database or a Schema.
+    """``tag_target`` has no column for a Database.
 
-    So neither can ever satisfy a tag, and a search narrowed to one has no
-    reason to scan them — which is ``_tag_filter_rules_out`` dropping the
+    So it can never satisfy a tag, and a search narrowed to one has no
+    reason to scan it — which is ``_tag_filter_rules_out`` dropping the
     branch rather than the union filtering its rows away.
     """
     hits = _find(world, world.prefix, include_description=False, tag_ids=[world.tag])
-    assert {Labels.DB, Labels.SCHEMA}.isdisjoint({row["label"] for row in hits})
+    assert Labels.DB not in {row["label"] for row in hits}
+
+
+def test_a_tag_filter_finds_a_tagged_schema_and_only_that(world: World) -> None:
+    """Uses a tag of its own, so the shared fixture's other tests see no change."""
+    schema_tag = _add(s.tag, name=f"{world.prefix}_governed")
+
+    def tagged_schemas() -> list[dict]:
+        return _find(
+            world,
+            world.prefix,
+            {Labels.SCHEMA},
+            include_description=False,
+            tag_ids=[schema_tag],
+        )
+
+    try:
+        assert tagged_schemas() == []
+        store().query_write(
+            s.tag_target.insert().values(tag_id=schema_tag, schema_id=world.schema)
+        )
+        assert _names(tagged_schemas()) == {f"{world.prefix}_public"}
+    finally:
+        # The label goes with the tag.
+        store().query_write(s.tag.delete().where(s.tag.c.id == schema_tag))
 
 
 def test_the_untagged_sentinel_returns_what_carries_no_tag(world: World) -> None:

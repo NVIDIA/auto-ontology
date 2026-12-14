@@ -299,6 +299,9 @@ class SchemaSummary(ApiModel):
     owner_id: str | None = None
     # When the schema was added to the catalog; None for schemas that predate it.
     created: datetime | None = None
+    # A schema's page is built from the database's list, as a table's is from
+    # the schema's, so its chips travel with the row.
+    tags: list[TagChip] = Field(default_factory=list)
 
 
 class DatabaseSummary(ApiModel):
@@ -402,16 +405,16 @@ class Tag(ApiModel):
 
 
 class TagTargetType(StrEnum):
-    """Which of the five things a tag points at.
+    """Which of the six things a tag points at.
 
     Used on both sides of tagging: it is the ``type`` of a :class:`TagItem` a
     tag's page reads, and the ``type`` the attach and detach routes validate
     against — which is what makes an unknown kind a 422 from FastAPI's own
-    validation, listing the five it does accept.
+    validation, listing the six it does accept.
 
-    The five strings are also the keys ``auto_ontology.dal.tags`` resolves to a
+    The six strings are also the keys ``auto_ontology.dal.tags`` resolves to a
     ``tag_target`` column, and they are spelled out here rather than imported
-    from it: this module is the shape of the API, and pulling a five-string
+    from it: this module is the shape of the API, and pulling a six-string
     vocabulary out of the DAL made every importer of it load SQLAlchemy and the
     whole table metadata too. ``auto_ontology/server/tests/test_tag_target_type.py`` is
     what keeps the two spellings identical, since a kind the DAL has no column
@@ -419,6 +422,7 @@ class TagTargetType(StrEnum):
     """
 
     TERM = "term"
+    SCHEMA = "schema"
     TABLE = "table"
     COLUMN = "column"
     COLUMN_ATTRIBUTE = "column_attribute"
@@ -437,9 +441,9 @@ class TagItemRule(ApiModel):
 
 
 class TagItem(ApiModel):
-    """One object carrying a tag, whichever of the five kinds it is.
+    """One object carrying a tag, whichever of the six kinds it is.
 
-    ``type`` is what tells them apart, as :class:`TagTargetType` spells the five.
+    ``type`` is what tells them apart, as :class:`TagTargetType` spells the six.
 
     ``path`` says where the object sits — ``database.schema`` for a Table,
     ``database.schema.table`` for a Column, and the owning Term for either kind
