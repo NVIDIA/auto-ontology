@@ -68,9 +68,11 @@ const explorationHref = (item: GlobalSearchItem): string | null => {
 const headerLinks = (item: GlobalSearchItem, kind: SearchObjectType): HeaderLink[] => {
 	const page = hrefForGlobalSearchItem(item);
 	const exploration = explorationHref(item);
+	// The page's own kind of object, drawn as the result cards draw it.
+	const kindIcon = SEARCH_TYPE_ICON[kind] ?? IconName.Description;
 	const main: HeaderLink =
 		kind === SearchObjectType.Tag
-			? { label: 'Tag', icon: IconName.Tag, href: tagPath(item.id) }
+			? { label: 'Tag', icon: kindIcon, href: tagPath(item.id) }
 			: [
 						SearchObjectType.Db,
 						SearchObjectType.Schema,
@@ -78,10 +80,10 @@ const headerLinks = (item: GlobalSearchItem, kind: SearchObjectType): HeaderLink
 						SearchObjectType.View,
 						SearchObjectType.Column,
 				  ].includes(kind)
-				? { label: 'Data', icon: IconName.DataObjects, href: page }
+				? { label: 'Data', icon: kindIcon, href: page }
 				: kind === SearchObjectType.Analysis || kind === SearchObjectType.PqlAnalysis
-					? { label: 'Analyses Page', icon: IconName.Analyses, href: page }
-					: { label: 'Single Page', icon: IconName.Description, href: page };
+					? { label: 'Analyses Page', icon: kindIcon, href: page }
+					: { label: 'Single Page', icon: kindIcon, href: page };
 	return [
 		main,
 		...(exploration != null
