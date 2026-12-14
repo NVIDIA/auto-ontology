@@ -67,7 +67,7 @@ export const InviteSetPassword = ({ token, email, kind }: InviteSetPasswordProps
 	};
 
 	return (
-		<div className="flex h-full w-full items-center justify-center bg-surface-default p-6 dark:bg-zinc-950">
+		<div className="flex h-full w-full items-center justify-center bg-surface-default p-6">
 			<div className="flex w-full max-w-sm flex-col items-center gap-6">
 				<div className="flex items-center gap-2">
 					<Icon name={IconName.NvidiaLogo} className="h-6 w-6" />

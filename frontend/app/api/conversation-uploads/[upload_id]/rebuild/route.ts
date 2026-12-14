@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+// All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import { withPermission } from '@/auth/with-auth';
+import { proxyToBackend } from '@/auth/proxy-backend';
+import { withTagAuthors } from '@/lib/tagAuthors';
+
+// conversationUploadsApi.rebuild — queue the conversation's graph to be built
+// again (admin only). The answer redraws the row, uploader included.
+export const POST = withPermission({ conversationUpload: ['manage'] })(async (req, { user }) =>
+	withTagAuthors(await proxyToBackend(req, { userId: user.id })),
+);

@@ -44,6 +44,20 @@ ACCEPTED_AS_OBSERVATION = (
 _MAX_DEPTH = 32
 
 
+class _UnknownScopeLayout(Exception):
+    """The installed SQLGlot scope API does not expose set-operation branches."""
+
+
+def _set_operation_children(scope: Scope) -> list[Scope]:
+    # SQLGlot 30.19 renamed this API. An empty list is valid in both versions.
+    children = getattr(scope, "set_operation_scopes", None)
+    if children is None:
+        children = getattr(scope, "union_scopes", None)
+    if children is None:
+        raise _UnknownScopeLayout
+    return children
+
+
 def reads_data(statement: exp.Expression | None) -> bool | None:
     """Whether the result of *statement* reads a table, or ``None`` if unsure."""
     if statement is None:
@@ -51,7 +65,7 @@ def reads_data(statement: exp.Expression | None) -> bool | None:
     try:
         root = build_scope(statement)
         return None if root is None else _Reader().scope_reads(root, 0)
-    except sqlglot.errors.SqlglotError:
+    except (sqlglot.errors.SqlglotError, _UnknownScopeLayout):
         return None
 
 
@@ -203,8 +217,8 @@ class _Reader:
         )
 
     def _scope(self, scope: Scope, depth: int) -> bool:
-        if scope.union_scopes:
-            return any(self.scope_reads(s, depth + 1) for s in scope.union_scopes)
+        if children := _set_operation_children(scope):
+            return any(self.scope_reads(s, depth + 1) for s in children)
         select = scope.expression
         if not isinstance(select, exp.Select):
             return True
@@ -263,7 +277,7 @@ class _Reader:
             return not (isinstance(source, exp.Table) and not source.name)
 
         def answer() -> bool:
-            inner = source.union_scopes or [
+            inner = _set_operation_children(source) or [
                 s for _, s in source.selected_sources.values()
             ]
             return any(self.reaches_table(s, depth + 1) for s in inner)
@@ -280,7 +294,7 @@ class _Reader:
 
     def _output(self, scope: Scope, name: str, depth: int) -> bool:
         select = scope.expression
-        if scope.union_scopes or not isinstance(select, exp.Select):
+        if _set_operation_children(scope) or not isinstance(select, exp.Select):
             return self.scope_reads(scope, depth)
         outputs = select.expressions
         if any(map(_is_star, outputs)):

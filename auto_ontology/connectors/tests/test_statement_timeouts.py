@@ -215,7 +215,7 @@ class _PgConnection:
 
 
 class _PgCursor:
-    description = [("v",)]
+    description = [("v", None)]
 
     def __init__(self, conn: _PgConnection) -> None:
         self._conn = conn

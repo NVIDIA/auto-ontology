@@ -293,6 +293,77 @@ def test_update_connection_reingests_when_the_schema_allowlist_changes() -> None
     trigger_ingest.assert_called_once()
 
 
+def _oracle_connection(**overrides: object) -> dict[str, object]:
+    return {
+        "type": "oracle",
+        "host": "db.example.com",
+        "port": "1521",
+        "user": "HR",
+        "password": "secret",
+        "database": "database",
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize(
+    ("stored", "edit", "reingests"),
+    [
+        # No allowlist: Oracle ingests the connecting user's schema.
+        ({}, {"user": "SALES"}, True),
+        # Oracle reads an unquoted user name as upper case.
+        ({}, {"user": "hr"}, False),
+        ({}, {"user": '"hr"'}, True),
+        ({}, {"password": "rotated"}, False),
+        # The create path stores the type as sent; the factory reads it
+        # case-insensitively, so this is still an Oracle connection.
+        ({"type": "Oracle"}, {"user": "SALES"}, True),
+        # With an allowlist the user no longer decides what is ingested.
+        ({"schemas": ["HR"]}, {"user": "SALES"}, False),
+        # The connector drops blank names, so a blank-only list is no
+        # allowlist and the user's schema is what gets ingested.
+        ({"schemas": [" "]}, {"user": "SALES"}, True),
+        ({"schemas": ["HR", " "]}, {"user": "SALES"}, False),
+        # A quoted schema can be named like Oracle's own scope term. Choosing
+        # it is still a new allowlist, not the user's schema by another name.
+        ({}, {"schemas": ["user=HR"]}, True),
+    ],
+)
+def test_update_connection_reingests_when_the_oracle_default_schema_changes(
+    stored: dict[str, object], edit: dict[str, object], reingests: bool
+) -> None:
+    with (
+        patch.object(
+            service, "_stored_connection", return_value=_oracle_connection(**stored)
+        ),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection"),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        service.update_connection(
+            database_name="database",
+            connection=_oracle_connection(**stored, **edit),
+        )
+
+    assert trigger_ingest.called is reingests
+
+
+def test_update_connection_ignores_the_user_for_other_connectors() -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_kyuubi_connection()),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection"),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        service.update_connection(
+            database_name="database",
+            connection={**_kyuubi_connection(), "user": "someone-else"},
+        )
+
+    trigger_ingest.assert_not_called()
+
+
 def test_update_connection_rejects_changing_the_connector_type() -> None:
     """The ingested graph was built by the stored connector, so pointing the same
     catalog row at a different driver is a new connection, not an edit."""

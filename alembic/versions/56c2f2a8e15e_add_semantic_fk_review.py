@@ -5,7 +5,7 @@
 """add semantic fk review
 
 Revision ID: 56c2f2a8e15e
-Revises: a9e4c7d2b815
+Revises: 11f763710fd3
 Create Date: 2026-12-09
 
 """
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "56c2f2a8e15e"
-down_revision: str | Sequence[str] | None = "a9e4c7d2b815"
+down_revision: str | Sequence[str] | None = "11f763710fd3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

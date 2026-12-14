@@ -12,11 +12,15 @@ from typing import Optional
 
 import pandas as pd
 import psycopg
+from psycopg.postgres import types as postgres_types
 from psycopg.rows import tuple_row
 from psycopg_pool import ConnectionPool
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+
+
+_INTEGER_TYPES = {postgres_types.get(name).oid for name in ("int2", "int4", "int8")}
 
 
 def _fetch_frame(
@@ -28,7 +32,20 @@ def _fetch_frame(
             return pd.DataFrame()
         rows = cur.fetchall()
         columns = [column[0] for column in cur.description]
-    return pd.DataFrame(rows, columns=columns)
+        integer_positions = [
+            position
+            for position, column in enumerate(cur.description)
+            if column[1] in _INTEGER_TYPES
+        ]
+    frame = pd.DataFrame(rows, columns=columns)
+    dtypes = frame.dtypes
+    # pandas turns an integer column that holds a NULL into float64, which
+    # rounds ids above 2**53 and shows the NULL as NaN.
+    for position in integer_positions:
+        if dtypes.iloc[position] == "float64":
+            values = [row[position] for row in rows]
+            frame.isetitem(position, pd.Series(values, dtype=object))
+    return frame
 
 
 class PostgresDatabase(SQLDatabase):

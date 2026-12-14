@@ -52,18 +52,27 @@
     "verify_connectivity": "() -> 'None'"
   },
   "conversation_uploads": {
+    "BuildSupersededError": "class(Exception)",
     "DeletedUpload": "class(object)",
+    "NotBuildableError": "class(Exception)",
     "StartedUpload": "class(object)",
     "UploadConflictError": "class(Exception)",
+    "claim_next_build": "() -> 'dict[str, Any] | None'",
     "delete_conversation_graph": "(database_name: 'str', conversation_id: 'str') -> 'int'",
     "delete_upload": "(held: 'Mapping[str, Any]') -> 'DeletedUpload | None'",
+    "fail_build": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
+    "fail_delete": "(held: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
     "fail_upload": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
     "find_database_name": "(name: 'str') -> 'str | None'",
+    "finish_build": "(upload: 'Mapping[str, Any]') -> 'dict[str, Any] | None'",
     "finish_ingest": "(upload: 'Mapping[str, Any]', *, turns: 'int') -> 'dict[str, Any] | None'",
     "get_upload": "(upload_id: 'str') -> 'dict[str, Any] | None'",
-    "hold_for_delete": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "heartbeat_build": "(upload: 'Mapping[str, Any]') -> 'bool'",
+    "hold_for_delete": "(upload_id: 'str', *, attempt: 'Mapping[str, Any] | None' = None) -> 'dict[str, Any] | None'",
+    "holds_build": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "list_uploads": "() -> 'list[dict[str, Any]]'",
+    "request_rebuild": "(upload_id: 'str') -> 'dict[str, Any] | None'",
     "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool') -> 'StartedUpload'"
   },
   "custom_analyses": {
@@ -237,6 +246,7 @@
     "StoreConn": "class(object)",
     "dispose_engine": "() -> 'None'",
     "get_engine": "() -> 'Engine'",
+    "in_write_transaction": "() -> 'bool'",
     "sqlalchemy_url": "() -> 'str'",
     "store": "() -> 'StoreConn'",
     "write_transaction": "() -> 'Iterator[None]'"
