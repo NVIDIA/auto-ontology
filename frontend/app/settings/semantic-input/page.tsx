@@ -22,6 +22,7 @@ import { EmptyStateVariant } from '@/enums/emptyState';
 import { ModalCreateNewItem, ConfirmModal } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { acronymsApi, promptsApi, type Acronym, type Prompt } from '@/api/settings';
+import { promptsAfterFailedCreate } from '@/lib/customPrompts';
 import { SkeletonVariant } from '@/enums/skeleton';
 
 type CustomPromptsSectionProps = {
@@ -464,9 +465,11 @@ export default function SemanticInputSettingsPage() {
 			// The create may have committed with its response lost: reload, so a retry
 			// edits that prompt instead of adding a second one.
 			try {
-				const current = await promptsApi.get();
-				setPrompts(current);
-				if (current.some((p) => p.content === content)) return true;
+				const adopted = promptsAfterFailedCreate(await promptsApi.get(), content);
+				if (adopted) {
+					setPrompts(adopted);
+					return true;
+				}
 			} catch {
 				// Keep the failure below.
 			}
