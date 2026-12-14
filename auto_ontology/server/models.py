@@ -584,6 +584,19 @@ class DeletedConversationUpload(ApiModel):
     scope_removed: bool
 
 
+class ConversationUploadConflict(ApiModel):
+    """Why an upload was refused with 409.
+
+    ``code`` is for a caller deciding what to offer: only ``exists`` is one that
+    uploading again with ``replace=true`` gets past. ``in_progress`` passes once
+    the ingest, build or delete ends, and ``lost`` means the upload was replaced,
+    deleted or reset while it ingested.
+    """
+
+    detail: str
+    code: Literal["exists", "in_progress", "lost"]
+
+
 # ---------------------------------------------------------------------------
 # Terms and attributes
 # ---------------------------------------------------------------------------

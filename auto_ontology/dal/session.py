@@ -207,6 +207,11 @@ def store() -> StoreConn:
     return active if active is not None else StoreConn()
 
 
+def in_write_transaction() -> bool:
+    """Whether :func:`store` queries here run inside :func:`write_transaction`."""
+    return _active.get() is not None
+
+
 @contextmanager
 def write_transaction() -> Iterator[None]:
     """Run every :func:`store` query in the block in one transaction.
