@@ -501,8 +501,10 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             params.append(f"dialect={_enc(dialect)}")
         user = str(connection.get("user") or "").strip()
         password = str(connection.get("password") or "")
+        # Either may be given alone: a DSN can supply the user name while the
+        # form supplies only the password, which must not be dropped.
         userinfo = ""
-        if user:
+        if user or password:
             userinfo = _enc(user) + (f":{_enc(password)}" if password else "") + "@"
         return f"odbc://{userinfo}/?{'&'.join(params)}"
 

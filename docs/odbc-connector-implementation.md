@@ -37,7 +37,7 @@ deployment without the `odbc` extra still loads every other connector, and a mis
 | Register `"odbc": ODBCDatabase`; add to the tuple of connectors that take a `schemas` allowlist | `auto_ontology/connectors/registry.py` |
 | Build an `odbc://` URL from a connection form | `auto_ontology/connectors/connection_string_factory.py` (the `odbc` branch) |
 | Required-field validation for the type | `auto_ontology/server/connections/service.py` (`_validate_required_fields`, alongside `fabric`) |
-| Optional dependency | `pyproject.toml` (`odbc = ["pyodbc>=5.3.0"]`) |
+| Optional dependency | `pyproject.toml` (`odbc = ["pyodbc>=5.4.0"]`; 5.4 is the first to accept the string value `_switch_catalog` sets) |
 | Tests | `auto_ontology/connectors/tests/test_odbc.py` |
 | Frontend type, fields, icon, schema picker | `frontend/…/enums/connection.ts`, `types/connection.ts`, `common/icons/svg/odbc.svg`, `Icon.tsx`, `ConnectionTypeStep.tsx`, `ConnectionModal.tsx` |
 | User docs | `docs/connections.md` |
@@ -128,6 +128,19 @@ Result sets mix ODBC 2 names (`table_qualifier`, `table_owner`) and ODBC 3 names
 (`table_cat`, `table_schem`) depending on driver and function, so **columns are read by
 position**, which the standard fixes. The position comments in the code (`0 cat, 1 schem,
 2 table, …`) are the contract; keep them when editing.
+
+- **Identifiers** go through `_text`, which removes only trailing blanks: some drivers
+  (Informix's) return names from padded `CHAR` columns. Leading whitespace is kept, so
+  two names that differ by it stay distinct. Type names go through `_label`, which strips both.
+- **Engines without schemas** (`SQL_SCHEMA_USAGE` 0, `TABLE_SCHEM` NULL, as on MySQL)
+  show their tables under the catalog's name. That name is display only: `_table_rows`
+  also returns the physical schema (`None`), which is what `SQLPrimaryKeys` and
+  `SQLForeignKeys` receive, and `qualify` writes `catalog.table`, not
+  `catalog.catalog.table`.
+- **Foreign keys** are kept only when both ends are in the covered catalog; a key into
+  another catalog could otherwise attach to a same-named local table.
+- **`SQLGetInfo`** values a driver does not support fall back to a default and are logged
+  at debug level with their info key; errors other than driver errors are raised.
 
 | Method | ODBC call | Notes |
 |---|---|---|

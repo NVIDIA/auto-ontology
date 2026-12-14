@@ -30,7 +30,9 @@ from auto_ontology.connectors.odbc import (
     _nullable,
     _odbc_connection_string,
     _odbc_value,
+    _label,
     _parse_connection_string,
+    _text,
 )
 from auto_ontology.connectors.registry import (
     CONNECTOR_REGISTRY,
@@ -119,6 +121,8 @@ class FakeConnection:
         self.closed = False
 
     def getinfo(self, key: int) -> Any:
+        if key not in self.info:  # as a driver reports an unsupported type
+            raise FakeError("HY096", f"info type {key} not supported")
         return self.info[key]
 
     def set_attr(self, attr: int, value: str) -> None:
@@ -949,3 +953,152 @@ def test_get_schemas_fails_rather_than_listing_none_on_a_failed_read(
     monkeypatch.setattr(FakeCursor, "_catalog", failing)
     with pytest.raises(FakeError):
         db.get_schemas()
+
+
+# ----------------------------------------------------------------------
+# Review follow-ups: credentials, identifiers, driver info, catalogs
+# ----------------------------------------------------------------------
+
+
+def test_a_password_without_a_user_is_kept() -> None:
+    url = build_connection_string({"type": "odbc", "dsn": "d", "password": "p@ss"})
+    settings = _parse_connection_string(url)
+    assert (settings["user"], settings["password"]) == ("", "p@ss")
+    assert _odbc_connection_string(settings) == "DSN=d;PWD=p@ss"
+    assert "p@ss" not in redact_connection_string(url)
+    # Neither given: no userinfo at all.
+    assert build_connection_string({"type": "odbc", "dsn": "d"}) == "odbc:///?dsn=d"
+
+
+def test_identifiers_lose_only_trailing_padding() -> None:
+    assert _text("Orders   ") == "Orders"  # CHAR-padded catalog column
+    assert _text(" Orders") == " Orders"  # a distinct name, kept as is
+    assert _text(None) is None
+    assert _label("  VARCHAR ") == "VARCHAR"
+
+
+def test_an_unsupported_info_type_falls_back_and_is_logged(
+    fake: SimpleNamespace, caplog: pytest.LogCaptureFixture
+) -> None:
+    del fake.conn.info[29]  # SQL_IDENTIFIER_QUOTE_CHAR
+    with caplog.at_level("DEBUG", logger="auto_ontology.connectors.odbc"):
+        db = ODBCDatabase(URL)
+    assert db.qualify("demo", "Orders").startswith('"')  # the default quote
+    assert "SQLGetInfo(29)" in caplog.text
+
+
+def test_a_non_driver_error_from_getinfo_is_not_swallowed(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    def broken(key: int) -> Any:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(fake.conn, "getinfo", broken)
+    with pytest.raises(RuntimeError, match="bug"):
+        ODBCDatabase(URL)
+
+
+def test_a_key_into_another_catalog_is_skipped(fake: SimpleNamespace) -> None:
+    _populate(fake.conn)
+    same = fake.conn.catalog["foreignKeys"][0]
+    fake.conn.catalog["foreignKeys"] = [same, ("Other",) + tuple(same[1:])]
+    fks = ODBCDatabase(URL).get_fks()
+    # Each base table answers with both rows; only the same-catalog one stays.
+    assert len(fks) == 3
+    assert set(fks["referenced_table"]) == {"Customers"}
+
+
+def test_a_driver_refusing_a_string_attribute_leaves_the_catalog_unswitched(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    def old_pyodbc(attr: int, value: Any) -> None:
+        raise TypeError("an integer is required")
+
+    monkeypatch.setattr(fake.conn, "set_attr", old_pyodbc)
+    db = ODBCDatabase(URL + "&catalog=Other")
+    assert db.qualify("demo", "T") == '"Other"."demo"."T"'
+
+
+@pytest.fixture
+def schemaless(fake: SimpleNamespace) -> SimpleNamespace:
+    """A MySQL-like engine: catalogs, no schemas, NULL TABLE_SCHEM."""
+    conn = FakeConnection("MySQL", "shop")
+    conn.info[91] = 0  # SQL_SCHEMA_USAGE: no schemas
+    conn.catalogs = ["shop"]
+    conn.catalog["tables"] = [
+        ("shop", None, "Orders", "TABLE", None),
+        ("shop", None, "Customers", "TABLE", None),
+    ]
+    conn.catalog["columns"] = [
+        (
+            "shop",
+            None,
+            "Orders",
+            "Id",
+            4,
+            "INT",
+            10,
+            4,
+            0,
+            10,
+            0,
+            None,
+            None,
+            4,
+            None,
+            None,
+            1,
+            "",
+        ),
+    ]
+    conn.catalog["primaryKeys"] = [("shop", None, "Orders", "Id", 1, "PRIMARY")]
+    conn.catalog["foreignKeys"] = [
+        (
+            "shop",
+            None,
+            "Customers",
+            "Id",
+            "shop",
+            None,
+            "Orders",
+            "CustomerId",
+            1,
+            3,
+            3,
+            "fk",
+            "PRIMARY",
+        ),
+    ]
+    fake.conn = conn
+    return fake
+
+
+def test_a_schemaless_engine_shows_the_catalog_but_never_sends_it_as_a_schema(
+    schemaless: SimpleNamespace,
+) -> None:
+    db = ODBCDatabase("odbc://u@/?dsn=MySQL")
+    tables = db.get_tables()
+    assert set(tables["table_schema"]) == {"shop"}  # display name
+    assert db.get_columns()["table_schema"].tolist() == ["shop"]
+    # Qualified as catalog.table, not catalog.catalog.table.
+    assert db.qualify("shop", "Orders") == '"shop"."Orders"'
+    pks = db.get_pks()
+    assert pks.to_records(index=False).tolist()[0][:3] == ("shop", "Customers", "Id")
+    fks = db.get_fks()
+    assert fks.iloc[0].tolist()[3:] == ["shop", "Customers", "Id"]
+    key_calls = [
+        kwargs
+        for name, kwargs in schemaless.conn.catalog_calls
+        if name in ("primaryKeys", "foreignKeys")
+    ]
+    assert key_calls
+    for kwargs in key_calls:
+        assert kwargs.get("schema") is None and kwargs.get("foreignSchema") is None
+
+
+def test_qualify_on_a_schemaless_engine_works_before_any_scan(
+    schemaless: SimpleNamespace,
+) -> None:
+    db = ODBCDatabase("odbc://u@/?dsn=MySQL")
+    assert db.qualify("shop", "Orders") == '"shop"."Orders"'
+    assert db.qualify(None, "Orders") == '"Orders"'

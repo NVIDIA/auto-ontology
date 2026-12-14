@@ -150,6 +150,7 @@ _SQL_DBMS_NAME = 17
 _SQL_DBMS_VER = 18
 _SQL_IDENTIFIER_QUOTE_CHAR = 29
 _SQL_CATALOG_NAME_SEPARATOR = 41
+_SQL_SCHEMA_USAGE = 91
 _SQL_CATALOG_USAGE = 92
 
 # ODBC's standard connection attribute for the session's current catalog.
@@ -460,6 +461,18 @@ def _nullable(code: Any) -> bool | None:
 
 
 def _text(value: Any) -> Any:
+    """A catalog identifier as the engine names it, less CHAR padding.
+
+    Some drivers (Informix's among them) return owner and table names from
+    fixed-width ``CHAR`` catalog columns, padded with trailing blanks; left
+    in, a key's table would not match its table row. Only trailing blanks
+    are removed, so names that differ by leading whitespace stay distinct.
+    """
+    return value.rstrip() if isinstance(value, str) else value
+
+
+def _label(value: Any) -> Any:
+    """A free-text label such as a type name: surrounding blanks removed."""
     return value.strip() if isinstance(value, str) else value
 
 
@@ -558,6 +571,14 @@ class ODBCDatabase(SQLDatabase):
         self._catalog_in_names = bool(
             self._catalog and isinstance(usage, int) and usage & _SQL_CU_DML_STATEMENTS
         )
+        # Engines without schemas (MySQL, for one) report SQL_SCHEMA_USAGE 0
+        # and a NULL TABLE_SCHEM. Their tables are shown under the catalog's
+        # name, which is a display value only: it is never sent back as a
+        # schema (see _table_rows and qualify). Unknown usage means schemas.
+        schema_usage = self._getinfo(_SQL_SCHEMA_USAGE)
+        self._has_schemas = not (isinstance(schema_usage, int) and schema_usage == 0)
+        # Display schemas seen standing in for a NULL TABLE_SCHEM.
+        self._standin_schemas: set[str] = set()
         self._schema_filter = (
             {name.strip().casefold() for name in schemas if name.strip()} or None
             if schemas
@@ -608,7 +629,9 @@ class ODBCDatabase(SQLDatabase):
         """
         try:
             self.conn.set_attr(_SQL_ATTR_CURRENT_CATALOG, self._catalog)
-        except self._pyodbc.Error as exc:
+        # TypeError: a pyodbc before 5.4 takes only integer attribute values.
+        # The ``odbc`` extra requires 5.4, but a deployment may pin its own.
+        except (self._pyodbc.Error, TypeError) as exc:
             logger.debug(
                 "ODBC driver refused current catalog %r (%s)",
                 self._catalog,
@@ -618,7 +641,14 @@ class ODBCDatabase(SQLDatabase):
     def _getinfo(self, key: int) -> Any:
         try:
             return self.conn.getinfo(key)
-        except Exception:  # noqa: BLE001 - an unsupported info type is not fatal
+        except self._pyodbc.Error as exc:
+            # An unsupported info type is not fatal: the caller falls back to a
+            # default, and the log says which value was not read and why.
+            logger.debug(
+                "ODBC SQLGetInfo(%d) unavailable (%s); using the default",
+                key,
+                _sqlstate(exc),
+            )
             return None
 
     def _varchar_type_name(self) -> str | None:
@@ -658,12 +688,25 @@ class ODBCDatabase(SQLDatabase):
         ``schema.table`` would resolve against the session's default catalog, so
         a connection to any other catalog would profile the wrong tables.
         """
-        if not schema:
-            return self._quote_name(table)
-        parts = [schema, table]
-        if self._catalog_in_names:
+        if not schema or self._is_standin(schema):
+            # No schema: the catalog name shown in its place is not one.
+            parts = [table]
+        else:
+            parts = [schema, table]
+        if self._catalog_in_names and schema:
             parts.insert(0, self._catalog)
         return ".".join(self._quote_name(part) for part in parts)
+
+    def _is_standin(self, schema: str) -> bool:
+        """Whether *schema* is the catalog's name shown for a table with none."""
+        folded = schema.casefold()
+        if folded in self._standin_schemas:
+            return True
+        return (
+            not self._has_schemas
+            and bool(self._catalog)
+            and folded == self._catalog.casefold()
+        )
 
     # ------------------------------------------------------------------
     # Execution
@@ -768,8 +811,15 @@ class ODBCDatabase(SQLDatabase):
             finally:
                 cursor.close()
 
-    def _table_rows(self, *, allowlisted: bool = True) -> list[tuple[str, str, str]]:
-        """(schema, table, type) for every table and view in the covered catalog.
+    def _table_rows(
+        self, *, allowlisted: bool = True
+    ) -> list[tuple[str, str, str, str | None]]:
+        """(schema, table, type, physical schema) for every table and view.
+
+        ``schema`` is the name shown in the catalog: the table's schema, or the
+        catalog's name for a table with none. ``physical schema`` is what the
+        driver reported, ``None`` for no schema, and is what is passed back to
+        the driver; the stand-in name never is.
 
         With ``allowlisted=False`` the ``schemas`` allowlist is not applied, which
         is how :meth:`get_schemas` lists what could be chosen.
@@ -785,14 +835,17 @@ class ODBCDatabase(SQLDatabase):
                 "SYNONYM",
             ):
                 continue
-            schema_name = _text(schema) or _text(catalog) or ""
+            physical = _text(schema) or None
+            schema_name = physical or _text(catalog) or ""
+            if physical is None and schema_name:
+                self._standin_schemas.add(schema_name.casefold())
             keep = (
                 self._schema_ok(schema_name)
                 if allowlisted
                 else schema_name.casefold() not in _SYSTEM_SCHEMAS
             )
             if keep:
-                rows.append((schema_name, _text(name), raw_type))
+                rows.append((schema_name, _text(name), raw_type, physical))
         return sorted(rows, key=lambda r: (r[0], r[1]))
 
     def _catalog_names(self) -> list[str]:
@@ -820,7 +873,7 @@ class ODBCDatabase(SQLDatabase):
                     + ", ".join(sorted(known, key=str.casefold))
                 )
         return sorted(
-            {schema for schema, _, _ in self._table_rows(allowlisted=False)},
+            {schema for schema, _, _, _ in self._table_rows(allowlisted=False)},
             key=str.casefold,
         )
 
@@ -828,7 +881,7 @@ class ODBCDatabase(SQLDatabase):
         """Tables and views from ``SQLTables``."""
         rows = [
             (schema, name, self._table_type(raw))
-            for schema, name, raw in self._table_rows()
+            for schema, name, raw, _ in self._table_rows()
         ]
         return pd.DataFrame(rows, columns=_TABLE_COLUMNS)
 
@@ -841,7 +894,7 @@ class ODBCDatabase(SQLDatabase):
         # SQLColumns also lists the columns of objects SQLTables is filtered of
         # (system tables, metadata schemas), and a column without a table row
         # has nowhere to attach, so only ingested tables' columns are kept.
-        ingested = {(schema, name) for schema, name, _ in self._table_rows()}
+        ingested = {(schema, name) for schema, name, _, _ in self._table_rows()}
         out = []
         for row in self._catalog_rows("columns", **self._catalog_args()):
             # 0 cat, 1 schem, 2 table, 3 column, 5 type_name, 10 nullable, 16 ordinal
@@ -857,7 +910,7 @@ class ODBCDatabase(SQLDatabase):
                     _text(row[1]) or _text(row[0]) or "",
                     _text(row[2]),
                     _text(row[3]),
-                    _text(type_name),
+                    _label(type_name),
                     nullable,
                     ordinal,
                 )
@@ -884,7 +937,7 @@ class ODBCDatabase(SQLDatabase):
         """
         views = [
             (schema, name)
-            for schema, name, raw in self._table_rows()
+            for schema, name, raw, _ in self._table_rows()
             if self._table_type(raw) in (TableTypes.VIEW, TableTypes.MATERIALIZED_VIEW)
         ]
         definitions: dict[tuple[str, str], Any] = {}
@@ -917,21 +970,22 @@ class ODBCDatabase(SQLDatabase):
             [(s, n, definitions.get((s, n))) for s, n in views], columns=_VIEW_COLUMNS
         )
 
-    def _base_tables(self) -> list[tuple[str, str]]:
+    def _base_tables(self) -> list[tuple[str, str, str | None]]:
+        """(schema, table, physical schema) for base tables; see _table_rows."""
         return [
-            (schema, name)
-            for schema, name, raw in self._table_rows()
+            (schema, name, physical)
+            for schema, name, raw, physical in self._table_rows()
             if self._table_type(raw) == TableTypes.BASE_TABLE
         ]
 
     def get_pks(self) -> pd.DataFrame:
         """Primary keys from ``SQLPrimaryKeys``, one call per base table."""
         out = []
-        for schema, name in self._base_tables():
+        for schema, name, physical in self._base_tables():
             for row in self._catalog_rows(
                 "primaryKeys",
                 table=name,
-                schema=schema or None,
+                schema=physical,
                 **self._catalog_args(),
             ):
                 # 0 cat, 1 schem, 2 table, 3 column, 4 key_seq
@@ -942,15 +996,19 @@ class ODBCDatabase(SQLDatabase):
     def get_fks(self) -> pd.DataFrame:
         """Foreign keys from ``SQLForeignKeys``, one call per base table."""
         out = []
-        for schema, name in self._base_tables():
+        for schema, name, physical in self._base_tables():
             for row in self._catalog_rows(
                 "foreignKeys",
                 foreignTable=name,
-                foreignSchema=schema or None,
+                foreignSchema=physical,
                 **({"foreignCatalog": self._catalog} if self._catalog else {}),
             ):
-                # 0-3 pk cat/schem/table/column, 4-7 fk cat/schem/table/column
-                if not self._in_scope(row[4]):
+                # 0-3 pk cat/schem/table/column, 4-7 fk cat/schem/table/column.
+                # Both ends must be in the covered catalog: a key into another
+                # catalog names a table this connection does not ingest, and
+                # matched by schema and table alone it could attach to a
+                # same-named local table.
+                if not self._in_scope(row[4]) or not self._in_scope(row[0]):
                     continue
                 out.append(
                     (
