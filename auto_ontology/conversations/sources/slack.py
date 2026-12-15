@@ -79,16 +79,20 @@ _UNKNOWN = "unknown user"
 #: Something said in the channel that is a secret rather than a fact about
 #: one. A graph built over an export would otherwise embed these, return them
 #: from retrieval and quote them in answers.
+_LABEL = (
+    r"passwords?|passwd|pwd|passcode|api[_ ]?key|secret|token"
+    r"|(?:access|beta|branch|steam)[ _]code"
+)
 _SECRET = re.compile(
-    r"(?P<label>passwords?|passwd|pwd|passcode|api[_ ]?key|secret|token"
-    r"|(?:access|beta|branch|steam)[ _]code)"
+    rf"(?P<label>{_LABEL})"
     # A few words may sit between the label and the separator: "password for
     # reminder is ...". Over-redacting a word that was never a secret costs
     # nothing; missing one that was costs a rotation. Lazy, so the first
     # separator wins: "password is 123456 is valid" discloses 123456.
     r"(?P<gap>(?:\s+\w+){0,3}?\s*(?:\b(?:is|are)\b(?:\s*[=:])?|=|:)\s*)"
-    # Up to whitespace, since a password may hold any punctuation.
-    r"[`\"']?(?P<value>\S+)",
+    # Up to whitespace, since a password may hold any punctuation, but not
+    # into the next label: "password: abc123;token: def456" is two secrets.
+    rf"[`\"']?(?P<value>(?:(?![;,&]\s*(?:{_LABEL}))\S)+)",
     re.I,
 )
 
@@ -146,6 +150,9 @@ _NOT_A_SECRET = frozenset(
     }
 )
 
+#: The rest of an emoji shortcode once its opening colon is taken.
+_SHORTCODE = re.compile(r"[\w+-]+:")
+
 _REDACTED = "[REDACTED]"
 
 
@@ -156,12 +163,10 @@ def redact(text: str) -> str:
     passes through, so nothing downstream holds a secret even though the
     export still does. Emoji shortcodes are the trap worth naming: ``still
     need the token :pensive:`` matches the shape of a disclosure exactly,
-    which is why a value ending in a colon is left alone.
+    which is why a shortcode right after the colon is left alone.
     """
 
     def secret(value: str) -> bool:
-        if value.endswith(":"):
-            return False
         # The value runs to whitespace, so "required." still has the sentence's
         # punctuation on it.
         value = value.rstrip(".,;!?)`\"'")
@@ -170,7 +175,11 @@ def redact(text: str) -> str:
         return len(value) >= _SHORT_SECRET or any(c.isdigit() for c in value)
 
     def swap(match: re.Match[str]) -> str:
-        if not secret(match.group("value")):
+        # The separator's colon opens the shortcode: "token :pensive:".
+        emoji = match.group("gap").endswith(":") and _SHORTCODE.fullmatch(
+            match.group("value")
+        )
+        if emoji or not secret(match.group("value")):
             return match.group(0)
         return f"{match.group('label')}{match.group('gap')}{_REDACTED}"
 
