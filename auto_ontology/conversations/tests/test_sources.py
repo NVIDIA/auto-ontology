@@ -376,6 +376,31 @@ def test_slack_leaves_a_short_word_after_a_label_alone(text: str) -> None:
     assert redact(text) == text
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://nvidia.zoom.us/j/91234567890?pwd=abcDEF123",
+        "https://meet.google.com/abc-defg-hij",
+        "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0",
+        "https://nvidia.webex.com/meet/jdoe",
+    ],
+)
+def test_slack_redacts_a_meeting_link(link: str) -> None:
+    assert redact(f"join <{link}|here> at 10") == "join <[REDACTED]|here> at 10"
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://jirasw.nvidia.com/browse/REMIX-4720",
+        "https://gitlab-master.nvidia.com/remix/runtime/-/merge_requests/12",
+        "https://meet.google.com/",
+    ],
+)
+def test_slack_leaves_other_links_alone(link: str) -> None:
+    assert redact(f"see {link}") == f"see {link}"
+
+
 def test_slack_metadata_has_one_row_per_turn(tmp_path: Path) -> None:
     _channel(
         tmp_path,

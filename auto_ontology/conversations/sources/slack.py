@@ -106,6 +106,18 @@ _SECRET_LINE = re.compile(
     re.I | re.M,
 )
 
+#: A link that lets whoever holds it join a call. The whole link goes, since
+#: its path is the key; links to tickets, merge requests and documents stay.
+_MEETING = re.compile(
+    r"https?://(?:[\w-]+\.)*(?:"
+    r"zoom\.us/(?:j|my|w|s)/"
+    r"|meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}"
+    r"|teams\.(?:microsoft|live)\.com/(?:l/meetup-join|meet)/"
+    r"|webex\.com/(?:meet|join|[\w-]+/j\.php)"
+    r")[^\s|>]*",
+    re.I,
+)
+
 #: Words that follow "password" without being one.
 _NOT_A_SECRET = frozenset(
     {
@@ -153,6 +165,7 @@ def redact(text: str) -> str:
             return match.group(0)
         return f"{match.group('label')}{_REDACTED}"
 
+    text = _MEETING.sub(_REDACTED, text)
     text = _SECRET.sub(swap, text)
     text = _SECRET_LINE.sub(swap_line, text)
     return _SECRET_PARAM.sub(lambda m: f"{m.group('label')}{_REDACTED}", text)
