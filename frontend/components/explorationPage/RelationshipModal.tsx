@@ -134,13 +134,14 @@ const columnsFor = (
 	},
 ];
 
-// Each hop node is drawn as in the graph: its AO object colour as the ring, and the same colour
-// at 20% as the fill.
-const NODE_RING: Record<string, string> = {
-	term: 'border-obj-term bg-obj-term/20 text-objv-term',
-	table: 'border-obj-table bg-obj-table/20 text-objv-table',
-	column: 'border-obj-column bg-obj-column/20 text-objv-column',
-	columnAttribute: 'border-obj-visualization bg-obj-visualization/20 text-objv-visualization',
+// Each hop node follows the design system's "System Button Wrap" holding a System Tag icon: an
+// outlined white circle around a disc of the object colour at 20%, with the darker object colour
+// on the icon.
+const NODE_TINT: Record<string, string> = {
+	term: 'border-obj-term/20 bg-obj-term/20 text-objv-term',
+	table: 'border-obj-table/20 bg-obj-table/20 text-objv-table',
+	column: 'border-obj-column/20 bg-obj-column/20 text-objv-column',
+	columnAttribute: 'border-obj-visualization/20 bg-obj-visualization/20 text-objv-visualization',
 };
 
 /** One node of the path: its ring and name, linking to its page when it has one. */
@@ -153,33 +154,37 @@ const DiagramNode = ({
 }) => {
 	const name = node.name ?? node.id;
 	const href = nodeHref(node, hops);
+	const shape = node.type === 'table' ? 'rounded-lg' : 'rounded-full';
 	const content = (
 		<>
 			<span
-				className={`flex h-10 w-10 items-center justify-center border-2 ${
-					node.type === 'table' ? 'rounded-lg' : 'rounded-full'
-				} ${NODE_RING[node.type] ?? 'border-divider bg-surface-default text-body'}`}
+				className={`flex h-9 w-9 items-center justify-center border border-divider bg-surface-default p-1.5 transition-colors ${shape} ${
+					href == null ? '' : 'group-hover/node:bg-action-light-hover'
+				}`}
 			>
-				<Icon
-					name={NODE_ICON[node.type] ?? IconName.Connection}
-					className="h-6 w-6"
-					aria-label={NODE_LABEL[node.type] ?? node.type}
-				/>
+				<span
+					className={`flex h-6 w-6 items-center justify-center border-2 ${shape} ${
+						NODE_TINT[node.type] ?? 'border-divider bg-surface-system text-body'
+					}`}
+				>
+					<Icon
+						name={NODE_ICON[node.type] ?? IconName.Connection}
+						className="h-6 w-6 shrink-0"
+						aria-label={NODE_LABEL[node.type] ?? node.type}
+					/>
+				</span>
 			</span>
 			<span className="w-full truncate text-center text-xs text-body">{name}</span>
 		</>
 	);
-	// A linked node sits in the design system's "System Button Wrap": a bordered tile that tints on
-	// hover. An unlinked one keeps the same box, without the border, so the row stays aligned.
-	const className =
-		'flex w-28 flex-col items-center gap-1 rounded-lg border border-transparent p-1.5';
+	const className = 'group/node flex w-24 flex-col items-center gap-1 rounded-lg';
 	return href == null ? (
 		<div className={className}>{content}</div>
 	) : (
 		<Hint text={`Go to ${name}`}>
 			<NextLink
 				href={href}
-				className={`${className} cursor-pointer border-divider bg-surface-default transition-colors hover:bg-action-light-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action-fill`}
+				className={`${className} cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action-fill`}
 				aria-label={`Go to ${name}`}
 			>
 				{content}
@@ -201,7 +206,7 @@ const RelationshipDiagram = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) =>
 					<li key={`${node.id}:${index}`} className="flex items-start">
 						<DiagramNode node={node} hops={hops} />
 						{index < hops.length && (
-							<div className="flex w-28 flex-col items-center pt-[11px]">
+							<div className="flex w-32 flex-col items-center pt-0.5">
 								<span className="max-w-full truncate px-1 text-[11px] leading-4 text-secondary">
 									{hops[index].relationship}
 								</span>
