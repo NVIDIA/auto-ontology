@@ -135,7 +135,7 @@ const columnsFor = (
 ];
 
 // Each hop node follows the design system's "System Button Wrap" holding a System Tag icon: an
-// circle of the object colour at 20% with a drop shadow and no white gap, the darker object colour
+// circle of the object colour at 20% with no white gap (and a drop shadow when it links), the darker object colour
 // on the icon.
 const NODE_TINT: Record<string, string> = {
 	term: 'border-obj-term/20 bg-obj-term/20 text-objv-term',
@@ -158,10 +158,10 @@ const DiagramNode = ({
 	const content = (
 		<>
 			<span
-				className={`flex h-9 w-9 items-center justify-center overflow-hidden bg-surface-default shadow-menu transition-colors ${shape} ${
+				className={`flex h-9 w-9 items-center justify-center overflow-hidden bg-surface-default transition-colors ${shape} ${
 					href == null
 						? ''
-						: 'group-hover/node:bg-action-light-hover group-hover/node:shadow-md'
+						: 'shadow-menu group-hover/node:bg-action-light-hover group-hover/node:shadow-md'
 				}`}
 			>
 				<span
