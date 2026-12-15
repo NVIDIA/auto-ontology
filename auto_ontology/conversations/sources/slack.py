@@ -82,7 +82,7 @@ _SECRET = re.compile(
     # nothing; missing one that was costs a rotation. Lazy, so the first
     # separator wins: "password is 123456 is valid" discloses 123456.
     r"(?P<gap>(?:\s+\w+){0,3}?\s*(?:\b(?:is|are)\b(?:\s*[=:])?|=|:)\s*)"
-    r"[`\"']?(?P<value>[^\s`\"'<>,;()]{1,80})",
+    r"[`\"']?(?P<value>[^\s`\"'<>,;()]+)",
     re.I,
 )
 
@@ -94,7 +94,7 @@ _SHORT_SECRET = 6
 #: since a value in that position is never a word of the sentence.
 _SECRET_PARAM = re.compile(
     r"(?P<label>[?&](?:token|pwd|password|access_token|api_key)=)"
-    r"(?P<value>[^\s&|>]{1,80})",
+    r"(?P<value>[^\s&|>]+)",
     re.I,
 )
 
@@ -103,7 +103,7 @@ _SECRET_PARAM = re.compile(
 #: "code" alone is too common in an engineering channel to redact after it
 #: anywhere else.
 _SECRET_LINE = re.compile(
-    r"^(?P<label>\s*code\s*:\s*)(?P<value>\S{1,80})\s*$",
+    r"^(?P<label>\s*code\s*:\s*)(?P<value>\S+)\s*$",
     re.I | re.M,
 )
 

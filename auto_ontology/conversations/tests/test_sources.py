@@ -411,6 +411,18 @@ def test_slack_leaves_a_short_word_after_a_label_alone(text: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("token: " + "A1" * 60, "token: "),
+        ("see https://ci.example/run?token=" + "b2" * 60, "?token="),
+        ("Code: " + "x9" * 50, "Code: "),
+    ],
+)
+def test_slack_redacts_a_long_credential_whole(text: str, kept: str) -> None:
+    assert redact(text).endswith(f"{kept}[REDACTED]")
+
+
+@pytest.mark.parametrize(
     "link",
     [
         "https://nvidia.zoom.us/j/91234567890?pwd=abcDEF123",
