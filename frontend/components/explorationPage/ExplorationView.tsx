@@ -2195,6 +2195,28 @@ export const ExplorationView = () => {
 	// rebuilt — its own pending-cancel guard would find this leftover
 	// entry and bail without grafting anything, even though nothing is
 	// actually pending anymore.
+	// A press outside a docked pop-up closes it (the pop-up does that itself) and also the "Showing
+	// info" card of the node it was opened from.
+	const dockedPopupOpen =
+		relationshipsNodeId != null ||
+		dataDetailsType != null ||
+		columnAttributesNodeId != null ||
+		sqlAttributesNodeId != null;
+	useEffect(() => {
+		if (!dockedPopupOpen) return;
+		const handlePress = (event: PointerEvent) => {
+			if (
+				event.target instanceof Element &&
+				event.target.closest('[role="dialog"]') != null
+			) {
+				return;
+			}
+			handleSelectNode(null);
+		};
+		document.addEventListener('pointerdown', handlePress);
+		return () => document.removeEventListener('pointerdown', handlePress);
+	}, [dockedPopupOpen, handleSelectNode]);
+
 	const clearGraphInteraction = useCallback(() => {
 		setActiveNodeId(null);
 		setHoveredNodePosition(null);
