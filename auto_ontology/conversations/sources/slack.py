@@ -81,7 +81,7 @@ _SECRET = re.compile(
     # reminder is ...". Over-redacting a word that was never a secret costs
     # nothing; missing one that was costs a rotation. Lazy, so the first
     # separator wins: "password is 123456 is valid" discloses 123456.
-    r"(?P<gap>(?:\s+\w+){0,3}?\s*(?:\bis\b|\bare\b|=|:)\s*)"
+    r"(?P<gap>(?:\s+\w+){0,3}?\s*(?:\b(?:is|are)\b(?:\s*[=:])?|=|:)\s*)"
     r"[`\"']?(?P<value>[^\s`\"'<>,;()]{1,80})",
     re.I,
 )

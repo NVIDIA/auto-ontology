@@ -360,6 +360,9 @@ def test_slack_leaves_an_emoji_shortcode_alone(tmp_path: Path) -> None:
         ("Token=70504", "Token="),
         ("password is 123456 is valid", "password is "),
         ("password for reminder is 123456", "password for reminder is "),
+        ("password is: 123456", "password is: "),
+        ("password are: 123456", "password are: "),
+        ("password is = 123456", "password is = "),
     ],
 )
 def test_slack_redacts_a_short_credential(text: str, kept: str) -> None:
