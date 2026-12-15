@@ -143,7 +143,9 @@ class ModelTerm(BaseModel):
 class ModelSemanticFk(BaseModel):
     column_attribute_id: str
     column_id: str
-    use_in_join_paths: bool = True
+    # None when the file does not say: a new edge defaults to enabled, but
+    # import must not reactivate a stored edge a curator disabled.
+    use_in_join_paths: bool | None = None
     # How compilation arrived at the edge; all None when nothing was recorded.
     # ``reviewed`` is the one method a person, not compilation, sets: a link
     # they confirmed in curation, with who and when in ``reviewed_by`` and

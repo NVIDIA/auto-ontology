@@ -1002,6 +1002,18 @@ column_attribute = Table(
     # expression rewrite that leaves every tagged column) clears this so a
     # later tag can still propagate.
     Column("pii_processed", Boolean, nullable=False, server_default=text("false")),
+    # A scoped replacement removed this attribute's in-scope owner links
+    # while an outside owner kept it live, so its search vectors still
+    # describe the old ownership. Set in the import transaction and cleared
+    # only after a semantic embedding flush writes the replacement rows;
+    # a repeat import uses it to rediscover exactly the successors that
+    # need repair, not every outside-only attribute under a declared Term.
+    Column(
+        "embedding_repair_pending",
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+    ),
     *_edited(),
     _imported_id(),
     # The 5-part merge key, exactly as merge_column_attribute matches on.

@@ -48,6 +48,15 @@ def upgrade() -> None:
         "column__semantic_fk",
         _METHOD_CHECK,
     )
+    op.add_column(
+        "column_attribute",
+        sa.Column(
+            "embedding_repair_pending",
+            sa.Boolean(),
+            nullable=False,
+            server_default=sa.text("false"),
+        ),
+    )
 
 
 def downgrade() -> None:
@@ -71,3 +80,4 @@ def downgrade() -> None:
     )
     op.drop_column("column__semantic_fk", "reviewed_at")
     op.drop_column("column__semantic_fk", "reviewed_by")
+    op.drop_column("column_attribute", "embedding_repair_pending")

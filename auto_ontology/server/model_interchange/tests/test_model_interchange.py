@@ -212,13 +212,14 @@ def test_assemble_export_document_groups_sql_attributes_by_source() -> None:
     assert len(document.semantic_layer.sql_attributes.bridge_table) == 1
 
 
-def test_semantic_fk_without_join_path_flag_defaults_to_enabled() -> None:
+def test_semantic_fk_without_join_path_flag_is_unspecified() -> None:
+    """Omitted is not enabled: import must preserve a stored disablement."""
     semantic_fk = ModelSemanticFk(
         column_id="source-column",
         column_attribute_id="target-attribute",
     )
 
-    assert semantic_fk.use_in_join_paths is True
+    assert semantic_fk.use_in_join_paths is None
 
 
 def test_assemble_export_document_keeps_sample_value_types() -> None:
@@ -926,13 +927,23 @@ def test_flush_embeds_then_replaces_vectors(monkeypatch: pytest.MonkeyPatch) -> 
         "write_embedded_rows",
         lambda vdb, rows: calls.append(("write", len(rows))),
     )
+    monkeypatch.setattr(
+        embed,
+        "_clear_embedding_repair_pending",
+        lambda ids: calls.append(("clear-repair", set(ids))),
+    )
     buffer = embed.ImportEmbedBuffer(
         semantic_rows=[{"metadata": {"id": "t1"}}], replaced_semantic_ids={"t1"}
     )
 
     embed.flush_import_embeddings(buffer)
 
-    assert calls == [("embed", 1), ("delete", "t1"), ("write", 1)]
+    assert calls == [
+        ("embed", 1),
+        ("delete", "t1"),
+        ("write", 1),
+        ("clear-repair", {"t1"}),
+    ]
 
 
 def test_a_failed_embed_keeps_the_old_vectors(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -948,10 +959,14 @@ def test_a_failed_embed_keeps_the_old_vectors(monkeypatch: pytest.MonkeyPatch) -
     def failing_embed(rows: list, params: object, what: str) -> list:
         raise RuntimeError("embedding endpoint down")
 
+    cleared: list[set[str]] = []
     monkeypatch.setattr(embed, "resolve", lambda *_: "key")
     monkeypatch.setattr(embed, "get_embed_params", lambda: None)
     monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
     monkeypatch.setattr(embed, "embed_rows", failing_embed)
+    monkeypatch.setattr(
+        embed, "_clear_embedding_repair_pending", lambda ids: cleared.append(set(ids))
+    )
     buffer = embed.ImportEmbedBuffer(
         semantic_rows=[{"metadata": {"id": "t1"}}], replaced_semantic_ids={"t1"}
     )
@@ -960,3 +975,4 @@ def test_a_failed_embed_keeps_the_old_vectors(monkeypatch: pytest.MonkeyPatch) -
         embed.flush_import_embeddings(buffer)
 
     assert deleted == []
+    assert cleared == []

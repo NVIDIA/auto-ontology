@@ -2115,15 +2115,14 @@ def _delete_scoped_semantics_not_in_payload(
     An attribute that loses its in-scope owner links to an outside owner is
     re-anchored on a remaining owner, as ``_update_matched_attributes`` does
     for a declared one, and marked for re-embedding so its vectors follow
-    the links it has left. A repeat import rediscovers such a successor --
-    an omitted attribute of a declared Term whose owners are all outside
-    this scope -- and marks it again, so a skipped or interrupted embedding
+    the links it has left. The handoff also sets ``embedding_repair_pending``
+    in this transaction; a repeat import rediscovers exactly those pending
+    successors and marks them again, so a skipped or interrupted embedding
     flush, or an anchor transfer a merge-key collision blocked last time,
     is repaired by re-running the same document instead of being lost with
-    the already-removed links. There is no durable record of pending vector
-    repair, so rediscovery cannot tell a successor whose flush already
-    succeeded from one whose did not: every repeat import re-embeds it.
-    That bounded churn is the price of repair without an outbox.
+    the already-removed links. An outside-only attribute with no pending
+    marker never had an owner in this scope and is left alone. The marker
+    clears only after a semantic embedding flush writes replacement rows.
     """
     lost_in_scope_owner: list[str] = []
     for table, predicate in _scoped_semantic_deletions(document, live_db_ids):
@@ -2197,6 +2196,7 @@ def _delete_scoped_semantics_not_in_payload(
                     s.column_attribute.c.id.notin_(keep or [""]),
                     s.column_attribute.c.imported_id.is_(None)
                     | s.column_attribute.c.imported_id.notin_(keep or [""]),
+                    s.column_attribute.c.embedding_repair_pending.is_(True),
                     owner_in_scope(False),
                     ~owner_in_scope(True),
                 )
@@ -2209,6 +2209,7 @@ def _delete_scoped_semantics_not_in_payload(
     repair_ids = sorted(set(lost_in_scope_owner) | set(successors))
     if not repair_ids:
         return
+    surviving_repair_ids: list[str] = []
     for attribute_id in repair_ids:
         owners = store().query_read(
             select(
@@ -2236,6 +2237,7 @@ def _delete_scoped_semantics_not_in_payload(
         )
         if not owners or not stored:
             continue
+        surviving_repair_ids.append(attribute_id)
         anchor = (stored[0]["source_column"], stored[0]["table_id"])
         if anchor in {(o["name"], o["table_id"]) for o in owners}:
             continue
@@ -2266,6 +2268,17 @@ def _delete_scoped_semantics_not_in_payload(
                 )
             )
             break
+    batch_size = max(1, session.IN_QUERY_BATCH)
+    for start in range(0, len(surviving_repair_ids), batch_size):
+        store().query_write(
+            update(s.column_attribute)
+            .where(
+                s.column_attribute.c.id.in_(
+                    surviving_repair_ids[start : start + batch_size]
+                )
+            )
+            .values(embedding_repair_pending=True)
+        )
     mark_column_reviews_of_attributes(repair_ids)
     if embed_buffer is not None:
         embed_buffer.replaced_semantic_ids.update(repair_ids)
@@ -3098,35 +3111,48 @@ def _import_semantic_fks(
     # document passes PostgreSQL's 65,535 bind limit and the import rolls
     # back. Batches stay inside the import's one transaction, and the
     # evidence conflict rule applies per batch as it did to the whole set.
+    # Rows that omit use_in_join_paths go separately without the column:
+    # a new edge takes the enabled server default, while a matched edge
+    # keeps its stored enablement instead of being reactivated by omission.
     batch_size = max(1, session.IN_QUERY_BATCH)
-    for start in range(0, len(rows), batch_size):
-        statement = insert(s.column__semantic_fk).values(
-            rows[start : start + batch_size]
-        )
-        store().query_write(
-            statement.on_conflict_do_update(
-                index_elements=[
-                    s.column__semantic_fk.c.column_id,
-                    s.column__semantic_fk.c.attribute_id,
-                ],
-                set_={
-                    "use_in_join_paths": statement.excluded.use_in_join_paths,
-                    # Evidence moves as one record: a document that carries
-                    # none (an export from before it existed) keeps what the
-                    # edge already has rather than erasing it.
-                    **{
-                        name: case(
-                            (
-                                statement.excluded.method.is_(None),
-                                s.column__semantic_fk.c[name],
-                            ),
-                            else_=statement.excluded[name],
-                        )
-                        for name in _SEMANTIC_FK_EVIDENCE
-                    },
-                },
+    explicit = [row for row in rows if row["use_in_join_paths"] is not None]
+    unspecified = [
+        {key: value for key, value in row.items() if key != "use_in_join_paths"}
+        for row in rows
+        if row["use_in_join_paths"] is None
+    ]
+    for group in (explicit, unspecified):
+        for start in range(0, len(group), batch_size):
+            statement = insert(s.column__semantic_fk).values(
+                group[start : start + batch_size]
             )
-        )
+            updates: dict[str, Any] = {}
+            if group is explicit:
+                updates["use_in_join_paths"] = statement.excluded.use_in_join_paths
+            # Evidence moves as one record: a document that carries none
+            # (an export from before it existed) keeps what the edge already
+            # has rather than erasing it.
+            updates.update(
+                {
+                    name: case(
+                        (
+                            statement.excluded.method.is_(None),
+                            s.column__semantic_fk.c[name],
+                        ),
+                        else_=statement.excluded[name],
+                    )
+                    for name in _SEMANTIC_FK_EVIDENCE
+                }
+            )
+            store().query_write(
+                statement.on_conflict_do_update(
+                    index_elements=[
+                        s.column__semantic_fk.c.column_id,
+                        s.column__semantic_fk.c.attribute_id,
+                    ],
+                    set_=updates,
+                )
+            )
 
 
 def _cached_dialects_and_schemas(

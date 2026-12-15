@@ -262,6 +262,27 @@ def _embed_and_ingest_rows(rows: list[dict[str, Any]], vdb: Any) -> int:
     return len(embedded)
 
 
+def _clear_embedding_repair_pending(attribute_ids: set[str]) -> None:
+    """Clear successor repair markers whose replacement vectors were written."""
+    if not attribute_ids:
+        return
+    # Local imports: dal.model_interchange imports this module for the buffer.
+    from sqlalchemy import update
+
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal import session
+    from auto_ontology.dal.session import store
+
+    ids = sorted(attribute_ids)
+    batch_size = max(1, session.IN_QUERY_BATCH)
+    for start in range(0, len(ids), batch_size):
+        store().query_write(
+            update(s.column_attribute)
+            .where(s.column_attribute.c.id.in_(ids[start : start + batch_size]))
+            .values(embedding_repair_pending=False)
+        )
+
+
 def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     """Embed and ingest accumulated rows into both VDB collections (no reset)."""
     if not resolve("EMBED", "API_KEY"):
@@ -293,6 +314,7 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
         for live_id in sorted(buffer.replaced_semantic_ids):
             semantic_vdb.delete_by_id(live_id)
         write_embedded_rows(semantic_vdb, embedded)
+        _clear_embedding_repair_pending(buffer.replaced_semantic_ids)
         result["semantic_rows"] = len(embedded)
     else:
         result["semantic_rows"] = 0

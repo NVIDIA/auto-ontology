@@ -645,6 +645,60 @@ def test_reimport_updates_semantic_fk_join_path_selection(world) -> None:
     assert selected == [{"use_in_join_paths": False}]
 
 
+def test_an_omitted_join_path_flag_preserves_a_disabled_review(world) -> None:
+    """Omitted enablement is unspecified, like omitted evidence: only an
+    explicit true reactivates a reviewed join a curator disabled."""
+    reviewed_at = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    store().query_write(
+        s.column__semantic_fk.update()
+        .where(
+            s.column__semantic_fk.c.column_id == world.customer_ref,
+            s.column__semantic_fk.c.attribute_id == world.attribute,
+        )
+        .values(
+            use_in_join_paths=False,
+            method="reviewed",
+            reviewed_by="curator-1",
+            reviewed_at=reviewed_at,
+        )
+    )
+    document = _document(world)
+    fk = document.semantic_layer.semantic_fks[0]
+    fk.use_in_join_paths = None
+    fk.method = None
+    fk.reviewed_by = None
+    fk.reviewed_at = None
+
+    mi.apply_import_model(document, replace=False)
+
+    def stored() -> list[dict]:
+        return store().query_read(
+            select(
+                s.column__semantic_fk.c.use_in_join_paths,
+                s.column__semantic_fk.c.method,
+                s.column__semantic_fk.c.reviewed_by,
+                s.column__semantic_fk.c.reviewed_at,
+            ).where(
+                s.column__semantic_fk.c.column_id == world.customer_ref,
+                s.column__semantic_fk.c.attribute_id == world.attribute,
+            )
+        )
+
+    assert stored() == [
+        {
+            "use_in_join_paths": False,
+            "method": "reviewed",
+            "reviewed_by": "curator-1",
+            "reviewed_at": reviewed_at,
+        }
+    ]
+
+    fk.use_in_join_paths = True
+    mi.apply_import_model(document, replace=False)
+    assert stored()[0]["use_in_join_paths"] is True
+    assert stored()[0]["method"] == "reviewed"
+
+
 def _record_evidence(world) -> None:
     store().query_write(
         s.column__semantic_fk.update()
@@ -2092,6 +2146,36 @@ def test_replace_reattempts_a_blocked_anchor_transfer(world: World) -> None:
     assert world.attribute in buffer.replaced_semantic_ids
 
 
+def test_replace_does_not_requeue_an_outside_only_attribute(world: World) -> None:
+    """Outside-only ownership under a declared Term is not a handoff: an
+    attribute that never had an owner in scope keeps its vectors untouched."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    other_table, other_column = _other_database_column(world)
+    outside = _add(
+        s.column_attribute,
+        name=f"{world.prefix}-returned-order",
+        description="the returned order",
+        source_column="order_id",
+        term_name=f"{world.prefix}-Order",
+        table_id=other_table,
+    )
+    _link(s.column__has_attribute, column_id=other_column, attribute_id=outside)
+    _link(s.column_attribute__term, attribute_id=outside, term_id=world.term)
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(_document(world), replace=True, embed_buffer=buffer)
+
+    assert outside not in buffer.replaced_semantic_ids
+    assert _queued(buffer, outside) == []
+    pending = store().query_read(
+        select(s.column_attribute.c.embedding_repair_pending).where(
+            s.column_attribute.c.id == outside
+        )
+    )
+    assert pending == [{"embedding_repair_pending": False}]
+
+
 def test_repeat_replace_requeues_a_successors_vectors(world: World) -> None:
     """A successor kept under another database's ownership is rediscovered
     on a repeat import, so a skipped or interrupted embedding flush can be
@@ -2114,6 +2198,12 @@ def test_repeat_replace_requeues_a_successors_vectors(world: World) -> None:
     ]
 
     mi.apply_import_model(document, replace=True)
+    pending = store().query_read(
+        select(s.column_attribute.c.embedding_repair_pending).where(
+            s.column_attribute.c.id == world.attribute
+        )
+    )
+    assert pending == [{"embedding_repair_pending": True}]
     buffer = ImportEmbedBuffer()
     mi.apply_import_model(document, replace=True, embed_buffer=buffer)
 
