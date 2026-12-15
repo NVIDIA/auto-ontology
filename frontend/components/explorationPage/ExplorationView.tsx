@@ -98,6 +98,10 @@ const withSchemaIds = (
 			: { ...node, schemaId };
 	});
 
+/** The line under a column while Details is on: its table and data type. */
+const columnDetail = (tableName: string, dataType: string | null | undefined): string =>
+	dataType ? `${tableName} • ${dataType}` : tableName;
+
 const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
 
 /**
@@ -851,6 +855,7 @@ export const ExplorationView = () => {
 						id: columnNodeId,
 						kind: 'column',
 						label: column.column_name,
+						detail: columnDetail(tableNode.name, column.data_type),
 					});
 					expansionEdges.push({ source: tableNode.id, target: columnNodeId });
 					newEntities.set(columnNodeId, {
@@ -1109,7 +1114,12 @@ export const ExplorationView = () => {
 			const entities = new Map<string, ExpansionEntity>();
 			(response.data ?? []).forEach((column) => {
 				const columnNodeId = `column:${column.id}`;
-				nodes.push({ id: columnNodeId, kind: 'column', label: column.column_name });
+				nodes.push({
+					id: columnNodeId,
+					kind: 'column',
+					label: column.column_name,
+					detail: columnDetail(table.name, column.data_type),
+				});
 				edges.push({ source: table.id, target: columnNodeId });
 				entities.set(columnNodeId, {
 					id: columnNodeId,
