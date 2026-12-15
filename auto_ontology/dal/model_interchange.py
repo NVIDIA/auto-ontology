@@ -1819,6 +1819,40 @@ def _import_joins(document: AutoOntologyModelDocument, id_map: dict[str, str]) -
     )
 
 
+def _semantic_fk_pair_not_in(pairs: list[tuple[str, str]]) -> Any:
+    """Predicate matching semantic FK rows outside ``pairs``.
+
+    The pairs travel as two array parameters unnested server-side, so the
+    bind count stays at two however many pairs are declared; a tuple
+    ``NOT IN`` binds two parameters per pair and PostgreSQL rejects a
+    statement past 65,535 of them. One predicate covers the whole set:
+    splitting it into batched deletes would let each batch delete pairs
+    another batch protects.
+    """
+    edge = s.column__semantic_fk
+    declared = (
+        func.unnest(
+            literal(
+                [column_id for column_id, _ in pairs], ARRAY(edge.c.column_id.type)
+            ),
+            literal(
+                [attribute_id for _, attribute_id in pairs],
+                ARRAY(edge.c.attribute_id.type),
+            ),
+        )
+        .table_valued("column_id", "attribute_id")
+        .render_derived("declared_pair")
+    )
+    return ~exists(
+        select(1)
+        .select_from(declared)
+        .where(
+            declared.c.column_id == edge.c.column_id,
+            declared.c.attribute_id == edge.c.attribute_id,
+        )
+    )
+
+
 def _scoped_semantic_deletions(
     document: AutoOntologyModelDocument,
     live_db_ids: list[str],
@@ -2010,12 +2044,16 @@ def _scoped_semantic_deletions(
             [fk.column_attribute_id for fk in protected_fks],
             s.column_attribute.c.id.in_(attribute_in_scope),
         )
-        declared_pairs = [
-            (column_id, attribute_id)
-            for fk in protected_fks
-            for column_id in live_columns.get(fk.column_id, [])
-            for attribute_id in live_attrs.get(fk.column_attribute_id, [])
-        ]
+        # Deduplicated: one live row can match a declared identity by both
+        # its id and its imported_id, and a pair can be declared twice.
+        declared_pairs = sorted(
+            {
+                (column_id, attribute_id)
+                for fk in protected_fks
+                for column_id in live_columns.get(fk.column_id, [])
+                for attribute_id in live_attrs.get(fk.column_attribute_id, [])
+            }
+        )
         protected_attr_ids = sorted(
             {attribute_id for _, attribute_id in declared_pairs}
         )
@@ -2029,10 +2067,7 @@ def _scoped_semantic_deletions(
                     # survive whether or not one of them is declared.
                     & s.column__semantic_fk.c.attribute_id.in_(attribute_in_scope)
                     & s.column__semantic_fk.c.attribute_id.in_(protected_attr_ids)
-                    & tuple_(
-                        s.column__semantic_fk.c.column_id,
-                        s.column__semantic_fk.c.attribute_id,
-                    ).not_in(declared_pairs),
+                    & _semantic_fk_pair_not_in(declared_pairs),
                 )
             )
     deletions.append(
@@ -3019,6 +3054,24 @@ def _import_semantic_fks(
                 "reviewed_at": (fk.reviewed_at if fk.method == "reviewed" else None),
             }
         )
+    # One row per (column, attribute) pair can be stored, so a document
+    # declaring a pair twice cannot have both kept. Reject it here, as
+    # duplicate joins are rejected, rather than letting the batched upsert
+    # fail in Postgres or silently keep whichever copy lands last.
+    duplicates = sorted(
+        pair
+        for pair, count in Counter(
+            (row["column_id"], row["attribute_id"]) for row in rows
+        ).items()
+        if count > 1
+    )
+    if duplicates:
+        raise ModelImportValidationError(
+            "Only one semantic FK can be stored for a column and attribute "
+            "pair, but the document declares several for: "
+            f"{', '.join(f'{column} -> {attribute}' for column, attribute in duplicates)}. "
+            "Keep one semantic FK per pair."
+        )
     if replace:
         source_ids = declared_source_ids - unresolved_sources
         target_ids = {
@@ -3037,14 +3090,19 @@ def _import_semantic_fks(
                 == any_(literal(sorted(target_ids), ARRAY(edge.c.attribute_id.type))),
             )
             if rows:
-                keep = [(row["column_id"], row["attribute_id"]) for row in rows]
-                delete = delete.where(
-                    tuple_(edge.c.column_id, edge.c.attribute_id).not_in(keep)
-                )
+                keep = sorted({(row["column_id"], row["attribute_id"]) for row in rows})
+                delete = delete.where(_semantic_fk_pair_not_in(keep))
             store().query_write(delete)
 
-    if rows:
-        statement = insert(s.column__semantic_fk).values(rows)
+    # Batched: each row binds ten parameters, so one statement for a large
+    # document passes PostgreSQL's 65,535 bind limit and the import rolls
+    # back. Batches stay inside the import's one transaction, and the
+    # evidence conflict rule applies per batch as it did to the whole set.
+    batch_size = max(1, session.IN_QUERY_BATCH)
+    for start in range(0, len(rows), batch_size):
+        statement = insert(s.column__semantic_fk).values(
+            rows[start : start + batch_size]
+        )
         store().query_write(
             statement.on_conflict_do_update(
                 index_elements=[

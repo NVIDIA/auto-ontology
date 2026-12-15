@@ -1901,6 +1901,10 @@ def test_replace_removes_undeclared_fks_to_a_protected_attribute(
     """Protecting a declared FK's omitted target covers only that row: an
     undeclared in-scope FK to the same attribute is still replaced away,
     reviewed or not."""
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    # Linked after the export, so the document does not declare this pair.
     _link(
         s.column__semantic_fk,
         column_id=world.customer_id,
@@ -1909,9 +1913,6 @@ def test_replace_removes_undeclared_fks_to_a_protected_attribute(
         reviewed_by="reviewer-1",
         reviewed_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
     )
-    document = _document(world)
-    declarations = document.semantic_layer.terms[0].columns_attributes
-    declarations[:] = [d for d in declarations if d.id != world.attribute]
 
     mi.apply_import_model(document, replace=True)
 
@@ -1944,14 +1945,16 @@ def test_replace_protects_a_declared_fk_named_by_live_id(world: World) -> None:
             reviewed_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
         )
     )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    # Linked after the export, so the document does not declare this pair;
+    # the retained declaration carries no evidence (method=None below).
     _link(
         s.column__semantic_fk,
         column_id=world.customer_id,
         attribute_id=world.attribute,
     )
-    document = _document(world)
-    declarations = document.semantic_layer.terms[0].columns_attributes
-    declarations[:] = [d for d in declarations if d.id != world.attribute]
     for fk in document.semantic_layer.semantic_fks:
         fk.method = None
         fk.reviewed_by = None
