@@ -8,14 +8,13 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 
+from auto_ontology.dal import groups
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.analysis_audit import analysis_order, owner_matching
 
 
-def _sql(table, sort_by: str, descending: bool, creator_order=None) -> str:
-    statement = select(table.c.id).order_by(
-        *analysis_order(table, sort_by, descending, creator_order)
-    )
+def _sql(table, sort_by: str, descending: bool) -> str:
+    statement = select(table.c.id).order_by(*analysis_order(table, sort_by, descending))
     return str(statement.compile(dialect=postgresql.dialect()))
 
 
@@ -52,13 +51,21 @@ def test_owner_filter_is_empty_without_owners() -> None:
 
 
 @pytest.mark.parametrize("table", [s.custom_analysis, s.pql_analysis])
-def test_created_by_orders_by_position_in_the_given_list(table) -> None:
-    sql = _sql(table, "created_by", False, ["u2", "u1"])
-    assert "array_position" in sql.lower()
+@pytest.mark.parametrize("descending", [False, True])
+def test_created_by_orders_by_the_account_name(
+    monkeypatch: pytest.MonkeyPatch, table, descending: bool
+) -> None:
+    monkeypatch.setattr(groups, "_accounts_installed", lambda: True)
+    sql = _sql(table, "created_by", descending)
+    assert f'{table.name}.created_by = frontend."user".id' in sql
+    assert 'lower((SELECT frontend."user".name' in sql
     assert "NULLS LAST" in sql
 
 
-def test_created_by_without_a_list_falls_back_to_the_id() -> None:
+def test_created_by_falls_back_to_the_id_without_accounts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(groups, "_accounts_installed", lambda: False)
     sql = _sql(s.custom_analysis, "created_by", False)
-    assert "array_position" not in sql.lower()
+    assert '"user"' not in sql
     assert "custom_analysis.created_by" in sql

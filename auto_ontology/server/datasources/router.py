@@ -178,16 +178,12 @@ def list_custom_analyses(
     ),
     sort_by: Literal["name", "created", "modified", "created_by"] = Query(
         default="name",
-        description="What to order the analyses by. Ties fall back to name, then id.",
-    ),
-    descending: bool = Query(default=False, description="Reverse the order."),
-    creator_order: str | None = Query(
-        default=None,
         description=(
-            "Comma-separated user or group ids, already ordered by name: what "
-            "``sort_by=created_by`` orders by."
+            "What to order the analyses by; ``created_by`` orders by the "
+            "creator's account name. Ties fall back to name, then id."
         ),
     ),
+    descending: bool = Query(default=False, description="Reverse the order."),
     filter_owner_ids: str | None = Query(
         default=None,
         description="Comma-separated user or group ids: only analyses owned by any of them.",
@@ -219,7 +215,6 @@ def list_custom_analyses(
         creator_ids=creator_ids,
         sort_by=sort_by,
         descending=descending,
-        creator_order=_csv(creator_order),
         skip=skip,
         limit=limit,
     )
@@ -368,16 +363,12 @@ def list_pql_analyses(
     ),
     sort_by: Literal["name", "created", "modified", "created_by"] = Query(
         default="name",
-        description="What to order the analyses by. Ties fall back to name, then id.",
-    ),
-    descending: bool = Query(default=False, description="Reverse the order."),
-    creator_order: str | None = Query(
-        default=None,
         description=(
-            "Comma-separated user or group ids, already ordered by name: what "
-            "``sort_by=created_by`` orders by."
+            "What to order the analyses by; ``created_by`` orders by the "
+            "creator's account name. Ties fall back to name, then id."
         ),
     ),
+    descending: bool = Query(default=False, description="Reverse the order."),
     filter_owner_ids: str | None = Query(
         default=None,
         description="Comma-separated user or group ids: only analyses owned by any of them.",
@@ -405,7 +396,6 @@ def list_pql_analyses(
         creator_ids=creator_ids,
         sort_by=sort_by,
         descending=descending,
-        creator_order=_csv(creator_order),
         skip=skip,
         limit=limit,
     )

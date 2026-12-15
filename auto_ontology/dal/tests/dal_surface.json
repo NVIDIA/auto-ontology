@@ -1,6 +1,6 @@
 {
   "analysis_audit": {
-    "analysis_order": "(table: 'Table', sort_by: 'str', descending: 'bool', creator_order: 'list[str] | None' = None) -> 'list'",
+    "analysis_order": "(table: 'Table', sort_by: 'str', descending: 'bool') -> 'list'",
     "audit_columns": "(table: 'Table') -> 'list'",
     "fetch_audit": "(table: 'Table', analysis_id: 'str') -> 'dict[str, Any]'",
     "owner_matching": "(table: 'Table', owner_ids: 'list[str] | None') -> 'list'",
@@ -98,7 +98,7 @@
     "find_analysis_by_name": "(name: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "find_analysis_by_sql": "(sql: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "get_custom_analysis_by_id": "(analysis_id: 'str') -> 'str | None'",
-    "list_custom_analyses": "(zone_ids: 'list[str] | None' = None, *, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, creator_ids: 'list[str] | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, creator_order: 'list[str] | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'"
+    "list_custom_analyses": "(zone_ids: 'list[str] | None' = None, *, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, creator_ids: 'list[str] | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'"
   },
   "datasources": {
     "apply_metadata_batch": "(database_name: 'str', table_rows: 'list[dict]', column_rows: 'list[dict]', *, certify: 'bool' = False) -> 'None'",
@@ -158,6 +158,7 @@
   "groups": {
     "GroupNameTaken": "class(ValueError)",
     "UnknownGroupMembers": "class(ValueError)",
+    "account_name_expr": "(user_id: 'ColumnElement[str]') -> 'ColumnElement[str] | None'",
     "create_group": "(*, name: 'str', description: 'str | None', color: 'str', role: 'str', user_ids: 'list[str]') -> 'dict[str, Any]'",
     "delete_group": "(group_id: 'str') -> 'bool'",
     "get_account": "(user_id: 'str') -> 'dict[str, Any] | None'",
@@ -206,7 +207,7 @@
     "find_pql_analysis_by_name": "(name: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "find_pql_analysis_by_pql": "(pql: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "get_pql_analysis_by_id": "(analysis_id: 'str') -> 'str | None'",
-    "list_pql_analyses": "(*, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, creator_ids: 'list[str] | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, creator_order: 'list[str] | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "list_pql_analyses": "(*, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, creator_ids: 'list[str] | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
     "update_pql_analysis_node": "(analysis_id: 'str', name: 'str', description: 'str', pql: 'str') -> 'bool'",
     "upsert_pql_analysis_node": "(analysis_id: 'str', name: 'str', description: 'str', pql: 'str') -> 'None'"
   },

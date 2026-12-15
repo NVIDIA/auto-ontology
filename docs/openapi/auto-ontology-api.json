@@ -3249,13 +3249,13 @@
             }
           },
           {
-            "description": "What to order the analyses by. Ties fall back to name, then id.",
+            "description": "What to order the analyses by; ``created_by`` orders by the creator's account name. Ties fall back to name, then id.",
             "in": "query",
             "name": "sort_by",
             "required": false,
             "schema": {
               "default": "name",
-              "description": "What to order the analyses by. Ties fall back to name, then id.",
+              "description": "What to order the analyses by; ``created_by`` orders by the creator's account name. Ties fall back to name, then id.",
               "enum": ["name", "created", "modified", "created_by"],
               "title": "Sort By",
               "type": "string"
@@ -3271,24 +3271,6 @@
               "description": "Reverse the order.",
               "title": "Descending",
               "type": "boolean"
-            }
-          },
-          {
-            "description": "Comma-separated user or group ids, already ordered by name: what ``sort_by=created_by`` orders by.",
-            "in": "query",
-            "name": "creator_order",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Comma-separated user or group ids, already ordered by name: what ``sort_by=created_by`` orders by.",
-              "title": "Creator Order"
             }
           },
           {
@@ -5852,13 +5834,13 @@
             }
           },
           {
-            "description": "What to order the analyses by. Ties fall back to name, then id.",
+            "description": "What to order the analyses by; ``created_by`` orders by the creator's account name. Ties fall back to name, then id.",
             "in": "query",
             "name": "sort_by",
             "required": false,
             "schema": {
               "default": "name",
-              "description": "What to order the analyses by. Ties fall back to name, then id.",
+              "description": "What to order the analyses by; ``created_by`` orders by the creator's account name. Ties fall back to name, then id.",
               "enum": ["name", "created", "modified", "created_by"],
               "title": "Sort By",
               "type": "string"
@@ -5874,24 +5856,6 @@
               "description": "Reverse the order.",
               "title": "Descending",
               "type": "boolean"
-            }
-          },
-          {
-            "description": "Comma-separated user or group ids, already ordered by name: what ``sort_by=created_by`` orders by.",
-            "in": "query",
-            "name": "creator_order",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Comma-separated user or group ids, already ordered by name: what ``sort_by=created_by`` orders by.",
-              "title": "Creator Order"
             }
           },
           {

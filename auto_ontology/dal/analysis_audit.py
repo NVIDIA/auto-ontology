@@ -14,8 +14,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import ARRAY, Table, Text, cast, func, literal, select, update
+from sqlalchemy import Table, func, select, update
 
+from auto_ontology.dal.groups import account_name_expr
 from auto_ontology.dal.session import store
 
 #: What a list can be ordered by. ``modified`` falls back to ``created`` for an
@@ -40,22 +41,16 @@ def owner_matching(table: Table, owner_ids: list[str] | None) -> list:
     return [table.c.owner_id.in_(list(owner_ids))] if owner_ids else []
 
 
-def analysis_order(
-    table: Table,
-    sort_by: str,
-    descending: bool,
-    creator_order: list[str] | None = None,
-) -> list:
+def analysis_order(table: Table, sort_by: str, descending: bool) -> list:
     """The ORDER BY for *sort_by*.
 
     Dates put analyses without one last in either direction. Every order ends on
     name then id, so a page boundary can neither repeat a row nor skip one.
 
-    ``created_by`` orders by where the creator's id sits in *creator_order*. The
-    store holds ids and the people's names live with the accounts, so the caller
-    sends the ids already ordered by name. An analysis with no creator, or one
-    the list does not name, comes last either way. Without a list it falls back
-    to the id itself, which groups an account's analyses but is not alphabetical.
+    ``created_by`` orders by the creator's account name, case-insensitively. An
+    analysis with no creator, or one whose account is gone, comes last either
+    way. Before Prisma has installed the account table it falls back to the id
+    itself, which groups an account's analyses but is not alphabetical.
     """
     if sort_by not in ANALYSIS_SORTS:
         raise ValueError(f"unknown analysis sort {sort_by!r}")
@@ -64,13 +59,8 @@ def analysis_order(
         key = func.lower(table.c.name)
         return [key.desc() if descending else key.asc(), table.c.id]
     if sort_by == "created_by":
-        key = (
-            func.array_position(
-                cast(literal(list(creator_order)), ARRAY(Text)), table.c.created_by
-            )
-            if creator_order
-            else table.c.created_by
-        )
+        creator_name = account_name_expr(table.c.created_by)
+        key = table.c.created_by if creator_name is None else func.lower(creator_name)
     elif sort_by == "modified":
         key = func.coalesce(table.c.modified, table.c.created)
     else:

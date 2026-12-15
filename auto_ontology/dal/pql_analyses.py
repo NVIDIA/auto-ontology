@@ -80,7 +80,6 @@ def list_pql_analyses(
     creator_ids: list[str] | None = None,
     sort_by: str = "name",
     descending: bool = False,
-    creator_order: list[str] | None = None,
     skip: int = 0,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
@@ -91,7 +90,7 @@ def list_pql_analyses(
 
     *owner_ids* filters by owner; *creator_ids* filters by original author.
 
-    Ordered by *sort_by* (see :func:`analysis_order`, which says what *creator_order* is for), name then id breaking
+    Ordered by *sort_by* (see :func:`analysis_order`), name then id breaking
     ties — without which a page boundary could repeat one analysis and skip
     another. *skip* and *limit* select a window of that order, and *limit*
     omitted returns every matching analysis. Pair with
@@ -106,7 +105,7 @@ def list_pql_analyses(
             *audit_columns(s.pql_analysis),
         )
         .where(*_matching(search, owner_ids, creator_ids))
-        .order_by(*analysis_order(s.pql_analysis, sort_by, descending, creator_order))
+        .order_by(*analysis_order(s.pql_analysis, sort_by, descending))
         .offset(skip or None)
     )
     if limit is not None:

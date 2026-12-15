@@ -112,15 +112,6 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 	const [creatorFilter, setCreatorFilter] = useState<string[]>([]);
 	const { data: owners = NO_OWNERS } = useQuery(ownerQueries.all());
-	// The server holds ids, not names, so "Created By" sends the ids in name order. It is only
-	// sent for that sort: the list would otherwise start over each time the directory reloads.
-	const creatorOrder = useMemo(
-		() =>
-			sortBy === 'created_by'
-				? [...owners].sort((a, b) => a.name.localeCompare(b.name)).map((owner) => owner.id)
-				: undefined,
-		[owners, sortBy],
-	);
 	const creatorOptions = useMemo(
 		() =>
 			owners
@@ -157,7 +148,6 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 			const params = {
 				...(debouncedSearchQuery ? { query: debouncedSearchQuery } : {}),
 				sortBy,
-				creatorOrder,
 				descending: sortDirection === 'desc',
 				filterCreatorIds: creatorFilter,
 				skip,
@@ -190,7 +180,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				total: res.total ?? 0,
 			};
 		},
-		[debouncedSearchQuery, isPql, sortBy, creatorOrder, sortDirection, creatorFilter],
+		[debouncedSearchQuery, isPql, sortBy, sortDirection, creatorFilter],
 	);
 
 	const {

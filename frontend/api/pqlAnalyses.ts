@@ -13,10 +13,8 @@ type ListResponse = ApiPagedResponse<PqlAnalysis[]>;
 export type PqlAnalysesListParams = PageParams & {
 	/** Case-insensitive substring filter on the analysis name. */
 	query?: string;
-	/** What to order by. The server breaks ties by name, then id. */
+	/** What to order by; `created_by` is the creator's name. The server breaks ties by name, then id. */
 	sortBy?: 'name' | 'created' | 'modified' | 'created_by';
-	/** For `created_by`: user and group ids already ordered by name, which the server orders by. */
-	creatorOrder?: string[];
 	descending?: boolean;
 	/** Only analyses owned by any of these user or group ids. */
 	filterOwnerIds?: string[];
@@ -40,9 +38,6 @@ export const pqlAnalyses = {
 			...(params?.query ? { query: params.query } : {}),
 			...(params?.sortBy ? { sort_by: params.sortBy } : {}),
 			...(params?.descending ? { descending: true } : {}),
-			...(params?.sortBy === 'created_by' && params.creatorOrder?.length
-				? { creator_order: params.creatorOrder }
-				: {}),
 			...(params?.filterOwnerIds?.length ? { filter_owner_ids: params.filterOwnerIds } : {}),
 			...(params?.filterCreatorIds?.length
 				? { filter_creator_ids: params.filterCreatorIds }

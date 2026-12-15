@@ -167,6 +167,9 @@ def test_analysis_lists_and_totals_distinguish_creator_from_owner(
         == 1
     )
     assert ids(creator_ids=[]) == [first, second, third, fourth]
+    # No account holds these ids, so name breaks every tie; without the account
+    # table the id order gives the same answer.
+    assert ids(sort_by="created_by") == [first, second, third, fourth]
 
 
 # --------------------------------------------------------------------------

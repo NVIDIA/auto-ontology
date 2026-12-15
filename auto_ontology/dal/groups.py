@@ -14,7 +14,17 @@ from __future__ import annotations
 
 from typing import Any, NoReturn
 
-from sqlalchemy import CompoundSelect, Select, Text, column, func, select, table, text
+from sqlalchemy import (
+    ColumnElement,
+    CompoundSelect,
+    Select,
+    Text,
+    column,
+    func,
+    select,
+    table,
+    text,
+)
 from sqlalchemy.exc import IntegrityError
 
 from auto_ontology.dal import schema as s
@@ -34,7 +44,9 @@ _ACCOUNT_SQL = f"""
 SELECT id, name, email, role
   FROM {FRONTEND_SCHEMA}."user"
 """
-_ACCOUNTS = table("user", column("id", Text), schema=FRONTEND_SCHEMA)
+_ACCOUNTS = table(
+    "user", column("id", Text), column("name", Text), schema=FRONTEND_SCHEMA
+)
 
 
 class GroupNameTaken(ValueError):
@@ -198,21 +210,45 @@ def get_account(user_id: str) -> dict[str, Any] | None:
     return _user_view(dict(account), account["id"])
 
 
-def owner_ids_select() -> Select | CompoundSelect:
-    """Existing owner IDs from the same accounts and groups as the owner picker.
+def _accounts_installed() -> bool:
+    """Whether Prisma has created the account table yet.
 
-    The backend can run before Prisma has installed its account table. In
-    that case groups are the only owner IDs in the directory.
+    The backend can start before the frontend's migrations have run.
     """
-    groups = select(s.user_group.c.id)
     rows = store().query_read(
         select(
             func.to_regclass(f'{FRONTEND_SCHEMA}."user"').is_not(None).label("exists")
         )
     )
-    if rows and rows[0]["exists"]:
+    return bool(rows and rows[0]["exists"])
+
+
+def owner_ids_select() -> Select | CompoundSelect:
+    """Existing owner IDs from the same accounts and groups as the owner picker.
+
+    Before Prisma has installed its account table, groups are the only owner
+    IDs in the directory.
+    """
+    groups = select(s.user_group.c.id)
+    if _accounts_installed():
         return groups.union_all(select(_ACCOUNTS.c.id))
     return groups
+
+
+def account_name_expr(user_id: ColumnElement[str]) -> ColumnElement[str] | None:
+    """The display name of the account *user_id* names, as a correlated scalar.
+
+    Null for an id no account holds, such as a deleted one. ``None`` before
+    Prisma has installed its account table, when no name can be read.
+    """
+    if not _accounts_installed():
+        return None
+    return (
+        select(_ACCOUNTS.c.name)
+        .where(_ACCOUNTS.c.id == user_id)
+        .limit(1)
+        .scalar_subquery()
+    )
 
 
 def list_users_and_groups() -> dict[str, Any]:
