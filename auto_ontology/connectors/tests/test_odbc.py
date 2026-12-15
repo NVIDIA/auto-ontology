@@ -928,6 +928,26 @@ def test_a_driver_name_holding_a_slash_works_once_listed(
     assert fake.seen[0].startswith("Driver=IBM DB2/400 Driver;System=h")
 
 
+def test_a_listed_driver_path_must_match_exactly(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    # On a case-sensitive filesystem these are two different files.
+    monkeypatch.setenv("ODBC_ALLOWED_DRIVERS", "/opt/ODBC/driver.so")
+    with pytest.raises(ValueError, match="not a path"):
+        ODBCDatabase("odbc://u@/?driver=/opt/odbc/driver.so")
+    assert fake.seen is None
+    ODBCDatabase("odbc://u@/?driver=/opt/ODBC/driver.so")
+    assert fake.seen is not None
+
+
+def test_a_listed_driver_name_ignores_case(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ODBC_ALLOWED_DRIVERS", "PostgreSQL Unicode")
+    ODBCDatabase("odbc://u@/?driver=postgresql+unicode")
+    assert fake.seen is not None
+
+
 def test_a_file_dsn_that_cannot_be_compared_is_outside(
     fake: SimpleNamespace, monkeypatch: MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -1348,5 +1368,21 @@ def test_the_statement_timeout_is_restored_even_if_close_fails(
 
     monkeypatch.setattr(FakeCursor, "close", broken_close)
     with pytest.raises(FakeError, match="close failed"):
+        db.execute("SELECT 1", timeout_s=2)
+    assert fake.conn.timeout == 7
+
+
+def test_the_statement_timeout_is_restored_if_the_cursor_cannot_be_created(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    # pyodbc applies the timeout in cursor(); a driver that rejects it raises.
+    db = ODBCDatabase(URL)
+    fake.conn.timeout = 7
+
+    def rejected(self: FakeConnection) -> FakeCursor:
+        raise FakeError("HYC00", "query timeout not supported")
+
+    monkeypatch.setattr(FakeConnection, "cursor", rejected)
+    with pytest.raises(FakeError, match="not supported"):
         db.execute("SELECT 1", timeout_s=2)
     assert fake.conn.timeout == 7

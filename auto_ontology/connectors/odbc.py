@@ -365,14 +365,19 @@ def check_native_selector(settings: Mapping[str, Any]) -> None:
     driver = str(settings.get("driver") or "").strip()
     filedsn = str(settings.get("filedsn") or "").strip()
     if driver:
-        allowed = {name.casefold() for name in _env_list(ALLOWED_DRIVERS_ENV)}
-        # The operator's list is checked first: whatever it names, path or
-        # not, is the deployment's decision.
-        if driver.casefold() in allowed:
-            pass
-        elif any(c in driver for c in "/\\") or driver.lower().endswith(
+        listed = _env_list(ALLOWED_DRIVERS_ENV)
+        is_path = any(c in driver for c in "/\\") or driver.lower().endswith(
             (".so", ".dylib", ".dll")
+        )
+        # The operator's list is checked first: whatever it names, path or
+        # not, is the deployment's decision. Case is ignored only for driver
+        # names: on a case-sensitive filesystem a path differing in case is
+        # another file, so a path must match a listed entry exactly.
+        if driver in listed or (
+            not is_path and driver.casefold() in {n.casefold() for n in listed}
         ):
+            pass
+        elif is_path:
             raise ValueError(
                 "ODBC 'driver' must be a driver name from odbcinst.ini, not a path"
             )
@@ -850,10 +855,14 @@ class ODBCDatabase(SQLDatabase):
         with self._lock:
             started = time.monotonic()
             previous = self.conn.timeout
-            if timeout_s is not None:
-                self.conn.timeout = max(1, math.ceil(timeout_s))
-            cursor = self.conn.cursor()
+            cursor = None
             try:
+                # Inside the try: pyodbc applies the timeout when it creates
+                # the cursor, and a driver that rejects it makes cursor()
+                # raise; the finally must still restore the previous value.
+                if timeout_s is not None:
+                    self.conn.timeout = max(1, math.ceil(timeout_s))
+                cursor = self.conn.cursor()
                 if parameters:
                     cursor.execute(sql, parameters)
                 else:
@@ -872,7 +881,8 @@ class ODBCDatabase(SQLDatabase):
                     if timeout_s is not None:
                         self.conn.timeout = previous
                 finally:
-                    cursor.close()
+                    if cursor is not None:
+                        cursor.close()
 
     # ------------------------------------------------------------------
     # Schema introspection, through the ODBC catalog functions
