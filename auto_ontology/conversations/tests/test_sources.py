@@ -407,27 +407,30 @@ def test_slack_leaves_an_emoji_shortcode_alone(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "kept"),
+    ("text", "expected"),
     [
-        ("password is 1234", "password is "),
-        ("Code: 5678", "Code: "),
-        ("see https://ci.example/run?token=abcd", "?token="),
-        ("Token=70504", "Token="),
-        ("password is 123456 is valid", "password is "),
-        ("password for reminder is 123456", "password for reminder is "),
-        ("password is: 123456", "password is: "),
-        ("password are: 123456", "password are: "),
-        ("password is = 123456", "password is = "),
-        ("password: abc,def123", "password: "),
-        ("password is `p@ss;w0rd`", "password is "),
-        ("password: abc123;token: def456", "password: [REDACTED];token: "),
-        ("token: hunter2: ok", "token: "),
-        ("password: ;tokenABC123", "password: "),
-        ("password: abc,tokens", "password: "),
+        ("password is 1234", "password is [REDACTED]"),
+        ("Code: 5678", "Code: [REDACTED]"),
+        (
+            "see https://ci.example/run?token=abcd",
+            "see https://ci.example/run?token=[REDACTED]",
+        ),
+        ("Token=70504", "Token=[REDACTED]"),
+        ("password is 123456 is valid", "password is [REDACTED] is valid"),
+        ("password for reminder is 123456", "password for reminder is [REDACTED]"),
+        ("password is: 123456", "password is: [REDACTED]"),
+        ("password are: 123456", "password are: [REDACTED]"),
+        ("password is = 123456", "password is = [REDACTED]"),
+        ("password: abc,def123", "password: [REDACTED]"),
+        ("password is `p@ss;w0rd`", "password is [REDACTED]"),
+        ("password: abc123;token: def456", "password: [REDACTED];token: [REDACTED]"),
+        ("token: hunter2: ok", "token: [REDACTED] ok"),
+        ("password: ;tokenABC123", "password: [REDACTED]"),
+        ("password: abc,tokens", "password: [REDACTED]"),
     ],
 )
-def test_slack_redacts_a_short_credential(text: str, kept: str) -> None:
-    assert f"{kept}[REDACTED]" in redact(text)
+def test_slack_redacts_a_short_credential(text: str, expected: str) -> None:
+    assert redact(text) == expected
 
 
 @pytest.mark.parametrize(
@@ -446,15 +449,18 @@ def test_slack_leaves_a_short_word_after_a_label_alone(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "kept"),
+    ("text", "expected"),
     [
-        ("token: " + "A1" * 60, "token: "),
-        ("see https://ci.example/run?token=" + "b2" * 60, "?token="),
-        ("Code: " + "x9" * 50, "Code: "),
+        ("token: " + "A1" * 60, "token: [REDACTED]"),
+        (
+            "see https://ci.example/run?token=" + "b2" * 60,
+            "see https://ci.example/run?token=[REDACTED]",
+        ),
+        ("Code: " + "x9" * 50, "Code: [REDACTED]"),
     ],
 )
-def test_slack_redacts_a_long_credential_whole(text: str, kept: str) -> None:
-    assert redact(text).endswith(f"{kept}[REDACTED]")
+def test_slack_redacts_a_long_credential_whole(text: str, expected: str) -> None:
+    assert redact(text) == expected
 
 
 @pytest.mark.parametrize(
