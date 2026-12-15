@@ -155,16 +155,27 @@ export const ChipsCard = ({
 	icon,
 	title,
 	chips,
+	count,
 	loading = false,
+	unavailable = false,
 }: {
 	icon: IconName;
 	title: string;
 	chips: { id: string; name: string; href?: string }[];
+	/** The full count, when the chips are only the first page of it. */
+	count?: number;
 	loading?: boolean;
+	/** The read behind the card failed: say so rather than show it as empty. */
+	unavailable?: boolean;
 }) => (
-	<Card icon={icon} title={loading ? title : `${title} (${chips.length})`}>
+	<Card
+		icon={icon}
+		title={loading || unavailable ? title : `${title} (${count ?? chips.length})`}
+	>
 		{loading ? (
 			<CardSkeleton shape="chips" />
+		) : unavailable ? (
+			UNAVAILABLE
 		) : chips.length > 0 ? (
 			<div className="flex flex-wrap gap-2">
 				{chips.map((chip) => (
@@ -331,14 +342,19 @@ export const InfoCard = ({
 	title,
 	rows,
 	loading = false,
+	unavailable = false,
 }: {
 	icon: IconName;
 	title: string;
 	rows: { icon: IconName; label: string; value: ReactNode }[];
 	loading?: boolean;
+	/** The read behind the card failed: say so rather than show it as empty. */
+	unavailable?: boolean;
 }) => (
 	<Card icon={icon} title={title}>
-		{loading ? (
+		{unavailable && !loading ? (
+			UNAVAILABLE
+		) : loading ? (
 			<div className="flex flex-col gap-3" aria-hidden>
 				{rows.map((row) => (
 					<div key={row.label} className="flex items-center justify-between gap-3">
@@ -417,12 +433,15 @@ export const FieldsCard = ({
 	showTags,
 	typeHeader = 'Type',
 	loading = false,
+	unavailable = false,
 }: {
 	title: string;
 	rows: FieldRow[];
 	showTags: boolean;
 	typeHeader?: string;
 	loading?: boolean;
+	/** The read behind the card failed: say so rather than show it as empty. */
+	unavailable?: boolean;
 }) => (
 	<section className="shrink-0 overflow-hidden rounded-lg border border-divider bg-surface-default">
 		<h3 className="flex h-8 items-center gap-1 border-b border-divider px-2 py-1 text-sm font-semibold text-body">
@@ -440,6 +459,8 @@ export const FieldsCard = ({
 					</div>
 				))}
 			</div>
+		) : unavailable ? (
+			<p className="px-3 py-2 text-sm text-secondary">Could not be loaded</p>
 		) : rows.length === 0 ? (
 			<p className="px-3 py-2 text-sm text-secondary">None</p>
 		) : (

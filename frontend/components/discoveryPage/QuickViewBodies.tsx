@@ -47,8 +47,26 @@ const unwrap = <T,>(res: { error?: unknown; message?: string; data?: T }): T | n
 };
 
 const STALE = 60_000;
-/** Largest `limit` the backend accepts on the columns route. */
-const COLUMN_PAGE_SIZE = 100;
+/** Largest `limit` the backend accepts on a list route. */
+const PAGE_SIZE = 100;
+
+/** Pages through a list until the row with this id turns up, or the list runs out. */
+const findInPages = async <T extends { id: string }>(
+	fetchPage: (page: {
+		skip: number;
+		limit: number;
+	}) => Promise<{ error?: unknown; message?: string; data?: T[]; total?: number }>,
+	id: string,
+): Promise<T | null> => {
+	for (let skip = 0; ; skip += PAGE_SIZE) {
+		const res = await fetchPage({ skip, limit: PAGE_SIZE });
+		const rows = unwrap(res) ?? [];
+		const found = rows.find((row) => row.id === id);
+		if (found != null) return found;
+		if (rows.length < PAGE_SIZE || skip + rows.length >= (res.total ?? 0)) return null;
+	}
+};
+
 /** How many of a tag's targets the Quick View lists. */
 const TAG_TARGETS_SHOWN = 50;
 
@@ -105,6 +123,7 @@ export const TermBody = ({ item }: { item: GlobalSearchItem }) => {
 			<TagsCard tags={detail?.tags ?? []} loading={loading} unavailable={term.isError} />
 			<ChipsCard
 				loading={loading}
+				unavailable={term.isError}
 				icon={IconName.BiElements}
 				title="Entities"
 				chips={(detail?.tables ?? []).map((table) => ({
@@ -117,6 +136,7 @@ export const TermBody = ({ item }: { item: GlobalSearchItem }) => {
 			/>
 			<ChipsCard
 				loading={loading}
+				unavailable={term.isError}
 				icon={IconName.Connection}
 				title="Related Terms"
 				chips={(detail?.related_terms ?? []).map((related) => ({
@@ -175,6 +195,7 @@ export const AttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 			/>
 			<InfoCard
 				loading={links.isLoading}
+				unavailable={links.isError}
 				icon={IconName.BiElements}
 				title="Entities"
 				rows={[
@@ -279,14 +300,15 @@ export const AnalysisBody = ({ item }: { item: GlobalSearchItem }) => {
 		queryFn: async () => {
 			const query = item.name ?? undefined;
 			if (isPql) {
-				const res = await pqlAnalyses.list({ query, limit: 50 });
-				const row = unwrap(res)?.find((candidate) => candidate.id === item.id);
+				const row = await findInPages(
+					(page) => pqlAnalyses.list({ query, ...page }),
+					item.id,
+				);
 				return row == null
 					? null
 					: { code: row.pql, owner_id: row.owner_id, created: row.created };
 			}
-			const res = await analyses.list({ query, limit: 50 });
-			const row = unwrap(res)?.find((candidate) => candidate.id === item.id);
+			const row = await findInPages((page) => analyses.list({ query, ...page }), item.id);
 			return row == null
 				? null
 				: { code: row.sql, owner_id: row.owner_id, created: row.created };
@@ -379,6 +401,7 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 			/>
 			<InfoCard
 				loading={table.isLoading || links.isLoading}
+				unavailable={table.isError || links.isError}
 				icon={IconName.Info}
 				title="Statistics"
 				rows={[
@@ -401,8 +424,10 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 			/>
 			<ChipsCard
 				loading={links.isLoading}
+				unavailable={links.isError}
 				icon={IconName.Terms}
 				title="Related Terms"
+				count={links.data?.terms_total}
 				chips={terms.map((term) => ({
 					id: term.id,
 					name: term.name,
@@ -416,6 +441,7 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 						: `Fields (${detail?.columns_count ?? fields.length})`
 				}
 				loading={columns.isLoading}
+				unavailable={columns.isError}
 				rows={fields}
 				showTags={showTags}
 			/>
@@ -430,18 +456,7 @@ export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
 		queryKey: ['quick-view', 'column', item.id] as const,
 		queryFn: async () => {
 			if (tableId == null) return null;
-			// The columns route caps `limit` at COLUMN_PAGE_SIZE, so page until the column turns up.
-			for (let skip = 0; ; skip += COLUMN_PAGE_SIZE) {
-				const res = await datasources.getColumnsForTable(tableId, {
-					skip,
-					limit: COLUMN_PAGE_SIZE,
-				});
-				const rows = unwrap(res) ?? [];
-				const found = rows.find((row) => row.id === item.id);
-				if (found != null) return found;
-				if (rows.length < COLUMN_PAGE_SIZE || skip + rows.length >= (res.total ?? 0))
-					return null;
-			}
+			return findInPages((page) => datasources.getColumnsForTable(tableId, page), item.id);
 		},
 		enabled: tableId != null,
 		staleTime: STALE,
@@ -464,6 +479,7 @@ export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
 			/>
 			<InfoCard
 				loading={column.isLoading}
+				unavailable={column.isError}
 				icon={IconName.Info}
 				title="Information"
 				rows={[
@@ -492,6 +508,7 @@ export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
 			)}
 			<InfoCard
 				loading={links.isLoading}
+				unavailable={links.isError}
 				icon={IconName.CodeBracket}
 				title="Popularity"
 				rows={[
@@ -568,10 +585,11 @@ export const TagBody = ({ item }: { item: GlobalSearchItem }) => {
 				loading={tag.isLoading}
 			/>
 			<FieldsCard
-				title={targets.isLoading ? 'Fields' : fieldsTitle}
+				title={targets.isLoading || targets.isError ? 'Fields' : fieldsTitle}
 				rows={fields}
 				showTags={false}
 				loading={targets.isLoading}
+				unavailable={targets.isError}
 			/>
 		</>
 	);
