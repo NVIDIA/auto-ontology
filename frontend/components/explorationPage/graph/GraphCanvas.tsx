@@ -294,6 +294,14 @@ const SELECTED_EDGE_SIZE = 2.5;
 // and a name drawn that small only clutters: it shows as three dots instead.
 const LABEL_MIN_ZOOM = 0.35;
 
+// Captions also fall back to dots when they would crowd the canvas: the share of the visible area
+// the captions of the nodes in view would cover (a caption is about 72 x 16 px). Dots start above
+// the first number and captions come back below the second, so it does not flicker at the edge.
+const CAPTION_AREA_PX = 72 * 16;
+const DENSE_CAPTIONS_ON = 0.35;
+const DENSE_CAPTIONS_OFF = 0.25;
+const DENSITY_REFRESH_MS = 150;
+
 // How close the camera is ever allowed to zoom in — the `minCameraRatio`
 // Sigma setting below.
 const MIN_CAMERA_RATIO = 0.2;
@@ -785,6 +793,31 @@ export const GraphCanvas = ({
 		// the right of it. A stroked halo behind the
 		// fill keeps the caption legible over the node's own color and icon
 		// artwork underneath, the same trick used for text labels on maps.
+		// Whether the captions in view would crowd the canvas (see `DENSE_CAPTIONS_ON`). Worked out at
+		// most every `DENSITY_REFRESH_MS`, however many captions are drawn in between.
+		const density = { checkedAt: -Infinity, crowded: false };
+		const isCrowded = (): boolean => {
+			const now = performance.now();
+			if (now - density.checkedAt < DENSITY_REFRESH_MS) return density.crowded;
+			density.checkedAt = now;
+			const activeRenderer = rendererRef.current;
+			if (activeRenderer == null) return density.crowded;
+			const { width, height } = activeRenderer.getDimensions();
+			if (width === 0 || height === 0) return density.crowded;
+			let inView = 0;
+			graphology.forEachNode((node) => {
+				const display = activeRenderer.getNodeDisplayData(node);
+				if (display == null || display.hidden) return;
+				const { x, y } = activeRenderer.framedGraphToViewport(display);
+				if (x >= 0 && x <= width && y >= 0 && y <= height) inView += 1;
+			});
+			const coverage = (inView * CAPTION_AREA_PX) / (width * height);
+			density.crowded = density.crowded
+				? coverage > DENSE_CAPTIONS_OFF
+				: coverage > DENSE_CAPTIONS_ON;
+			return density.crowded;
+		};
+
 		const drawNodeLabel: NodeLabelDrawingFunction<GraphNodeAttributes, GraphEdgeAttributes> = (
 			context,
 			data,
@@ -823,7 +856,9 @@ export const GraphCanvas = ({
 			const maxWidth = Math.max(72, data.size * 2.6);
 			// Zoom is the inverse of the camera ratio, the same number ZoomControls shows.
 			const camera = rendererRef.current?.getCamera();
-			const zoomedOut = camera != null && 1 / camera.ratio < LABEL_MIN_ZOOM;
+			const zoomedOut =
+				camera != null &&
+				(1 / camera.ratio < LABEL_MIN_ZOOM || (!data.highlighted && isCrowded()));
 			let { label } = data;
 			if (zoomedOut) {
 				label = '...';
