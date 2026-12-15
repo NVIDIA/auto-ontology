@@ -91,6 +91,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 
 	return (
 		<Modal
+			docked
 			open={term != null}
 			onClose={onClose}
 			className="w-full max-w-2xl overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
@@ -113,7 +114,7 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
-			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-4">
+			<div className="max-h-[45dvh] overflow-y-auto bg-surface-system p-4">
 				{loading ? (
 					<div role="status" aria-label="Loading SQL attributes">
 						<SkeletonSqlBlocks withHeading />

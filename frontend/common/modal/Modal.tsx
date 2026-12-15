@@ -18,6 +18,11 @@ type ModalProps = {
 	dismissible?: boolean;
 	/** Accessible name of the dialog. */
 	ariaLabel?: string;
+	/**
+	 * Docks the dialog bottom-left of its positioned parent as a card with no backdrop, leaving
+	 * what is behind it usable (the Exploration graph). Escape and the dialog's own controls close it.
+	 */
+	docked?: boolean;
 };
 
 export const Modal = ({
@@ -29,6 +34,7 @@ export const Modal = ({
 	align = 'center',
 	dismissible = false,
 	ariaLabel,
+	docked = false,
 }: ModalProps) => {
 	const dialogRef = useRef<HTMLDivElement>(null);
 	// Moves focus into the dialog so keyboard input does not reach the page behind it.
@@ -45,7 +51,7 @@ export const Modal = ({
 		setOpener(open ? focusedNow() : null);
 	}
 	useEffect(() => {
-		if (!open) return;
+		if (!open || docked) return;
 		const dialog = dialogRef.current;
 		// A field inside may already have taken focus (autoFocus): leave it there.
 		if (dialog != null && !dialog.contains(document.activeElement)) dialog.focus();
@@ -81,27 +87,39 @@ export const Modal = ({
 			// Focus goes back to what opened the dialog.
 			if (opener?.isConnected) opener.focus();
 		};
-	}, [open, opener]);
+	}, [open, opener, docked]);
 
 	useEffect(() => {
-		if (!open) return;
+		if (!open || docked) return;
 		const prev = document.body.style.overflow;
 		document.body.style.overflow = 'hidden';
 		return () => {
 			document.body.style.overflow = prev;
 		};
-	}, [open]);
+	}, [open, docked]);
 
 	useEffect(() => {
-		if (!open || !dismissible) return;
+		if (!open || !(dismissible || docked)) return;
 		const handleKey = (e: KeyboardEvent) => {
 			if (e.key === 'Escape') onClose();
 		};
 		document.addEventListener('keydown', handleKey);
 		return () => document.removeEventListener('keydown', handleKey);
-	}, [open, onClose, dismissible]);
+	}, [open, onClose, dismissible, docked]);
 
 	if (!open) return null;
+
+	if (docked) {
+		return (
+			<div
+				className="absolute bottom-4 left-4 z-30 flex w-[720px] max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-lg bg-surface-default shadow-menu dark:bg-surface-system"
+				role="dialog"
+				aria-label={ariaLabel}
+			>
+				{children}
+			</div>
+		);
+	}
 
 	return createPortal(
 		<div
