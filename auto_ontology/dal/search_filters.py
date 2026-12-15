@@ -67,6 +67,7 @@ from auto_ontology.semantic.constants import (
     LABEL_PQL_ANALYSIS,
     LABEL_SQL_ATTRIBUTE,
     LABEL_TERM,
+    SEMANTIC_SOURCE,
 )
 
 #: ``zones`` entry meaning "in no zone at all", beside the zone ids. Same
@@ -299,8 +300,26 @@ def _column_owner(n: SearchNarrowing) -> ColumnElement[bool]:
     return _owned_by(owner, n)
 
 
+def _term_is_visible() -> ColumnElement[bool]:
+    """A semantic Term with at least one table representing it.
+
+    Terms from other sources, and terms nothing points at, are real rows that
+    the catalog UI has no page for -- returning them yields a result that opens
+    onto nothing.
+    """
+    represented = (
+        select(literal(1))
+        .select_from(s.table__term)
+        .where(s.table__term.c.term_id == s.term.c.id)
+        .correlate(s.term)
+        .exists()
+    )
+    return and_(s.term.c.source == SEMANTIC_SOURCE, represented)
+
+
 def _attribute_owner(n: SearchNarrowing) -> ColumnElement[bool]:
-    # A column attribute shows its term's owner.
+    # A column attribute shows the owner of its lowest-id visible Term -- the same Term its
+    # card names (``search._attribute_breadcrumbs``), so the filter and the card agree.
     owner = (
         select(s.term.c.owner_id)
         .select_from(
@@ -308,7 +327,10 @@ def _attribute_owner(n: SearchNarrowing) -> ColumnElement[bool]:
                 s.term, s.term.c.id == s.column_attribute__term.c.term_id
             )
         )
-        .where(s.column_attribute__term.c.attribute_id == s.column_attribute.c.id)
+        .where(
+            s.column_attribute__term.c.attribute_id == s.column_attribute.c.id,
+            _term_is_visible(),
+        )
         .order_by(s.term.c.id)
         .limit(1)
         .correlate(s.column_attribute)

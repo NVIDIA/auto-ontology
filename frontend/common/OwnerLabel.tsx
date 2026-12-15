@@ -36,6 +36,7 @@ export const OwnerAvatar = ({ owner }: { owner?: OwnerLabelOwner | null }) => {
 			<UnassignedIcon />
 		) : owner.kind === 'group' ? (
 			<span
+				aria-hidden
 				className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
 				// The group's colour is user data, so it cannot be a Tailwind class.
 				style={groupAvatarStyle(owner.color)}

@@ -282,6 +282,37 @@ def test_owners_reach_each_kind_through_its_own_owner(world: World) -> None:
     assert _found(world, owners=["nobody"]) == set()
 
 
+def test_an_attribute_with_a_hidden_term_has_no_owner_to_filter_by(
+    world: World,
+) -> None:
+    # A Term the catalog shows no page for (another source, nothing representing it)
+    # names no owner on the attribute's card, so the owners filter must not match it.
+    hidden = _add(
+        s.term, name=f"zz{uuid.uuid4().hex[:8]}", source="manual", owner_id="owner-c"
+    )
+    attribute = _add(
+        s.column_attribute,
+        name=f"{world.prefix}_hid",
+        description="hidden term",
+        source_column=f"{world.prefix}_qty",
+        term_name="hidden",
+        table_id=world.table,
+        certified=True,
+    )
+    try:
+        store().query_write(
+            s.column_attribute__term.insert().values(
+                attribute_id=attribute, term_id=hidden
+            )
+        )
+        assert "hid" not in _found(world, owners=["owner-c"])
+    finally:
+        store().query_write(
+            s.column_attribute.delete().where(s.column_attribute.c.id == attribute)
+        )
+        store().query_write(s.term.delete().where(s.term.c.id == hidden))
+
+
 def test_unassigned_owners_are_the_sentinel(world: World) -> None:
     assert _found(world, owners=["(blanks)"]) == {
         "sch",

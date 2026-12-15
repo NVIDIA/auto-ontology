@@ -63,7 +63,11 @@ from auto_ontology.dal.column_attribute_reviews import (
     effective_certified as column_effective_certified,
     with_review as column_with_review,
 )
-from auto_ontology.dal.search_filters import NO_NARROWING, SearchNarrowing
+from auto_ontology.dal.search_filters import (
+    NO_NARROWING,
+    SearchNarrowing,
+    _term_is_visible,
+)
 from auto_ontology.dal.session import store
 from auto_ontology.dal.sql_attribute_reviews import (
     effective_certified as sql_effective_certified,
@@ -74,7 +78,6 @@ from auto_ontology.semantic.constants import (
     LABEL_PQL_ANALYSIS,
     LABEL_SQL_ATTRIBUTE,
     LABEL_TERM,
-    SEMANTIC_SOURCE,
 )
 
 #: The most hits one list call returns. The count path is deliberately uncapped:
@@ -613,23 +616,6 @@ def _hit_select(
         (_NULL_TEXT_ARRAY if synonyms is None else synonyms).label("synonyms"),
         (_NULL_BOOL if synonym_hit is None else synonym_hit).label("synonym_hit"),
     )
-
-
-def _term_is_visible():
-    """A semantic Term with at least one table representing it.
-
-    Terms from other sources, and terms nothing points at, are real rows that
-    the catalog UI has no page for -- returning them yields a result that opens
-    onto nothing.
-    """
-    represented = (
-        select(literal(1))
-        .select_from(s.table__term)
-        .where(s.table__term.c.term_id == s.term.c.id)
-        .correlate(s.term)
-        .exists()
-    )
-    return and_(s.term.c.source == SEMANTIC_SOURCE, represented)
 
 
 def _attribute_is_visible(label: str):
