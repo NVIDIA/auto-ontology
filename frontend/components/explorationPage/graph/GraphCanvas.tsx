@@ -239,7 +239,7 @@ const NODE_TYPE_COLOR_DARK = objectFills(NODE_TYPE_ACCENT_COLOR_DARK, CANVAS_BAC
 // reads as the exact same node, just faded. Kept low so active/connected
 // nodes (drawn at full color) stand out clearly against the dimmed ones
 // rather than reading as a similar, only-slightly-lighter hue.
-const NODE_DIMMED_OPACITY = 0.5;
+const NODE_DIMMED_OPACITY = 0.3;
 
 // Flat, opaque fade of every colour in `colors` toward `canvas`.
 const fadeToward = (colors: Record<NodeType, string>, canvas: string) =>
@@ -278,7 +278,7 @@ const NODE_TYPE_BORDER_COLOR_DIMMED_DARK: Record<NodeType, string> = fadeToward(
 const EDGE_DIMMED_OPACITY_LIGHT = 0.8;
 const EDGE_DIMMED_OPACITY_DARK = 0.7;
 // How much of a dimmed node's icon and caption stays visible.
-const NODE_DIMMED_CONTENT_ALPHA = 0.7;
+const NODE_DIMMED_CONTENT_ALPHA = 0.4;
 
 const getEdgeColors = (isDark: boolean) => {
 	const canvasBackground = isDark ? CANVAS_BACKGROUND_DARK : CANVAS_BACKGROUND_LIGHT;
@@ -1730,7 +1730,24 @@ export const GraphCanvas = ({
 					// whole-graph fit.
 					void renderer
 						.getCamera()
-						.animatedZoom({ duration: 300, factor: INITIAL_ZOOM_IN_FACTOR });
+						.animatedZoom({ duration: 300, factor: INITIAL_ZOOM_IN_FACTOR })
+						.then(() => {
+							// Opened on a node (a `?semanticId=`/`?dataId=` deep link,
+							// such as Discovery's Quick View): put it in the middle of
+							// the view rather than wherever the whole-graph fit left it.
+							const focusId = activeNodeIdRef.current;
+							if (focusId == null || !graphology.hasNode(focusId)) return;
+							const { x, y } = graphology.getNodeAttributes(focusId);
+							const centered = renderer.viewportToFramedGraph(
+								renderer.graphToViewport({ x, y }),
+							);
+							void renderer
+								.getCamera()
+								.animate(
+									{ x: centered.x, y: centered.y },
+									{ duration: FIT_ANIMATION_DURATION_MS },
+								);
+						});
 				});
 			if (containerRef.current) {
 				containerRef.current.style.transition = 'opacity 300ms ease-out';

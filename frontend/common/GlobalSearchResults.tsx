@@ -4,7 +4,7 @@
 
 'use client';
 
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import Link from 'next/link';
 import { CertificationBadge } from '@/common/CertificationBadge';
 import {
@@ -173,7 +173,20 @@ type GlobalSearchResultsProps = {
 	 */
 	descriptionSearched: boolean;
 	onNavigate: () => void;
+	/**
+	 * Opens a hit's Quick View instead of its page, when given. A click with a modifier key still follows the
+	 * link, so "open in new tab" keeps working.
+	 */
+	onSelect?: (item: GlobalSearchItem) => void;
+	/** The hit whose Quick View is open, marked on its card. */
+	selectedKey?: string | null;
 };
+
+/** The key a hit is listed and selected by. */
+export const globalSearchItemKey = (item: GlobalSearchItem): string => `${item.type}:${item.id}`;
+
+const isPlainClick = (event: MouseEvent<HTMLAnchorElement>): boolean =>
+	event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 
 const RESULT_SKELETON_TITLE_WIDTHS = [
 	'w-2/5',
@@ -213,6 +226,8 @@ export const GlobalSearchResults = ({
 	query,
 	descriptionSearched,
 	onNavigate,
+	onSelect,
+	selectedKey = null,
 }: GlobalSearchResultsProps) => (
 	<ul className="flex flex-col gap-2 p-3">
 		{items.map((item) => {
@@ -227,13 +242,25 @@ export const GlobalSearchResults = ({
 			const href = hrefForGlobalSearchItem(item);
 			const typeIcon = SEARCH_TYPE_ICON[kind] ?? IconName.Table;
 			const typeLabel = SEARCH_TYPE_LABEL[kind] ?? kind;
+			const key = globalSearchItemKey(item);
+			const selected = key === selectedKey;
 
 			return (
-				<li key={`${item.type}:${item.id}`}>
+				<li key={key}>
 					<Link
 						href={href}
-						onClick={onNavigate}
-						className="flex min-w-0 cursor-pointer flex-col gap-1.5 overflow-hidden rounded-xl border border-divider bg-surface-default px-3 py-2.5 select-none [&_*]:cursor-pointer transition-colors hover:border-action/50 hover:bg-action-light-hover dark:hover:border-action/40 dark:hover:bg-action-light-hover"
+						aria-current={selected ? 'true' : undefined}
+						onClick={(event) => {
+							if (onSelect != null && isPlainClick(event)) {
+								event.preventDefault();
+								onSelect(item);
+								return;
+							}
+							onNavigate();
+						}}
+						className={`flex min-w-0 cursor-pointer flex-col gap-1.5 overflow-hidden rounded-xl border bg-surface-default px-3 py-2.5 select-none [&_*]:cursor-pointer transition-colors hover:border-action/50 hover:bg-action-light-hover dark:hover:border-action/40 dark:hover:bg-action-light-hover ${
+							selected ? 'border-action' : 'border-divider'
+						}`}
 					>
 						<div className="flex min-w-0 items-center gap-2 overflow-hidden">
 							<Icon name={typeIcon} className="h-6 w-6 shrink-0 text-secondary" />

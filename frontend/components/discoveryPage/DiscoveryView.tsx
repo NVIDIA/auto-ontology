@@ -16,7 +16,11 @@ import { BackPanelLayout } from '@/common/BackPanelLayout';
 import { Button } from '@/common/Button';
 import { EmptyState } from '@/common/EmptyState';
 import { isTaggableSearchHit } from '@/common/globalSearchMeta';
-import { GlobalSearchResults, GlobalSearchResultsSkeleton } from '@/common/GlobalSearchResults';
+import {
+	GlobalSearchResults,
+	GlobalSearchResultsSkeleton,
+	globalSearchItemKey,
+} from '@/common/GlobalSearchResults';
 import {
 	GlobalSearchTabs,
 	GlobalSearchTabsSkeleton,
@@ -42,6 +46,7 @@ import { notifyRulesChanged } from '@/hooks/useRulesChanged';
 import type { DiscoveryFilters, DiscoverySearch } from '@/types/discovery';
 import type { RuleTagDraft } from '@/types/rules';
 import type { GlobalSearchItem, GlobalSearchRequest } from '@/types/search';
+import { QuickView } from './QuickView';
 import { DiscoveryFiltersPanel, discoveryFiltersMatchNothing } from './DiscoveryFiltersPanel';
 
 /**
@@ -85,6 +90,8 @@ type DiscoveryResultsProps = {
 	descriptionSearched: boolean;
 	error: string | null;
 	onRetry: () => void;
+	onSelect: (item: GlobalSearchItem) => void;
+	selectedKey: string | null;
 };
 
 const DiscoveryResults = ({
@@ -95,6 +102,8 @@ const DiscoveryResults = ({
 	descriptionSearched,
 	error,
 	onRetry,
+	onSelect,
+	selectedKey,
 }: DiscoveryResultsProps) => {
 	if (loading) return <GlobalSearchResultsSkeleton />;
 
@@ -110,14 +119,16 @@ const DiscoveryResults = ({
 	}
 
 	if (items.length > 0) {
-		// A result here is a link to another page rather than a row inside a
-		// dialog, so there is nothing for it to dismiss on the way out.
+		// A click opens the result's Quick View; the page itself is one step
+		// further, from the panel's "Single Page", so nothing is dismissed here.
 		return (
 			<GlobalSearchResults
 				items={items}
 				query={query}
 				descriptionSearched={descriptionSearched}
 				onNavigate={() => {}}
+				onSelect={onSelect}
+				selectedKey={selectedKey}
 			/>
 		);
 	}
@@ -198,6 +209,7 @@ export const DiscoveryView = ({
 	 * second time over an unchanged term and unchanged filters still counts as a
 	 * new search rather than as the one already answered.
 	 */
+	const [selectedKey, setSelectedKey] = useState<string | null>(null);
 	const [epoch, setEpoch] = useState(0);
 	const [answeredKey, setAnsweredKey] = useState('');
 	const [countedKey, setCountedKey] = useState('');
@@ -371,6 +383,13 @@ export const DiscoveryView = ({
 	 */
 	const untaggedSearch = applied?.filters.tags?.includes(UNTAGGED_TAG_FILTER) ?? false;
 
+	// Looked up in the list rather than held as the hit itself, so a new
+	// search or tab that no longer lists it closes its Quick View.
+	const quickViewItem =
+		selectedKey === null
+			? null
+			: (items.find((item) => globalSearchItemKey(item) === selectedKey) ?? null);
+
 	const hasCounts = totalGlobalSearchCount(counts) > 0;
 	const tabTotal =
 		selectedTab === GLOBAL_SEARCH_ALL_TAB
@@ -408,116 +427,133 @@ export const DiscoveryView = ({
 						/>
 					}
 				>
-					<main className="flex min-h-0 flex-1 flex-col">
-						{/* A form so that Enter in the field applies the search, which is
+					<div className="flex min-h-0 min-w-0 flex-1">
+						<main className="flex min-h-0 min-w-0 flex-1 flex-col">
+							{/* A form so that Enter in the field applies the search, which is
 						    the only reason it is one — every control inside it that is not
 						    Apply is a `type="button"`. */}
-						<form
-							onSubmit={(event) => {
-								event.preventDefault();
-								runSearch();
-							}}
-							className="flex shrink-0 items-center gap-2 border-b border-divider px-6 py-3"
-						>
-							<InputsSearch
-								value={query}
-								onChange={setQuery}
-								placeholder="Search…"
-								aria-label="Search Auto Ontology"
-								autoFocus
-								className="min-w-0 flex-1"
-							/>
-							<Button type="submit" disabled={!canSearch}>
-								Apply
-							</Button>
-							{applied !== null && (
-								<Button
-									theme={ButtonTheme.Outline}
-									type="button"
-									onClick={resetAll}
-								>
-									Reset
+							<form
+								onSubmit={(event) => {
+									event.preventDefault();
+									runSearch();
+								}}
+								className="flex shrink-0 items-center gap-2 border-b border-divider px-6 py-3"
+							>
+								<InputsSearch
+									value={query}
+									onChange={setQuery}
+									placeholder="Search…"
+									aria-label="Search Auto Ontology"
+									autoFocus
+									className="min-w-0 flex-1"
+								/>
+								<Button type="submit" disabled={!canSearch}>
+									Apply
 								</Button>
-							)}
-							{/* A rule tags whatever the current search matched, so it can
+								{applied !== null && (
+									<Button
+										theme={ButtonTheme.Outline}
+										type="button"
+										onClick={resetAll}
+									>
+										Reset
+									</Button>
+								)}
+								{/* A rule tags whatever the current search matched, so it can
 							    only be offered once the search has matched something — and
 							    once the list in hand is the answer to the tab selected: during
 							    a tab change `items` is still the previous tab's, so the counts
 							    shown would belong to one list and the rule to another. */}
-							{!loading &&
-								items.length > 0 &&
-								(untaggedSearch ? (
-									<p className="shrink-0 text-xs text-secondary">
-										A search for untagged objects cannot be saved as a rule
-									</p>
-								) : taggableCount === 0 ? (
-									<p className="shrink-0 text-xs text-secondary">
-										These results cannot carry tags, so a rule cannot be saved
-										from them
-									</p>
-								) : (
-									<RuleTagPopover
-										itemsCount={taggableCount}
-										matchedCount={matchedCount}
-										onSubmit={handleCreateRule}
-									/>
-								))}
-						</form>
-						{applied !== null &&
-							(hasCounts || loading || countsLoading || countsFailed) && (
-								<div className="shrink-0 border-b border-divider px-4 pt-2">
-									{hasCounts ? (
-										<GlobalSearchTabs
-											counts={counts}
-											selected={selectedTab}
-											onSelect={setSelectedTab}
-										/>
-									) : countsFailed && !countsLoading ? (
-										<div className="flex items-center gap-2 px-2 pb-2 text-sm text-secondary">
-											<span>Result counts are unavailable.</span>
-											<Button
-												theme={ButtonTheme.Minimal}
-												size={Size.SMALL}
-												type="button"
-												onClick={() => {
-													setCountsFailed(false);
-													setCountsAttempt((value) => value + 1);
-												}}
-											>
-												Try Again
-											</Button>
-										</div>
+								{!loading &&
+									items.length > 0 &&
+									(untaggedSearch ? (
+										<p className="shrink-0 text-xs text-secondary">
+											A search for untagged objects cannot be saved as a rule
+										</p>
+									) : taggableCount === 0 ? (
+										<p className="shrink-0 text-xs text-secondary">
+											These results cannot carry tags, so a rule cannot be
+											saved from them
+										</p>
 									) : (
-										<GlobalSearchTabsSkeleton />
-									)}
-								</div>
+										<RuleTagPopover
+											itemsCount={taggableCount}
+											matchedCount={matchedCount}
+											onSubmit={handleCreateRule}
+										/>
+									))}
+							</form>
+							{applied !== null &&
+								(hasCounts || loading || countsLoading || countsFailed) && (
+									<div className="shrink-0 border-b border-divider px-4 pt-2">
+										{hasCounts ? (
+											<GlobalSearchTabs
+												counts={counts}
+												selected={selectedTab}
+												onSelect={setSelectedTab}
+											/>
+										) : countsFailed && !countsLoading ? (
+											<div className="flex items-center gap-2 px-2 pb-2 text-sm text-secondary">
+												<span>Result counts are unavailable.</span>
+												<Button
+													theme={ButtonTheme.Minimal}
+													size={Size.SMALL}
+													type="button"
+													onClick={() => {
+														setCountsFailed(false);
+														setCountsAttempt((value) => value + 1);
+													}}
+												>
+													Try Again
+												</Button>
+											</div>
+										) : (
+											<GlobalSearchTabsSkeleton />
+										)}
+									</div>
+								)}
+							{showLimitBanner && (
+								<p className="shrink-0 px-6 py-2 text-sm text-secondary">
+									Viewing the top {GLOBAL_SEARCH_LIST_LIMIT} results. Try
+									filtering for more accurate results.
+								</p>
 							)}
-						{showLimitBanner && (
-							<p className="shrink-0 px-6 py-2 text-sm text-secondary">
-								Viewing the top {GLOBAL_SEARCH_LIST_LIMIT} results. Try filtering
-								for more accurate results.
-							</p>
+							<div
+								className="min-h-0 flex-1 overflow-y-auto px-3"
+								aria-busy={loading}
+							>
+								<DiscoveryResults
+									loading={loading}
+									searched={applied !== null}
+									items={items}
+									query={applied?.term ?? ''}
+									// Read from the applied search rather than
+									// from the panel, like the query beside it:
+									// changing the toggle without applying it
+									// must not restyle the results already on
+									// screen, which came from the old one.
+									descriptionSearched={applied?.filters.description ?? false}
+									error={listError}
+									onRetry={() => {
+										clearResults();
+										setEpoch((value) => value + 1);
+									}}
+									onSelect={(item) => setSelectedKey(globalSearchItemKey(item))}
+									selectedKey={quickViewItem === null ? null : selectedKey}
+								/>
+							</div>
+						</main>
+						{quickViewItem !== null && (
+							<div className="relative z-10 h-full w-[400px] shrink-0 border-l border-divider shadow-menu">
+								<QuickView
+									key={globalSearchItemKey(quickViewItem)}
+									item={quickViewItem}
+									onClose={() => setSelectedKey(null)}
+									onNavigate={() => {}}
+								/>
+							</div>
 						)}
-						<div className="min-h-0 flex-1 overflow-y-auto px-3" aria-busy={loading}>
-							<DiscoveryResults
-								loading={loading}
-								searched={applied !== null}
-								items={items}
-								query={applied?.term ?? ''}
-								// Read from the applied search rather than
-								// from the panel, like the query beside it:
-								// changing the toggle without applying it
-								// must not restyle the results already on
-								// screen, which came from the old one.
-								descriptionSearched={applied?.filters.description ?? false}
-								error={listError}
-								onRetry={() => {
-									clearResults();
-									setEpoch((value) => value + 1);
-								}}
-							/>
-						</div>
-					</main>
+					</div>
 				</BackPanelLayout>
 			</div>
 			<Toast

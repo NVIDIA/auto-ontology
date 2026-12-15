@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { CSSProperties } from 'react';
+import Link from 'next/link';
 
 import { Text } from '@/common/Text';
 import { Icon, IconName } from '@/common/icons';
@@ -38,18 +39,26 @@ type TagStyleProps = {
 };
 
 /**
- * A tag is clickable, removable, or neither — never both: the two together
- * would be a button inside a button.
+ * A tag is clickable, a link, removable, or none of these — never two at once:
+ * a remove button inside a button or link would nest interactive elements.
  */
 export type TagProps = TagStyleProps &
 	(
 		| {
 				/** Makes the whole tag a button; otherwise it is read-only. */
 				onClick?: () => void;
+				href?: never;
 				onRemove?: never;
 		  }
 		| {
 				onClick?: never;
+				/** Makes the whole tag a link to this page, so it can be opened in a new tab or copied. */
+				href?: string;
+				onRemove?: never;
+		  }
+		| {
+				onClick?: never;
+				href?: never;
 				/** Adds a trailing × that calls this. */
 				onRemove?: () => void;
 		  }
@@ -59,13 +68,14 @@ export type TagProps = TagStyleProps &
 export const Tag = ({
 	label,
 	onClick,
+	href,
 	color,
 	muted = false,
 	outline = false,
 	onRemove,
 }: TagProps) => {
 	const accent = !muted && color != null && color !== '';
-	const interactive = onClick != null;
+	const interactive = onClick != null || href != null;
 	const className = [
 		TAG_BASE,
 		muted ? TAG_MUTED : accent ? '' : outline ? TAG_OUTLINE : TAG_ACTION,
@@ -78,6 +88,13 @@ export const Tag = ({
 	const style = accent ? accentStyle(color as string) : undefined;
 	const content = <Text text={label} />;
 
+	if (href != null) {
+		return (
+			<Link href={href} className={className} style={style}>
+				{content}
+			</Link>
+		);
+	}
 	if (interactive) {
 		return (
 			<button type="button" onClick={onClick} className={className} style={style}>
