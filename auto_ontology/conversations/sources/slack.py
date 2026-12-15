@@ -82,7 +82,8 @@ _SECRET = re.compile(
     # nothing; missing one that was costs a rotation. Lazy, so the first
     # separator wins: "password is 123456 is valid" discloses 123456.
     r"(?P<gap>(?:\s+\w+){0,3}?\s*(?:\b(?:is|are)\b(?:\s*[=:])?|=|:)\s*)"
-    r"[`\"']?(?P<value>[^\s`\"'<>,;()]+)",
+    # Up to whitespace, since a password may hold any punctuation.
+    r"[`\"']?(?P<value>\S+)",
     re.I,
 )
 
@@ -152,7 +153,12 @@ def redact(text: str) -> str:
     """
 
     def secret(value: str) -> bool:
-        if value.endswith(":") or value.lower() in _NOT_A_SECRET:
+        if value.endswith(":"):
+            return False
+        # The value runs to whitespace, so "required." still has the sentence's
+        # punctuation on it.
+        value = value.rstrip(".,;!?)`\"'")
+        if value.lower() in _NOT_A_SECRET:
             return False
         return len(value) >= _SHORT_SECRET or any(c.isdigit() for c in value)
 
