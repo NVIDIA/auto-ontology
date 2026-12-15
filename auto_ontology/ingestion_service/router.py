@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import JSONResponse
+from auto_ontology.ingestion_service.auth import require_ingestion_auth
 from auto_ontology.ingestion_service.history import (
     get_last_failure_if_most_recent,
     get_last_successful_run,
@@ -27,6 +28,7 @@ from auto_ontology.server.responses import (
 )
 
 router = APIRouter()
+_authenticated_router = APIRouter(dependencies=[Depends(require_ingestion_auth)])
 
 
 @router.get(
@@ -71,14 +73,16 @@ async def liveness() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@router.post("/ingest", status_code=202, response_model=StatusResponse)
+@_authenticated_router.post("/ingest", status_code=202, response_model=StatusResponse)
 async def ingest_connection(connection: dict[str, Any] = Body(...)) -> dict[str, str]:
     """Trigger a non-blocking ingest for a single connection."""
     trigger_ingest(connection)
     return {"status": "accepted"}
 
 
-@router.post("/ingest/delete", status_code=202, response_model=StatusResponse)
+@_authenticated_router.post(
+    "/ingest/delete", status_code=202, response_model=StatusResponse
+)
 async def ingest_delete(database_name: str) -> dict[str, str]:
     """Trigger a non-blocking reset of a database's ingested data.
 
@@ -88,7 +92,9 @@ async def ingest_delete(database_name: str) -> dict[str, str]:
     return {"status": "accepted"}
 
 
-@router.post("/semantic/reset", status_code=202, response_model=StatusResponse)
+@_authenticated_router.post(
+    "/semantic/reset", status_code=202, response_model=StatusResponse
+)
 async def semantic_reset(
     request: Request, database_name: str | None = None
 ) -> dict[str, str]:
@@ -110,7 +116,9 @@ async def semantic_reset(
     return {"status": "accepted"}
 
 
-@router.post("/semantic/compile", status_code=202, response_model=StatusResponse)
+@_authenticated_router.post(
+    "/semantic/compile", status_code=202, response_model=StatusResponse
+)
 async def semantic_compile(request: Request) -> dict[str, str]:
     """Trigger a non-blocking semantic compilation pass.
 
@@ -128,7 +136,7 @@ async def semantic_compile(request: Request) -> dict[str, str]:
     return {"status": "accepted"}
 
 
-@router.get("/semantic/status", response_model=SemanticRunningResponse)
+@_authenticated_router.get("/semantic/status", response_model=SemanticRunningResponse)
 async def semantic_status(request: Request) -> dict[str, bool | str | None]:
     """Report whether a compilation pass is executing right now, when the last
     one finished successfully, and when it last failed (if that's more recent
@@ -146,7 +154,7 @@ async def semantic_status(request: Request) -> dict[str, bool | str | None]:
     }
 
 
-@router.post(
+@_authenticated_router.post(
     "/conversations/graph/build", status_code=202, response_model=StatusResponse
 )
 async def conversation_graph_build(request: Request) -> dict[str, str]:
@@ -161,7 +169,9 @@ async def conversation_graph_build(request: Request) -> dict[str, str]:
     return {"status": "accepted"}
 
 
-@router.post("/semantic/stop", status_code=202, response_model=StatusResponse)
+@_authenticated_router.post(
+    "/semantic/stop", status_code=202, response_model=StatusResponse
+)
 async def semantic_stop(request: Request) -> dict[str, str]:
     """Ask the in-flight semantic compilation pass to stop.
 
@@ -171,3 +181,6 @@ async def semantic_stop(request: Request) -> dict[str, str]:
     """
     request.app.state.semantic_scheduler.abort()
     return {"status": "accepted"}
+
+
+router.include_router(_authenticated_router)

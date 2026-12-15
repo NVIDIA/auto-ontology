@@ -48,6 +48,10 @@ from auto_ontology.infra.feature_flags import is_flag_enabled  # noqa: E402
 from auto_ontology.ingestion_service.app_chat_memory_scheduler import (  # noqa: E402
     AppChatMemoryScheduler,
 )
+from auto_ontology.ingestion_service.auth import (  # noqa: E402
+    INGESTION_AUTH_TOKEN_ENV,
+    get_ingestion_auth_token,
+)
 from auto_ontology.ingestion_service.conversation_graph_scheduler import (  # noqa: E402
     ConversationGraphScheduler,
 )
@@ -68,6 +72,13 @@ async def lifespan(app: FastAPI):
     # nobody is watching a request come back 500, so the failure surfaces as an
     # empty catalog hours later.
     require_current_schema()
+
+    if get_ingestion_auth_token() is None:
+        logger.warning(
+            "%s is not configured; operational ingestion endpoints will reject "
+            "requests with HTTP 503 until a shared token is set",
+            INGESTION_AUTH_TOKEN_ENV,
+        )
 
     # uvicorn owns SIGINT/SIGTERM; each scheduler exposes a stop() that unwinds
     # its in-flight wait promptly on shutdown. Schedulers are stored on

@@ -56,6 +56,7 @@ Microsoft's sample sales database. You need Docker with Compose v2,
    ```dotenv
    DEFAULT_MODELS_API_KEY=nvapi-...
    AUTH_SECRET=<a long random string, e.g. from openssl rand -base64 32>
+   INGESTION_SERVICE_AUTH_TOKEN=<a long random string, e.g. from openssl rand -base64 32>
    APP_URL=http://localhost:3000
    POSTGRES_PASSWORD=<a new password>
    CONNECTION_STRINGS=postgresql://postgres:<the same password>@postgres:5432/wideworldimporters

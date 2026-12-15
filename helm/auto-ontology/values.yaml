@@ -74,6 +74,11 @@ vaultKvMount: "auto-ontology"
 # auto-generate a stable random secret on first install and preserve it across
 # upgrades. Set explicitly to share one value across environments/replicas.
 authSecret: ""
+# Shared bearer token authenticating API-server calls to the ingestion service.
+# Leave empty to auto-generate a stable random token on first install and
+# preserve it across upgrades. Set explicitly when managing the Secret outside
+# this chart or sharing a token across environments.
+ingestionServiceAuthToken: ""
 # Public origin of the app — REQUIRED by Better Auth (sessions, CSRF, OIDC
 # redirect URIs). It must match the URL you actually browse to, or auth
 # requests 404 / fail CSRF. The default works when reaching the frontend via

@@ -17,6 +17,11 @@ from typing import Any
 
 import httpx
 
+from auto_ontology.ingestion_service.auth import (
+    INGESTION_AUTH_TOKEN_ENV,
+    build_ingestion_auth_headers,
+)
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_INGESTION_SERVICE_URL = "http://localhost:3002"
@@ -31,11 +36,51 @@ def _base_url() -> str:
     return url.rstrip("/")
 
 
+def _log_http_status_error(
+    action: str,
+    url: str,
+    exc: httpx.HTTPStatusError,
+    *,
+    warn_only: bool = False,
+) -> None:
+    """Log HTTP failures from the ingestion service with actionable auth context."""
+    status_code = exc.response.status_code
+    if status_code == 401:
+        log = logger.warning if warn_only else logger.error
+        log(
+            "Ingestion service authentication failed while %s via %s (HTTP 401); "
+            "ensure %s matches on both the API server and ingestion service",
+            action,
+            url,
+            INGESTION_AUTH_TOKEN_ENV,
+        )
+    elif status_code == 503:
+        log = logger.warning if warn_only else logger.error
+        log(
+            "Ingestion service rejected request while %s via %s (HTTP 503); "
+            "verify %s is configured and the service is ready",
+            action,
+            url,
+            INGESTION_AUTH_TOKEN_ENV,
+        )
+    elif warn_only:
+        logger.warning("Failed to %s via %s: %s", action, url, exc)
+    else:
+        logger.exception("Failed to %s via %s", action, url)
+
+
 def trigger_ingest(connection: dict[str, Any]) -> None:
     """Ask the ingestion service to ingest a connection (best-effort)."""
     url = f"{_base_url()}/ingest"
     try:
-        httpx.post(url, json=connection, timeout=_REQUEST_TIMEOUT).raise_for_status()
+        httpx.post(
+            url,
+            json=connection,
+            headers=build_ingestion_auth_headers(),
+            timeout=_REQUEST_TIMEOUT,
+        ).raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        _log_http_status_error("triggering ingest", url, exc)
     except Exception:
         logger.exception("Failed to trigger ingest via %s", url)
 
@@ -48,7 +93,13 @@ def trigger_semantic_compile() -> None:
     """
     url = f"{_base_url()}/semantic/compile"
     try:
-        httpx.post(url, timeout=_REQUEST_TIMEOUT).raise_for_status()
+        httpx.post(
+            url,
+            headers=build_ingestion_auth_headers(),
+            timeout=_REQUEST_TIMEOUT,
+        ).raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        _log_http_status_error("triggering semantic compile", url, exc)
     except Exception:
         logger.exception("Failed to trigger semantic compile via %s", url)
 
@@ -77,7 +128,15 @@ def trigger_conversation_graph_build() -> None:
 def _post_conversation_graph_build() -> None:
     url = f"{_base_url()}/conversations/graph/build"
     try:
-        httpx.post(url, timeout=_REQUEST_TIMEOUT).raise_for_status()
+        httpx.post(
+            url,
+            headers=build_ingestion_auth_headers(),
+            timeout=_REQUEST_TIMEOUT,
+        ).raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        _log_http_status_error(
+            "triggering a conversation graph build", url, exc, warn_only=True
+        )
     except Exception as exc:
         logger.warning(
             "Could not trigger a conversation graph build via %s (%s); "
@@ -107,9 +166,18 @@ def is_semantic_compilation_running() -> bool:
     """
     url = f"{_base_url()}/semantic/status"
     try:
-        response = httpx.get(url, timeout=_REQUEST_TIMEOUT)
+        response = httpx.get(
+            url,
+            headers=build_ingestion_auth_headers(),
+            timeout=_REQUEST_TIMEOUT,
+        )
         response.raise_for_status()
         return bool(response.json().get("running", False))
+    except httpx.HTTPStatusError as exc:
+        _log_http_status_error(
+            "querying semantic compilation status", url, exc, warn_only=True
+        )
+        return False
     except Exception as exc:
         logger.warning(
             "Failed to query semantic compilation status via %s: %s", url, exc
@@ -130,8 +198,11 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
         httpx.post(
             url,
             params=params,
+            headers=build_ingestion_auth_headers(),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        _log_http_status_error("triggering semantic reset", url, exc)
     except Exception:
         logger.exception("Failed to trigger semantic reset via %s", url)
 
@@ -143,7 +214,10 @@ def trigger_reset(database_name: str) -> None:
         httpx.post(
             url,
             params={"database_name": database_name},
+            headers=build_ingestion_auth_headers(),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        _log_http_status_error("triggering reset", url, exc)
     except Exception:
         logger.exception("Failed to trigger reset via %s", url)
