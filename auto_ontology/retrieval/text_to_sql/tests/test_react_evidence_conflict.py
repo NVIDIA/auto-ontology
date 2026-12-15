@@ -1094,6 +1094,61 @@ def test_wrapper_denominators_apply_their_basis(
     assert evidence_conflict.applied_conflicts(ctx, statement) == []
 
 
+def test_a_filtered_count_denominator_is_held_back_and_noted(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    extracted[0] = [_denominator_conflict()]
+    sql = SQL_NULLIF_DEN.replace(
+        "COUNT(*)", "COUNT(*) FILTER (WHERE amount IS NOT NULL)"
+    )
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "0", query="budget")),
+            _reply(call("submit", "1", sql=sql, response="Calculated the share.")),
+            _reply(call("submit", "2", sql=sql, response="Calculated the share.")),
+        ]
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_agent_state(monkeypatch, model))
+
+    assert _agent_share(result) == pytest.approx(250.0)
+    assert any(
+        "Not accepted yet" in m.content
+        for m in model.seen[-1]
+        if isinstance(m, ToolMessage)
+    )
+    assert "This answer follows the evidence" in (
+        result["path_state"]["sql_generation_result"].response
+    )
+
+
+@pytest.mark.parametrize(
+    ("denominator", "basis"),
+    [
+        ("SUM(amount) FILTER (WHERE amount > 0)", "sum"),
+        ("COUNT(*) FILTER (WHERE amount > 0) OVER ()", "count"),
+        ("SUM(amount) FILTER (WHERE amount > 0) OVER ()", "sum"),
+    ],
+)
+def test_filtered_aggregate_denominators_keep_their_basis(
+    denominator: str, basis: str
+) -> None:
+    statement = sqlglot.parse_one(
+        f"SELECT amount / ({denominator}) FROM budget", read="sqlite"
+    )
+    assert evidence_conflict._ratio_bases(statement) == [basis]
+
+
+def test_a_filter_predicate_cannot_change_the_evidence_formulas_basis() -> None:
+    phrase = (
+        "sum(amount) / count(*) filter "
+        "(where amount > (select sum(amount) from budget))"
+    )
+
+    assert evidence_conflict._phrase_states_basis(phrase, "count")
+    assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+
+
 def test_an_unreadable_ratio_does_not_hide_an_evidence_denominator(
     monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
 ) -> None:
@@ -1249,6 +1304,76 @@ def test_a_chained_cte_denominator_still_resolves(
     assert evidence_conflict.applied_conflicts(ctx, statement) == [
         _denominator_conflict()
     ]
+
+
+@pytest.mark.parametrize(
+    ("aggregate", "expected_share", "warns"),
+    [("COUNT(*)", 250.0, True), ("SUM(amount)", 100 * 5 / 130, False)],
+)
+def test_a_star_forwarded_denominator_keeps_its_basis_through_the_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    extracted: list[list[EvidenceConflict]],
+    aggregate: str,
+    expected_share: float,
+    warns: bool,
+) -> None:
+    extracted[0] = [_denominator_conflict()]
+    sql = (
+        "WITH totals AS (SELECT "
+        "SUM(CASE WHEN category = 'Parking' THEN amount ELSE 0 END) AS parking, "
+        f"{aggregate} AS denominator FROM budget WHERE event = 'gala'), "
+        "forwarded AS (SELECT * FROM totals) "
+        "SELECT 100.0 * parking / denominator AS share FROM forwarded"
+    )
+    replies = [
+        _reply(call("retrieve", "0", query="budget")),
+        _reply(call("submit", "1", sql=sql, response="Calculated the share.")),
+    ]
+    if warns:
+        replies.append(
+            _reply(call("submit", "2", sql=sql, response="Calculated the share."))
+        )
+    model = ScriptedModel(replies)
+
+    result = agent_module.ReactSQLAgent().execute(_agent_state(monkeypatch, model))
+
+    assert _agent_share(result) == pytest.approx(expected_share)
+    assert (
+        any(
+            "Not accepted yet" in m.content
+            for m in model.seen[-1]
+            if isinstance(m, ToolMessage)
+        )
+        is warns
+    )
+    assert (
+        "This answer follows the evidence"
+        in result["path_state"]["sql_generation_result"].response
+    ) is warns
+
+
+@pytest.mark.parametrize(
+    ("query", "basis"),
+    [
+        ("SELECT 5.0 / d.n FROM (SELECT * FROM totals) AS d", "count"),
+        ("SELECT 5.0 / n FROM (SELECT * FROM (SELECT * FROM totals))", "count"),
+        ("SELECT 5.0 / n FROM (SELECT t.* FROM totals t CROSS JOIN budget) d", "count"),
+        ("SELECT 5.0 / n FROM (SELECT * FROM totals CROSS JOIN budget) d", None),
+        ("SELECT 5.0 / n FROM (SELECT * FROM main.totals) d", None),
+        (
+            "SELECT 5.0 / n FROM (SELECT * FROM totals) d CROSS JOIN (SELECT 1 AS n) x",
+            None,
+        ),
+    ],
+)
+def test_star_denominator_lineage_uses_only_unambiguous_sources(
+    query: str, basis: str | None
+) -> None:
+    statement = sqlglot.parse_one(
+        "WITH totals AS (SELECT COUNT(*) AS n FROM budget) " + query,
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == [basis]
 
 
 def test_a_renamed_cte_alias_still_resolves_its_denominator(
@@ -1469,6 +1594,106 @@ def test_a_ratio_inside_a_cte_body_is_held_back_once(
     assert submission is not None
     assert _share(submission) == pytest.approx(250.0)
     assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
+
+
+def test_an_unused_cte_projection_does_not_warn_on_a_faithful_answer(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    extracted[0] = [_denominator_conflict()]
+    sql = (
+        "WITH totals AS (SELECT "
+        "SUM(CASE WHEN category = 'Parking' THEN amount ELSE 0 END) AS parking, "
+        "SUM(amount) AS total, AVG(amount) AS unused_average "
+        "FROM budget WHERE event = 'gala') "
+        "SELECT parking * 100.0 / total AS share FROM totals"
+    )
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "0", query="budget")),
+            _reply(call("submit", "1", sql=sql, response="3.846%.")),
+        ]
+    )
+
+    result = agent_module.ReactSQLAgent().execute(_agent_state(monkeypatch, model))
+
+    assert _agent_share(result) == pytest.approx(100 * 5 / 130)
+    assert result["path_state"]["sql_generation_result"].response == "3.846%."
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("SELECT total FROM totals", []),
+        ("SELECT total FROM (SELECT * FROM totals) d", []),
+        ("SELECT total FROM (SELECT t.* FROM totals t) d", []),
+        ("SELECT total FROM (SELECT total, average FROM totals) d", []),
+        ("SELECT (SELECT * FROM (SELECT 1 AS one) t) FROM totals", []),
+        ("SELECT total FROM totals WHERE average > 1", ["count"]),
+        ("SELECT total FROM totals ORDER BY average", ["count"]),
+        (
+            "SELECT total FROM totals WHERE EXISTS (SELECT 1 WHERE totals.average > 1)",
+            ["count"],
+        ),
+        (
+            "SELECT t.total FROM totals AS t JOIN other AS o ON t.average = o.amount",
+            ["count"],
+        ),
+        ("SELECT t.total FROM totals AS t JOIN other AS o USING (average)", ["count"]),
+        ("SELECT t.* FROM totals AS t", ["count"]),
+        ("SELECT total FROM (SELECT DISTINCT total, average FROM totals) d", ["count"]),
+        (
+            "SELECT total FROM (SELECT total, average FROM totals ORDER BY 2 LIMIT 1) d",
+            ["count"],
+        ),
+        (
+            "SELECT total FROM (SELECT total, average FROM totals GROUP BY 1, 2) d",
+            ["count"],
+        ),
+    ],
+)
+def test_cte_projection_dependencies_include_row_shaping_clauses(
+    query: str, expected: list[str]
+) -> None:
+    statement = sqlglot.parse_one(
+        "WITH totals(total, average) AS "
+        "(SELECT SUM(amount) AS s, AVG(amount) AS a FROM budget) " + query,
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == expected
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("SELECT s.total FROM s JOIN s AS t ON s.total = t.average", ["count"]),
+        ("SELECT s.total FROM s JOIN s AS t ON s.total = t.total", []),
+        (
+            "SELECT total FROM (SELECT total, average FROM s UNION ALL SELECT 1 AS x, 2 AS y) d",
+            [],
+        ),
+        (
+            "SELECT x FROM (SELECT 1 AS x, 2 AS y UNION ALL SELECT total, average FROM s) d",
+            [],
+        ),
+        (
+            "SELECT y FROM (SELECT 1 AS x, 2 AS y UNION ALL SELECT total, average FROM s) d",
+            ["count"],
+        ),
+        (
+            "SELECT total FROM (SELECT total, average FROM s UNION SELECT 1, 2) d",
+            ["count"],
+        ),
+    ],
+)
+def test_shared_cte_projects_columns_required_by_any_consumer(
+    query: str, expected: list[str]
+) -> None:
+    statement = sqlglot.parse_one(
+        "WITH s AS (SELECT SUM(amount) AS total, AVG(amount) AS average FROM budget) "
+        + query,
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == expected
 
 
 def test_a_ratio_inside_a_derived_table_body_is_held_back_once(
