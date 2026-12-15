@@ -1128,7 +1128,20 @@ export const ExplorationView = () => {
 					);
 				}
 			}
-			if (controllerRef.current !== activeController || nodes.length === 0) return;
+			if (controllerRef.current !== activeController) return;
+			// The Term can have left the canvas (its expansion collapsed) while this was in flight:
+			// grafting then would leave attributes attached to nothing, and the key would stop a
+			// later re-expansion from revealing again.
+			const termStillOnCanvas =
+				semanticGraphRef.current.nodes.some((node) => node.id === termId) ||
+				[...expandedNodesByIdRef.current.values()].some(
+					(entity) => entity.kind === 'term' && entity.id === termId,
+				);
+			if (!termStillOnCanvas) {
+				revealedAttributeKeysRef.current.delete(key);
+				return;
+			}
+			if (nodes.length === 0) return;
 
 			activeController.addExpansion(
 				`reveal:${key}`,
@@ -2377,6 +2390,22 @@ export const ExplorationView = () => {
 		// Terms another expansion brought onto the canvas count too.
 		expandedNodesById.forEach((entity) => {
 			if (entity.kind === 'term') termIds.add(entity.id);
+		});
+		// A Term that left the canvas takes its revealed attributes with it, and may reveal again
+		// if it returns.
+		[...revealedAttributeKeysRef.current].forEach((key) => {
+			const [kind, ...rest] = key.split(':');
+			if (kind !== 'columnAttribute' && kind !== 'sqlAttribute') return;
+			if (termIds.has(rest.join(':'))) return;
+			const removedNodeIds = controller.removeExpansion(`reveal:${key}`);
+			revealedAttributeKeysRef.current.delete(key);
+			if (removedNodeIds != null && removedNodeIds.length > 0) {
+				setExpandedNodesById((previous) => {
+					const next = new Map(previous);
+					removedNodeIds.forEach((removedId) => next.delete(removedId));
+					return next;
+				});
+			}
 		});
 		termIds.forEach((termId) => {
 			if (revealColumnAttributes) void revealTermAttributes(termId, 'columnAttribute');
