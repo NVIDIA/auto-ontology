@@ -110,7 +110,11 @@ export const RelationshipsModal = ({
 										? IconName.Terms
 										: catalogNodeInfo[row.nodeType].icon
 								}
-								className="h-6 w-6 text-body"
+								className={`h-6 w-6 ${
+									row.layer === ExplorationLayer.Semantic
+										? 'text-objv-term'
+										: 'text-body'
+								}`}
 							/>
 						</span>
 					</Hint>

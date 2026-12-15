@@ -27,7 +27,12 @@ import {
 	NODE_TYPE_TAG_TEXT_COLOR,
 	NODE_TYPE_TAG_TEXT_COLOR_DARK,
 } from './nodeTypeColors';
-import { NodeSquareProgram, SQUARE_CORNER_RATIO } from './NodeSquareProgram';
+import {
+	NODE_BAND_PX,
+	NODE_OUTLINE_PX,
+	NodeSquareProgram,
+	SQUARE_CORNER_RATIO,
+} from './NodeSquareProgram';
 import { dataNodeKind, isSquareKind, type NodeType } from './nodeTypeColors';
 
 export type HoveredNode = {
@@ -49,15 +54,15 @@ const NODE_TYPE_BORDER_COLOR = NODE_TYPE_ACCENT_COLOR;
 // A fixed screen-pixel width (via the border program's `mode: 'pixels'`
 // below) rather than a fraction of the node's radius, so the ring reads the
 // same crisp thickness on a small Column node and a large hub Table alike.
-// 1 CSS px: the border program's pixel mode counts device pixels.
-const NODE_BORDER_WIDTH = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio);
+// 4 CSS px. Sigma's border program already scales its pixel sizes by the device pixel
+// ratio, so these are plain CSS px values (no devicePixelRatio factor).
+const NODE_BORDER_WIDTH = NODE_OUTLINE_PX;
 const NODE_HOVER_RING_WIDTH = 12;
 
-// Figma Exploration nodes: a 1px accent outline, then a white band, then the
+// Figma Exploration nodes: a 4px accent outline, then an 8px white band, then the
 // tinted disc (the node's own `color`). `bandColor` is white in light mode and
 // follows the canvas in dark mode.
-const NODE_BAND_WIDTH =
-	typeof window === 'undefined' ? 2 : Math.max(2, window.devicePixelRatio * 2);
+const NODE_BAND_WIDTH = NODE_BAND_PX;
 const NodeCircleBorderProgram = createNodeBorderProgram({
 	borders: [
 		{ size: { value: NODE_BORDER_WIDTH, mode: 'pixels' }, color: { attribute: 'borderColor' } },
@@ -110,8 +115,8 @@ class NoopNodeProgram {
 // tints of the same hues (rather than that same near-white pastel) so nodes
 // read as colored shapes instead of glowing white blobs against a black
 // canvas.
-const LABEL_COLOR_LIGHT = '#4c5054'; // Figma Exploration nodes: Texts/Primary Body
-const LABEL_COLOR_DARK = '#f0f0f3';
+const LABEL_COLOR_LIGHT = '#171b20'; // AO text heading (--color-heading)
+const LABEL_COLOR_DARK = '#ffffff'; // AO text heading, dark
 const LABEL_DETAIL_COLOR_LIGHT = '#85878a'; // Texts/Secondary
 const LABEL_DETAIL_COLOR_DARK = '#a0a3a8';
 
@@ -159,20 +164,9 @@ const getNodeIconImage = (kind: NodeType, color: string): HTMLImageElement | nul
 const prefersDarkMode = () =>
 	typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
 
-// Edges connected to the selected node: the action hover colour (`--color-action-dark-hover`).
-const DEFAULT_PRIMARY_EDGE_COLOR = '#56a700';
-const primaryEdgeColor = () => {
-	if (typeof document === 'undefined') return DEFAULT_PRIMARY_EDGE_COLOR;
-	const value = getComputedStyle(document.documentElement)
-		.getPropertyValue('--color-action-dark-hover')
-		.trim();
-	return /^#[0-9a-f]{6}$/i.test(value) ? value : DEFAULT_PRIMARY_EDGE_COLOR;
-};
-
 // The accent colour (`--color-action`, Settings > Themes): Term nodes and the exploration
-// lines follow it. Lines are the action at 50% over white in light mode (Figma
-// "Action (Exploration Lines)" #99C9CC for the teal action #339399) and at 40% over the
-// canvas in dark mode.
+// lines follow it. Lines are the action at 40% over white in light mode and over the
+// canvas in dark mode; the lines of the selected node are the action colour itself.
 const actionColor = () => {
 	if (typeof document === 'undefined') return DEFAULT_ACTION_COLOR;
 	const value = getComputedStyle(document.documentElement)
@@ -185,7 +179,7 @@ const DEFAULT_ACTION_COLOR = '#76b900';
 const edgeColor = (isDark: boolean) =>
 	isDark
 		? mixTowardColor(actionColor(), CANVAS_BACKGROUND_DARK, 0.4)
-		: mixTowardColor(actionColor(), '#ffffff', 0.5);
+		: mixTowardColor(actionColor(), '#ffffff', 0.4);
 
 const hexToRgb = (hex: string) => {
 	const value = hex.replace('#', '');
@@ -285,13 +279,16 @@ const getEdgeColors = (isDark: boolean) => {
 	const dimmedOpacity = isDark ? EDGE_DIMMED_OPACITY_DARK : EDGE_DIMMED_OPACITY_LIGHT;
 	return {
 		base: edgeColor(isDark),
-		active: primaryEdgeColor(),
+		active: actionColor(),
 		dimmed: mixTowardColor(edgeColor(isDark), canvasBackground, dimmedOpacity),
 	};
 };
 
+// How close (screen px) the pointer must be to a line to hover or click it.
+const EDGE_HIT_RADIUS_PX = 6;
+
 // Width of the lines touching the selected node (or lying on a highlighted path).
-const SELECTED_EDGE_SIZE = 1.5;
+const SELECTED_EDGE_SIZE = 2.5;
 
 // Below this zoom (the percentage `ZoomControls` shows, as a fraction) a caption is too small to read,
 // and a name drawn that small only clutters: it shows as three dots instead.
@@ -508,7 +505,7 @@ const buildGraphologyGraph = (
 		const isDataLayerEdge = isSquareKind(graphology.getNodeAttribute(link.source, 'kind'));
 		graphology.addEdgeWithKey(`${link.source}:${link.target}`, link.source, link.target, {
 			color: edgeColor,
-			size: 1.5,
+			size: 2,
 			kind: isDataLayerEdge ? 'connection' : 'relationship',
 		});
 	});
@@ -958,7 +955,7 @@ export const GraphCanvas = ({
 			}
 
 			// Edges connected to the selected node switch to the primary colour and a
-			// 1.5px line, whatever kind they are; a hovered edge is drawn wider still.
+			// 2.5px line, whatever kind they are; a hovered edge is 2.5px.
 			let size = isConnected ? SELECTED_EDGE_SIZE : data.size;
 			if (isHovered) size = 2.5;
 
@@ -1519,7 +1516,7 @@ export const GraphCanvas = ({
 				const edgeKey = structuralEdgeKey(edge.source, edge.target);
 				graphology.addEdgeWithKey(edgeKey, edge.source, edge.target, {
 					color: edgeColors.base,
-					size: 1,
+					size: 2,
 					kind: 'structural',
 				});
 				simLinks.push({ source: edge.source, target: edge.target });
@@ -1676,7 +1673,9 @@ export const GraphCanvas = ({
 			syncCanvasCursor();
 			const displayData = renderer.getNodeDisplayData(node);
 			const radius = displayData ? renderer.scaleSize(displayData.size) : 0;
-			onHoverNode({ id: node, x: event.x + radius + 8, y: event.y + radius + 8 });
+			// Figma (Exploration, Count of relationship): the card opens just under the node's caption,
+			// its left edge on the cursor, so neighbouring nodes to the side stay clickable.
+			onHoverNode({ id: node, x: event.x + 2, y: event.y + radius + 28 });
 		};
 		const handleLeaveNode = () => {
 			hoveredNodeIdRef.current = null;
@@ -1730,6 +1729,51 @@ export const GraphCanvas = ({
 				syncCanvasCursor();
 				renderer.refresh();
 			}
+		};
+
+		// Sigma picks an edge only on the pixels it draws, so a 2px line is hard to hit. Fall back
+		// to the nearest visible line within a few pixels of the pointer (Sigma only asks while no
+		// node is under it).
+		// `getEdgeAtPoint` is private in Sigma's typings but is the one hook its edge events use.
+		const edgePicker = renderer as unknown as {
+			getEdgeAtPoint: (x: number, y: number) => string | null;
+		};
+		const pickEdgeExactly = edgePicker.getEdgeAtPoint.bind(renderer);
+		edgePicker.getEdgeAtPoint = (x: number, y: number) => {
+			const exact = pickEdgeExactly(x, y);
+			if (exact != null) return exact;
+			let nearest: string | null = null;
+			let nearestDistance = EDGE_HIT_RADIUS_PX;
+			graphology.forEachEdge((edge, _attributes, source, target) => {
+				if (renderer.getEdgeDisplayData(edge)?.hidden) return;
+				if (
+					renderer.getNodeDisplayData(source)?.hidden ||
+					renderer.getNodeDisplayData(target)?.hidden
+				) {
+					return;
+				}
+				const from = renderer.graphToViewport(graphology.getNodeAttributes(source));
+				const to = renderer.graphToViewport(graphology.getNodeAttributes(target));
+				const dx = to.x - from.x;
+				const dy = to.y - from.y;
+				const lengthSquared = dx * dx + dy * dy;
+				const t =
+					lengthSquared === 0
+						? 0
+						: Math.max(
+								0,
+								Math.min(
+									1,
+									((x - from.x) * dx + (y - from.y) * dy) / lengthSquared,
+								),
+							);
+				const distance = Math.hypot(x - (from.x + t * dx), y - (from.y + t * dy));
+				if (distance < nearestDistance) {
+					nearestDistance = distance;
+					nearest = edge;
+				}
+			});
+			return nearest;
 		};
 
 		renderer.on('downNode', handleDownNode);

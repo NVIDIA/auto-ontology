@@ -65,7 +65,7 @@ const NodeCell = ({ node }: { node: ExplorationLinkPathNodeDto }) => {
 			<div className="flex min-w-0 flex-1 items-center gap-2">
 				<Icon
 					name={NODE_ICON[node.type] ?? IconName.Connection}
-					className="h-6 w-6 shrink-0 text-body"
+					className={`h-6 w-6 shrink-0 ${node.type === 'term' ? 'text-objv-term' : 'text-body'}`}
 					aria-label={NODE_LABEL[node.type] ?? node.type}
 				/>
 				<Text text={name} fill />

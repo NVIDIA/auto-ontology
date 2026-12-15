@@ -117,7 +117,7 @@ export const SEARCH_TYPE_TAB_ORDER: SearchObjectType[] = [
  */
 export const SEARCH_TYPE_TAG_CLASS: Record<SearchObjectType, string> = {
 	[SearchObjectType.Term]:
-		'bg-[#47bac533] text-[#27737a] dark:bg-[#5ec4dc33] dark:text-[#5ec4dc]',
+		'bg-[#a7cb7733] text-[#58762d] dark:bg-[#b6d48b33] dark:text-[#b6d48b]',
 	[SearchObjectType.Attribute]:
 		'bg-[#21843d33] text-[#1d7335] dark:bg-[#3ca35933] dark:text-[#43b663]',
 	[SearchObjectType.SqlAttribute]:
@@ -135,5 +135,5 @@ export const SEARCH_TYPE_TAG_CLASS: Record<SearchObjectType, string> = {
 		'bg-[#7ac29733] text-[#377750] dark:bg-[#70c1d733] dark:text-[#70c1d7]',
 	[SearchObjectType.Column]:
 		'bg-[#da308b33] text-[#b62171] dark:bg-[#e34ba033] dark:text-[#ea77b7]',
-	[SearchObjectType.Tag]: 'bg-[#a7cb7733] text-[#58762d] dark:bg-[#b6d48b33] dark:text-[#b6d48b]',
+	[SearchObjectType.Tag]: 'bg-[#47bac533] text-[#27737a] dark:bg-[#5ec4dc33] dark:text-[#5ec4dc]',
 };
