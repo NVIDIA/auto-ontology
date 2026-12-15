@@ -57,9 +57,7 @@ class DataScheduler(IntervalScheduler):
     async def _run_once(self) -> None:
         try:
             await self._ingest()
-        except asyncio.CancelledError:
-            raise
-        except BaseException:
+        except Exception:
             self._notify_finished()
             raise
         self._notify_finished()

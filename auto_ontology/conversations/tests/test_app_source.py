@@ -217,3 +217,13 @@ def test_answered_chats_are_listed_per_database_with_the_prefix(
     # shown to anyone who may read uploads.
     assert "title" not in seen[0]
     assert "target_db IS NOT NULL" in seen[0]
+    # "Sales" and "sales" are one memory; two rows would overwrite each other.
+    assert "GROUP BY m.conversation_id, LOWER(m.target_db)" in seen[0]
+
+
+def test_an_answer_under_another_spelling_of_the_database_is_its_turn() -> None:
+    turns = turns_from_app_messages(
+        [_user("how many orders?"), _answer("42", "Sales")], database_name="sales"
+    )
+
+    assert [(t.question, t.answer) for t in turns] == [("how many orders?", "42")]

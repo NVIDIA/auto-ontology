@@ -167,6 +167,8 @@ def sync_app_chat_memory(
         try:
             uploads_service.delete_conversation_upload(str(row["id"]))
             forgotten += 1
+        except uploads_service.UploadInProgressError:
+            continue
         except Exception:
             logger.warning(
                 "app-chat-memory: could not forget %s in %s",

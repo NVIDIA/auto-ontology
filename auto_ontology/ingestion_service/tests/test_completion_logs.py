@@ -371,6 +371,20 @@ def test_a_failing_callback_does_not_replace_the_pass_outcome(
         asyncio.run(scheduler._run_once())
 
 
+def test_a_shutdown_signal_does_not_call_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    finished: list[bool] = []
+    scheduler = DataScheduler(on_finished=lambda: finished.append(True))
+
+    async def _interrupted() -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(scheduler, "_ingest", _interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(scheduler._run_once())
+
+    assert finished == []
+
+
 def test_a_cancelled_pass_does_not_call_back(monkeypatch: pytest.MonkeyPatch) -> None:
     finished: list[bool] = []
     scheduler = DataScheduler(on_finished=lambda: finished.append(True))

@@ -81,7 +81,7 @@ def turns_from_app_messages(
             continue
         if role != "assistant" or pending is None:
             continue
-        if row.get("target_db") != database_name:
+        if str(row.get("target_db") or "").lower() != database_name.lower():
             continue
         question = str(pending.get("content") or "").strip()
         if not question:
@@ -151,13 +151,17 @@ def list_answered_chats() -> list[AnsweredChat]:
     """Every chat with an answer, once per database that answered it.
 
     A chat deleted in the app takes its messages with it, so it is not here.
+    Databases are told apart ignoring case, as the catalog does: answers
+    under ``Sales`` and ``sales`` are one memory, not two writing over each
+    other.
     """
     rows = _read(
         f"""
-        SELECT m.conversation_id, m.target_db, MAX(m.created_at) AS last_answer_at
+        SELECT m.conversation_id, MIN(m.target_db) AS target_db,
+               MAX(m.created_at) AS last_answer_at
         FROM {FRONTEND_SCHEMA}.messages m
         WHERE m.role = 'assistant' AND m.target_db IS NOT NULL
-        GROUP BY m.conversation_id, m.target_db
+        GROUP BY m.conversation_id, LOWER(m.target_db)
         """,
         (),
     )
@@ -192,7 +196,7 @@ class AppChatSource(ConversationSource):
             f"""
             SELECT DISTINCT conversation_id
             FROM {FRONTEND_SCHEMA}.messages
-            WHERE role = 'assistant' AND target_db = %s
+            WHERE role = 'assistant' AND LOWER(target_db) = LOWER(%s)
             """,
             (self.database_name,),
         )

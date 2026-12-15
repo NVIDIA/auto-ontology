@@ -200,7 +200,18 @@ def _worker_loop(
                 agent_payload["target_db"] = target_db
             # Scoped to target_db when the agent starts with one, across every
             # memory when it does not.
-            if feature_flags.is_flag_enabled(feature_flags.CONVERSATION_ENABLED_KEY):
+            try:
+                conversation = feature_flags.is_flag_enabled(
+                    feature_flags.CONVERSATION_ENABLED_KEY
+                )
+            except Exception:  # noqa: BLE001 — answer without memory instead
+                logger.warning(
+                    "Could not read the conversation flag; answering without "
+                    "conversation memory",
+                    exc_info=True,
+                )
+                conversation = False
+            if conversation:
                 agent_payload["conversation"] = True
             for event in stream_agent_response(agent_payload):
                 out_q.put((_TAG_EVENT, event))

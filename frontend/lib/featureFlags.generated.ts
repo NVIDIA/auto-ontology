@@ -150,6 +150,6 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		name: "Learn from App Chats",
 		group: "Retrieval",
 		category: "Conversations - population",
-		description: "Turns app chats into conversation memory for their database once a chat has had no new answers for 30 minutes. Deleting a chat removes its memory.",
+		description: "Turns app chats into conversation memory for their database once a chat has had no new answers for 30 minutes. Memory is shared across users: one user's questions, answers and SQL can be recalled for anyone who searches that database. Deleting a chat removes its memory.",
 	},
 };

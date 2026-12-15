@@ -56,12 +56,14 @@ class _World:
         catalog: tuple[str, ...] = ("Sales",),
         failing: tuple[str, ...] = (),
         busy: tuple[str, ...] = (),
+        busy_rows: tuple[str, ...] = (),
     ) -> None:
         self.chats = chats
         self.rows = list(rows)
         self.catalog = catalog
         self.failing = failing
         self.busy = busy
+        self.busy_rows = busy_rows
         self.chats_read = 0
         self.remembered: list[tuple[str, str, str, int]] = []
         self.forgotten: list[str] = []
@@ -98,6 +100,8 @@ class _World:
         return {}
 
     def forget(self, upload_id: str) -> None:
+        if upload_id in self.busy_rows:
+            raise mod.uploads_service.UploadInProgressError("Sales", upload_id)
         self.forgotten.append(upload_id)
 
 
@@ -180,6 +184,15 @@ def test_a_deleted_chat_is_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert _sync() == mod.SyncResult(forgotten=1)
     assert world.forgotten == ["row-gone"]
+
+
+def test_a_deleted_chat_whose_memory_is_busy_waits_without_failing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([], [_row("gone", at=_QUIET)], busy_rows=("row-gone",))
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
 
 
 def test_uploaded_files_are_never_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:

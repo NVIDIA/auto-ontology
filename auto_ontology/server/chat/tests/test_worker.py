@@ -110,6 +110,32 @@ def test_worker_reuses_the_boot_connectors_when_they_are_present(
     assert payload["evidence"] == ""
 
 
+def test_a_flag_read_that_fails_answers_without_conversation_memory(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def unreadable(_key: str) -> bool:
+        raise ConnectionError("store unreachable")
+
+    monkeypatch.setattr("auto_ontology.infra.feature_flags.is_flag_enabled", unreadable)
+
+    payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
+
+    assert payload["question"] == "q"
+    assert "conversation" not in payload
+
+
+def test_the_conversation_flag_turns_conversation_memory_on(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.infra.feature_flags.is_flag_enabled", lambda _key: True
+    )
+
+    payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
+
+    assert payload["conversation"] is True
+
+
 def test_worker_forwards_evidence_without_changing_question(
     monkeypatch: MonkeyPatch,
 ) -> None:
