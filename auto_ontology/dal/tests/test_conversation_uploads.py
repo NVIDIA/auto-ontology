@@ -129,6 +129,7 @@ def _add_turn(scope: str, conversation_id: str, index: int = 0) -> None:
         s.conversation.insert().values(
             database_id=_database_id(scope),
             conversation_id=conversation_id,
+            source="chat",
             turn_index=index,
             question="q",
             answer="a",

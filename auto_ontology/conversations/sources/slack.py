@@ -80,15 +80,20 @@ _SECRET = re.compile(
     # A few words may sit between the label and the separator: "password for
     # reminder is ...". Over-redacting a word that was never a secret costs
     # nothing; missing one that was costs a rotation.
-    r"(?P<gap>(?:\s+\w+){0,3}\s*(?:is|are|=|:)\s*)"
-    r"[`\"']?(?P<value>[^\s`\"'<>,;()]{6,80})",
+    r"(?P<gap>(?:\s+\w+){0,3}\s*(?:\bis\b|\bare\b|=|:)\s*)"
+    r"[`\"']?(?P<value>[^\s`\"'<>,;()]{1,80})",
     re.I,
 )
 
-#: The same thing hidden in a link: ``?token=...``, ``?pwd=...``.
+#: Below this length a value after a label is a secret only if it has a digit:
+#: "password is 1234" is one, "password is here" is not.
+_SHORT_SECRET = 6
+
+#: The same thing hidden in a link: ``?token=...``, ``?pwd=...``. Any length,
+#: since a value in that position is never a word of the sentence.
 _SECRET_PARAM = re.compile(
     r"(?P<label>[?&](?:token|pwd|password|access_token|api_key)=)"
-    r"(?P<value>[^\s&|>]{6,80})",
+    r"(?P<value>[^\s&|>]{1,80})",
     re.I,
 )
 
@@ -97,7 +102,7 @@ _SECRET_PARAM = re.compile(
 #: "code" alone is too common in an engineering channel to redact after it
 #: anywhere else.
 _SECRET_LINE = re.compile(
-    r"^(?P<label>\s*code\s*:\s*)(?P<value>\S{6,80})\s*$",
+    r"^(?P<label>\s*code\s*:\s*)(?P<value>\S{1,80})\s*$",
     re.I | re.M,
 )
 
@@ -133,14 +138,23 @@ def redact(text: str) -> str:
     which is why a value ending in a colon is left alone.
     """
 
-    def swap(match: re.Match[str]) -> str:
-        value = match.group("value")
+    def secret(value: str) -> bool:
         if value.endswith(":") or value.lower() in _NOT_A_SECRET:
+            return False
+        return len(value) >= _SHORT_SECRET or any(c.isdigit() for c in value)
+
+    def swap(match: re.Match[str]) -> str:
+        if not secret(match.group("value")):
             return match.group(0)
         return f"{match.group('label')}{match.group('gap')}{_REDACTED}"
 
+    def swap_line(match: re.Match[str]) -> str:
+        if not secret(match.group("value")):
+            return match.group(0)
+        return f"{match.group('label')}{_REDACTED}"
+
     text = _SECRET.sub(swap, text)
-    text = _SECRET_LINE.sub(lambda m: f"{m.group('label')}{_REDACTED}", text)
+    text = _SECRET_LINE.sub(swap_line, text)
     return _SECRET_PARAM.sub(lambda m: f"{m.group('label')}{_REDACTED}", text)
 
 

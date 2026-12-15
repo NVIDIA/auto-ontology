@@ -22,6 +22,7 @@ import pytest
 
 from auto_ontology.conversations.model import turns_from_sessions
 from auto_ontology.conversations.sources import SOURCE_REGISTRY, create_source
+from auto_ontology.conversations.sources.slack import redact
 
 
 def _write(root: Path, conversation_id: str, sessions: list) -> None:
@@ -326,6 +327,31 @@ def test_slack_leaves_an_emoji_shortcode_alone(tmp_path: Path) -> None:
     turns = create_source("slack", tmp_path).get_turns("qa")
 
     assert "[REDACTED]" not in turns[0].question
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("password is 1234", "password is "),
+        ("Code: 5678", "Code: "),
+        ("see https://ci.example/run?token=abcd", "?token="),
+        ("Token=70504", "Token="),
+    ],
+)
+def test_slack_redacts_a_short_credential(text: str, kept: str) -> None:
+    assert f"{kept}[REDACTED]" in redact(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the password is here",
+        "token count issues",
+        "Code: TBD",
+    ],
+)
+def test_slack_leaves_a_short_word_after_a_label_alone(text: str) -> None:
+    assert redact(text) == text
 
 
 def test_slack_metadata_has_one_row_per_turn(tmp_path: Path) -> None:
