@@ -577,6 +577,10 @@ export const ExplorationView = () => {
 	const expandedSqlIdsRef = useRef<Set<string>>(new Set());
 	// Terms whose attributes the Settings toggles have already revealed (`kind:termId`).
 	const revealedAttributeKeysRef = useRef<Set<string>>(new Set());
+	// The request currently owning each Term-attribute reveal key. A Term that leaves and returns
+	// starts a new request; the older one, still in flight, sees it no longer owns the key and
+	// drops its result instead of grafting a second time.
+	const revealRequestsRef = useRef<Map<string, object>>(new Map());
 	// Whether the attribute limit notice was dismissed; any reset of the canvas brings it back.
 	const [limitNoticeDismissed, setLimitNoticeDismissed] = useState(false);
 	// Tables/terms/schemas/columnAttributes/columns double-clicked to
@@ -1095,6 +1099,13 @@ export const ExplorationView = () => {
 			const key = `${kind}:${termId}`;
 			if (activeController == null || revealedAttributeKeysRef.current.has(key)) return;
 			revealedAttributeKeysRef.current.add(key);
+			const request = {};
+			revealRequestsRef.current.set(key, request);
+			const release = () => {
+				if (revealRequestsRef.current.get(key) !== request) return;
+				revealRequestsRef.current.delete(key);
+				revealedAttributeKeysRef.current.delete(key);
+			};
 
 			const nodes: ExpansionNodeInput[] = [];
 			const edges: ExpansionEdgeInput[] = [];
@@ -1105,7 +1116,7 @@ export const ExplorationView = () => {
 					limit: TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT,
 				});
 				if (response.error) {
-					revealedAttributeKeysRef.current.delete(key);
+					release();
 					return;
 				}
 				if (response.data) {
@@ -1119,7 +1130,7 @@ export const ExplorationView = () => {
 					limit: TERM_SQL_ATTRIBUTE_EXPAND_LIMIT,
 				});
 				if (response.error) {
-					revealedAttributeKeysRef.current.delete(key);
+					release();
 					return;
 				}
 				if (response.data) {
@@ -1129,6 +1140,7 @@ export const ExplorationView = () => {
 				}
 			}
 			if (controllerRef.current !== activeController) return;
+			if (revealRequestsRef.current.get(key) !== request) return;
 			// The Term can have left the canvas (its expansion collapsed) while this was in flight:
 			// grafting then would leave attributes attached to nothing, and the key would stop a
 			// later re-expansion from revealing again.
@@ -1138,7 +1150,7 @@ export const ExplorationView = () => {
 					(entity) => entity.kind === 'term' && entity.id === termId,
 				);
 			if (!termStillOnCanvas) {
-				revealedAttributeKeysRef.current.delete(key);
+				release();
 				return;
 			}
 			if (nodes.length === 0) return;
@@ -2399,6 +2411,7 @@ export const ExplorationView = () => {
 			if (termIds.has(rest.join(':'))) return;
 			const removedNodeIds = controller.removeExpansion(`reveal:${key}`);
 			revealedAttributeKeysRef.current.delete(key);
+			revealRequestsRef.current.delete(key);
 			if (removedNodeIds != null && removedNodeIds.length > 0) {
 				setExpandedNodesById((previous) => {
 					const next = new Map(previous);
