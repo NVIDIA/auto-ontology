@@ -117,7 +117,11 @@ pgadmin:
     repository: dpage/pgadmin4
     tag: latest
   service:
+    # ClusterIP (default), NodePort or LoadBalancer. Reach it with
+    # `kubectl port-forward svc/pgadmin 5050:80`, or set NodePort.
+    type: ClusterIP
     port: 80
+    # Only used when type is NodePort/LoadBalancer.
     nodePort: 30050
   resources:
     requests:
@@ -179,7 +183,12 @@ frontend:
     tag: "1.4.0"
     # digest: ""  # e.g. sha256:...; overrides tag when set (immutable pin)
   service:
+    # ClusterIP (default), NodePort or LoadBalancer. With ClusterIP, reach the
+    # UI via `kubectl port-forward svc/frontend 3000:3000` or an Ingress. For
+    # NodePort set `type: NodePort` and set `appUrl` to the node origin.
+    type: ClusterIP
     port: 3000
+    # Only used when type is NodePort/LoadBalancer.
     nodePort: 30000
   replicas: 1
   resources:

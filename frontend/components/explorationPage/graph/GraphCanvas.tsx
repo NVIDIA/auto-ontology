@@ -1845,8 +1845,27 @@ export const GraphCanvas = ({
 			// along with it.
 			renderer.setCustomBBox(renderer.getBBox());
 			// Always opens at 100%, centred on the whole graph: the reset is the default
-			// view, so nothing is zoomed in further and no node is brought to the middle.
-			void renderer.getCamera().animatedReset();
+			// view, so nothing is zoomed in further.
+			void renderer
+				.getCamera()
+				.animatedReset()
+				.then(() => {
+					// Opened on a node (a `?semanticId=`/`?dataId=` deep link, such as
+					// Discovery's Quick View): put it in the middle of the view rather than
+					// wherever the whole-graph fit left it.
+					const focusId = activeNodeIdRef.current;
+					if (focusId == null || !graphology.hasNode(focusId)) return;
+					const { x, y } = graphology.getNodeAttributes(focusId);
+					const centered = renderer.viewportToFramedGraph(
+						renderer.graphToViewport({ x, y }),
+					);
+					void renderer
+						.getCamera()
+						.animate(
+							{ x: centered.x, y: centered.y },
+							{ duration: FIT_ANIMATION_DURATION_MS },
+						);
+				});
 			if (containerRef.current) {
 				containerRef.current.style.transition = 'opacity 300ms ease-out';
 				containerRef.current.style.opacity = '1';

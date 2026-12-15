@@ -8,6 +8,7 @@ import MenuSvg from './svg/menu.svg';
 import DotsVerticalSvg from './svg/dots-vertical.svg';
 import PencilSvg from './svg/pencil.svg';
 import TrashSvg from './svg/trash.svg';
+import LastUsedSvg from './svg/last-used.svg';
 import RefreshSvg from './svg/refresh.svg';
 import SendSvg from './svg/send.svg';
 import StopSvg from './svg/stop.svg';
@@ -96,7 +97,6 @@ import MinimizeViewSvg from './svg/minimize-view.svg';
 import CollapseDiagonalSvg from './svg/collapse-diagonal.svg';
 import ExpandDiagonalSvg from './svg/expand-diagonal.svg';
 import ExpandSvg from './svg/expand.svg';
-import LastUsedSvg from './svg/last-used.svg';
 import FocusSvg from './svg/focus.svg';
 import ArrowsSwitchSvg from './svg/arrows-switch.svg';
 import GridDotsSvg from './svg/grid-dots.svg';
@@ -137,6 +137,7 @@ export enum IconName {
 	DotsVertical = 'dots-vertical',
 	Pencil = 'pencil',
 	Trash = 'trash',
+	LastUsed = 'last-used',
 	Refresh = 'refresh',
 	Send = 'send',
 	Stop = 'stop',
@@ -238,8 +239,6 @@ export enum IconName {
 	ExpandDiagonal = 'expand-diagonal',
 	/** The design system's "AO-IL System / Expand": open a block full size in a pop-up. */
 	Expand = 'expand',
-	/** The design system's "AO-IL System / Last Used": a clock, ahead of when something was last edited. */
-	LastUsed = 'last-used',
 	/** Four inward corner arrows: focus an item on the graph. */
 	Focus = 'focus',
 	/** The design system's "Arrows": two opposed arrows, used to switch between two views. */
@@ -288,6 +287,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.DotsVertical]: DotsVerticalSvg,
 	[IconName.Pencil]: PencilSvg,
 	[IconName.Trash]: TrashSvg,
+	[IconName.LastUsed]: LastUsedSvg,
 	[IconName.Refresh]: RefreshSvg,
 	[IconName.Send]: SendSvg,
 	[IconName.Stop]: StopSvg,
@@ -374,7 +374,6 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.CollapseDiagonal]: CollapseDiagonalSvg,
 	[IconName.ExpandDiagonal]: ExpandDiagonalSvg,
 	[IconName.Expand]: ExpandSvg,
-	[IconName.LastUsed]: LastUsedSvg,
 	[IconName.Focus]: FocusSvg,
 	[IconName.ArrowsSwitch]: ArrowsSwitchSvg,
 	[IconName.GridDots]: GridDotsSvg,
