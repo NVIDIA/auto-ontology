@@ -305,7 +305,12 @@ export const Popover = ({
 			// A panel taller than the window takes the whole height and scrolls, so its lower
 			// rows stay reachable when it sits beside the anchor.
 			const limit = window.innerHeight - 2 * EDGE_MARGIN;
-			const natural = Math.max(height, panel.scrollHeight);
+			// scrollHeight leaves the border out and the measured height does not, so add it
+			// back; otherwise a panel at the limit would flip its own constraint on and off.
+			const natural = Math.max(
+				height,
+				panel.scrollHeight + (panel.offsetHeight - panel.clientHeight),
+			);
 			const fit: Pick<PanelPosition, 'maxHeight' | 'overflowY'> =
 				natural > limit ? { maxHeight: limit, overflowY: 'auto' } : {};
 			const top = Math.max(

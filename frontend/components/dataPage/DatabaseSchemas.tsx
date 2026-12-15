@@ -79,12 +79,15 @@ const SchemaTagsEditor = ({
 	onChange,
 	disabled,
 	onCreating,
+	getSession,
 }: {
 	tags: TagChip[];
 	onChange: (next: TagChip[]) => void;
 	disabled: boolean;
 	/** Told when a new tag starts or finishes being created, so Save can wait for it. */
 	onCreating?: (creating: boolean) => void;
+	/** The current edit session, to tell a tag created for one that has since ended. */
+	getSession: () => number;
 }) => {
 	const queryClient = useQueryClient();
 	const { data: vocabulary = [] } = useQuery(tagQueries.vocabulary());
@@ -93,21 +96,14 @@ const SchemaTagsEditor = ({
 	useEffect(() => {
 		latest.current = tags;
 	}, [tags]);
-	// This editor lives for one edit session: it unmounts on Discard or Save, and a reopened
-	// session mounts a new one. A tag created for a session that has ended is not staged
-	// into the next one's draft.
-	const mounted = useRef(true);
-	useEffect(() => {
-		mounted.current = true;
-		return () => {
-			mounted.current = false;
-		};
-	}, []);
 	const apply = (next: TagChip[]) => {
 		latest.current = next;
 		onChange(next);
 	};
 	const create = async (name: string): Promise<{ error?: string }> => {
+		// The session is the parent's, not this editor's: filtering can unmount the editor while
+		// the edit goes on, and the tag still belongs in the draft. Discard or Save ends it.
+		const session = getSession();
 		onCreating?.(true);
 		try {
 			const response = await tagsApi.create({ name });
@@ -116,7 +112,7 @@ const SchemaTagsEditor = ({
 			if (tag == null) return { error: 'Failed to create the tag.' };
 			const chip = { id: tag.id, name: tag.name, created: tag.created };
 			await addTagToVocabulary(queryClient, chip);
-			if (mounted.current) apply([...latest.current, chip]);
+			if (getSession() === session) apply([...latest.current, chip]);
 			return {};
 		} finally {
 			onCreating?.(false);
@@ -184,6 +180,7 @@ const SchemaEditCard = ({
 	onChange,
 	disabled,
 	onCreatingTag,
+	getSession,
 }: SchemaEditCardProps) => {
 	const ownerId = draft.owner_id !== undefined ? draft.owner_id : schema.owner_id;
 	const description = draft.description ?? schema.description ?? '';
@@ -209,6 +206,7 @@ const SchemaEditCard = ({
 								onChange={(next) => onChange({ tags: next })}
 								disabled={disabled}
 								onCreating={onCreatingTag}
+								getSession={getSession}
 							/>
 						}
 					/>
@@ -346,6 +344,11 @@ export const DatabaseSchemas = ({
 	// Edit mode: the changes not yet saved, by schema; and the ones saved here,
 	// laid over the schemas as read, so the cards show them straight away.
 	const [editing, setEditing] = useState(false);
+	// Counts edit sessions, so a late tag creation can tell it outlived its own.
+	const editSession = useRef(0);
+	useEffect(() => {
+		editSession.current += 1;
+	}, [editing]);
 	const [drafts, setDrafts] = useState<Record<string, SchemaEdit>>({});
 	const [saved, setSaved] = useState<Record<string, SchemaEdit>>({});
 	const [saving, setSaving] = useState(false);
@@ -528,6 +531,7 @@ export const DatabaseSchemas = ({
 										owners={owners}
 										draft={drafts[schema.id] ?? {}}
 										disabled={saving}
+										getSession={() => editSession.current}
 										onCreatingTag={(creating) =>
 											setCreatingTags((count) =>
 												Math.max(0, count + (creating ? 1 : -1)),

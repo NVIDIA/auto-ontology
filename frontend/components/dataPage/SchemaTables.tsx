@@ -514,7 +514,8 @@ export const SchemaTables = ({
 		setSaveError(null);
 	};
 	const save = async () => {
-		if (onSaveTable == null) return;
+		// Either save can stand alone: a page may edit the schema's tags without editing tables.
+		if (onSaveTable == null && onSaveSchemaTags == null) return;
 		setSaving(true);
 		setSaveError(null);
 		const done: Record<string, TableEdit> = {};
@@ -529,9 +530,9 @@ export const SchemaTables = ({
 				setSchemaTagsDraft(null);
 			}
 		}
-		for (const id of failure == null ? dirtyIds : []) {
+		for (const id of failure == null && onSaveTable != null ? dirtyIds : []) {
 			const table = tables.find((candidate) => candidate.id === id);
-			if (table == null) continue;
+			if (table == null || onSaveTable == null) continue;
 			const result = await onSaveTable(table, drafts[id]);
 			if (result.error) {
 				failure = result.message ?? 'Failed to save changes';
