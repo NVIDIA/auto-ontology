@@ -2108,3 +2108,12 @@ def test_the_notes_are_refused_under_a_cutoff(
 
     assert observation.startswith("Not available while this question is limited")
     assert conversation_ctx.conversation_retrieved is False
+
+
+def test_submit_response_follows_the_question_language() -> None:
+    submit = prompts.tools_for(EpisodeMode.SQL, information_answers=True)[-1][
+        "function"
+    ]
+    description = submit["parameters"]["properties"]["response"]["description"]
+    assert "plain-English" not in description
+    assert "same language as the question" in description
