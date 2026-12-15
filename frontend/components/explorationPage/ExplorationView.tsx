@@ -122,9 +122,6 @@ const TERM_EXPAND_LIMIT = 20;
 // to draw on the canvas at once. The full list stays one click away via
 // the table's own "View SQL queries" side panel link (`DataDetailsModal`).
 const TABLE_SQL_EXPAND_LIMIT = 20;
-// Same rationale as the two caps above, applied to a Term's own expansion —
-// the Tables it links to (see `expandTermNode`).
-const TERM_TABLE_EXPAND_LIMIT = 20;
 // Caps how many of a Term's *related Terms* (see `expandTermNode`) get
 // grafted on alongside its Tables — same rationale as the caps above, for a
 // heavily cross-referenced term.
@@ -939,7 +936,7 @@ export const ExplorationView = () => {
 		[collapseExpansion],
 	);
 
-	// Grafts a double-clicked Term's linked Tables, related Terms, and own
+	// Grafts a double-clicked Term's related Terms and own
 	// Column/SQL Attributes onto the live graph — the mirror image of
 	// `expandTableNode` above. Used both for a Term node that a prior table
 	// expansion grafted on (Data layer) and for a Term node double-clicked
@@ -959,53 +956,22 @@ export const ExplorationView = () => {
 			if (activeController == null || expandedTermIdsRef.current.has(termEntity.id)) return;
 			expandedTermIdsRef.current.add(termEntity.id);
 
-			const [detailsResponse, columnAttributesResponse, sqlAttributesResponse] =
-				await Promise.all([
-					explorationApi.getTermExplorationDetails(termEntity.id, {
-						skip: 0,
-						limit: TERM_TABLE_EXPAND_LIMIT,
-					}),
-					termsApi.getColumnAttributes(termEntity.id, {
-						skip: 0,
-						limit: TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT,
-					}),
-					termsApi.getSqlAttributes(termEntity.id, {
-						skip: 0,
-						limit: TERM_SQL_ATTRIBUTE_EXPAND_LIMIT,
-					}),
-				]);
+			// Tables are deliberately not grafted: a double click reveals the Term's
+			// related Terms and attributes only.
+			const [columnAttributesResponse, sqlAttributesResponse] = await Promise.all([
+				termsApi.getColumnAttributes(termEntity.id, {
+					skip: 0,
+					limit: TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT,
+				}),
+				termsApi.getSqlAttributes(termEntity.id, {
+					skip: 0,
+					limit: TERM_SQL_ATTRIBUTE_EXPAND_LIMIT,
+				}),
+			]);
 
 			const expansionNodes: ExpansionNodeInput[] = [];
 			const expansionEdges: ExpansionEdgeInput[] = [];
 			const newEntities = new Map<string, ExpansionEntity>();
-
-			if (!detailsResponse.error && detailsResponse.data) {
-				detailsResponse.data.tables.forEach((table) => {
-					expansionNodes.push({ id: table.id, kind: 'table', label: table.name });
-					expansionEdges.push({ source: termEntity.id, target: table.id });
-					// Harmless to record even when `table.id` is already a
-					// permanent node on the base graph — `activeNode` always
-					// takes precedence over this map when a node is clicked
-					// (see `activeExpansionEntity` below), so the entry is
-					// simply unused in that case. The raw catalog fields below
-					// (`undefined` when the table has none on record) let
-					// `handleDoubleClickNode` expand this table in turn — see
-					// `expandTableNode`.
-					newEntities.set(table.id, {
-						id: table.id,
-						kind: 'table',
-						name: table.name,
-						description: null,
-						viewHref: catalogPathFromFocusId(
-							`${table.database_id}|${table.schema_id}|${table.id}`,
-						),
-						databaseId: table.database_id ?? undefined,
-						databaseName: table.database_name ?? undefined,
-						schemaId: table.schema_id ?? undefined,
-						schemaName: table.schema_name ?? undefined,
-					});
-				});
-			}
 
 			const relatedTermIds = new Set<string>();
 			semanticGraphRef.current.links.forEach((link) => {
