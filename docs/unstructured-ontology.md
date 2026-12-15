@@ -39,7 +39,8 @@ uv run python -m auto_ontology.unstructured build --root /path/to/repository \
   An unambiguous name or alias match sets `suggested_glossary_term_id`.
 - `--include`/`--exclude` match paths relative to the root (`*` also matches
   `/`). `--language .proj=xml` maps a suffix or file name to a grammar.
-- `--dry-run` prints the files, languages, and model calls a build would make.
+- `--dry-run` lists the selected files, with the languages and model calls a
+  build would make.
 - The build prints the extraction model's token usage when it finishes.
 
 If an extraction request fails, or term names cannot be embedded, the draft is

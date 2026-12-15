@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from fnmatch import fnmatchcase
 from importlib import metadata
-from pathlib import Path
+from pathlib import Path, PurePath
 
 import yaml
 from pydantic import BaseModel, Field
@@ -79,6 +79,15 @@ class Passage(BaseModel):
         if self.section:
             label += f" § {self.section}"
         return f"{label}\n{self.text}"
+
+
+def inside_root(path: PurePath, root: PurePath) -> bool:
+    """Whether resolved *path* is *root* or below it, comparing names exactly.
+
+    Windows path comparison ignores case, but a directory there can be case
+    sensitive, so ``Docs`` and ``docs`` may be different directories.
+    """
+    return path.parts[: len(root.parts)] == root.parts
 
 
 def _code_budget() -> int:
@@ -253,7 +262,7 @@ def read_passages(
         raise ValueError(f"Corpus root must be a directory: {root}")
     passages: list[Passage] = []
     for path in sorted({p.resolve(strict=True) for p in paths}):
-        if not path.is_relative_to(root):
+        if not inside_root(path, root):
             raise ValueError(f"Source must be inside the corpus root: {path}")
         source_id = path.relative_to(root).as_posix()
         if not path.is_file():
@@ -396,7 +405,8 @@ def tracked_sources(
             or not path.is_file()
             # A symlinked parent directory would let a name that passed the
             # filters below read a different file than the one Git tracks.
-            or path.resolve() != resolved_root / relative
+            # Parts compare exactly, where Windows path equality ignores case.
+            or path.resolve().parts != (resolved_root / relative).parts
             or (include and not any(fnmatchcase(relative, p) for p in include))
             or any(fnmatchcase(relative, pattern) for pattern in exclude)
         ):

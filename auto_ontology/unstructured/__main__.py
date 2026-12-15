@@ -238,7 +238,11 @@ def _build(args: argparse.Namespace) -> int:
     reused_sources: set[str] = set()
     to_read: list[Path] = []
     for path in all_resolved:
-        sid = path.relative_to(root).as_posix() if path.is_relative_to(root) else None
+        sid = (
+            path.relative_to(root).as_posix()
+            if sources.inside_root(path, root)
+            else None
+        )
         # A git diff alone misses a file restored to HEAD after an uncommitted
         # edit was indexed, so reuse also requires the bytes the passages were
         # read from: each passage's revision is its file's SHA-256.
@@ -292,6 +296,9 @@ def _build(args: argparse.Namespace) -> int:
         f"(reuse {plan.reuse_embedding})"
     )
     if args.dry_run:
+        # The operator approves this exact selection before a live build.
+        for source_id in dict.fromkeys(p.reference.source_id for p in passages):
+            _say(f"  {source_id}")
         return 0
     from langchain_core.callbacks import get_usage_metadata_callback
 

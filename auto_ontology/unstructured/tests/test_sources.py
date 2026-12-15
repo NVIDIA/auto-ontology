@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -233,3 +233,15 @@ def test_tracked_sources_ignore_a_directory_replaced_by_a_symlink(
 
     paths = sources.tracked_sources(root, exclude=["secrets/*"])
     assert paths == []
+
+
+def test_inside_root_compares_names_exactly_even_on_windows() -> None:
+    root = PureWindowsPath(r"C:\corpus\docs")
+    # Windows path equality ignores case; a case-sensitive directory does not.
+    assert PureWindowsPath(r"C:\corpus\Docs\a.md").is_relative_to(root)
+    assert not sources.inside_root(PureWindowsPath(r"C:\corpus\Docs\a.md"), root)
+    assert sources.inside_root(PureWindowsPath(r"C:\corpus\docs\a.md"), root)
+    assert sources.inside_root(root, root)
+    posix = PurePosixPath("/corpus")
+    assert not sources.inside_root(PurePosixPath("/corpus-other/a.md"), posix)
+    assert not sources.inside_root(PurePosixPath("/a.md"), posix)

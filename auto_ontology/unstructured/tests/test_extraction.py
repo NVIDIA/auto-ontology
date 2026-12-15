@@ -220,10 +220,10 @@ def test_plan_build_counts_frontmatter_as_skipped_not_reused(
         str(note),
     ]
     assert _run(argv) == 0 and not out.exists()
-    assert (
-        "2 passages: extract 1 (reuse 0, skip 1), embed 2 (reuse 0)"
-        in capsys.readouterr().err
-    )
+    err = capsys.readouterr().err
+    assert "2 passages: extract 1 (reuse 0, skip 1), embed 2 (reuse 0)" in err
+    # The operator can check exactly which files a live build would send.
+    assert f"  {note.name}\n" in err
     invoke.assert_not_called()
     embed.assert_not_called()
 
