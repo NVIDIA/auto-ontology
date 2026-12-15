@@ -116,6 +116,56 @@ const COLUMNS: TableColumn<ExplorationLinkPathHopDto>[] = [
 	},
 ];
 
+// Each hop node's ring takes its AO object colour (the same one the graph uses).
+const NODE_RING: Record<string, string> = {
+	term: 'border-obj-term',
+	table: 'border-obj-table',
+	column: 'border-obj-column',
+	columnAttribute: 'border-obj-visualization',
+};
+
+/** The chain of nodes and relationships behind the line, drawn as a small graph. */
+const RelationshipDiagram = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) => {
+	const nodes = [hops[0].source, ...hops.map((hop) => hop.target)];
+	return (
+		<section
+			aria-label="Relationship path"
+			className="overflow-x-auto rounded-lg border border-divider bg-surface-default p-4"
+		>
+			<ol className="mx-auto flex w-max min-w-full items-start justify-center">
+				{nodes.map((node, index) => (
+					<li key={`${node.id}:${index}`} className="flex items-start">
+						<div className="flex w-24 flex-col items-center gap-1">
+							<span
+								className={`flex h-10 w-10 items-center justify-center border-2 bg-surface-default text-body ${
+									node.type === 'table' ? 'rounded-lg' : 'rounded-full'
+								} ${NODE_RING[node.type] ?? 'border-divider'}`}
+							>
+								<Icon
+									name={NODE_ICON[node.type] ?? IconName.Connection}
+									className="h-6 w-6"
+									aria-label={NODE_LABEL[node.type] ?? node.type}
+								/>
+							</span>
+							<span className="w-full truncate text-center text-xs text-body">
+								{node.name ?? node.id}
+							</span>
+						</div>
+						{index < hops.length && (
+							<div className="flex w-32 flex-col items-center pt-1">
+								<span className="max-w-full truncate px-1 text-[11px] leading-4 text-secondary">
+									{hops[index].relationship}
+								</span>
+								<span className="h-px w-full bg-action" aria-hidden />
+							</div>
+						)}
+					</li>
+				))}
+			</ol>
+		</section>
+	);
+};
+
 type RelationshipModalProps = {
 	/** The clicked Term↔Term edge as a `connection` entity; null keeps the dialog closed. */
 	entity: ExpansionEntity | null;
@@ -166,6 +216,7 @@ export const RelationshipModal = ({
 				</Button>
 			</header>
 			<div className="flex max-h-[70dvh] flex-col gap-3 overflow-y-auto bg-surface-system p-4">
+				{hops != null && hops.length > 0 && <RelationshipDiagram hops={hops} />}
 				{types.length > 0 && (
 					<section className="flex flex-wrap items-center gap-2 rounded-lg border border-divider bg-surface-default p-3">
 						<h3 className="text-sm font-semibold text-heading">Relationship Types</h3>
