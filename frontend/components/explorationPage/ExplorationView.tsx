@@ -1777,8 +1777,15 @@ export const ExplorationView = () => {
 		[collapseExpansion],
 	);
 
-	const handleSelectNode = useCallback(
+	// The selected node, readable inside callbacks without making them depend on it.
+	const activeNodeIdLiveRef = useRef<string | null>(activeNodeId);
+	useEffect(() => {
+		activeNodeIdLiveRef.current = activeNodeId;
+	}, [activeNodeId]);
+
+	const selectNode = useCallback(
 		(nodeId: string | null) => {
+			activeNodeIdLiveRef.current = nodeId;
 			setHoveredNodePosition(null);
 			// Deselects whichever connection's card is currently open and
 			// drops its highlight/dimming — but, unlike before, never
@@ -1829,11 +1836,46 @@ export const ExplorationView = () => {
 		[layer, router],
 	);
 
-	// Undo/redo history of expand/collapse toggles (node ids, newest last). A
-	// toggle is its own inverse, so undo and redo both re-run the toggle.
-	const undoStackRef = useRef<string[]>([]);
-	const redoStackRef = useRef<string[]>([]);
+	// Undo/redo history of the selected node (null = nothing selected). A click or a search pick
+	// records where the selection was; undo and redo step through those without recording.
+	const undoStackRef = useRef<(string | null)[]>([]);
+	const redoStackRef = useRef<(string | null)[]>([]);
 	const [historySizes, setHistorySizes] = useState({ undo: 0, redo: 0 });
+	const syncHistorySizes = useCallback(() => {
+		setHistorySizes({
+			undo: undoStackRef.current.length,
+			redo: redoStackRef.current.length,
+		});
+	}, []);
+
+	const handleSelectNode = useCallback(
+		(nodeId: string | null) => {
+			const previous = activeNodeIdLiveRef.current;
+			if (previous !== nodeId) {
+				undoStackRef.current.push(previous);
+				redoStackRef.current = [];
+				syncHistorySizes();
+			}
+			selectNode(nodeId);
+		},
+		[selectNode, syncHistorySizes],
+	);
+
+	const handleUndo = useCallback(() => {
+		if (undoStackRef.current.length === 0) return;
+		const target = undoStackRef.current.pop() ?? null;
+		redoStackRef.current.push(activeNodeIdLiveRef.current);
+		syncHistorySizes();
+		selectNode(target);
+	}, [selectNode, syncHistorySizes]);
+
+	const handleRedo = useCallback(() => {
+		if (redoStackRef.current.length === 0) return;
+		const target = redoStackRef.current.pop() ?? null;
+		undoStackRef.current.push(activeNodeIdLiveRef.current);
+		syncHistorySizes();
+		selectNode(target);
+	}, [selectNode, syncHistorySizes]);
 
 	// Single-clicking a node selects it — see `handleSelectNode` above,
 	// passed straight through to `GraphCanvas` as `onClickNode` — which is
@@ -2001,40 +2043,6 @@ export const ExplorationView = () => {
 			expandSqlNode,
 		],
 	);
-
-	const syncHistorySizes = useCallback(() => {
-		setHistorySizes({
-			undo: undoStackRef.current.length,
-			redo: redoStackRef.current.length,
-		});
-	}, []);
-
-	// A user's own double-click: toggle, then remember it (a new action drops redo).
-	const handleUserToggleNode = useCallback(
-		(nodeId: string) => {
-			handleDoubleClickNode(nodeId);
-			undoStackRef.current.push(nodeId);
-			redoStackRef.current = [];
-			syncHistorySizes();
-		},
-		[handleDoubleClickNode, syncHistorySizes],
-	);
-
-	const handleUndo = useCallback(() => {
-		const nodeId = undoStackRef.current.pop();
-		if (nodeId == null) return;
-		handleDoubleClickNode(nodeId);
-		redoStackRef.current.push(nodeId);
-		syncHistorySizes();
-	}, [handleDoubleClickNode, syncHistorySizes]);
-
-	const handleRedo = useCallback(() => {
-		const nodeId = redoStackRef.current.pop();
-		if (nodeId == null) return;
-		handleDoubleClickNode(nodeId);
-		undoStackRef.current.push(nodeId);
-		syncHistorySizes();
-	}, [handleDoubleClickNode, syncHistorySizes]);
 
 	// Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z, except while typing in a field.
 	useEffect(() => {
@@ -2579,7 +2587,7 @@ export const ExplorationView = () => {
 					onSelectNode={handleSelectNode}
 					onSelectEdge={handleSelectEdge}
 					onClickNode={handleSelectNode}
-					onDoubleClickNode={handleUserToggleNode}
+					onDoubleClickNode={handleDoubleClickNode}
 					onHoverNode={handleHoverNode}
 					onHoverEdge={setHoveredEdgePosition}
 					onOpenConnection={setConnectionEdgeId}
