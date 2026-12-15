@@ -295,9 +295,9 @@ const SELECTED_EDGE_SIZE = 2.5;
 const LABEL_MIN_ZOOM = 0.35;
 
 // Captions also fall back to dots when they would crowd the canvas: the share of the visible area
-// the captions of the nodes in view would cover (a caption is about 72 x 16 px). Dots start above
+// the captions of the nodes in view would cover (a node and its caption take about 90 x 40 px). Dots start above
 // the first number and captions come back below the second, so it does not flicker at the edge.
-const CAPTION_AREA_PX = 72 * 16;
+const CAPTION_AREA_PX = 90 * 40;
 const DENSE_CAPTIONS_ON = 0.35;
 const DENSE_CAPTIONS_OFF = 0.25;
 const DENSITY_REFRESH_MS = 150;
