@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import NextLink from 'next/link';
 
 import { Button } from '@/common/Button';
@@ -252,19 +252,31 @@ export const RelationshipModal = ({
 
 	// A docked card, not a modal: the graph stays live behind it, spotlighting the two terms and the
 	// line, like the "Showing info on this …" window of a node.
+	const cardRef = useRef<HTMLElement>(null);
 	useEffect(() => {
 		if (entity == null) return;
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.key === 'Escape') onClose();
 		};
+		// It stays until its X or a press anywhere outside it.
+		const onPointerDown = (event: PointerEvent) => {
+			const card = cardRef.current;
+			if (card != null && event.target instanceof Node && card.contains(event.target)) return;
+			onClose();
+		};
 		window.addEventListener('keydown', onKeyDown);
-		return () => window.removeEventListener('keydown', onKeyDown);
+		document.addEventListener('pointerdown', onPointerDown);
+		return () => {
+			window.removeEventListener('keydown', onKeyDown);
+			document.removeEventListener('pointerdown', onPointerDown);
+		};
 	}, [entity, onClose]);
 
 	if (entity == null) return null;
 
 	return (
 		<section
+			ref={cardRef}
 			aria-label="Relationship"
 			className="absolute bottom-4 left-4 z-20 flex w-[720px] max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-lg bg-surface-default shadow-menu dark:bg-surface-system"
 		>

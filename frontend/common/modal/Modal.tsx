@@ -107,11 +107,25 @@ export const Modal = ({
 		return () => document.removeEventListener('keydown', handleKey);
 	}, [open, onClose, dismissible, docked]);
 
+	// A docked dialog stays until its X or a press anywhere outside it.
+	useEffect(() => {
+		if (!open || !docked) return;
+		const handlePress = (event: PointerEvent) => {
+			const dialog = dialogRef.current;
+			if (dialog != null && event.target instanceof Node && dialog.contains(event.target))
+				return;
+			onClose();
+		};
+		document.addEventListener('pointerdown', handlePress);
+		return () => document.removeEventListener('pointerdown', handlePress);
+	}, [open, docked, onClose]);
+
 	if (!open) return null;
 
 	if (docked) {
 		return (
 			<div
+				ref={dialogRef}
 				className="absolute bottom-4 left-4 z-30 flex w-[720px] max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-lg bg-surface-default shadow-menu dark:bg-surface-system"
 				role="dialog"
 				aria-label={ariaLabel}

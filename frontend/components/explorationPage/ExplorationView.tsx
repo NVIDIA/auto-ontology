@@ -1844,7 +1844,7 @@ export const ExplorationView = () => {
 	}, [activeNodeId]);
 
 	const selectNode = useCallback(
-		(nodeId: string | null) => {
+		(nodeId: string | null, keepPopups = false) => {
 			activeNodeIdLiveRef.current = nodeId;
 			setHoveredNodePosition(null);
 			// Deselects whichever connection's card is currently open and
@@ -1859,10 +1859,12 @@ export const ExplorationView = () => {
 			// something else.
 			setSelectedSemanticEdgeId(null);
 			setHighlightedPath(null);
-			setRelationshipsNodeId(null);
-			setDataDetailsType(null);
-			setColumnAttributesNodeId(null);
-			setSqlAttributesNodeId(null);
+			if (!keepPopups) {
+				setRelationshipsNodeId(null);
+				setDataDetailsType(null);
+				setColumnAttributesNodeId(null);
+				setSqlAttributesNodeId(null);
+			}
 			setActiveNodeId(nodeId);
 			let nextUrl = '/exploration';
 			if (layer === ExplorationLayer.Data) {
@@ -2855,7 +2857,7 @@ export const ExplorationView = () => {
 			<RelationshipsModal
 				node={relationshipsNode}
 				onClose={() => setRelationshipsNodeId(null)}
-				onFocus={handleSelectNode}
+				onFocus={(nodeId) => selectNode(nodeId, true)}
 				focusableNodeIds={graphNodeIds}
 			/>
 			<DataDetailsModal
