@@ -38,7 +38,6 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 	const [deletingId, setDeletingId] = useState<string | null>(null);
 	// The provider whose delete is awaiting confirmation, and why a confirmed delete failed.
 	const [confirmingId, setConfirmingId] = useState<string | null>(null);
-	const [deleteError, setDeleteError] = useState<string | null>(null);
 	const [editMode, setEditMode] = useState(false);
 
 	const handleSubmit = async (event: React.FormEvent) => {
@@ -84,24 +83,25 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 	const handleDelete = async (id: string) => {
 		setError(null);
 		setMessage(null);
-		setDeleteError(null);
 		setDeletingId(id);
 
+		// A failed delete closes the confirmation too: providers reuse the same id,
+		// so retrying from a stale confirmation could delete a replacement.
 		try {
 			const result = await authApi.deleteProvider(id);
 
 			if (result.error) {
-				setDeleteError(result.error.message ?? 'Failed to delete the SSO provider.');
+				setError(result.error.message ?? 'Failed to delete the SSO provider.');
 				return;
 			}
 
 			setMessage(`SSO provider "${id}" deleted.`);
-			setConfirmingId(null);
 			setProviders(await authApi.listProviders());
 		} catch {
 			// A transport failure rejects instead of returning `{ error }`.
-			setDeleteError('Failed to delete the SSO provider.');
+			setError('Failed to delete the SSO provider.');
 		} finally {
+			setConfirmingId(null);
 			setDeletingId(null);
 		}
 	};
@@ -164,10 +164,7 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 										theme={ButtonTheme.DangerSubtle}
 										size={Size.REGULAR}
 										type="button"
-										onClick={() => {
-											setDeleteError(null);
-											setConfirmingId(provider.provider_id);
-										}}
+										onClick={() => setConfirmingId(provider.provider_id)}
 										disabled={deletingId === provider.provider_id}
 									>
 										{deletingId === provider.provider_id
@@ -285,7 +282,6 @@ export const SsoConfigForm = ({ initialProviders }: { initialProviders: SsoProvi
 					</>
 				}
 				confirming={deletingId !== null}
-				error={deleteError}
 			/>
 			<Toast
 				open={error !== null}

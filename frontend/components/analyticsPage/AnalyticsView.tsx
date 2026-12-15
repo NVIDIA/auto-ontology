@@ -4,6 +4,8 @@
 
 'use client';
 
+import { Button } from '@/common/Button';
+import { ButtonTheme } from '@/enums/button';
 import { useEffect, useMemo, useState } from 'react';
 
 import { EmptyState, NoResults } from '@/common/EmptyState';
@@ -26,6 +28,38 @@ import { usePagination } from '@/hooks/usePagination';
 import type { ConversationAnalytics } from '@/types/analytics';
 import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
 import type { TableColumn } from '@/types/table';
+
+const CSV_HEADERS = ['Timestamp', 'User', 'Source', 'Question', 'Reasoning', 'SQL'];
+const escapeCsv = (value: string) => `"${value.replace(/"/g, '""')}"`;
+
+const downloadRows = (analytics: ConversationAnalytics[]) => {
+	const lines = [
+		CSV_HEADERS.join(','),
+		...analytics.map((row) =>
+			[
+				formatDate(row.question_timestamp),
+				row.user.name || row.user.email,
+				row.source ?? '',
+				row.question ?? '',
+				row.response ?? '',
+				row.sql ?? '',
+			]
+				.map(escapeCsv)
+				.join(','),
+		),
+	];
+	const csv = lines.join('\r\n');
+
+	const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+	const url = URL.createObjectURL(blob);
+	const anchor = document.createElement('a');
+	anchor.href = url;
+	anchor.download = `auto-ontology-analytics-${formatDate(Date.now(), 'YYYY-MM')}.csv`;
+	document.body.appendChild(anchor);
+	anchor.click();
+	anchor.remove();
+	URL.revokeObjectURL(url);
+};
 
 const COLUMNS: TableColumn<ConversationAnalytics>[] = [
 	{
@@ -129,7 +163,7 @@ export const AnalyticsView = () => {
 	// Cards are the default, as in the glossary; the button beside Sort switches to the table.
 	const [cardView, setCardView] = useState(true);
 
-	// The whole report is read once so that search,
+	// The whole report is read once, as the download does, so that search,
 	// filters and sorting work across every row and not only the page on screen.
 	useEffect(() => {
 		let cancelled = false;
@@ -264,6 +298,16 @@ export const AnalyticsView = () => {
 									className="h-6 w-6"
 								/>
 							</button>
+							{/* "Green Outline" from the design system's Buttons page. */}
+							<Button
+								theme={ButtonTheme.Outline}
+								iconPosition="left"
+								disabled={visibleRows.length === 0}
+								onClick={() => downloadRows(visibleRows)}
+							>
+								<Icon name={IconName.Download} className="h-6 w-6" />
+								Download
+							</Button>
 						</div>
 					</div>
 				</div>
