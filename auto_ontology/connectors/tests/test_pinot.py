@@ -272,6 +272,15 @@ def test_bad_controller_url_errors_leave_the_value_out(controller: str) -> None:
     assert "s3cret" not in str(error.value)
 
 
+@pytest.mark.parametrize(
+    "controller", ["https://admin:s3cret@ctl:9443", "admin:s3cret@ctl", "s3cret@ctl"]
+)
+def test_factory_rejects_credentials_in_the_controller_url(controller: str) -> None:
+    with pytest.raises(ValueError, match="must not contain credentials") as error:
+        build_connection_string(_connection(controller=controller))
+    assert "s3cret" not in str(error.value)
+
+
 def test_database_defaults_to_default() -> None:
     assert _parse_connection_string("pinot://broker")["database"] == "default"
 

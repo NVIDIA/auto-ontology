@@ -377,6 +377,15 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         # host on port 9000 in the connector when unset.
         controller = str(connection.get("controller") or "").strip().rstrip("/")
         if controller:
+            # Checked here as well as in the connector, since create and update
+            # only build the string: credentials pasted into the URL would
+            # otherwise be saved with the settings.
+            authority = controller.split("://", 1)[-1].split("/", 1)[0]
+            if "@" in authority:
+                raise ValueError(
+                    "Pinot controller URL must not contain credentials; "
+                    "use the password or token field"
+                )
             params.append(f"controller={_enc(controller)}")
         http_scheme = (
             str(connection.get("http_scheme") or "").strip().lower() or scheme_from_host
