@@ -38,8 +38,18 @@ const NODE_LABEL: Record<string, string> = {
 	columnAttribute: 'Column Attribute',
 };
 
-/** The page a hop's node lives on; a column attribute has no page of its own. */
-const nodeHref = (node: ExplorationLinkPathNodeDto): string | null => {
+/** The page a hop's node lives on; a column attribute opens on its Term's page. */
+const nodeHref = (
+	node: ExplorationLinkPathNodeDto,
+	hops: ExplorationLinkPathHopDto[] = [],
+): string | null => {
+	if (node.type === 'columnAttribute') {
+		// An attribute is opened on the Term it is a property of, which the path names.
+		const owner = hops.find((hop) => hop.source.id === node.id && hop.target.type === 'term');
+		return owner == null
+			? null
+			: `/terms?focus=${encodeURIComponent(owner.target.id)}&colAttr=${encodeURIComponent(node.id)}`;
+	}
 	if (node.type === 'term') return `/terms?focus=${encodeURIComponent(node.id)}`;
 	if (node.type === 'table' && node.database_id != null && node.schema_id != null) {
 		return catalogPathFromFocusId(`${node.database_id}|${node.schema_id}|${node.id}`);
@@ -57,9 +67,15 @@ const nodeHref = (node: ExplorationLinkPathNodeDto): string | null => {
 	return null;
 };
 
-const NodeCell = ({ node }: { node: ExplorationLinkPathNodeDto }) => {
+const NodeCell = ({
+	node,
+	hops,
+}: {
+	node: ExplorationLinkPathNodeDto;
+	hops: ExplorationLinkPathHopDto[];
+}) => {
 	const name = node.name ?? node.id;
-	const href = nodeHref(node);
+	const href = nodeHref(node, hops);
 	return (
 		<div className="flex items-center justify-between gap-2">
 			<div className="flex min-w-0 flex-1 items-center gap-2">
@@ -91,11 +107,13 @@ const NodeCell = ({ node }: { node: ExplorationLinkPathNodeDto }) => {
 	);
 };
 
-const COLUMNS: TableColumn<ExplorationLinkPathHopDto>[] = [
+const columnsFor = (
+	hops: ExplorationLinkPathHopDto[],
+): TableColumn<ExplorationLinkPathHopDto>[] => [
 	{
 		key: 'source',
 		header: 'From',
-		cell: (hop) => <NodeCell node={hop.source} />,
+		cell: (hop) => <NodeCell node={hop.source} hops={hops} />,
 		className: 'max-w-0',
 	},
 	{
@@ -111,7 +129,7 @@ const COLUMNS: TableColumn<ExplorationLinkPathHopDto>[] = [
 	{
 		key: 'target',
 		header: 'To',
-		cell: (hop) => <NodeCell node={hop.target} />,
+		cell: (hop) => <NodeCell node={hop.target} hops={hops} />,
 		className: 'max-w-0',
 	},
 ];
@@ -126,9 +144,15 @@ const NODE_RING: Record<string, string> = {
 };
 
 /** One node of the path: its ring and name, linking to its page when it has one. */
-const DiagramNode = ({ node }: { node: ExplorationLinkPathNodeDto }) => {
+const DiagramNode = ({
+	node,
+	hops,
+}: {
+	node: ExplorationLinkPathNodeDto;
+	hops: ExplorationLinkPathHopDto[];
+}) => {
 	const name = node.name ?? node.id;
-	const href = nodeHref(node);
+	const href = nodeHref(node, hops);
 	const content = (
 		<>
 			<span
@@ -178,7 +202,7 @@ const RelationshipDiagram = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) =>
 			<ol className="mx-auto flex w-max min-w-full items-start justify-center">
 				{nodes.map((node, index) => (
 					<li key={`${node.id}:${index}`} className="flex items-start">
-						<DiagramNode node={node} />
+						<DiagramNode node={node} hops={hops} />
 						{index < hops.length && (
 							<div className="flex w-32 flex-col items-center pt-1">
 								<span className="max-w-full truncate px-1 text-[11px] leading-4 text-secondary">
@@ -285,7 +309,7 @@ export const RelationshipModal = ({
 					/>
 				) : (
 					<Table
-						columns={COLUMNS}
+						columns={columnsFor(hops)}
 						rows={hops}
 						rowKey={(hop, index) => `${hop.source.id}:${hop.target.id}:${index}`}
 					/>
