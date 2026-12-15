@@ -92,6 +92,7 @@ import AttributesSvg from './svg/attributes.svg';
 import CollapseLeftSvg from './svg/collapse-left.svg';
 import CollapseRightSvg from './svg/collapse-right.svg';
 import MaximizeViewSvg from './svg/maximize-view.svg';
+import MinimizeViewSvg from './svg/minimize-view.svg';
 import CollapseDiagonalSvg from './svg/collapse-diagonal.svg';
 import ExpandDiagonalSvg from './svg/expand-diagonal.svg';
 import ExpandSvg from './svg/expand.svg';
@@ -231,6 +232,7 @@ export enum IconName {
 	CollapseLeft = 'collapse-left',
 	CollapseRight = 'collapse-right',
 	MaximizeView = 'maximize-view',
+	MinimizeView = 'minimize-view',
 	/** Diagonal inward/outward arrows: collapse and expand a floating card. */
 	CollapseDiagonal = 'collapse-diagonal',
 	ExpandDiagonal = 'expand-diagonal',
@@ -368,6 +370,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.CollapseLeft]: CollapseLeftSvg,
 	[IconName.CollapseRight]: CollapseRightSvg,
 	[IconName.MaximizeView]: MaximizeViewSvg,
+	[IconName.MinimizeView]: MinimizeViewSvg,
 	[IconName.CollapseDiagonal]: CollapseDiagonalSvg,
 	[IconName.ExpandDiagonal]: ExpandDiagonalSvg,
 	[IconName.Expand]: ExpandSvg,

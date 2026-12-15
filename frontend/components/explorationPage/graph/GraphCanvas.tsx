@@ -290,6 +290,13 @@ const getEdgeColors = (isDark: boolean) => {
 	};
 };
 
+// Width of the lines touching the selected node (or lying on a highlighted path).
+const SELECTED_EDGE_SIZE = 1.5;
+
+// Below this zoom (the percentage `ZoomControls` shows, as a fraction) a caption is too small to read,
+// and a name drawn that small only clutters: it shows as three dots instead.
+const LABEL_MIN_ZOOM = 0.35;
+
 // How close the camera is ever allowed to zoom in — the `minCameraRatio`
 // Sigma setting below.
 const MIN_CAMERA_RATIO = 0.2;
@@ -817,8 +824,13 @@ export const GraphCanvas = ({
 			context.textBaseline = 'top';
 
 			const maxWidth = Math.max(72, data.size * 2.6);
+			// Zoom is the inverse of the camera ratio, the same number ZoomControls shows.
+			const camera = rendererRef.current?.getCamera();
+			const zoomedOut = camera != null && 1 / camera.ratio < LABEL_MIN_ZOOM;
 			let { label } = data;
-			if (context.measureText(label).width > maxWidth) {
+			if (zoomedOut) {
+				label = '...';
+			} else if (context.measureText(label).width > maxWidth) {
 				while (label.length > 1 && context.measureText(`${label}…`).width > maxWidth) {
 					label = label.slice(0, -1);
 				}
@@ -830,7 +842,7 @@ export const GraphCanvas = ({
 			context.fillText(label, data.x, labelY);
 
 			const { detail } = data as typeof data & Pick<GraphNodeAttributes, 'detail'>;
-			if (displaySettingsRef.current.showDetails && detail != null) {
+			if (!zoomedOut && displaySettingsRef.current.showDetails && detail != null) {
 				context.fillStyle = isDark ? LABEL_DETAIL_COLOR_DARK : LABEL_DETAIL_COLOR_LIGHT;
 				context.fillText(detail, data.x, labelY + fontSize + 2);
 			}
@@ -945,9 +957,9 @@ export const GraphCanvas = ({
 				return { ...data, hidden: true };
 			}
 
-			// Edges connected to the selected node switch to the primary colour at
-			// the same width; only a hovered edge is drawn wider.
-			let size = data.size;
+			// Edges connected to the selected node switch to the primary colour and a
+			// 1.5px line, whatever kind they are; a hovered edge is drawn wider still.
+			let size = isConnected ? SELECTED_EDGE_SIZE : data.size;
 			if (isHovered) size = isStructural || data.kind === 'connection' ? 2.5 : 3.5;
 
 			const color =
@@ -978,7 +990,7 @@ export const GraphCanvas = ({
 				// fifth of `zoomDuration`. Its defaults (1.7x, 250ms) jump a long way on one flick
 				// of the wheel or a trackpad swipe: a smaller step, spread over a longer glide,
 				// makes the scroll gentle and spaces the steps further apart.
-				zoomingRatio: 1.15,
+				zoomingRatio: 1.17,
 				zoomDuration: 400,
 				// The container can briefly report a zero size during layer
 				// switches/route transitions before the surrounding flex layout
