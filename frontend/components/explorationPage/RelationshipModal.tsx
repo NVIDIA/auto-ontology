@@ -166,25 +166,20 @@ const DiagramNode = ({
 					aria-label={NODE_LABEL[node.type] ?? node.type}
 				/>
 			</span>
-			<span
-				className={`w-full truncate text-center text-xs ${
-					href == null
-						? 'text-body'
-						: 'text-body group-hover/node:text-heading group-hover/node:underline'
-				}`}
-			>
-				{name}
-			</span>
+			<span className="w-full truncate text-center text-xs text-body">{name}</span>
 		</>
 	);
-	const className = 'flex w-24 flex-col items-center gap-1 rounded-lg';
+	// A linked node sits in the design system's "System Button Wrap": a bordered tile that tints on
+	// hover. An unlinked one keeps the same box, without the border, so the row stays aligned.
+	const className =
+		'flex w-28 flex-col items-center gap-1 rounded-lg border border-transparent p-1.5';
 	return href == null ? (
 		<div className={className}>{content}</div>
 	) : (
 		<Hint text={`Go to ${name}`}>
 			<NextLink
 				href={href}
-				className={`${className} group/node cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action-fill [&:hover>span:first-child]:-translate-y-0.5 [&:hover>span:first-child]:shadow-menu [&>span:first-child]:transition-all`}
+				className={`${className} cursor-pointer border-divider bg-surface-default transition-colors hover:bg-action-light-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action-fill`}
 				aria-label={`Go to ${name}`}
 			>
 				{content}
@@ -206,7 +201,7 @@ const RelationshipDiagram = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) =>
 					<li key={`${node.id}:${index}`} className="flex items-start">
 						<DiagramNode node={node} hops={hops} />
 						{index < hops.length && (
-							<div className="flex w-32 flex-col items-center pt-1">
+							<div className="flex w-28 flex-col items-center pt-[11px]">
 								<span className="max-w-full truncate px-1 text-[11px] leading-4 text-secondary">
 									{hops[index].relationship}
 								</span>
