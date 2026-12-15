@@ -23,8 +23,6 @@ type ModalProps = {
 	 * what is behind it usable (the Exploration graph). Escape and the dialog's own controls close it.
 	 */
 	docked?: boolean;
-	/** For a docked dialog: what a press outside it does instead of `onClose` (the X and Escape still call `onClose`). */
-	onOutsidePress?: () => void;
 };
 
 export const Modal = ({
@@ -37,7 +35,6 @@ export const Modal = ({
 	dismissible = false,
 	ariaLabel,
 	docked = false,
-	onOutsidePress,
 }: ModalProps) => {
 	const dialogRef = useRef<HTMLDivElement>(null);
 	// Moves focus into the dialog so keyboard input does not reach the page behind it.
@@ -117,11 +114,11 @@ export const Modal = ({
 			const dialog = dialogRef.current;
 			if (dialog != null && event.target instanceof Node && dialog.contains(event.target))
 				return;
-			(onOutsidePress ?? onClose)();
+			onClose();
 		};
 		document.addEventListener('pointerdown', handlePress);
 		return () => document.removeEventListener('pointerdown', handlePress);
-	}, [open, docked, onClose, onOutsidePress]);
+	}, [open, docked, onClose]);
 
 	if (!open) return null;
 

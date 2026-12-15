@@ -2857,8 +2857,6 @@ export const ExplorationView = () => {
 			<RelationshipsModal
 				node={relationshipsNode}
 				onClose={() => setRelationshipsNodeId(null)}
-				// A press outside also closes the "Showing info" card of the node it opened from.
-				onOutsidePress={() => handleSelectNode(null)}
 				onFocus={(nodeId) => selectNode(nodeId, true)}
 				focusableNodeIds={graphNodeIds}
 			/>
