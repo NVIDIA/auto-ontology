@@ -52,6 +52,15 @@ def _row_id(metadata: dict[str, Any]) -> str | None:
     return str(uuid.uuid5(_ROW_ID_NAMESPACE, record_id))
 
 
+def placement_row_id(node_id: str, database_name: str | None) -> str:
+    """The row id for one ``(metadata id, database_name)`` placement.
+
+    Unlike :func:`_row_id`, two databases' rows for one id get two ids, so an
+    upsert by placement replaces only that database's vector.
+    """
+    return str(uuid.uuid5(_ROW_ID_NAMESPACE, f"{node_id}\x1f{database_name or ''}"))
+
+
 class _UnusableEmbeddings(Embeddings):
     """Placeholder used when no query-side embedder is supplied.
 
@@ -358,6 +367,7 @@ class PostgresVDB:
         batch_size: int = 500,
         *,
         upsert: bool = False,
+        by_placement: bool = False,
         **kwargs: Any,
     ) -> int:
         """Bulk-insert records, returning the number of rows written.
@@ -365,6 +375,8 @@ class PostgresVDB:
         With *upsert*, each row's id is derived from its metadata ``id``, so
         writing a record again replaces its vector rather than adding a copy
         beside it. Off by default: it relies on that ``id`` naming one row.
+        *by_placement* derives it from the ``id`` and ``database_name`` instead
+        (:func:`placement_row_id`), for an id stored once per database.
         """
         documents: list[Document] = []
         embeddings: list[list[float]] = []
@@ -404,7 +416,19 @@ class PostgresVDB:
                 texts=[d.page_content for d in chunk_docs],
                 embeddings=chunk_embs,
                 metadatas=[d.metadata for d in chunk_docs],
-                ids=[_row_id(d.metadata) for d in chunk_docs] if upsert else None,
+                ids=(
+                    [
+                        placement_row_id(
+                            str(d.metadata.get("id") or ""),
+                            d.metadata.get(_DATABASE_METADATA_COLUMN),
+                        )
+                        for d in chunk_docs
+                    ]
+                    if by_placement
+                    else [_row_id(d.metadata) for d in chunk_docs]
+                    if upsert
+                    else None
+                ),
             )
             inserted += len(chunk_docs)
 
@@ -721,13 +745,19 @@ class PostgresVDB:
         return found
 
     def delete_placements(
-        self, placements: list[tuple[str, str]], batch_size: int = 5000
+        self,
+        placements: list[tuple[str, str]],
+        batch_size: int = 5000,
+        *,
+        keep_placement_rows: bool = False,
     ) -> int:
         """Delete the rows of each ``(metadata id, database_name)`` in *placements*.
 
         Narrower than :meth:`delete_by_id`, which takes the id's rows in every
         database. A ``NULL`` database matches ``""``, as in
-        :meth:`stored_placements`. Returns the rows deleted.
+        :meth:`stored_placements`. *keep_placement_rows* spares each
+        placement's own row (:func:`placement_row_id`), so a write by placement
+        followed by this leaves exactly one. Returns the rows deleted.
         """
         if not placements or not self._table_exists():
             return 0
@@ -741,9 +771,11 @@ class PostgresVDB:
                         sql.SQL(
                             """
                             DELETE FROM {table} t
-                            USING unnest(%s::text[], %s::text[]) AS p(id, db)
+                            USING unnest(%s::text[], %s::text[], %s::text[])
+                                AS p(id, db, keep)
                             WHERE t.langchain_metadata ->> 'id' = p.id
                               AND COALESCE(t.{database}, '') = p.db
+                              AND t.langchain_id::text IS DISTINCT FROM p.keep
                             """
                         ).format(
                             table=sql.Identifier(
@@ -751,7 +783,14 @@ class PostgresVDB:
                             ),
                             database=sql.Identifier(_DATABASE_METADATA_COLUMN),
                         ),
-                        ([i for i, _ in batch], [d for _, d in batch]),
+                        (
+                            [i for i, _ in batch],
+                            [d for _, d in batch],
+                            [
+                                placement_row_id(i, d) if keep_placement_rows else None
+                                for i, d in batch
+                            ],
+                        ),
                     )
                     deleted += cur.rowcount
         return deleted
@@ -844,10 +883,12 @@ class PostgresVDB:
         )
         return results
 
-    def run(self, records: list, *, upsert: bool = False) -> int:
+    def run(
+        self, records: list, *, upsert: bool = False, by_placement: bool = False
+    ) -> int:
         """Create the collection if needed, then write records to it."""
         self.create_index()
-        return self.write_to_index(records, upsert=upsert)
+        return self.write_to_index(records, upsert=upsert, by_placement=by_placement)
 
     #: Seconds to wait for the pool to dispose before giving up on it.
     #:

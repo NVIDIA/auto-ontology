@@ -1322,11 +1322,12 @@ def test_replace_queues_changed_rows_for_reembedding(world) -> None:
     assert world.term in queued
 
 
-def test_an_identical_import_queues_its_matched_rows_for_backfill(
-    world, monkeypatch: pytest.MonkeyPatch
+def test_an_identical_import_records_its_matched_ids_for_backfill(
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#970: a retry of an import whose embed failed must reach the rows it
-    committed, which it now matches and creates nothing for."""
+    committed, which it now matches and creates nothing for. Only ids are
+    recorded; the flush finds which placements are missing."""
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
 
     monkeypatch.setattr(mi, "embeddings_configured", lambda: True)
@@ -1336,39 +1337,38 @@ def test_an_identical_import_queues_its_matched_rows_for_backfill(
     mi.apply_import_model(_document(world), replace=True, embed_buffer=buffer)
 
     assert buffer.semantic_rows == []
-    backfill = {
-        (row["metadata"]["id"], row["metadata"]["database_name"])
-        for row in buffer.backfill_rows
-    }
-    assert (world.term, world.prefix) in backfill
-    assert (world.attribute, world.prefix) in backfill
-
-
-def test_an_identical_import_queues_its_matched_tables_for_backfill(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Table and column search get the same repair, from the stored catalog."""
-    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
-
-    monkeypatch.setattr(mi, "embeddings_configured", lambda: True)
-
-    buffer = ImportEmbedBuffer()
-
-    mi.apply_import_model(_document(world), replace=True, embed_buffer=buffer)
-
     assert buffer.data_rows == []
-    backfill = {
-        (row["metadata"]["id"], row["metadata"]["database_name"])
-        for row in buffer.data_backfill_rows
+    assert {world.term, world.attribute} <= set(buffer.backfill_semantic_ids)
+    assert set(buffer.matched_table_ids) == {world.orders, world.customers}
+    assert len(buffer.matched_table_ids) == len(set(buffer.matched_table_ids))
+
+
+def test_semantic_placements_match_the_rows_built(world: World) -> None:
+    """The cheap lookup must name exactly the placements the rows will have."""
+    ids = [world.term, world.attribute]
+
+    built = {
+        (row["metadata"]["id"], row["metadata"]["database_name"] or "")
+        for row in mi.build_semantic_rows(ids)
     }
-    for node_id in (
-        world.orders,
-        world.customers,
-        world.order_id,
-        world.customer_ref,
-        world.customer_id,
-    ):
-        assert (node_id, world.prefix) in backfill
+
+    assert mi.fetch_semantic_placements(ids) == built
+    assert (world.term, world.prefix) in built
+    assert (world.attribute, world.prefix) in built
+
+
+def test_catalog_placements_match_the_rows_built(world: World) -> None:
+    tables = [world.orders, world.customers]
+
+    built = {
+        (row["metadata"]["id"], row["metadata"]["database_name"])
+        for row in mi.build_catalog_rows(tables)
+    }
+    placements = mi.fetch_catalog_placements(tables)
+
+    assert set(placements) == built
+    assert placements[(world.customer_ref, world.prefix)] == world.orders
+    assert placements[(world.orders, world.prefix)] == world.orders
 
 
 def test_matched_tables_are_labelled_with_their_stored_database(
@@ -1386,8 +1386,10 @@ def test_matched_tables_are_labelled_with_their_stored_database(
 
     mi.apply_import_model(document, replace=True, embed_buffer=buffer)
 
-    assert buffer.data_backfill_rows
-    assert {row["metadata"]["database_name"] for row in buffer.data_backfill_rows} == {
+    rows = mi.build_catalog_rows(buffer.matched_table_ids)
+    assert rows
+    assert {row["metadata"]["database_name"] for row in rows} == {world.prefix}
+    assert {name for _, name in mi.fetch_catalog_placements([world.orders])} == {
         world.prefix
     }
 
@@ -1398,10 +1400,12 @@ def test_committed_rows_are_read_in_batches(
     """Each id is a bind parameter; one read of every id fails past 65,535."""
     ids = [world.term, world.attribute]
     whole = mi._committed_semantic_rows(ids)
+    placements = mi.fetch_semantic_placements(ids)
 
     monkeypatch.setattr(mi, "_ID_BATCH", 1)
 
     assert mi._committed_semantic_rows(ids) == whole
+    assert mi.fetch_semantic_placements(ids) == placements
 
 
 def test_committed_rows_for_more_ids_than_postgres_binds(world: World) -> None:
@@ -1410,9 +1414,13 @@ def test_committed_rows_for_more_ids_than_postgres_binds(world: World) -> None:
     rows, built = mi._committed_semantic_rows(ids)
 
     assert built == {world.term}
+    assert {node_id for node_id, _ in mi.fetch_semantic_placements(ids)} == {world.term}
+    assert set(mi.fetch_catalog_placements([world.orders, *ids[1:]])) == set(
+        mi.fetch_catalog_placements([world.orders])
+    )
 
 
-def test_an_additive_import_queues_nothing_for_backfill(world) -> None:
+def test_an_additive_import_records_nothing_for_backfill(world: World) -> None:
     """Only a replacing import, which needs catalog-wide edit rights, repairs."""
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
 
@@ -1420,36 +1428,14 @@ def test_an_additive_import_queues_nothing_for_backfill(world) -> None:
 
     mi.apply_import_model(_document(world), replace=False, embed_buffer=buffer)
 
-    assert buffer.backfill_rows == []
-    assert buffer.data_backfill_rows == []
+    assert buffer.backfill_semantic_ids == []
+    assert buffer.matched_table_ids == []
 
 
-def test_a_failed_backfill_build_keeps_the_import_s_own_rows(
-    world, monkeypatch: pytest.MonkeyPatch
+def test_nothing_is_recorded_for_backfill_without_an_embed_key(
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
-
-    monkeypatch.setattr(mi, "embeddings_configured", lambda: True)
-
-    def fail(*_args: object) -> None:
-        raise RuntimeError("store read failed")
-
-    monkeypatch.setattr(mi, "_queue_backfill_rows", fail)
-    buffer = ImportEmbedBuffer()
-
-    mi.apply_import_model(
-        _edited(world, description="re-embed me"), replace=True, embed_buffer=buffer
-    )
-
-    assert buffer.backfill_failed is True
-    assert buffer.backfill_rows == []
-    assert world.term in {row["metadata"]["id"] for row in buffer.semantic_rows}
-
-
-def test_no_backfill_is_built_without_an_embed_key(
-    world, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The flush would skip it, so the reads are not spent."""
+    """The flush would skip it."""
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
 
     monkeypatch.setattr(mi, "embeddings_configured", lambda: False)
@@ -1457,11 +1443,12 @@ def test_no_backfill_is_built_without_an_embed_key(
 
     mi.apply_import_model(_document(world), replace=True, embed_buffer=buffer)
 
-    assert buffer.backfill_rows == []
+    assert buffer.backfill_semantic_ids == []
+    assert buffer.matched_table_ids == []
 
 
-def test_replaced_rows_are_not_also_queued_for_backfill(
-    world, monkeypatch: pytest.MonkeyPatch
+def test_replaced_rows_are_not_also_recorded_for_backfill(
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
 
@@ -1473,8 +1460,7 @@ def test_replaced_rows_are_not_also_queued_for_backfill(
         _edited(world, description="re-embed me"), replace=True, embed_buffer=buffer
     )
 
-    backfilled = {row["metadata"]["id"] for row in buffer.backfill_rows}
-    assert not backfilled & buffer.replaced_semantic_ids
+    assert not set(buffer.backfill_semantic_ids) & buffer.replaced_semantic_ids
 
 
 def _attribute_columns(attr_id: str) -> set[str]:

@@ -128,7 +128,11 @@
     "UnknownDatabaseIdsError": "class(ModelInterchangeError)",
     "apply_import_model": "(document: 'AutoOntologyModelDocument', *, replace: 'bool', embed_buffer: 'ImportEmbedBuffer | None' = None) -> 'dict[str, Any]'",
     "assemble_export_document": "(rows: 'dict[str, Any]', *, dialect_by_db_name: 'dict[str, str]', sql_column_resolver: 'Any') -> 'AutoOntologyModelDocument'",
+    "build_catalog_rows": "(table_ids: 'list[str]') -> 'list[dict[str, Any]]'",
+    "build_semantic_rows": "(ids: 'list[str]') -> 'list[dict[str, Any]]'",
+    "fetch_catalog_placements": "(table_ids: 'list[str]') -> 'dict[tuple[str, str], str]'",
     "fetch_export_rows": "(database_ids: 'list[str]') -> 'dict[str, Any]'",
+    "fetch_semantic_placements": "(ids: 'list[str]') -> 'set[tuple[str, str]]'",
     "make_cached_sql_column_resolver": "() -> 'Callable[[str, str | None], list[str]]'",
     "resolve_sql_column_ids": "(sql: 'str', database_name: 'str | None') -> 'list[str]'",
     "validate_database_ids": "(database_ids: 'list[str]') -> 'None'"

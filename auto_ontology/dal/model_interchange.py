@@ -1542,18 +1542,9 @@ def apply_import_model(
         # embed them. The import has committed, so a failure here must not keep
         # its own rows from the flush.
         if replace and embeddings_configured():
-            try:
-                _queue_backfill_rows(embed_buffer, document, id_map)
-                _queue_data_backfill_rows(embed_buffer)
-            except Exception:  # noqa: BLE001
-                embed_buffer.backfill_rows.clear()
-                embed_buffer.data_backfill_rows.clear()
-                embed_buffer.backfill_failed = True
-                logger.warning(
-                    "Building rows for matched entities with no vector failed; "
-                    "a later import retries them",
-                    exc_info=True,
-                )
+            _queue_backfill_ids(embed_buffer, document, id_map)
+        else:
+            embed_buffer.matched_table_ids.clear()
 
     summary: dict[str, Any] = {
         "database_ids": live_db_ids,
@@ -2249,17 +2240,19 @@ def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
     embed_buffer.replaced_semantic_ids.intersection_update(built)
 
 
-def _queue_backfill_rows(
+def _queue_backfill_ids(
     embed_buffer: ImportEmbedBuffer,
     document: AutoOntologyModelDocument,
     id_map: dict[str, str],
 ) -> None:
-    """Build rows for the matched entities this import neither created nor replaced.
+    """Record the matched entities this import neither created nor replaced.
 
     The embed runs after the import commits, so when it fails the new rows are
     stored without vectors, and a retry matches them and would embed nothing
-    (#970). The flush writes only the rows whose ``(id, database)`` has no
-    vector, so healthy vectors are left as they are.
+    (#970). Only ids are recorded here. The flush asks the store which of
+    their ``(id, database)`` placements are missing and builds rows for those
+    alone (:func:`fetch_semantic_placements`, :func:`build_semantic_rows`), so
+    a re-import with every vector in place reads no more than that.
 
     Scope, on purpose:
 
@@ -2268,7 +2261,8 @@ def _queue_backfill_rows(
     - The check is presence, not freshness: a vector built by an older
       embedding model, or from older text, counts as present.
     - Rows come from committed state, so a document scoped to database A also
-      repairs the same entity's missing placement in database B.
+      repairs the same entity's missing placement in database B. Matched
+      tables are recorded for the data collection the same way.
     - Replaced ids are left out because they need nothing from here: the flush
       deletes their vectors everywhere and :func:`_queue_replacement_rows` has
       built them a row for every database they belong to.
@@ -2292,19 +2286,119 @@ def _queue_backfill_rows(
         - queued
         - embed_buffer.replaced_semantic_ids
     )
-    if ids:
-        embed_buffer.backfill_rows.extend(_committed_semantic_rows(ids)[0])
+    embed_buffer.backfill_semantic_ids = ids
+    embed_buffer.matched_table_ids = list(dict.fromkeys(embed_buffer.matched_table_ids))
 
 
-def _queue_data_backfill_rows(embed_buffer: ImportEmbedBuffer) -> None:
-    """Build data-collection rows for the matched tables and their columns.
+def fetch_semantic_placements(ids: list[str]) -> set[tuple[str, str]]:
+    """The ``(id, database)`` placements the semantic rows for *ids* would have.
 
-    The same repair as :func:`_queue_backfill_rows`, for table and column
-    search: built from the stored catalog and written by the flush only where
-    ``(id, database)`` has no vector. Each row is labelled with the database
-    the catalog stores it under, not the name the document gave its schema.
+    The same placements :func:`build_semantic_rows` gives them, read without
+    the text, so the flush can find the missing ones before building any rows.
+    A placement with no database is ``""``.
     """
-    table_ids = embed_buffer.matched_table_ids
+    placements: set[tuple[str, str]] = set()
+    for start in range(0, len(ids), _ID_BATCH):
+        batch = ids[start : start + _ID_BATCH]
+        terms = [
+            row["id"]
+            for row in store().query_read(
+                select(s.term.c.id).where(s.term.c.id.in_(batch))
+            )
+        ]
+        term_places = _term_database_names(terms)
+        for term_id in terms:
+            for name in term_places.get(term_id) or [""]:
+                placements.add((term_id, name))
+
+        attribute, column, table = (
+            s.column_attribute,
+            s.catalog_column,
+            s.catalog_table,
+        )
+        attributes: set[str] = set()
+        for row in store().query_read(
+            select(attribute.c.id, s.catalog_database.c.name.label("database_name"))
+            .distinct()
+            .select_from(
+                attribute.join(
+                    s.column__has_attribute,
+                    s.column__has_attribute.c.attribute_id == attribute.c.id,
+                )
+                .join(column, column.c.id == s.column__has_attribute.c.column_id)
+                .join(table, table.c.id == column.c.table_id)
+                .join(s.catalog_schema, s.catalog_schema.c.id == table.c.schema_id)
+                .join(
+                    s.catalog_database,
+                    s.catalog_database.c.id == s.catalog_schema.c.database_id,
+                )
+            )
+            .where(attribute.c.id.in_(batch))
+        ):
+            attributes.add(row["id"])
+            placements.add((row["id"], row["database_name"] or ""))
+
+        remaining = [i for i in batch if i not in attributes and i not in terms]
+        sql_terms: dict[str, list[str]] = {}
+        for row in store().query_read(
+            select(
+                s.sql_attribute__term.c.attribute_id, s.sql_attribute__term.c.term_id
+            ).where(s.sql_attribute__term.c.attribute_id.in_(remaining))
+        ):
+            sql_terms.setdefault(row["attribute_id"], []).append(row["term_id"])
+        sql_places = _term_database_names(
+            sorted({t for ts in sql_terms.values() for t in ts})
+        )
+        for attr_id, term_ids in sql_terms.items():
+            names = {p for t in term_ids for p in sql_places.get(t, [])}
+            for name in names or {""}:
+                placements.add((attr_id, name))
+    return placements
+
+
+def build_semantic_rows(ids: list[str]) -> list[dict[str, Any]]:
+    """Semantic rows for *ids*, built from what is committed now."""
+    return _committed_semantic_rows(ids)[0]
+
+
+def fetch_catalog_placements(table_ids: list[str]) -> dict[tuple[str, str], str]:
+    """The ``(id, database)`` placement of each table and its columns, to its table.
+
+    The database is the one the catalog stores, not a name a document gave.
+    """
+    placements: dict[tuple[str, str], str] = {}
+    table, column = s.catalog_table, s.catalog_column
+    for start in range(0, len(table_ids), _ID_BATCH):
+        batch = table_ids[start : start + _ID_BATCH]
+        for row in store().query_read(
+            select(
+                table.c.id.label("table_id"),
+                column.c.id.label("column_id"),
+                s.catalog_database.c.name.label("database_name"),
+            )
+            .select_from(
+                table.join(s.catalog_schema, s.catalog_schema.c.id == table.c.schema_id)
+                .join(
+                    s.catalog_database,
+                    s.catalog_database.c.id == s.catalog_schema.c.database_id,
+                )
+                .outerjoin(column, column.c.table_id == table.c.id)
+            )
+            .where(table.c.id.in_(batch))
+        ):
+            name = row["database_name"] or ""
+            placements[(row["table_id"], name)] = row["table_id"]
+            if row["column_id"] is not None:
+                placements[(row["column_id"], name)] = row["table_id"]
+    return placements
+
+
+def build_catalog_rows(table_ids: list[str]) -> list[dict[str, Any]]:
+    """Data-collection rows for *table_ids* and their columns, from the catalog.
+
+    Each row is labelled with the database the catalog stores it under.
+    """
+    rows: list[dict[str, Any]] = []
     for start in range(0, len(table_ids), _ID_BATCH):
         tables_df, columns_df, _ = fetch_tables_and_columns_by_node_ids(
             table_ids[start : start + _ID_BATCH]
@@ -2322,13 +2416,14 @@ def _queue_data_backfill_rows(embed_buffer: ImportEmbedBuffer) -> None:
             for name in frame["database_name"]
         }
         for database_name in sorted(names):
-            rows = CatalogEmbeddingRowsOp(database_name=database_name).process(
+            built = CatalogEmbeddingRowsOp(database_name=database_name).process(
                 (
                     in_database(tables_df, database_name),
                     in_database(columns_df, database_name),
                 )
             )
-            embed_buffer.data_backfill_rows.extend(rows.to_dict(orient="records"))
+            rows.extend(built.to_dict(orient="records"))
+    return rows
 
 
 #: Ids per read: each one is a bind parameter, and Postgres takes 65,535.

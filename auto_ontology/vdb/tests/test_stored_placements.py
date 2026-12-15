@@ -13,7 +13,7 @@ import psycopg
 import pytest
 
 from auto_ontology.infra.postgres import get_postgres_connection_string
-from auto_ontology.vdb.postgres import PostgresVDB
+from auto_ontology.vdb.postgres import PostgresVDB, placement_row_id
 
 
 @pytest.fixture
@@ -86,3 +86,77 @@ def test_a_placement_delete_leaves_the_id_s_other_databases(vdb: PostgresVDB) ->
     assert vdb.stored_placements(["t-shared", "t-only-b", "t-none"]) == {
         ("t-only-b", "b")
     }
+
+
+def test_a_placement_s_own_row_survives_its_clear(vdb: PostgresVDB) -> None:
+    """A write by placement, then a clear that keeps it, leaves exactly one."""
+    own = placement_row_id("t-shared", "a")
+    with psycopg.connect(get_postgres_connection_string()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"INSERT INTO vdb.{vdb.collection_name}"
+                " (langchain_id, content, database_name, langchain_metadata)"
+                " VALUES (%s, 'mine', 'a', %s)",
+                (own, json.dumps({"id": "t-shared"})),
+            )
+        conn.commit()
+
+    deleted = vdb.delete_placements([("t-shared", "a")], keep_placement_rows=True)
+
+    assert deleted == 2
+    with psycopg.connect(get_postgres_connection_string()) as conn:
+        left = conn.execute(
+            f"SELECT langchain_id::text FROM vdb.{vdb.collection_name}"
+            " WHERE langchain_metadata ->> 'id' = 't-shared'"
+        ).fetchall()
+    assert left == [(own,)]
+    assert vdb.stored_placements(["t-only-b"]) == {("t-only-b", "b")}
+
+
+def test_placement_row_ids_differ_by_database() -> None:
+    assert placement_row_id("t", "a") != placement_row_id("t", "b")
+    assert placement_row_id("t", None) == placement_row_id("t", "")
+
+
+def test_writing_a_placement_twice_keeps_one_row() -> None:
+    """Through a real store: the second write by placement replaces the first,
+    and the same id in another database is a row of its own."""
+    from auto_ontology.vdb.records import to_vdb_records
+
+    name = f"placement_write_{uuid.uuid4().hex[:8]}"
+    try:
+        psycopg.connect(get_postgres_connection_string(), connect_timeout=3).close()
+    except Exception as exc:  # noqa: BLE001 -- no database, nothing to assert
+        pytest.skip(f"postgres not reachable: {exc}")
+    store = PostgresVDB(
+        connection_string=get_postgres_connection_string(),
+        collection_name=name,
+        schema_name="vdb",
+    )
+
+    def row(database: str, text: str) -> dict:
+        return {
+            "text": text,
+            "metadata": {
+                "id": "t1",
+                "database_name": database,
+                "embedding": [0.001] * 2048,
+            },
+        }
+
+    try:
+        store.run(
+            to_vdb_records([row("a", "first"), row("b", "other")]), by_placement=True
+        )
+        store.run(to_vdb_records([row("a", "second")]), by_placement=True)
+
+        with psycopg.connect(get_postgres_connection_string()) as conn:
+            rows = conn.execute(
+                f"SELECT database_name, content FROM vdb.{name} ORDER BY 1"
+            ).fetchall()
+        assert rows == [("a", "second"), ("b", "other")]
+    finally:
+        store.close()
+        with psycopg.connect(get_postgres_connection_string()) as conn:
+            conn.execute(f"DROP TABLE IF EXISTS vdb.{name}")
+            conn.commit()
