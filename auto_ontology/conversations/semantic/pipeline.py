@@ -1239,13 +1239,15 @@ def _embed(
     except BuildSupersededError:
         raise
     except Exception:
-        _discard_failed_vectors(
-            get_conversation_semantic_vdb,
-            "node",
-            database_name=database_name,
-            conversation_id=conversation_id,
-            still_ours=still_ours,
-        )
+        # Non-reset graph rebuilds already retire the superseded node ids.
+        if reset:
+            _discard_failed_vectors(
+                get_conversation_semantic_vdb,
+                "node",
+                database_name=database_name,
+                conversation_id=conversation_id,
+                still_ours=still_ours,
+            )
         logger.exception(
             "Could not index %d node(s) of conversation %s for search -- the "
             "graph itself is unaffected.",
@@ -1345,13 +1347,16 @@ def _embed_paths(
     except BuildSupersededError:
         raise
     except Exception:
-        _discard_failed_vectors(
-            get_one_hop_path_vdb,
-            "path",
-            database_name=database_name,
-            conversation_id=conversation_id,
-            still_ours=still_ours,
-        )
+        # Incremental callers already retire only stale path ids. A
+        # conversation-wide delete could remove valid or concurrently written paths.
+        if reset:
+            _discard_failed_vectors(
+                get_one_hop_path_vdb,
+                "path",
+                database_name=database_name,
+                conversation_id=conversation_id,
+                still_ours=still_ours,
+            )
         logger.exception(
             "Could not index the paths of conversation %s -- the graph itself "
             "is unaffected.",

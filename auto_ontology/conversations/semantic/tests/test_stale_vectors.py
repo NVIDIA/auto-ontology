@@ -141,6 +141,20 @@ class _WriteDown:
         raise RuntimeError("vector store down")
 
 
+class _ConcurrentWrite:
+    """A failed incremental write must preserve another writer's committed row."""
+
+    def __init__(self) -> None:
+        self.vectors = ["unchanged-knowledge-path-vector", "concurrent-build-vector"]
+
+    def delete_by_conversation(self, *_: object) -> int:
+        self.vectors.clear()
+        return 1
+
+    def run(self, *_: object, **__: object) -> int:
+        raise RuntimeError("incremental vector write failed")
+
+
 def test_a_vector_write_that_fails_is_reported_rather_than_counted(
     monkeypatch: pytest.MonkeyPatch, stored: None
 ) -> None:
@@ -168,6 +182,29 @@ def test_a_vector_write_that_fails_is_reported_rather_than_counted(
     )
     assert nodes.replaced and paths.replaced
     assert nodes.deleted and paths.deleted
+
+
+def test_a_failed_incremental_path_write_keeps_other_vectors(
+    monkeypatch: pytest.MonkeyPatch, stored: None
+) -> None:
+    import auto_ontology.utils as utils
+    from auto_ontology.utils import embedding
+
+    paths = _ConcurrentWrite()
+    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: paths)
+    monkeypatch.setattr(utils, "get_embed_params", lambda: None)
+    monkeypatch.setattr(
+        embedding, "embed_texts", lambda texts, *_, **__: [[0.1] * 4 for _ in texts]
+    )
+
+    assert (
+        pipeline._embed_paths(database_name="beam", conversation_id="2", reset=False)
+        is None
+    )
+    assert paths.vectors == [
+        "unchanged-knowledge-path-vector",
+        "concurrent-build-vector",
+    ]
 
 
 class _Claim:
