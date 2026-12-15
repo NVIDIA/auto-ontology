@@ -500,11 +500,8 @@ export const ExplorationView = () => {
 	const expandedSqlIdsRef = useRef<Set<string>>(new Set());
 	// Terms whose attributes the Settings toggles have already revealed (`kind:termId`).
 	const revealedAttributeKeysRef = useRef<Set<string>>(new Set());
-	// Attribute kinds for which some Term has more than the limit, so the canvas shows only part.
+	// Whether the attribute limit notice was dismissed; any reset of the canvas brings it back.
 	const [limitNoticeDismissed, setLimitNoticeDismissed] = useState(false);
-	const [truncatedAttributeKinds, setTruncatedAttributeKinds] = useState<ReadonlySet<NodeType>>(
-		new Set(),
-	);
 	// Tables/terms/schemas/columnAttributes/columns double-clicked to
 	// collapse *while* their own expand fetch was still in flight —
 	// `controller.removeExpansion` has nothing to remove yet in that case
@@ -1037,8 +1034,6 @@ export const ExplorationView = () => {
 			if (activeController == null || revealedAttributeKeysRef.current.has(key)) return;
 			revealedAttributeKeysRef.current.add(key);
 
-			const markTruncated = (truncated: NodeType) =>
-				setTruncatedAttributeKinds((current) => new Set(current).add(truncated));
 			const nodes: ExpansionNodeInput[] = [];
 			const edges: ExpansionEdgeInput[] = [];
 			const entities = new Map<string, ExpansionEntity>();
@@ -1048,7 +1043,6 @@ export const ExplorationView = () => {
 					limit: TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT,
 				});
 				if (!response.error && response.data) {
-					if (response.total > TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT) markTruncated(kind);
 					response.data.forEach((attribute) =>
 						addColumnAttribute(termId, attribute, nodes, edges, entities),
 					);
@@ -1059,7 +1053,6 @@ export const ExplorationView = () => {
 					limit: TERM_SQL_ATTRIBUTE_EXPAND_LIMIT,
 				});
 				if (!response.error && response.data) {
-					if (response.total > TERM_SQL_ATTRIBUTE_EXPAND_LIMIT) markTruncated(kind);
 					response.data.forEach((attribute) =>
 						addSqlAttribute(termId, attribute, nodes, edges, entities),
 					);
@@ -2070,7 +2063,6 @@ export const ExplorationView = () => {
 		setColumnAttributesNodeId(null);
 		setSqlAttributesNodeId(null);
 		expandedIdsRefs.current.forEach((expandedIdsRef) => expandedIdsRef.current.clear());
-		setTruncatedAttributeKinds(new Set());
 		setLimitNoticeDismissed(false);
 		pendingCollapseIdsRef.current.clear();
 		setExpandedNodesById(new Map());
@@ -2358,10 +2350,11 @@ export const ExplorationView = () => {
 
 	// Dot Grid (design system): 2px dots on a 6px pitch, first dot centred at (1,1),
 	// hence the -2px offset from the tile's own centre.
+	// The limit applies to every attribute reveal, so the notice shows while either toggle is on.
 	const attributeLimitNotice =
 		!limitNoticeDismissed &&
 		layer === ExplorationLayer.Semantic &&
-		[...truncatedAttributeKinds].some((kind) => !hiddenKinds.has(kind));
+		(!hiddenKinds.has('columnAttribute') || !hiddenKinds.has('sqlAttribute'));
 
 	const graphBackground = !showGrid
 		? 'bg-surface-header dark:bg-surface-system'
@@ -2372,7 +2365,7 @@ export const ExplorationView = () => {
 			{attributeLimitNotice && (
 				<ExplorationAlertHeader
 					label="Limit:"
-					text={`Attributes are shown up to ${TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT} per term, so some terms have more than the graph shows. Open a term to see them all.`}
+					text={`Attributes are shown up to ${TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT} per term, so a term with more shows only the first ones. Open a term to see them all.`}
 					onDismiss={() => setLimitNoticeDismissed(true)}
 				/>
 			)}
