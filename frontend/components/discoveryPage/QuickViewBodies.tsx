@@ -16,7 +16,6 @@ import { IconName } from '@/common/icons';
 import { SearchObjectType } from '@/enums/search';
 import { TagItemType } from '@/enums/tags';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
-import { findOwner } from '@/lib/owners';
 import { ownerQueries } from '@/lib/queries/owners';
 import type { GlobalSearchItem } from '@/types/search';
 import {
@@ -27,6 +26,7 @@ import {
 	DescriptionCard,
 	FieldsCard,
 	InfoCard,
+	LoadError,
 	OwnerCard,
 	TagsCard,
 	ValueCard,
@@ -37,13 +37,20 @@ import {
 const crumbOf = (item: GlobalSearchItem, type: string) =>
 	item.breadcrumbs.find((crumb) => crumb.type === type);
 
-/** One read of the catalog, failing quietly: a card that cannot load simply has less to show. */
-const unwrap = <T,>(res: { error?: unknown; data?: T }): T | null =>
-	res.error || res.data == null ? null : res.data;
+/**
+ * One read of the catalog. A failed read throws, so its query reports the error and the
+ * body can say so and offer a retry, rather than showing it as empty.
+ */
+const unwrap = <T,>(res: { error?: unknown; message?: string; data?: T }): T | null => {
+	if (res.error) throw new Error(res.message || 'Request failed');
+	return res.data ?? null;
+};
 
 const STALE = 60_000;
 /** Largest `limit` the backend accepts on the columns route. */
 const COLUMN_PAGE_SIZE = 100;
+/** How many of a tag's targets the Quick View lists. */
+const TAG_TARGETS_SHOWN = 50;
 
 const termHref = (id: string) => `/terms?focus=${encodeURIComponent(id)}`;
 
@@ -76,8 +83,9 @@ export const TermBody = ({ item }: { item: GlobalSearchItem }) => {
 	const synonyms = detail?.synonyms ?? item.synonyms ?? [];
 	return (
 		<>
+			<LoadError queries={[term, owners]} />
 			<DescriptionCard
-				text={detail?.description ?? item.description}
+				text={detail ? detail.description : item.description}
 				loading={loading && !item.description}
 			/>
 			{synonyms.length > 0 && (
@@ -92,8 +100,9 @@ export const TermBody = ({ item }: { item: GlobalSearchItem }) => {
 				ownerId={detail?.owner_id}
 				owners={owners.data}
 				loading={loading || owners.isLoading}
+				unavailable={term.isError || owners.isError}
 			/>
-			<TagsCard tags={detail?.tags ?? []} loading={loading} />
+			<TagsCard tags={detail?.tags ?? []} loading={loading} unavailable={term.isError} />
 			<ChipsCard
 				loading={loading}
 				icon={IconName.BiElements}
@@ -155,12 +164,14 @@ export const AttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 	const term = links.data?.term ?? null;
 	return (
 		<>
+			<LoadError queries={[parent, links, owners]} />
 			<DescriptionCard text={item.description} />
 			<OwnerCard
 				title="Term Owner"
 				ownerId={parent.data?.owner_id}
 				owners={owners.data}
 				loading={parent.isLoading || owners.isLoading}
+				unavailable={parent.isError || owners.isError}
 			/>
 			<InfoCard
 				loading={links.isLoading}
@@ -201,8 +212,9 @@ export const SqlAttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 	const detail = attribute.data;
 	return (
 		<>
+			<LoadError queries={[attribute, owners]} />
 			<DescriptionCard
-				text={detail?.description ?? item.description}
+				text={detail ? detail.description : item.description}
 				loading={attribute.isLoading && !item.description}
 			/>
 			<CodeCard
@@ -215,8 +227,13 @@ export const SqlAttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 				ownerId={detail?.owner_id}
 				owners={owners.data}
 				loading={attribute.isLoading || owners.isLoading}
+				unavailable={attribute.isError || owners.isError}
 			/>
-			<TagsCard tags={detail?.tags ?? []} loading={attribute.isLoading} />
+			<TagsCard
+				tags={detail?.tags ?? []}
+				loading={attribute.isLoading}
+				unavailable={attribute.isError}
+			/>
 			{(attribute.isLoading || detail != null) && (
 				<ChipsCard
 					loading={attribute.isLoading}
@@ -263,36 +280,40 @@ export const AnalysisBody = ({ item }: { item: GlobalSearchItem }) => {
 			const query = item.name ?? undefined;
 			if (isPql) {
 				const res = await pqlAnalyses.list({ query, limit: 50 });
-				const row = res.data?.find((candidate) => candidate.id === item.id);
+				const row = unwrap(res)?.find((candidate) => candidate.id === item.id);
 				return row == null
 					? null
 					: { code: row.pql, owner_id: row.owner_id, created: row.created };
 			}
 			const res = await analyses.list({ query, limit: 50 });
-			const row = res.data?.find((candidate) => candidate.id === item.id);
+			const row = unwrap(res)?.find((candidate) => candidate.id === item.id);
 			return row == null
 				? null
 				: { code: row.sql, owner_id: row.owner_id, created: row.created };
 		},
 		staleTime: STALE,
 	});
-	const owner = findOwner(owners.data ?? [], analysis.data?.owner_id);
-	const creator =
-		owner == null ? null : { id: owner.id, name: owner.name, email: '', image: owner.image };
 	return (
 		<>
+			<LoadError queries={[analysis, owners]} />
 			<DescriptionCard text={item.description} />
 			<CodeCard
 				title={isPql ? 'PQL Code' : 'SQL Code'}
 				code={analysis.data?.code}
 				loading={analysis.isLoading}
 			/>
-			<Activity
-				icon={IconName.User}
-				title="Created by"
-				author={creator}
-				date={analysis.data?.created}
+			<OwnerCard
+				title="Analysis Owner"
+				ownerId={analysis.data?.owner_id}
+				owners={owners.data}
 				loading={analysis.isLoading || owners.isLoading}
+				unavailable={analysis.isError || owners.isError}
+			/>
+			<DateCard
+				icon={IconName.Date}
+				title="Created At"
+				date={analysis.data?.created}
+				loading={analysis.isLoading}
 			/>
 		</>
 	);
@@ -308,7 +329,7 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 		queryFn: async () => {
 			if (schemaId == null) return null;
 			const res = await datasources.getTablesForSchema(schemaId, { databaseName });
-			return res.data?.find((row) => row.id === item.id) ?? null;
+			return unwrap(res)?.find((row) => row.id === item.id) ?? null;
 		},
 		enabled: schemaId != null,
 		staleTime: STALE,
@@ -335,8 +356,9 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 	const showTags = fields.some((field) => (field.tags ?? []).length > 0);
 	return (
 		<>
+			<LoadError queries={[table, columns, links, owners]} />
 			<DescriptionCard
-				text={detail?.description ?? item.description}
+				text={detail ? detail.description : item.description}
 				loading={table.isLoading && !item.description}
 			/>
 			<OwnerCard
@@ -348,8 +370,13 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 				}
 				ownerId={detail?.owner_id}
 				owners={owners.data}
+				unavailable={table.isError || owners.isError}
 			/>
-			<TagsCard tags={detail?.tags ?? []} loading={table.isLoading} />
+			<TagsCard
+				tags={detail?.tags ?? []}
+				loading={table.isLoading}
+				unavailable={table.isError}
+			/>
 			<InfoCard
 				loading={table.isLoading || links.isLoading}
 				icon={IconName.Info}
@@ -409,7 +436,7 @@ export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
 					skip,
 					limit: COLUMN_PAGE_SIZE,
 				});
-				const rows = res.data ?? [];
+				const rows = unwrap(res) ?? [];
 				const found = rows.find((row) => row.id === item.id);
 				if (found != null) return found;
 				if (rows.length < COLUMN_PAGE_SIZE || skip + rows.length >= (res.total ?? 0))
@@ -428,8 +455,13 @@ export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
 	const attribute = links.data?.column_attribute ?? null;
 	return (
 		<>
-			<DescriptionCard text={detail?.description ?? item.description} />
-			<TagsCard tags={detail?.tags ?? []} loading={column.isLoading} />
+			<LoadError queries={[column, links]} />
+			<DescriptionCard text={detail ? detail.description : item.description} />
+			<TagsCard
+				tags={detail?.tags ?? []}
+				loading={column.isLoading}
+				unavailable={column.isError}
+			/>
 			<InfoCard
 				loading={column.isLoading}
 				icon={IconName.Info}
@@ -500,18 +532,27 @@ export const TagBody = ({ item }: { item: GlobalSearchItem }) => {
 	});
 	const targets = useQuery({
 		queryKey: ['quick-view', 'tag-targets', item.id] as const,
-		queryFn: async () => unwrap(await tagsApi.getTargets(item.id, { limit: 50 })),
+		queryFn: async () => {
+			const res = await tagsApi.getTargets(item.id, { limit: TAG_TARGETS_SHOWN });
+			return { items: unwrap(res) ?? [], total: res.total ?? 0 };
+		},
 		staleTime: STALE,
 	});
 	const detail = tag.data;
-	const fields: FieldRow[] = (targets.data ?? []).map((target) => ({
+	const total = targets.data?.total ?? 0;
+	const fields: FieldRow[] = (targets.data?.items ?? []).map((target) => ({
 		id: `${target.type}:${target.id}`,
 		type: TAG_TYPE_LABEL[target.type] ?? target.type,
 		icon: TAG_TYPE_ICON[target.type],
 		name: target.path ?? target.name,
 	}));
+	const fieldsTitle =
+		total > fields.length
+			? `Fields (showing ${fields.length} of ${total})`
+			: `Fields (${Math.max(total, fields.length)})`;
 	return (
 		<>
+			<LoadError queries={[tag, targets]} />
 			<Activity
 				icon={IconName.User}
 				title="Created by"
@@ -527,7 +568,7 @@ export const TagBody = ({ item }: { item: GlobalSearchItem }) => {
 				loading={tag.isLoading}
 			/>
 			<FieldsCard
-				title={targets.isLoading ? 'Fields' : `Fields (${fields.length})`}
+				title={targets.isLoading ? 'Fields' : fieldsTitle}
 				rows={fields}
 				showTags={false}
 				loading={targets.isLoading}
@@ -543,18 +584,20 @@ export const DatabaseBody = ({ item }: { item: GlobalSearchItem }) => {
 		queryKey: ['quick-view', 'database', item.id] as const,
 		queryFn: async () => {
 			const res = await datasources.getDBs();
-			return res.data?.find((row) => row.id === item.id) ?? null;
+			return unwrap(res)?.find((row) => row.id === item.id) ?? null;
 		},
 		staleTime: STALE,
 	});
 	const detail = database.data;
 	return (
 		<>
+			<LoadError queries={[database, owners]} />
 			<OwnerCard
 				title="Database Owner"
 				ownerId={detail?.owner_id}
 				owners={owners.data}
 				loading={database.isLoading || owners.isLoading}
+				unavailable={database.isError || owners.isError}
 			/>
 			<DateCard
 				icon={IconName.Date}
@@ -581,7 +624,7 @@ export const SchemaBody = ({ item }: { item: GlobalSearchItem }) => {
 		queryFn: async () => {
 			if (databaseId == null) return null;
 			const res = await datasources.getSchemasForDatabase(databaseId);
-			return res.data?.find((row) => row.id === item.id) ?? null;
+			return unwrap(res)?.find((row) => row.id === item.id) ?? null;
 		},
 		enabled: databaseId != null,
 		staleTime: STALE,
@@ -589,8 +632,9 @@ export const SchemaBody = ({ item }: { item: GlobalSearchItem }) => {
 	const detail = schema.data;
 	return (
 		<>
+			<LoadError queries={[schema, owners]} />
 			<DescriptionCard
-				text={detail?.description ?? item.description}
+				text={detail ? detail.description : item.description}
 				loading={schema.isLoading && !item.description}
 			/>
 			<OwnerCard
@@ -598,6 +642,7 @@ export const SchemaBody = ({ item }: { item: GlobalSearchItem }) => {
 				ownerId={detail?.owner_id}
 				owners={owners.data}
 				loading={schema.isLoading || owners.isLoading}
+				unavailable={schema.isError || owners.isError}
 			/>
 			{(schema.isLoading || detail != null) && (
 				<ValueCard

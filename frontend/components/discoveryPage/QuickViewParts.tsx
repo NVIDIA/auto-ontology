@@ -5,8 +5,9 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { useRouter } from 'next/navigation';
+import { Button } from '@/common/Button';
 import { formatDate } from '@/common/date';
+import { ButtonTheme, Size } from '@/enums/button';
 import { SkeletonBlock } from '@/common/Skeleton';
 import { SkeletonVariant } from '@/enums/skeleton';
 import { Icon, IconName } from '@/common/icons';
@@ -121,7 +122,35 @@ export const DescriptionCard = ({
 	</Card>
 );
 
-/** A titled card of clickable chips; each opens its page. */
+const UNAVAILABLE = <p className="text-secondary">Could not be loaded</p>;
+
+/** The reads behind a body that failed, with one Retry for all of them. Nothing when none failed. */
+export const LoadError = ({
+	queries,
+}: {
+	queries: { isError: boolean; refetch: () => unknown }[];
+}) => {
+	const failed = queries.filter((query) => query.isError);
+	if (failed.length === 0) return null;
+	return (
+		<div
+			role="alert"
+			className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-divider bg-surface-default px-3 py-2 text-sm text-error-text"
+		>
+			<span>Some details could not be loaded.</span>
+			<Button
+				theme={ButtonTheme.Secondary}
+				size={Size.SMALL}
+				type="button"
+				onClick={() => failed.forEach((query) => void query.refetch())}
+			>
+				Retry
+			</Button>
+		</div>
+	);
+};
+
+/** A titled card of chips; each one with an `href` links to its page. */
 export const ChipsCard = ({
 	icon,
 	title,
@@ -132,56 +161,49 @@ export const ChipsCard = ({
 	title: string;
 	chips: { id: string; name: string; href?: string }[];
 	loading?: boolean;
-}) => {
-	const router = useRouter();
-	return (
-		<Card icon={icon} title={loading ? title : `${title} (${chips.length})`}>
-			{loading ? (
-				<CardSkeleton shape="chips" />
-			) : chips.length > 0 ? (
-				<div className="flex flex-wrap gap-2">
-					{chips.map((chip) =>
-						chip.href == null ? (
-							<Tag key={chip.id} label={chip.name} />
-						) : (
-							<Tag
-								key={chip.id}
-								label={chip.name}
-								onClick={() => router.push(chip.href as string)}
-							/>
-						),
-					)}
-				</div>
-			) : (
-				<p className="text-secondary">None</p>
-			)}
-		</Card>
-	);
-};
+}) => (
+	<Card icon={icon} title={loading ? title : `${title} (${chips.length})`}>
+		{loading ? (
+			<CardSkeleton shape="chips" />
+		) : chips.length > 0 ? (
+			<div className="flex flex-wrap gap-2">
+				{chips.map((chip) => (
+					<Tag key={chip.id} label={chip.name} href={chip.href} />
+				))}
+			</div>
+		) : (
+			<p className="text-secondary">None</p>
+		)}
+	</Card>
+);
 
-/** The "Tags" card: the object's own tags, each opening its tag page. */
-export const TagsCard = ({ tags, loading = false }: { tags: TagChip[]; loading?: boolean }) => {
-	const router = useRouter();
-	return (
-		<Card icon={IconName.Tag} title="Tags">
-			{loading ? (
-				<CardSkeleton shape="chips" />
-			) : tags.length > 0 ? (
-				<div className="flex flex-wrap gap-2">
-					{tags.map((tag) => (
-						<Tag
-							key={tag.id}
-							label={tag.name}
-							onClick={() => router.push(tagPath(tag.id))}
-						/>
-					))}
-				</div>
-			) : (
-				<p className="text-secondary">No tags</p>
-			)}
-		</Card>
-	);
-};
+/** The "Tags" card: the object's own tags, each linking to its tag page. */
+export const TagsCard = ({
+	tags,
+	loading = false,
+	unavailable = false,
+}: {
+	tags: TagChip[];
+	loading?: boolean;
+	/** The read behind the tags failed: say so rather than "No tags". */
+	unavailable?: boolean;
+}) => (
+	<Card icon={IconName.Tag} title="Tags">
+		{loading ? (
+			<CardSkeleton shape="chips" />
+		) : unavailable ? (
+			UNAVAILABLE
+		) : tags.length > 0 ? (
+			<div className="flex flex-wrap gap-2">
+				{tags.map((tag) => (
+					<Tag key={tag.id} label={tag.name} href={tagPath(tag.id)} />
+				))}
+			</div>
+		) : (
+			<p className="text-secondary">No tags</p>
+		)}
+	</Card>
+);
 
 /** An owner card, "Term Owner", "Table Owner" and so on, resolved against the owner directory. */
 export const OwnerCard = ({
@@ -189,15 +211,20 @@ export const OwnerCard = ({
 	ownerId,
 	owners,
 	loading = false,
+	unavailable = false,
 }: {
 	title: string;
 	ownerId: string | null | undefined;
 	owners: Owner[] | undefined;
 	loading?: boolean;
+	/** The owner or the owner directory failed to load: say so rather than "Unassigned". */
+	unavailable?: boolean;
 }) => (
 	<Card icon={IconName.UserRole} title={title}>
 		{loading ? (
 			<CardSkeleton shape="person" />
+		) : unavailable ? (
+			UNAVAILABLE
 		) : (
 			<OwnerLabel owner={findOwner(owners ?? [], ownerId) ?? null} />
 		)}
