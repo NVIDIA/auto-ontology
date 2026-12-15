@@ -55,7 +55,8 @@ def _run_loop(
     remaining = list(connector_batches)
 
     def fake_get_connectors() -> list[str]:
-        return remaining.pop(0) if remaining else []
+        # The last batch repeats, as a settled registry cache would.
+        return remaining.pop(0) if len(remaining) > 1 else remaining[0]
 
     captured: dict = {}
 
@@ -99,13 +100,20 @@ def test_worker_reresolves_connectors_before_building_the_payload(
     assert payload["connectors"] == ["healed-connector"]
 
 
-def test_worker_reuses_the_boot_connectors_when_they_are_present(
+def test_worker_adopts_a_connector_that_recovers_after_boot(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """The healthy path must not re-resolve — that would query the store per question."""
-    payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
+    """A connection unavailable at boot joins the registry cache once it recovers.
 
-    assert payload["connectors"] == ["boot-connector"]
+    The worker's non-empty boot snapshot must not outlive that: the registry is
+    read at each request, so the recovered connector reaches the payload.
+    """
+    payload = _run_loop(
+        monkeypatch,
+        connector_batches=[["boot-connector"], ["boot-connector", "recovered"]],
+    )
+
+    assert payload["connectors"] == ["boot-connector", "recovered"]
     assert payload["question"] == "q"
     assert payload["evidence"] == ""
 

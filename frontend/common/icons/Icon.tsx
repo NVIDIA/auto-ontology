@@ -8,6 +8,7 @@ import MenuSvg from './svg/menu.svg';
 import DotsVerticalSvg from './svg/dots-vertical.svg';
 import PencilSvg from './svg/pencil.svg';
 import TrashSvg from './svg/trash.svg';
+import LastUsedSvg from './svg/last-used.svg';
 import RefreshSvg from './svg/refresh.svg';
 import SendSvg from './svg/send.svg';
 import StopSvg from './svg/stop.svg';
@@ -50,11 +51,13 @@ import FileSvg from './svg/file.svg';
 import CodeBracketSvg from './svg/code-bracket.svg';
 import ExclamationSvg from './svg/exclamation.svg';
 import AliasSvg from './svg/alias.svg';
+import BiElementsSvg from './svg/bi-elements.svg';
 import DataObjectsSvg from './svg/data-objects.svg';
 import LightningSvg from './svg/lightning.svg';
 import DiscoverySvg from './svg/discovery.svg';
 import FilterSvg from './svg/filter.svg';
 import FilterFilledSvg from './svg/filter-filled.svg';
+import FiltersSvg from './svg/filters.svg';
 import SnowflakeSvg from './svg/snowflake.svg';
 import ViewCardSvg from './svg/view-card.svg';
 import ViewListSvg from './svg/view-list.svg';
@@ -90,14 +93,17 @@ import AttributesSvg from './svg/attributes.svg';
 import CollapseLeftSvg from './svg/collapse-left.svg';
 import CollapseRightSvg from './svg/collapse-right.svg';
 import MaximizeViewSvg from './svg/maximize-view.svg';
+import MinimizeViewSvg from './svg/minimize-view.svg';
 import CollapseDiagonalSvg from './svg/collapse-diagonal.svg';
 import ExpandDiagonalSvg from './svg/expand-diagonal.svg';
+import ExpandSvg from './svg/expand.svg';
 import FocusSvg from './svg/focus.svg';
 import ArrowsSwitchSvg from './svg/arrows-switch.svg';
 import GridDotsSvg from './svg/grid-dots.svg';
 import RelationshipViewSvg from './svg/relationship-view.svg';
 import StatusSuccessSvg from './svg/status-success.svg';
 import StatusErrorSvg from './svg/status-error.svg';
+import ChevronDoubleLeftSvg from './svg/chevron-double-left.svg';
 import ChevronLeftSvg from './svg/chevron-left.svg';
 import ChevronUpSvg from './svg/chevron-up.svg';
 import SemanticFabricSvg from './svg/semantic-fabric.svg';
@@ -131,6 +137,7 @@ export enum IconName {
 	DotsVertical = 'dots-vertical',
 	Pencil = 'pencil',
 	Trash = 'trash',
+	LastUsed = 'last-used',
 	Refresh = 'refresh',
 	Send = 'send',
 	Stop = 'stop',
@@ -173,11 +180,14 @@ export enum IconName {
 	CodeBracket = 'code-bracket',
 	Alias = 'alias',
 	Exclamation = 'exclamation',
+	BiElements = 'bi-elements',
 	DataObjects = 'data-objects',
 	Lightning = 'lightning',
 	Discovery = 'discovery',
 	Filter = 'filter',
 	FilterFilled = 'filter-filled',
+	/** The design's "System / Filters": three sliders, ahead of the Advanced Search link. */
+	Filters = 'filters',
 	Snowflake = 'snowflake',
 	ViewCard = 'view-card',
 	ViewList = 'view-list',
@@ -223,9 +233,12 @@ export enum IconName {
 	CollapseLeft = 'collapse-left',
 	CollapseRight = 'collapse-right',
 	MaximizeView = 'maximize-view',
+	MinimizeView = 'minimize-view',
 	/** Diagonal inward/outward arrows: collapse and expand a floating card. */
 	CollapseDiagonal = 'collapse-diagonal',
 	ExpandDiagonal = 'expand-diagonal',
+	/** The design system's "AO-IL System / Expand": open a block full size in a pop-up. */
+	Expand = 'expand',
 	/** Four inward corner arrows: focus an item on the graph. */
 	Focus = 'focus',
 	/** The design system's "Arrows": two opposed arrows, used to switch between two views. */
@@ -235,6 +248,7 @@ export enum IconName {
 	RelationshipView = 'relationship-view',
 	StatusSuccess = 'status-success',
 	StatusError = 'status-error',
+	ChevronDoubleLeft = 'chevron-double-left',
 	ChevronLeft = 'chevron-left',
 	ChevronUp = 'chevron-up',
 	/** The design system's settings navigation icons. */
@@ -273,6 +287,7 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.DotsVertical]: DotsVerticalSvg,
 	[IconName.Pencil]: PencilSvg,
 	[IconName.Trash]: TrashSvg,
+	[IconName.LastUsed]: LastUsedSvg,
 	[IconName.Refresh]: RefreshSvg,
 	[IconName.Send]: SendSvg,
 	[IconName.Stop]: StopSvg,
@@ -313,11 +328,13 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.CodeBracket]: CodeBracketSvg,
 	[IconName.Alias]: AliasSvg,
 	[IconName.Exclamation]: ExclamationSvg,
+	[IconName.BiElements]: BiElementsSvg,
 	[IconName.DataObjects]: DataObjectsSvg,
 	[IconName.Lightning]: LightningSvg,
 	[IconName.Discovery]: DiscoverySvg,
 	[IconName.Filter]: FilterSvg,
 	[IconName.FilterFilled]: FilterFilledSvg,
+	[IconName.Filters]: FiltersSvg,
 	[IconName.Snowflake]: SnowflakeSvg,
 	[IconName.ViewCard]: ViewCardSvg,
 	[IconName.ViewList]: ViewListSvg,
@@ -353,14 +370,17 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.CollapseLeft]: CollapseLeftSvg,
 	[IconName.CollapseRight]: CollapseRightSvg,
 	[IconName.MaximizeView]: MaximizeViewSvg,
+	[IconName.MinimizeView]: MinimizeViewSvg,
 	[IconName.CollapseDiagonal]: CollapseDiagonalSvg,
 	[IconName.ExpandDiagonal]: ExpandDiagonalSvg,
+	[IconName.Expand]: ExpandSvg,
 	[IconName.Focus]: FocusSvg,
 	[IconName.ArrowsSwitch]: ArrowsSwitchSvg,
 	[IconName.GridDots]: GridDotsSvg,
 	[IconName.RelationshipView]: RelationshipViewSvg,
 	[IconName.StatusSuccess]: StatusSuccessSvg,
 	[IconName.StatusError]: StatusErrorSvg,
+	[IconName.ChevronDoubleLeft]: ChevronDoubleLeftSvg,
 	[IconName.ChevronLeft]: ChevronLeftSvg,
 	[IconName.ChevronUp]: ChevronUpSvg,
 	[IconName.SemanticFabric]: SemanticFabricSvg,

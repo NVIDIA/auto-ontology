@@ -12,10 +12,11 @@ export const SQUARE_CORNER_RATIO = 0.3;
 
 const { UNSIGNED_BYTE, FLOAT } = WebGLRenderingContext;
 
-const DEVICE_PIXEL_RATIO = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio);
-// Same layers as the circle program: a 1 CSS px outline, a 2 CSS px band, then the fill.
-const OUTLINE_PX = DEVICE_PIXEL_RATIO;
-const BAND_PX = Math.max(2, DEVICE_PIXEL_RATIO * 2);
+/** The accent outline and the white band, in px, shared with the circle nodes in `GraphCanvas`. */
+export const NODE_OUTLINE_PX = 4;
+export const NODE_BAND_PX = 8;
+const OUTLINE_PX = NODE_OUTLINE_PX;
+const BAND_PX = NODE_BAND_PX;
 
 const VERTEX_SHADER = /* glsl */ `
 attribute vec2 a_position;

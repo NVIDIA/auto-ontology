@@ -15,7 +15,9 @@ import {
 	type ReactNode,
 } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { TOOLBAR_BUTTON } from '@/common/SortMenu';
 import { Spinner } from '@/common/Spinner';
 import type { Breadcrumb } from '@/types/breadcrumbs';
 import { ComposerColumnType, ComposerSectionKind } from '@/enums/datasources';
@@ -43,7 +45,7 @@ import { TagOverflow } from '@/common/TagOverflow';
 import { Table } from '@/common/Table';
 import { Text, TOOLTIP_CLASS } from '@/common/Text';
 import { Tooltip } from '@nvidia/foundations-react-core';
-import { SqlBlock } from '@/common/SqlBlock';
+import { SqlCodeCard } from '@/common/SqlCodeCard';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { columnTypeIcon } from '@/lib/data/column-type-icon';
 import { datasources } from '@/api/datasources';
@@ -186,6 +188,8 @@ export type SinglePageComposerProps = {
 	 * grey canvas with compact cards, each with a ruled title row.
 	 */
 	catalogStyle?: boolean;
+	/** Adds the bordered back button ahead of the title, as on a tag's page. */
+	back?: { href: string; label: string };
 };
 
 /** The design's catalog card: a 32px title row over a 1px rule, then the body. */
@@ -407,7 +411,7 @@ const SideChipsCard = ({
 			title={`${section.title} (${chips.length})`}
 			icon={
 				section.type === ComposerSectionKind.ENTITY_CHIPS
-					? IconName.DataObjects
+					? IconName.BiElements
 					: IconName.Connection
 			}
 		>
@@ -417,7 +421,7 @@ const SideChipsCard = ({
 				) : (
 					chips.map((chip) => (
 						<li key={chip.id} className="max-w-full">
-							<Tag label={chip.name} onClick={chip.onClick} />
+							<Tag label={chip.name} tagId={chip.id} onClick={chip.onClick} />
 						</li>
 					))
 				)}
@@ -632,7 +636,7 @@ const EditableTextCard = ({
 				icon={IconName.Description}
 			>
 				{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, full width as in the design; the field inside draws no box of its own. */}
-				<div className="rounded-b-[7px] border border-dashed border-link bg-[var(--color-surface-text-edit)] p-3 focus-within:ring-1 focus-within:ring-link">
+				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3 focus-within:ring-1 focus-within:ring-link">
 					<Textarea
 						ref={textareaRef}
 						fieldClassName="block resize-none overflow-hidden border-transparent! bg-transparent! px-0! py-px! leading-5 focus:border-transparent! focus:ring-0!"
@@ -724,7 +728,7 @@ const EditableTagListCard = ({
 							: IconName.Tag
 				}
 			>
-				<div className="rounded-b-[7px] border border-dashed border-link bg-[var(--color-surface-text-edit)] p-3 focus-within:ring-1 focus-within:ring-link">
+				<div className="rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-3 focus-within:ring-1 focus-within:ring-link">
 					<TagInput
 						catalog
 						value={tags}
@@ -870,6 +874,7 @@ const EditableEntityTagsCard = ({
 						<li key={tag.id}>
 							<Tag
 								label={tag.name}
+								tagId={tag.id}
 								onRemove={() => apply(tags.filter((t) => t.id !== tag.id))}
 							/>
 						</li>
@@ -951,7 +956,7 @@ const EntityTagsSection = ({ section }: { section: ComposerEntityTagsSection }) 
 			<ul className="mt-3 flex flex-wrap gap-2">
 				{section.tags.map((tag) => (
 					<li key={tag.id}>
-						<Tag label={tag.name} />
+						<Tag label={tag.name} tagId={tag.id} />
 					</li>
 				))}
 			</ul>
@@ -1462,9 +1467,9 @@ function renderComposerSection(
 			);
 		case ComposerSectionKind.SQL_BLOCK:
 			return (
-				<div className="rounded-lg border border-divider bg-surface-default/90 p-5">
+				<div>
 					{isEditingActive && section.editable === true && (
-						<div className="mb-3 flex justify-end">
+						<div className="mb-2 flex justify-end">
 							<div className="flex shrink-0 items-center gap-1">
 								<Button
 									theme={ButtonTheme.Icon}
@@ -1487,9 +1492,12 @@ function renderComposerSection(
 						</div>
 					)}
 					{section.sql.trim() !== '' ? (
-						<SqlBlock sql={section.sql} />
+						// The same "SQL Code" card as the Analyses: a header with the copy and expand buttons.
+						<SqlCodeCard code={section.sql} />
 					) : (
-						<p className="mt-3 text-sm italic text-secondary">—</p>
+						<p className="rounded-lg border border-divider bg-surface-default/90 p-5 text-sm italic text-secondary">
+							—
+						</p>
 					)}
 				</div>
 			);
@@ -1530,6 +1538,7 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 			hideEditToolbar = false,
 			headerActions,
 			catalogStyle = false,
+			back,
 		} = props;
 		const router = useRouter();
 
@@ -1910,13 +1919,24 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 		// title shrinks to its text to keep the two together.
 		const titleBlock = (
 			<div className="flex min-w-0 flex-1 items-center gap-2">
+				{back != null && !isEditingActive && !saving ? (
+					<Hint text={`Go back to ${back.label}`}>
+						<Link
+							href={back.href}
+							aria-label={`Go back to ${back.label}`}
+							className={`inline-flex shrink-0 items-center justify-center transition-colors ${TOOLBAR_BUTTON}`}
+						>
+							<Icon name={IconName.ChevronDoubleLeft} className="h-6 w-6" />
+						</Link>
+					</Hint>
+				) : null}
 				{headerIcon ? (
 					<Icon name={headerIcon} className="h-6 w-6 shrink-0 text-body" />
 				) : null}
 				{isEditingActive && titleEditable && catalogStyle ? (
 					// "Background/Text Edit" with a dashed "Text/Text Edit" border; the field inside
 					// draws no box of its own and keeps the title's type.
-					<div className="flex min-h-9 max-w-full min-w-0 items-center rounded-lg border border-dashed border-link bg-[var(--color-surface-text-edit)] px-4 focus-within:ring-1 focus-within:ring-link">
+					<div className="flex min-h-9 max-w-full min-w-0 items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-4">
 						<TextInput
 							ref={titleInputRef}
 							key={title}
@@ -1947,7 +1967,9 @@ export const SinglePageComposer = forwardRef<HTMLDivElement, SinglePageComposerP
 				) : (
 					<div className="min-w-0">
 						{catalogStyle ? (
-							<h1 className="truncate text-xl font-semibold text-heading">{title}</h1>
+							<h1 className="truncate py-1 text-xl leading-7 font-semibold text-heading">
+								{title}
+							</h1>
 						) : (
 							<Text as="h1" text={title} variant={TextVariant.PageTitle} />
 						)}

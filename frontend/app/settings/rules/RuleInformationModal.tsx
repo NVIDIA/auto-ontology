@@ -119,7 +119,7 @@ export const RuleInformationModal = ({
 					<Row icon={IconName.Tag} label="Tags">
 						<span className="flex flex-wrap gap-1.5">
 							{rule.tags.map((tag) => (
-								<Tag key={tag.id} label={tag.name} />
+								<Tag key={tag.id} label={tag.name} tagId={tag.id} />
 							))}
 						</span>
 					</Row>
