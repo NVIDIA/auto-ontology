@@ -79,8 +79,9 @@ _SECRET = re.compile(
     r"|(?:access|beta|branch|steam)[ _]code)"
     # A few words may sit between the label and the separator: "password for
     # reminder is ...". Over-redacting a word that was never a secret costs
-    # nothing; missing one that was costs a rotation.
-    r"(?P<gap>(?:\s+\w+){0,3}\s*(?:\bis\b|\bare\b|=|:)\s*)"
+    # nothing; missing one that was costs a rotation. Lazy, so the first
+    # separator wins: "password is 123456 is valid" discloses 123456.
+    r"(?P<gap>(?:\s+\w+){0,3}?\s*(?:\bis\b|\bare\b|=|:)\s*)"
     r"[`\"']?(?P<value>[^\s`\"'<>,;()]{1,80})",
     re.I,
 )
