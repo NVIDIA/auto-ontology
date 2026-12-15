@@ -170,6 +170,7 @@ const DATA_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'table', icon: IconName.Table, label: 'Tables' },
 	{ kind: 'view', icon: IconName.View, label: 'Views' },
 	{ kind: 'materializedView', icon: IconName.MaterializedView, label: 'Materialized Views' },
+	{ kind: 'column', icon: IconName.Column, label: 'Columns' },
 ];
 
 /**

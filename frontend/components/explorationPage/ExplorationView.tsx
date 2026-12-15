@@ -285,11 +285,15 @@ const addSqlAttribute = (
 	});
 };
 
-// Attribute nodes stay out of the graph until their Settings toggle is switched on.
-const DEFAULT_HIDDEN_KINDS: ReadonlySet<NodeType> = new Set<NodeType>([
+// Attribute nodes (Semantic) and column nodes (Data) stay out of the graph until their
+// Settings toggle is switched on.
+const SEMANTIC_DEFAULT_HIDDEN_KINDS: ReadonlySet<NodeType> = new Set<NodeType>([
 	'columnAttribute',
 	'sqlAttribute',
 ]);
+const DATA_DEFAULT_HIDDEN_KINDS: ReadonlySet<NodeType> = new Set<NodeType>(['column']);
+const defaultHiddenKinds = (layer: ExplorationLayer): ReadonlySet<NodeType> =>
+	layer === ExplorationLayer.Data ? DATA_DEFAULT_HIDDEN_KINDS : SEMANTIC_DEFAULT_HIDDEN_KINDS;
 
 const legendKinds: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'term', icon: IconName.Terms, label: 'Terms' },
@@ -339,7 +343,7 @@ export const ExplorationView = () => {
 	const [dataError, setDataError] = useState<string | null>(null);
 	// Legend filter: node kinds switched off by clicking their chip in the bottom legend.
 	const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<NodeType>>(
-		(restored?.hiddenKinds as ReadonlySet<NodeType> | undefined) ?? DEFAULT_HIDDEN_KINDS,
+		(restored?.hiddenKinds as ReadonlySet<NodeType> | undefined) ?? defaultHiddenKinds(layer),
 	);
 	const toggleKind = useCallback((kind: NodeType) => {
 		setHiddenKinds((current) => {
@@ -420,13 +424,13 @@ export const ExplorationView = () => {
 	const [showEdges, setShowEdges] = useState(restored?.showEdges ?? true);
 	const handleResetSettings = useCallback(() => {
 		setHiddenSchemaIds(new Set());
-		setHiddenKinds(DEFAULT_HIDDEN_KINDS);
+		setHiddenKinds(defaultHiddenKinds(layer));
 		setSelectedCertifications([]);
 		setSelectedTagIds([]);
 		setShowDetails(false);
 		setShowGrid(true);
 		setShowEdges(true);
-	}, []);
+	}, [layer]);
 	const [search, setSearch] = useState('');
 	// The node picked from the search dropdown: its name stays in the field (and the
 	// dropdown stays closed) until the user edits the text or clears it with the X.
@@ -1081,6 +1085,52 @@ export const ExplorationView = () => {
 				withSchemaIds(nodes, entities, ['columnAttribute']),
 				edges,
 			);
+			mergeExpandedNodes(entities);
+		},
+		[mergeExpandedNodes],
+	);
+
+	// Grafts a table's own columns onto the Data layer for the Columns toggle: the first
+	// `COLUMN_EXPAND_LIMIT` per table. Keyed apart from the table's own expansion.
+	const revealTableColumns = useCallback(
+		async (table: ExplorationDataNode) => {
+			const activeController = controllerRef.current;
+			const key = `column:${table.id}`;
+			if (activeController == null || revealedAttributeKeysRef.current.has(key)) return;
+			revealedAttributeKeysRef.current.add(key);
+
+			const response = await datasources.getColumnsForTable(table.id, {
+				skip: 0,
+				limit: COLUMN_EXPAND_LIMIT,
+			});
+			if (response.error || controllerRef.current !== activeController) return;
+			const nodes: ExpansionNodeInput[] = [];
+			const edges: ExpansionEdgeInput[] = [];
+			const entities = new Map<string, ExpansionEntity>();
+			(response.data ?? []).forEach((column) => {
+				const columnNodeId = `column:${column.id}`;
+				nodes.push({ id: columnNodeId, kind: 'column', label: column.column_name });
+				edges.push({ source: table.id, target: columnNodeId });
+				entities.set(columnNodeId, {
+					id: columnNodeId,
+					kind: 'column',
+					name: column.column_name,
+					description: column.description ?? null,
+					viewHref: catalogPathFromFocusId(
+						`${table.databaseId}|${table.schemaId}|${table.id}|${column.id}`,
+					),
+					databaseId: table.databaseId,
+					databaseName: table.databaseName,
+					schemaId: table.schemaId,
+					schemaName: table.schemaName,
+					tableId: table.id,
+					tableName: table.name,
+					dataType: column.data_type ?? undefined,
+				});
+			});
+			if (nodes.length === 0) return;
+
+			activeController.addExpansion(`reveal:${key}`, withSchemaIds(nodes, entities), edges);
 			mergeExpandedNodes(entities);
 		},
 		[mergeExpandedNodes],
@@ -2155,7 +2205,13 @@ export const ExplorationView = () => {
 	const handleToggleLayer = useCallback(() => {
 		setSearch('');
 		setPickedSearchNodeId(null);
-		setHiddenKinds(DEFAULT_HIDDEN_KINDS);
+		setHiddenKinds(
+			defaultHiddenKinds(
+				layer === ExplorationLayer.Semantic
+					? ExplorationLayer.Data
+					: ExplorationLayer.Semantic,
+			),
+		);
 		setHiddenSchemaIds(new Set());
 		clearGraphInteraction();
 		router.replace(
@@ -2264,6 +2320,14 @@ export const ExplorationView = () => {
 		revealSqlAttributes,
 		revealTermAttributes,
 	]);
+	// Likewise the Columns toggle on the Data layer, for every table on the canvas.
+	const revealColumns = !hiddenKinds.has('column');
+	useEffect(() => {
+		if (controller == null || layer !== ExplorationLayer.Data || !revealColumns) return;
+		dataGraph.nodes.forEach((node) => {
+			if (node.layer === ExplorationLayer.Data) void revealTableColumns(node);
+		});
+	}, [controller, layer, dataGraph.nodes, revealColumns, revealTableColumns]);
 	const dataIsLoading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
 	// Keep the loader up for one full animation cycle even when data arrives faster.
 	const loading = useMinimumDuration(dataIsLoading, MIN_LOADER_MS);
@@ -2436,8 +2500,9 @@ export const ExplorationView = () => {
 	// The limit applies to every attribute reveal, so the notice shows while either toggle is on.
 	const attributeLimitNotice =
 		!limitNoticeDismissed &&
-		layer === ExplorationLayer.Semantic &&
-		(!hiddenKinds.has('columnAttribute') || !hiddenKinds.has('sqlAttribute'));
+		(layer === ExplorationLayer.Semantic
+			? !hiddenKinds.has('columnAttribute') || !hiddenKinds.has('sqlAttribute')
+			: !hiddenKinds.has('column'));
 
 	const graphBackground = !showGrid
 		? 'bg-surface-header dark:bg-surface-system'
@@ -2448,7 +2513,11 @@ export const ExplorationView = () => {
 			{attributeLimitNotice && (
 				<ExplorationAlertHeader
 					label="Limit:"
-					text={`Attributes are shown up to ${TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT} per term, so a term with more shows only the first ones. Open a term to see them all.`}
+					text={
+						layer === ExplorationLayer.Semantic
+							? `Attributes are shown up to ${TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT} per term, so a term with more shows only the first ones. Open a term to see them all.`
+							: `Columns are shown up to ${COLUMN_EXPAND_LIMIT} per table, so a table with more shows only the first ones. Open a table to see them all.`
+					}
 					onDismiss={() => setLimitNoticeDismissed(true)}
 				/>
 			)}
