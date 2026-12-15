@@ -67,6 +67,7 @@ def test_read_returns_a_conversation_with_every_turn(tmp_path: Path) -> None:
     conversation = create_source("chat", tmp_path).read("1")
 
     assert conversation.conversation_id == "1"
+    assert conversation.source == "chat"
     assert len(conversation) == len(turns_from_sessions(_SESSIONS))
     # Numbering runs across sittings, not within them: it is what "the turn
     # after this one" resolves against, and every citation is an index.
@@ -125,3 +126,239 @@ def test_every_registered_source_reports_its_own_key() -> None:
     # ``source.source`` reports a format it is not reading.
     for key, source_class in SOURCE_REGISTRY.items():
         assert source_class(".").source == key
+
+
+def _channel(root: Path, name: str, records: list) -> None:
+    # Under ``export/``, which the source appends itself: callers pass the
+    # revision, the same way a chat caller passes the scale and never names
+    # ``conversations/``.
+    directory = root / "export" / name
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{name}.json").write_text(
+        json.dumps({"collection": name, "records": records}), encoding="utf-8"
+    )
+
+
+def _record(ts: float, text: str, **generated: str) -> dict:
+    return {
+        "source": {"ts": ts, "thread_link": f"link/{ts}"},
+        "text": text,
+        "generated": generated,
+    }
+
+
+def test_slack_makes_one_turn_per_thread(tmp_path: Path) -> None:
+    _channel(
+        tmp_path,
+        "qa",
+        [
+            _record(
+                2.0,
+                "2025-09-02 16:29:42 Chris Workman: report it again?\n"
+                "Reply 2025-09-02 16:31:18 Dmitriy Marshak: no need\n"
+                "Reply 2025-09-02 16:32:13 Chris Workman: sounds good",
+            ),
+            _record(1.0, "2025-09-01 09:00:00 Sunny Thakkar: nobody replied to this"),
+        ],
+    )
+
+    source = create_source("slack", tmp_path)
+    turns = source.get_turns("qa")
+    assert source.read("qa").source == "slack"
+
+    # Ordered by the export's timestamp, not by position in the file.
+    assert [turn.time_anchor for turn in turns] == [
+        "September-01-2025",
+        "September-02-2025",
+    ]
+    # A thread nobody answered is still its own turn. Were it merged into the
+    # next one, one person's question would be filed under another's thread.
+    assert turns[0].answer == ""
+    assert turns[1].question.endswith("Chris Workman: report it again?")
+    assert turns[1].answer.count("\n") == 1
+
+
+def test_slack_dates_a_thread_from_its_earliest_message(tmp_path: Path) -> None:
+    # The export leads with the message it chose as the root, which is not
+    # always the first one sent -- true of 575 threads in one export. Dating
+    # from the root files the thread under a day it did not happen on.
+    _channel(
+        tmp_path,
+        "qa",
+        [
+            _record(
+                1.0,
+                "2025-09-03 08:00:00 Chris Workman: root, stamped later\n"
+                "Reply 2025-09-02 17:00:00 Dmitriy Marshak: sent the day before",
+            )
+        ],
+    )
+
+    turns = create_source("slack", tmp_path).get_turns("qa")
+
+    assert turns[0].time_anchor == "September-02-2025"
+
+
+def test_slack_attaches_continuation_lines_to_the_message_above(tmp_path: Path) -> None:
+    # Half the export's lines do not start a message. Split out on their own
+    # they become speakerless fragments of somebody else's update.
+    _channel(
+        tmp_path,
+        "standup",
+        [
+            _record(
+                1.0,
+                "2025-09-02 09:00:00 Sunny Thakkar: today\n- fixed a crash\n- reviewed",
+            )
+        ],
+    )
+
+    turns = create_source("slack", tmp_path).get_turns("standup")
+
+    assert "- fixed a crash" in turns[0].question
+    assert "- reviewed" in turns[0].question
+
+
+def test_slack_recovers_a_workflow_author_and_drops_the_reminder(
+    tmp_path: Path,
+) -> None:
+    _channel(
+        tmp_path,
+        "standup",
+        [
+            _record(
+                1.0,
+                "2025-09-02 09:00:00 Unknown User: :update: Jason Howard\nshipped it",
+            ),
+            _record(
+                2.0,
+                "2025-09-02 09:05:00 Unknown User: Please post your daily update",
+            ),
+        ],
+    )
+
+    turns = create_source("slack", tmp_path).get_turns("standup")
+
+    # The app's own prompt is nobody's words and says the same thing daily.
+    assert len(turns) == 1
+    assert "Jason Howard" in turns[0].question
+    # The form's first line is the name, so repeating it would open the turn
+    # with its own author.
+    assert ":update:" not in turns[0].question
+
+
+def test_slack_redacts_a_disclosed_credential(tmp_path: Path) -> None:
+    _channel(
+        tmp_path,
+        "qa",
+        [
+            _record(
+                1.0,
+                "2025-09-02 09:00:00 Chris Workman: the branch password is hunter2swordfish",
+            )
+        ],
+    )
+
+    turns = create_source("slack", tmp_path).get_turns("qa")
+
+    assert "hunter2swordfish" not in turns[0].question
+    assert "[REDACTED]" in turns[0].question
+
+
+def test_slack_redacts_a_branch_access_code(tmp_path: Path) -> None:
+    # A build post names the branch on one line and its access code on the
+    # next, with no word like "password" anywhere near it.
+    _channel(
+        tmp_path,
+        "qa",
+        [
+            _record(
+                1.0,
+                "2025-09-02 09:00:00 Chris Workman: please test this build\n"
+                "Branch: nvidia_qa\n"
+                "Code: qZx81kLmPw\n"
+                "Reply 2025-09-02 09:01:00 Sunny Thakkar: the beta code is a7Bq9zLm",
+            )
+        ],
+    )
+
+    turn = create_source("slack", tmp_path).get_turns("qa")[0]
+
+    assert "qZx81kLmPw" not in turn.question
+    assert "a7Bq9zLm" not in turn.answer
+    # The branch name is how people refer to the build, not a secret.
+    assert "Branch: nvidia_qa" in turn.question
+
+
+def test_slack_keeps_code_mentioned_in_a_sentence(tmp_path: Path) -> None:
+    # "code" is everywhere in an engineering channel; only a line that is
+    # nothing but a ``Code:`` label and one token is taken as a secret.
+    _channel(
+        tmp_path,
+        "qa",
+        [
+            _record(
+                1.0,
+                "2025-09-02 09:00:00 Chris Workman: the code: rtx_asset_replacer.cpp "
+                "still drops the secret variants",
+            )
+        ],
+    )
+
+    turn = create_source("slack", tmp_path).get_turns("qa")[0]
+
+    assert "rtx_asset_replacer.cpp" in turn.question
+
+
+def test_slack_leaves_an_emoji_shortcode_alone(tmp_path: Path) -> None:
+    # ``still need the token :pensive:`` has the exact shape of a disclosure.
+    # A value ending in a colon is a shortcode, not a secret.
+    _channel(
+        tmp_path,
+        "qa",
+        [
+            _record(
+                1.0, "2025-09-02 09:00:00 Chris Workman: still need the token :pensive:"
+            )
+        ],
+    )
+
+    turns = create_source("slack", tmp_path).get_turns("qa")
+
+    assert "[REDACTED]" not in turns[0].question
+
+
+def test_slack_metadata_has_one_row_per_turn(tmp_path: Path) -> None:
+    _channel(
+        tmp_path,
+        "qa",
+        [
+            _record(
+                1.0,
+                "2025-09-02 09:00:00 Chris Workman: root\nReply 2025-09-02 09:01:00 Sunny Thakkar: yes",
+                thread_title="A title",
+            )
+        ],
+    )
+
+    source = create_source("slack", tmp_path)
+    metadata = source.thread_metadata("qa")
+
+    assert len(metadata) == len(source.get_turns("qa"))
+    assert metadata[0]["author"] == "Chris Workman"
+    assert metadata[0]["reply_count"] == 1
+    # The export's own summaries stay out of the turn text: they are another
+    # pipeline's model output, and a graph built on them recalls claims nobody
+    # made.
+    assert metadata[0]["thread_title"] == "A title"
+    assert "A title" not in source.get_turns("qa")[0].question
+
+
+@pytest.mark.parametrize("conversation_id", ["../secret", "a/b", "", ".", ".."])
+def test_a_slack_id_that_is_not_a_file_name_reads_nothing(
+    tmp_path: Path, conversation_id: str
+) -> None:
+    _channel(tmp_path, "qa", [_record(1.0, "2025-09-02 09:00:00 A: hi")])
+
+    with pytest.raises(ValueError, match="not a file name"):
+        create_source("slack", tmp_path).get_turns(conversation_id)

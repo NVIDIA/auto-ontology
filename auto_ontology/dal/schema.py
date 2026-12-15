@@ -433,6 +433,10 @@ conversation = Table(
     # no attributes of its own that a row here does not already carry, and a
     # parent table holding only a name would be a join for nothing.
     Column("conversation_id", Text, nullable=False),
+    # The format the transcript was read from: ``chat`` (role-tagged messages,
+    # BEAM and app uploads) or ``slack`` (a channel export). Here rather than on
+    # the database because one database can hold transcripts of both formats.
+    Column("source", Text, nullable=False),
     Column("turn_index", Integer, nullable=False),
     Column("session_index", Integer, nullable=True),
     Column("question", Text, nullable=False),
