@@ -619,6 +619,40 @@ def test_create_connection_without_a_database_is_refused_not_stored_as_none() ->
     write_secret.assert_not_called()
 
 
+@pytest.mark.parametrize("name", ["  ", "\t"])
+def test_create_connection_refuses_a_blank_database_name(name: str) -> None:
+    """The Pinot factory reads a blank name as ``default``; the service must not."""
+    with (
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+    ):
+        with pytest.raises(ValueError, match="Database name is required"):
+            service.create_connection(connection=_pinot_connection(database=name))
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_create_connection_stores_the_database_name_trimmed() -> None:
+    with (
+        patch.object(
+            service, "_database_already_connected", return_value=False
+        ) as already_connected,
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "invalidate_connectors_cache"),
+        patch.object(service, "refresh_chat_workers"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.create_connection(connection=_pinot_connection(database=" sales "))
+
+    already_connected.assert_called_once_with("sales")
+    assert insert_connection.call_args.kwargs["database_name"] == "sales"
+    stored = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert stored["database"] == "sales"
+
+
 def test_update_validates_an_http_controller_against_the_stored_token() -> None:
     """A blank token means "unchanged"; the stored one still makes it unsafe."""
     with (

@@ -265,9 +265,12 @@ def create_connection(
     # truth for what gets ingested, so drop it.
     connection = {key: value for key, value in connection.items() if key != "schema"}
 
-    database_name = str(connection.get("database") or "")
+    # Stored trimmed, the way the connectors and the duplicate check read it,
+    # so " sales " can't be saved beside "sales".
+    database_name = str(connection.get("database") or "").strip()
     if not database_name:
         raise ValueError("Database name is required")
+    connection["database"] = database_name
 
     # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
     # a pattern that can never be honoured.
