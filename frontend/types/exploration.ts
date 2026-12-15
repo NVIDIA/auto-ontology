@@ -510,3 +510,20 @@ export type ExpansionEntity = {
 	 */
 	connectionHops?: ExplorationLinkPathHopDto[] | null;
 };
+
+/**
+ * What the Exploration page was showing when it was left: the layer and the settings the user
+ * had chosen. Kept in the module, not the component, so that going to another page and coming
+ * back finds the view as it was, while a browser refresh starts fresh.
+ */
+export type SavedExploration = {
+	layer: ExplorationLayer;
+	hiddenKinds: ReadonlySet<string>;
+	hiddenSchemaIds: ReadonlySet<string>;
+	selectedCertifications: string[];
+	selectedTagIds: string[];
+	selectedDatabaseId: string | null;
+	showDetails: boolean;
+	showGrid: boolean;
+	showEdges: boolean;
+};

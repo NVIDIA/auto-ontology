@@ -47,6 +47,7 @@ import type {
 	ExplorationGraph,
 	ExplorationLinkPathHopDto,
 	ExplorationTermNode,
+	SavedExploration,
 } from '@/types/exploration';
 import type {
 	ExpansionEdgeInput,
@@ -315,6 +316,9 @@ const GraphCanvas = dynamic(
 // Whether the reload-clears-selection rule has run for this document (see its effect).
 let reloadHandled = false;
 
+// The view as it was left (see `SavedExploration`); read when the page mounts without a node.
+let savedExploration: SavedExploration | null = null;
+
 export const ExplorationView = () => {
 	const router = useRouter();
 	const searchParams = useSearchParams();
@@ -325,6 +329,10 @@ export const ExplorationView = () => {
 			? ExplorationLayer.Data
 			: ExplorationLayer.Semantic;
 	const activeNodeIdFromUrl = layer === ExplorationLayer.Semantic ? semanticId : dataId;
+	// Coming back to the page finds its settings as they were, unless a link names a node to show.
+	const [restored] = useState<SavedExploration | null>(() =>
+		semanticId == null && dataId == null ? savedExploration : null,
+	);
 	const [semanticGraph, setSemanticGraph] = useState<ExplorationGraph>(EMPTY_GRAPH);
 	const [dataGraph, setDataGraph] = useState<ExplorationGraph>(EMPTY_GRAPH);
 	const [semanticLoading, setSemanticLoading] = useState(true);
@@ -332,7 +340,9 @@ export const ExplorationView = () => {
 	const [semanticError, setSemanticError] = useState<string | null>(null);
 	const [dataError, setDataError] = useState<string | null>(null);
 	// Legend filter: node kinds switched off by clicking their chip in the bottom legend.
-	const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<NodeType>>(DEFAULT_HIDDEN_KINDS);
+	const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<NodeType>>(
+		(restored?.hiddenKinds as ReadonlySet<NodeType> | undefined) ?? DEFAULT_HIDDEN_KINDS,
+	);
 	const toggleKind = useCallback((kind: NodeType) => {
 		setHiddenKinds((current) => {
 			const next = new Set(current);
@@ -341,9 +351,13 @@ export const ExplorationView = () => {
 		});
 	}, []);
 	// Settings (data layer): schemas switched off, the details line, grid dots and lines.
-	const [hiddenSchemaIds, setHiddenSchemaIds] = useState<ReadonlySet<string>>(new Set());
-	const [selectedCertifications, setSelectedCertifications] = useState<string[]>([]);
-	const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+	const [hiddenSchemaIds, setHiddenSchemaIds] = useState<ReadonlySet<string>>(
+		restored?.hiddenSchemaIds ?? new Set(),
+	);
+	const [selectedCertifications, setSelectedCertifications] = useState<string[]>(
+		restored?.selectedCertifications ?? [],
+	);
+	const [selectedTagIds, setSelectedTagIds] = useState<string[]>(restored?.selectedTagIds ?? []);
 	// The Terms matching the Certification / Tags settings, fetched the way the Terms page
 	// filters. Null (every Term shows) while neither is set or until the first answer arrives.
 	const [fetchedTerms, setFetchedTerms] = useState<{
@@ -403,9 +417,9 @@ export const ExplorationView = () => {
 	// Every Term shows until the answer for the current filter arrives.
 	const matchingTermIds =
 		hasTermFilters && fetchedTerms?.key === termFilterKey ? fetchedTerms.ids : null;
-	const [showDetails, setShowDetails] = useState(false);
-	const [showGrid, setShowGrid] = useState(true);
-	const [showEdges, setShowEdges] = useState(true);
+	const [showDetails, setShowDetails] = useState(restored?.showDetails ?? false);
+	const [showGrid, setShowGrid] = useState(restored?.showGrid ?? true);
+	const [showEdges, setShowEdges] = useState(restored?.showEdges ?? true);
 	const handleResetSettings = useCallback(() => {
 		setHiddenSchemaIds(new Set());
 		setHiddenKinds(DEFAULT_HIDDEN_KINDS);
@@ -420,7 +434,42 @@ export const ExplorationView = () => {
 	// dropdown stays closed) until the user edits the text or clears it with the X.
 	const [pickedSearchNodeId, setPickedSearchNodeId] = useState<string | null>(null);
 	/** One database id, or null for the unfiltered (500-node) graphs. */
-	const [selectedDatabaseId, setSelectedDatabaseId] = useState<string | null>(null);
+	const [selectedDatabaseId, setSelectedDatabaseId] = useState<string | null>(
+		restored?.selectedDatabaseId ?? null,
+	);
+	// Remember the view for when the page is left, and bring the Data layer back if that is where
+	// the user was (the layer lives in the URL, which a plain link to Exploration does not carry).
+	useEffect(() => {
+		savedExploration = {
+			layer,
+			hiddenKinds,
+			hiddenSchemaIds,
+			selectedCertifications,
+			selectedTagIds,
+			selectedDatabaseId,
+			showDetails,
+			showGrid,
+			showEdges,
+		};
+	}, [
+		layer,
+		hiddenKinds,
+		hiddenSchemaIds,
+		selectedCertifications,
+		selectedTagIds,
+		selectedDatabaseId,
+		showDetails,
+		showGrid,
+		showEdges,
+	]);
+	const restoredLayer = restored?.layer;
+	useEffect(() => {
+		if (restoredLayer === ExplorationLayer.Data) {
+			router.replace('/exploration?view=data', { scroll: false });
+		}
+		// Once, when the page opens.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, []);
 	const [activeNodeId, setActiveNodeId] = useState<string | null>(activeNodeIdFromUrl);
 
 	const activeNodeIdRef = useRef<string | null>(activeNodeId);
