@@ -20,6 +20,7 @@ import { datasources } from '@/api/datasources';
 import { explorationApi } from '@/api/exploration';
 import { termsApi } from '@/api/terms';
 import { Toast } from '@/common/Toast';
+import { ExplorationAlertHeader } from './ExplorationAlertHeader';
 import type { ColumnAttribute, SqlAttribute } from '@/types/terms';
 import { ToastVariant } from '@/enums/toast';
 import type { CertificationStatus } from '@/enums/certification';
@@ -499,6 +500,10 @@ export const ExplorationView = () => {
 	const expandedSqlIdsRef = useRef<Set<string>>(new Set());
 	// Terms whose attributes the Settings toggles have already revealed (`kind:termId`).
 	const revealedAttributeKeysRef = useRef<Set<string>>(new Set());
+	// Attribute kinds for which some Term has more than the limit, so the canvas shows only part.
+	const [truncatedAttributeKinds, setTruncatedAttributeKinds] = useState<ReadonlySet<NodeType>>(
+		new Set(),
+	);
 	// Tables/terms/schemas/columnAttributes/columns double-clicked to
 	// collapse *while* their own expand fetch was still in flight —
 	// `controller.removeExpansion` has nothing to remove yet in that case
@@ -1031,6 +1036,8 @@ export const ExplorationView = () => {
 			if (activeController == null || revealedAttributeKeysRef.current.has(key)) return;
 			revealedAttributeKeysRef.current.add(key);
 
+			const markTruncated = (truncated: NodeType) =>
+				setTruncatedAttributeKinds((current) => new Set(current).add(truncated));
 			const nodes: ExpansionNodeInput[] = [];
 			const edges: ExpansionEdgeInput[] = [];
 			const entities = new Map<string, ExpansionEntity>();
@@ -1040,6 +1047,7 @@ export const ExplorationView = () => {
 					limit: TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT,
 				});
 				if (!response.error && response.data) {
+					if (response.total > TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT) markTruncated(kind);
 					response.data.forEach((attribute) =>
 						addColumnAttribute(termId, attribute, nodes, edges, entities),
 					);
@@ -1050,6 +1058,7 @@ export const ExplorationView = () => {
 					limit: TERM_SQL_ATTRIBUTE_EXPAND_LIMIT,
 				});
 				if (!response.error && response.data) {
+					if (response.total > TERM_SQL_ATTRIBUTE_EXPAND_LIMIT) markTruncated(kind);
 					response.data.forEach((attribute) =>
 						addSqlAttribute(termId, attribute, nodes, edges, entities),
 					);
@@ -2060,6 +2069,7 @@ export const ExplorationView = () => {
 		setColumnAttributesNodeId(null);
 		setSqlAttributesNodeId(null);
 		expandedIdsRefs.current.forEach((expandedIdsRef) => expandedIdsRef.current.clear());
+		setTruncatedAttributeKinds(new Set());
 		pendingCollapseIdsRef.current.clear();
 		setExpandedNodesById(new Map());
 		setConnectionHopsByEdgeId(new Map());
@@ -2346,18 +2356,30 @@ export const ExplorationView = () => {
 
 	// Dot Grid (design system): 2px dots on a 6px pitch, first dot centred at (1,1),
 	// hence the -2px offset from the tile's own centre.
+	const attributeLimitNotice =
+		layer === ExplorationLayer.Semantic &&
+		[...truncatedAttributeKinds].some((kind) => !hiddenKinds.has(kind));
+
 	const graphBackground = !showGrid
 		? 'bg-surface-header dark:bg-surface-system'
 		: 'bg-surface-header bg-[radial-gradient(circle,#e9eaea_1px,transparent_1px)] bg-[size:6px_6px] bg-[position:-2px_-2px] dark:bg-surface-system dark:bg-[radial-gradient(circle,#1b1b1d_1px,transparent_1px)]';
 
 	return (
 		<main className={`relative h-full min-h-0 w-full overflow-hidden ${graphBackground}`}>
+			{attributeLimitNotice && (
+				<ExplorationAlertHeader
+					label="Limit:"
+					text={`Attributes are shown up to ${TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT} per term, so some terms have more than the graph shows. Open a term to see them all.`}
+				/>
+			)}
 			{/* `pointer-events-none` on the row (re-enabled per child below) so the
 			empty space `justify-between` leaves in the middle of this strip lets
 			clicks/drags on the canvas through to Sigma instead of being swallowed
 			by this absolutely-positioned row's own invisible hit box — otherwise
 			any node whose top edge falls under this strip becomes undraggable. */}
-			<div className="pointer-events-none absolute left-4 right-4 top-4 z-20 flex items-start justify-between gap-4">
+			<div
+				className={`pointer-events-none absolute left-4 right-4 z-20 flex items-start justify-between gap-4 ${attributeLimitNotice ? 'top-14' : 'top-4'}`}
+			>
 				<div className="pointer-events-auto flex items-start gap-2">
 					<div className="relative w-[262px]">
 						<InputsSearch
