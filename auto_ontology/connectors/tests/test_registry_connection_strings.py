@@ -4,12 +4,14 @@
 
 import itertools
 import logging
+import time
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from pytest import MonkeyPatch
 
+from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.registry import (
     _SECRET_QUERY_NAME,
     PostgresDatabase,
@@ -213,11 +215,71 @@ from auto_ontology.connectors.registry import (
         ),
         (
             "postgresql://[::1]:5432/t?token=SECRET&email=bob@example.com/path",
-            "postgresql://[::1]:5432/t?token=***&email=bob@example.com/path",
+            "postgresql://[:***@example.com/path",
+        ),
+        (
+            "//[::1]:5432/db?token=TEST_TOKEN",
+            "//[::1]:5432/db?token=***",
+        ),
+        (
+            "postgresql://[::1]:5432/db?token=SECRET&db=app",
+            "postgresql://[::1]:5432/db?token=***&db=app",
+        ),
+        (
+            "postgresql://[2001:db8::1]:5432/db?token=SECRET",
+            "postgresql://[2001:db8::1]:5432/db?token=***",
+        ),
+        (
+            "postgresql://user@[::1]:5432/db?token=SECRET",
+            "postgresql://user@[::1]:5432/db?token=***",
+        ),
+        (
+            "//[::1]:5432/TEST_PASSWORD@db",
+            "//[:***@db",
+        ),
+        (
+            "postgresql://[::1]:5432/TEST_PASSWORD@db",
+            "postgresql://[:***@db",
+        ),
+        (
+            "postgresql://[::1]/TEST_PASSWORD@db",
+            "postgresql://[:***@db",
         ),
         (
             "postgresql://[user]:1234?k=v@db.example/test",
             "postgresql://[user]:***@db.example/test",
+        ),
+        (
+            "//db.example:5432/t?access_token@scope=TEST_TOKEN",
+            "//db.example:***",
+        ),
+        (
+            "postgresql://db.example:5432/t?a=1&access_token@scope=TEST_TOKEN&b=2",
+            "postgresql://db.example:***&b=2",
+        ),
+        (
+            "postgresql://db.example:5432/t?a=1&access_token@scope=TEST_TOKEN&password=SECOND",
+            "postgresql://db.example:***&password=***",
+        ),
+        (
+            "postgresql://db.example:5432/t?x=1?access_token@scope=TEST_TOKEN",
+            "postgresql://db.example:***",
+        ),
+        (
+            "postgresql://db.example:5432/t?token?foo@bar=TEST_TOKEN",
+            "postgresql://db.example:***",
+        ),
+        (
+            "postgresql://db.example:5432/t?token@foo?bar=TEST_TOKEN",
+            "postgresql://db.example:***",
+        ),
+        (
+            "postgresql://db.example:5432/t#access_token@scope=TEST_TOKEN",
+            "postgresql://db.example:***",
+        ),
+        (
+            "postgresql://user:p?access_token@db.example/test",
+            "postgresql://user:***@db.example/test",
         ),
         (
             "//user:secret@host/db",
@@ -528,6 +590,28 @@ def test_connector_failure_redacts_scheme_relative_userinfo(
             "snowflake://u@acct?private_\tkey=TOPSECRET",
             "TOPSECRET",
         ),
+        # CodeRabbit registry.py:396 — IPv6-looking prefix must not bypass password masking when '@' follows.
+        ("//[::1]:5432/TEST_PASSWORD@db", "TEST_PASSWORD"),
+        ("postgresql://[::1]:5432/TEST_PASSWORD@db", "TEST_PASSWORD"),
+        ("postgresql://[::1]:5432?k=TEST_PASSWORD@db", "TEST_PASSWORD"),
+        ("postgresql://[::1]:5432#TEST_PASSWORD@db", "TEST_PASSWORD"),
+        ("//[2001:db8::1]:5432/TEST_PASSWORD@db", "TEST_PASSWORD"),
+        ("//[::1]:5432/t?access_token@scope=TEST_TOKEN", "TEST_TOKEN"),
+        # CodeRabbit registry.py:399 — '@' inside a secret-classified query or fragment key.
+        ("//db.example:5432/t?access_token@scope=TEST_TOKEN", "TEST_TOKEN"),
+        ("postgresql://db.example:5432/t?access_token@scope=TEST_TOKEN", "TEST_TOKEN"),
+        ("postgresql://db.example:5432/t?%74oken@scope=TEST_TOKEN", "TEST_TOKEN"),
+        (
+            "bigquery://example.com:my-project?credentials@v1=TEST_TOKEN#frag",
+            "TEST_TOKEN",
+        ),
+        ("postgresql://db.example:5432/t#access_token@scope=TEST_TOKEN", "TEST_TOKEN"),
+        (
+            "postgresql://db.example:5432/t?x=1?access_token@scope=TEST_TOKEN",
+            "TEST_TOKEN",
+        ),
+        ("postgresql://db.example:5432/t?token?foo@bar=TEST_TOKEN", "TEST_TOKEN"),
+        ("postgresql://db.example:5432/t?token@foo?bar=TEST_TOKEN", "TEST_TOKEN"),
     ],
 )
 def test_redact_masks_cwe532_ambiguous_and_malformed_credentials(
@@ -551,6 +635,8 @@ def test_redact_masks_cwe532_ambiguous_and_malformed_credentials(
             "snowflake://u@acct?warehouse=WH&database=DB&private_key=PEM&private_key_passphrase=prefix#TOPSECRET_SUFFIX",
             "TOPSECRET_SUFFIX",
         ),
+        ("//[::1]:5432/TEST_PASSWORD@db", "TEST_PASSWORD"),
+        ("//db.example:5432/t?access_token@scope=TEST_TOKEN", "TEST_TOKEN"),
     ],
 )
 def test_connector_failure_logs_no_cwe532_leaks(
@@ -562,6 +648,55 @@ def test_connector_failure_logs_no_cwe532_leaks(
         create_connector(connection_string)
 
     assert secret not in caplog.text
+
+
+def test_redact_delimiter_heavy_fragment_and_query_runs_in_linear_time(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Delimiter-heavy fragments and nested queries must format in linear O(N) time."""
+    n = 50_000
+    cases = [
+        ("mysql://user:TOPSECRET@host/" + "#" * n + "token=FRAG_SECRET", "FRAG_SECRET"),
+        (
+            "mysql://user:TOPSECRET@host/#" + "&" * n + "token=FRAG_SECRET",
+            "FRAG_SECRET",
+        ),
+        (
+            "mysql://user:TOPSECRET@host/db?" + "a=1?" * (n // 4) + "token=Q_SECRET",
+            "Q_SECRET",
+        ),
+        (
+            "mysql://host:3306/" + "#" * n + "access_token@scope=SCAN_SECRET",
+            "SCAN_SECRET",
+        ),
+    ]
+    for url, secret in cases:
+        start = time.perf_counter()
+        redacted = redact_connection_string(url)
+        elapsed = time.perf_counter() - start
+        assert "TOPSECRET" not in redacted
+        assert secret not in redacted
+        assert elapsed < 2.0, f"Expected linear runtime, got {elapsed:.3f}s"
+
+    # End-to-end MySQL reject path: malformed host pushes '/db' into a delimiter-heavy fragment.
+    mysql_url = build_connection_string(
+        {
+            "type": "mysql",
+            "host": "db.example#" + "#" * n,
+            "user": "alice",
+            "password": "MYSQL_PASSWORD",
+            "database": "analytics",
+        }
+    )
+    start = time.perf_counter()
+    with (
+        caplog.at_level(logging.ERROR),
+        pytest.raises(ValueError, match="missing a database"),
+    ):
+        create_connector(mysql_url)
+    elapsed = time.perf_counter() - start
+    assert "MYSQL_PASSWORD" not in caplog.text
+    assert elapsed < 2.0, f"Expected linear reject-path formatting, got {elapsed:.3f}s"
 
 
 def test_redact_combinatorial_fuzz_never_leaks_credentials() -> None:
@@ -598,6 +733,8 @@ def test_redact_combinatorial_fuzz_never_leaks_credentials() -> None:
         f"u:p\u2100{pw}",
         f"alice@corp.com:1234?k={pw}",
         f"[user]:1234?k={pw}",
+        f"[::1]:5432/{pw}",
+        f"[2001:db8::1]:5432/{pw}",
     )
     hosts = (
         "acct",
@@ -634,6 +771,7 @@ def test_redact_combinatorial_fuzz_never_leaks_credentials() -> None:
         "db.example:5432",
         "u@acct:443",
         "[::1]:5432/t",
+        "[2001:db8::1]:5432/t",
     )
     secret_queries = (
         f"?%63redentials={qs1}",
@@ -645,6 +783,12 @@ def test_redact_combinatorial_fuzz_never_leaks_credentials() -> None:
         f"?credentials={qs1}#bot@{qs2}",
         f"?credentials=#{qs1}",
         f"?location=US?credentials=bot@proj/{qs1}",
+        f"?access_token@scope={qs1}",
+        f"?%74oken@scope={qs1}",
+        f"?x=1?access_token@scope={qs1}",
+        f"?token?foo@bar={qs1}",
+        f"?token@foo?bar={qs1}",
+        f"#access_token@scope={qs1}",
         f"#credentials=bot@{qs1}",
         f"#email=ops@example.com&token={qs1}",
     )
