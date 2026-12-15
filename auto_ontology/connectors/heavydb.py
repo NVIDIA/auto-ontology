@@ -134,7 +134,7 @@ _COLUMN_SCHEMA = [
 
 def _build_schema_qualifier_re(database_name: str) -> "re.Pattern[str]":
     """Compile the fallback qualifier-strip regex for *database_name*."""
-    names = "|".join(re.escape(n) for n in ("public", database_name))
+    names = "|".join(re.escape(n) for n in ("public", database_name) if n)
     return re.compile(
         rf"""(?<![\w."'.])("?)(?:{names})\1\s*\.\s*(?=["\w])""",
         re.IGNORECASE,
@@ -155,21 +155,125 @@ def _strip_schema_qualifiers_regex(sql: str, pattern: "re.Pattern[str]") -> str:
     return sql
 
 
-def _qualifier_cut_span(sql: str, ident: exp.Identifier) -> tuple[int, int] | None:
-    """Return ``(start, stop)`` covering *ident*, its ``.``, and following spaces."""
+def _is_word_char(char: str) -> bool:
+    return char.isalnum() or char == "_"
+
+
+def _find_qualifier_dot(sql: str, pos: int) -> int | None:
+    """Index of the ``.`` separator at or after *pos*, skipping spaces/comments."""
+    n = len(sql)
+    while pos < n:
+        if sql[pos].isspace():
+            pos += 1
+        elif sql.startswith("/*", pos):
+            depth = 1
+            pos += 2
+            while pos < n and depth > 0:
+                if sql.startswith("/*", pos):
+                    depth += 1
+                    pos += 2
+                elif sql.startswith("*/", pos):
+                    depth -= 1
+                    pos += 2
+                else:
+                    pos += 1
+            if depth != 0:
+                return None
+        elif sql.startswith("--", pos):
+            newline = sql.find("\n", pos)
+            if newline == -1:
+                return None
+            pos = newline + 1
+        else:
+            return pos if sql[pos] == "." else None
+    return None
+
+
+def _qualifier_cut_spans(
+    sql: str, ident: exp.Identifier
+) -> tuple[tuple[int, int], ...] | None:
+    """Return span(s) covering *ident*, its ``.``, and adjacent spaces.
+
+    When a comment sits between *ident* and ``.``, return two separate spans so
+    the comment is preserved in the output SQL.
+    """
     start = ident.meta.get("start")
     end = ident.meta.get("end")
-    if not isinstance(start, int) or not isinstance(end, int):
+    if (
+        type(start) is not int
+        or type(end) is not int
+        or start < 0
+        or end < start
+        or end >= len(sql)
+    ):
         return None
-    dot = end + 1
-    while dot < len(sql) and sql[dot].isspace():
-        dot += 1
-    if dot >= len(sql) or sql[dot] != ".":
+    dot = _find_qualifier_dot(sql, end + 1)
+    if dot is None:
         return None
     stop = dot + 1
     while stop < len(sql) and sql[stop].isspace():
         stop += 1
-    return (start, stop)
+    qualifier_stop = end + 1
+    while qualifier_stop < dot and sql[qualifier_stop].isspace():
+        qualifier_stop += 1
+    if qualifier_stop == dot:
+        return ((start, stop),)
+    return ((start, qualifier_stop), (dot, stop))
+
+
+def _flatten_dot(node: exp.Expression) -> list[exp.Expression]:
+    """Flatten a nested ``exp.Dot`` chain left-to-right without unnesting parens."""
+    parts: list[exp.Expression] = []
+    stack: list[exp.Expression] = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, exp.Dot):
+            if cur.expression is not None:
+                stack.append(cur.expression)
+            if cur.this is not None:
+                stack.append(cur.this)
+        else:
+            parts.append(cur)
+    return parts
+
+
+def _qualifier_parts(node: exp.Table | exp.Column) -> list[exp.Expression]:
+    """Return leading qualifier expressions before the preserved target name(s).
+
+    For ``Table`` nodes, flatten any ``Dot`` chain in ``catalog``/``db``/``this``
+    and keep the final table identifier (or table-valued function) intact.
+    For ``Column`` nodes (including 5+-part chains wrapped in outer ``Dot``
+    nodes), keep the final ``table.column`` (or ``table.*``) pair intact.
+    """
+    if isinstance(node, exp.Table):
+        if node.this is None:
+            return []
+        parts: list[exp.Expression] = []
+        for arg in ("catalog", "db", "this"):
+            part = node.args.get(arg)
+            if isinstance(part, exp.Dot):
+                parts.extend(_flatten_dot(part))
+            elif isinstance(part, exp.Expression):
+                parts.append(part)
+        return parts[:-1]
+
+    parts = [
+        part
+        for arg in ("catalog", "db", "table", "this")
+        if isinstance((part := node.args.get(arg)), exp.Expression)
+    ]
+    cur: exp.Expression = node
+    while isinstance(cur.parent, exp.Dot) and cur.parent.this is cur:
+        rhs = cur.parent.expression
+        if isinstance(rhs, exp.Identifier):
+            parts.append(rhs)
+            cur = cur.parent
+        elif isinstance(rhs, exp.Star):
+            parts.append(rhs)
+            break
+        else:
+            break
+    return parts[:-2]
 
 
 def _strip_schema_qualifiers(
@@ -177,12 +281,13 @@ def _strip_schema_qualifiers(
 ) -> str:
     """Remove unsupported ``public.`` / ``<database>.`` qualifiers from *sql*.
 
-    sqlglot only *locates* the ``catalog``/``db`` parts of ``Table`` and
-    ``Column`` references; those spans are cut out of the original text,
-    which is never regenerated. String literals, comments, ``:name``
-    parameters, and table qualifiers on columns (``flights.id``) are left as
-    written. Statements sqlglot cannot parse, or only parses as an opaque
-    ``Command`` (e.g. ``SHOW ...``), fall back to the regex stripper.
+    sqlglot only *locates* leading schema/catalog qualifiers on ``Table`` and
+    ``Column`` references (including nested ``Dot`` chains); those spans are
+    cut out of the original text, which is never regenerated. String literals,
+    comments, ``:name`` parameters, final table identifiers, and table
+    qualifiers on columns (``flights.id``) are left as written. Statements
+    sqlglot cannot parse, or only parses as an opaque ``Command`` (e.g.
+    ``SHOW ...``), fall back to the regex stripper.
     """
     names = {"public"}
     if database_name:
@@ -202,15 +307,15 @@ def _strip_schema_qualifiers(
     cuts: set[tuple[int, int]] = set()
     for statement in parsed:
         for node in statement.find_all(exp.Table, exp.Column):
-            for part in ("catalog", "db"):
-                ident = node.args.get(part)
+            for ident in _qualifier_parts(node):
                 if not isinstance(ident, exp.Identifier):
-                    continue
+                    break
                 if ident.name.lower() not in names:
-                    continue
-                span = _qualifier_cut_span(sql, ident)
-                if span is not None:
-                    cuts.add(span)
+                    break
+                spans = _qualifier_cut_spans(sql, ident)
+                if not spans:
+                    break
+                cuts.update(spans)
 
     if not cuts:
         return sql
@@ -223,7 +328,11 @@ def _strip_schema_qualifiers(
             merged.append((start, stop))
 
     for start, stop in reversed(merged):
-        sql = sql[:start] + sql[stop:]
+        glue = ""
+        if 0 < start and stop < len(sql):
+            if _is_word_char(sql[start - 1]) and _is_word_char(sql[stop]):
+                glue = " "
+        sql = sql[:start] + glue + sql[stop:]
     return sql
 
 
