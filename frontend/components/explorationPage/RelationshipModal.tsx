@@ -116,12 +116,13 @@ const COLUMNS: TableColumn<ExplorationLinkPathHopDto>[] = [
 	},
 ];
 
-// Each hop node's ring takes its AO object colour (the same one the graph uses).
+// Each hop node is drawn as in the graph: its AO object colour as the ring, and the same colour
+// at 20% as the fill.
 const NODE_RING: Record<string, string> = {
-	term: 'border-obj-term',
-	table: 'border-obj-table',
-	column: 'border-obj-column',
-	columnAttribute: 'border-obj-visualization',
+	term: 'border-obj-term bg-obj-term/20',
+	table: 'border-obj-table bg-obj-table/20',
+	column: 'border-obj-column bg-obj-column/20',
+	columnAttribute: 'border-obj-visualization bg-obj-visualization/20',
 };
 
 /** The chain of nodes and relationships behind the line, drawn as a small graph. */
@@ -137,9 +138,9 @@ const RelationshipDiagram = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) =>
 					<li key={`${node.id}:${index}`} className="flex items-start">
 						<div className="flex w-24 flex-col items-center gap-1">
 							<span
-								className={`flex h-10 w-10 items-center justify-center border-2 bg-surface-default text-body ${
+								className={`flex h-10 w-10 items-center justify-center border-2 text-body ${
 									node.type === 'table' ? 'rounded-lg' : 'rounded-full'
-								} ${NODE_RING[node.type] ?? 'border-divider'}`}
+								} ${NODE_RING[node.type] ?? 'border-divider bg-surface-default'}`}
 							>
 								<Icon
 									name={NODE_ICON[node.type] ?? IconName.Connection}
