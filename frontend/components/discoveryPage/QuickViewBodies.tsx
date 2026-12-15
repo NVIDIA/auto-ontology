@@ -684,6 +684,7 @@ export const DatabaseBody = ({ item }: { item: GlobalSearchItem }) => {
 		queryKey: ['quick-view', 'database', item.id] as const,
 		queryFn: async () => {
 			const res = await datasources.getDBs();
+			failIfError(res);
 			return res.data?.find((row) => row.id === item.id) ?? null;
 		},
 		staleTime: STALE,
@@ -732,6 +733,7 @@ export const SchemaBody = ({ item }: { item: GlobalSearchItem }) => {
 		queryFn: async () => {
 			if (databaseId == null) return null;
 			const res = await datasources.getSchemasForDatabase(databaseId);
+			failIfError(res);
 			return res.data?.find((row) => row.id === item.id) ?? null;
 		},
 		enabled: databaseId != null,
