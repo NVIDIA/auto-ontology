@@ -65,8 +65,8 @@ export type DiscoveryFilters = {
 	/** `CertificationFilter` values. Null is all. */
 	certification: string[] | null;
 	attributesCount: CountFilter | null;
-	/** Also match a Term's synonyms. On unless somebody turns it off. */
-	synonyms: boolean;
+	/** Also match names of the tags attached to a hit. */
+	tagNames: boolean;
 };
 
 /**

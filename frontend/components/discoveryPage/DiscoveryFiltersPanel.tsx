@@ -71,7 +71,7 @@ export const changedDiscoveryFilterCount = (filters: DiscoveryFilters): number =
 		'certification',
 		'attributesCount',
 	];
-	const flags: (keyof DiscoveryFilters)[] = ['description', 'synonyms'];
+	const flags: (keyof DiscoveryFilters)[] = ['description', 'tagNames'];
 	return (
 		nullable.filter((key) => filters[key] !== null).length +
 		flags.filter((key) => filters[key] !== DEFAULT_DISCOVERY_FILTERS[key]).length
@@ -683,11 +683,11 @@ export const DiscoveryFiltersPanel = ({
 					<FilterRow
 						icon={IconName.Tag}
 						title="Search In Tags"
-						changed={filters.synonyms !== DEFAULT_DISCOVERY_FILTERS.synonyms}
+						changed={filters.tagNames !== DEFAULT_DISCOVERY_FILTERS.tagNames}
 					>
 						<Checkbox
-							checked={filters.synonyms}
-							onChange={(synonyms) => onChange({ ...filters, synonyms })}
+							checked={filters.tagNames}
+							onChange={(tagNames) => onChange({ ...filters, tagNames })}
 							aria-label="Search in tags"
 						/>
 					</FilterRow>

@@ -53,11 +53,11 @@ _NARROWING_FIELDS = {
 class GlobalSearchFilters(BaseModel):
     """What a query is matched against, and which kinds of object it may hit.
 
-    Two flags widen the match beyond an object's name: ``description`` adds
-    its description and ``synonyms`` adds a Term's aliases and the names of
-    the tags on an object.
+    Three flags widen the match beyond an object's name: ``description`` adds
+    its description, ``synonyms`` adds a Term's aliases, and ``tag_names`` adds
+    the names of the tags on an object.
 
-    Their defaults differ, which is deliberate rather than an oversight.
+    Tag-name matching is opt-in, independently of Term aliases.
     ``description`` is off because matching prose is the narrower, more
     surprising behaviour to opt into. ``synonyms`` is on because alias
     matching is what this endpoint did for its whole life before the flag
@@ -107,6 +107,7 @@ class GlobalSearchFilters(BaseModel):
 
     description: bool = False
     synonyms: bool = True
+    tag_names: bool = False
     objects: list[str] | None = None
     tags: list[str] | None = None
     data: list[str] | None = None
@@ -146,7 +147,7 @@ def _run(
             "text_match_option": payload.text_match_option,
             "objects": payload.filters.objects,
             "include_description": payload.filters.description,
-            "include_tag_names": payload.filters.synonyms,
+            "include_tag_names": payload.filters.tag_names,
             "include_synonyms": payload.filters.synonyms,
             "tags": payload.filters.tags,
             "data": payload.filters.data,

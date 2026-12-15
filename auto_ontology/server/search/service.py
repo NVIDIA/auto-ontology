@@ -382,6 +382,7 @@ def match_selects(
     tags: list[str] | None = None,
     data: list[str] | None = None,
     narrowing: Mapping[str, Any] | None = None,
+    ignore_tag_name_rule_id: str | None = None,
 ) -> dict[str, Select]:
     """The same match as :func:`global_search`, uncapped, as unexecuted
     statements — one ``SELECT id`` per object type.
@@ -441,6 +442,7 @@ def match_selects(
         include_untagged=prepared.include_untagged,
         data_ids=prepared.data_ids,
         narrow=prepared.narrow,
+        ignore_tag_name_rule_id=ignore_tag_name_rule_id,
     )
 
 

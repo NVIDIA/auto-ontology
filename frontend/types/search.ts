@@ -32,9 +32,8 @@ export type GlobalSearchItem = {
 /**
  * What a query is matched against, and which kinds of object it may hit.
  *
- * `description` and `synonyms` widen the match past an object's name — its
- * description, and a Term's aliases. Both are omissible, and the backend's
- * defaults are not the same: `description` is off, `synonyms` on. See
+ * `description`, `synonyms`, and `tag_names` widen the match past an object's
+ * name. Only `synonyms` defaults to on at the backend. See
  * `GlobalSearchFilters` in `auto_ontology/server/search/router.py` for why.
  *
  * `objects`, `tags` and `data` narrow instead, and omitting any of them
@@ -63,6 +62,7 @@ export type CertificationFilter = 'certified' | 'partial' | 'pending' | 'error';
 export type GlobalSearchFilters = {
 	description?: boolean;
 	synonyms?: boolean;
+	tag_names?: boolean;
 	objects?: SearchObjectType[];
 	/**
 	 * Tag ids a hit may carry, plus `UNTAGGED_TAG_FILTER` for the objects

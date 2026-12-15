@@ -362,6 +362,7 @@ def _match_where(
     *,
     include_description: bool,
     include_tag_names: bool = False,
+    ignore_tag_name_rule_id: str | None = None,
 ):
     """Everything the query text is matched against, for one label.
 
@@ -384,7 +385,7 @@ def _match_where(
     match = _text_match(SEARCH_TABLES[label], tokens, described)
     if include_tag_names and tokens and label in _TAG_TARGET_COLUMNS:
         # An object is also found by the name of a tag it carries, the way a Term is by an alias.
-        return or_(match, _tag_name_match(label, tokens))
+        return or_(match, _tag_name_match(label, tokens, ignore_tag_name_rule_id))
     return match
 
 
@@ -444,7 +445,7 @@ def _tagged_exists(label: str, tag_ids: list[str] | None):
     )
 
 
-def _tag_name_match(label: str, tokens: list[str]):
+def _tag_name_match(label: str, tokens: list[str], ignore_rule_id: str | None = None):
     """EXISTS a tag on this entity whose name contains every token.
 
     What "Search In Tags" asks for: typing ``PII`` finds the objects labelled
@@ -454,7 +455,7 @@ def _tag_name_match(label: str, tokens: list[str]):
     so a label that cannot carry a tag never reaches here.
     """
     table = SEARCH_TABLES[label]
-    return (
+    statement = (
         select(literal(1))
         .select_from(s.tag_target.join(s.tag, s.tag.c.id == s.tag_target.c.tag_id))
         .where(
@@ -462,8 +463,14 @@ def _tag_name_match(label: str, tokens: list[str]):
             _contains_all(s.tag.c.name, tokens),
         )
         .correlate(table)
-        .exists()
     )
+    if ignore_rule_id is not None:
+        # A rule must not keep matching an object just because it labelled it.
+        # IS DISTINCT FROM keeps hand-applied labels, whose rule_id is NULL.
+        statement = statement.where(
+            s.tag_target.c.rule_id.is_distinct_from(ignore_rule_id)
+        )
+    return statement.exists()
 
 
 def _tag_where(label: str, tag_ids: list[str], *, include_untagged: bool):
@@ -773,6 +780,7 @@ def _table_where(
     *,
     include_description: bool,
     include_tag_names: bool = False,
+    ignore_tag_name_rule_id: str | None = None,
 ):
     """The ``catalog_table`` filter, which serves two tabs from one table."""
     wants_table = Labels.TABLE in object_types
@@ -782,6 +790,7 @@ def _table_where(
         tokens,
         include_description=include_description,
         include_tag_names=include_tag_names,
+        ignore_tag_name_rule_id=ignore_tag_name_rule_id,
     )
     if wants_table and wants_view:
         return match
@@ -1351,6 +1360,7 @@ def matching_id_selects(
     include_untagged: bool = False,
     data_ids: list[str] | None = None,
     narrow: SearchNarrowing = NO_NARROWING,
+    ignore_tag_name_rule_id: str | None = None,
 ) -> dict[str, Select]:
     """The same match as the list, as one ``SELECT id`` per label — unexecuted.
 
@@ -1391,10 +1401,8 @@ def matching_id_selects(
     to one is a tag on a Table. :func:`_table_where` already decides which of
     the two tabs the caller asked for.
 
-    Empty for a query nothing can match -- no tokens, or no object types -- as
-    the list and the count both return empty for it. A caller syncing labels
-    reads that as "this rule matches nothing", which is a legitimate state for
-    a standing rule and not a reason to leave the labels it wrote in place.
+    Rule replay requires text. When checking tag names, it can ignore tags it
+    applied itself so a tag does not keep its own rule's match alive.
     """
     if not tokens or not object_types:
         return {}
@@ -1423,6 +1431,7 @@ def matching_id_selects(
             tokens,
             include_description=include_description,
             include_tag_names=include_tag_names,
+            ignore_tag_name_rule_id=ignore_tag_name_rule_id,
         )
         tagged = _tag_where(label, tags, include_untagged=include_untagged)
         located = _data_where(label, data)
@@ -1457,6 +1466,7 @@ def matching_id_selects(
                     object_types,
                     include_description=include_description,
                     include_tag_names=include_tag_names,
+                    ignore_tag_name_rule_id=ignore_tag_name_rule_id,
                 ),
                 _tag_where(Labels.TABLE, tags, include_untagged=include_untagged),
                 _data_where(Labels.TABLE, data),

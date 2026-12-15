@@ -128,7 +128,8 @@ const discoveryRequest = (search: DiscoverySearch, tabId: string): GlobalSearchR
 			// Sent rather than left to the backend's default, which happens to
 			// agree: it is what the top bar's dialog sends, and the two have to
 			// answer the same query with the same results.
-			synonyms: f.synonyms,
+			synonyms: true,
+			tag_names: f.tagNames,
 			// Null is "no narrowing" on both sides, and the request spells that
 			// as an omitted field. An *empty* selection never reaches here —
 			// the backend reads an empty list as every kind, the opposite of

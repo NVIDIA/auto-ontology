@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from auto_ontology.server.search import router as search_router
 from auto_ontology.server.search.constants import (
     MIN_SEARCH_LENGTH,
     UNTAGGED_FILTER_VALUE,
@@ -38,6 +39,31 @@ def _flags(monkeypatch: pytest.MonkeyPatch, on: set[str]) -> None:
     monkeypatch.setattr(
         "auto_ontology.server.search.service.is_flag_enabled", lambda key: key in on
     )
+
+
+@pytest.mark.parametrize("count", [False, True])
+@pytest.mark.parametrize(
+    ("filters", "expected"),
+    [
+        ({}, (False, True)),
+        ({"tag_names": False, "synonyms": True}, (False, True)),
+        ({"tag_names": True, "synonyms": False}, (True, False)),
+    ],
+)
+def test_search_tag_names_and_synonyms_are_independent(
+    count: bool, filters: dict[str, bool], expected: tuple[bool, bool]
+) -> None:
+    payload = search_router.GlobalSearchRequest(
+        search_term="revenue", filters=search_router.GlobalSearchFilters(**filters)
+    )
+    handler = "global_search_count" if count else "global_search"
+    with patch.object(search_router.search_service, handler) as search:
+        search_router._run(payload, count=count)
+
+    assert (
+        search.call_args.kwargs["include_tag_names"],
+        search.call_args.kwargs["include_synonyms"],
+    ) == expected
 
 
 def test_resolve_object_types_defaults_to_all() -> None:

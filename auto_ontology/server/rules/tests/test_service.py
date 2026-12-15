@@ -132,17 +132,24 @@ def test_absent_filters_replay_the_search_defaults() -> None:
 
     assert search["objects"] is None
     assert search["include_description"] is False
+    assert search["include_tag_names"] is False
     assert search["include_synonyms"] is True
 
 
 def test_stored_filters_are_handed_to_the_search_as_saved() -> None:
     _applied, _attach, search = _apply(
         [],
-        filters={"objects": ["Table"], "description": True, "synonyms": False},
+        filters={
+            "objects": ["Table"],
+            "description": True,
+            "synonyms": False,
+            "tag_names": True,
+        },
     )
 
     assert search["objects"] == ["Table"]
     assert search["include_description"] is True
+    assert search["include_tag_names"] is True
     assert search["include_synonyms"] is False
     assert search["search_term"] == "revenue"
     assert search["text_match_option"] == "contains"
@@ -243,10 +250,12 @@ def test_the_stored_search_is_what_gets_replayed() -> None:
         "text_match_option": "contains",
         "objects": None,
         "include_description": False,
+        "include_tag_names": False,
         "include_synonyms": True,
         "tags": None,
         "data": None,
         "narrowing": {},
+        "ignore_tag_name_rule_id": "rule-1",
     }
 
 
@@ -255,6 +264,7 @@ def test_stored_filters_reach_the_uncapped_search_too() -> None:
         "objects": ["Column"],
         "description": True,
         "synonyms": False,
+        "tag_names": True,
         "tags": ["tag-9"],
         "data": ["schema-3"],
     }
@@ -262,7 +272,9 @@ def test_stored_filters_reach_the_uncapped_search_too() -> None:
 
     assert match[0].kwargs["objects"] == ["Column"]
     assert match[0].kwargs["include_description"] is True
+    assert match[0].kwargs["include_tag_names"] is True
     assert match[0].kwargs["include_synonyms"] is False
+    assert match[0].kwargs["ignore_tag_name_rule_id"] == "rule-1"
     assert match[0].kwargs["tags"] == ["tag-9"]
     assert match[0].kwargs["data"] == ["schema-3"]
     # The attribute filters ride in the same stored dict.

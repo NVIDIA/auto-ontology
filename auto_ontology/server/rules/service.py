@@ -140,6 +140,7 @@ def find_targets(
         text_match_option=text_match_option,
         objects=filters.get("objects"),
         include_description=filters.get("description", False),
+        include_tag_names=filters.get("tag_names", False),
         include_synonyms=filters.get("synonyms", True),
         tags=filters.get("tags"),
         data=filters.get("data"),
@@ -234,10 +235,12 @@ def replay_search(rule: dict[str, Any]) -> dict[str, Select]:
         text_match_option=rule["text_match_option"],
         objects=filters.get("objects"),
         include_description=filters.get("description", False),
+        include_tag_names=filters.get("tag_names", False),
         include_synonyms=filters.get("synonyms", True),
         tags=filters.get("tags"),
         data=filters.get("data"),
         narrowing=filters,
+        ignore_tag_name_rule_id=rule["id"],
     )
     return _taggable_selects(selects)
 

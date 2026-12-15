@@ -30,7 +30,7 @@ import { tagPath } from '@/app/settings/tags/tags-path';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { findOwner } from '@/lib/owners';
 import { ownerQueries } from '@/lib/queries/owners';
-import { searchTokens, synonymWordTokens } from '@/lib/searchTokens';
+import { containsAllSearchTokens, searchTokens, synonymWordTokens } from '@/lib/searchTokens';
 import { timeAgo } from '@/lib/relativeTime';
 import type { GlobalSearchItem } from '@/types/search';
 
@@ -108,11 +108,11 @@ const SNIPPET_TAIL = 40;
 
 /**
  * The part of a description around its first match, as a one-line excerpt for the card's
- * title row: "... the matching words ...". Null when no query word is in the description.
+ * title row: "... the matching words ...". Null unless the description matches all tokens.
  */
 const descriptionSnippet = (description: string, query: string): string | null => {
 	const tokens = searchTokens(query);
-	if (tokens.length === 0) return null;
+	if (!containsAllSearchTokens(description, tokens)) return null;
 	const match = tokenHighlightRegex(tokens).exec(description);
 	if (match == null) return null;
 
@@ -356,7 +356,7 @@ export const GlobalSearchResults = ({
 				const typeIcon = SEARCH_TYPE_ICON[kind] ?? IconName.Table;
 				const typeLabel = SEARCH_TYPE_LABEL[kind] ?? kind;
 				const hasDetail = item.synonyms != null && item.synonyms.length > 0;
-				// Why the row is here when only its description matched, told beside the name.
+				// A matching description can help explain the hit even when another field matches.
 				const snippet =
 					descriptionSearched && item.description
 						? descriptionSnippet(item.description, query)

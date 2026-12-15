@@ -35,10 +35,8 @@ import { TextMatchOption } from '@/enums/search';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import type { GlobalSearchItem, GlobalSearchRequest } from '@/types/search';
 
-// Widened past names on both counts, and not yet a choice on screen: the panel
-// offers no toggles, so these are what every search here runs with — and what
-// every rule saved from one records.
-const DEFAULT_SEARCH_FILTERS = { description: true, synonyms: true } as const;
+// The dialog has no toggles. Keep these defaults in sync with Discovery.
+const DEFAULT_SEARCH_FILTERS = { description: true, synonyms: true, tag_names: true } as const;
 
 /**
  * The search behind one tab of results.
@@ -281,7 +279,7 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 	 * means the word they typed, not the one the debounce still holds.
 	 *
 	 * Discovery re-runs it rather than only prefilling the field, and lands on
-	 * the same results: its default filters search descriptions and synonyms,
+	 * the same results: its defaults search descriptions, aliases, and tag names,
 	 * which is what this dialog searches. So the page opens where the dialog
 	 * left off and the filters are there to narrow from, which is the whole
 	 * reason to walk through this door.
