@@ -45,10 +45,15 @@ const nodeHref = (
 ): string | null => {
 	if (node.type === 'columnAttribute') {
 		// An attribute is opened on the Term it is a property of, which the path names.
-		const owner = hops.find((hop) => hop.source.id === node.id && hop.target.type === 'term');
-		return owner == null
-			? null
-			: `/terms?focus=${encodeURIComponent(owner.target.id)}&colAttr=${encodeURIComponent(node.id)}`;
+		const ownerHop = hops.find(
+			(hop) =>
+				hop.relationship === 'PROPERTY_OF' &&
+				(hop.source.id === node.id || hop.target.id === node.id),
+		);
+		const owner = ownerHop?.source.id === node.id ? ownerHop.target : ownerHop?.source;
+		return owner?.type === 'term'
+			? `/terms?focus=${encodeURIComponent(owner.id)}&colAttr=${encodeURIComponent(node.id)}`
+			: null;
 	}
 	if (node.type === 'term') return `/terms?focus=${encodeURIComponent(node.id)}`;
 	if (node.type === 'table' && node.database_id != null && node.schema_id != null) {

@@ -347,14 +347,29 @@ export const ExplorationView = () => {
 	const [dataError, setDataError] = useState<string | null>(null);
 	// Legend filter: node kinds switched off by clicking their chip in the bottom legend.
 	const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<NodeType>>(
-		(restored?.hiddenKinds as ReadonlySet<NodeType> | undefined) ?? defaultHiddenKinds(layer),
+		restored?.layer === layer
+			? (restored.hiddenKinds as ReadonlySet<NodeType>)
+			: defaultHiddenKinds(layer),
+	);
+	// A saved Data view opened through a plain /exploration link first renders as Semantic, then
+	// switches to Data: its saved kinds wait here for that switch instead of being replaced by the
+	// defaults.
+	const [pendingRestoredKinds, setPendingRestoredKinds] = useState<ReadonlySet<NodeType> | null>(
+		restored != null && restored.layer !== layer
+			? (restored.hiddenKinds as ReadonlySet<NodeType>)
+			: null,
 	);
 	// Each layer starts with its own hidden kinds. Reset when the layer itself changes (not when the
 	// switch is clicked), so the old layer never briefly shows the other layer's defaults.
 	const [hiddenKindsLayer, setHiddenKindsLayer] = useState(layer);
 	if (hiddenKindsLayer !== layer) {
 		setHiddenKindsLayer(layer);
-		setHiddenKinds(defaultHiddenKinds(layer));
+		if (pendingRestoredKinds != null && restored?.layer === layer) {
+			setHiddenKinds(pendingRestoredKinds);
+		} else {
+			setHiddenKinds(defaultHiddenKinds(layer));
+		}
+		setPendingRestoredKinds(null);
 	}
 	const toggleKind = useCallback((kind: NodeType) => {
 		setHiddenKinds((current) => {
@@ -1074,7 +1089,11 @@ export const ExplorationView = () => {
 					skip: 0,
 					limit: TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT,
 				});
-				if (!response.error && response.data) {
+				if (response.error) {
+					revealedAttributeKeysRef.current.delete(key);
+					return;
+				}
+				if (response.data) {
 					response.data.forEach((attribute) =>
 						addColumnAttribute(termId, attribute, nodes, edges, entities),
 					);
@@ -1084,7 +1103,11 @@ export const ExplorationView = () => {
 					skip: 0,
 					limit: TERM_SQL_ATTRIBUTE_EXPAND_LIMIT,
 				});
-				if (!response.error && response.data) {
+				if (response.error) {
+					revealedAttributeKeysRef.current.delete(key);
+					return;
+				}
+				if (response.data) {
 					response.data.forEach((attribute) =>
 						addSqlAttribute(termId, attribute, nodes, edges, entities),
 					);
@@ -1115,7 +1138,11 @@ export const ExplorationView = () => {
 				skip: 0,
 				limit: COLUMN_EXPAND_LIMIT,
 			});
-			if (response.error || controllerRef.current !== activeController) return;
+			if (response.error) {
+				revealedAttributeKeysRef.current.delete(key);
+				return;
+			}
+			if (controllerRef.current !== activeController) return;
 			const nodes: ExpansionNodeInput[] = [];
 			const edges: ExpansionEdgeInput[] = [];
 			const entities = new Map<string, ExpansionEntity>();

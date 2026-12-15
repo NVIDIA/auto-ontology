@@ -247,15 +247,18 @@ export const Popover = ({
 		let frame = 0;
 		let lastTop = openedBy.getBoundingClientRect().top;
 		const follow = () => {
-			const top = openedBy.getBoundingClientRect().top;
-			const delta = top - lastTop;
+			const rect = openedBy.getBoundingClientRect();
+			const delta = rect.top - lastTop;
 			if (Math.abs(delta) > 0.5) {
-				lastTop = top;
+				lastTop = rect.top;
+				// The sizing effect works from the trigger's current box, and from a height limit
+				// measured again at the new spot.
+				setTriggerRect(rect);
 				setPosition((current) => {
 					if (current == null) return current;
-					if (current.top != null) return { ...current, top: current.top + delta };
-					if (current.bottom != null)
-						return { ...current, bottom: current.bottom - delta };
+					const rest = { ...current, maxHeight: undefined, overflowY: undefined };
+					if (rest.top != null) return { ...rest, top: rest.top + delta };
+					if (rest.bottom != null) return { ...rest, bottom: rest.bottom - delta };
 					return current;
 				});
 			}
