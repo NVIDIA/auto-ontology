@@ -372,7 +372,12 @@ type GraphEdgeAttributes = {
 };
 
 /** A d3-force particle mirroring one graphology node, kept in sync by ID. */
-type SimNode = SimulationNodeDatum & { id: string; size: number };
+type SimNode = SimulationNodeDatum & { id: string; size: number; satellite: boolean };
+// Nodes that belong to one owner (a table's columns, a term's attributes): they hug it instead of
+// spreading over the canvas, so the owner stays visible as the hub of its own cluster.
+const SATELLITE_KINDS = new Set<NodeType>(['column', 'columnAttribute', 'sqlAttribute']);
+const SATELLITE_LINK_DISTANCE = 150;
+const SATELLITE_CHARGE = -250;
 type SimLink = SimulationLinkDatum<SimNode>;
 
 /**
@@ -856,9 +861,12 @@ export const GraphCanvas = ({
 			const maxWidth = Math.max(72, data.size * 2.6);
 			// Zoom is the inverse of the camera ratio, the same number ZoomControls shows.
 			const camera = rendererRef.current?.getCamera();
-			const zoomedOut =
-				camera != null &&
-				(1 / camera.ratio < LABEL_MIN_ZOOM || (!data.highlighted && isCrowded()));
+			// Crowded canvases show no caption at all: a dot under every node only adds clutter.
+			if (!data.highlighted && isCrowded()) {
+				context.restore();
+				return;
+			}
+			const zoomedOut = camera != null && 1 / camera.ratio < LABEL_MIN_ZOOM;
 			let { label } = data;
 			if (zoomedOut) {
 				label = '...';
@@ -1102,6 +1110,7 @@ export const GraphCanvas = ({
 			const simNode: SimNode = {
 				id: node,
 				size: attributes.size,
+				satellite: SATELLITE_KINDS.has(attributes.kind),
 				x: attributes.x,
 				y: attributes.y,
 			};
@@ -1118,7 +1127,11 @@ export const GraphCanvas = ({
 		// without an `as` cast back to `ForceLink`.
 		const linkForce = forceLink<SimNode, SimLink>(simLinks)
 			.id((node) => node.id)
-			.distance(520);
+			.distance((link) =>
+				(link.source as SimNode).satellite || (link.target as SimNode).satellite
+					? SATELLITE_LINK_DISTANCE
+					: 520,
+			);
 
 		// Bookkeeping for `addExpansion`/`removeExpansion`: how many *live*
 		// expanded tables currently depend on a given expansion node (a Schema
@@ -1223,9 +1236,19 @@ export const GraphCanvas = ({
 			// would give, so unconnected/loosely-connected nodes settle with
 			// visible breathing room between them instead of packing in
 			// tight, even in dense clusters.
-			.force('charge', forceManyBody<SimNode>().strength(-4000).distanceMax(1800))
+			.force(
+				'charge',
+				forceManyBody<SimNode>()
+					.strength((node) => (node.satellite ? SATELLITE_CHARGE : -4000))
+					.distanceMax(1800),
+			)
 			.force('link', linkForce)
-			.force('collide', forceCollide<SimNode>((node) => node.size * 2.4 + 110).iterations(3))
+			.force(
+				'collide',
+				forceCollide<SimNode>(
+					(node) => node.size * 2.4 + (node.satellite ? 24 : 110),
+				).iterations(3),
+			)
 			// A very weak pull toward the origin — just enough to stop the
 			// whole graph drifting off-center over time, far too weak to
 			// override the clustering forces above (that imbalance, gravity
@@ -1525,7 +1548,13 @@ export const GraphCanvas = ({
 					schemaId: node.schemaId,
 					borderColor: NODE_TYPE_BORDER_COLOR[node.kind],
 				});
-				const simNode: SimNode = { id: node.id, size, x, y };
+				const simNode: SimNode = {
+					id: node.id,
+					size,
+					satellite: SATELLITE_KINDS.has(node.kind),
+					x,
+					y,
+				};
 				simNodesById.set(node.id, simNode);
 				simNodes.push(simNode);
 			});
