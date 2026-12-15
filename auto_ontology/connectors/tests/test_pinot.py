@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import json
 from typing import Any, Callable
+from urllib.parse import quote
 
 import httpx
 import pandas as pd
@@ -73,6 +74,7 @@ class _FakeCluster:
         self.broker_responses: list[httpx.Response] = []
         self.tables: list[str] = []
         self.schemas: dict[str, dict[str, Any]] = {}
+        self.schema_statuses: dict[str, int] = {}
         self.controller_status = 200
         self.health_status = 200
 
@@ -101,6 +103,10 @@ class _FakeCluster:
                 return httpx.Response(200, json={"tables": self.tables})
             if path.startswith("/tables/") and path.endswith("/schema"):
                 table = path[len("/tables/") : -len("/schema")]
+                if table in self.schema_statuses:
+                    return httpx.Response(
+                        self.schema_statuses[table], json={"error": "denied"}
+                    )
                 if table in self.schemas:
                     return httpx.Response(200, json=self.schemas[table])
                 return httpx.Response(404, json={"error": "not found"})
@@ -252,6 +258,18 @@ def test_bare_controller_host_takes_the_broker_scheme() -> None:
         "pinot://broker:8443/default?controller=ctl:9443"
     )
     assert settings["controller_url"] == "https://ctl:9443"
+
+
+@pytest.mark.parametrize(
+    "controller",
+    ["https://admin:s3cret@ctl:9443", "ctl:9443/s3cret", "ftp://s3cret@ctl"],
+)
+def test_bad_controller_url_errors_leave_the_value_out(controller: str) -> None:
+    with pytest.raises(ValueError, match="controller URL") as error:
+        _parse_connection_string(
+            f"pinot://broker:8443/default?controller={quote(controller, safe='')}"
+        )
+    assert "s3cret" not in str(error.value)
 
 
 def test_database_defaults_to_default() -> None:
@@ -473,7 +491,7 @@ def test_complete_result_with_false_flags_is_returned() -> None:
         numGroupsWarningLimitReached=True,
     )
     cluster.queue(body)
-    db.execute("SELECT n FROM t")
+    assert db.execute("SELECT n FROM t")["n"].tolist() == [1]
 
 
 @pytest.mark.parametrize("code", [240, 250, 400])
@@ -811,6 +829,45 @@ def test_table_without_a_schema_is_dropped_from_tables_and_columns() -> None:
     cluster.schemas["trips"] = _trips_schema()
     assert db.get_tables()["table_name"].tolist() == ["trips"]
     assert set(db.get_columns()["table_name"]) == {"trips"}
+
+
+def test_table_with_a_forbidden_schema_is_dropped() -> None:
+    """Pinot authorizes each schema on its own; one denial keeps the rest."""
+    db, cluster = _database()
+    cluster.tables = ["trips", "secret"]
+    cluster.schemas["trips"] = _trips_schema()
+    cluster.schema_statuses["secret"] = 403
+    assert db.get_tables()["table_name"].tolist() == ["trips"]
+
+
+def test_schema_with_no_named_fields_is_dropped() -> None:
+    db, cluster = _database()
+    cluster.tables = ["trips", "empty"]
+    cluster.schemas["trips"] = _trips_schema()
+    cluster.schemas["empty"] = {}
+    assert db.get_tables()["table_name"].tolist() == ["trips"]
+    assert set(db.get_columns()["table_name"]) == {"trips"}
+
+
+def test_listing_failure_is_still_fatal() -> None:
+    db, cluster = _database()
+    cluster.controller_status = 403
+    with pytest.raises(PinotError, match="HTTP 403"):
+        db.get_tables()
+
+
+def test_controller_redirect_is_rejected() -> None:
+    db, cluster = _database()
+    cluster.controller_status = 302
+    with pytest.raises(PinotError, match="HTTP 302"):
+        db.get_tables()
+
+
+def test_broker_redirect_with_a_json_body_is_rejected() -> None:
+    db, cluster = _database()
+    cluster.queue({}, status=302)
+    with pytest.raises(PinotError, match="HTTP 302"):
+        db.execute("SELECT 1")
 
 
 def test_no_describable_table_raises_rather_than_ingesting_nothing() -> None:

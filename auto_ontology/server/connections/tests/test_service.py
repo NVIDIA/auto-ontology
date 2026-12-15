@@ -509,6 +509,26 @@ def test_update_connection_refuses_a_fabric_record_missing_a_required_field() ->
     write_secret.assert_not_called()
 
 
+def test_create_connection_refuses_a_pinot_record_the_factory_rejects() -> None:
+    connection = {
+        "type": "pinot",
+        "host": "broker.example.com",
+        "port": "65536",
+        "database": "default",
+    }
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+    ):
+        with pytest.raises(ValueError, match="port"):
+            service.create_connection(connection=connection)
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
 def test_update_connection_accepts_a_fabric_record_with_its_stored_secret() -> None:
     """A blank secret means "unchanged", so the stored one satisfies the check."""
     with (

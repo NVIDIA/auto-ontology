@@ -253,12 +253,17 @@ def _controller_url(raw: str | None, broker_host: str, http_scheme: str) -> str:
     if not has_scheme:
         value = f"{http_scheme}://{value}"
     parsed = urlparse(value)
+    # The messages leave the value out: it reaches the connection-test API and
+    # the logs, and a pasted URL may carry credentials.
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError(f"Invalid Pinot controller URL: {raw!r}")
-    if parsed.path or parsed.query:
+        raise ValueError("Invalid Pinot controller URL")
+    if parsed.username is not None or parsed.password is not None:
         raise ValueError(
-            f"Pinot controller URL must be a host and port only, got {raw!r}"
+            "Pinot controller URL must not contain credentials; "
+            "use the password or token field"
         )
+    if parsed.path or parsed.query:
+        raise ValueError("Pinot controller URL must be a host and port only")
     port = parsed.port
     if port is None:
         if has_scheme:
@@ -538,7 +543,7 @@ class PinotDatabase(SQLDatabase):
                 )
             raise PinotError(message)
 
-        if response.status_code >= 400 or not isinstance(body, dict):
+        if not response.is_success or not isinstance(body, dict):
             detail = (response.text or "").strip()[:500] or response.reason_phrase
             raise PinotError(
                 f"Pinot broker request failed (HTTP {response.status_code}): {detail}"
@@ -558,11 +563,13 @@ class PinotDatabase(SQLDatabase):
             )
         return body
 
-    def _get_controller(self, path: str) -> Any:
+    def _get_controller(
+        self, path: str, absent: frozenset[int] = frozenset({404})
+    ) -> Any:
         """GET *path* from the controller and return the decoded JSON.
 
         Returns:
-            The decoded body, or ``None`` for a 404.
+            The decoded body, or ``None`` for a status in *absent*.
         """
         client = self._ensure_client()
         controller_url = self._settings["controller_url"]
@@ -583,9 +590,9 @@ class PinotDatabase(SQLDatabase):
                 f"Could not connect to Pinot controller at {controller_url}: "
                 f"{error!r}{hint}"
             ) from error
-        if response.status_code == 404:
+        if response.status_code in absent:
             return None
-        if response.status_code >= 400:
+        if not response.is_success:
             detail = (response.text or "").strip()[:500] or response.reason_phrase
             raise PinotError(
                 f"Pinot controller request {path} failed "
@@ -737,10 +744,17 @@ class PinotDatabase(SQLDatabase):
             names = self._table_names()
             described = []
             for table in names:
-                schema = self._get_controller(f"/tables/{quote(table, safe='')}/schema")
-                if not isinstance(schema, dict):
+                # Pinot authorizes each table's schema on its own, so a 403
+                # here hides one table rather than failing the whole pass.
+                schema = self._get_controller(
+                    f"/tables/{quote(table, safe='')}/schema",
+                    absent=frozenset({403, 404}),
+                )
+                if not isinstance(schema, dict) or not any(
+                    field.get("name") for field in _field_specs(schema)
+                ):
                     logger.warning(
-                        "Pinot table %s.%s has no schema; skipping it",
+                        "Pinot table %s.%s has no readable schema; skipping it",
                         self._database_name,
                         table,
                     )
