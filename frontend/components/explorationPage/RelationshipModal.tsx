@@ -119,10 +119,46 @@ const COLUMNS: TableColumn<ExplorationLinkPathHopDto>[] = [
 // Each hop node is drawn as in the graph: its AO object colour as the ring, and the same colour
 // at 20% as the fill.
 const NODE_RING: Record<string, string> = {
-	term: 'border-obj-term bg-obj-term/20',
-	table: 'border-obj-table bg-obj-table/20',
-	column: 'border-obj-column bg-obj-column/20',
-	columnAttribute: 'border-obj-visualization bg-obj-visualization/20',
+	term: 'border-obj-term bg-obj-term/20 text-objv-term',
+	table: 'border-obj-table bg-obj-table/20 text-objv-table',
+	column: 'border-obj-column bg-obj-column/20 text-objv-column',
+	columnAttribute: 'border-obj-visualization bg-obj-visualization/20 text-objv-visualization',
+};
+
+/** One node of the path: its ring and name, linking to its page when it has one. */
+const DiagramNode = ({ node }: { node: ExplorationLinkPathNodeDto }) => {
+	const name = node.name ?? node.id;
+	const href = nodeHref(node);
+	const content = (
+		<>
+			<span
+				className={`flex h-10 w-10 items-center justify-center border-2 ${
+					node.type === 'table' ? 'rounded-lg' : 'rounded-full'
+				} ${NODE_RING[node.type] ?? 'border-divider bg-surface-default text-body'}`}
+			>
+				<Icon
+					name={NODE_ICON[node.type] ?? IconName.Connection}
+					className="h-6 w-6"
+					aria-label={NODE_LABEL[node.type] ?? node.type}
+				/>
+			</span>
+			<span className="w-full truncate text-center text-xs text-body">{name}</span>
+		</>
+	);
+	const className = 'flex w-24 flex-col items-center gap-1 rounded-lg';
+	return href == null ? (
+		<div className={className}>{content}</div>
+	) : (
+		<Hint text={`Go to ${name}`}>
+			<NextLink
+				href={href}
+				className={`${className} transition-opacity hover:opacity-80`}
+				aria-label={`Go to ${name}`}
+			>
+				{content}
+			</NextLink>
+		</Hint>
+	);
 };
 
 /** The chain of nodes and relationships behind the line, drawn as a small graph. */
@@ -136,22 +172,7 @@ const RelationshipDiagram = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) =>
 			<ol className="mx-auto flex w-max min-w-full items-start justify-center">
 				{nodes.map((node, index) => (
 					<li key={`${node.id}:${index}`} className="flex items-start">
-						<div className="flex w-24 flex-col items-center gap-1">
-							<span
-								className={`flex h-10 w-10 items-center justify-center border-2 text-body ${
-									node.type === 'table' ? 'rounded-lg' : 'rounded-full'
-								} ${NODE_RING[node.type] ?? 'border-divider bg-surface-default'}`}
-							>
-								<Icon
-									name={NODE_ICON[node.type] ?? IconName.Connection}
-									className="h-6 w-6"
-									aria-label={NODE_LABEL[node.type] ?? node.type}
-								/>
-							</span>
-							<span className="w-full truncate text-center text-xs text-body">
-								{node.name ?? node.id}
-							</span>
-						</div>
+						<DiagramNode node={node} />
 						{index < hops.length && (
 							<div className="flex w-32 flex-col items-center pt-1">
 								<span className="max-w-full truncate px-1 text-[11px] leading-4 text-secondary">
