@@ -974,6 +974,12 @@ export const GraphCanvas = ({
 				itemSizesReference: 'screen',
 				minCameraRatio: MIN_CAMERA_RATIO,
 				maxCameraRatio: 5,
+				// Sigma zooms by a fixed step per wheel tick, and only skips ticks closer than a
+				// fifth of `zoomDuration`. Its defaults (1.7x, 250ms) jump a long way on one flick
+				// of the wheel or a trackpad swipe: a smaller step, spread over a longer glide,
+				// makes the scroll gentle and spaces the steps further apart.
+				zoomingRatio: 1.15,
+				zoomDuration: 400,
 				// The container can briefly report a zero size during layer
 				// switches/route transitions before the surrounding flex layout
 				// settles; falling back to a 1px size for that one frame avoids a
