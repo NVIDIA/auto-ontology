@@ -4,13 +4,13 @@
 
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
 import NextLink from 'next/link';
 
 import { Button } from '@/common/Button';
 import { Hint } from '@/common/Hint';
 import { EmptyState } from '@/common/EmptyState';
 import { Icon, IconName } from '@/common/icons';
+import { Modal } from '@/common/modal';
 import { Table } from '@/common/Table';
 import { Text } from '@/common/Text';
 import { Size, ButtonTheme } from '@/enums/button';
@@ -246,78 +246,37 @@ export const RelationshipModal = ({
 	onRetry,
 	onClose,
 }: RelationshipModalProps) => {
-	const [collapsed, setCollapsed] = useState(false);
 	const hops = entity?.connectionHops;
 	const types = entity?.relationshipTypes ?? [];
 
-	// A docked card, not a modal: the graph stays live behind it, spotlighting the two terms and the
-	// line, like the "Showing info on this …" window of a node.
-	const cardRef = useRef<HTMLElement>(null);
-	useEffect(() => {
-		if (entity == null) return;
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === 'Escape') onClose();
-		};
-		// It stays until its X or a press anywhere outside it.
-		const onPointerDown = (event: PointerEvent) => {
-			const card = cardRef.current;
-			if (card != null && event.target instanceof Node && card.contains(event.target)) return;
-			onClose();
-		};
-		window.addEventListener('keydown', onKeyDown);
-		document.addEventListener('pointerdown', onPointerDown);
-		return () => {
-			window.removeEventListener('keydown', onKeyDown);
-			document.removeEventListener('pointerdown', onPointerDown);
-		};
-	}, [entity, onClose]);
-
-	if (entity == null) return null;
-
 	return (
-		<section
-			ref={cardRef}
-			aria-label="Relationship"
-			className="absolute bottom-4 left-4 z-20 flex w-[720px] max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-lg bg-surface-default shadow-menu dark:bg-surface-system"
+		<Modal
+			open={entity != null}
+			onClose={onClose}
+			dismissible
+			ariaLabel="Relationship"
+			className="w-full max-w-[1100px] overflow-hidden rounded-lg! outline-none! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
 		>
-			<header className="flex items-center justify-between bg-surface-header py-1 pl-3 pr-2">
-				<p className="text-xs font-semibold text-body">Showing info on this Relationship</p>
-				<div className="flex items-center">
-					<Button
-						theme={ButtonTheme.IconNeutral}
-						size={Size.SMALL}
-						iconOnly
-						type="button"
-						onClick={() => setCollapsed((value) => !value)}
-						aria-label={collapsed ? 'Expand details' : 'Collapse details'}
-						aria-expanded={!collapsed}
-					>
-						<Icon
-							name={collapsed ? IconName.ExpandDiagonal : IconName.CollapseDiagonal}
-							className="h-6 w-6"
-						/>
-					</Button>
-					<Button
-						theme={ButtonTheme.IconNeutral}
-						size={Size.SMALL}
-						iconOnly
-						type="button"
-						onClick={onClose}
-						aria-label="Close relationship"
-					>
-						<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
-					</Button>
+			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
+				<div className="flex min-w-0 items-center gap-2">
+					<Icon name={IconName.Connection} className="h-6 w-6 shrink-0 text-body" />
+					<h2 className="truncate text-sm font-semibold text-heading">
+						Relationship - {entity?.connectionSource?.name} ↔{' '}
+						{entity?.connectionTarget?.name}
+					</h2>
 				</div>
+				<Button
+					theme={ButtonTheme.Icon}
+					size={Size.SMALL}
+					iconOnly
+					type="button"
+					onClick={onClose}
+					aria-label="Close relationship"
+				>
+					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
+				</Button>
 			</header>
-			<div className="flex items-center gap-1 px-3 py-2 text-body">
-				<Icon name={IconName.Connection} className="h-6 w-6 shrink-0" aria-hidden />
-				<h2 className="truncate text-sm font-semibold">
-					{entity.connectionSource?.name} ↔ {entity.connectionTarget?.name}
-				</h2>
-			</div>
-			<div
-				className={`${collapsed ? 'hidden' : 'flex'} max-h-[40dvh] flex-col gap-3 overflow-y-auto bg-surface-system p-3`}
-			>
+			<div className="flex max-h-[70dvh] flex-col gap-3 overflow-y-auto bg-surface-system p-4">
 				{hops != null && hops.length > 0 && <RelationshipDiagram hops={hops} />}
 				{types.length > 0 && (
 					<section className="flex flex-wrap items-center gap-2 rounded-lg border border-divider bg-surface-default p-3">
@@ -365,6 +324,6 @@ export const RelationshipModal = ({
 					/>
 				)}
 			</div>
-		</section>
+		</Modal>
 	);
 };
