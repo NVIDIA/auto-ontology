@@ -26,6 +26,8 @@ import { Modal } from './Modal';
 type RelationshipsModalProps = {
 	node: ExplorationNode | null;
 	onClose: () => void;
+	/** A press outside the docked pop-up, when that should do more than close it. */
+	onOutsidePress?: () => void;
 	onFocus: (nodeId: string) => void;
 	focusableNodeIds: ReadonlySet<string>;
 };
@@ -51,6 +53,7 @@ const nodeHref = (row: ExplorationNode): string | null => {
 export const RelationshipsModal = ({
 	node,
 	onClose,
+	onOutsidePress,
 	onFocus,
 	focusableNodeIds,
 }: RelationshipsModalProps) => {
@@ -204,6 +207,7 @@ export const RelationshipsModal = ({
 			docked
 			open={node != null}
 			onClose={onClose}
+			onOutsidePress={onOutsidePress}
 			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
 		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
