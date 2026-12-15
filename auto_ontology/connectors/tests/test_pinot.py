@@ -281,6 +281,24 @@ def test_factory_rejects_credentials_in_the_controller_url(controller: str) -> N
     assert "s3cret" not in str(error.value)
 
 
+@pytest.mark.parametrize("value", [False, "false", "0", "no"])
+def test_factory_turns_multistage_off(value: object) -> None:
+    url = build_connection_string(_connection(multistage=value))
+    assert url.endswith("?multistage=false")
+    assert _parse_connection_string(url)["multistage"] is False
+
+
+@pytest.mark.parametrize("value", [None, True, "true"])
+def test_factory_leaves_multistage_on_by_default(value: object) -> None:
+    url = build_connection_string(_connection(multistage=value))
+    assert "multistage" not in url
+
+
+def test_factory_rejects_a_non_boolean_multistage() -> None:
+    with pytest.raises(ValueError, match="multistage must be a boolean"):
+        build_connection_string(_connection(multistage="maybe"))
+
+
 def test_database_defaults_to_default() -> None:
     assert _parse_connection_string("pinot://broker")["database"] == "default"
 
@@ -951,6 +969,33 @@ def test_no_describable_table_raises_rather_than_ingesting_nothing() -> None:
     cluster.tables = ["orphan"]
     with pytest.raises(PinotError, match="schema for none"):
         db.get_tables()
+
+
+def test_close_drops_cached_schemas() -> None:
+    db, cluster = _database()
+    cluster.tables = ["trips"]
+    cluster.schemas["trips"] = _trips_schema()
+    db.get_tables()
+    db.close()
+    db._client = httpx.Client(transport=httpx.MockTransport(cluster.handle))
+    cluster.tables = ["trips", "rides"]
+    cluster.schemas["rides"] = _trips_schema()
+    assert db.get_tables()["table_name"].tolist() == ["rides", "trips"]
+
+
+def test_queries_do_not_wait_for_introspection() -> None:
+    """Introspection holds its lock across controller calls; a query must not."""
+    import threading
+
+    db, cluster = _database()
+    finished = threading.Event()
+    with db._lock:
+        worker = threading.Thread(
+            target=lambda: (db.execute("SELECT 1"), finished.set())
+        )
+        worker.start()
+        assert finished.wait(5), "execute() blocked on the introspection lock"
+    worker.join()
 
 
 def test_introspection_lists_and_describes_once() -> None:

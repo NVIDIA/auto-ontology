@@ -66,6 +66,7 @@ export type ConnectionFieldKey =
 	| 'tenant_id'
 	| 'token_auth'
 	| 'include_query_history'
+	| 'multistage'
 	| 'table_allow_regex'
 	| 'table_deny_regex';
 
@@ -413,7 +414,6 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			placeholder: 'default',
 			defaultValue: 'default',
 			hint: 'The Pinot database to ingest. Clusters without logical databases (before Pinot 1.1) keep every table in default.',
-			optional: true,
 		},
 		{
 			key: 'http_scheme',
@@ -421,6 +421,14 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			placeholder: 'http',
 			optional: true,
 			hint: 'Leave empty for https when a password or token is set, or on ports 443 and 8443; http otherwise.',
+		},
+		{
+			key: 'multistage',
+			label: 'Multi-Stage Engine',
+			defaultValue: 'true',
+			optional: true,
+			boolean: true,
+			hint: 'Runs queries on the multi-stage engine, which supports joins. Turn off for a cluster that does not run it.',
 		},
 	],
 	[ConnectionType.FABRIC]: [

@@ -124,8 +124,8 @@ password entered with no user is sent as a bearer token. As with Trino, a
 connection with credentials uses https unless it sets `http_scheme=http`, and
 an `http://` controller is refused without that setting, because the
 controller receives the same credentials as the broker. Queries run on the
-multi-stage engine, which supports joins; add `multistage=false` for a cluster
-that does not run it. Upsert and dedup tables report their
+multi-stage engine, which supports joins; add `multistage=false`, or turn off
+Multi-Stage Engine in the UI, for a cluster that does not run it. Upsert and dedup tables report their
 `primaryKeyColumns` as primary keys. Pinot has no foreign keys, views or
 query history. Nullability is read only from schemas that enable column-based
 null handling, and is unknown otherwise. A query the broker answers with any

@@ -430,7 +430,11 @@ class PinotDatabase(SQLDatabase):
     def __init__(self, connection_string: str) -> None:
         self._settings = _parse_connection_string(connection_string)
         self._database_name = str(self._settings["database"])
+        # Two locks: introspection holds ``_lock`` across many controller
+        # calls, and queries on other threads must not wait for it just to
+        # reach the client.
         self._lock = threading.RLock()
+        self._client_lock = threading.Lock()
         self._client: httpx.Client | None = None
         self._introspection: list[tuple[str, dict[str, Any]]] | None = None
 
@@ -445,7 +449,7 @@ class PinotDatabase(SQLDatabase):
         holds a connection pool per host. ``httpx.Client`` is thread-safe, so
         only creating it needs the lock.
         """
-        with self._lock:
+        with self._client_lock:
             if self._client is None:
                 headers: dict[str, str] = {}
                 # Sent only for a named database: a cluster older than Pinot 1.1
@@ -876,10 +880,14 @@ class PinotDatabase(SQLDatabase):
             )
 
     def close(self) -> None:
-        with self._lock:
+        with self._client_lock:
             if self._client is not None:
                 try:
                     self._client.close()
                 except Exception:
                     logger.debug("Failed to close Pinot client", exc_info=True)
                 self._client = None
+        # As Kyuubi does: a connector used again after close reads fresh
+        # schemas instead of the ones cached before it.
+        with self._lock:
+            self._introspection = None

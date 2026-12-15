@@ -377,9 +377,8 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         # host on port 9000 in the connector when unset.
         controller = str(connection.get("controller") or "").strip().rstrip("/")
         if controller:
-            # Checked here as well as in the connector, since create and update
-            # only build the string: credentials pasted into the URL would
-            # otherwise be saved with the settings.
+            # The connector refuses this too; checking here gives the form a
+            # plain message before any other setting is looked at.
             authority = controller.split("://", 1)[-1].split("/", 1)[0]
             if "@" in authority:
                 raise ValueError(
@@ -398,6 +397,16 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         http_scheme = explicit_scheme or scheme_from_host
         if http_scheme:
             params.append(f"http_scheme={_enc(http_scheme)}")
+        # A real bool from the form; string forms from a hand-edited connection.
+        # Only "off" is written, since the connector defaults to on.
+        multistage = connection.get("multistage")
+        if multistage is not None and not isinstance(multistage, bool):
+            flag = str(multistage).strip().lower()
+            if flag not in ("1", "true", "yes", "0", "false", "no"):
+                raise ValueError("Pinot multistage must be a boolean")
+            multistage = flag in ("1", "true", "yes")
+        if multistage is False:
+            params.append("multistage=false")
 
         url = f"pinot://{credentials}{host}:{port}/{_enc(database)}"
         if params:
