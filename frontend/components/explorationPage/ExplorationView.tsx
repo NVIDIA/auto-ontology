@@ -2202,6 +2202,32 @@ export const ExplorationView = () => {
 	// rebuilt — its own pending-cancel guard would find this leftover
 	// entry and bail without grafting anything, even though nothing is
 	// actually pending anymore.
+	// A press outside the Related Terms pop-up closes only the pop-up. The canvas click that follows
+	// such a press would also deselect the node (closing its info card), so that one click is skipped.
+	const popupPressAtRef = useRef(0);
+	const relationshipsOpen = relationshipsNodeId != null;
+	useEffect(() => {
+		if (!relationshipsOpen) return;
+		const notePress = (event: PointerEvent) => {
+			if (
+				event.target instanceof Element &&
+				event.target.closest('[role="dialog"]') != null
+			) {
+				return;
+			}
+			popupPressAtRef.current = performance.now();
+		};
+		document.addEventListener('pointerdown', notePress, true);
+		return () => document.removeEventListener('pointerdown', notePress, true);
+	}, [relationshipsOpen]);
+	const handleStageSelect = useCallback(
+		(nodeId: string | null) => {
+			if (nodeId == null && performance.now() - popupPressAtRef.current < 600) return;
+			handleSelectNode(nodeId);
+		},
+		[handleSelectNode],
+	);
+
 	const clearGraphInteraction = useCallback(() => {
 		setActiveNodeId(null);
 		setHoveredNodePosition(null);
@@ -2667,7 +2693,7 @@ export const ExplorationView = () => {
 					visibleDataIds={matchingDataIds}
 					showDetails={showDetails}
 					showEdges={showEdges}
-					onSelectNode={handleSelectNode}
+					onSelectNode={handleStageSelect}
 					onSelectEdge={handleSelectEdge}
 					onClickNode={handleSelectNode}
 					onDoubleClickNode={handleDoubleClickNode}
