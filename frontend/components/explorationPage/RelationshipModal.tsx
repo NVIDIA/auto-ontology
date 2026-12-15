@@ -165,8 +165,9 @@ const DiagramNode = ({
 				<span
 					className={`flex h-full w-full items-center justify-center border-2 ${shape} ${
 						href == null
-							? 'border-divider bg-divider text-secondary'
-							: (NODE_TINT[node.type] ?? 'border-divider bg-divider text-body')
+							? 'border-surface-header bg-surface-header text-divider-strong'
+							: (NODE_TINT[node.type] ??
+								'border-surface-header bg-surface-header text-divider-strong')
 					}`}
 				>
 					<Icon
@@ -216,7 +217,7 @@ const RelationshipDiagram = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) =>
 								<span className="max-w-full truncate px-1 text-[11px] leading-4 text-secondary">
 									{hops[index].relationship}
 								</span>
-								<span className="h-px w-full bg-action" aria-hidden />
+								<span className="h-px w-full bg-divider" aria-hidden />
 							</div>
 						)}
 					</li>
