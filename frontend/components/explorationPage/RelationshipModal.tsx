@@ -164,7 +164,9 @@ const DiagramNode = ({
 			>
 				<span
 					className={`flex h-full w-full items-center justify-center border-2 ${shape} ${
-						NODE_TINT[node.type] ?? 'border-divider bg-surface-system text-body'
+						href == null
+							? 'border-divider bg-divider text-secondary'
+							: (NODE_TINT[node.type] ?? 'border-divider bg-divider text-body')
 					}`}
 				>
 					<Icon
@@ -174,7 +176,11 @@ const DiagramNode = ({
 					/>
 				</span>
 			</span>
-			<span className="w-full truncate text-center text-xs text-body">{name}</span>
+			<span
+				className={`w-full truncate text-center text-xs ${href == null ? 'text-secondary' : 'text-body'}`}
+			>
+				{name}
+			</span>
 		</>
 	);
 	const className = 'group/node flex w-24 flex-col items-center gap-1 rounded-lg';
