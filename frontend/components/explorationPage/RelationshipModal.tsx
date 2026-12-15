@@ -159,9 +159,7 @@ const DiagramNode = ({
 		<>
 			<span
 				className={`flex h-9 w-9 items-center justify-center overflow-hidden bg-surface-default transition-colors ${shape} ${
-					href == null
-						? ''
-						: 'shadow-menu group-hover/node:bg-action-light-hover group-hover/node:shadow-md'
+					href == null ? '' : 'shadow-menu group-hover/node:shadow-md'
 				}`}
 			>
 				<span
