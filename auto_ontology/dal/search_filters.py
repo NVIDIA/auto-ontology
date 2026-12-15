@@ -309,6 +309,8 @@ def _attribute_owner(n: SearchNarrowing) -> ColumnElement[bool]:
             )
         )
         .where(s.column_attribute__term.c.attribute_id == s.column_attribute.c.id)
+        .order_by(s.term.c.id)
+        .limit(1)
         .correlate(s.column_attribute)
         .scalar_subquery()
     )

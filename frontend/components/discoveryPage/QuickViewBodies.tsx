@@ -303,19 +303,31 @@ export const AnalysisBody = ({ item }: { item: GlobalSearchItem }) => {
 				const row = res.data?.find((candidate) => candidate.id === item.id);
 				return row == null
 					? null
-					: { code: row.pql, owner_id: row.owner_id, created: row.created };
+					: {
+							code: row.pql,
+							owner_id: row.owner_id,
+							created_by: row.created_by,
+							created: row.created,
+						};
 			}
 			const res = await analyses.list({ query, limit: 50 });
 			const row = res.data?.find((candidate) => candidate.id === item.id);
 			return row == null
 				? null
-				: { code: row.sql, owner_id: row.owner_id, created: row.created };
+				: {
+						code: row.sql,
+						owner_id: row.owner_id,
+						created_by: row.created_by,
+						created: row.created,
+					};
 		},
 		staleTime: STALE,
 	});
-	const owner = findOwner(owners.data ?? [], analysis.data?.owner_id);
+	const creatorUser = findOwner(owners.data ?? [], analysis.data?.created_by);
 	const creator =
-		owner == null ? null : { id: owner.id, name: owner.name, email: '', image: owner.image };
+		creatorUser == null
+			? null
+			: { id: creatorUser.id, name: creatorUser.name, email: '', image: creatorUser.image };
 	return (
 		<>
 			<DescriptionCard text={item.description} />

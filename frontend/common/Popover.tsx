@@ -302,24 +302,29 @@ export const Popover = ({
 			const roomRight = window.innerWidth - box.right - GAP - EDGE_MARGIN;
 			const roomLeft = box.left - GAP - EDGE_MARGIN;
 			const preferRight = box.left + box.width / 2 < window.innerWidth / 2;
+			// A panel taller than the window takes the whole height and scrolls, so its lower
+			// rows stay reachable when it sits beside the anchor.
+			const limit = window.innerHeight - 2 * EDGE_MARGIN;
+			const natural = Math.max(height, panel.scrollHeight);
+			const fit: Pick<PanelPosition, 'maxHeight' | 'overflowY'> =
+				natural > limit ? { maxHeight: limit, overflowY: 'auto' } : {};
 			const top = Math.max(
 				EDGE_MARGIN,
-				Math.min(box.top, window.innerHeight - EDGE_MARGIN - height),
+				Math.min(box.top, window.innerHeight - EDGE_MARGIN - Math.min(natural, limit)),
 			);
 			let next: PanelPosition;
 			if (preferRight ? roomRight >= width : roomLeft >= width) {
 				next = preferRight
-					? { top, left: box.right + GAP }
-					: { top, right: window.innerWidth - box.left + GAP };
+					? { top, left: box.right + GAP, ...fit }
+					: { top, right: window.innerWidth - box.left + GAP, ...fit };
 			} else if (preferRight ? roomLeft >= width : roomRight >= width) {
 				next = preferRight
-					? { top, right: window.innerWidth - box.left + GAP }
-					: { top, left: box.right + GAP };
+					? { top, right: window.innerWidth - box.left + GAP, ...fit }
+					: { top, left: box.right + GAP, ...fit };
 			} else {
 				// Neither side fits: below the anchor, else above it. When the panel is taller than
 				// either gap it takes the larger one and scrolls. With no usable gap at all it is
 				// pinned inside the window and may cover the anchor, which cannot be avoided.
-				const natural = Math.max(height, panel.scrollHeight);
 				const below = window.innerHeight - EDGE_MARGIN - (box.bottom + GAP);
 				const above = box.top - GAP - EDGE_MARGIN;
 				const right = window.innerWidth - trigger.right;

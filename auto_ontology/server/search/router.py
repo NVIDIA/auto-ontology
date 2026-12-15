@@ -71,8 +71,8 @@ class GlobalSearchFilters(BaseModel):
     ``tags`` holds tag ids, and may hold ``UNTAGGED_FILTER_VALUE`` beside them
     for the objects carrying no tag at all. Any one of the entries is enough
     for a hit, so ticking two tags widens the selection within the narrowing.
-    Only five kinds can carry a tag, so a search narrowed to a tag returns no
-    Database, Schema or analysis -- they come back only when the untagged
+    Only six kinds can carry a tag, so a search narrowed to a tag returns no
+    Database or analysis -- they come back only when the untagged
     sentinel is present, since a kind that cannot be tagged is untagged.
 
     ``data`` holds database ids and schema ids together, and narrows to what
@@ -167,8 +167,9 @@ def post_global_search(payload: GlobalSearchRequest) -> dict:
 
     Needs at least two characters after trimming, or none at all: an empty term
     matches every object and is narrowed by the filters alone. ``contains`` is
-    the only match option. Results are capped at 200 and ranked so names that contain
-    every token sort first, then Terms an alias matched.
+    the only match option. Relevance decides which rows make the 200-row cap (names that
+    contain every token first, then Terms an alias matched); the page itself
+    comes back A to Z by name.
 
     ``filters.synonyms`` turns that alias matching off, which drops the Terms
     reached only by one and empties the ``synonyms`` reported on every hit --

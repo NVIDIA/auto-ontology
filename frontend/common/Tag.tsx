@@ -88,7 +88,14 @@ export const Tag = ({
 		<>
 			<Text text={label} />
 			{ruled ? (
-				<Icon name={IconName.Lightning} className="-mr-1 h-5 w-5 shrink-0" aria-hidden />
+				<>
+					<Icon
+						name={IconName.Lightning}
+						className="-mr-1 h-5 w-5 shrink-0"
+						aria-hidden
+					/>
+					<span className="sr-only">Has an associated rule</span>
+				</>
 			) : null}
 		</>
 	);

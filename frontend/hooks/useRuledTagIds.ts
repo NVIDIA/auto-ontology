@@ -18,10 +18,16 @@ import { useRulesChanged } from '@/hooks/useRulesChanged';
 
 let cache: Set<string> | null = null;
 let inflight: Promise<Set<string>> | null = null;
+// A refresh asked for while a read is under way: that read may predate the change.
+let stale = false;
 const subscribers = new Set<(ids: Set<string>) => void>();
 
 const load = (): Promise<Set<string>> => {
-	inflight ??= (async () => {
+	if (inflight != null) {
+		stale = true;
+		return inflight;
+	}
+	inflight = (async () => {
 		const ids = new Set<string>();
 		// No limit: the route then returns every rule.
 		const page = await rulesApi.getAll();
@@ -36,6 +42,10 @@ const load = (): Promise<Set<string>> => {
 		.catch(() => cache ?? new Set<string>())
 		.finally(() => {
 			inflight = null;
+			if (stale) {
+				stale = false;
+				void load();
+			}
 		});
 	return inflight;
 };

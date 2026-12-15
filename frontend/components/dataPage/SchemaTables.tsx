@@ -673,7 +673,13 @@ export const SchemaTables = ({
 											table={table}
 											owners={owners}
 											// Leaving the page would lose the edits that have not been saved.
-											blockNavigation={editing && dirtyIds.length > 0}
+											blockNavigation={
+												editing &&
+												(dirtyIds.length > 0 ||
+													schemaTagsDraft != null ||
+													creatingTags > 0 ||
+													saving)
+											}
 										/>
 									),
 								)}

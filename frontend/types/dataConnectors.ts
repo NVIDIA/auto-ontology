@@ -121,6 +121,8 @@ export type SchemaEditCardProps = {
 	onChange: (patch: SchemaEdit) => void;
 	/** True while a save is pending, so a change cannot slip in behind it. */
 	disabled: boolean;
+	/** Told when a new tag starts or finishes being created, so Save can wait for it. */
+	onCreatingTag?: (creating: boolean) => void;
 };
 
 /** The list layout: one row per schema, same fields as the card. */

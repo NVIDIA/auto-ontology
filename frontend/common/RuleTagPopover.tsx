@@ -395,7 +395,12 @@ export const RuleTagPopover = ({
 	disabledReason !== undefined ? (
 		<Hint text={disabledReason}>
 			{/* A disabled button swallows pointer events, so the tooltip hangs off this wrapper. */}
-			<span className="inline-flex shrink-0">
+			<span
+				tabIndex={0}
+				role="group"
+				aria-label={`Create a Ruled Tag (unavailable): ${disabledReason}`}
+				className="inline-flex shrink-0 rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--color-action)]"
+			>
 				<Button
 					theme={ButtonTheme.Primary}
 					size={Size.REGULAR}

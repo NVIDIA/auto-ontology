@@ -107,84 +107,33 @@ export const SEARCH_TYPE_TAB_ORDER: SearchObjectType[] = [
 ];
 
 /**
- * The AO "System Tags - Textual" colours of each kind of hit (✓System Tags page,
+ * The AO "System Tags - Textual" classes of each kind of hit (✓System Tags page,
  * Tags - Light and Tags - Dark): the type's Object BG colour at 20% as the fill,
  * and its Object Visual colour as the text.
  *
- * Literal hex rather than classes because the colours are not static class
- * names; they are handed to the tag as CSS variables. A kind with no tag of its
- * own borrows the nearest one the design has, as the Exploration legend does:
+ * Whole literal class strings, so Tailwind finds each one. A kind with no tag of
+ * its own borrows the nearest one the design has, as the Exploration legend does:
  * a SQL attribute wears Metric's, and both analyses wear Analysis's.
  */
-export type SearchTypeTagColors = {
-	fill: string;
-	text: string;
-	fillDark: string;
-	textDark: string;
-};
-
-const ANALYSIS_TAG: SearchTypeTagColors = {
-	fill: '#bb3bdc33',
-	text: '#a123c1',
-	fillDark: '#b160e833',
-	textDark: '#c284ed',
-};
-
-export const SEARCH_TYPE_TAG_COLORS: Record<SearchObjectType, SearchTypeTagColors> = {
-	[SearchObjectType.Term]: {
-		fill: '#47bac533',
-		text: '#27737a',
-		fillDark: '#5ec4dc33',
-		textDark: '#5ec4dc',
-	},
-	[SearchObjectType.Attribute]: {
-		fill: '#21843d33',
-		text: '#1d7335',
-		fillDark: '#3ca35933',
-		textDark: '#43b663',
-	},
-	[SearchObjectType.SqlAttribute]: {
-		fill: '#f3c65b33',
-		text: '#845e03',
-		fillDark: '#4c4432',
-		textDark: '#f5ca63',
-	},
-	[SearchObjectType.Analysis]: ANALYSIS_TAG,
-	[SearchObjectType.PqlAnalysis]: ANALYSIS_TAG,
-	[SearchObjectType.Db]: {
-		fill: '#2da9d733',
-		text: '#1c7292',
-		fillDark: '#47bce833',
-		textDark: '#47bce8',
-	},
-	[SearchObjectType.Schema]: {
-		fill: '#7cd49f33',
-		text: '#287b49',
-		fillDark: '#90dec433',
-		textDark: '#90dec4',
-	},
-	[SearchObjectType.Table]: {
-		fill: '#f19f7a33',
-		text: '#b94714',
-		fillDark: '#f4aa9033',
-		textDark: '#f4aa90',
-	},
-	[SearchObjectType.View]: {
-		fill: '#7ac29733',
-		text: '#377750',
-		fillDark: '#70c1d733',
-		textDark: '#70c1d7',
-	},
-	[SearchObjectType.Column]: {
-		fill: '#da308b33',
-		text: '#b62171',
-		fillDark: '#e34ba033',
-		textDark: '#ea77b7',
-	},
-	[SearchObjectType.Tag]: {
-		fill: '#a7cb7733',
-		text: '#58762d',
-		fillDark: '#b6d48b33',
-		textDark: '#b6d48b',
-	},
+export const SEARCH_TYPE_TAG_CLASS: Record<SearchObjectType, string> = {
+	[SearchObjectType.Term]:
+		'bg-[#47bac533] text-[#27737a] dark:bg-[#5ec4dc33] dark:text-[#5ec4dc]',
+	[SearchObjectType.Attribute]:
+		'bg-[#21843d33] text-[#1d7335] dark:bg-[#3ca35933] dark:text-[#43b663]',
+	[SearchObjectType.SqlAttribute]:
+		'bg-[#f3c65b33] text-[#845e03] dark:bg-[#4c4432] dark:text-[#f5ca63]',
+	[SearchObjectType.Analysis]:
+		'bg-[#bb3bdc33] text-[#a123c1] dark:bg-[#b160e833] dark:text-[#c284ed]',
+	[SearchObjectType.PqlAnalysis]:
+		'bg-[#bb3bdc33] text-[#a123c1] dark:bg-[#b160e833] dark:text-[#c284ed]',
+	[SearchObjectType.Db]: 'bg-[#2da9d733] text-[#1c7292] dark:bg-[#47bce833] dark:text-[#47bce8]',
+	[SearchObjectType.Schema]:
+		'bg-[#7cd49f33] text-[#287b49] dark:bg-[#90dec433] dark:text-[#90dec4]',
+	[SearchObjectType.Table]:
+		'bg-[#f19f7a33] text-[#b94714] dark:bg-[#f4aa9033] dark:text-[#f4aa90]',
+	[SearchObjectType.View]:
+		'bg-[#7ac29733] text-[#377750] dark:bg-[#70c1d733] dark:text-[#70c1d7]',
+	[SearchObjectType.Column]:
+		'bg-[#da308b33] text-[#b62171] dark:bg-[#e34ba033] dark:text-[#ea77b7]',
+	[SearchObjectType.Tag]: 'bg-[#a7cb7733] text-[#58762d] dark:bg-[#b6d48b33] dark:text-[#b6d48b]',
 };

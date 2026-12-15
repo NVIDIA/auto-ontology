@@ -46,7 +46,7 @@ export const InputsSearch = ({
 	<div
 		className={`group flex h-9 items-center justify-between bg-surface-default transition-colors ${
 			borderless
-				? 'border-b border-[var(--color-menu-divider)] pr-2 pl-4'
+				? 'border-b border-[var(--color-menu-divider)] pr-2 pl-4 focus-within:border-divider-strong'
 				: 'rounded-lg px-1.5 border border-divider focus-within:border-divider-strong'
 		} ${className}`}
 	>

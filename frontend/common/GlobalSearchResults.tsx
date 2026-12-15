@@ -4,7 +4,7 @@
 
 'use client';
 
-import type { CSSProperties, MouseEvent, ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
@@ -12,7 +12,7 @@ import { CertificationBadge } from '@/common/CertificationBadge';
 import {
 	SEARCH_TYPE_ICON,
 	SEARCH_TYPE_LABEL,
-	SEARCH_TYPE_TAG_COLORS,
+	SEARCH_TYPE_TAG_CLASS,
 	searchObjectTypeFromHit,
 } from '@/common/globalSearchMeta';
 import { HeaderIcon } from '@/common/HeaderIcon';
@@ -270,29 +270,14 @@ export const GlobalSearchResultsSkeleton = ({ className = 'p-5' }: { className?:
 	</ul>
 );
 
-/**
- * The AO "System Tags - Textual" tag that names a hit's kind, as `#Term`.
- *
- * Its colours are set as variables on the tag, light and dark, since they are
- * not static class names.
- */
-const TypeTag = ({ kind, label }: { kind: SearchObjectType; label: string }) => {
-	const colors = SEARCH_TYPE_TAG_COLORS[kind];
-	const vars = {
-		'--tag-fill': colors.fill,
-		'--tag-text': colors.text,
-		'--tag-fill-dark': colors.fillDark,
-		'--tag-text-dark': colors.textDark,
-	} as CSSProperties;
-	return (
-		<span
-			className="inline-flex h-6 w-fit max-w-full items-center rounded-lg bg-[var(--tag-fill)] px-2 text-sm font-semibold text-[var(--tag-text)] dark:bg-[var(--tag-fill-dark)] dark:text-[var(--tag-text-dark)]"
-			style={vars}
-		>
-			<span className="truncate">#{label}</span>
-		</span>
-	);
-};
+/** The AO "System Tags - Textual" tag that names a hit's kind, as `#Term`. */
+const TypeTag = ({ kind, label }: { kind: SearchObjectType; label: string }) => (
+	<span
+		className={`inline-flex h-6 w-fit max-w-full items-center rounded-lg px-2 text-sm font-semibold ${SEARCH_TYPE_TAG_CLASS[kind]}`}
+	>
+		<span className="truncate">#{label}</span>
+	</span>
+);
 
 /**
  * Where a catalog object lives, as the design's breadcrumb row: each ancestor

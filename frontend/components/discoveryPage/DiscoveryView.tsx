@@ -418,6 +418,8 @@ export const DiscoveryView = ({
 		setCountedKey('');
 		setCountsFailed(false);
 		setSelectedTab(GLOBAL_SEARCH_ALL_TAB);
+		// A cleared search has no results left for an open Quick View to belong to.
+		setSelected(null);
 	};
 
 	// The term is the only thing a search waits on. A filter that excludes
