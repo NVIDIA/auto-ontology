@@ -1173,12 +1173,18 @@ export const ExplorationView = () => {
 			const key = `column:${table.id}`;
 			if (activeController == null || revealedAttributeKeysRef.current.has(key)) return;
 			revealedAttributeKeysRef.current.add(key);
+			// Same ownership as a Term's reveal: only the request that still owns the key grafts or
+			// releases it.
+			const request = {};
+			revealRequestsRef.current.set(key, request);
 
 			const response = await datasources.getColumnsForTable(table.id, {
 				skip: 0,
 				limit: COLUMN_EXPAND_LIMIT,
 			});
+			if (revealRequestsRef.current.get(key) !== request) return;
 			if (response.error) {
+				revealRequestsRef.current.delete(key);
 				revealedAttributeKeysRef.current.delete(key);
 				return;
 			}
