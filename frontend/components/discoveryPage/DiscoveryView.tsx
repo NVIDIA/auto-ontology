@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { rulesApi } from '@/api/rules';
 import {
 	globalSearchCountsFromResponse,
@@ -498,8 +498,9 @@ export const DiscoveryView = ({
 		return () => window.clearTimeout(timer);
 	}, [ruleCreated]);
 	// A search still waiting on its pause belongs to the term a hand-over replaces; left to fire it
-	// would overwrite the new search with the old term. (A ref cannot be touched while rendering.)
-	useEffect(() => cancelPendingSearch(), [handedOver]);
+	// would overwrite the new search with the old term. (A ref cannot be touched while rendering; a layout effect
+	// runs during the commit, before any timer can fire, which a passive effect does not guarantee.)
+	useLayoutEffect(() => cancelPendingSearch(), [handedOver]);
 	if (handover !== handedOver) {
 		setHandedOver(handover);
 		setQuery(initialQuery);
