@@ -58,6 +58,17 @@ def test_python_regions_and_document_long_line_are_addressable(
     assert not any(n.startswith("A.f.") for n in deep_p[0].symbols)
 
 
+def test_a_code_function_named_frontmatter_still_splits_when_oversized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sources, "_MAX_CHARS", 100)
+    code = tmp_path / "loader.py"
+    code.write_text(f"def frontmatter():\n    # {'x' * 1000}\n    return 1\n", "utf-8")
+    passages = sources.read_passages(tmp_path, [code])
+    assert "".join(p.text for p in passages) == code.read_text()
+    assert max(len(p.text) for p in passages) <= 2 * sources._MAX_CHARS
+
+
 def test_markdown_frontmatter_sections_and_fence_edge_cases(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

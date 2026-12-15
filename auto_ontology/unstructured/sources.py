@@ -309,7 +309,8 @@ def read_passages(
 
         for start, stop, label, symbols in regions:
             # Frontmatter and AST regions (except oversized leaves) stay whole.
-            whole = label == FRONTMATTER or (
+            # A code symbol may also be named "frontmatter", hence `markdown`.
+            whole = (markdown and label == FRONTMATTER) or (
                 language is not None and stop - start <= 2 * _MAX_CHARS
             )
             for end in [stop] if whole else _chunks(text, start, stop, breaks):
