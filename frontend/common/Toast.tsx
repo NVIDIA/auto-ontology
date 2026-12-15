@@ -115,7 +115,7 @@ export const Toast = ({
 				<div className="flex items-center gap-1">
 					<VariantIcon variant={variant} />
 					{resolvedTitle ? (
-						<span className="text-sm font-semibold text-body">{resolvedTitle}</span>
+						<span className="text-sm font-semibold text-heading">{resolvedTitle}</span>
 					) : null}
 					<span className="text-sm text-body">{capitalizeFirst(message)}</span>
 					{action ? (

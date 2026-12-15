@@ -10,7 +10,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { analyses } from '@/api/analyses';
 import { datasources } from '@/api/datasources';
 
-import { FilterDropdown, FilterPill } from '@/common/FilterMenu';
+import { FilterDropdown, FilterPill, type FilterOption } from '@/common/FilterMenu';
 import { CERTIFICATION_LABEL } from '@/common/CertificationBadge';
 import { Tooltip } from '@nvidia/foundations-react-core';
 import { TOOLTIP_CLASS } from '@/common/Text';
@@ -111,16 +111,18 @@ const SettingSelect = ({
 	selected,
 	single = false,
 	searchable,
+	allLabel,
 	onChange,
 }: {
 	icon: IconName;
 	label: string;
 	isOpen: boolean;
 	onToggle: () => void;
-	options: { value: string; label: string; icon?: IconName }[];
+	options: FilterOption[];
 	selected: string[];
 	single?: boolean;
 	searchable?: boolean;
+	allLabel?: string;
 	onChange: (values: string[]) => void;
 }) => {
 	const ref = useRef<HTMLDivElement>(null);
@@ -155,6 +157,7 @@ const SettingSelect = ({
 					selected={selected}
 					single={single}
 					searchable={searchable}
+					allLabel={allLabel}
 					onChange={onChange}
 				/>
 			)}
@@ -288,9 +291,11 @@ export const ExplorationSettings = ({
 										expanded === 'certification' ? null : 'certification',
 									)
 								}
+								allLabel="All Status"
 								options={Object.values(CertificationStatus).map((status) => ({
 									value: status,
 									label: CERTIFICATION_LABEL[status],
+									certification: status,
 								}))}
 								selected={selectedCertifications}
 								onChange={onSelectedCertificationsChange}

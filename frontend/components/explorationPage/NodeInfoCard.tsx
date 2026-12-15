@@ -118,10 +118,13 @@ export const NodeInfoCard = ({
 				</Button>
 			</header>
 			{collapsed ? (
-				<div className="flex items-center gap-1 p-3 text-body">
+				<div className="flex items-center gap-1 px-3 py-2 text-body">
 					<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
 					<h2 className="truncate text-sm font-semibold">{name}</h2>
-					<span className="ml-auto flex shrink-0 items-center">{indicators}</span>
+					<div className="ml-auto flex shrink-0 items-center gap-2">
+						{indicators}
+						<div className="flex items-center gap-1">{actions}</div>
+					</div>
 				</div>
 			) : (
 				<div className="flex flex-col gap-2 p-3">
