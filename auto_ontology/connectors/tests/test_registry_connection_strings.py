@@ -2,13 +2,16 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import itertools
 import logging
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from pytest import MonkeyPatch
 
 from auto_ontology.connectors.registry import (
+    _SECRET_QUERY_NAME,
     PostgresDatabase,
     create_connector,
     get_connectors,
@@ -54,11 +57,15 @@ from auto_ontology.connectors.registry import (
         ),
         (
             "postgresql://user:p/s?a=1#b@db.example:5432/test?token=SECRET#frag",
-            "postgresql://user:***@db.example:5432/test?token=***#frag",
+            "postgresql://user:***@db.example:5432/test?token=***",
+        ),
+        (
+            "postgresql://user:p/s?a=1#b@db.example:5432/test?token=SECRET&db=x#frag",
+            "postgresql://user:***@db.example:5432/test?token=***&db=x#frag",
         ),
         (
             "postgresql://user:p?token=foo@db.example/test",
-            "postgresql://user:***@db.example/test",
+            "postgresql://user:***",
         ),
         (
             "postgresql://user:p@a/b@db.example/test",
@@ -98,15 +105,15 @@ from auto_ontology.connectors.registry import (
         ),
         (
             "postgresql://u:secret@db.example/t?email=bob@example.com&token=SECRET",
-            "postgresql://u:***@db.example/t?email=bob@example.com&token=***",
+            "postgresql://u:***@example.com&token=***",
         ),
         (
             "postgresql://u:secret@db.example/t?token=SECRET&email=bob@example.com",
-            "postgresql://u:***@db.example/t?token=***&email=bob@example.com",
+            "postgresql://u:***@example.com",
         ),
         (
             "snowflake://u@acct:443?private_key=PEM&email=bob@example.com",
-            "snowflake://u@acct:443?private_key=***&email=bob@example.com",
+            "snowflake://u@acct:***@example.com",
         ),
         (
             "bigquery://proj?credentials=KEY&sa=bot@proj.iam.gserviceaccount.com",
@@ -114,7 +121,11 @@ from auto_ontology.connectors.registry import (
         ),
         (
             "bigquery://proj?%63redentials=KEY#frag",
-            "bigquery://proj?%63redentials=***#frag",
+            "bigquery://proj?%63redentials=***",
+        ),
+        (
+            "bigquery://proj?%63redentials=KEY&location=US#frag",
+            "bigquery://proj?%63redentials=***&location=US#frag",
         ),
         (
             "sqlite:///tmp/a:b/user@host.db",
@@ -146,7 +157,7 @@ from auto_ontology.connectors.registry import (
         ),
         (
             "snowflake://u:SECRET@bad&host/db?email=bob@example.com&private_key=KEY",
-            "snowflake://u:***@bad&host/db?email=bob@example.com&private_key=***",
+            "snowflake://u:***@example.com&private_key=***",
         ),
         (
             "snowflake://u@acct?private_key=KEY&note=bob@example.com/path",
@@ -158,11 +169,23 @@ from auto_ontology.connectors.registry import (
         ),
         (
             "snowflake://u@acct:443?private_key=KEY&note=bob@example.com/path",
-            "snowflake://u@acct:443?private_key=***&note=bob@example.com/path",
+            "snowflake://u@acct:***@example.com/path",
         ),
         (
             "snowflake://u:SECRET@acct?note=bob@example.com/path&private_key=KEY",
-            "snowflake://u:***@acct?note=bob@example.com/path&private_key=***",
+            "snowflake://u:***@example.com/path&private_key=***",
+        ),
+        (
+            "snowflake://u:TOPSECRET?part@acct/db&x=1",
+            "snowflake://u:***@acct/db&x=1",
+        ),
+        (
+            "snowflake://u:p@SECRET?x=y@acct",
+            "snowflake://u:***@acct",
+        ),
+        (
+            "snowflake://alice@corp.com:1234?k=v@acct/db",
+            "snowflake://alice@corp.com:***@acct/db",
         ),
         (
             "bigquery://proj?credentials=KEY&sa=bot@proj.iam.gserviceaccount.com/path",
@@ -182,11 +205,19 @@ from auto_ontology.connectors.registry import (
         ),
         (
             "bigquery://proj?credentials=KEY#bob@example.com/path",
-            "bigquery://proj?credentials=***#bob@example.com/path",
+            "bigquery://proj?credentials=***",
+        ),
+        (
+            "bigquery://proj?credentials=KEY&location=US#bob@example.com/path",
+            "bigquery://proj?credentials=***&location=US#bob@example.com/path",
         ),
         (
             "postgresql://[::1]:5432/t?token=SECRET&email=bob@example.com/path",
             "postgresql://[::1]:5432/t?token=***&email=bob@example.com/path",
+        ),
+        (
+            "postgresql://[user]:1234?k=v@db.example/test",
+            "postgresql://[user]:***@db.example/test",
         ),
         (
             "//user:secret@host/db",
@@ -194,7 +225,27 @@ from auto_ontology.connectors.registry import (
         ),
         (
             " //user:secret@host/db",
-            " //user:***@host/db",
+            "//user:***@host/db",
+        ),
+        (
+            "/\t/user:secret@host/db",
+            "//user:***@host/db",
+        ),
+        (
+            "\x00/\t/user:secret@host/db",
+            "//user:***@host/db",
+        ),
+        (
+            "postgresql:\t//user:secret@host/db",
+            "postgresql://user:***@host/db",
+        ),
+        (
+            "postgresql:/\t/user:secret@host/db",
+            "postgresql://user:***@host/db",
+        ),
+        (
+            "snowflake://u@acct?private_\tkey=SECRET",
+            "snowflake://u@acct?private_key=***",
         ),
         (
             "//user:p/ss@host/db?token=SECRET",
@@ -403,6 +454,11 @@ def test_connector_failure_redacts_query_secrets_with_slash_after_at(
     [
         ("//user:TOPSECRET@host/db", "//user:***@host/db"),
         ("//user:TOPSECRET\u2100pw@host/db", "//user:***@host/db"),
+        ("/\t/user:TOPSECRET@host/db", "//user:***@host/db"),
+        ("/\t/user:TOPSECRET\u2100pw@host/db", "//user:***@host/db"),
+        ("\x00/\t/user:TOPSECRET@host/db", "//user:***@host/db"),
+        ("snowflake:\t//user:TOPSECRET@host/db", "snowflake://user:***@host/db"),
+        ("snowflake:/\t/user:TOPSECRET@host/db", "snowflake://user:***@host/db"),
     ],
 )
 def test_connector_failure_redacts_scheme_relative_userinfo(
@@ -416,6 +472,204 @@ def test_connector_failure_redacts_scheme_relative_userinfo(
     assert expected_logged in caplog.text
     assert "TOPSECRET" not in caplog.text
     assert "TOPSECRET" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "connection_string, secret",
+    [
+        # CodeRabbit registry.py:214 — path containing &key=value must not drop masking.
+        ("snowflake://u:TOPSECRET?part@acct/db&x=1", "TOPSECRET"),
+        ("snowflake://u:TOPSECRET?part@bad&x=1", "TOPSECRET"),
+        # CodeRabbit registry.py:229 — embedded password '@' must not be selected over final '@'.
+        ("snowflake://u:p@TOPSECRET?x=y@acct", "TOPSECRET"),
+        ("snowflake://u:p@TOPSECRET/db?x=y@acct", "TOPSECRET"),
+        ("snowflake://u:p@TOPSECRET?x=y@acct/db&z=1", "TOPSECRET"),
+        ("snowflake://alice@corp.com:1234?k=TOPSECRET@acct/db", "TOPSECRET"),
+        # CodeRabbit architecture finding — BigQuery colon project + JSON credentials with '@' and '/'.
+        (
+            'bigquery://example.com:my-project?maximum_bytes_billed=invalid&credentials={"client_email":"bot@proj.iam.gserviceaccount.com"%2C"private_key":"-----BEGIN PRIVATE KEY-----\\nTOPSECRET/KEY\\n-----END PRIVATE KEY-----"%2C"token_uri":"https://oauth2.googleapis.com/token"}',
+            "TOPSECRET",
+        ),
+        (
+            'bigquery://example.com:my-project?credentials={"client_email":"bot@proj.iam.gserviceaccount.com"%2C"private_key":"TOPSECRET/KEY"}&maximum_bytes_billed=invalid',
+            "TOPSECRET",
+        ),
+        (
+            "bigquery://example.com:my-project?email=ops@example.com&credentials=TOPSECRET/PK",
+            "TOPSECRET",
+        ),
+        (
+            "bigquery://example.com:my-project#email=ops@example.com&token=TOPSECRET",
+            "TOPSECRET",
+        ),
+        (
+            "postgresql://db.example:5432?credentials=bot@example.com/TOPSECRET",
+            "TOPSECRET",
+        ),
+        # CodeRabbit architecture finding — unencoded '#' suffix inside query secret.
+        (
+            "snowflake://u@acct?warehouse=WH&database=DB&private_key=PEM&private_key_passphrase=prefix#TOPSECRET_SUFFIX",
+            "TOPSECRET_SUFFIX",
+        ),
+        (
+            "snowflake://u@acct?private_key_passphrase=#TOPSECRET_SUFFIX",
+            "TOPSECRET_SUFFIX",
+        ),
+        (
+            "snowflake://u@acct?private_key_passphrase=prefix#TOPSECRET_SUFFIX&extra=LEAK",
+            "TOPSECRET_SUFFIX",
+        ),
+        (
+            "bigquery://example.com:my-project?credentials=TOPSECRET_1#bot@TOPSECRET_2",
+            "TOPSECRET_2",
+        ),
+        # Control-char obfuscated query secret name.
+        (
+            "snowflake://u@acct?private_\tkey=TOPSECRET",
+            "TOPSECRET",
+        ),
+    ],
+)
+def test_redact_masks_cwe532_ambiguous_and_malformed_credentials(
+    connection_string: str,
+    secret: str,
+) -> None:
+    redacted = redact_connection_string(connection_string)
+    assert secret not in redacted
+
+
+@pytest.mark.parametrize(
+    "connection_string, secret",
+    [
+        ("snowflake://u:TOPSECRET?part@acct/db&x=1", "TOPSECRET"),
+        ("snowflake://u:p@TOPSECRET?x=y@acct", "TOPSECRET"),
+        (
+            'bigquery://example.com:my-project?maximum_bytes_billed=invalid&credentials={"client_email":"bot@proj.iam.gserviceaccount.com"%2C"private_key":"TOPSECRET/KEY"%2C"token_uri":"https://oauth2.googleapis.com/token"}',
+            "TOPSECRET",
+        ),
+        (
+            "snowflake://u@acct?warehouse=WH&database=DB&private_key=PEM&private_key_passphrase=prefix#TOPSECRET_SUFFIX",
+            "TOPSECRET_SUFFIX",
+        ),
+    ],
+)
+def test_connector_failure_logs_no_cwe532_leaks(
+    connection_string: str,
+    secret: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.ERROR), pytest.raises(ValueError):
+        create_connector(connection_string)
+
+    assert secret not in caplog.text
+
+
+def test_redact_combinatorial_fuzz_never_leaks_credentials() -> None:
+    """Combinatorial sweep across scheme-relative, control-char, delimiter, and query shapes."""
+    pw = "PWSECRET99"
+    qs1 = "QSECRET11"
+    qs2 = "QSECRET22"
+
+    prefixes = (
+        "postgresql://",
+        "snowflake://",
+        "bigquery://",
+        "//",
+        " //",
+        "/\t/",
+        "\x00/\t/",
+        "\u00a0\x00/\t/",
+        "snowflake:\t//",
+        "snowflake:/\t/",
+        "bad!scheme://",
+        "://",
+    )
+    pw_templates = (
+        f"u:{pw}",
+        f":{pw}",
+        f"u:p/{pw}",
+        f"u:p?{pw}",
+        f"u:p#{pw}",
+        f"u:p@{pw}?x=y",
+        f"u:p@{pw}/db?x=y",
+        f"u:p?token={pw}",
+        f"u:p\\{pw}",
+        f"u:p\x00{pw}",
+        f"u:p\u2100{pw}",
+        f"alice@corp.com:1234?k={pw}",
+        f"[user]:1234?k={pw}",
+    )
+    hosts = (
+        "acct",
+        "acct/db&x=1",
+        "bad&host/db",
+        "bad&x=1",
+        "bad=host/db",
+        "[::1]:5432/db",
+    )
+    query_tails = (
+        "",
+        f"?private_key={qs1}",
+        f"?private_key_passphrase=pre#{qs1}&extra={qs2}",
+        f"?private_\tkey={qs1}",
+        f"?email=bob@example.com&token={qs1}",
+        f'?credentials={{"client_email":"bot@proj.iam.gserviceaccount.com"%2C"private_key":"{qs1}/KEY"}}',
+        f"#token={qs1}",
+    )
+
+    for pref, pw_t, host, qtail in itertools.product(
+        prefixes, pw_templates, hosts, query_tails
+    ):
+        url = f"{pref}{pw_t}@{host}{qtail}"
+        out = redact_connection_string(url)
+        assert pw not in out, (url, out)
+        if qs1 in url:
+            assert qs1 not in out, (url, out)
+        if qs2 in url:
+            assert qs2 not in out, (url, out)
+
+    colon_authorities = (
+        "proj",
+        "example.com:my-project",
+        "db.example:5432",
+        "u@acct:443",
+        "[::1]:5432/t",
+    )
+    secret_queries = (
+        f"?%63redentials={qs1}",
+        f"?private_\tkey={qs1}",
+        f"?TRUSTSTORE_DATA={qs1}#{qs2}",
+        f'?maximum_bytes_billed=invalid&credentials={{"client_email":"bot@proj.iam.gserviceaccount.com"%2C"private_key":"{qs1}/KEY"%2C"token_uri":"https://oauth2.googleapis.com/token"}}',
+        f'?credentials={{"client_email":"bot@proj.iam.gserviceaccount.com"%2C"private_key":"{qs1}/KEY"}}&maximum_bytes_billed=invalid',
+        f"?email=ops@example.com&credentials={qs1}/PK",
+        f"?credentials={qs1}#bot@{qs2}",
+        f"?credentials=#{qs1}",
+        f"?location=US?credentials=bot@proj/{qs1}",
+        f"#credentials=bot@{qs1}",
+        f"#email=ops@example.com&token={qs1}",
+    )
+
+    for pref, auth, qcase in itertools.product(
+        (*prefixes, "", "///", "sqlite:///"), colon_authorities, secret_queries
+    ):
+        url = f"{pref}{auth}{qcase}"
+        out = redact_connection_string(url)
+        if qs1 in url:
+            assert qs1 not in out, (url, out)
+        if qs2 in url:
+            assert qs2 not in out, (url, out)
+
+        # Differential check: any secret parsed by urlparse/parse_qs must be masked.
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            continue
+        for k, vals in parse_qs(parsed.query, keep_blank_values=True).items():
+            if k.lower() == "truststore_data" or _SECRET_QUERY_NAME.search(k):
+                for val in vals:
+                    for secret in (qs1, qs2):
+                        if secret in val:
+                            assert secret not in out, (url, out)
 
 
 def test_parse_connection_strings_accepts_commas_and_newlines() -> None:
