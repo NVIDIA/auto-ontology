@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from auto_ontology.server.responses import (
     GlobalSearchCountResponse,
@@ -31,6 +31,12 @@ class CountFilter(BaseModel):
     op: Literal["gt", "gte", "lt", "lte", "eq", "between"]
     value: int
     value_to: int | None = None
+
+    @model_validator(mode="after")
+    def _between_requires_upper_bound(self) -> CountFilter:
+        if self.op == "between" and self.value_to is None:
+            raise ValueError("value_to is required when op is 'between'")
+        return self
 
 
 #: The filters that narrow by an attribute of the object, as the service takes
