@@ -269,7 +269,7 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 | Parameter | Meaning |
 |---|---|
 | `dsn`, `filedsn` or `driver` | Exactly one is required. `filedsn` and `driver` must be approved by the deployment; see "Approving drivers and File DSNs". |
-| `catalog` | The catalog (qualifier) this connection covers. If omitted, the driver's default (`SQL_DATABASE_NAME`) when the driver lists it as a catalog; otherwise none, and catalog calls are unfiltered (the SQLite driver reports the database file's path, which is not a catalog). |
+| `catalog` | The catalog (qualifier) this connection covers. If omitted, the driver's default (`SQL_DATABASE_NAME`). If the driver lists catalogs and that name is not one of them, its only catalog is used (SQLite: `main`; the driver reports the file's path), and with several the connection asks for `catalog=`. |
 | `dialect` | A sqlglot dialect name, overriding the one inferred from the engine. An unknown name (e.g. `postgresql` for `postgres`) is refused when the connection is saved. |
 | `metadata_database` | The connection's name for routing. The UI sets it from "Connection Name". |
 | `login_timeout` | Whole seconds; default 30, 0 for no limit. |

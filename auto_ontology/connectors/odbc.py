@@ -724,8 +724,19 @@ class ODBCDatabase(SQLDatabase):
             if schemas
             else None
         )
+        # A catalog picked from the driver's list (SQLite's "main") names
+        # nothing in particular, so it gives way to the DSN's name.
+        named_catalog = (
+            self._catalog
+            if settings["catalog"] or self._catalog == self._bound_catalog
+            else ""
+        )
         self._database_name = (
-            settings["metadata_database"] or self._catalog or settings["dsn"] or "odbc"
+            settings["metadata_database"]
+            or named_catalog
+            or settings["dsn"]
+            or self._catalog
+            or "odbc"
         )
         logger.debug(
             "ODBC connected (dbms=%r %s, dialect=%s, database=%r).",
@@ -758,25 +769,44 @@ class ODBCDatabase(SQLDatabase):
         return self._dbms_name
 
     def _default_catalog(self) -> str:
-        """The bound catalog, if the driver lists it as a catalog; else none.
+        """The catalog to cover when ``catalog=`` is not given.
 
-        ``SQL_DATABASE_NAME`` is not always a catalog name: the SQLite driver
-        reports the database file's path while listing only ``main``, so
-        filtering catalog calls by it finds no tables at all. Unscoped calls
-        cover the bound catalog anyway, so a name the driver does not list as
-        a catalog is not used as a filter.
+        Normally the bound one (``SQL_DATABASE_NAME``). But that is not always
+        a catalog name: the SQLite driver reports the database file's path
+        while listing only ``main``, and filtering catalog calls by the path
+        finds no tables at all. So the driver's catalog list decides:
+
+        * the bound name is listed, or nothing is listed (the driver cannot
+          say): the bound name, as given;
+        * one other catalog is listed: that one, the only catalog there is;
+        * several are listed, none of them the bound name: refused, since
+          guessing would ingest the wrong catalog, or several merged into one.
+
+        A connection always covers one named catalog when the driver has any:
+        unscoped calls could return rows from several catalogs, and names
+        qualified without one would resolve against whichever is current.
+        Raises ValueError.
         """
         bound = self._bound_catalog
         if not bound:
             return ""
-        listed = {name.casefold() for name in self._catalog_names()}
-        if bound.casefold() in listed:
+        listed = list(dict.fromkeys(self._catalog_names()))
+        if not listed or bound.casefold() in {n.casefold() for n in listed}:
             return bound
-        logger.debug(
-            "ODBC SQL_DATABASE_NAME %r is not a listed catalog; not filtering by it",
-            bound,
+        if len(listed) == 1:
+            logger.debug(
+                "ODBC SQL_DATABASE_NAME %r is not a listed catalog; covering %r, "
+                "the only one listed",
+                bound,
+                listed[0],
+            )
+            return listed[0]
+        raise ValueError(
+            f"The ODBC driver reports {bound!r} as its database, which is not one "
+            "of its catalogs ("
+            + ", ".join(sorted(listed, key=str.casefold))
+            + "). Name the catalog this connection covers with catalog=."
         )
-        return ""
 
     def _switch_catalog(self) -> None:
         """Make the covered catalog the session's current one.

@@ -173,11 +173,14 @@ A connection covers **one catalog**, the way the Trino and Kyuubi connections do
 are addressed `catalog.schema.table`. Where an engine holds several catalogs (Virtuoso
 qualifiers), add one connection per catalog.
 
-- Without `catalog=`, `_default_catalog` uses the bound catalog (`SQL_DATABASE_NAME`)
-  only if `SQLTables(catalog='%')` lists it. The SQLite driver reports the database
-  file's path there while listing only `main`; filtered by the path, every catalog call
-  returned nothing. An unlisted name is not used as a filter: unscoped calls cover the
-  bound catalog anyway.
+- Without `catalog=`, `_default_catalog` checks the bound catalog (`SQL_DATABASE_NAME`)
+  against `SQLTables(catalog='%')`. If the name is listed, or the driver lists nothing or
+  the listing fails, the bound name is the catalog. If one other catalog is listed, that
+  one is: the SQLite driver reports the database file's path while listing only `main`,
+  and filtering by the path found no tables. If several are listed and none is the bound
+  name, the connection is refused and asks for `catalog=`. A connection never runs
+  unscoped when the driver has a catalog: unscoped calls may span catalogs, and rows
+  from two catalogs with the same `schema.table` would merge.
 - Every catalog call is scoped to the covered catalog (`_catalog_args`), because an
   unscoped `SQLTables` returns only the bound catalog and would hide the rest of a
   multi-catalog engine without saying so.

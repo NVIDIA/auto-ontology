@@ -1393,7 +1393,7 @@ def test_the_statement_timeout_is_restored_if_the_cursor_cannot_be_created(
 # ----------------------------------------------------------------------
 
 
-def test_an_unlisted_bound_catalog_is_not_used_as_a_filter(
+def test_the_only_listed_catalog_is_covered_when_the_bound_name_is_not_one(
     fake: SimpleNamespace,
 ) -> None:
     # The SQLite driver: SQL_DATABASE_NAME is the file, the only catalog "main".
@@ -1401,11 +1401,46 @@ def test_an_unlisted_bound_catalog_is_not_used_as_a_filter(
     fake.conn.catalogs = ["main"]
     fake.conn.catalog["tables"] = [("main", None, "Album", "TABLE", None)]
     db = ODBCDatabase("odbc://?dsn=Chinook")
-    assert db._catalog == ""
-    assert db.database_name == "Chinook"
+    assert db._catalog == "main"
+    assert db.database_name == "Chinook"  # not "main", which names nothing
     assert list(db.get_tables().table_name) == ["Album"]
     tables_calls = [kw for name, kw in fake.conn.catalog_calls if name == "tables"]
-    assert {} in tables_calls  # the table listing itself was not filtered
+    assert {"catalog": "main"} in tables_calls  # still scoped to one catalog
+
+
+@pytest.mark.parametrize("listing", ["empty", "failed"])
+def test_the_bound_catalog_stays_the_scope_when_the_driver_lists_none(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, listing: str
+) -> None:
+    # Two catalogs share a schema.table; unscoped, they would merge.
+    _populate(fake.conn)
+    fake.conn.catalog["tables"].append(("Other", "demo", "Orders", "TABLE", None))
+    if listing == "empty":
+        fake.conn.catalogs = []
+    else:
+        real = FakeCursor._catalog
+
+        def no_listing(self: FakeCursor, name: str, **kwargs: Any) -> FakeCursor:
+            if kwargs.get("catalog") == "%":
+                raise FakeError("HY000", "cannot list catalogs")
+            return real(self, name, **kwargs)
+
+        monkeypatch.setattr(FakeCursor, "_catalog", no_listing)
+    db = ODBCDatabase(URL)
+    assert db._catalog == "Demo"
+    tables = db.get_tables()
+    orders = tables[tables.table_name == "Orders"]
+    assert len(orders) == 1  # Other's demo.Orders is not ingested here
+    assert db.qualify("demo", "Orders") == '"Demo"."demo"."Orders"'
+
+
+def test_an_ambiguous_default_catalog_is_refused(fake: SimpleNamespace) -> None:
+    fake.conn.info[16] = "/data/x.db"
+    fake.conn.catalogs = ["main", "attached"]
+    with pytest.raises(ValueError, match="catalog="):
+        ODBCDatabase("odbc://?dsn=Chinook")
+    assert fake.conn.closed
+    ODBCDatabase("odbc://?dsn=Chinook&catalog=main")  # naming one works
 
 
 def test_a_listed_bound_catalog_is_still_the_scope(fake: SimpleNamespace) -> None:
