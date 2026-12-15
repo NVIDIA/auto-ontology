@@ -501,6 +501,7 @@ export const ExplorationView = () => {
 	// Terms whose attributes the Settings toggles have already revealed (`kind:termId`).
 	const revealedAttributeKeysRef = useRef<Set<string>>(new Set());
 	// Attribute kinds for which some Term has more than the limit, so the canvas shows only part.
+	const [limitNoticeDismissed, setLimitNoticeDismissed] = useState(false);
 	const [truncatedAttributeKinds, setTruncatedAttributeKinds] = useState<ReadonlySet<NodeType>>(
 		new Set(),
 	);
@@ -2070,6 +2071,7 @@ export const ExplorationView = () => {
 		setSqlAttributesNodeId(null);
 		expandedIdsRefs.current.forEach((expandedIdsRef) => expandedIdsRef.current.clear());
 		setTruncatedAttributeKinds(new Set());
+		setLimitNoticeDismissed(false);
 		pendingCollapseIdsRef.current.clear();
 		setExpandedNodesById(new Map());
 		setConnectionHopsByEdgeId(new Map());
@@ -2357,6 +2359,7 @@ export const ExplorationView = () => {
 	// Dot Grid (design system): 2px dots on a 6px pitch, first dot centred at (1,1),
 	// hence the -2px offset from the tile's own centre.
 	const attributeLimitNotice =
+		!limitNoticeDismissed &&
 		layer === ExplorationLayer.Semantic &&
 		[...truncatedAttributeKinds].some((kind) => !hiddenKinds.has(kind));
 
@@ -2370,6 +2373,7 @@ export const ExplorationView = () => {
 				<ExplorationAlertHeader
 					label="Limit:"
 					text={`Attributes are shown up to ${TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT} per term, so some terms have more than the graph shows. Open a term to see them all.`}
+					onDismiss={() => setLimitNoticeDismissed(true)}
 				/>
 			)}
 			{/* `pointer-events-none` on the row (re-enabled per child below) so the
