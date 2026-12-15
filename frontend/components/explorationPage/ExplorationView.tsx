@@ -802,8 +802,23 @@ export const ExplorationView = () => {
 				// A later expansion can re-emit an entity (e.g. a column re-emitting its
 				// table) without the tag ids an earlier one fetched; keep those so the
 				// tag filter doesn't start hiding the node.
-				const tagIds = value.tagIds ?? previous.get(key)?.tagIds;
-				next.set(key, tagIds === undefined ? value : { ...value, tagIds });
+				const existing = previous.get(key);
+				const tagIds = value.tagIds ?? existing?.tagIds;
+				// Likewise an attribute re-emitted by its backing Column or SQL query carries no
+				// record: keep the full one an earlier reveal stored.
+				const keepsRecord =
+					existing?.attributeRecord != null &&
+					value.attributeRecord == null &&
+					value.kind === existing.kind;
+				const merged: ExpansionEntity = keepsRecord
+					? {
+							...value,
+							attributeRecord: existing.attributeRecord,
+							termId: existing.termId ?? value.termId,
+							viewHref: existing.viewHref ?? value.viewHref,
+						}
+					: value;
+				next.set(key, tagIds === undefined ? merged : { ...merged, tagIds });
 			});
 			return next;
 		});
@@ -1945,14 +1960,14 @@ export const ExplorationView = () => {
 	}, []);
 
 	const handleSelectNode = useCallback(
-		(nodeId: string | null) => {
+		(nodeId: string | null, keepPopups = false) => {
 			const previous = activeNodeIdLiveRef.current;
 			if (previous !== nodeId) {
 				undoStackRef.current.push(previous);
 				redoStackRef.current = [];
 				syncHistorySizes();
 			}
-			selectNode(nodeId);
+			selectNode(nodeId, keepPopups);
 		},
 		[selectNode, syncHistorySizes],
 	);
@@ -2893,7 +2908,7 @@ export const ExplorationView = () => {
 			<RelationshipsModal
 				node={relationshipsNode}
 				onClose={() => setRelationshipsNodeId(null)}
-				onFocus={(nodeId) => selectNode(nodeId, true)}
+				onFocus={(nodeId) => handleSelectNode(nodeId, true)}
 				focusableNodeIds={graphNodeIds}
 			/>
 			<DataDetailsModal
