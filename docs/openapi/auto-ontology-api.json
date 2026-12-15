@@ -3310,6 +3310,24 @@
             }
           },
           {
+            "description": "Comma-separated user ids: only analyses created by any of them.",
+            "in": "query",
+            "name": "filter_creator_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user ids: only analyses created by any of them.",
+              "title": "Filter Creator Ids"
+            }
+          },
+          {
             "description": "Rows to skip before the page starts.",
             "in": "query",
             "name": "skip",
@@ -5892,6 +5910,24 @@
               ],
               "description": "Comma-separated user or group ids: only analyses owned by any of them.",
               "title": "Filter Owner Ids"
+            }
+          },
+          {
+            "description": "Comma-separated user ids: only analyses created by any of them.",
+            "in": "query",
+            "name": "filter_creator_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user ids: only analyses created by any of them.",
+              "title": "Filter Creator Ids"
             }
           },
           {

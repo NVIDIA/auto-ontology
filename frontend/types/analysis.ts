@@ -35,7 +35,6 @@ export type AnalysisItem = {
 	description: string;
 	/** The SQL or the PQL. */
 	code: string;
-	ownerId: string | null;
 	createdBy: string | null;
 	modified: string | null;
 };

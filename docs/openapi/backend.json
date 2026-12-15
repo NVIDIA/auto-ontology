@@ -8024,7 +8024,7 @@
     },
     "/api/custom-analyses": {
       "get": {
-        "description": "CustomAnalysis nodes joined with their HAS_SQL neighbour.\n\n*query*, when given, keeps the analyses whose name contains it\n(case-insensitive).\n\n*filter_owner_ids* keeps the analyses owned by any of the ids. Analyses come\nback ordered by *sort_by* (name by default, reversed with *descending*), and\n*skip*/*limit* select one page of that order; ``total`` counts every match, so a caller knows when to stop\nasking. Omitting *limit* returns every matching analysis.",
+        "description": "CustomAnalysis nodes joined with their HAS_SQL neighbour.\n\n*query*, when given, keeps the analyses whose name contains it\n(case-insensitive).\n\n*filter_owner_ids* filters by owner and *filter_creator_ids* by original author.\nWhen both are supplied, both filters must match. Analyses come\nback ordered by *sort_by* (name by default, reversed with *descending*), and\n*skip*/*limit* select one page of that order; ``total`` counts every match, so a caller knows when to stop\nasking. Omitting *limit* returns every matching analysis.",
         "operationId": "list_custom_analyses_api_custom_analyses_get",
         "parameters": [
           {
@@ -8109,6 +8109,24 @@
               ],
               "description": "Comma-separated user or group ids: only analyses owned by any of them.",
               "title": "Filter Owner Ids"
+            }
+          },
+          {
+            "description": "Comma-separated user ids: only analyses created by any of them.",
+            "in": "query",
+            "name": "filter_creator_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user ids: only analyses created by any of them.",
+              "title": "Filter Creator Ids"
             }
           },
           {
@@ -9462,7 +9480,7 @@
     },
     "/api/pql-analyses": {
       "get": {
-        "description": "PqlAnalysis nodes ``{id, name, description, pql}``.\n\n*query*, *sort_by*, *descending*, *filter_owner_ids*, ``skip`` and ``limit``\nbehave as they do on ``/custom-analyses``: a filter over a page of the\nchosen order, with ``total`` counting every match rather than the rows on\nthis page.",
+        "description": "PqlAnalysis nodes ``{id, name, description, pql}``.\n\n*query*, *sort_by*, *descending*, *filter_owner_ids*, *filter_creator_ids*,\n``skip`` and ``limit``\nbehave as they do on ``/custom-analyses``: a filter over a page of the\nchosen order, with ``total`` counting every match rather than the rows on\nthis page.",
         "operationId": "list_pql_analyses_api_pql_analyses_get",
         "parameters": [
           {
@@ -9547,6 +9565,24 @@
               ],
               "description": "Comma-separated user or group ids: only analyses owned by any of them.",
               "title": "Filter Owner Ids"
+            }
+          },
+          {
+            "description": "Comma-separated user ids: only analyses created by any of them.",
+            "in": "query",
+            "name": "filter_creator_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user ids: only analyses created by any of them.",
+              "title": "Filter Creator Ids"
             }
           },
           {

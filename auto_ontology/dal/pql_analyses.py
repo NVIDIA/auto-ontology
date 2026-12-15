@@ -53,8 +53,12 @@ class PqlAnalysisPqlConflict(Exception):
 # ---------------------------------------------------------------------------
 
 
-def _matching(search: str | None, owner_ids: list[str] | None = None) -> list:
-    """The WHERE for *search* and *owner_ids*, or nothing when neither is given.
+def _matching(
+    search: str | None,
+    owner_ids: list[str] | None = None,
+    creator_ids: list[str] | None = None,
+) -> list:
+    """The WHERE for the name, owner and creator filters.
 
     One function so :func:`list_pql_analyses` and :func:`count_pql_analyses`
     cannot come to disagree about what matches — a page and a total taken from
@@ -64,6 +68,8 @@ def _matching(search: str | None, owner_ids: list[str] | None = None) -> list:
     if search and search.strip():
         conditions.append(name_contains(s.pql_analysis.c.name, search))
     conditions.extend(owner_matching(s.pql_analysis, owner_ids))
+    if creator_ids:
+        conditions.append(s.pql_analysis.c.created_by.in_(creator_ids))
     return conditions
 
 
@@ -71,6 +77,7 @@ def list_pql_analyses(
     *,
     search: str | None = None,
     owner_ids: list[str] | None = None,
+    creator_ids: list[str] | None = None,
     sort_by: str = "name",
     descending: bool = False,
     creator_order: list[str] | None = None,
@@ -82,7 +89,7 @@ def list_pql_analyses(
     *search*, when given, keeps the analyses whose name contains it,
     case-insensitively.
 
-    *owner_ids*, when given, keeps the analyses owned by any of them.
+    *owner_ids* filters by owner; *creator_ids* filters by original author.
 
     Ordered by *sort_by* (see :func:`analysis_order`, which says what *creator_order* is for), name then id breaking
     ties — without which a page boundary could repeat one analysis and skip
@@ -98,7 +105,7 @@ def list_pql_analyses(
             s.pql_analysis.c.pql,
             *audit_columns(s.pql_analysis),
         )
-        .where(*_matching(search, owner_ids))
+        .where(*_matching(search, owner_ids, creator_ids))
         .order_by(*analysis_order(s.pql_analysis, sort_by, descending, creator_order))
         .offset(skip or None)
     )
@@ -109,12 +116,15 @@ def list_pql_analyses(
 
 
 def count_pql_analyses(
-    *, search: str | None = None, owner_ids: list[str] | None = None
+    *,
+    search: str | None = None,
+    owner_ids: list[str] | None = None,
+    creator_ids: list[str] | None = None,
 ) -> int:
     """The unpaged size of :func:`list_pql_analyses`, from the same filter."""
     rows = store().query_read(
         select(func.count(s.pql_analysis.c.id).label("total")).where(
-            *_matching(search, owner_ids)
+            *_matching(search, owner_ids, creator_ids)
         )
     )
     return int(rows[0]["total"]) if rows else 0

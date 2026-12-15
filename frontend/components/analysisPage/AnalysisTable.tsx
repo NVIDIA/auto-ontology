@@ -58,12 +58,7 @@ export const AnalysisTable = ({
 			header: 'Created By',
 			width: 'w-px',
 			nowrap: true,
-			cell: (item) => (
-				<OwnerLabel
-					owner={findOwner(owners, item.createdBy ?? item.ownerId)}
-					inheritColor
-				/>
-			),
+			cell: (item) => <OwnerLabel owner={findOwner(owners, item.createdBy)} inheritColor />,
 		},
 		{
 			key: 'actions',

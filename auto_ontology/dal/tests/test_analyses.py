@@ -17,6 +17,7 @@ import os
 import threading
 import time
 import uuid
+from typing import Any
 
 import pytest
 
@@ -122,6 +123,50 @@ def world():
 
 def _mine(rows, world):
     return [r for r in rows if str(r.get("name", "")).startswith(world.prefix)]
+
+
+@pytest.mark.parametrize("kind", ["sql", "pql"])
+def test_analysis_lists_and_totals_distinguish_creator_from_owner(
+    world: World, kind: str
+) -> None:
+    is_sql = kind == "sql"
+    table = s.custom_analysis if is_sql else s.pql_analysis
+    list_analyses = ca.list_custom_analyses if is_sql else pa.list_pql_analyses
+    count_analyses = ca.count_custom_analyses if is_sql else pa.count_pql_analyses
+
+    def add(name: str, owner_id: str, created_by: str | None) -> str:
+        analysis_id = _add(
+            table,
+            name=f"{world.prefix}-{name}",
+            owner_id=owner_id,
+            created_by=created_by,
+        )
+        if is_sql:
+            query_id = _add(s.sql_query, sql_full_query=f"SELECT 1 /* {analysis_id} */")
+            world.queries.append(query_id)
+            _link(
+                s.custom_analysis__sql, analysis_id=analysis_id, sql_query_id=query_id
+            )
+        return analysis_id
+
+    first = add("a", "team", "alice")
+    second = add("b", "team", "bob")
+    third = add("c", "alice", "bob")
+    fourth = add("d", "alice", None)
+
+    def ids(**filters: Any) -> list[str]:
+        return [row["id"] for row in list_analyses(search=world.prefix, **filters)]
+
+    assert ids(creator_ids=["alice"]) == [first]
+    assert ids(creator_ids=["alice", "bob"], skip=1, limit=1) == [second]
+    assert count_analyses(search=world.prefix, creator_ids=["alice", "bob"]) == 3
+    assert ids(owner_ids=["alice"]) == [third, fourth]
+    assert ids(owner_ids=["team"], creator_ids=["bob"]) == [second]
+    assert (
+        count_analyses(search=world.prefix, owner_ids=["team"], creator_ids=["bob"])
+        == 1
+    )
+    assert ids(creator_ids=[]) == [first, second, third, fourth]
 
 
 # --------------------------------------------------------------------------

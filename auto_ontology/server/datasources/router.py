@@ -192,6 +192,10 @@ def list_custom_analyses(
         default=None,
         description="Comma-separated user or group ids: only analyses owned by any of them.",
     ),
+    filter_creator_ids: str | None = Query(
+        default=None,
+        description="Comma-separated user ids: only analyses created by any of them.",
+    ),
     skip: int = SKIP_QUERY,
     limit: int | None = LIMIT_QUERY,
 ) -> dict:
@@ -200,16 +204,19 @@ def list_custom_analyses(
     *query*, when given, keeps the analyses whose name contains it
     (case-insensitive).
 
-    *filter_owner_ids* keeps the analyses owned by any of the ids. Analyses come
+    *filter_owner_ids* filters by owner and *filter_creator_ids* by original author.
+    When both are supplied, both filters must match. Analyses come
     back ordered by *sort_by* (name by default, reversed with *descending*), and
     *skip*/*limit* select one page of that order; ``total`` counts every match, so a caller knows when to stop
     asking. Omitting *limit* returns every matching analysis.
     """
     owner_ids = _csv(filter_owner_ids)
+    creator_ids = _csv(filter_creator_ids)
     rows = custom_analyses_dal.list_custom_analyses(
         zone_ids=None,
         search=query,
         owner_ids=owner_ids,
+        creator_ids=creator_ids,
         sort_by=sort_by,
         descending=descending,
         creator_order=_csv(creator_order),
@@ -220,7 +227,7 @@ def list_custom_analyses(
     # asked for everything: a whole unpaged list already is its own total.
     total = (
         custom_analyses_dal.count_custom_analyses(
-            zone_ids=None, search=query, owner_ids=owner_ids
+            zone_ids=None, search=query, owner_ids=owner_ids, creator_ids=creator_ids
         )
         if skip or limit is not None
         else len(rows)
@@ -375,20 +382,27 @@ def list_pql_analyses(
         default=None,
         description="Comma-separated user or group ids: only analyses owned by any of them.",
     ),
+    filter_creator_ids: str | None = Query(
+        default=None,
+        description="Comma-separated user ids: only analyses created by any of them.",
+    ),
     skip: int = SKIP_QUERY,
     limit: int | None = LIMIT_QUERY,
 ) -> dict:
     """PqlAnalysis nodes ``{id, name, description, pql}``.
 
-    *query*, *sort_by*, *descending*, *filter_owner_ids*, ``skip`` and ``limit``
+    *query*, *sort_by*, *descending*, *filter_owner_ids*, *filter_creator_ids*,
+    ``skip`` and ``limit``
     behave as they do on ``/custom-analyses``: a filter over a page of the
     chosen order, with ``total`` counting every match rather than the rows on
     this page.
     """
     owner_ids = _csv(filter_owner_ids)
+    creator_ids = _csv(filter_creator_ids)
     rows = pql_analyses_dal.list_pql_analyses(
         search=query,
         owner_ids=owner_ids,
+        creator_ids=creator_ids,
         sort_by=sort_by,
         descending=descending,
         creator_order=_csv(creator_order),
@@ -396,7 +410,9 @@ def list_pql_analyses(
         limit=limit,
     )
     total = (
-        pql_analyses_dal.count_pql_analyses(search=query, owner_ids=owner_ids)
+        pql_analyses_dal.count_pql_analyses(
+            search=query, owner_ids=owner_ids, creator_ids=creator_ids
+        )
         if skip or limit is not None
         else len(rows)
     )

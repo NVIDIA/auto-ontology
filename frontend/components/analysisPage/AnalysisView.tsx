@@ -57,7 +57,6 @@ const SORT_OPTIONS: { key: AnalysisSortKey; label: string }[] = [
 ];
 
 type AuditFields = {
-	owner_id?: string | null;
 	created_by?: string | null;
 	created?: string | null;
 	modified?: string | null;
@@ -65,7 +64,6 @@ type AuditFields = {
 
 // A row nobody has edited shows when it was created.
 const auditOf = (a: AuditFields) => ({
-	ownerId: a.owner_id ?? null,
 	createdBy: a.created_by ?? null,
 	modified: a.modified ?? a.created ?? null,
 });
@@ -112,7 +110,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	const [viewMode, setViewMode] = useState<'card' | 'table'>('card');
 	const [sortBy, setSortBy] = useState<AnalysisSortKey>('name');
 	const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
-	const [ownerFilter, setOwnerFilter] = useState<string[]>([]);
+	const [creatorFilter, setCreatorFilter] = useState<string[]>([]);
 	const { data: owners = NO_OWNERS } = useQuery(ownerQueries.all());
 	// The server holds ids, not names, so "Created By" sends the ids in name order. It is only
 	// sent for that sort: the list would otherwise start over each time the directory reloads.
@@ -123,7 +121,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				: undefined,
 		[owners, sortBy],
 	);
-	const ownerOptions = useMemo(
+	const creatorOptions = useMemo(
 		() =>
 			owners
 				// Only a person creates an analysis, so groups are not offered.
@@ -161,7 +159,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				sortBy,
 				creatorOrder,
 				descending: sortDirection === 'desc',
-				filterOwnerIds: ownerFilter,
+				filterCreatorIds: creatorFilter,
 				skip,
 				limit,
 			};
@@ -192,7 +190,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				total: res.total ?? 0,
 			};
 		},
-		[debouncedSearchQuery, isPql, sortBy, creatorOrder, sortDirection, ownerFilter],
+		[debouncedSearchQuery, isPql, sortBy, creatorOrder, sortDirection, creatorFilter],
 	);
 
 	const {
@@ -426,11 +424,11 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 					<div className="flex shrink-0 items-center gap-2">
 						<FilterMenu
 							groups={[
-								{ key: 'ownerIds', label: 'Created By', options: ownerOptions },
+								{ key: 'creatorIds', label: 'Created By', options: creatorOptions },
 							]}
-							selected={{ ownerIds: ownerFilter }}
-							onChange={(_, values) => setOwnerFilter(values)}
-							onReset={() => setOwnerFilter([])}
+							selected={{ creatorIds: creatorFilter }}
+							onChange={(_, values) => setCreatorFilter(values)}
+							onReset={() => setCreatorFilter([])}
 						/>
 						<SortMenu
 							bordered
@@ -525,7 +523,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 
 				{!loading && error == null && items.length === 0 && (
 					<div className="flex min-h-[calc(100dvh-14rem)] flex-col">
-						{debouncedSearchQuery || ownerFilter.length > 0 ? (
+						{debouncedSearchQuery || creatorFilter.length > 0 ? (
 							<NoResults
 								className="flex-1"
 								message={
@@ -567,7 +565,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				{!loading && items.length > 0 && viewMode === 'card' && (
 					<ul className="flex flex-col gap-4">
 						{items.map((a) => {
-							const creator = findOwner(owners, a.createdBy ?? a.ownerId);
+							const creator = findOwner(owners, a.createdBy);
 							return (
 								<li
 									key={a.id}

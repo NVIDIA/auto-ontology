@@ -20,6 +20,8 @@ export type CustomAnalysesListParams = PageParams & {
 	descending?: boolean;
 	/** Only analyses owned by any of these user or group ids. */
 	filterOwnerIds?: string[];
+	/** Only analyses created by any of these user ids. */
+	filterCreatorIds?: string[];
 };
 
 export type CustomAnalysisCreatePayload = {
@@ -43,6 +45,9 @@ export const analyses = {
 				? { creator_order: params.creatorOrder }
 				: {}),
 			...(params?.filterOwnerIds?.length ? { filter_owner_ids: params.filterOwnerIds } : {}),
+			...(params?.filterCreatorIds?.length
+				? { filter_creator_ids: params.filterCreatorIds }
+				: {}),
 			...pageQuery(params),
 		}),
 	validate: (sql: string): Promise<ValidateResponse> =>
