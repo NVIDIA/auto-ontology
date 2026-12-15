@@ -6,7 +6,6 @@
 
 import type { MouseEvent, ReactNode } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { CertificationBadge } from '@/common/CertificationBadge';
 import {
@@ -344,7 +343,6 @@ export const GlobalSearchResults = ({
 	selectedKey = null,
 }: GlobalSearchResultsProps) => {
 	const { data: owners = NO_OWNERS } = useQuery(ownerQueries.all());
-	const router = useRouter();
 	return (
 		<ul className={`flex flex-col gap-3 ${className}`}>
 			{items.map((item) => {
@@ -365,7 +363,7 @@ export const GlobalSearchResults = ({
 						: null;
 
 				return (
-					<li key={globalSearchItemKey(item)}>
+					<li key={globalSearchItemKey(item)} className="relative">
 						<Link
 							href={href}
 							aria-current={
@@ -392,48 +390,6 @@ export const GlobalSearchResults = ({
 								<div className="flex min-w-0 items-center justify-between gap-5">
 									<div className="flex min-w-0 items-center gap-1">
 										<TypeTag kind={kind} label={typeLabel} />
-										{/* A quick way to the object's own page. The card is already a link, so
-										    this is a button role rather than a second link inside it. */}
-										{showGoTo && (
-											<Hint text="Go to Single Page">
-												<span
-													role="button"
-													tabIndex={0}
-													aria-label={`Go to ${item.name ?? item.id}`}
-													onClick={(event) => {
-														event.preventDefault();
-														event.stopPropagation();
-														if (openInNewTab) {
-															window.open(
-																href,
-																'_blank',
-																'noopener,noreferrer',
-															);
-															return;
-														}
-														onNavigate();
-														router.push(href);
-													}}
-													onKeyDown={(event) => {
-														if (
-															event.key !== 'Enter' &&
-															event.key !== ' '
-														)
-															return;
-														event.preventDefault();
-														event.stopPropagation();
-														event.currentTarget.click();
-													}}
-													className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-body transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-none"
-												>
-													<Icon
-														name={IconName.GoToLink}
-														className="h-6 w-6"
-														aria-hidden
-													/>
-												</span>
-											</Hint>
-										)}
 									</div>
 									<span className="flex shrink-0 items-center gap-1 text-sm text-secondary">
 										<Icon
@@ -441,6 +397,10 @@ export const GlobalSearchResults = ({
 											className="h-6 w-6 shrink-0"
 										/>
 										{timeAgo(item.modified)}
+										{/* Room for the Go to link, which sits over this corner as a sibling of the card. */}
+										{showGoTo && (
+											<span className="ml-1 h-6 w-6 shrink-0" aria-hidden />
+										)}
 									</span>
 								</div>
 								<div className="flex min-w-0 items-center gap-1 px-1">
@@ -469,9 +429,9 @@ export const GlobalSearchResults = ({
 											<HighlightedText text={snippet} query={query} />)
 										</span>
 									)}
-									<div className="ml-auto flex shrink-0 items-center gap-2 pl-5">
+									<div className="ml-auto flex max-w-[60%] min-w-0 shrink items-center gap-2 pl-5">
 										{item.tags != null && item.tags.length > 0 && (
-											<span className="flex items-center gap-1">
+											<span className="flex min-w-0 flex-wrap items-center gap-1">
 												<Icon
 													name={IconName.Tag}
 													className="h-6 w-6 shrink-0 text-body"
@@ -524,6 +484,28 @@ export const GlobalSearchResults = ({
 							{crumbs.length > 0 && <CardBreadcrumbs crumbs={crumbs} />}
 							{termName != null && <CardTermFooter name={termName} />}
 						</Link>
+						{/* A quick way to the object's own page: a link beside the card's own, not inside it,
+						    so a plain click on the card can still open the Quick View. */}
+						{showGoTo && (
+							<Hint text="Go to Single Page">
+								<Link
+									href={href}
+									aria-label={`Go to ${item.name ?? item.id}`}
+									onClick={() => {
+										if (!openInNewTab) onNavigate();
+									}}
+									target={openInNewTab ? '_blank' : undefined}
+									rel={openInNewTab ? 'noopener noreferrer' : undefined}
+									className="absolute right-3 top-3 z-10 flex h-6 w-6 cursor-pointer items-center justify-center rounded text-body transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-none"
+								>
+									<Icon
+										name={IconName.GoToLink}
+										className="h-6 w-6"
+										aria-hidden
+									/>
+								</Link>
+							</Hint>
+						)}
 					</li>
 				);
 			})}

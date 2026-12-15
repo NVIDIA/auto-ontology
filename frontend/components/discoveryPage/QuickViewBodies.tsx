@@ -43,13 +43,25 @@ import {
 const crumbOf = (item: GlobalSearchItem, type: string) =>
 	item.breadcrumbs.find((crumb) => crumb.type === type);
 
-/** One read of the catalog, failing quietly: a card that cannot load simply has less to show. */
-const unwrap = <T,>(res: { error?: unknown; data?: T }): T | null =>
-	res.error || res.data == null ? null : res.data;
+/**
+ * One read of the catalog. A failed read throws, so its query reports the failure (and the panel
+ * offers Retry) instead of passing for an empty result; a read that succeeds with nothing is null.
+ */
+const failIfError = (res: { error?: unknown; message?: string }): void => {
+	if (res.error) throw new Error(res.message ?? 'Failed to read the catalog.');
+};
+const unwrap = <T,>(res: { error?: unknown; message?: string; data?: T }): T | null => {
+	failIfError(res);
+	return res.data ?? null;
+};
 
 const STALE = 60_000;
 /** Largest `limit` the backend accepts on the columns route. */
 const COLUMN_PAGE_SIZE = 100;
+/** Rows read per page when an analysis is looked up in the list. */
+const ANALYSIS_PAGE_SIZE = 50;
+/** How many of a tag's labelled objects the panel lists. */
+const TAG_TARGET_PREVIEW = 50;
 
 const termHref = (id: string) => `/terms?focus=${encodeURIComponent(id)}`;
 
@@ -298,28 +310,41 @@ export const AnalysisBody = ({ item }: { item: GlobalSearchItem }) => {
 		queryKey: ['quick-view', 'analysis', item.type, item.id] as const,
 		queryFn: async () => {
 			const query = item.name ?? undefined;
+			// The list has no read by id and caps a page, so page until the analysis turns up.
 			if (isPql) {
-				const res = await pqlAnalyses.list({ query, limit: 50 });
-				const row = res.data?.find((candidate) => candidate.id === item.id);
-				return row == null
-					? null
-					: {
+				for (let skip = 0; ; skip += ANALYSIS_PAGE_SIZE) {
+					const res = await pqlAnalyses.list({ query, skip, limit: ANALYSIS_PAGE_SIZE });
+					failIfError(res);
+					const rows = res.data ?? [];
+					const row = rows.find((candidate) => candidate.id === item.id);
+					if (row != null) {
+						return {
 							code: row.pql,
 							owner_id: row.owner_id,
 							created_by: row.created_by,
 							created: row.created,
 						};
+					}
+					if (rows.length < ANALYSIS_PAGE_SIZE || skip + rows.length >= (res.total ?? 0))
+						return null;
+				}
 			}
-			const res = await analyses.list({ query, limit: 50 });
-			const row = res.data?.find((candidate) => candidate.id === item.id);
-			return row == null
-				? null
-				: {
+			for (let skip = 0; ; skip += ANALYSIS_PAGE_SIZE) {
+				const res = await analyses.list({ query, skip, limit: ANALYSIS_PAGE_SIZE });
+				failIfError(res);
+				const rows = res.data ?? [];
+				const row = rows.find((candidate) => candidate.id === item.id);
+				if (row != null) {
+					return {
 						code: row.sql,
 						owner_id: row.owner_id,
 						created_by: row.created_by,
 						created: row.created,
 					};
+				}
+				if (rows.length < ANALYSIS_PAGE_SIZE || skip + rows.length >= (res.total ?? 0))
+					return null;
+			}
 		},
 		staleTime: STALE,
 	});
@@ -363,6 +388,7 @@ export const TableBody = ({ item }: { item: GlobalSearchItem }) => {
 		queryFn: async () => {
 			if (schemaId == null) return null;
 			const res = await datasources.getTablesForSchema(schemaId, { databaseName });
+			failIfError(res);
 			return res.data?.find((row) => row.id === item.id) ?? null;
 		},
 		enabled: schemaId != null,
@@ -483,6 +509,7 @@ export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
 					skip,
 					limit: COLUMN_PAGE_SIZE,
 				});
+				failIfError(res);
 				const rows = res.data ?? [];
 				const found = rows.find((row) => row.id === item.id);
 				if (found != null) return found;
@@ -506,6 +533,7 @@ export const ColumnBody = ({ item }: { item: GlobalSearchItem }) => {
 		queryFn: async () => {
 			if (schemaId == null) return null;
 			const res = await datasources.getTablesForSchema(schemaId, { databaseName });
+			failIfError(res);
 			return res.data?.find((row) => row.id === tableId) ?? null;
 		},
 		enabled: schemaId != null,
@@ -601,11 +629,17 @@ export const TagBody = ({ item }: { item: GlobalSearchItem }) => {
 	});
 	const targets = useQuery({
 		queryKey: ['quick-view', 'tag-targets', item.id] as const,
-		queryFn: async () => unwrap(await tagsApi.getTargets(item.id, { limit: 50 })),
+		queryFn: async () => {
+			const res = await tagsApi.getTargets(item.id, { limit: TAG_TARGET_PREVIEW });
+			failIfError(res);
+			const rows = res.data ?? [];
+			return { rows, total: Math.max(res.total ?? 0, rows.length) };
+		},
 		staleTime: STALE,
 	});
 	const detail = tag.data;
-	const fields: FieldRow[] = (targets.data ?? []).map((target) => ({
+	const targetTotal = targets.data?.total ?? 0;
+	const fields: FieldRow[] = (targets.data?.rows ?? []).map((target) => ({
 		id: `${target.type}:${target.id}`,
 		type: TAG_TYPE_LABEL[target.type] ?? target.type,
 		icon: TAG_TYPE_ICON[target.type],
@@ -628,7 +662,13 @@ export const TagBody = ({ item }: { item: GlobalSearchItem }) => {
 				loading={tag.isLoading}
 			/>
 			<FieldsCard
-				title={targets.isLoading ? 'Fields' : `Fields (${fields.length})`}
+				title={
+					targets.isLoading
+						? 'Fields'
+						: targetTotal > fields.length
+							? `Fields (${fields.length} of ${targetTotal})`
+							: `Fields (${fields.length})`
+				}
 				rows={fields}
 				showTags={false}
 				loading={targets.isLoading}

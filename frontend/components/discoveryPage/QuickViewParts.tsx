@@ -142,12 +142,11 @@ export const ChipsCard = ({
 				<div className="flex flex-wrap gap-2">
 					{chips.map((chip) =>
 						chip.href == null ? (
-							<Tag key={chip.id} label={chip.name} tagId={chip.id} />
+							<Tag key={chip.id} label={chip.name} />
 						) : (
 							<Tag
 								key={chip.id}
 								label={chip.name}
-								tagId={chip.id}
 								onClick={() => router.push(chip.href as string)}
 							/>
 						),
