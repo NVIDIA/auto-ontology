@@ -242,8 +242,16 @@ def test_connection(
 
 def _validate_required_fields(connection: dict[str, Any]) -> None:
     """Reject invalid Fabric or Pinot settings before they can break the registry load."""
-    if str(connection.get("type") or "").strip().lower() in ("fabric", "pinot"):
+    connection_type = str(connection.get("type") or "").strip().lower()
+    if connection_type == "fabric":
         build_connection_string(connection)
+    elif connection_type == "pinot":
+        # The factory accepts some settings the connector refuses, such as a
+        # token with an http:// controller, so parse them the way a load
+        # would. The constructor only parses; it opens no client.
+        from auto_ontology.connectors.pinot import PinotDatabase
+
+        PinotDatabase(build_connection_string(connection))
 
 
 def create_connection(

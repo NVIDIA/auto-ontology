@@ -571,6 +571,61 @@ def test_update_connection_refuses_credentials_in_the_pinot_controller_url() -> 
     write_secret.assert_not_called()
 
 
+def test_create_connection_refuses_a_token_sent_to_an_http_controller() -> None:
+    """The factory builds this string; only the connector's parser refuses it."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+    ):
+        with pytest.raises(ValueError):
+            service.create_connection(
+                connection=_pinot_connection(controller="http://ctl:9000")
+            )
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_update_connection_refuses_a_token_sent_to_an_http_controller() -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_pinot_connection()),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+    ):
+        with pytest.raises(ValueError):
+            service.update_connection(
+                database_name="database",
+                connection=_pinot_connection(controller="http://ctl:9000"),
+            )
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"controller": "https://ctl:9443"},
+        {"controller": "http://ctl:9000", "http_scheme": "http"},
+    ],
+)
+def test_create_connection_accepts_valid_pinot_controllers(
+    overrides: dict[str, str],
+) -> None:
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.create_connection(connection=_pinot_connection(**overrides))
+
+    insert_connection.assert_called_once()
+
+
 def test_update_connection_accepts_a_fabric_record_with_its_stored_secret() -> None:
     """A blank secret means "unchanged", so the stored one satisfies the check."""
     with (

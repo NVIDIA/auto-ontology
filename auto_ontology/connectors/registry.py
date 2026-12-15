@@ -100,6 +100,10 @@ def _redact_query(query: str) -> str:
         if separator and value:
             if decoded == "truststore_data":
                 pair = f"{name}=<keystore>"
+            elif decoded == "controller" and "@" in unquote_plus(value):
+                # Pinot's controller URL: credentials pasted into it are
+                # refused, but the refused string is still logged.
+                pair = f"{name}=***"
             elif _SECRET_QUERY_NAME.search(decoded):
                 pair = f"{name}=***"
         pairs.append(pair)

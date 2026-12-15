@@ -389,6 +389,33 @@ def test_failed_connector_log_never_holds_the_token(
     assert "SECRET" not in caplog.text
 
 
+def test_redact_masks_a_controller_url_with_credentials() -> None:
+    redacted = redact_connection_string(
+        "pinot://broker/default?controller=https%3A%2F%2Fadmin%3As3cret%40ctl"
+        "&http_scheme=https"
+    )
+    assert "s3cret" not in redacted
+    assert "http_scheme=https" in redacted
+
+
+def test_redact_keeps_a_plain_controller_url() -> None:
+    url = "pinot://broker/default?controller=https%3A%2F%2Fctl%3A9443"
+    assert redact_connection_string(url) == url
+
+
+def test_failed_connector_log_never_holds_controller_credentials(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from auto_ontology.connectors.registry import create_connector
+
+    with pytest.raises(ValueError):
+        create_connector(
+            "pinot://broker/default?controller=https%3A%2F%2Fadmin%3As3cret%40ctl"
+        )
+    assert caplog.records
+    assert "s3cret" not in caplog.text
+
+
 def test_redact_masks_the_token() -> None:
     redacted = redact_connection_string(
         "pinot://broker:8099/default?token=SECRET&http_scheme=https"
