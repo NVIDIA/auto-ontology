@@ -861,12 +861,10 @@ export const GraphCanvas = ({
 			const maxWidth = Math.max(72, data.size * 2.6);
 			// Zoom is the inverse of the camera ratio, the same number ZoomControls shows.
 			const camera = rendererRef.current?.getCamera();
-			// Crowded canvases show no caption at all: a dot under every node only adds clutter.
-			if (!data.highlighted && isCrowded()) {
-				context.restore();
-				return;
-			}
-			const zoomedOut = camera != null && 1 / camera.ratio < LABEL_MIN_ZOOM;
+			// Too small to read, or too many to read: the name shows as three dots instead.
+			const zoomedOut =
+				camera != null &&
+				(1 / camera.ratio < LABEL_MIN_ZOOM || (!data.highlighted && isCrowded()));
 			let { label } = data;
 			if (zoomedOut) {
 				label = '...';
