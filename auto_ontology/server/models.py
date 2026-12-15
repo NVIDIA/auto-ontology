@@ -949,7 +949,7 @@ class TableSemanticFk(ApiModel):
     judged names and descriptions alone), ``extension_key`` (the model
     judged the source table an extension of the target's, and demoted its
     key to reference it) or ``reviewed`` (a person confirmed the link in
-    curation; ``reviewed_by`` and ``reviewed_at`` say who and when).
+    curation).
     ``containment`` is the share of the
     FK's compared values found in the key, ``vector_distance`` the chosen
     hit's retriever distance, ``join_verified`` whether joining the two
@@ -980,8 +980,6 @@ class TableSemanticFk(ApiModel):
     vector_distance: float | None = None
     join_verified: bool | None = None
     rationale: str | None = None
-    reviewed_by: str | None = None
-    reviewed_at: datetime | None = None
     data_backed: bool = False
 
 

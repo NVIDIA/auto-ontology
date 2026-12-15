@@ -516,12 +516,29 @@ def test_table_details_lists_semantic_fks_both_ways_with_evidence(world) -> None
         "vector_distance": 0.2,
         "join_verified": True,
         "rationale": "named after the customer key",
-        "reviewed_by": None,
-        "reviewed_at": None,
         "data_backed": True,
     }
     assert outgoing["semantic_fks"] == [expected]
     assert incoming["semantic_fks"] == [expected]
+
+
+def test_table_details_hide_who_reviewed_a_semantic_fk(world) -> None:
+    attribute = _customer_reference(world)
+    store().query_write(
+        s.column__semantic_fk.update()
+        .where(s.column__semantic_fk.c.attribute_id == attribute)
+        .values(method="reviewed", reviewed_by="user-1")
+    )
+    try:
+        details = e.fetch_table_exploration_details(world.tables["orders"])
+    finally:
+        _drop_attribute(attribute)
+
+    assert [fk["method"] for fk in details["semantic_fks"]] == ["reviewed"]
+    assert all(
+        "reviewed_by" not in fk and "reviewed_at" not in fk
+        for fk in details["semantic_fks"]
+    )
 
 
 def test_a_model_pick_whose_join_returned_a_row_is_not_data_backed(world) -> None:
