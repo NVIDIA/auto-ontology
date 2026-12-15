@@ -422,6 +422,8 @@ def test_slack_leaves_an_emoji_shortcode_alone(tmp_path: Path) -> None:
         ("password is `p@ss;w0rd`", "password is "),
         ("password: abc123;token: def456", "password: [REDACTED];token: "),
         ("token: hunter2: ok", "token: "),
+        ("password: ;tokenABC123", "password: "),
+        ("password: abc,tokens", "password: "),
     ],
 )
 def test_slack_redacts_a_short_credential(text: str, kept: str) -> None:

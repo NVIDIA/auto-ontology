@@ -92,7 +92,7 @@ _SECRET = re.compile(
     r"(?P<gap>(?:\s+\w+){0,3}?\s*(?:\b(?:is|are)\b(?:\s*[=:])?|=|:)\s*)"
     # Up to whitespace, since a password may hold any punctuation, but not
     # into the next label: "password: abc123;token: def456" is two secrets.
-    rf"[`\"']?(?P<value>(?:(?![;,&]\s*(?:{_LABEL}))\S)+)",
+    rf"[`\"']?(?P<value>(?:(?![;,&]\s*(?:{_LABEL})\b\s*(?:\b(?:is|are)\b|=|:))\S)+)",
     re.I,
 )
 
