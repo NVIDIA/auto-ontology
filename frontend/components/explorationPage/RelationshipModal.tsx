@@ -142,7 +142,13 @@ const DiagramNode = ({ node }: { node: ExplorationLinkPathNodeDto }) => {
 					aria-label={NODE_LABEL[node.type] ?? node.type}
 				/>
 			</span>
-			<span className="w-full truncate text-center text-xs text-body">{name}</span>
+			<span
+				className={`w-full truncate text-center text-xs ${
+					href == null ? 'text-body' : 'text-action-text group-hover/node:underline'
+				}`}
+			>
+				{name}
+			</span>
 		</>
 	);
 	const className = 'flex w-24 flex-col items-center gap-1 rounded-lg';
@@ -152,7 +158,7 @@ const DiagramNode = ({ node }: { node: ExplorationLinkPathNodeDto }) => {
 		<Hint text={`Go to ${name}`}>
 			<NextLink
 				href={href}
-				className={`${className} transition-opacity hover:opacity-80`}
+				className={`${className} group/node cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action-fill [&:hover>span:first-child]:-translate-y-0.5 [&:hover>span:first-child]:shadow-menu [&>span:first-child]:transition-all`}
 				aria-label={`Go to ${name}`}
 			>
 				{content}
