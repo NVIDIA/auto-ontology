@@ -1817,7 +1817,12 @@ def _scoped_semantic_deletions(
 
     A Term is only deleted when **every** table representing it is inside the
     imported databases — the same all-or-nothing rule the reads use. A term
-    shared with a database outside this import is that database's too.
+    shared with a database outside this import is that database's too. The
+    same holds for a column attribute: one anchored in scope but linked from
+    a column outside it (as that column's attribute, or as the target of its
+    semantic FK) is shared, and deleting it would cascade to the outside
+    database's links, including a reviewed edge. The attribute itself
+    survives, as a shared Term does.
     """
     deletions: list[tuple[Table, Any]] = []
 
@@ -1883,10 +1888,30 @@ def _scoped_semantic_deletions(
         .where(s.column_attribute.c.table_id.in_(scoped_tables))
         .distinct()
     )
+
+    def attribute_used_outside(link_table: Table) -> Any:
+        return (
+            select(link_table.c.attribute_id)
+            .select_from(
+                link_table.join(
+                    s.catalog_column,
+                    s.catalog_column.c.id == link_table.c.column_id,
+                )
+            )
+            .where(s.catalog_column.c.table_id.notin_(scoped_tables))
+            .distinct()
+        )
+
     deletions.append(
         (
             s.column_attribute,
             s.column_attribute.c.id.in_(attribute_in_scope)
+            & s.column_attribute.c.id.notin_(
+                attribute_used_outside(s.column__has_attribute)
+            )
+            & s.column_attribute.c.id.notin_(
+                attribute_used_outside(s.column__semantic_fk)
+            )
             & omitted(s.column_attribute, keep_attrs),
         )
     )

@@ -1740,6 +1740,66 @@ def _queued(buffer, live_id: str) -> list[dict]:
     return [r for r in buffer.semantic_rows if r["metadata"].get("id") == live_id]
 
 
+@pytest.mark.parametrize("outside_link", ["has_attribute", "semantic_fk", None])
+def test_replace_keeps_an_omitted_attribute_used_outside_scope(
+    world: World, outside_link: str | None
+) -> None:
+    """An attribute anchored in scope but used by a column in another
+    database is shared, like a Term represented there. A scoped replacement
+    that omits it must not delete it and cascade to the outside database's
+    link, including a reviewed semantic FK. With no outside use (the None
+    case, where its only links are the world's in-scope ones) the omitted
+    attribute is still deleted, so the guard cannot widen into keeping
+    every linked attribute."""
+    _, other_column = _other_database_column(world)
+    if outside_link == "has_attribute":
+        _link(
+            s.column__has_attribute,
+            column_id=other_column,
+            attribute_id=world.attribute,
+        )
+    elif outside_link == "semantic_fk":
+        _link(
+            s.column__semantic_fk,
+            column_id=other_column,
+            attribute_id=world.attribute,
+            method="reviewed",
+            reviewed_by="reviewer-1",
+            reviewed_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
+        )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    document.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+
+    mi.apply_import_model(document, replace=True)
+
+    stored = store().query_read(
+        select(s.column_attribute.c.id).where(
+            s.column_attribute.c.id == world.attribute
+        )
+    )
+    if outside_link is None:
+        assert stored == []
+        assert _attribute_columns(world.attribute) == set()
+        return
+    assert stored
+    if outside_link == "has_attribute":
+        assert other_column in _attribute_columns(world.attribute)
+    else:
+        edge = store().query_read(
+            select(
+                s.column__semantic_fk.c.method,
+                s.column__semantic_fk.c.reviewed_by,
+            ).where(s.column__semantic_fk.c.column_id == other_column)
+        )
+        assert edge == [{"method": "reviewed", "reviewed_by": "reviewer-1"}]
+
+
 def test_a_shared_terms_vector_is_rebuilt_in_every_database(world: World) -> None:
     """The flush deletes a replaced Term's vectors by id, which removes the
     copy in every database it represents, so each copy must be rebuilt."""

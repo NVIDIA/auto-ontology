@@ -76,6 +76,8 @@ def catalog() -> Iterator[Catalog]:
         "sql_attribute": ("id", "imported_id", "name"),
         "custom_analysis": ("id", "imported_id", "name"),
         "table__term": ("table_id", "term_id"),
+        "column__has_attribute": ("column_id", "attribute_id"),
+        "column__semantic_fk": ("column_id", "attribute_id"),
         "sql_attribute__sql": ("attribute_id", "sql_query_id"),
         "custom_analysis__sql": ("analysis_id", "sql_query_id"),
         "sql_query__table": ("sql_query_id", "table_id"),
