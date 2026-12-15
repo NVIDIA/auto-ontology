@@ -934,3 +934,328 @@ def test_preempting_orphan_prevents_competing_request_from_stealing_slot(
 
     assert orphan_worker.kill_calls == 1
     _wait_for_active(pool, 0)
+
+
+@pytest.mark.asyncio
+async def test_acquire_worker_counts_executor_queue_time_against_admission_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Queueing behind busy acquire threads must count against ``acquire_timeout``."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    created: list[_StreamWorker] = []
+
+    def make_worker() -> _StreamWorker:
+        w = _StreamWorker(serial=len(created) + 1)
+        created.append(w)
+        return w
+
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", make_worker)
+    tiny_acquire = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(router, "_acquire_executor", tiny_acquire)
+
+    pool = WarmPool(max_workers=1, acquire_timeout=0.18)
+    held = pool.acquire_lease()
+
+    try:
+        # 1) Waiter 1 occupies the sole acquire thread for ~0.18s; Waiter 2
+        # queues behind it and must NOT spend another full 0.18s after dequeue.
+        t1 = asyncio.create_task(router._acquire_worker(pool))
+        await asyncio.sleep(0.03)
+        start_t2 = time.monotonic()
+        t2 = asyncio.create_task(router._acquire_worker(pool))
+
+        with pytest.raises(worker_module.WorkerPoolExhaustedError):
+            await t1
+        with pytest.raises(worker_module.WorkerPoolExhaustedError):
+            await t2
+        elapsed_t2 = time.monotonic() - start_t2
+        assert elapsed_t2 < 0.28
+
+        # 2) If a request's deadline expires while queued behind a longer task,
+        # it must fail at its deadline and never start a late checkout even when
+        # the pool slot frees immediately afterward.
+        blocker_entered = threading.Event()
+        blocker_release = threading.Event()
+
+        def block_acquire_thread() -> None:
+            blocker_entered.set()
+            blocker_release.wait(timeout=5.0)
+
+        blocker_fut = tiny_acquire.submit(block_acquire_thread)
+        await asyncio.to_thread(blocker_entered.wait, 2.0)
+
+        short_pool = WarmPool(max_workers=1, acquire_timeout=0.08)
+        start_short = time.monotonic()
+        with pytest.raises(worker_module.WorkerPoolExhaustedError):
+            await router._acquire_worker(short_pool)
+        elapsed_short = time.monotonic() - start_short
+        assert elapsed_short < 0.30
+
+        # Unblock the executor thread and verify the abandoned task never ran a
+        # late checkout against short_pool.
+        blocker_release.set()
+        await asyncio.to_thread(blocker_fut.result, 2.0)
+        await asyncio.sleep(0.03)
+        assert short_pool.active_count == 0
+        assert short_pool._standby is None
+
+        # 3) At acquire_timeout=0.0, a saturated pool rejects immediately even
+        # when _acquire_executor is completely occupied.
+        blocker_entered.clear()
+        blocker_release.clear()
+        blocker_fut2 = tiny_acquire.submit(block_acquire_thread)
+        await asyncio.to_thread(blocker_entered.wait, 2.0)
+        zero_pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+        held_zero = zero_pool.acquire_lease()
+        try:
+            start_zero = time.monotonic()
+            with pytest.raises(worker_module.WorkerPoolExhaustedError):
+                await router._acquire_worker(zero_pool)
+            assert time.monotonic() - start_zero < 0.2
+        finally:
+            zero_pool.return_alive(held_zero)
+            blocker_release.set()
+            await asyncio.to_thread(blocker_fut2.result, 2.0)
+    finally:
+        pool.return_alive(held)
+        tiny_acquire.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+async def test_orphan_preemption_does_not_queue_behind_saturated_acquire_executor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Orphan preemption must bypass capacity waiters saturating ``_acquire_executor``."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(router, "semantic_layer_calculated", lambda: True)
+    monkeypatch.setattr(router, "_resolve_chat_target_db", lambda db: db)
+    monkeypatch.setattr(router, "_subject_token", lambda _req: None)
+    monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
+    monkeypatch.setattr(router, "persist_assistant_result", lambda **_kw: None)
+    monkeypatch.setattr(
+        router,
+        "prepare_conversation",
+        lambda **_kw: _PreparedStub(analytics_id="a2", history=[]),
+    )
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    kill_gate = threading.Event()
+    created: list[_StreamWorker] = []
+
+    def make_worker() -> _StreamWorker:
+        w = _StreamWorker(
+            serial=len(created) + 1,
+            kill_gate=kill_gate if not created else None,
+        )
+        created.append(w)
+        return w
+
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", make_worker)
+    tiny_acquire = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(router, "_acquire_executor", tiny_acquire)
+
+    pool = WarmPool(max_workers=1, acquire_timeout=5.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    conv_id = uuid.uuid4()
+    orphan_lease = pool.acquire_lease()
+    orphan_worker = created[0]
+    orphan_slot = router._Slot(
+        key=f"user-1:{conv_id}",
+        worker=orphan_lease.worker,
+        lease=orphan_lease,
+        pool=pool,
+        user_id="user-1",
+        conversation_id=conv_id,
+        analytics_id="a1",
+        question="old",
+        client_alive=threading.Event(),  # cleared -> orphaned
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    router._active_slots[orphan_slot.key] = orphan_slot
+
+    # Saturate _acquire_executor with an ordinary capacity waiter blocked on 5.0s.
+    waiter = asyncio.create_task(router._acquire_worker(pool))
+    await asyncio.sleep(0.05)
+
+    class _DummyRequest:
+        headers: dict[str, str] = {_USER_HEADER: "user-1"}
+
+        async def is_disconnected(self) -> bool:
+            return False
+
+    try:
+        req = router.ChatRequest(question="follow-up", conversation_id=conv_id)
+        preempt_task = asyncio.create_task(
+            router.chat_completions(req, _DummyRequest())  # type: ignore[arg-type]
+        )
+
+        # Orphan retirement must start immediately on _preempt_executor despite
+        # _acquire_executor being completely saturated.
+        assert await asyncio.to_thread(orphan_worker.kill_started.wait, 1.0)
+
+        # Stop can still locate the orphan while retirement is in flight.
+        cancel_res = await router.chat_cancel(conv_id, _DummyRequest())  # type: ignore[arg-type]
+        assert cancel_res == {"cancelled": True}
+
+        start = time.monotonic()
+        kill_gate.set()
+        response = await asyncio.wait_for(preempt_task, timeout=1.5)
+        elapsed = time.monotonic() - start
+        assert elapsed < 1.5
+        assert response.status_code == 200
+        assert orphan_worker.kill_calls == 1
+        assert len(created) == 2
+
+        # Drain stream so pump finishes and releases the replacement slot.
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not created[1].started.is_set():
+            await asyncio.sleep(0.01)
+    finally:
+        kill_gate.set()
+        waiter.cancel()
+        try:
+            await waiter
+        except BaseException:
+            pass
+        pool.shutdown()
+        tiny_acquire.shutdown(wait=True)
+        router._active_slots.clear()
+
+
+@pytest.mark.asyncio
+async def test_failed_executor_submit_reclaims_late_lease_and_retires_orphan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If ``submit()`` raises after queuing work, late leases and orphans never leak."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    created: list[_StreamWorker] = []
+
+    def make_worker() -> _StreamWorker:
+        w = _StreamWorker(serial=len(created) + 1)
+        created.append(w)
+        return w
+
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", make_worker)
+
+    # 1) _acquire_worker: executor runs callable after submit() raises.
+    pool1 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    late_ran = threading.Event()
+
+    class _LateRunRaisingExecutor:
+        def submit(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+            def runner() -> None:
+                time.sleep(0.03)
+                try:
+                    fn(*args, **kwargs)
+                except BaseException:
+                    pass
+                finally:
+                    late_ran.set()
+
+            threading.Thread(target=runner, daemon=True).start()
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(router, "_acquire_executor", _LateRunRaisingExecutor())
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        await router._acquire_worker(pool1)
+    assert await asyncio.to_thread(late_ran.wait, 2.0)
+    await asyncio.sleep(0.05)
+    assert pool1.active_count == 0
+
+    # 2) _acquire_worker: callable already finished acquiring BEFORE submit() raises.
+    pool2 = WarmPool(max_workers=1, acquire_timeout=0.0)
+
+    class _SyncRunThenRaiseExecutor:
+        def submit(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+            fn(*args, **kwargs)
+            raise RuntimeError("thread init failed after completion")
+
+    monkeypatch.setattr(router, "_acquire_executor", _SyncRunThenRaiseExecutor())
+    with pytest.raises(RuntimeError, match="thread init failed after completion"):
+        await router._acquire_worker(pool2)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and pool2.active_count != 0:
+        await asyncio.sleep(0.01)
+    assert pool2.active_count == 0
+
+    # 3) _replace_and_acquire_worker: submit() raises with delayed queued callable —
+    # must retire the orphan AND leak no replacement lease.
+    pool3 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    orphan_lease = pool3.acquire_lease()
+    orphan_worker = created[-1]
+    orphan_slot = router._Slot(
+        key="u:c",
+        worker=orphan_lease.worker,
+        lease=orphan_lease,
+        pool=pool3,
+        user_id="u",
+        conversation_id=uuid.uuid4(),
+        analytics_id="a",
+        question="old",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    preempt_ran = threading.Event()
+
+    class _LatePreemptRaisingExecutor:
+        def submit(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+            def runner() -> None:
+                time.sleep(0.03)
+                try:
+                    fn(*args, **kwargs)
+                except BaseException:
+                    pass
+                finally:
+                    preempt_ran.set()
+
+            threading.Thread(target=runner, daemon=True).start()
+            raise RuntimeError("can't start preempt thread")
+
+    monkeypatch.setattr(router, "_preempt_executor", _LatePreemptRaisingExecutor())
+    with pytest.raises(RuntimeError, match="can't start preempt thread"):
+        await router._replace_and_acquire_worker(pool3, orphan_slot)
+    assert await asyncio.to_thread(preempt_ran.wait, 2.0)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and pool3.active_count != 0:
+        await asyncio.sleep(0.01)
+    assert orphan_worker.kill_calls == 1
+    assert pool3.active_count == 0
+
+
+def test_pump_does_not_persist_late_result_after_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancelled run whose child emits a late result before kill must not persist."""
+    persisted: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        router, "persist_assistant_result", lambda **kw: persisted.append(kw)
+    )
+    monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
+    monkeypatch.setattr(router, "_release", lambda _slot: None)
+
+    worker = _StreamWorker(
+        serial=1,
+        events=[{"type": "result", "answer": {"response": "stale answer"}}],
+    )
+    cancelled = threading.Event()
+    cancelled.set()
+    slot = router._Slot(
+        key="u:c",
+        worker=worker,  # type: ignore[arg-type]
+        user_id="u",
+        conversation_id=uuid.uuid4(),
+        analytics_id="a1",
+        question="old question",
+        client_alive=threading.Event(),
+        cancelled=cancelled,
+        released=threading.Event(),
+    )
+    router._pump(slot)
+    assert persisted == []
+    assert slot.finished.is_set()

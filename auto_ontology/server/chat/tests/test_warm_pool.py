@@ -17,11 +17,15 @@ import pytest
 from auto_ontology.server.chat import worker as worker_module
 from auto_ontology.server.chat.worker import (
     CHAT_WORKER_ACQUIRE_TIMEOUT_ENV,
+    CHAT_WORKER_STARTUP_TIMEOUT_ENV,
     DEFAULT_ACQUIRE_TIMEOUT_S,
     DEFAULT_MAX_CHAT_WORKERS,
+    DEFAULT_STARTUP_TIMEOUT_S,
     MAX_CHAT_WORKERS_ENV,
     WarmPool,
+    WorkerLease,
     WorkerPoolExhaustedError,
+    WorkerStartupTimeoutError,
 )
 
 
@@ -1108,3 +1112,401 @@ def test_replace_and_acquire_lease_retains_slot_against_competing_callers(
     assert pool.active_count == 1
     pool.return_alive(new_lease)
     assert pool.active_count == 0
+
+
+def test_stale_lease_from_shutdown_pool_cannot_release_checkout_in_recreated_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lease from an earlier pool must not match the same lease ID in a new pool."""
+    _disable_background_spawn(monkeypatch)
+    factory = _WorkerFactory()
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", factory)
+
+    pool1 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    lease1 = pool1.acquire_lease()
+    pool1.shutdown()
+
+    pool2 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    lease2 = pool2.acquire_lease()
+    assert lease1.lease_id == lease2.lease_id
+    assert lease1.pool_id != lease2.pool_id
+
+    # Stale lease from pool1 must be ignored by pool2 despite matching lease_id.
+    pool2.replace(lease1)
+    pool2.return_alive(lease1)
+    assert pool2.active_count == 1
+    assert lease2.worker.kill_calls == 0  # type: ignore[attr-defined]
+    assert lease2.worker.is_alive() is True
+
+    # Even a forged lease sharing pool_id + lease_id with a different worker is ignored.
+    forged = WorkerLease(
+        worker=lease1.worker,
+        lease_id=lease2.lease_id,
+        pool_id=lease2.pool_id,
+    )
+    pool2.replace(forged)
+    assert pool2.active_count == 1
+    assert lease2.worker.kill_calls == 0  # type: ignore[attr-defined]
+
+    # The genuine checkout in pool2 still releases cleanly.
+    pool2.return_alive(lease2)
+    assert pool2.active_count == 0
+
+
+def test_replace_and_acquire_lease_blocks_post_exit_competitor_at_cap_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A competitor arriving after old worker exit cannot steal or double-book cap 1."""
+    _disable_background_spawn(monkeypatch)
+    exited_evt = threading.Event()
+    proceed_evt = threading.Event()
+
+    class _PostExitPauseWorker(_StubWorker):
+        def kill(self) -> None:
+            self.kill_calls += 1
+            self._alive = False
+            exited_evt.set()
+            proceed_evt.wait(timeout=5.0)
+
+    old_w = _PostExitPauseWorker(serial=1)
+    new_w = _StubWorker(serial=2)
+    extra_w = _StubWorker(serial=3)
+    queue = [old_w, new_w, extra_w]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: queue.pop(0))
+
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    old_lease = pool.acquire_lease()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        try:
+            fut = executor.submit(pool.replace_and_acquire_lease, old_lease)
+            assert exited_evt.wait(timeout=2.0)
+            # Old child has already exited, BEFORE replacement re-acquires _cond.
+            assert old_w.is_alive() is False
+            assert pool.active_count == 1
+
+            # Competing acquire must NOT reap the transfer slot or admit a 2nd lease.
+            with pytest.raises(WorkerPoolExhaustedError):
+                pool.acquire()
+
+            proceed_evt.set()
+            new_lease = fut.result(timeout=2.0)
+        finally:
+            proceed_evt.set()
+
+    assert old_w.kill_calls == 1
+    assert new_lease.worker is new_w
+    assert extra_w in queue  # Never spawned a second concurrent worker.
+    assert pool.active_count == 1
+    pool.return_alive(new_lease)
+    assert pool.active_count == 0
+
+
+def test_replace_and_acquire_lease_retains_slot_across_delayed_exit_with_competitor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When exit is delayed past the first kill, replacement keeps its reservation."""
+    _disable_background_spawn(monkeypatch)
+    first_kill_done = threading.Event()
+
+    class _DelayedExitWorker(_StubWorker):
+        def kill(self) -> None:
+            self.kill_calls += 1
+            if self.kill_calls == 1:
+                first_kill_done.set()
+                return
+            self._alive = False
+
+    old_w = _DelayedExitWorker(serial=1, alive_after_kill=True)
+    new_w = _StubWorker(serial=2)
+    extra_w = _StubWorker(serial=3)
+    queue = [old_w, new_w, extra_w]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: queue.pop(0))
+
+    pool = WarmPool(max_workers=1, acquire_timeout=0.5)
+    old_lease = pool.acquire_lease()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        replace_fut = executor.submit(pool.replace_and_acquire_lease, old_lease)
+        assert first_kill_done.wait(timeout=2.0)
+
+        # Dispatch a competing acquirer while old_w is still alive after kill #1.
+        competing_fut = executor.submit(pool.acquire, 0.25)
+        new_lease = replace_fut.result(timeout=2.0)
+        with pytest.raises(WorkerPoolExhaustedError):
+            competing_fut.result(timeout=2.0)
+
+    assert old_w.kill_calls >= 2
+    assert old_w.is_alive() is False
+    assert new_lease.worker is new_w
+    assert extra_w in queue
+    assert pool.active_count == 1
+    pool.return_alive(new_lease)
+    assert pool.active_count == 0
+
+
+def test_replace_and_acquire_lease_hands_off_to_reaper_when_abandoned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If replacement times out while old worker is alive, slot stays counted until exit."""
+    _disable_background_spawn(monkeypatch)
+    old_w = _StubWorker(serial=1, alive_after_kill=True)
+    new_w = _StubWorker(serial=2)
+    queue = [old_w, new_w]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: queue.pop(0))
+
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    old_lease = pool.acquire_lease()
+    try:
+        with pytest.raises(WorkerPoolExhaustedError):
+            pool.replace_and_acquire_lease(old_lease)
+
+        assert old_w.is_alive() is True
+        assert pool.active_count == 1
+        with pytest.raises(WorkerPoolExhaustedError):
+            pool.acquire()
+
+        # Once the reaper terminates old_w, the slot frees normally.
+        old_w._alive_after_kill = False
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and pool.active_count != 0:
+            time.sleep(0.02)
+        assert pool.active_count == 0
+        acquired = pool.acquire()
+        assert acquired is new_w
+        pool.return_alive(acquired)
+    finally:
+        old_w._alive_after_kill = False
+        old_w._alive = False
+        pool.shutdown()
+
+
+class _FakeProcForReadiness:
+    """Minimal process stub exercising real ``PrewarmedWorker.drain_until_ready``."""
+
+    def __init__(
+        self,
+        *,
+        alive: bool = True,
+        alive_after_kill: bool = False,
+        kill_error: BaseException | None = None,
+    ) -> None:
+        self.alive = alive
+        self.exitcode: int | None = None
+        self.alive_after_kill = alive_after_kill
+        self.kill_error = kill_error
+        self.kill_attempts = 0
+
+    def is_alive(self) -> bool:
+        return self.alive
+
+    def terminate(self) -> None:
+        self.kill_attempts += 1
+        if self.kill_error is not None:
+            raise self.kill_error
+        if not self.alive_after_kill:
+            self.alive = False
+
+    def kill(self) -> None:
+        self.terminate()
+
+    def join(self, timeout: float | None = None) -> None:
+        pass
+
+
+class _BlockingOutQueue:
+    """Queue stub simulating a child that either stalls forever or sends READY."""
+
+    def __init__(
+        self,
+        ready_items: list[Any] | None = None,
+        *,
+        entered: threading.Event | None = None,
+    ) -> None:
+        self._items = list(ready_items or [])
+        self._entered = entered
+
+    def get(self, timeout: float | None = None) -> Any:
+        if self._entered is not None:
+            self._entered.set()
+        if self._items:
+            return self._items.pop(0)
+        if timeout is not None and timeout > 0:
+            time.sleep(min(timeout, 0.02))
+        raise worker_module.Empty
+
+    def get_nowait(self) -> Any:
+        if self._items:
+            return self._items.pop(0)
+        raise worker_module.Empty
+
+
+_RealPrewarmedWorker = worker_module.PrewarmedWorker
+
+
+def _build_real_worker_with_stubs(
+    proc: _FakeProcForReadiness,
+    out_q: _BlockingOutQueue,
+) -> worker_module.PrewarmedWorker:
+    w = _RealPrewarmedWorker.__new__(_RealPrewarmedWorker)
+    w._proc = proc  # type: ignore[assignment]
+    w._out_q = out_q  # type: ignore[assignment]
+    w._in_q = _BlockingOutQueue()  # type: ignore[assignment]
+    w._startup_error = None
+    return w
+
+
+def test_stalled_cold_start_times_out_retires_child_and_holds_slot_until_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live child that never sends READY must time out, retire, and free on exit."""
+    _disable_background_spawn(monkeypatch)
+
+    # 1) Stalled child that exits on kill() frees the slot immediately on timeout.
+    stalled_proc = _FakeProcForReadiness(alive=True)
+    healthy_proc = _FakeProcForReadiness(alive=True)
+    stalled_worker = _build_real_worker_with_stubs(stalled_proc, _BlockingOutQueue())
+    healthy_worker = _build_real_worker_with_stubs(
+        healthy_proc, _BlockingOutQueue([(worker_module._TAG_READY, None)])
+    )
+    queue = [stalled_worker, healthy_worker]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: queue.pop(0))
+
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0, startup_timeout=0.06)
+    start = time.monotonic()
+    with pytest.raises(WorkerStartupTimeoutError):
+        pool.acquire()
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 1.0
+    assert stalled_proc.kill_attempts >= 1
+    assert stalled_proc.is_alive() is False
+    assert pool.active_count == 0
+
+    # A child that reports READY before the deadline receives its lease normally.
+    lease = pool.acquire_lease()
+    assert lease.worker is healthy_worker
+    assert pool.active_count == 1
+    pool.return_alive(lease)
+    assert pool.active_count == 0
+
+    # 2) Stalled child that survives kill() keeps its slot reserved until it exits.
+    stubborn_proc = _FakeProcForReadiness(alive=True, alive_after_kill=True)
+    stubborn_worker = _build_real_worker_with_stubs(stubborn_proc, _BlockingOutQueue())
+    replacement_worker = _build_real_worker_with_stubs(
+        _FakeProcForReadiness(alive=True),
+        _BlockingOutQueue([(worker_module._TAG_READY, None)]),
+    )
+    queue2 = [stubborn_worker, replacement_worker]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: queue2.pop(0))
+
+    pool2 = WarmPool(max_workers=1, acquire_timeout=0.0, startup_timeout=0.06)
+    try:
+        with pytest.raises(WorkerStartupTimeoutError):
+            pool2.acquire()
+
+        assert stubborn_proc.is_alive() is True
+        assert pool2.active_count == 1
+        with pytest.raises(WorkerPoolExhaustedError):
+            pool2.acquire()
+
+        stubborn_proc.alive_after_kill = False
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and pool2.active_count != 0:
+            time.sleep(0.02)
+        assert stubborn_proc.is_alive() is False
+        assert pool2.active_count == 0
+
+        next_lease = pool2.acquire_lease()
+        assert next_lease.worker is replacement_worker
+        pool2.return_alive(next_lease)
+    finally:
+        stubborn_proc.alive_after_kill = False
+        stubborn_proc.alive = False
+        pool2.shutdown()
+
+
+def test_startup_timeout_env_var_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _disable_background_spawn(monkeypatch)
+
+    monkeypatch.setenv(CHAT_WORKER_STARTUP_TIMEOUT_ENV, " 45.5 ")
+    assert WarmPool().startup_timeout == 45.5
+
+    monkeypatch.setenv(CHAT_WORKER_STARTUP_TIMEOUT_ENV, "   ")
+    assert WarmPool().startup_timeout == DEFAULT_STARTUP_TIMEOUT_S
+
+    for bad_raw in ("0", "-5", "nan", "inf", "-inf", "abc", "1e100"):
+        caplog.clear()
+        monkeypatch.setenv(CHAT_WORKER_STARTUP_TIMEOUT_ENV, bad_raw)
+        with caplog.at_level(logging.WARNING, logger=worker_module.__name__):
+            p = WarmPool()
+        assert p.startup_timeout == DEFAULT_STARTUP_TIMEOUT_S
+        assert any(
+            CHAT_WORKER_STARTUP_TIMEOUT_ENV in rec.message for rec in caplog.records
+        )
+
+    for bad_val in (
+        0,
+        -0.1,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        True,
+        False,
+        1e100,
+    ):
+        with pytest.raises(ValueError, match="startup_timeout"):
+            WarmPool(max_workers=1, startup_timeout=bad_val)  # type: ignore[arg-type]
+
+
+def test_shutdown_unblocks_stalled_startup_and_retains_surviving_child_for_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shutdown must unblock readiness waits and keep surviving children tracked."""
+    _disable_background_spawn(monkeypatch)
+    entered = threading.Event()
+    proc = _FakeProcForReadiness(alive=True, kill_error=OSError("EPERM"))
+    worker = _build_real_worker_with_stubs(proc, _BlockingOutQueue(entered=entered))
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: worker)
+
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0, startup_timeout=30.0)
+    errors: list[BaseException] = []
+
+    def run_acquire() -> None:
+        try:
+            pool.acquire()
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t = threading.Thread(target=run_acquire, daemon=True)
+    t.start()
+    assert entered.wait(timeout=2.0)
+
+    try:
+        # First shutdown fails to kill the stubborn child, but must still unblock
+        # the waiting acquisition thread and retain tracking of the survivor.
+        start = time.monotonic()
+        pool.shutdown()
+        t.join(timeout=1.5)
+        elapsed = time.monotonic() - start
+
+        assert elapsed < 1.5
+        assert not t.is_alive()
+        assert len(errors) == 1
+        assert isinstance(errors[0], WorkerPoolExhaustedError)
+        assert proc.kill_attempts >= 1
+        assert proc.is_alive() is True
+        assert pool.active_count == 1
+
+        # Once termination can succeed, a retry shutdown terminates and reaps it.
+        proc.kill_error = None
+        pool.shutdown()
+        assert proc.is_alive() is False
+        assert pool.active_count == 0
+    finally:
+        proc.kill_error = None
+        proc.alive = False
+        pool.shutdown()
