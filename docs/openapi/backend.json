@@ -2726,6 +2726,24 @@
             "title": "Breadcrumbs",
             "type": "array"
           },
+          "certification_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "certified",
+                  "partial",
+                  "pending",
+                  "error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Effective certification, using the same states as the search filter. Only terms can be partial; only an incompatible attribute review is an error.",
+            "title": "Certification Status"
+          },
           "certified": {
             "anyOf": [
               {

@@ -33,6 +33,8 @@ from auto_ontology.dal.search_filters import (  # noqa: E402
     parse_narrowing,
 )
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
+from auto_ontology.dal.sql_attribute_reviews import expression_hash  # noqa: E402
+from auto_ontology.dal.terms import get_term_certification  # noqa: E402
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 ALL_TYPES = set(search.SEARCH_OBJECT_TYPES)
@@ -393,10 +395,74 @@ def test_data_types_are_families(world: World) -> None:
 
 
 def test_certification_has_a_middle_state_only_for_terms(world: World) -> None:
-    assert _found(world, certification=["certified"]) == {"Revenue", "net"}
-    assert _found(world, certification=["partial"]) == {"Margin"}
+    assert _found(world, certification=["certified"]) == {"net"}
+    # Revenue's own fields are certified, but its two pending SQL attributes
+    # make it partial in the glossary and in every search path.
+    assert get_term_certification(world.term) == "partial"
+    assert _found(world, certification=["partial"]) == {"Margin", "Revenue"}
     assert _found(world, certification=["pending"]) == {"calc", "clash"}
     assert _found(world, certification=["error"]) == set()
+
+    hits = search.fetch_global_search(
+        search.search_tokens(world.prefix),
+        ALL_TYPES,
+        include_description=False,
+        narrow=parse_narrowing({"certification": ["partial"]}),
+    )
+    assert {hit["certification_status"] for hit in hits} == {"partial"}
+    assert {hit["certified"] for hit in hits} == {"partial"}
+
+
+def test_incompatible_reviews_are_errors_not_pending(world: World) -> None:
+    with write_transaction():
+        store().query_write(
+            s.column_attribute_review.insert().values(
+                attribute_id=world.attribute, incompatible=True
+            )
+        )
+        store().query_write(
+            s.sql_attribute.update()
+            .where(s.sql_attribute.c.id == world.sql_attr)
+            .values(certified=True)
+        )
+        store().query_write(
+            s.sql_attribute_review.insert().values(
+                attribute_id=world.sql_attr,
+                database_id=world.database,
+                database_name=f"{world.prefix}_db",
+                expression="select 1",
+                expression_hash=expression_hash("select 1"),
+                bindings=[],
+                incompatible=True,
+            )
+        )
+        try:
+            assert _found(world, certification=["error"]) == {"net", "calc"}
+            assert _found(world, certification=["pending"]) == {"clash"}
+            hits = search.fetch_global_search(
+                search.search_tokens(world.prefix),
+                ALL_TYPES,
+                include_description=False,
+                narrow=parse_narrowing({"certification": ["error"]}),
+            )
+            assert {hit["id"] for hit in hits} == {world.attribute, world.sql_attr}
+            assert all(
+                hit["certification_status"] == "error" and hit["certified"] is False
+                for hit in hits
+            )
+        finally:
+            for table, attr_id in (
+                (s.column_attribute_review, world.attribute),
+                (s.sql_attribute_review, world.sql_attr),
+            ):
+                store().query_write(
+                    table.delete().where(table.c.attribute_id == attr_id)
+                )
+            store().query_write(
+                s.sql_attribute.update()
+                .where(s.sql_attribute.c.id == world.sql_attr)
+                .values(certified=False)
+            )
 
 
 def test_attributes_count_counts_both_kinds(world: World) -> None:

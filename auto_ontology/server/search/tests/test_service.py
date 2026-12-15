@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from auto_ontology.server.responses import GlobalSearchListResponse
 from auto_ontology.server.search import router as search_router
 from auto_ontology.server.search.constants import (
     MIN_SEARCH_LENGTH,
@@ -333,6 +334,27 @@ def test_global_search_normalizes_and_ranks(fetch: MagicMock) -> None:
     assert kwargs.args[1] == {"Term", "Table"}
     assert kwargs.kwargs["include_description"] is True
     assert kwargs.kwargs["synonym_tokens"] == ["revenue"]
+
+
+@patch("auto_ontology.server.search.service.search_dal.fetch_global_search")
+def test_search_response_preserves_both_attribute_certification_fields(
+    fetch: MagicMock,
+) -> None:
+    fetch.return_value = [
+        {
+            "id": "attribute-1",
+            "name": "revenue",
+            "label": "SqlAttribute",
+            "certified": False,
+            "certification_status": "error",
+        }
+    ]
+    payload = search_router.GlobalSearchRequest(search_term="revenue")
+    response = GlobalSearchListResponse.model_validate(
+        search_router.post_global_search(payload)
+    )
+    assert response.data[0].certified is False
+    assert response.data[0].certification_status == "error"
 
 
 @patch("auto_ontology.server.search.service.search_dal.fetch_global_search")

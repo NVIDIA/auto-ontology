@@ -207,6 +207,7 @@ def _normalize_item(
         "table_type": row.get("table_type"),
         "description": row.get("description"),
         "certified": row.get("certified"),
+        "certification_status": row.get("certification_status"),
         "parent_id": parent_id,
         "breadcrumbs": crumbs,
         "synonyms": _matching_synonyms(row, synonym_tokens),

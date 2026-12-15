@@ -61,19 +61,21 @@ from sqlalchemy import (
 from auto_ontology.catalog.constants import Labels, TableTypes
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import (
-    effective_certified as column_effective_certified,
+    review_status as column_review_status,
     with_review as column_with_review,
 )
 from auto_ontology.dal.search_filters import (
     NO_NARROWING,
     SearchNarrowing,
     _term_is_visible,
+    attribute_certification_expr,
 )
 from auto_ontology.dal.session import store
 from auto_ontology.dal.sql_attribute_reviews import (
-    effective_certified as sql_effective_certified,
+    review_status as sql_review_status,
     with_review as sql_with_review,
 )
+from auto_ontology.dal.terms import term_certification_expr
 from auto_ontology.semantic.constants import (
     LABEL_COLUMN_ATTRIBUTE,
     LABEL_PQL_ANALYSIS,
@@ -199,8 +201,8 @@ _ATTRIBUTE_TERM_LINKS = {
 #: certification: the raw flag stays set on a definition its source no longer
 #: binds, which search must not show as certified.
 _ATTRIBUTE_REVIEWS = {
-    LABEL_COLUMN_ATTRIBUTE: (column_with_review, column_effective_certified),
-    LABEL_SQL_ATTRIBUTE: (sql_with_review, sql_effective_certified),
+    LABEL_COLUMN_ATTRIBUTE: (column_with_review, column_review_status),
+    LABEL_SQL_ATTRIBUTE: (sql_with_review, sql_review_status),
 }
 
 # Punctuation that separates tokens rather than belonging to one. Identifiers
@@ -393,17 +395,6 @@ def _match_where(
             ),
         )
     return match
-
-
-def _certified_text():
-    """A Term's three-state certification, as the UI badges it."""
-    both = and_(s.term.c.name_certified, s.term.c.description_certified)
-    either = or_(s.term.c.name_certified, s.term.c.description_certified)
-    return case(
-        (both, cast(literal("certified"), Text)),
-        (either, cast(literal("partial"), Text)),
-        else_=cast(literal("pending"), Text),
-    )
 
 
 def _is_view():
@@ -600,12 +591,11 @@ def _hit_select(
     label: str,
     *,
     table_type=None,
-    certified=None,
-    certified_flag=None,
+    certification_status=None,
     synonyms=None,
     synonym_hit=None,
 ):
-    """One branch of the union: id, name, description and six common columns.
+    """One branch of the union with a shared result shape.
 
     Every entity supplies an id and a name; the rest differ by label and
     default to a typed NULL, so the branches stay union-compatible without each
@@ -622,9 +612,8 @@ def _hit_select(
         (table.c.description if described else _NULL_TEXT).label("description"),
         cast(literal(label), Text).label("label"),
         (_NULL_TEXT if table_type is None else table_type).label("table_type"),
-        (_NULL_TEXT if certified is None else certified).label("certified"),
-        (_NULL_BOOL if certified_flag is None else certified_flag).label(
-            "certified_flag"
+        (_NULL_TEXT if certification_status is None else certification_status).label(
+            "certification_status"
         ),
         (_NULL_TEXT_ARRAY if synonyms is None else synonyms).label("synonyms"),
         (_NULL_BOOL if synonym_hit is None else synonym_hit).label("synonym_hit"),
@@ -669,7 +658,6 @@ def _term_select(synonym_tokens: list[str]):
     return _hit_select(
         s.term,
         LABEL_TERM,
-        certified=_certified_text(),
         synonyms=s.term.c.synonyms,
         synonym_hit=_synonym_exists(synonym_tokens) if synonym_tokens else None,
     )
@@ -861,9 +849,13 @@ def _hit_selects(
             continue
 
         if label in _ATTRIBUTE_TERM_LINKS:
-            with_review, effective_certified = _ATTRIBUTE_REVIEWS[label]
+            with_review, review_status = _ATTRIBUTE_REVIEWS[label]
             selects.append(
-                _hit_select(table, label, certified_flag=effective_certified())
+                _hit_select(
+                    table,
+                    label,
+                    certification_status=attribute_certification_expr(review_status()),
+                )
                 .select_from(with_review(table))
                 .where(
                     _attribute_is_visible(label),
@@ -1160,12 +1152,7 @@ def _hit_meta(
 
 
 def _with_breadcrumbs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Attach each hit's ancestor path, and flatten the two certified columns.
-
-    The union carries certification in two columns because a Term's is a
-    three-state string and an attribute's is a boolean, and one column cannot be
-    both. Callers see the single ``certified`` field the API declares.
-    """
+    """Enrich displayed hits and preserve the legacy ``certified`` field."""
     ids_by_label: dict[str, list[str]] = {}
     for row in rows:
         ids_by_label.setdefault(row["label"], []).append(row["id"])
@@ -1173,11 +1160,27 @@ def _with_breadcrumbs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     crumbs = _catalog_breadcrumbs(ids_by_label) | _attribute_breadcrumbs(ids_by_label)
     meta = _hit_meta(ids_by_label, crumbs)
 
+    # Roll up only the Terms selected for the page, not all name/alias matches.
+    # The filter uses the same expression when it needs the status to match.
+    term_statuses = {}
+    if term_ids := ids_by_label.get(LABEL_TERM):
+        term_statuses = {
+            row["id"]: row["status"]
+            for row in store().query_read(
+                select(s.term.c.id, term_certification_expr().label("status")).where(
+                    s.term.c.id.in_(term_ids)
+                )
+            )
+        }
+
     out: list[dict[str, Any]] = []
     for row in rows:
-        certified = row["certified"]
-        if certified is None:
-            certified = row["certified_flag"]
+        status = row["certification_status"]
+        if row["label"] == LABEL_TERM:
+            status = term_statuses.get(row["id"])
+        certified = status
+        if row["label"] in _ATTRIBUTE_TERM_LINKS:
+            certified = status == "certified"
         out.append(
             {
                 "id": row["id"],
@@ -1186,6 +1189,7 @@ def _with_breadcrumbs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "label": row["label"],
                 "table_type": row["table_type"],
                 "certified": certified,
+                "certification_status": status,
                 "breadcrumbs": crumbs.get(row["id"], []),
                 "synonyms": row["synonyms"] or [],
                 "modified": meta.get(row["id"], {}).get("modified"),
@@ -1400,7 +1404,7 @@ def matching_id_selects(
     anything, and without it these stream.
 
     Only ``id`` is selected, for the same reason: a label needs something to
-    point at and nothing else. The list's other eight columns -- name,
+    point at and nothing else. The list's other columns -- name,
     description, the synonym array -- exist to be rendered, and the breadcrumb
     lookups that follow them in :func:`_with_breadcrumbs` are per-hit work this
     path never does.

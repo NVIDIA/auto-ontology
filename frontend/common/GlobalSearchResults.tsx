@@ -7,7 +7,7 @@
 import type { MouseEvent, ReactNode } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { CertificationBadge } from '@/common/CertificationBadge';
+import { CertificationBadge, type CertificationBadgeStatus } from '@/common/CertificationBadge';
 import {
 	SEARCH_TYPE_ICON,
 	SEARCH_TYPE_LABEL,
@@ -79,15 +79,16 @@ export const hrefForGlobalSearchItem = (item: GlobalSearchItem): string => {
 };
 
 export const certificationStatus = (
-	certified: GlobalSearchItem['certified'],
-): CertificationStatus | null => {
-	if (certified === true || certified === CertificationStatus.Certified) {
+	item: Pick<GlobalSearchItem, 'certification_status' | 'certified'>,
+): CertificationBadgeStatus | null => {
+	// Older responses only have `certified`, where false cannot distinguish an error.
+	const status = item.certification_status ?? item.certified;
+	if (status === 'error') return status;
+	if (status === true || status === CertificationStatus.Certified) {
 		return CertificationStatus.Certified;
 	}
-	if (certified === CertificationStatus.Partial) return CertificationStatus.Partial;
-	// Not certified reads as pending approval. Null is a kind that carries no
-	// certification at all (a Column, a Table, a Schema), which shows nothing.
-	if (certified === false || certified === CertificationStatus.Pending) {
+	if (status === CertificationStatus.Partial) return CertificationStatus.Partial;
+	if (status === false || status === CertificationStatus.Pending) {
 		return CertificationStatus.Pending;
 	}
 	return null;
@@ -346,7 +347,7 @@ export const GlobalSearchResults = ({
 	return (
 		<ul className={`flex flex-col gap-3 ${className}`}>
 			{items.map((item) => {
-				const status = certificationStatus(item.certified);
+				const status = certificationStatus(item);
 				const kind = searchObjectTypeFromHit(item);
 				const isAttributeCard =
 					kind === SearchObjectType.Attribute || kind === SearchObjectType.SqlAttribute;

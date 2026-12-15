@@ -218,7 +218,7 @@ type QuickViewProps = {
  */
 export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps): ReactNode => {
 	const kind = searchObjectTypeFromHit(item);
-	const status = certificationStatus(item.certified);
+	const status = certificationStatus(item);
 	const links = headerLinks(item, kind);
 
 	return (

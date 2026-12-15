@@ -46,10 +46,8 @@ from typing import Any
 
 from sqlalchemy import (
     ColumnElement,
-    Text,
     and_,
     case,
-    cast,
     false,
     func,
     literal,
@@ -62,6 +60,7 @@ from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal import column_attribute_reviews as column_reviews
 from auto_ontology.dal import schema as s
 from auto_ontology.dal import sql_attribute_reviews as sql_reviews
+from auto_ontology.dal.terms import term_certification_expr
 from auto_ontology.semantic.constants import (
     LABEL_COLUMN_ATTRIBUTE,
     LABEL_PQL_ANALYSIS,
@@ -512,30 +511,28 @@ def _data_types(n: SearchNarrowing) -> ColumnElement[bool]:
 
 
 def _term_certification(n: SearchNarrowing) -> ColumnElement[bool]:
-    both = and_(s.term.c.name_certified, s.term.c.description_certified)
-    either = or_(s.term.c.name_certified, s.term.c.description_certified)
-    state = case(
-        (both, cast(literal("certified"), Text)),
-        (either, cast(literal("partial"), Text)),
-        else_=cast(literal("pending"), Text),
+    states = [state for state in n.certification if state != "error"]
+    return term_certification_expr().in_(states) if states else false()
+
+
+def attribute_certification_expr(
+    review_status: ColumnElement[str],
+) -> ColumnElement[str]:
+    """Map an attribute review to the states shared by Discovery filters and badges."""
+    return case(
+        {
+            **dict.fromkeys(sorted(sql_reviews.CERTIFIED_STATUSES), "certified"),
+            "incompatible": "error",
+        },
+        value=review_status,
+        else_="pending",
     )
-    # A Term is never in error: that is a review outcome Terms do not have.
-    wanted = [c for c in n.certification if c != "error"]
-    return state.in_(wanted) if wanted else false()
 
 
-def _attribute_certification(status) -> Builder:
+def _attribute_certification(status: Callable[[], ColumnElement[str]]) -> Builder:
     def build(n: SearchNarrowing) -> ColumnElement[bool]:
-        wanted: list[str] = []
-        if "certified" in n.certification:
-            wanted += ["current", "untracked"]
-        if "pending" in n.certification:
-            wanted.append("pending")
-        if "error" in n.certification:
-            wanted.append("incompatible")
-        # "Partially certified" is a Term's middle state; attributes are
-        # certified or not.
-        return status().in_(wanted) if wanted else false()
+        states = [state for state in n.certification if state != "partial"]
+        return attribute_certification_expr(status()).in_(states) if states else false()
 
     return build
 

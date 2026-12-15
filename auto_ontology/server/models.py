@@ -176,6 +176,15 @@ class GlobalSearchItem(ApiModel):
     table_type: str | None = None
     description: str | None = None
     certified: bool | str | None = None
+    certification_status: Literal["certified", "partial", "pending", "error"] | None = (
+        Field(
+            default=None,
+            description=(
+                "Effective certification, using the same states as the search filter. "
+                "Only terms can be partial; only an incompatible attribute review is an error."
+            ),
+        )
+    )
     parent_id: str | None = None
     breadcrumbs: list[GlobalSearchBreadcrumb] = Field(default_factory=list)
     synonyms: list[str] = Field(default_factory=list)

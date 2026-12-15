@@ -253,6 +253,7 @@
     "CountFilter": "class(object)",
     "NarrowingError": "class(ValueError)",
     "SearchNarrowing": "class(object)",
+    "attribute_certification_expr": "(review_status: 'ColumnElement[str]') -> 'ColumnElement[str]'",
     "parse_narrowing": "(raw: 'Mapping[str, Any] | None') -> 'SearchNarrowing'"
   },
   "session": {
@@ -376,6 +377,7 @@
     "get_term_certification": "(term_id: 'str', zone_ids: 'list[str] | None' = None) -> 'str | None'",
     "get_term_record_for_table": "(table_id: 'str') -> 'dict[str, str] | None'",
     "semantic_layer_calculated": "() -> 'bool'",
+    "term_certification_expr": "(table_ids: 'list[str] | None' = None) -> 'ColumnElement[str]'",
     "term_is_in_scope": "(term_id: 'str', zone_ids: 'list[str] | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None) -> 'bool'",
     "update_term": "(term_id: 'str', *, name: 'str | None' = None, description: 'str | None' = None, name_certified: 'bool | None' = None, description_certified: 'bool | None' = None, owner_id: 'str | None' = None, set_owner: 'bool' = False, modified_by: 'str | None' = None, touch: 'bool' = False) -> 'dict[str, Any] | None'",
     "upsert_table_term": "(name: 'str', description: 'str', table_id: 'str', synonyms: 'list[str] | None' = None, fallback_reason: 'str | None' = None) -> 'tuple[str, str] | None'"

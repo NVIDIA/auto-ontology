@@ -19,6 +19,7 @@ export type GlobalSearchItem = {
 	table_type?: string | null;
 	description: string | null;
 	certified: boolean | string | null;
+	certification_status?: CertificationFilter | null;
 	parent_id: string | null;
 	breadcrumbs: GlobalSearchBreadcrumb[];
 	synonyms?: string[];

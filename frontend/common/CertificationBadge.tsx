@@ -6,18 +6,22 @@ import { Icon, IconName } from '@/common/icons';
 import { CertificationStatus } from '@/enums/certification';
 import { Hint } from '@/common/Hint';
 
+export type CertificationBadgeStatus = CertificationStatus | 'error';
+
 /** Status text the badge shows, which a control wrapping one names itself with. */
-export const CERTIFICATION_LABEL: Record<CertificationStatus, string> = {
+export const CERTIFICATION_LABEL: Record<CertificationBadgeStatus, string> = {
 	[CertificationStatus.Pending]: 'Pending Approval',
 	[CertificationStatus.Partial]: 'Partially Certified',
 	[CertificationStatus.Certified]: 'Certified',
+	error: 'Error',
 };
 
 // "AO-IL Status Ribbon": the status colour for the text, the same colour at 20% behind it.
-const PILL_CLASS: Record<CertificationStatus, string> = {
+const PILL_CLASS: Record<CertificationBadgeStatus, string> = {
 	[CertificationStatus.Certified]: 'border-transparent bg-success-bg text-success',
 	[CertificationStatus.Partial]: 'border-transparent bg-warning-bg text-warning',
 	[CertificationStatus.Pending]: 'border-transparent bg-link-hover-bg text-link-hover',
+	error: 'border-transparent bg-error-bg text-error-text',
 };
 
 /**
@@ -27,10 +31,11 @@ const PILL_CLASS: Record<CertificationStatus, string> = {
 /** The icon files `public/certification` holds; "error" is an attribute whose review found it incompatible. */
 export type CertificationIconFile = 'certified' | 'partial' | 'pending' | 'error';
 
-const AO_ICON_FILE: Record<CertificationStatus, CertificationIconFile> = {
+const AO_ICON_FILE: Record<CertificationBadgeStatus, CertificationIconFile> = {
 	[CertificationStatus.Certified]: 'certified',
 	[CertificationStatus.Partial]: 'partial',
 	[CertificationStatus.Pending]: 'pending',
+	error: 'error',
 };
 
 export const CertificationFileIcon = ({
@@ -69,12 +74,12 @@ const AoCertificationIcon = ({
 	status,
 	className = '',
 }: {
-	status: CertificationStatus;
+	status: CertificationBadgeStatus;
 	className?: string;
 }) => <CertificationFileIcon file={AO_ICON_FILE[status]} className={className} />;
 
 export type CertificationBadgeProps = {
-	status: CertificationStatus;
+	status: CertificationBadgeStatus;
 	/** Render only the colored icon (no pill / text). */
 	iconOnly?: boolean;
 	/**
