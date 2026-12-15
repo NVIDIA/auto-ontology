@@ -130,10 +130,11 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	const [submitting, setSubmitting] = useState(false);
 	const [submitError, setSubmitError] = useState<string | null>(null);
 	const [validating, setValidating] = useState(false);
-	const [validationMessage, setValidationMessage] = useState<ModalMessage | null>(null);
-	// SQL requires an explicit validation pass before saving; PQL does not
-	// (it is validated against the prediction graph at predict time).
-	const [sqlValidated, setSqlValidated] = useState(false);
+	const [sqlValidation, setSqlValidation] = useState<{
+		code: string;
+		valid: boolean;
+		message: ModalMessage | null;
+	} | null>(null);
 
 	const [createdToast, setCreatedToast] = useState<string | null>(null);
 	const [deletingItem, setDeletingItem] = useState<AnalysisItem | null>(null);
@@ -220,8 +221,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 		setDescription('');
 		setCode('');
 		setSubmitError(null);
-		setValidationMessage(null);
-		setSqlValidated(false);
+		setSqlValidation(null);
 		setModalOpen(true);
 	};
 
@@ -229,25 +229,23 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 		setEditingId(item.id);
 		setName(item.name);
 		setDescription(item.description);
-		setCode(isPql ? item.code : formatSql(item.code));
+		// Existing SQL is already validated. Preserve the stored text when editing metadata.
+		setCode(item.code);
 		setSubmitError(null);
-		setValidationMessage(null);
-		setSqlValidated(true);
+		setSqlValidation(isPql ? null : { code: item.code, valid: true, message: null });
 		setModalOpen(true);
 	};
 
 	const handleCodeChange = (value: string) => {
 		setCode(value);
-		setSqlValidated(false);
-		setValidationMessage(null);
+		setSqlValidation(null);
 	};
 
 	const handleClose = () => {
 		if (submitting || validating) return;
 		setModalOpen(false);
 		setSubmitError(null);
-		setValidationMessage(null);
-		setSqlValidated(false);
+		setSqlValidation(null);
 	};
 
 	const openDeleteModal = (item: AnalysisItem) => {
@@ -282,9 +280,13 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	const trimmedName = name.trim();
 	const trimmedDescription = description.trim();
 	const trimmedCode = code.trim();
+	// A response from a pending validation never authorizes a different query.
+	const currentValidation = sqlValidation?.code === code ? sqlValidation : null;
+	const sqlValidated = currentValidation?.valid === true;
 
 	const canSubmit =
 		!submitting &&
+		!validating &&
 		trimmedName.length > 0 &&
 		// A SQL analysis may go without a description; a PQL one is retrieved by its question text.
 		(!isPql || trimmedDescription.length > 0) &&
@@ -294,21 +296,24 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 
 	const handleValidateSql = async () => {
 		if (trimmedCode.length === 0) return;
-		// Laid out as the cards show it; only whitespace changes, so the SQL means the same.
-		const formatted = formatSql(trimmedCode);
-		setCode(formatted);
 		setValidating(true);
-		setValidationMessage(null);
-		setSqlValidated(false);
-		const res = await analyses.validate(formatted);
+		setSqlValidation(null);
+		const res = await analyses.validate(code);
 		setValidating(false);
 		if (res.error) {
-			setValidationMessage({ label: 'SQL Invalid:', text: res.message || undefined });
+			setSqlValidation({
+				code,
+				valid: false,
+				message: { label: 'SQL Invalid:', text: res.message || undefined },
+			});
 			return;
 		}
-		const isValid = res.data.valid === true;
-		setSqlValidated(isValid);
-		setValidationMessage(isValid ? 'SQL Is Valid' : { label: 'SQL Invalid' });
+		const valid = res.data.valid === true;
+		setSqlValidation({
+			code,
+			valid,
+			message: valid ? 'SQL Is Valid' : { label: 'SQL Invalid' },
+		});
 	};
 
 	const handleSubmit = async () => {
@@ -344,7 +349,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 			const payload = {
 				name: trimmedName,
 				description: trimmedDescription,
-				sql: trimmedCode,
+				sql: code,
 			};
 			const res =
 				editingId !== null
@@ -609,7 +614,8 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 									</div>
 									{a.code.trim() !== '' && (
 										<SqlCodeCard
-											code={isPql ? a.code : formatSql(a.code)}
+											code={a.code}
+											displayCode={isPql ? a.code : formatSql(a.code)}
 											title={`${MODE_LABEL[mode]} Code`}
 											className="mt-4"
 										/>
@@ -632,15 +638,15 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				submitLabel={submitting ? 'Saving…' : 'Save'}
 				onSubmit={handleSubmit}
 				canSubmit={canSubmit}
-				error={submitError ?? (sqlValidated ? null : validationMessage)}
-				success={sqlValidated ? validationMessage : null}
+				error={submitError ?? (sqlValidated ? null : currentValidation?.message)}
+				success={sqlValidated ? currentValidation?.message : null}
 				secondaryAction={
 					isPql
 						? undefined
 						: {
 								label: validating ? 'Validating…' : 'Validate SQL',
 								onClick: handleValidateSql,
-								disabled: trimmedCode.length === 0 || validating,
+								disabled: trimmedCode.length === 0 || validating || submitting,
 							}
 				}
 			>

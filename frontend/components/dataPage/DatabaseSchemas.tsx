@@ -419,26 +419,36 @@ export const DatabaseSchemas = ({
 		if (onSaveSchema == null) return;
 		setSaving(true);
 		setSaveError(null);
-		const done: Record<string, SchemaEdit> = {};
+		const applied: Record<string, SchemaEdit> = {};
+		const completed: string[] = [];
 		let failure: string | null = null;
 		for (const id of dirtyIds) {
-			const result = await onSaveSchema(id, drafts[id]);
+			const draft = drafts[id];
+			const result = await onSaveSchema(id, draft);
+			const confirmedTags = result.tags == null ? {} : { tags: result.tags };
 			if (result.error) {
+				applied[id] = confirmedTags;
 				failure = result.message ?? 'Failed to save changes';
 				break;
 			}
-			done[id] = drafts[id];
+			const { owner_id, description } = draft;
+			applied[id] = {
+				...(owner_id !== undefined ? { owner_id } : {}),
+				...(description !== undefined ? { description } : {}),
+				...confirmedTags,
+			};
+			completed.push(id);
 		}
 		setSaving(false);
 		// Whatever landed is shown; the rest stays as a draft to try again.
 		setSaved((current) => {
 			const next = { ...current };
-			for (const id of Object.keys(done)) next[id] = { ...next[id], ...done[id] };
+			for (const id of Object.keys(applied)) next[id] = { ...next[id], ...applied[id] };
 			return next;
 		});
 		setDrafts((current) => {
 			const next = { ...current };
-			for (const id of Object.keys(done)) delete next[id];
+			for (const id of completed) delete next[id];
 			return next;
 		});
 		if (failure != null) {

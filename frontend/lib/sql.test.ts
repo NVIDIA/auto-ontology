@@ -37,6 +37,16 @@ describe('formatSql', () => {
 		expect(formatSql("select 'a   b' from t")).toContain("'a   b'");
 	});
 
+	it('preserves whitespace and keywords after an escaped apostrophe in a PostgreSQL escape string', () => {
+		const literal = String.raw`E'it\'s from   here; where x = 1'`;
+		const sql = `SELECT id FROM public.customers WHERE label = ${literal}`;
+		expect(formatSql(sql)).toBe(
+			['SELECT', '  id', 'FROM', '  public.customers', 'WHERE', `  label = ${literal}`].join(
+				'\n',
+			),
+		);
+	});
+
 	it('is idempotent and only changes whitespace', () => {
 		const sql = 'SELECT DISTINCT a, count(*) FROM t LEFT JOIN u ON t.id=u.id GROUP BY a';
 		const once = formatSql(sql);
@@ -71,6 +81,13 @@ describe('formatSql', () => {
 });
 
 describe('tokenizeSql', () => {
+	it.each([String.raw`E'it\'s from   here'`, String.raw`e'a\\b and ''c'''`])(
+		'tokenizes %s as a single string',
+		(literal) => {
+			expect(tokenizeSql(literal)).toEqual([{ type: 'string', text: literal }]);
+		},
+	);
+
 	it('marks keywords and keeps every character', () => {
 		const tokens = tokenizeSql('select a = 1');
 		expect(tokens.find((t) => t.text === 'select')?.type).toBe('keyword');

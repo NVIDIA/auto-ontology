@@ -25,7 +25,12 @@ import { SchemaTables } from './SchemaTables';
 import { SinglePageView, type SinglePageFormat } from '@/common/SinglePageView';
 import type { ComposerEditValue } from '@/common/SinglePageComposer';
 import { Toast } from '@/common/Toast';
-import type { SchemaEdit, TableEdit } from '@/types/dataConnectors';
+import type {
+	ConnectorEdit,
+	SchemaEdit,
+	SchemaSaveResult,
+	TableEdit,
+} from '@/types/dataConnectors';
 import type { Column, Database, Schema, Table } from '@/types/datasources';
 import { isCatalogBranchLoadedForFocus } from '@/lib/data/catalog-branch-loaded';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
@@ -40,6 +45,7 @@ import {
 	mergeTablesIntoSchema,
 	patchNodeInTree,
 } from '@/lib/data/datasource-tree-merge';
+import { saveSchemaTags } from '@/lib/data/schema-tags';
 import { datasources } from '@/api/datasources';
 import { useCelebrateOnSave } from '@/hooks/useCelebrateOnSave';
 import type { TagChip } from '@/types/tags';
@@ -402,32 +408,38 @@ export function DataWorkspaceView() {
 	// Saves one schema from the database page's edit mode, then patches the tree
 	// so the node reads the same everywhere.
 	const handleSaveSchema = useCallback(
-		async (schemaId: string, patch: SchemaEdit) => {
+		async (
+			databaseId: string,
+			schemaId: string,
+			patch: SchemaEdit,
+		): Promise<SchemaSaveResult> => {
 			const { tags: nextTags, ...nodeEdit } = patch;
+			let tags: TagChip[] | undefined;
 			// Tags first, as in `handleSave`: the owner change may revoke the tag permission.
 			if (nextTags != null) {
-				// Tags are their own writes, against a different endpoint.
-				const current =
-					databasesRef.current
-						.flatMap((database) => database.schemas)
-						.find((schema) => schema.id === schemaId)?.tags ?? [];
-				const { error, tags } = await syncTags({
-					type: TagItemType.Schema,
-					itemId: schemaId,
-					current,
-					nextIds: nextTags.map((tag) => tag.id),
-				});
-				applyNodePatch(schemaId, { tags });
-				if (error != null) return { error: true, message: error };
+				const synced = await saveSchemaTags(databaseId, schemaId, nextTags);
+				tags = synced.tags;
+				if (tags != null) applyNodePatch(schemaId, { tags });
+				if (synced.error != null) return { error: true, message: synced.error, tags };
 			}
 			const nodePatch = { ...nodeEdit } as NodePatch;
 			if (Object.keys(nodePatch).length > 0) {
 				const res = await datasources.updateNode(schemaId, nodePatch);
 				if (res.error) {
-					return { error: true, message: res.message ?? 'Failed to save changes' };
+					return { error: true, message: res.message ?? 'Failed to save changes', tags };
 				}
 				applyNodePatch(schemaId, nodePatch as CatalogNodePatch);
 			}
+			return { error: false, tags };
+		},
+		[applyNodePatch],
+	);
+
+	const handleSaveDatabase = useCallback(
+		async (databaseId: string, patch: ConnectorEdit) => {
+			const res = await datasources.updateNode(databaseId, patch);
+			if (res.error) return { error: true, message: res.message ?? 'Failed to save changes' };
+			applyNodePatch(databaseId, patch);
 			return { error: false };
 		},
 		[applyNodePatch],
@@ -609,7 +621,7 @@ export function DataWorkspaceView() {
 					<DataConnectorCards
 						databases={treeDatabases}
 						owners={owners}
-						onSaveDatabase={handleSaveSchema}
+						onSaveDatabase={handleSaveDatabase}
 						canEditDatabase={(database) =>
 							canEditEntity({
 								user: catalogActor,
@@ -624,7 +636,9 @@ export function DataWorkspaceView() {
 						key={focusedDatabase.id}
 						database={focusedDatabase}
 						owners={owners}
-						onSaveSchema={handleSaveSchema}
+						onSaveSchema={(schemaId, patch) =>
+							handleSaveSchema(focusedDatabase.id, schemaId, patch)
+						}
 						canEditSchema={canEditSchema}
 					/>
 				) : focusedSchema != null ? (
@@ -635,7 +649,9 @@ export function DataWorkspaceView() {
 						owners={owners}
 						onSaveTable={handleSaveTable}
 						canEditTable={canEditTable}
-						onSaveSchemaTags={(schema, tags) => handleSaveSchema(schema.id, { tags })}
+						onSaveSchemaTags={(schema, tags) =>
+							handleSaveSchema(focusedSchema.database.id, schema.id, { tags })
+						}
 						canEditSchemaTags={canEditSchema(focusedSchema.schema)}
 					/>
 				) : (

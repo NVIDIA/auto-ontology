@@ -87,10 +87,7 @@ export type DatabaseSchemasProps = {
 	database: Database;
 	owners: Owner[];
 	/** Saves one schema's edits; the Edit button shows only when this is given. */
-	onSaveSchema?: (
-		schemaId: string,
-		patch: SchemaEdit,
-	) => Promise<{ error?: boolean; message?: string }>;
+	onSaveSchema?: (schemaId: string, patch: SchemaEdit) => Promise<SchemaSaveResult>;
 	canEditSchema?: CanEditSchema;
 };
 
@@ -101,6 +98,13 @@ export type CanEditSchema = (schema: Schema) => boolean;
 export type SchemaEdit = {
 	description?: string;
 	owner_id?: string | null;
+	tags?: TagChip[];
+};
+
+export type SchemaSaveResult = {
+	error: boolean;
+	message?: string;
+	/** The last known server tags, including any writes that landed before a failure. */
 	tags?: TagChip[];
 };
 
@@ -177,10 +181,7 @@ export type SchemaTablesProps = {
 	/** Whether the signed-in user may edit this table; edit mode leaves the others read-only. */
 	canEditTable?: (table: Table) => boolean;
 	/** Saves the schema's own tags from edit mode; the schema's tags row is editable only when this is given. */
-	onSaveSchemaTags?: (
-		schema: Schema,
-		tags: TagChip[],
-	) => Promise<{ error?: boolean; message?: string }>;
+	onSaveSchemaTags?: (schema: Schema, tags: TagChip[]) => Promise<SchemaSaveResult>;
 	/** Whether the signed-in user may edit the schema's own tags. */
 	canEditSchemaTags?: boolean;
 };

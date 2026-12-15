@@ -29,9 +29,9 @@ const KEYWORDS = new Set(
 	).split(' '),
 );
 
-// Longest alternatives first, so `<>` is not read as `<` then `>`.
+// Escape strings have to come before words, and `<>` before `<` or `>`.
 const TOKEN =
-	/(--[^\n]*|\/\*[\s\S]*?\*\/)|('(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`)|(\d+(?:\.\d+)?)|([A-Za-z_][A-Za-z0-9_$]*)|(\s+)|(<>|<=|>=|!=|\|\||::|[=<>+\-*/%])|([\s\S])/y;
+	/(--[^\n]*|\/\*[\s\S]*?\*\/)|([eE]'(?:\\[\s\S]|''|[^'\\])*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`)|(\d+(?:\.\d+)?)|([A-Za-z_][A-Za-z0-9_$]*)|(\s+)|(<>|<=|>=|!=|\|\||::|[=<>+\-*/%])|([\s\S])/y;
 
 export const tokenizeSql = (sql: string): SqlToken[] => {
 	const tokens: SqlToken[] = [];
@@ -42,7 +42,7 @@ export const tokenizeSql = (sql: string): SqlToken[] => {
 		const [text, comment, quoted, number, word, space, operator] = match;
 		if (comment !== undefined) tokens.push({ type: 'comment', text });
 		else if (quoted !== undefined)
-			tokens.push({ type: quoted.startsWith("'") ? 'string' : 'word', text });
+			tokens.push({ type: /^([eE])?'/.test(quoted) ? 'string' : 'word', text });
 		else if (number !== undefined) tokens.push({ type: 'number', text });
 		else if (word !== undefined)
 			tokens.push({ type: KEYWORDS.has(word.toLowerCase()) ? 'keyword' : 'word', text });

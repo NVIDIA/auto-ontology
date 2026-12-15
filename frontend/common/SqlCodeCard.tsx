@@ -20,12 +20,14 @@ const CODE_TEXT = 'p-3 font-mono text-sm whitespace-pre-wrap wrap-anywhere';
 const Card = ({
 	title,
 	copyText,
+	displayCode = copyText,
 	className,
 	expandable = true,
 	children,
 }: {
 	title: string;
 	copyText: string;
+	displayCode?: string;
 	className?: string;
 	/** Offers the pop-up with the full code. Off where the code is being edited. */
 	expandable?: boolean;
@@ -97,7 +99,7 @@ const Card = ({
 				<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-4">
 					<pre className={`rounded-lg bg-surface-code ${CODE_TEXT}`}>
 						<code>
-							<Highlighted code={copyText} />
+							<Highlighted code={displayCode} />
 						</code>
 					</pre>
 				</div>
@@ -108,19 +110,22 @@ const Card = ({
 
 export const SqlCodeCard = ({
 	code,
+	displayCode = code,
 	title = 'SQL Code',
 	className,
 }: {
 	code: string;
+	/** Presentation only: copy always uses the original code. */
+	displayCode?: string;
 	title?: string;
 	className?: string;
 }) => (
-	<Card title={title} copyText={code} className={className}>
+	<Card title={title} copyText={code} displayCode={displayCode} className={className}>
 		{/* The padding sits on the wrapper, not the scroller: padded, the scroller's own height would show part of a fifth row. Four rows exactly (16px each), the rest scrolls inside, and the bar is always drawn (the `-scroll` overflow and the WebKit pseudo-elements keep macOS from hiding it). */}
 		<div className="rounded-lg bg-surface-code py-3">
 			<pre className="max-h-16 overflow-y-scroll px-3 font-mono text-sm whitespace-pre-wrap wrap-anywhere [scrollbar-color:var(--color-disabled)_transparent] [scrollbar-width:thin] [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-disabled [&::-webkit-scrollbar-track]:bg-transparent">
 				<code>
-					<Highlighted code={code} />
+					<Highlighted code={displayCode} />
 				</code>
 			</pre>
 		</div>
