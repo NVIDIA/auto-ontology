@@ -353,10 +353,13 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         # every table in "default".
         database = str(connection.get("database") or "").strip() or "default"
         explicit_port = str(connection.get("port") or "").strip()
+        # A pasted URL without a port means its scheme's port, as it does for
+        # the controller: that is how a broker behind an ingress is addressed.
+        scheme_port = {"https": "443", "http": "80"}.get(scheme_from_host)
         port = (
             _pinot_port(explicit_port)
             if explicit_port
-            else port_from_host or DEFAULT_PINOT_BROKER_PORT
+            else port_from_host or scheme_port or DEFAULT_PINOT_BROKER_PORT
         )
 
         # Both credentials are optional: an open cluster takes none. A password
@@ -394,17 +397,26 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
                 f"Pinot broker address uses {scheme_from_host}:// but Protocol "
                 f"is {explicit_scheme}; make them match or leave Protocol empty"
             )
+        if scheme_from_host == "http" and not explicit_scheme and (user or password):
+            # Credentials otherwise imply https; a pasted http:// alone is too
+            # easy to carry over from a browser tab to count as consent.
+            raise ValueError(
+                "Pinot broker address uses http:// with credentials; set "
+                "Protocol to http to send them in cleartext, or use https://"
+            )
         http_scheme = explicit_scheme or scheme_from_host
         if http_scheme:
             params.append(f"http_scheme={_enc(http_scheme)}")
         # A real bool from the form; string forms from a hand-edited connection.
         # Only "off" is written, since the connector defaults to on.
         multistage = connection.get("multistage")
+        if isinstance(multistage, str) and not multistage.strip():
+            multistage = None
         if multistage is not None and not isinstance(multistage, bool):
             flag = str(multistage).strip().lower()
-            if flag not in ("1", "true", "yes", "0", "false", "no"):
+            if flag not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
                 raise ValueError("Pinot multistage must be a boolean")
-            multistage = flag in ("1", "true", "yes")
+            multistage = flag in ("1", "true", "yes", "on")
         if multistage is False:
             params.append("multistage=false")
 

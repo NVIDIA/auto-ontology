@@ -604,6 +604,21 @@ def test_update_connection_refuses_a_token_sent_to_an_http_controller() -> None:
     write_secret.assert_not_called()
 
 
+def test_create_connection_without_a_database_is_refused_not_stored_as_none() -> None:
+    connection = _pinot_connection()
+    del connection["database"]
+    with (
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+    ):
+        with pytest.raises(ValueError, match="Database name is required"):
+            service.create_connection(connection=connection)
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
 def test_update_validates_an_http_controller_against_the_stored_token() -> None:
     """A blank token means "unchanged"; the stored one still makes it unsafe."""
     with (
@@ -611,7 +626,7 @@ def test_update_validates_an_http_controller_against_the_stored_token() -> None:
         patch.object(service, "insert_connection") as insert_connection,
         patch.object(service, "write_secret") as write_secret,
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="cleartext"):
             service.update_connection(
                 database_name="database",
                 connection=_pinot_connection(controller="http://ctl:9000", password=""),

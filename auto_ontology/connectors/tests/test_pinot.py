@@ -281,7 +281,7 @@ def test_factory_rejects_credentials_in_the_controller_url(controller: str) -> N
     assert "s3cret" not in str(error.value)
 
 
-@pytest.mark.parametrize("value", [False, "false", "0", "no"])
+@pytest.mark.parametrize("value", [False, "false", "0", "no", "off"])
 def test_factory_turns_multistage_off(value: object) -> None:
     url = build_connection_string(_connection(multistage=value))
     assert url.endswith("?multistage=false")
@@ -297,6 +297,47 @@ def test_factory_leaves_multistage_on_by_default(value: object) -> None:
 def test_factory_rejects_a_non_boolean_multistage() -> None:
     with pytest.raises(ValueError, match="multistage must be a boolean"):
         build_connection_string(_connection(multistage="maybe"))
+
+
+@pytest.mark.parametrize(
+    ("host", "port"),
+    [("https://broker.example.com", 443), ("http://broker.example.com", 80)],
+)
+def test_pasted_scheme_without_a_port_means_the_scheme_port(
+    host: str, port: int
+) -> None:
+    url = build_connection_string(_connection(host=host))
+    assert url.startswith(f"pinot://broker.example.com:{port}/")
+
+
+def test_bare_broker_host_keeps_the_broker_port() -> None:
+    url = build_connection_string(_connection(host="broker.example.com"))
+    assert url.startswith("pinot://broker.example.com:8099/")
+
+
+@pytest.mark.parametrize("credentials", [{"password": "tok"}, {"user": "admin"}])
+def test_pasted_http_with_credentials_needs_an_explicit_protocol(
+    credentials: dict[str, str],
+) -> None:
+    with pytest.raises(ValueError, match="set Protocol to http"):
+        build_connection_string(_connection(host="http://broker:8099", **credentials))
+
+
+def test_pasted_http_with_credentials_and_protocol_http_is_kept() -> None:
+    url = build_connection_string(
+        _connection(host="http://broker:8099", password="tok", http_scheme="http")
+    )
+    assert "http_scheme=http" in url
+
+
+def test_pasted_http_without_credentials_is_kept() -> None:
+    url = build_connection_string(_connection(host="http://broker:8099"))
+    assert url.endswith("?http_scheme=http")
+
+
+@pytest.mark.parametrize("value", ["", "  "])
+def test_factory_treats_a_blank_multistage_as_unset(value: str) -> None:
+    assert "multistage" not in build_connection_string(_connection(multistage=value))
 
 
 def test_database_defaults_to_default() -> None:
@@ -969,6 +1010,35 @@ def test_no_describable_table_raises_rather_than_ingesting_nothing() -> None:
     cluster.tables = ["orphan"]
     with pytest.raises(PinotError, match="schema for none"):
         db.get_tables()
+
+
+def test_table_filter_skips_schema_calls_for_excluded_tables() -> None:
+    """An excluded table is never described, so it cannot fail the pass."""
+    from auto_ontology.catalog.table_filter import from_connection
+
+    db, cluster = _database()
+    db.table_filter = from_connection({"table_deny_regex": "^broken$"})
+    cluster.tables = ["trips", "broken"]
+    cluster.schemas["trips"] = _trips_schema()
+    cluster.schema_statuses["broken"] = 500
+    assert db.get_tables()["table_name"].tolist() == ["trips"]
+    paths = [request.url.path for request in cluster.requests]
+    assert "/tables/broken/schema" not in paths
+
+
+def test_close_waits_for_introspection_in_flight() -> None:
+    import threading
+
+    db, _ = _database()
+    closed = threading.Event()
+    with db._lock:
+        worker = threading.Thread(target=lambda: (db.close(), closed.set()))
+        worker.start()
+        assert not closed.wait(0.2), "close() ran while introspection held the lock"
+        # The client is still there for the introspection to finish with.
+        assert db._client is not None
+    worker.join(5)
+    assert closed.is_set() and db._client is None
 
 
 def test_close_drops_cached_schemas() -> None:

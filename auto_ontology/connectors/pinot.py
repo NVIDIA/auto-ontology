@@ -385,7 +385,12 @@ def _describe(exceptions: list[dict[str, Any]]) -> str:
 def _coerce_timestamps(
     frame: pd.DataFrame, columns: list[str], types: list[str]
 ) -> pd.DataFrame:
-    """Parse ``TIMESTAMP`` columns, which the broker renders as strings."""
+    """Parse ``TIMESTAMP`` columns, which the broker renders as strings.
+
+    The strings carry no zone: the broker formats them in its JVM's zone, which
+    Pinot deployments run as UTC (as its docs recommend). They are read as UTC,
+    like ClickHouse's, so a broker on another zone shifts them by its offset.
+    """
     # By position: a name can repeat (``SELECT ts, ts``), and ``frame[name]``
     # is then a frame rather than a column.
     for position, (column, column_type) in enumerate(zip(columns, types)):
@@ -532,11 +537,12 @@ class PinotDatabase(SQLDatabase):
         except ValueError:
             body = None
 
-        # Every Pinot error code (QueryErrorCode) maps to an HTTP error status,
-        # and the non-fatal conditions are flags such as
-        # numGroupsWarningLimitReached, not exceptions entries. So any entry
-        # means the query failed or some servers or segments did not answer,
-        # and a resultTable next to it may be a prefix of the real answer.
+        # Checked before the HTTP status: a broker that loses a server can
+        # still answer 200, with the rows it got and the failure here. Pinot
+        # reports its advisory conditions as flags such as
+        # numGroupsWarningLimitReached, never as exceptions entries, so any
+        # entry means a server or segment failed and the rows beside it may be
+        # a prefix of the real answer.
         exceptions = _exceptions(body)
         if exceptions:
             codes = {_error_code(exception) for exception in exceptions}
@@ -751,6 +757,11 @@ class PinotDatabase(SQLDatabase):
             if self._introspection is not None:
                 return self._introspection
             names = self._table_names()
+            # Filtered before the schema calls rather than only after ingestion
+            # reads them: each one is a controller round trip, and a table the
+            # connection excludes should not be able to fail the pass.
+            if self.table_filter is not None:
+                names = [name for name in names if self.table_filter.keep(name)]
             described = []
             for table in names:
                 # Pinot authorizes each table's schema on its own, so a 403
@@ -880,14 +891,14 @@ class PinotDatabase(SQLDatabase):
             )
 
     def close(self) -> None:
-        with self._client_lock:
+        # ``_lock`` first, so an introspection in flight finishes before the
+        # client goes and cannot open a new one after close returns. As Kyuubi
+        # does, a connector used again reads fresh schemas, not cached ones.
+        with self._lock, self._client_lock:
             if self._client is not None:
                 try:
                     self._client.close()
                 except Exception:
                     logger.debug("Failed to close Pinot client", exc_info=True)
                 self._client = None
-        # As Kyuubi does: a connector used again after close reads fresh
-        # schemas instead of the ones cached before it.
-        with self._lock:
             self._introspection = None

@@ -385,15 +385,15 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			key: 'host',
 			label: 'Broker Host',
 			placeholder: 'pinot-broker.example.com',
-			hint: 'The broker runs queries. A pasted https:// is kept as the transport.',
+			hint: 'The broker runs queries. A pasted https:// or http:// is kept as the transport; with a password or token, http also needs Protocol set to http.',
 		},
 		{ key: 'port', label: 'Broker Port', placeholder: '8099', optional: true },
 		{
 			key: 'controller',
 			label: 'Controller URL',
-			placeholder: 'http://pinot-controller.example.com:9000',
+			placeholder: 'https://pinot-controller.example.com:9443',
 			optional: true,
-			hint: 'Table schemas are read from the controller. Leave empty to use the broker host on port 9000.',
+			hint: 'Table schemas are read from the controller, with the same credentials as the broker. Leave empty to use the broker host on port 9000. An http:// controller with a password or token needs Protocol set to http.',
 		},
 		{
 			key: 'user',
@@ -420,7 +420,7 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			label: 'Protocol',
 			placeholder: 'http',
 			optional: true,
-			hint: 'Leave empty for https when a password or token is set, or on ports 443 and 8443; http otherwise.',
+			hint: 'Leave empty to use a scheme pasted in the broker host, or else https when a password or token is set or on ports 443 and 8443, and http otherwise.',
 		},
 		{
 			key: 'multistage',
