@@ -20,6 +20,11 @@ from sqlalchemy.pool import StaticPool
 
 from auto_ontology.dal import model_interchange as dal
 from auto_ontology.dal.session import StoreConn
+from auto_ontology.server import owners
+from auto_ontology.server.identity import (
+    INTERNAL_AUTH_SECRET_ENV,
+    build_internal_identity_headers,
+)
 from auto_ontology.server.model_interchange import service
 from auto_ontology.server.model_interchange.router import router
 from auto_ontology.server.model_interchange.schemas import (
@@ -27,6 +32,14 @@ from auto_ontology.server.model_interchange.schemas import (
     ModelImportConflictResponse,
     ModelTerm,
 )
+
+_TEST_SECRET = "model-import-conflicts-test-secret"
+
+
+@pytest.fixture(autouse=True)
+def _admin_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(INTERNAL_AUTH_SECRET_ENV, _TEST_SECRET)
+    monkeypatch.setattr(owners.postgres_dal, "get_user_role", lambda _user_id: "admin")
 
 
 Catalog = tuple[Engine, dict[str, Table]]
@@ -142,6 +155,7 @@ def test_reports_all_path_conflicts_without_writes(
         response = client().post(
             f"/api/model/import?embed=false&replace={str(replace).lower()}",
             content=yaml.safe_dump(document("external-").model_dump()),
+            headers=build_internal_identity_headers("admin-1"),
         )
     assert response.status_code == 409
     ModelImportConflictResponse.model_validate(response.json())
@@ -327,7 +341,9 @@ def test_unique_integrity_error_rolls_back_and_is_redacted(
         patch.object(service, "flush_import_embeddings") as flush,
     ):
         response = client().post(
-            "/api/model/import", content=yaml.safe_dump(document().model_dump())
+            "/api/model/import",
+            content=yaml.safe_dump(document().model_dump()),
+            headers=build_internal_identity_headers("admin-1"),
         )
     assert response.status_code == 409
     ModelImportConflictResponse.model_validate(response.json())
@@ -556,7 +572,11 @@ def test_import_worker_does_not_block_unrelated_requests() -> None:
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as connection:
             request = asyncio.create_task(
-                connection.post("/api/model/import", content="data_layer: {}")
+                connection.post(
+                    "/api/model/import",
+                    content="data_layer: {}",
+                    headers=build_internal_identity_headers("admin-1"),
+                )
             )
             try:
                 assert await asyncio.to_thread(started.wait, 2)
@@ -619,7 +639,11 @@ def test_busy_import_returns_retryable_503(catalog: Catalog) -> None:
     assert service._IMPORT_PROCESS_LOCK.acquire(blocking=False)
     try:
         started = time.monotonic()
-        response = client().post("/api/model/import", content=payload)
+        response = client().post(
+            "/api/model/import",
+            content=payload,
+            headers=build_internal_identity_headers("admin-1"),
+        )
         elapsed = time.monotonic() - started
     finally:
         service._IMPORT_PROCESS_LOCK.release()

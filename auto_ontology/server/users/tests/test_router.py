@@ -13,6 +13,13 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from auto_ontology.dal.groups import GroupNameTaken, UnknownGroupMembers
+from auto_ontology.server.identity import (
+    INTERNAL_AUTH_SECRET_ENV,
+    INTERNAL_USER_HEADER,
+    INTERNAL_USER_SIGNATURE_HEADER,
+    build_internal_identity_headers,
+    sign_internal_user,
+)
 from auto_ontology.server.users import router as users_router
 from auto_ontology.server.users.router import (
     GroupCreate,
@@ -25,14 +32,32 @@ from auto_ontology.server.users.router import (
     update_group,
 )
 
-_HEADER = b"x-auto-ontology-user-id"
+_TEST_SECRET = "users-router-test-secret"
+
+
+@pytest.fixture(autouse=True)
+def _internal_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(INTERNAL_AUTH_SECRET_ENV, _TEST_SECRET)
 
 
 def _request(user_id: str | None) -> Request:
-    headers = []
+    headers: list[tuple[bytes, bytes]] = []
     if user_id is not None:
-        headers.append((_HEADER, user_id.encode()))
+        for name, value in build_internal_identity_headers(user_id).items():
+            headers.append((name.encode("ascii"), value.encode("utf-8")))
     return Request({"type": "http", "headers": headers})
+
+
+def _raw_request(headers: dict[str, str]) -> Request:
+    return Request(
+        {
+            "type": "http",
+            "headers": [
+                (name.lower().encode("ascii"), value.encode("utf-8"))
+                for name, value in headers.items()
+            ],
+        }
+    )
 
 
 def _stored(**overrides: Any) -> dict[str, Any]:
@@ -114,7 +139,42 @@ def test_owner_list_names_only_the_caller_in_a_group(
     assert owners["viewer-1"] == []
     assert owners["viewer-2"] == []
     assert owners["group-1"] == ["viewer-1"]
-    assert list_owners(_request(None))["data"][-1]["member_ids"] == []
+    with pytest.raises(HTTPException) as unauth:
+        list_owners(_request(None))
+    assert unauth.value.status_code == 401
+
+
+def test_owners_and_groups_reject_unsigned_or_forged_identity(
+    admin: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        users_router.dal, "list_users_and_groups", lambda: {"users": [], "groups": []}
+    )
+    monkeypatch.setattr(users_router.dal, "list_groups", lambda: [])
+
+    # Unsigned x-auto-ontology-user-id header is rejected on both /owners and /groups.
+    forged = _raw_request({INTERNAL_USER_HEADER: "admin-1"})
+    with pytest.raises(HTTPException) as owners_refused:
+        list_owners(forged)
+    assert owners_refused.value.status_code == 401
+
+    with pytest.raises(HTTPException) as groups_refused:
+        list_groups(forged)
+    assert groups_refused.value.status_code == 401
+
+    # Replaying a viewer's valid signature under an admin's user id is also rejected.
+    replayed = _raw_request(
+        {
+            INTERNAL_USER_HEADER: "admin-1",
+            INTERNAL_USER_SIGNATURE_HEADER: sign_internal_user("viewer-1"),
+        }
+    )
+    with pytest.raises(HTTPException) as replay_refused:
+        list_groups(replayed)
+    assert replay_refused.value.status_code == 401
+
+    # A properly signed admin request succeeds.
+    assert list_groups(_request("admin-1")) == {"data": [], "count": 0}
 
 
 def test_group_reads_without_a_caller_are_refused() -> None:

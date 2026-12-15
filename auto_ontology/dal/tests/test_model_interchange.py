@@ -2029,13 +2029,30 @@ def _http_client() -> TestClient:
 def _post_document(
     document: mi.AutoOntologyModelDocument, *, replace: bool = False
 ) -> Response:
+    from unittest.mock import patch
+
     import yaml
 
-    return _http_client().post(
-        f"/api/model/import?embed=false&replace={str(replace).lower()}",
-        content=yaml.safe_dump(document.model_dump()),
-        headers={"Content-Type": "application/yaml"},
+    from auto_ontology.server import owners
+    from auto_ontology.server.identity import (
+        INTERNAL_AUTH_SECRET_ENV,
+        build_internal_identity_headers,
     )
+
+    test_secret = "dal-model-interchange-test-secret"
+    with (
+        patch.dict(os.environ, {INTERNAL_AUTH_SECRET_ENV: test_secret}),
+        patch.object(owners.postgres_dal, "get_user_role", return_value="admin"),
+    ):
+        headers = {
+            "Content-Type": "application/yaml",
+            **build_internal_identity_headers("admin-1"),
+        }
+        return _http_client().post(
+            f"/api/model/import?embed=false&replace={str(replace).lower()}",
+            content=yaml.safe_dump(document.model_dump()),
+            headers=headers,
+        )
 
 
 def test_http_export_and_bind_recovers_from_foreign_physical_ids(world: World) -> None:

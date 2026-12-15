@@ -16,7 +16,10 @@ from auto_ontology import vdb
 from auto_ontology.dal import pql_analyses, schema, session
 from auto_ontology.server import flags
 from auto_ontology.server.datasources.router import router
-from auto_ontology.server.identity import INTERNAL_USER_HEADER
+from auto_ontology.server.identity import (
+    INTERNAL_AUTH_SECRET_ENV,
+    build_internal_identity_headers,
+)
 from auto_ontology.server.pql_analyses import service
 
 
@@ -124,6 +127,7 @@ def test_put_preserves_creation_audit_and_only_the_first_delete_succeeds(
 ) -> None:
     index = MagicMock()
     embed = MagicMock()
+    monkeypatch.setenv(INTERNAL_AUTH_SECRET_ENV, "pql-analyses-test-secret")
     monkeypatch.setattr(vdb, "get_semantic_vdb", lambda: index)
     monkeypatch.setattr(service, "_embed", embed)
 
@@ -131,7 +135,7 @@ def test_put_preserves_creation_audit_and_only_the_first_delete_succeeds(
     response = client.put(
         path,
         json={"name": "Updated", "description": "", "pql": "PREDICT y"},
-        headers={INTERNAL_USER_HEADER: "editor"},
+        headers=build_internal_identity_headers("editor"),
     )
 
     assert response.status_code == 200

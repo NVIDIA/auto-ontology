@@ -10,9 +10,9 @@ also grants that group's permission for this row only. Thus a viewer in an
 admin owner group may edit the group's row without gaining access to other
 rows.
 
-The gateway is what names the caller. A write that arrives without that
-header is not checked here: FastAPI is only reachable on the private network,
-and the header is not authenticated on its own.
+The gateway names and HMAC-signs the caller. Every guarded request must carry a
+verified caller identity; missing or forged identity headers are rejected with
+401 rather than skipping authorization.
 """
 
 from __future__ import annotations
@@ -93,14 +93,13 @@ def require_assignable(owner_id: str | None, permission: str) -> str | None:
 
 
 def enforce_edit(request: Request, subject: EditSubject) -> None:
-    """403 when neither the caller's role nor the owner group permits the edit.
+    """401 without a verified caller; 403 when neither role nor owner group permits the edit.
 
-    No header means no check. See the module docstring. The row's owner is
-    consulted only when it names a group containing the caller.
+    The row's owner is consulted only when it names a group containing the caller.
     """
     user_id = resolve_internal_user(request, required=False)
     if not user_id:
-        return
+        raise HTTPException(status_code=401, detail="Authenticated user required")
     if can_edit_entity(user_id=user_id, subject=subject):
         return
     raise HTTPException(
