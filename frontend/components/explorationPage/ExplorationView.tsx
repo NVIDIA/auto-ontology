@@ -1908,6 +1908,8 @@ export const ExplorationView = () => {
 	// further out) is never expandable this way.
 	const handleDoubleClickNode = useCallback(
 		(nodeId: string) => {
+			// The Data layer reveals nothing on a double click.
+			if (layer === ExplorationLayer.Data) return;
 			if (layer === ExplorationLayer.Semantic) {
 				const termNode = semanticGraph.nodes.find(
 					(node): node is ExplorationTermNode =>
