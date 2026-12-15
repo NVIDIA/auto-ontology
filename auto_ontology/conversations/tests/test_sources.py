@@ -200,6 +200,35 @@ def test_slack_dates_a_thread_from_its_earliest_message(tmp_path: Path) -> None:
     assert turns[0].time_anchor == "September-02-2025"
 
 
+def test_slack_keeps_a_day_in_one_session_when_a_thread_began_earlier(
+    tmp_path: Path,
+) -> None:
+    # The middle root is ordered between two of Sep 2's by its ts, but a reply
+    # dates it to Sep 1. Ordering by the root would split Sep 2 in two.
+    _channel(
+        tmp_path,
+        "qa",
+        [
+            _record(1.0, "2025-09-02 09:00:00 Chris Workman: first"),
+            _record(
+                2.0,
+                "2025-09-02 10:00:00 Sunny Thakkar: root, stamped later\n"
+                "Reply 2025-09-01 17:00:00 Dmitriy Marshak: sent the day before",
+            ),
+            _record(3.0, "2025-09-02 11:00:00 Chris Workman: third"),
+        ],
+    )
+
+    turns = create_source("slack", tmp_path).get_turns("qa")
+
+    assert [(t.session_index, t.time_anchor) for t in turns] == [
+        (0, "September-01-2025"),
+        (1, "September-02-2025"),
+        (1, "September-02-2025"),
+    ]
+    assert [t.question.split(": ", 1)[1] for t in turns[1:]] == ["first", "third"]
+
+
 def test_slack_attaches_continuation_lines_to_the_message_above(tmp_path: Path) -> None:
     # Half the export's lines do not start a message. Split out on their own
     # they become speakerless fragments of somebody else's update.

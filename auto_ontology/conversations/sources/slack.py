@@ -402,20 +402,26 @@ class SlackSource(ConversationSource):
     ) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
         """A channel's threads as sessions of one day each, oldest first."""
         payload = json.loads(self._path(conversation_id).read_text(encoding="utf-8"))
-        records = payload.get("records") or []
-        ordered = sorted(
-            records, key=lambda r: float((r.get("source") or {}).get("ts") or 0.0)
+        threads = [
+            (parsed, record)
+            for record in payload.get("records") or []
+            if (parsed := resolve_author(parse_messages(record.get("text") or "")))
+        ]
+        # By the earliest message, the same one the thread is dated from: the
+        # export's ts is the root's, so ordering by it would interleave days
+        # and split one day into several sessions.
+        threads.sort(
+            key=lambda thread: (
+                min(message.stamp for message in thread[0]),
+                float((thread[1].get("source") or {}).get("ts") or 0.0),
+            )
         )
 
         sessions: list[list[dict[str, Any]]] = []
         metadata: list[dict[str, Any]] = []
         current_day: str | None = None
 
-        for record in ordered:
-            parsed = resolve_author(parse_messages(record.get("text") or ""))
-            if not parsed:
-                continue
-
+        for parsed, record in threads:
             day = thread_day(parsed)
             if day != current_day:
                 sessions.append([])
