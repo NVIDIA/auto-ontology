@@ -1981,9 +1981,8 @@ export const ExplorationView = () => {
 	// hop further out each time (collapsing back down the next
 	// double-click) — never reaching past a node's own direct neighbours
 	// into their neighbours' own neighbours in a single double-click:
-	// a Data-layer Table expands to its Schema/Columns/Terms/referencing Sql
-	// queries; a Semantic-layer Term expands to its Tables/related
-	// Terms/Column+SQL Attributes; a Schema (from a Table's expansion)
+	// the Data layer reveals nothing on a double click; a Semantic-layer Term
+	// expands to its related Terms/Column+SQL Attributes (no Tables); a Schema (from a Table's expansion)
 	// expands to every other Table in it; a ColumnAttribute (from a Term's
 	// or a Column's expansion) expands to its owning Column and Term; a
 	// Column (from a Table's or a ColumnAttribute's expansion) expands to
@@ -2006,32 +2005,17 @@ export const ExplorationView = () => {
 		(nodeId: string) => {
 			// The Data layer reveals nothing on a double click.
 			if (layer === ExplorationLayer.Data) return;
-			if (layer === ExplorationLayer.Semantic) {
-				const termNode = semanticGraph.nodes.find(
-					(node): node is ExplorationTermNode =>
-						node.id === nodeId && node.layer === ExplorationLayer.Semantic,
-				);
-				if (termNode != null) {
-					if (expandedTermIdsRef.current.has(termNode.id)) {
-						collapseTermNode(termNode.id);
-					} else {
-						void expandTermNode({ id: termNode.id });
-					}
-					return;
+			const termNode = semanticGraph.nodes.find(
+				(node): node is ExplorationTermNode =>
+					node.id === nodeId && node.layer === ExplorationLayer.Semantic,
+			);
+			if (termNode != null) {
+				if (expandedTermIdsRef.current.has(termNode.id)) {
+					collapseTermNode(termNode.id);
+				} else {
+					void expandTermNode({ id: termNode.id });
 				}
-			} else {
-				const tableNode = dataGraph.nodes.find(
-					(node): node is ExplorationDataNode =>
-						node.id === nodeId && node.layer === ExplorationLayer.Data,
-				);
-				if (tableNode != null) {
-					if (expandedTableIdsRef.current.has(tableNode.id)) {
-						collapseTableNode(tableNode.id);
-					} else {
-						void expandTableNode(tableNode);
-					}
-					return;
-				}
+				return;
 			}
 			// Falls through here for any node not on the current layer's own
 			// base graph — a Schema/Column/Term/Table/ColumnAttribute/
@@ -2123,7 +2107,6 @@ export const ExplorationView = () => {
 		},
 		[
 			layer,
-			dataGraph.nodes,
 			semanticGraph.nodes,
 			collapseTableNode,
 			expandTableNode,
