@@ -547,6 +547,7 @@ def test_filters_combine(world: World) -> None:
     assert _found(world, owners=[world.owner_a], documentation="undocumented") == {
         "db",
         "qty",
+        "calc",
         "analysis",
     }
 
