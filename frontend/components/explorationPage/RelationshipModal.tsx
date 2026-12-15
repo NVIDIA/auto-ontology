@@ -168,7 +168,9 @@ const DiagramNode = ({
 			</span>
 			<span
 				className={`w-full truncate text-center text-xs ${
-					href == null ? 'text-body' : 'text-action-text group-hover/node:underline'
+					href == null
+						? 'text-body'
+						: 'text-body group-hover/node:text-heading group-hover/node:underline'
 				}`}
 			>
 				{name}
