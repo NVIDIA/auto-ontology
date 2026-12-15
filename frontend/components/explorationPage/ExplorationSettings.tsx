@@ -98,7 +98,8 @@ const Row = ({
 
 const SEMANTIC_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'term', icon: IconName.Terms, label: 'Terms' },
-	{ kind: 'customAnalysis', icon: IconName.Analyses, label: 'Analyses' },
+	{ kind: 'columnAttribute', icon: IconName.Attributes, label: 'Column Attributes' },
+	{ kind: 'sqlAttribute', icon: IconName.SystemMetric, label: 'SQL Attributes' },
 ];
 
 /** A filter row: label on the left, the app's "All / Filtered" pill on the right, its options in a dropdown below. */

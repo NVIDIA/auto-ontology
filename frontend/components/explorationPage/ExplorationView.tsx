@@ -20,6 +20,7 @@ import { datasources } from '@/api/datasources';
 import { explorationApi } from '@/api/exploration';
 import { termsApi } from '@/api/terms';
 import { Toast } from '@/common/Toast';
+import type { ColumnAttribute, SqlAttribute } from '@/types/terms';
 import { ToastVariant } from '@/enums/toast';
 import type { CertificationStatus } from '@/enums/certification';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
@@ -214,6 +215,82 @@ const LegendItem = ({
 	);
 };
 
+// Grafts one of a Term's ColumnAttributes onto the pending expansion: the node, its edge
+// from the Term, and the entity the cards read.
+const addColumnAttribute = (
+	termId: string,
+	attribute: ColumnAttribute,
+	expansionNodes: ExpansionNodeInput[],
+	expansionEdges: ExpansionEdgeInput[],
+	newEntities: Map<string, ExpansionEntity>,
+) => {
+	const attributeNodeId = `attribute:${attribute.id}`;
+	expansionNodes.push({
+		id: attributeNodeId,
+		kind: 'columnAttribute',
+		label: attribute.name,
+	});
+	// The real direction is `(ColumnAttribute)-[:PROPERTY_OF]->(Term)`
+	// (see `fetch_column_attributes` in `auto_ontology/dal/terms.py`) — drawn
+	// from the term regardless, same as every other structural edge
+	// `addExpansion` grafts on.
+	expansionEdges.push({ source: termId, target: attributeNodeId });
+	newEntities.set(attributeNodeId, {
+		id: attributeNodeId,
+		kind: 'columnAttribute',
+		name: attribute.name,
+		description: attribute.description,
+		termId,
+		attributeRecord: attribute,
+		// The attribute on its Term's page, where the Terms page opens it.
+		viewHref: `/terms?focus=${encodeURIComponent(termId)}&colAttr=${encodeURIComponent(attribute.id)}`,
+		// Carried through so `expandColumnAttributeNode` can graft
+		// this attribute's own `HAS_ATTRIBUTE` Column on without a
+		// second request — `undefined` (and so unexpandable) when
+		// no Column owns it.
+		databaseId: attribute.primary_column?.db_id,
+		schemaId: attribute.primary_column?.schema_id,
+		tableId: attribute.primary_column?.table_id,
+		tableName: attribute.primary_column?.table_name,
+		columnId: attribute.primary_column?.id,
+		columnName: attribute.primary_column?.column_name,
+	});
+};
+
+// The SqlAttribute counterpart of `addColumnAttribute`.
+const addSqlAttribute = (
+	termId: string,
+	attribute: SqlAttribute,
+	expansionNodes: ExpansionNodeInput[],
+	expansionEdges: ExpansionEdgeInput[],
+	newEntities: Map<string, ExpansionEntity>,
+) => {
+	const attributeNodeId = `attribute:${attribute.id}`;
+	expansionNodes.push({
+		id: attributeNodeId,
+		kind: 'sqlAttribute',
+		label: attribute.name,
+	});
+	expansionEdges.push({ source: termId, target: attributeNodeId });
+	newEntities.set(attributeNodeId, {
+		id: attributeNodeId,
+		kind: 'sqlAttribute',
+		name: attribute.name,
+		description: attribute.description,
+		termId,
+		attributeRecord: attribute,
+		// No catalog Column backs a SqlAttribute (it's computed, not stored), so it is
+		// viewed on its Term's page.
+		viewHref: `/terms?focus=${encodeURIComponent(termId)}&sqlAttr=${encodeURIComponent(attribute.id)}`,
+	});
+};
+
+// Attribute nodes stay out of the graph until their Settings toggle is switched on.
+const DEFAULT_HIDDEN_KINDS: ReadonlySet<NodeType> = new Set<NodeType>([
+	'columnAttribute',
+	'sqlAttribute',
+]);
+
 const legendKinds: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'term', icon: IconName.Terms, label: 'Terms' },
 	{ kind: 'columnAttribute', icon: IconName.Attributes, label: 'Column Attribute' },
@@ -254,7 +331,7 @@ export const ExplorationView = () => {
 	const [semanticError, setSemanticError] = useState<string | null>(null);
 	const [dataError, setDataError] = useState<string | null>(null);
 	// Legend filter: node kinds switched off by clicking their chip in the bottom legend.
-	const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<NodeType>>(new Set());
+	const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<NodeType>>(DEFAULT_HIDDEN_KINDS);
 	const toggleKind = useCallback((kind: NodeType) => {
 		setHiddenKinds((current) => {
 			const next = new Set(current);
@@ -330,7 +407,7 @@ export const ExplorationView = () => {
 	const [showEdges, setShowEdges] = useState(true);
 	const handleResetSettings = useCallback(() => {
 		setHiddenSchemaIds(new Set());
-		setHiddenKinds(new Set());
+		setHiddenKinds(DEFAULT_HIDDEN_KINDS);
 		setSelectedCertifications([]);
 		setSelectedTagIds([]);
 		setShowDetails(false);
@@ -420,6 +497,8 @@ export const ExplorationView = () => {
 	// grafted on by a Sql node's own expansion — see
 	// `expandSqlNode`/`collapseSqlNode`.
 	const expandedSqlIdsRef = useRef<Set<string>>(new Set());
+	// Terms whose attributes the Settings toggles have already revealed (`kind:termId`).
+	const revealedAttributeKeysRef = useRef<Set<string>>(new Set());
 	// Tables/terms/schemas/columnAttributes/columns double-clicked to
 	// collapse *while* their own expand fetch was still in flight —
 	// `controller.removeExpansion` has nothing to remove yet in that case
@@ -595,6 +674,7 @@ export const ExplorationView = () => {
 		expandedColumnIdsRef,
 		expandedSqlAttributeIdsRef,
 		expandedSqlIdsRef,
+		revealedAttributeKeysRef,
 	]);
 
 	// Shared tail of every `collapseXNode` below: drop `trackingId` from that
@@ -906,68 +986,27 @@ export const ExplorationView = () => {
 			});
 
 			if (!columnAttributesResponse.error && columnAttributesResponse.data) {
-				columnAttributesResponse.data.forEach((attribute) => {
-					// Prefixed like `column`/`schema` above — a ColumnAttribute's own
-					// id could otherwise collide with the id of the Column it's
-					// backed by (see `primary_column` below).
-					const attributeNodeId = `attribute:${attribute.id}`;
-					expansionNodes.push({
-						id: attributeNodeId,
-						kind: 'columnAttribute',
-						label: attribute.name,
-					});
-					// The real direction is `(ColumnAttribute)-[:PROPERTY_OF]->(Term)`
-					// (see `fetch_column_attributes` in `auto_ontology/dal/terms.py`) — drawn
-					// from the term regardless, same as every other structural edge
-					// `addExpansion` grafts on.
-					expansionEdges.push({ source: termEntity.id, target: attributeNodeId });
-					newEntities.set(attributeNodeId, {
-						id: attributeNodeId,
-						kind: 'columnAttribute',
-						name: attribute.name,
-						description: attribute.description,
-						viewHref:
-							attribute.primary_column != null
-								? catalogPathFromFocusId(
-										`${attribute.primary_column.db_id}|${attribute.primary_column.schema_id}|${attribute.primary_column.table_id}|${attribute.primary_column.id}`,
-									)
-								: `/terms?focus=${encodeURIComponent(termEntity.id)}`,
-						// Carried through so `expandColumnAttributeNode` can graft
-						// this attribute's own `HAS_ATTRIBUTE` Column on without a
-						// second request — `undefined` (and so unexpandable) when
-						// no Column owns it.
-						databaseId: attribute.primary_column?.db_id,
-						schemaId: attribute.primary_column?.schema_id,
-						tableId: attribute.primary_column?.table_id,
-						tableName: attribute.primary_column?.table_name,
-						columnId: attribute.primary_column?.id,
-						columnName: attribute.primary_column?.column_name,
-					});
-				});
+				columnAttributesResponse.data.forEach((attribute) =>
+					addColumnAttribute(
+						termEntity.id,
+						attribute,
+						expansionNodes,
+						expansionEdges,
+						newEntities,
+					),
+				);
 			}
 
 			if (!sqlAttributesResponse.error && sqlAttributesResponse.data) {
-				sqlAttributesResponse.data.forEach((attribute) => {
-					// Prefixed like the ColumnAttribute nodes above — no catalog
-					// column backs a SqlAttribute, so there's no id collision risk,
-					// but the prefix keeps every expansion node kind consistent.
-					const attributeNodeId = `attribute:${attribute.id}`;
-					expansionNodes.push({
-						id: attributeNodeId,
-						kind: 'sqlAttribute',
-						label: attribute.name,
-					});
-					expansionEdges.push({ source: termEntity.id, target: attributeNodeId });
-					newEntities.set(attributeNodeId, {
-						id: attributeNodeId,
-						kind: 'sqlAttribute',
-						name: attribute.name,
-						description: attribute.description,
-						// No catalog Column backs a SqlAttribute (it's computed, not
-						// stored) — the only place to view it further is the Term.
-						viewHref: `/terms?focus=${encodeURIComponent(termEntity.id)}`,
-					});
-				});
+				sqlAttributesResponse.data.forEach((attribute) =>
+					addSqlAttribute(
+						termEntity.id,
+						attribute,
+						expansionNodes,
+						expansionEdges,
+						newEntities,
+					),
+				);
 			}
 
 			if (isExpansionStale(termEntity.id, activeController)) return;
@@ -980,6 +1019,52 @@ export const ExplorationView = () => {
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
+	);
+
+	// Grafts just one kind of attribute onto a Term, for the Settings toggles: unlike
+	// `expandTermNode` it brings no Tables or related Terms. The graft is keyed apart from the
+	// Term's own expansion so the two collapse independently.
+	const revealTermAttributes = useCallback(
+		async (termId: string, kind: 'columnAttribute' | 'sqlAttribute') => {
+			const activeController = controllerRef.current;
+			const key = `${kind}:${termId}`;
+			if (activeController == null || revealedAttributeKeysRef.current.has(key)) return;
+			revealedAttributeKeysRef.current.add(key);
+
+			const nodes: ExpansionNodeInput[] = [];
+			const edges: ExpansionEdgeInput[] = [];
+			const entities = new Map<string, ExpansionEntity>();
+			if (kind === 'columnAttribute') {
+				const response = await termsApi.getColumnAttributes(termId, {
+					skip: 0,
+					limit: TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT,
+				});
+				if (!response.error && response.data) {
+					response.data.forEach((attribute) =>
+						addColumnAttribute(termId, attribute, nodes, edges, entities),
+					);
+				}
+			} else {
+				const response = await termsApi.getSqlAttributes(termId, {
+					skip: 0,
+					limit: TERM_SQL_ATTRIBUTE_EXPAND_LIMIT,
+				});
+				if (!response.error && response.data) {
+					response.data.forEach((attribute) =>
+						addSqlAttribute(termId, attribute, nodes, edges, entities),
+					);
+				}
+			}
+			if (controllerRef.current !== activeController || nodes.length === 0) return;
+
+			activeController.addExpansion(
+				`reveal:${key}`,
+				withSchemaIds(nodes, entities, ['columnAttribute']),
+				edges,
+			);
+			mergeExpandedNodes(entities);
+		},
+		[mergeExpandedNodes],
 	);
 
 	// Reverses `expandTermNode` — see `collapseExpansion`'s shared shape.
@@ -1983,7 +2068,7 @@ export const ExplorationView = () => {
 	const handleToggleLayer = useCallback(() => {
 		setSearch('');
 		setPickedSearchNodeId(null);
-		setHiddenKinds(new Set());
+		setHiddenKinds(DEFAULT_HIDDEN_KINDS);
 		setHiddenSchemaIds(new Set());
 		clearGraphInteraction();
 		router.replace(
@@ -2073,6 +2158,25 @@ export const ExplorationView = () => {
 	const [kindCountsState, setVisibleKindCounts] = useState<Partial<Record<NodeType, number>>>({});
 	useEffect(() => controller?.subscribeNodeKinds(setVisibleKindCounts), [controller]);
 	const visibleKindCounts = controller == null ? {} : kindCountsState;
+
+	// Switching an attribute toggle on grafts that kind onto every Term on the canvas.
+	const revealColumnAttributes = !hiddenKinds.has('columnAttribute');
+	const revealSqlAttributes = !hiddenKinds.has('sqlAttribute');
+	useEffect(() => {
+		if (controller == null || layer !== ExplorationLayer.Semantic) return;
+		semanticGraph.nodes.forEach((node) => {
+			if (node.layer !== ExplorationLayer.Semantic) return;
+			if (revealColumnAttributes) void revealTermAttributes(node.id, 'columnAttribute');
+			if (revealSqlAttributes) void revealTermAttributes(node.id, 'sqlAttribute');
+		});
+	}, [
+		controller,
+		layer,
+		semanticGraph.nodes,
+		revealColumnAttributes,
+		revealSqlAttributes,
+		revealTermAttributes,
+	]);
 	const dataIsLoading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
 	// Keep the loader up for one full animation cycle even when data arrives faster.
 	const loading = useMinimumDuration(dataIsLoading, MIN_LOADER_MS);
@@ -2388,7 +2492,7 @@ export const ExplorationView = () => {
 			{hoveredEdgePosition != null && (
 				<div
 					style={{ left: hoveredEdgePosition.x, top: hoveredEdgePosition.y }}
-					className="pointer-events-none absolute z-30 rounded-lg border border-divider bg-surface-default px-2 py-1 text-xs whitespace-nowrap text-body shadow-menu"
+					className="pointer-events-none absolute z-30 rounded-lg border border-divider bg-surface-default dark:bg-surface-system px-2 py-1 text-xs whitespace-nowrap text-body shadow-menu"
 				>
 					View Connection
 				</div>
@@ -2474,6 +2578,7 @@ export const ExplorationView = () => {
 						node={activeExpansionEntity}
 						onClose={() => handleSelectNode(null)}
 						onView={() => openInNewTab(activeExpansionEntity.viewHref)}
+						onOpen={openInNewTab}
 					/>
 				)}
 

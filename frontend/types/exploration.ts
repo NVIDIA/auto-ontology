@@ -4,7 +4,7 @@
 
 import type { TableType } from '@/enums/datasources';
 import type { ExplorationLayer } from '@/enums/exploration';
-import type { Term, TermZone } from '@/types/terms';
+import type { ColumnAttribute, SqlAttribute, Term, TermZone } from '@/types/terms';
 
 // The exploration graph does not surface certification, so those Term fields
 // are intentionally omitted from the graph node shape.
@@ -414,6 +414,9 @@ export type ExpansionEntityKind =
 export type ExpansionEntity = {
 	id: string;
 	kind: ExpansionEntityKind;
+	/** The Term a `columnAttribute`/`sqlAttribute` was revealed from, with the full record its info window reads. */
+	termId?: string;
+	attributeRecord?: ColumnAttribute | SqlAttribute;
 	name: string;
 	description: string | null;
 	/** Ids of a table's tags, when the expansion that added it knows them (for the Tags filter). */
