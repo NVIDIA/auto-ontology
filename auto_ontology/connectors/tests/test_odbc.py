@@ -1443,6 +1443,40 @@ def test_an_ambiguous_default_catalog_is_refused(fake: SimpleNamespace) -> None:
     ODBCDatabase("odbc://?dsn=Chinook&catalog=main")  # naming one works
 
 
+@pytest.mark.parametrize("reported", ["", None])
+def test_a_driver_reporting_no_database_still_gets_its_catalog_checked(
+    fake: SimpleNamespace, reported: Any
+) -> None:
+    # Empty SQL_DATABASE_NAME, or the lookup unsupported (FakeConnection raises).
+    if reported is None:
+        del fake.conn.info[16]
+    else:
+        fake.conn.info[16] = reported
+    # Several catalogs that share demo.Orders: unscoped, they would merge.
+    _populate(fake.conn)
+    fake.conn.catalog["tables"].append(("Other", "demo", "Orders", "TABLE", None))
+    with pytest.raises(ValueError, match="no current database.*catalog="):
+        ODBCDatabase(URL)
+    assert fake.conn.closed
+    # One listed catalog is the one there is.
+    fake.conn.closed = False
+    fake.conn.catalogs = ["Demo"]
+    db = ODBCDatabase(URL)
+    assert db._catalog == "Demo"
+    tables = db.get_tables()
+    assert len(tables[tables.table_name == "Orders"]) == 1
+    assert db.database_name == "MyDSN"
+
+
+def test_a_driver_without_catalogs_stays_unscoped(fake: SimpleNamespace) -> None:
+    # Oracle: no SQL_DATABASE_NAME and no catalogs listed.
+    fake.conn.info[16] = ""
+    fake.conn.catalogs = []
+    db = ODBCDatabase(URL)
+    assert db._catalog == ""
+    assert db.qualify("demo", "Orders") == '"demo"."Orders"'
+
+
 def test_a_listed_bound_catalog_is_still_the_scope(fake: SimpleNamespace) -> None:
     db = ODBCDatabase(URL)
     assert db._catalog == "Demo"

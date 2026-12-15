@@ -774,10 +774,12 @@ class ODBCDatabase(SQLDatabase):
         Normally the bound one (``SQL_DATABASE_NAME``). But that is not always
         a catalog name: the SQLite driver reports the database file's path
         while listing only ``main``, and filtering catalog calls by the path
-        finds no tables at all. So the driver's catalog list decides:
+        finds no tables at all; other drivers report no name. So the driver's
+        catalog list decides:
 
-        * the bound name is listed, or nothing is listed (the driver cannot
-          say): the bound name, as given;
+        * nothing is listed (the driver has no catalogs, or cannot say): the
+          bound name, as given, or none;
+        * the bound name is listed: the bound name;
         * one other catalog is listed: that one, the only catalog there is;
         * several are listed, none of them the bound name: refused, since
           guessing would ingest the wrong catalog, or several merged into one.
@@ -788,10 +790,10 @@ class ODBCDatabase(SQLDatabase):
         Raises ValueError.
         """
         bound = self._bound_catalog
-        if not bound:
-            return ""
         listed = list(dict.fromkeys(self._catalog_names()))
-        if not listed or bound.casefold() in {n.casefold() for n in listed}:
+        if not listed:
+            return bound
+        if bound and bound.casefold() in {n.casefold() for n in listed}:
             return bound
         if len(listed) == 1:
             logger.debug(
@@ -801,9 +803,13 @@ class ODBCDatabase(SQLDatabase):
                 listed[0],
             )
             return listed[0]
+        reported = (
+            f"reports {bound!r} as its database, which is not one of its catalogs"
+            if bound
+            else "reports no current database"
+        )
         raise ValueError(
-            f"The ODBC driver reports {bound!r} as its database, which is not one "
-            "of its catalogs ("
+            f"The ODBC driver {reported} ("
             + ", ".join(sorted(listed, key=str.casefold))
             + "). Name the catalog this connection covers with catalog=."
         )

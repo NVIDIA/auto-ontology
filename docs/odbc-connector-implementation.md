@@ -178,7 +178,8 @@ qualifiers), add one connection per catalog.
   the listing fails, the bound name is the catalog. If one other catalog is listed, that
   one is: the SQLite driver reports the database file's path while listing only `main`,
   and filtering by the path found no tables. If several are listed and none is the bound
-  name, the connection is refused and asks for `catalog=`. A connection never runs
+  name, the connection is refused and asks for `catalog=`. The same applies when the
+  driver reports no database name at all. A connection never runs
   unscoped when the driver has a catalog: unscoped calls may span catalogs, and rows
   from two catalogs with the same `schema.table` would merge.
 - Every catalog call is scoped to the covered catalog (`_catalog_args`), because an
