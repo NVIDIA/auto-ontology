@@ -97,7 +97,8 @@ textarea) or as an object, and maps the form's `database` to `metadata_database`
    (section 8). Then `conn.decimal_mode` is set (default `DEFAULT_DECIMAL_MODE`,
    `text`): pyodbc's own default, `binary`, silently reads every Virtuoso decimal as
    `-0`. A pyodbc without the attribute (< 5.4) already reads text.
-3. Read `SQL_DBMS_NAME`, `SQL_DBMS_VER`, `SQL_IDENTIFIER_QUOTE_CHAR` and
+3. Everything from here on runs in `_setup`; if it raises, the connection is closed
+   before the error propagates. Read `SQL_DBMS_NAME`, `SQL_DBMS_VER`, `SQL_IDENTIFIER_QUOTE_CHAR` and
    `SQL_CATALOG_NAME_SEPARATOR` with `SQLGetInfo`.
 4. Choose the dialect: the `dialect=` override, else `_dialect_for(dbms_name)` (section 5).
 5. Work out the catalog this connection covers (section 7), and switch the session to it.
@@ -172,6 +173,11 @@ A connection covers **one catalog**, the way the Trino and Kyuubi connections do
 are addressed `catalog.schema.table`. Where an engine holds several catalogs (Virtuoso
 qualifiers), add one connection per catalog.
 
+- Without `catalog=`, `_default_catalog` uses the bound catalog (`SQL_DATABASE_NAME`)
+  only if `SQLTables(catalog='%')` lists it. The SQLite driver reports the database
+  file's path there while listing only `main`; filtered by the path, every catalog call
+  returned nothing. An unlisted name is not used as a filter: unscoped calls cover the
+  bound catalog anyway.
 - Every catalog call is scoped to the covered catalog (`_catalog_args`), because an
   unscoped `SQLTables` returns only the bound catalog and would hide the rest of a
   multi-catalog engine without saying so.

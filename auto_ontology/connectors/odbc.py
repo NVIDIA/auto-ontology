@@ -80,6 +80,7 @@ from typing import Any, Mapping, Optional
 from urllib.parse import parse_qsl, unquote, urlparse
 
 import pandas as pd
+from sqlglot.dialects.dialect import Dialect
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
@@ -505,6 +506,14 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
             f"ODBC login_timeout must be a non-negative whole number of seconds, "
             f"not {raw_timeout!r} (0 means no limit)"
         )
+    dialect = reserved.get("dialect", "").strip().lower()
+    if dialect:
+        # Refused here rather than when text-to-SQL first parses with it: a
+        # typo such as "postgresql" would otherwise pass the connection test.
+        try:
+            Dialect.get_or_raise(dialect)
+        except ValueError as exc:
+            raise ValueError(f"ODBC dialect: {exc}") from None
     decimal_mode = (
         reserved.get("decimal_mode", "").strip().lower() or DEFAULT_DECIMAL_MODE
     )
@@ -521,7 +530,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         "user": unquote(parsed.username) if parsed.username else "",
         "password": unquote(parsed.password) if parsed.password else "",
         "attributes": attributes,
-        "dialect": reserved.get("dialect", "").strip().lower(),
+        "dialect": dialect,
         "metadata_database": reserved.get("metadata_database", "").strip(),
         "login_timeout": login_timeout,
         "readonly": reserved.get("readonly", "").strip().lower()
@@ -663,6 +672,18 @@ class ODBCDatabase(SQLDatabase):
             if hint is None:
                 raise
             raise ODBCConfigurationError(hint) from exc
+        # Anything below can still fail; the connection must not outlive it.
+        try:
+            self._setup(settings, schemas)
+        except BaseException:
+            try:
+                self.conn.close()
+            except Exception:  # noqa: BLE001 - the setup error is the one to raise
+                logger.debug("ODBC close after a failed setup also failed")
+            raise
+
+    def _setup(self, settings: dict[str, Any], schemas: list[str] | None) -> None:
+        """Read what the driver reports and fix this connection's scope."""
         # A pyodbc older than 5.4 has no decimal_mode and always reads text.
         if hasattr(self.conn, "decimal_mode"):
             self.conn.decimal_mode = settings["decimal_mode"]
@@ -683,7 +704,7 @@ class ODBCDatabase(SQLDatabase):
         # an unscoped SQLTables returns only the bound catalog's objects and
         # would silently hide the rest of a multi-catalog engine.
         self._bound_catalog = str(self._getinfo(_SQL_DATABASE_NAME) or "")
-        self._catalog = settings["catalog"] or self._bound_catalog
+        self._catalog = settings["catalog"] or self._default_catalog()
         if self._catalog and self._catalog.casefold() != self._bound_catalog.casefold():
             self._switch_catalog()
         usage = self._getinfo(_SQL_CATALOG_USAGE)
@@ -735,6 +756,27 @@ class ODBCDatabase(SQLDatabase):
     def dbms_name(self) -> str:
         """``SQL_DBMS_NAME`` as the driver reports it (e.g. ``OpenLink Virtuoso``)."""
         return self._dbms_name
+
+    def _default_catalog(self) -> str:
+        """The bound catalog, if the driver lists it as a catalog; else none.
+
+        ``SQL_DATABASE_NAME`` is not always a catalog name: the SQLite driver
+        reports the database file's path while listing only ``main``, so
+        filtering catalog calls by it finds no tables at all. Unscoped calls
+        cover the bound catalog anyway, so a name the driver does not list as
+        a catalog is not used as a filter.
+        """
+        bound = self._bound_catalog
+        if not bound:
+            return ""
+        listed = {name.casefold() for name in self._catalog_names()}
+        if bound.casefold() in listed:
+            return bound
+        logger.debug(
+            "ODBC SQL_DATABASE_NAME %r is not a listed catalog; not filtering by it",
+            bound,
+        )
+        return ""
 
     def _switch_catalog(self) -> None:
         """Make the covered catalog the session's current one.
@@ -871,6 +913,7 @@ class ODBCDatabase(SQLDatabase):
                     return pd.DataFrame()
                 return _frame(cursor.description, cursor.fetchall())
             except self._pyodbc.Error as exc:
+                self._end_failed_transaction()
                 if timeout_s is not None and _sqlstate(exc) in _TIMEOUT_SQLSTATES:
                     raise StatementTimeout.since(timeout_s, started) from exc
                 raise
@@ -887,6 +930,24 @@ class ODBCDatabase(SQLDatabase):
     # ------------------------------------------------------------------
     # Schema introspection, through the ODBC catalog functions
     # ------------------------------------------------------------------
+
+    def _end_failed_transaction(self) -> None:
+        """Roll back after a failed statement when autocommit is off.
+
+        On strict engines (PostgreSQL, for one) a failed statement aborts the
+        open transaction, and every later statement on this shared connection
+        would fail with it until a rollback. The connector only reads, so
+        nothing is lost. A rollback that fails too (the connection is gone) is
+        left to the original error.
+        """
+        if self._settings["autocommit"]:
+            return
+        try:
+            self.conn.rollback()
+        except self._pyodbc.Error as exc:
+            logger.debug(
+                "ODBC rollback after a failed statement failed (%s)", _sqlstate(exc)
+            )
 
     def _in_scope(self, catalog: Any) -> bool:
         """Keep rows of the covered catalog, plus rows of drivers with no catalogs."""
@@ -931,6 +992,7 @@ class ODBCDatabase(SQLDatabase):
             try:
                 return list(getattr(cursor, function)(**kwargs).fetchall())
             except self._pyodbc.Error as exc:
+                self._end_failed_transaction()
                 state = _sqlstate(exc)
                 # A probe may fail quietly, but never because the connection
                 # did: an empty answer would read as "no catalogs to check".
@@ -1067,9 +1129,11 @@ class ODBCDatabase(SQLDatabase):
         SQL-standard ``information_schema.views`` it is read; otherwise every
         ``view_definition`` is ``None``.
         """
+        # (shown schema, name, physical schema): information_schema reports the
+        # physical schema, which for a table with none is not the stand-in name.
         views = [
-            (schema, name)
-            for schema, name, raw, _ in self._table_rows()
+            (schema, name, physical)
+            for schema, name, raw, physical in self._table_rows()
             if self._table_type(raw) in (TableTypes.VIEW, TableTypes.MATERIALIZED_VIEW)
         ]
         definitions: dict[tuple[str, str], Any] = {}
@@ -1103,12 +1167,20 @@ class ODBCDatabase(SQLDatabase):
             for row in found.itertuples(index=False, name=None):
                 if len(row) > 3 and not self._in_scope(row[3]):
                     continue
-                definitions[(_text(row[0]), _text(row[1]))] = row[2]
+                definitions[(_text(row[0]) or "", _text(row[1]))] = row[2]
             break
         else:
             logger.debug("information_schema.views unavailable; views have no text")
+
+        def definition(shown: str, name: str, physical: str | None) -> Any:
+            # Engines without schemas differ in what information_schema calls
+            # one: MySQL reports the database (the stand-in shown here), others
+            # NULL or ''. Try the physical schema, then the shown one.
+            found = definitions.get((physical or "", name))
+            return found if found is not None else definitions.get((shown, name))
+
         return pd.DataFrame(
-            [(s, n, definitions.get((s, n))) for s, n in views], columns=_VIEW_COLUMNS
+            [(s, n, definition(s, n, p)) for s, n, p in views], columns=_VIEW_COLUMNS
         )
 
     def _base_tables(self) -> list[tuple[str, str, str | None]]:

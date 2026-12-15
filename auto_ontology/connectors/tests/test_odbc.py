@@ -1386,3 +1386,99 @@ def test_the_statement_timeout_is_restored_if_the_cursor_cannot_be_created(
     with pytest.raises(FakeError, match="not supported"):
         db.execute("SELECT 1", timeout_s=2)
     assert fake.conn.timeout == 7
+
+
+# ----------------------------------------------------------------------
+# Default catalog, setup failures, failed transactions, view text, dialect
+# ----------------------------------------------------------------------
+
+
+def test_an_unlisted_bound_catalog_is_not_used_as_a_filter(
+    fake: SimpleNamespace,
+) -> None:
+    # The SQLite driver: SQL_DATABASE_NAME is the file, the only catalog "main".
+    fake.conn.info[16] = "/data/x.db"
+    fake.conn.catalogs = ["main"]
+    fake.conn.catalog["tables"] = [("main", None, "Album", "TABLE", None)]
+    db = ODBCDatabase("odbc://?dsn=Chinook")
+    assert db._catalog == ""
+    assert db.database_name == "Chinook"
+    assert list(db.get_tables().table_name) == ["Album"]
+    tables_calls = [kw for name, kw in fake.conn.catalog_calls if name == "tables"]
+    assert {} in tables_calls  # the table listing itself was not filtered
+
+
+def test_a_listed_bound_catalog_is_still_the_scope(fake: SimpleNamespace) -> None:
+    db = ODBCDatabase(URL)
+    assert db._catalog == "Demo"
+
+
+def test_a_failed_setup_closes_the_connection(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    def broken(self: FakeConnection, key: int) -> Any:
+        raise RuntimeError("driver returned garbage")
+
+    monkeypatch.setattr(FakeConnection, "getinfo", broken)
+    with pytest.raises(RuntimeError, match="garbage"):
+        ODBCDatabase(URL)
+    assert fake.conn.closed
+
+
+@pytest.mark.parametrize(("autocommit", "rolled_back"), [("false", 1), ("true", 0)])
+def test_a_failed_statement_is_rolled_back_without_autocommit(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, autocommit: str, rolled_back: int
+) -> None:
+    calls: list[None] = []
+    monkeypatch.setattr(
+        FakeConnection, "rollback", lambda self: calls.append(None), raising=False
+    )
+    db = ODBCDatabase(f"{URL}&autocommit={autocommit}")
+    fake.conn.fail_with = "42601"
+    with pytest.raises(FakeError):
+        db.execute("SELEC 1")
+    assert len(calls) == rolled_back
+
+
+def test_a_failing_rollback_leaves_the_original_error(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    def gone(self: FakeConnection) -> None:
+        raise FakeError("08S01", "link failure")
+
+    monkeypatch.setattr(FakeConnection, "rollback", gone, raising=False)
+    db = ODBCDatabase(f"{URL}&autocommit=false")
+    fake.conn.fail_with = "42601"
+    with pytest.raises(FakeError, match="boom"):
+        db.execute("SELEC 1")
+
+
+@pytest.mark.parametrize("reported", [None, "", "Demo"])
+def test_view_text_is_found_on_an_engine_without_schemas(
+    fake: SimpleNamespace, reported: Any
+) -> None:
+    fake.conn.info[91] = 0  # SQL_SCHEMA_USAGE: no schemas
+    fake.conn.catalog["tables"] = [("Demo", None, "V", "VIEW", None)]
+    query = (
+        "SELECT table_schema, table_name, view_definition FROM "
+        '"Demo".information_schema.views'
+    )
+    fake.conn.responses[query] = (
+        ["table_schema", "table_name", "view_definition"],
+        [(reported, "V", "SELECT 1")],
+    )
+    views = ODBCDatabase(URL).get_views()
+    assert list(views.itertuples(index=False, name=None)) == [("Demo", "V", "SELECT 1")]
+
+
+def test_an_unknown_dialect_is_refused() -> None:
+    with pytest.raises(ValueError, match="Did you mean postgres"):
+        _parse_connection_string(f"{URL}&dialect=postgresql")
+    assert _parse_connection_string(f"{URL}&dialect=TSQL")["dialect"] == "tsql"
+
+
+def test_saving_an_unknown_dialect_is_refused() -> None:
+    from auto_ontology.server.connections.service import _validate_required_fields
+
+    with pytest.raises(ValueError, match="ODBC dialect"):
+        _validate_required_fields({"type": "odbc", "dsn": "d", "dialect": "postgresql"})

@@ -269,11 +269,11 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 | Parameter | Meaning |
 |---|---|
 | `dsn`, `filedsn` or `driver` | Exactly one is required. `filedsn` and `driver` must be approved by the deployment; see "Approving drivers and File DSNs". |
-| `catalog` | The catalog (qualifier) this connection covers; the driver's default if omitted. |
-| `dialect` | A sqlglot dialect name, overriding the one inferred from the engine. |
+| `catalog` | The catalog (qualifier) this connection covers. If omitted, the driver's default (`SQL_DATABASE_NAME`) when the driver lists it as a catalog; otherwise none, and catalog calls are unfiltered (the SQLite driver reports the database file's path, which is not a catalog). |
+| `dialect` | A sqlglot dialect name, overriding the one inferred from the engine. An unknown name (e.g. `postgresql` for `postgres`) is refused when the connection is saved. |
 | `metadata_database` | The connection's name for routing. The UI sets it from "Connection Name". |
 | `login_timeout` | Whole seconds; default 30, 0 for no limit. |
-| `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. |
+| `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. With `autocommit=false`, a failed statement is rolled back, so it cannot leave the shared connection in an aborted transaction. |
 | `decimal_mode` | How DECIMAL and NUMERIC values are read: `text` (default), `binary` or `locale`. See "Decimals are read as text". |
 | anything else | Passed to the driver verbatim as an ODBC attribute (`Server`, `Port`, `Database`, ...). With a DSN or File DSN, only attributes the deployment allows; see "Approving drivers and File DSNs". |
 
