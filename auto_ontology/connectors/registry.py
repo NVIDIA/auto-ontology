@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 import logging
 import os
 import re
@@ -117,79 +116,117 @@ def _query_param_mask(name: str) -> str | None:
     return None
 
 
-def _redact_single_pair(pair: str, *, trailing_fragment: bool) -> tuple[str, bool]:
-    """Redact one ``&``-delimited segment iteratively, handling nested ``?``.
+def _segment_key_mask(text: str, start: int, end: int) -> str | None:
+    """Return the mask for the parameter key ``text[start:end]``, handling nested ``?``."""
+    q_pos = text.rfind("?", start, end)
+    if q_pos != -1:
+        mask = _query_param_mask(text[q_pos + 1 : end])
+        if mask is not None:
+            return mask
+    return _query_param_mask(text[start:end])
 
-    Returns ``(redacted_pair, drop_fragment)``. When *trailing_fragment* is True
-    and the segment ends in a secret parameter (even with an empty pre-``#``
-    value such as ``passphrase=#suffix``), *drop_fragment* is True so an
+
+def _redact_pair_span(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    trailing_fragment: bool,
+    out: list[str],
+) -> bool:
+    """Append the redacted ``&``-delimited span ``text[start:end]`` to *out*.
+
+    Scans nested ``?`` delimiters forward by index in O(end - start) time
+    without slicing the remaining suffix. Returns ``True`` when
+    *trailing_fragment* is True and the span ends in a secret parameter (even
+    with an empty pre-``#`` value such as ``passphrase=#suffix``) so an
     unencoded ``#`` suffix in the secret cannot leak.
     """
-    out: list[str] = []
-    cur = pair
+    pos = start
     while True:
-        name, separator, value = cur.partition("=")
-        if not separator:
-            out.append(cur)
-            return "".join(out), False
-        mask = (
-            _query_param_mask(name[name.rfind("?") + 1 :]) if "?" in name else None
-        ) or _query_param_mask(name)
+        eq = text.find("=", pos, end)
+        if eq == -1:
+            if pos < end:
+                out.append(text[pos:end])
+            return False
+        mask = _segment_key_mask(text, pos, eq)
         if mask is not None:
             if trailing_fragment:
-                out.append(f"{name}={mask}")
-                return "".join(out), True
-            if value:
-                out.append(f"{name}={mask}")
+                out.append(text[pos : eq + 1])
+                out.append(mask)
+                return True
+            if eq + 1 < end:
+                out.append(text[pos : eq + 1])
+                out.append(mask)
             else:
-                out.append(cur)
-            return "".join(out), False
-        if "?" in value:
-            val_prefix, question, rest = value.partition("?")
-            out.append(name)
-            out.append(separator)
-            out.append(val_prefix)
-            out.append(question)
-            cur = rest
+                out.append(text[pos:end])
+            return False
+        next_q = text.find("?", eq + 1, end)
+        if next_q != -1:
+            out.append(text[pos : next_q + 1])
+            pos = next_q + 1
             continue
-        out.append(cur)
-        return "".join(out), False
+        out.append(text[pos:end])
+        return False
 
 
-def _redact_query_pairs(query: str, *, has_fragment: bool) -> tuple[str, bool]:
-    """Mask secret ``name=value`` pairs in *query* and report whether to drop ``#``."""
-    pairs = query.split("&")
-    last_index = len(pairs) - 1
-    drop_fragment = False
-    redacted_pairs: list[str] = []
-    for idx, pair in enumerate(pairs):
-        redacted_pair, pair_drops_fragment = _redact_single_pair(
-            pair, trailing_fragment=(idx == last_index and has_fragment)
-        )
-        redacted_pairs.append(redacted_pair)
-        if pair_drops_fragment:
-            drop_fragment = True
-    return "&".join(redacted_pairs), drop_fragment
+def _redact_query_span(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    has_fragment: bool,
+    out: list[str],
+) -> bool:
+    """Append redacted ``&``-delimited pairs in ``text[start:end]`` to *out*.
 
-
-def _redact_fragment(fragment: str) -> str:
-    """Mask any secret ``name=value`` pairs inside a URL fragment iteratively."""
-    out: list[str] = []
-    cur = fragment
+    Returns ``True`` if a trailing ``#`` fragment immediately following *end*
+    must be absorbed into the last secret parameter.
+    """
+    pos = start
     while True:
-        part, hash_sep, rest = cur.partition("#")
-        redacted_part, drop_rest = _redact_query_pairs(
-            part, has_fragment=bool(hash_sep)
+        next_amp = text.find("&", pos, end)
+        if next_amp == -1:
+            return _redact_pair_span(
+                text,
+                pos,
+                end,
+                trailing_fragment=has_fragment,
+                out=out,
+            )
+        _redact_pair_span(
+            text,
+            pos,
+            next_amp,
+            trailing_fragment=False,
+            out=out,
         )
-        out.append(redacted_part)
-        if not hash_sep or drop_rest:
-            return "".join(out)
-        out.append(hash_sep)
-        cur = rest
+        out.append("&")
+        pos = next_amp + 1
+
+
+def _redact_fragment_span(text: str, start: int, out: list[str]) -> None:
+    """Append redacted ``#``-delimited fragment segments in ``text[start:]`` to *out*.
+
+    Scans forward by index in O(len(text) - start) time so delimiter-heavy
+    fragments cannot trigger quadratic copying.
+    """
+    end = len(text)
+    pos = start
+    while True:
+        next_hash = text.find("#", pos, end)
+        if next_hash == -1:
+            _redact_query_span(text, pos, end, has_fragment=False, out=out)
+            return
+        drop_rest = _redact_query_span(text, pos, next_hash, has_fragment=True, out=out)
+        if drop_rest:
+            return
+        out.append("#")
+        pos = next_hash + 1
 
 
 def _redact_query_and_fragment(text: str, *, assume_in_query: bool = False) -> str:
-    """Mask secret query parameter values in *text*.
+    """Mask secret query parameter values in *text* in linear time.
 
     If a ``#`` fragment immediately follows a secret query parameter (such as an
     unencoded ``#`` inside a Snowflake passphrase), the fragment is absorbed
@@ -197,31 +234,41 @@ def _redact_query_and_fragment(text: str, *, assume_in_query: bool = False) -> s
     already lie inside a query string whose ``?`` was absorbed into userinfo, so
     ``&secret=...`` pairs before any subsequent ``?`` are also masked.
     """
+    end = len(text)
+    out: list[str] = []
     if assume_in_query:
-        query, hash_sep, fragment = text.partition("#")
-        redacted_query, drop_fragment = _redact_query_pairs(
-            query, has_fragment=bool(hash_sep)
+        hash_pos = text.find("#")
+        if hash_pos == -1:
+            _redact_query_span(text, 0, end, has_fragment=False, out=out)
+            return "".join(out)
+        drop_fragment = _redact_query_span(
+            text, 0, hash_pos, has_fragment=True, out=out
         )
-        if not hash_sep or drop_fragment:
-            return redacted_query
-        return redacted_query + hash_sep + _redact_fragment(fragment)
+        if not drop_fragment:
+            out.append("#")
+            _redact_fragment_span(text, hash_pos + 1, out)
+        return "".join(out)
 
     q_pos = text.find("?")
     hash_pos = text.find("#")
     if hash_pos != -1 and (q_pos == -1 or hash_pos < q_pos):
-        return text[:hash_pos] + "#" + _redact_fragment(text[hash_pos + 1 :])
+        out.append(text[: hash_pos + 1])
+        _redact_fragment_span(text, hash_pos + 1, out)
+        return "".join(out)
     if q_pos == -1:
         return text
 
-    base = text[:q_pos]
-    query_and_fragment = text[q_pos + 1 :]
-    query, hash_sep, fragment = query_and_fragment.partition("#")
-    redacted_query, drop_fragment = _redact_query_pairs(
-        query, has_fragment=bool(hash_sep)
+    out.append(text[: q_pos + 1])
+    if hash_pos == -1:
+        _redact_query_span(text, q_pos + 1, end, has_fragment=False, out=out)
+        return "".join(out)
+    drop_fragment = _redact_query_span(
+        text, q_pos + 1, hash_pos, has_fragment=True, out=out
     )
-    if not hash_sep or drop_fragment:
-        return base + "?" + redacted_query
-    return base + "?" + redacted_query + hash_sep + _redact_fragment(fragment)
+    if not drop_fragment:
+        out.append("#")
+        _redact_fragment_span(text, hash_pos + 1, out)
+    return "".join(out)
 
 
 def _first_authority_delimiter(text: str) -> int:
@@ -254,31 +301,17 @@ def _split_authority_prefix(normalized: str) -> tuple[str, str] | None:
     return prefix, rest
 
 
-def _is_ipv6_hostport(text: str) -> bool:
-    """Return True if *text* is a valid bracketed IPv6 literal with an optional port."""
-    if not text.startswith("["):
-        return False
-    close = text.find("]")
-    if close == -1:
-        return False
-    host = text[1:close]
-    addr, pct, zone = host.partition("%")
-    if pct and (not zone or any(ch in zone for ch in ":@/?#")):
-        return False
-    try:
-        ipaddress.IPv6Address(addr)
-    except ValueError:
-        return False
-    tail = text[close + 1 :]
-    return tail == "" or (
-        tail.startswith(":") and tail[1:].isascii() and tail[1:].isdigit()
-    )
-
-
 def _scan_secret_param_end(
     rest: str, start: int, query_end: int, at: int, *, absorb_end: int | None
 ) -> int | None:
-    """Return the end index of a secret parameter covering *at*, or ``None``."""
+    """Return the end index of a secret parameter covering *at*, or ``None``.
+
+    Matches whenever *at* sits anywhere inside a secret-classified ``name=value``
+    pair (including within the key itself, such as ``access_token@scope=TOKEN``,
+    or an absorbed trailing fragment), while preserving positional masking when
+    *at* precedes a later ``?``-delimited secret pair (such as
+    ``user:p?w@acct?private_key=PEM``).
+    """
     cur = start
     while cur <= query_end:
         next_amp = rest.find("&", cur, query_end)
@@ -287,22 +320,25 @@ def _scan_secret_param_end(
         effective_end = absorb_end if (is_last and absorb_end is not None) else seg_end
 
         if cur <= at < effective_end:
-            segment = rest[cur:seg_end]
-            full_name, full_sep, _ = segment.partition("=")
-            if (
-                full_sep
-                and _query_param_mask(full_name) is not None
-                and at >= cur + len(full_name) + 1
-            ):
-                return effective_end
-            sub_cur = cur
-            for sub in segment.split("?"):
-                name, sep, _ = sub.partition("=")
-                if sep and _query_param_mask(name) is not None:
-                    val_start = sub_cur + len(name) + 1
-                    if at >= val_start:
+            pos = cur
+            while pos <= at and pos < seg_end:
+                eq = rest.find("=", pos, seg_end)
+                if eq == -1:
+                    return None
+                q_pos = rest.rfind("?", pos, eq)
+                if q_pos == -1:
+                    if _query_param_mask(rest[pos:eq]) is not None:
                         return effective_end
-                sub_cur += len(sub) + 1
+                else:
+                    if (
+                        at >= q_pos + 1
+                        and _query_param_mask(rest[q_pos + 1 : eq]) is not None
+                    ) or _query_param_mask(rest[pos:q_pos]) is not None:
+                        return effective_end
+                next_q = rest.find("?", eq + 1, seg_end)
+                if next_q == -1:
+                    return None
+                pos = next_q + 1
             return None
 
         if is_last:
@@ -391,9 +427,8 @@ def redact_connection_string(connection_string: str) -> str:
 
     prefix, rest = split
     first_delim = _first_authority_delimiter(rest)
-    authority = rest[:first_delim]
-    first_colon = authority.find(":")
-    if first_colon == -1 or _is_ipv6_hostport(authority):
+    first_colon = rest.find(":", 0, first_delim)
+    if first_colon == -1:
         return prefix + _redact_query_and_fragment(rest)
 
     at = rest.rfind("@", first_colon + 1)
@@ -408,11 +443,10 @@ def redact_connection_string(connection_string: str) -> str:
         )
         return f"{prefix}{username}:***{redacted_tail}"
 
-    userinfo = rest[:at]
-    host_and_tail = rest[at + 1 :]
-    username, colon, password = userinfo.partition(":")
-    if not (colon and password):
+    if first_colon + 1 == at:
         return prefix + _redact_query_and_fragment(rest)
+    username = rest[:first_colon]
+    host_and_tail = rest[at + 1 :]
     swallowed_query = rest.find("?", 0, at) != -1 or rest.find("#", 0, at) != -1
     redacted_tail = _redact_query_and_fragment(
         host_and_tail, assume_in_query=swallowed_query
