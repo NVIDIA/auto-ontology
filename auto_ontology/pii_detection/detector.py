@@ -15,7 +15,14 @@ from typing import Any, Protocol, runtime_checkable
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    ValidationError,
+    field_validator,
+)
 
 from auto_ontology.pii_detection.models import ColumnInput, PiiDecision, PiiStatus
 from auto_ontology.pii_detection.rules import evaluate_rules
@@ -89,7 +96,7 @@ class _PiiResponse(BaseModel):
 class _PiiBatchItem(_PiiResponse):
     """One column classification inside a batch response, keyed by input index."""
 
-    index: int = Field(ge=0, description="Zero-based index of the input column")
+    index: StrictInt = Field(ge=0, description="Zero-based index of the input column")
 
 
 class _PiiBatchResponse(BaseModel):
@@ -100,6 +107,36 @@ class _PiiBatchResponse(BaseModel):
     results: list[_PiiBatchItem] = Field(
         description="One classification per input column, keyed by index"
     )
+
+    @field_validator("results", mode="before")
+    @classmethod
+    def _validate_items_independently(cls, value: Any) -> Any:
+        """Validate batch entries independently so malformed items keep valid siblings."""
+
+        if not isinstance(value, (list, tuple)) or not value:
+            return value
+
+        valid: list[_PiiBatchItem] = []
+        dropped = 0
+        for entry in value:
+            if isinstance(entry, _PiiBatchItem):
+                valid.append(entry)
+                continue
+            try:
+                valid.append(_PiiBatchItem.model_validate(entry))
+            except ValidationError:
+                dropped += 1
+
+        if not valid:
+            return value
+        if dropped:
+            logger.warning(
+                "PII batch response contained %d malformed item(s); "
+                "preserving %d valid item(s)",
+                dropped,
+                len(valid),
+            )
+        return valid
 
 
 def _no_backend_decision() -> PiiDecision:
@@ -256,7 +293,11 @@ class LlmPiiClassifier:
             seen: set[int] = set()
             duplicates: set[int] = set()
             for item in response.results:
-                if 0 <= item.index < len(items):
+                if (
+                    isinstance(item.index, int)
+                    and not isinstance(item.index, bool)
+                    and 0 <= item.index < len(items)
+                ):
                     if item.index in seen:
                         duplicates.add(item.index)
                         decisions.pop(item.index, None)
@@ -278,7 +319,7 @@ class LlmPiiClassifier:
 
         missing = [idx for idx in range(len(items)) if idx not in decisions]
         if missing:
-            if decisions:
+            if isinstance(response, _PiiBatchResponse):
                 logger.warning(
                     "PII batch response omitted %d of %d column(s); "
                     "falling back to per-column classification for missing columns",
@@ -333,6 +374,8 @@ class PiiDetector:
     ) -> list[PiiDecision]:
         """Classify one table chunk via ``classify_batch`` with per-column fallback."""
 
+        if not batch:
+            return []
         if len(batch) == 1:
             return [self._classify_single(batch[0])]
         try:
@@ -348,9 +391,8 @@ class PiiDetector:
 
         if (
             not isinstance(decisions, Sequence)
-            or isinstance(decisions, (str, bytes))
+            or isinstance(decisions, (str, bytes, bytearray, memoryview))
             or len(decisions) != len(batch)
-            or not all(isinstance(decision, PiiDecision) for decision in decisions)
         ):
             logger.warning(
                 "PII batch classifier returned malformed result for %d column(s); "
@@ -358,7 +400,23 @@ class PiiDetector:
                 len(batch),
             )
             return [self._classify_single(column) for column in batch]
-        return list(decisions)
+
+        resolved = list(decisions)
+        invalid_indices = [
+            idx
+            for idx, decision in enumerate(resolved)
+            if not isinstance(decision, PiiDecision)
+        ]
+        if invalid_indices:
+            logger.warning(
+                "PII batch classifier returned %d malformed decision(s) for %d column(s); "
+                "falling back to per-column classification for invalid positions",
+                len(invalid_indices),
+                len(batch),
+            )
+            for idx in invalid_indices:
+                resolved[idx] = self._classify_single(batch[idx])
+        return resolved
 
     def detect(self, column: ColumnInput) -> PiiDecision:
         """Classify one column without allowing backend failures to escape."""
