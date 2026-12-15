@@ -42,6 +42,7 @@ import {
 } from '@/lib/data/datasource-tree-merge';
 import { datasources } from '@/api/datasources';
 import { useCelebrateOnSave } from '@/hooks/useCelebrateOnSave';
+import type { TagChip } from '@/types/tags';
 
 export type DataWorkspaceViewProps = Record<string, never>;
 
@@ -355,16 +356,8 @@ export function DataWorkspaceView() {
 			}
 			const { [TAGS_SECTION_ID]: tagEdit, ...nodeEdits } = edits;
 
-			if (Object.keys(nodeEdits).length > 0) {
-				const nodePatch = { ...nodeEdits } as NodePatch;
-				if (nodePatch.owner_id === '') nodePatch.owner_id = null;
-				const res = await datasources.updateNode(focusedEntityId, nodePatch);
-				if (res.error) {
-					return { error: true, message: res.message ?? 'Failed to save changes' };
-				}
-				applyNodePatch(focusedEntityId, nodePatch as CatalogNodePatch);
-			}
-
+			// Tags go first: an owner change can take away the very permission the
+			// tag writes are checked against.
 			const nextTagIds = stagedTagIds(tagEdit);
 			const tagType = focusedTagType(treeFocusId);
 			if (nextTagIds != null && tagType != null) {
@@ -391,6 +384,16 @@ export function DataWorkspaceView() {
 				}
 			}
 
+			if (Object.keys(nodeEdits).length > 0) {
+				const nodePatch = { ...nodeEdits } as NodePatch;
+				if (nodePatch.owner_id === '') nodePatch.owner_id = null;
+				const res = await datasources.updateNode(focusedEntityId, nodePatch);
+				if (res.error) {
+					return { error: true, message: res.message ?? 'Failed to save changes' };
+				}
+				applyNodePatch(focusedEntityId, nodePatch as CatalogNodePatch);
+			}
+
 			return { error: false };
 		},
 		[applyNodePatch, focusedEntityId, treeFocusId],
@@ -401,14 +404,7 @@ export function DataWorkspaceView() {
 	const handleSaveSchema = useCallback(
 		async (schemaId: string, patch: SchemaEdit) => {
 			const { tags: nextTags, ...nodeEdit } = patch;
-			const nodePatch = { ...nodeEdit } as NodePatch;
-			if (Object.keys(nodePatch).length > 0) {
-				const res = await datasources.updateNode(schemaId, nodePatch);
-				if (res.error) {
-					return { error: true, message: res.message ?? 'Failed to save changes' };
-				}
-				applyNodePatch(schemaId, nodePatch as CatalogNodePatch);
-			}
+			// Tags first, as in `handleSave`: the owner change may revoke the tag permission.
 			if (nextTags != null) {
 				// Tags are their own writes, against a different endpoint.
 				const current =
@@ -424,6 +420,14 @@ export function DataWorkspaceView() {
 				applyNodePatch(schemaId, { tags });
 				if (error != null) return { error: true, message: error };
 			}
+			const nodePatch = { ...nodeEdit } as NodePatch;
+			if (Object.keys(nodePatch).length > 0) {
+				const res = await datasources.updateNode(schemaId, nodePatch);
+				if (res.error) {
+					return { error: true, message: res.message ?? 'Failed to save changes' };
+				}
+				applyNodePatch(schemaId, nodePatch as CatalogNodePatch);
+			}
 			return { error: false };
 		},
 		[applyNodePatch],
@@ -434,29 +438,31 @@ export function DataWorkspaceView() {
 	const handleSaveTable = useCallback(
 		async (table: Table, edit: TableEdit) => {
 			const { tags: nextTags, ...nodeEdit } = edit;
-			const patch = { ...nodeEdit } as NodePatch;
-			if (Object.keys(patch).length > 0) {
-				const res = await datasources.updateNode(table.id, patch);
-				if (res.error) {
-					return { error: true, message: res.message ?? 'Failed to save changes' };
-				}
-				applyNodePatch(table.id, patch as CatalogNodePatch);
-			}
+			// Tags first, as in `handleSave`: the owner change may revoke the tag permission.
+			let tags: TagChip[] | undefined;
 			if (nextTags != null) {
 				// Tags are their own writes, against a different endpoint.
-				const { error, tags } = await syncTags({
+				const synced = await syncTags({
 					type: TagItemType.Table,
 					itemId: table.id,
 					current: table.tags ?? [],
 					nextIds: nextTags.map((tag) => tag.id),
 				});
+				tags = synced.tags;
 				applyNodePatch(table.id, { tags });
-				if (error != null) {
-					return { error: true, message: error, tags, applied: nodeEdit };
+				if (synced.error != null) {
+					return { error: true, message: synced.error, tags };
 				}
-				return { error: false, tags };
 			}
-			return { error: false };
+			const patch = { ...nodeEdit } as NodePatch;
+			if (Object.keys(patch).length > 0) {
+				const res = await datasources.updateNode(table.id, patch);
+				if (res.error) {
+					return { error: true, message: res.message ?? 'Failed to save changes', tags };
+				}
+				applyNodePatch(table.id, patch as CatalogNodePatch);
+			}
+			return { error: false, tags };
 		},
 		[applyNodePatch],
 	);
