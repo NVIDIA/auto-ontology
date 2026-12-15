@@ -201,7 +201,7 @@ const DiagramNode = ({
 };
 
 /** The chain of nodes and relationships behind the line, drawn as a small graph. */
-const RelationshipDiagram = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) => {
+export const RelationshipDiagram = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) => {
 	const nodes = [hops[0].source, ...hops.map((hop) => hop.target)];
 	return (
 		<section

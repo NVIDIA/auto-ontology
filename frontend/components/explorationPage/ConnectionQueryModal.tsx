@@ -16,7 +16,13 @@ import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { Size, ButtonTheme } from '@/enums/button';
 import { ExplorationLayer } from '@/enums/exploration';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
-import type { ExplorationDataNode, ExplorationLink } from '@/types/exploration';
+import type {
+	ExplorationDataNode,
+	ExplorationLink,
+	ExplorationLinkPathHopDto,
+	ExplorationLinkPathNodeDto,
+} from '@/types/exploration';
+import { RelationshipDiagram } from './RelationshipModal';
 
 type ConnectionQueryModalProps = {
 	/** The clicked Data-layer link; null keeps the dialog closed. */
@@ -49,6 +55,51 @@ const Section = ({
 		<div className="flex flex-col gap-2 px-3 pb-3">{children}</div>
 	</section>
 );
+
+/** The most foreign keys drawn as their own chain; the rest stay listed under Foreign Keys. */
+const MAX_FOREIGN_KEY_CHAINS = 3;
+
+const tablePathNode = (table: ExplorationDataNode): ExplorationLinkPathNodeDto => ({
+	id: table.id,
+	name: table.name,
+	type: 'table',
+	database_id: table.layer === ExplorationLayer.Data ? table.databaseId : null,
+	schema_id: table.layer === ExplorationLayer.Data ? table.schemaId : null,
+});
+
+/**
+ * The connection as the chains the Relationship pop-up draws: each foreign key as
+ * table -CONTAINS-> column -FOREIGN_KEY-> column <-CONTAINS- table, or, for a link that only
+ * joins in SQL, the two tables with the join between them. A column has no page of its own here,
+ * so it carries no catalog ids and draws unlinked.
+ */
+const connectionChains = (
+	link: ExplorationLink,
+	source: ExplorationDataNode,
+	target: ExplorationDataNode,
+): ExplorationLinkPathHopDto[][] => {
+	const from = tablePathNode(source);
+	const to = tablePathNode(target);
+	const keys = link.foreignKeys ?? [];
+	if (keys.length === 0) return [[{ source: from, relationship: 'JOINED_IN_QUERY', target: to }]];
+	return keys.slice(0, MAX_FOREIGN_KEY_CHAINS).map((key) => {
+		const sourceColumn = {
+			id: `${source.id}:${key.sourceColumn}`,
+			name: key.sourceColumn,
+			type: 'column',
+		};
+		const targetColumn = {
+			id: `${target.id}:${key.targetColumn}`,
+			name: key.targetColumn,
+			type: 'column',
+		};
+		return [
+			{ source: from, relationship: 'CONTAINS', target: sourceColumn },
+			{ source: sourceColumn, relationship: 'FOREIGN_KEY', target: targetColumn },
+			{ source: targetColumn, relationship: 'CONTAINED_IN', target: to },
+		];
+	});
+};
 
 /**
  * The details behind a Data-layer connection (Figma "Exploration - Data - Lines
@@ -126,6 +177,11 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 				</div>
 			</header>
 			<div className="flex max-h-[70dvh] flex-col gap-3 overflow-y-auto bg-surface-system p-4">
+				{link != null &&
+					tables.length === 2 &&
+					connectionChains(link, tables[0], tables[1]).map((hops, chainIndex) => (
+						<RelationshipDiagram key={chainIndex} hops={hops} />
+					))}
 				{sql != null && (
 					<Section
 						icon={IconName.CodeBracket}
