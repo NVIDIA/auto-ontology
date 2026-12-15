@@ -84,6 +84,11 @@ class RuleCreate(BaseModel):
     labels tables. Omitted for the *All* tab, and stored omitted -- see
     :func:`create_rule` -- because "no kind was picked" and "the kinds picked
     were none" are not the same rule.
+
+    With ``filters.tag_names`` on, the search text only matches names of tags
+    not applied by a rule. This prevents rules keeping each other's labels
+    alive after the original match disappears. Explicit ``filters.tags``
+    still matches tag IDs regardless of who applied them.
     """
 
     name: str

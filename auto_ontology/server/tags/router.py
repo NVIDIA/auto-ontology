@@ -130,7 +130,7 @@ def list_tag_targets(
     skip: int = SKIP_QUERY,
     limit: int | None = LIMIT_QUERY,
 ) -> dict:
-    """Return the objects this tag labels, as one page across the five kinds.
+    """Return the objects this tag labels, as one page across the six kinds.
 
     Ordered by name, case-insensitively, with *skip*/*limit* selecting one
     window of that order; ``total`` counts everything the tag labels, so a

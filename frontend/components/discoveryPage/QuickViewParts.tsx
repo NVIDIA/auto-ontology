@@ -5,9 +5,8 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { Button } from '@/common/Button';
+import { useRouter } from 'next/navigation';
 import { formatDate } from '@/common/date';
-import { ButtonTheme, Size } from '@/enums/button';
 import { SkeletonBlock } from '@/common/Skeleton';
 import { SkeletonVariant } from '@/enums/skeleton';
 import { Icon, IconName } from '@/common/icons';
@@ -24,7 +23,7 @@ import type { TagAuthor, TagChip } from '@/types/tags';
 import { tagPath } from '@/app/settings/tags/tags-path';
 
 /** Placeholder bars shaped like the content a card will hold once it loads. */
-const CardSkeleton = ({
+export const CardSkeleton = ({
 	shape,
 }: {
 	shape: 'text' | 'chips' | 'rows' | 'person' | 'code' | 'value';
@@ -122,99 +121,68 @@ export const DescriptionCard = ({
 	</Card>
 );
 
-const UNAVAILABLE = <p className="text-secondary">Could not be loaded</p>;
-
-/** The reads behind a body that failed, with one Retry for all of them. Nothing when none failed. */
-export const LoadError = ({
-	queries,
-}: {
-	queries: { isError: boolean; refetch: () => unknown }[];
-}) => {
-	const failed = queries.filter((query) => query.isError);
-	if (failed.length === 0) return null;
-	return (
-		<div
-			role="alert"
-			className="flex shrink-0 items-center justify-between gap-3 rounded-lg border border-divider bg-surface-default px-3 py-2 text-sm text-error-text"
-		>
-			<span>Some details could not be loaded.</span>
-			<Button
-				theme={ButtonTheme.Secondary}
-				size={Size.SMALL}
-				type="button"
-				onClick={() => failed.forEach((query) => void query.refetch())}
-			>
-				Retry
-			</Button>
-		</div>
-	);
-};
-
-/** A titled card of chips; each one with an `href` links to its page. */
+/** A titled card of clickable chips; each opens its page. */
 export const ChipsCard = ({
 	icon,
 	title,
 	chips,
-	count,
 	loading = false,
-	unavailable = false,
 }: {
 	icon: IconName;
 	title: string;
 	chips: { id: string; name: string; href?: string }[];
-	/** The full count, when the chips are only the first page of it. */
-	count?: number;
 	loading?: boolean;
-	/** The read behind the card failed: say so rather than show it as empty. */
-	unavailable?: boolean;
-}) => (
-	<Card
-		icon={icon}
-		title={loading || unavailable ? title : `${title} (${count ?? chips.length})`}
-	>
-		{loading ? (
-			<CardSkeleton shape="chips" />
-		) : unavailable ? (
-			UNAVAILABLE
-		) : chips.length > 0 ? (
-			<div className="flex flex-wrap gap-2">
-				{chips.map((chip) => (
-					<Tag key={chip.id} label={chip.name} href={chip.href} />
-				))}
-			</div>
-		) : (
-			<p className="text-secondary">None</p>
-		)}
-	</Card>
-);
+}) => {
+	const router = useRouter();
+	return (
+		<Card icon={icon} title={loading ? title : `${title} (${chips.length})`}>
+			{loading ? (
+				<CardSkeleton shape="chips" />
+			) : chips.length > 0 ? (
+				<div className="flex flex-wrap gap-2">
+					{chips.map((chip) =>
+						chip.href == null ? (
+							<Tag key={chip.id} label={chip.name} />
+						) : (
+							<Tag
+								key={chip.id}
+								label={chip.name}
+								onClick={() => router.push(chip.href as string)}
+							/>
+						),
+					)}
+				</div>
+			) : (
+				<p className="text-secondary">None</p>
+			)}
+		</Card>
+	);
+};
 
-/** The "Tags" card: the object's own tags, each linking to its tag page. */
-export const TagsCard = ({
-	tags,
-	loading = false,
-	unavailable = false,
-}: {
-	tags: TagChip[];
-	loading?: boolean;
-	/** The read behind the tags failed: say so rather than "No tags". */
-	unavailable?: boolean;
-}) => (
-	<Card icon={IconName.Tag} title="Tags">
-		{loading ? (
-			<CardSkeleton shape="chips" />
-		) : unavailable ? (
-			UNAVAILABLE
-		) : tags.length > 0 ? (
-			<div className="flex flex-wrap gap-2">
-				{tags.map((tag) => (
-					<Tag key={tag.id} label={tag.name} href={tagPath(tag.id)} />
-				))}
-			</div>
-		) : (
-			<p className="text-secondary">No tags</p>
-		)}
-	</Card>
-);
+/** The "Tags" card: the object's own tags, each opening its tag page. */
+export const TagsCard = ({ tags, loading = false }: { tags: TagChip[]; loading?: boolean }) => {
+	const router = useRouter();
+	return (
+		<Card icon={IconName.Tag} title="Tags">
+			{loading ? (
+				<CardSkeleton shape="chips" />
+			) : tags.length > 0 ? (
+				<div className="flex flex-wrap gap-2">
+					{tags.map((tag) => (
+						<Tag
+							key={tag.id}
+							label={tag.name}
+							tagId={tag.id}
+							onClick={() => router.push(tagPath(tag.id))}
+						/>
+					))}
+				</div>
+			) : (
+				<p className="text-secondary">No tags</p>
+			)}
+		</Card>
+	);
+};
 
 /** An owner card, "Term Owner", "Table Owner" and so on, resolved against the owner directory. */
 export const OwnerCard = ({
@@ -222,20 +190,15 @@ export const OwnerCard = ({
 	ownerId,
 	owners,
 	loading = false,
-	unavailable = false,
 }: {
 	title: string;
 	ownerId: string | null | undefined;
 	owners: Owner[] | undefined;
 	loading?: boolean;
-	/** The owner or the owner directory failed to load: say so rather than "Unassigned". */
-	unavailable?: boolean;
 }) => (
 	<Card icon={IconName.UserRole} title={title}>
 		{loading ? (
 			<CardSkeleton shape="person" />
-		) : unavailable ? (
-			UNAVAILABLE
 		) : (
 			<OwnerLabel owner={findOwner(owners ?? [], ownerId) ?? null} />
 		)}
@@ -272,12 +235,15 @@ export const Activity = ({
 	author,
 	date,
 	loading = false,
+	showEmpty = false,
 }: {
 	icon: IconName;
 	title: string;
 	author: TagAuthor | null | undefined;
 	date: string | null | undefined;
 	loading?: boolean;
+	/** Keeps the card, reading "—", when there is no date: a page that always lists the field. */
+	showEmpty?: boolean;
 }) => {
 	if (loading) {
 		return (
@@ -286,7 +252,13 @@ export const Activity = ({
 			</Card>
 		);
 	}
-	if (date == null) return null;
+	if (date == null) {
+		return showEmpty ? (
+			<Card icon={icon} title={title}>
+				<p className="text-secondary">—</p>
+			</Card>
+		) : null;
+	}
 	return (
 		<Card icon={icon} title={title}>
 			<div className="flex flex-col gap-3">
@@ -342,22 +314,20 @@ export const InfoCard = ({
 	title,
 	rows,
 	loading = false,
-	unavailable = false,
 }: {
 	icon: IconName;
 	title: string;
 	rows: { icon: IconName; label: string; value: ReactNode }[];
 	loading?: boolean;
-	/** The read behind the card failed: say so rather than show it as empty. */
-	unavailable?: boolean;
 }) => (
 	<Card icon={icon} title={title}>
-		{unavailable && !loading ? (
-			UNAVAILABLE
-		) : loading ? (
-			<div className="flex flex-col gap-3" aria-hidden>
+		{loading ? (
+			<div className="-mx-3 -my-2 flex flex-col" aria-hidden>
 				{rows.map((row) => (
-					<div key={row.label} className="flex items-center justify-between gap-3">
+					<div
+						key={row.label}
+						className="flex min-h-12 items-center justify-between gap-3 border-b border-divider px-3 last:border-b-0"
+					>
 						<span className="inline-flex min-w-0 items-center gap-1">
 							<Icon name={row.icon} className="h-6 w-6 shrink-0 text-secondary" />
 							<span className="min-w-0">
@@ -369,9 +339,12 @@ export const InfoCard = ({
 				))}
 			</div>
 		) : (
-			<ul className="flex flex-col gap-2">
+			<ul className="-mx-3 -my-2 flex flex-col">
 				{rows.map((row) => (
-					<li key={row.label} className="flex items-center justify-between gap-3">
+					<li
+						key={row.label}
+						className="flex min-h-12 items-center justify-between gap-3 border-b border-divider px-3 last:border-b-0"
+					>
 						<span className="inline-flex min-w-0 items-center gap-1">
 							<Icon name={row.icon} className="h-6 w-6 shrink-0 text-secondary" />
 							<span className="min-w-0">
@@ -433,15 +406,12 @@ export const FieldsCard = ({
 	showTags,
 	typeHeader = 'Type',
 	loading = false,
-	unavailable = false,
 }: {
 	title: string;
 	rows: FieldRow[];
 	showTags: boolean;
 	typeHeader?: string;
 	loading?: boolean;
-	/** The read behind the card failed: say so rather than show it as empty. */
-	unavailable?: boolean;
 }) => (
 	<section className="shrink-0 overflow-hidden rounded-lg border border-divider bg-surface-default">
 		<h3 className="flex h-8 items-center gap-1 border-b border-divider px-2 py-1 text-sm font-semibold text-body">
@@ -459,8 +429,6 @@ export const FieldsCard = ({
 					</div>
 				))}
 			</div>
-		) : unavailable ? (
-			<p className="px-3 py-2 text-sm text-secondary">Could not be loaded</p>
 		) : rows.length === 0 ? (
 			<p className="px-3 py-2 text-sm text-secondary">None</p>
 		) : (

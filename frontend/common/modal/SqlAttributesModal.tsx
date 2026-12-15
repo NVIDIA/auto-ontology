@@ -4,6 +4,7 @@
 
 'use client';
 
+import { HighlightedSql } from '@/common/HighlightedSql';
 import { useEffect, useState } from 'react';
 
 import { termsApi } from '@/api/terms';
@@ -153,8 +154,10 @@ export const SqlAttributesModal = ({ term, onClose }: SqlAttributesModalProps) =
 								<div className="mt-1 max-w-md text-xs text-secondary">
 									<TruncatedDescription text={attr.description} />
 								</div>
-								<pre className="mt-2 rounded-lg bg-surface-code p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
-									<code>{attr.expression || attr.sql || ''}</code>
+								<pre className="mt-2 rounded-lg bg-surface-code p-3 text-sm whitespace-pre-wrap wrap-anywhere text-action-text">
+									<code>
+										<HighlightedSql code={attr.expression || attr.sql || ''} />
+									</code>
 								</pre>
 							</li>
 						))}

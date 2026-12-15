@@ -4,16 +4,16 @@
 
 'use client';
 
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { tagPath } from '@/app/settings/tags/tags-path';
 import { Button } from '@/common/Button';
 import { CertificationBadge } from '@/common/CertificationBadge';
-import { hrefForGlobalSearchItem } from '@/common/GlobalSearchResults';
+import { certificationStatus, hrefForGlobalSearchItem } from '@/common/GlobalSearchResults';
 import { SEARCH_TYPE_ICON, searchObjectTypeFromHit } from '@/common/globalSearchMeta';
 import { Icon, IconName } from '@/common/icons';
 import { ButtonTheme, Size } from '@/enums/button';
-import { CertificationStatus } from '@/enums/certification';
 import { SearchObjectType } from '@/enums/search';
 import type { GlobalSearchItem } from '@/types/search';
 import {
@@ -27,15 +27,6 @@ import {
 	TagBody,
 	TermBody,
 } from './QuickViewBodies';
-
-const certificationOf = (certified: GlobalSearchItem['certified']): CertificationStatus | null => {
-	if (certified === true || certified === CertificationStatus.Certified) {
-		return CertificationStatus.Certified;
-	}
-	if (certified === CertificationStatus.Partial) return CertificationStatus.Partial;
-	if (certified === CertificationStatus.Pending) return CertificationStatus.Pending;
-	return null;
-};
 
 /** The design's outlined action button in the header, hovering like the app's outline buttons: filled. */
 const HEADER_LINK =
@@ -120,6 +111,97 @@ const QuickViewBody = ({ item, kind }: { item: GlobalSearchItem; kind: SearchObj
 	}
 };
 
+/**
+ * Where the object lives, as the design's breadcrumbs draw it: each place with its kind's icon,
+ * joined by "»". A path of three or more shows its first and last place with a "…" button
+ * between; activating it (by mouse or keyboard) reveals the places in between.
+ */
+const QuickViewBreadcrumbs = ({ crumbs }: { crumbs: GlobalSearchItem['breadcrumbs'] }) => {
+	const [expanded, setExpanded] = useState(false);
+	const collapsed = crumbs.length > 2 && !expanded;
+	const shown = collapsed ? [crumbs[0], null, crumbs[crumbs.length - 1]] : crumbs;
+	const hidden = crumbs
+		.slice(1, -1)
+		.map((crumb) => crumb.name)
+		.join(' » ');
+	return (
+		<nav
+			aria-label="Location"
+			className={`flex min-w-0 items-center gap-0.5 text-sm text-secondary ${collapsed ? 'flex-nowrap' : 'flex-wrap'}`}
+		>
+			{shown.map((crumb, index) => (
+				<Fragment key={crumb ? `${crumb.type}:${crumb.id ?? crumb.name}` : 'hidden'}>
+					{index > 0 && (
+						<span aria-hidden className="shrink-0 px-1">
+							»
+						</span>
+					)}
+					{crumb == null ? (
+						<button
+							type="button"
+							title={hidden}
+							aria-label={`Show the places in between: ${hidden}`}
+							aria-expanded={false}
+							onClick={() => setExpanded(true)}
+							className="shrink-0 cursor-pointer rounded py-1 pr-2 pl-1 hover:bg-action-light-hover"
+						>
+							…
+						</button>
+					) : (
+						<span className="flex min-w-0 items-center gap-1 rounded py-1 pr-2 pl-1">
+							{SEARCH_TYPE_ICON[crumb.type as SearchObjectType] != null && (
+								<Icon
+									name={SEARCH_TYPE_ICON[crumb.type as SearchObjectType]}
+									className="h-6 w-6 shrink-0"
+									aria-hidden
+								/>
+							)}
+							<span className="min-w-0 truncate">{crumb.name}</span>
+						</span>
+					)}
+				</Fragment>
+			))}
+		</nav>
+	);
+};
+
+/** Offers a retry when a read behind the open panel failed, so a failure is not mistaken for an empty card. */
+const QuickViewLoadFailure = () => {
+	const queryClient = useQueryClient();
+	const cache = queryClient.getQueryCache();
+	const failedCount = useSyncExternalStore(
+		(onChange) => cache.subscribe(onChange),
+		() =>
+			cache.findAll({
+				queryKey: ['quick-view'],
+				predicate: (query) =>
+					query.state.status === 'error' && query.getObserversCount() > 0,
+			}).length,
+		() => 0,
+	);
+	if (failedCount === 0) return null;
+	return (
+		<div
+			role="alert"
+			className="flex items-center justify-between gap-2 rounded-lg border border-divider bg-surface-default p-3 text-sm text-error-text"
+		>
+			<span>Some details could not be loaded.</span>
+			<button
+				type="button"
+				className={HEADER_LINK}
+				onClick={() =>
+					void queryClient.refetchQueries({
+						queryKey: ['quick-view'],
+						predicate: (query) => query.state.status === 'error',
+					})
+				}
+			>
+				Retry
+			</button>
+		</div>
+	);
+};
+
 type QuickViewProps = {
 	item: GlobalSearchItem;
 	onClose: () => void;
@@ -136,7 +218,7 @@ type QuickViewProps = {
  */
 export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps): ReactNode => {
 	const kind = searchObjectTypeFromHit(item);
-	const status = certificationOf(item.certified);
+	const status = certificationStatus(item);
 	const links = headerLinks(item, kind);
 
 	return (
@@ -169,23 +251,7 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps): ReactN
 					</Button>
 				</div>
 				{item.breadcrumbs.length > 0 && (
-					<nav
-						aria-label="Location"
-						className="flex min-w-0 flex-wrap items-center gap-x-1 px-1 text-sm text-secondary"
-					>
-						{item.breadcrumbs.map((crumb, index) => (
-							<Fragment key={`${crumb.type}:${crumb.id ?? crumb.name}`}>
-								{index > 0 && (
-									<Icon
-										name={IconName.ChevronRight}
-										className="h-6 w-6 shrink-0"
-										aria-hidden
-									/>
-								)}
-								<span className="min-w-0 truncate">{crumb.name}</span>
-							</Fragment>
-						))}
-					</nav>
+					<QuickViewBreadcrumbs key={item.id} crumbs={item.breadcrumbs} />
 				)}
 				<div className="flex flex-wrap items-center gap-2 px-1">
 					{links.map((link) => (
@@ -202,6 +268,7 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps): ReactN
 				</div>
 			</header>
 			<div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-5">
+				<QuickViewLoadFailure />
 				<QuickViewBody item={item} kind={kind} />
 			</div>
 		</aside>
