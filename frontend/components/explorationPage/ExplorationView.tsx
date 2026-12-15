@@ -2197,11 +2197,7 @@ export const ExplorationView = () => {
 	// actually pending anymore.
 	// A press outside a docked pop-up closes it (the pop-up does that itself) and also the "Showing
 	// info" card of the node it was opened from.
-	const dockedPopupOpen =
-		relationshipsNodeId != null ||
-		dataDetailsType != null ||
-		columnAttributesNodeId != null ||
-		sqlAttributesNodeId != null;
+	const dockedPopupOpen = relationshipsNodeId != null;
 	useEffect(() => {
 		if (!dockedPopupOpen) return;
 		const handlePress = (event: PointerEvent) => {

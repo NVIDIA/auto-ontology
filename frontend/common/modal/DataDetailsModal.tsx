@@ -344,7 +344,6 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 
 	return (
 		<Modal
-			docked
 			open={target != null && type != null}
 			onClose={onClose}
 			className={`w-full ${type === 'queries' ? 'max-w-2xl' : 'max-w-[1100px]'} overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!`}
@@ -376,7 +375,7 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
-			<div className="max-h-[45dvh] overflow-y-auto bg-surface-system p-4">
+			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-4">
 				{loading ? (
 					<div role="status" aria-label={`Loading ${title}`}>
 						{renderSkeleton()}
