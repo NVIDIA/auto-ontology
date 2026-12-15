@@ -2370,15 +2370,23 @@ export const ExplorationView = () => {
 	const revealSqlAttributes = !hiddenKinds.has('sqlAttribute');
 	useEffect(() => {
 		if (controller == null || layer !== ExplorationLayer.Semantic) return;
+		const termIds = new Set<string>();
 		semanticGraph.nodes.forEach((node) => {
-			if (node.layer !== ExplorationLayer.Semantic) return;
-			if (revealColumnAttributes) void revealTermAttributes(node.id, 'columnAttribute');
-			if (revealSqlAttributes) void revealTermAttributes(node.id, 'sqlAttribute');
+			if (node.layer === ExplorationLayer.Semantic) termIds.add(node.id);
+		});
+		// Terms another expansion brought onto the canvas count too.
+		expandedNodesById.forEach((entity) => {
+			if (entity.kind === 'term') termIds.add(entity.id);
+		});
+		termIds.forEach((termId) => {
+			if (revealColumnAttributes) void revealTermAttributes(termId, 'columnAttribute');
+			if (revealSqlAttributes) void revealTermAttributes(termId, 'sqlAttribute');
 		});
 	}, [
 		controller,
 		layer,
 		semanticGraph.nodes,
+		expandedNodesById,
 		revealColumnAttributes,
 		revealSqlAttributes,
 		revealTermAttributes,
