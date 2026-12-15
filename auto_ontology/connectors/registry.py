@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -82,35 +83,145 @@ def configured_connection_strings() -> list[str]:
 _SECRET_QUERY_NAME = re.compile(
     r"password|passphrase|secret|token|private_key|credentials", re.IGNORECASE
 )
+_URL_STRIP_TABLE = str.maketrans("", "", "\t\r\n")
 
 
-def _redact_query(query: str) -> str:
-    """Mask the secret values of a query string, matching each name as decoded.
+def _normalize_for_redaction(connection_string: str) -> str:
+    """Mirror ``urllib.parse.urlsplit`` whitespace and control-char stripping.
+
+    ``urlparse`` removes embedded ``\\t``, ``\\r``, and ``\\n`` anywhere in the
+    URL and strips leading WHATWG C0 control/space bytes before identifying the
+    scheme, authority, or query. Matching that preprocessing prevents
+    control-obfuscated inputs such as ``/\\t/user:pw@host`` or
+    ``?private_\\tkey=PEM`` from bypassing redaction.
+    """
+    cleaned = connection_string.translate(_URL_STRIP_TABLE)
+    idx = 0
+    while idx < len(cleaned) and (ord(cleaned[idx]) <= 0x20 or cleaned[idx].isspace()):
+        idx += 1
+    return cleaned[idx:]
+
+
+def _query_param_mask(name: str) -> str | None:
+    """Return the replacement token if *name* (after percent-decoding) is secret.
 
     Connectors read names with ``parse_qs``, which percent-decodes them, so
     ``%63redentials=KEY`` is the ``credentials`` parameter and must be masked
-    like it. The name is kept as written; only its value is replaced.
+    like it.
     """
-    pairs = []
-    for pair in query.split("&"):
-        name, separator, value = pair.partition("=")
-        decoded = unquote_plus(name)
-        if separator and value:
-            if decoded.lower() == "truststore_data":
-                pair = f"{name}=<keystore>"
-            elif _SECRET_QUERY_NAME.search(decoded):
-                pair = f"{name}=***"
-        pairs.append(pair)
-    return "&".join(pairs)
+    decoded = unquote_plus(name)
+    if decoded.lower() == "truststore_data":
+        return "<keystore>"
+    if _SECRET_QUERY_NAME.search(decoded):
+        return "***"
+    return None
 
 
-def _redact_query_and_fragment(text: str) -> str:
-    """Mask secret query parameter values in *text*, preserving any fragment."""
-    base, question, query_and_fragment = text.partition("?")
-    if not question:
+def _redact_single_pair(pair: str, *, trailing_fragment: bool) -> tuple[str, bool]:
+    """Redact one ``&``-delimited segment iteratively, handling nested ``?``.
+
+    Returns ``(redacted_pair, drop_fragment)``. When *trailing_fragment* is True
+    and the segment ends in a secret parameter (even with an empty pre-``#``
+    value such as ``passphrase=#suffix``), *drop_fragment* is True so an
+    unencoded ``#`` suffix in the secret cannot leak.
+    """
+    out: list[str] = []
+    cur = pair
+    while True:
+        name, separator, value = cur.partition("=")
+        if not separator:
+            out.append(cur)
+            return "".join(out), False
+        mask = (
+            _query_param_mask(name[name.rfind("?") + 1 :]) if "?" in name else None
+        ) or _query_param_mask(name)
+        if mask is not None:
+            if trailing_fragment:
+                out.append(f"{name}={mask}")
+                return "".join(out), True
+            if value:
+                out.append(f"{name}={mask}")
+            else:
+                out.append(cur)
+            return "".join(out), False
+        if "?" in value:
+            val_prefix, question, rest = value.partition("?")
+            out.append(name)
+            out.append(separator)
+            out.append(val_prefix)
+            out.append(question)
+            cur = rest
+            continue
+        out.append(cur)
+        return "".join(out), False
+
+
+def _redact_query_pairs(query: str, *, has_fragment: bool) -> tuple[str, bool]:
+    """Mask secret ``name=value`` pairs in *query* and report whether to drop ``#``."""
+    pairs = query.split("&")
+    last_index = len(pairs) - 1
+    drop_fragment = False
+    redacted_pairs: list[str] = []
+    for idx, pair in enumerate(pairs):
+        redacted_pair, pair_drops_fragment = _redact_single_pair(
+            pair, trailing_fragment=(idx == last_index and has_fragment)
+        )
+        redacted_pairs.append(redacted_pair)
+        if pair_drops_fragment:
+            drop_fragment = True
+    return "&".join(redacted_pairs), drop_fragment
+
+
+def _redact_fragment(fragment: str) -> str:
+    """Mask any secret ``name=value`` pairs inside a URL fragment iteratively."""
+    out: list[str] = []
+    cur = fragment
+    while True:
+        part, hash_sep, rest = cur.partition("#")
+        redacted_part, drop_rest = _redact_query_pairs(
+            part, has_fragment=bool(hash_sep)
+        )
+        out.append(redacted_part)
+        if not hash_sep or drop_rest:
+            return "".join(out)
+        out.append(hash_sep)
+        cur = rest
+
+
+def _redact_query_and_fragment(text: str, *, assume_in_query: bool = False) -> str:
+    """Mask secret query parameter values in *text*.
+
+    If a ``#`` fragment immediately follows a secret query parameter (such as an
+    unencoded ``#`` inside a Snowflake passphrase), the fragment is absorbed
+    into the mask rather than echoed. When *assume_in_query* is True, *text* may
+    already lie inside a query string whose ``?`` was absorbed into userinfo, so
+    ``&secret=...`` pairs before any subsequent ``?`` are also masked.
+    """
+    if assume_in_query:
+        query, hash_sep, fragment = text.partition("#")
+        redacted_query, drop_fragment = _redact_query_pairs(
+            query, has_fragment=bool(hash_sep)
+        )
+        if not hash_sep or drop_fragment:
+            return redacted_query
+        return redacted_query + hash_sep + _redact_fragment(fragment)
+
+    q_pos = text.find("?")
+    hash_pos = text.find("#")
+    if hash_pos != -1 and (q_pos == -1 or hash_pos < q_pos):
+        return text[:hash_pos] + "#" + _redact_fragment(text[hash_pos + 1 :])
+    if q_pos == -1:
         return text
+
+    base = text[:q_pos]
+    query_and_fragment = text[q_pos + 1 :]
     query, hash_sep, fragment = query_and_fragment.partition("#")
-    return base + question + _redact_query(query) + hash_sep + fragment
+    redacted_query, drop_fragment = _redact_query_pairs(
+        query, has_fragment=bool(hash_sep)
+    )
+    if not hash_sep or drop_fragment:
+        return base + "?" + redacted_query
+    return base + "?" + redacted_query + hash_sep + _redact_fragment(fragment)
 
 
 def _first_authority_delimiter(text: str) -> int:
@@ -121,26 +232,22 @@ def _first_authority_delimiter(text: str) -> int:
     )
 
 
-def _split_authority_prefix(connection_string: str) -> tuple[str, str] | None:
-    """Split a URL with an authority into ``(prefix, rest)``, or ``None``.
+def _split_authority_prefix(normalized: str) -> tuple[str, str] | None:
+    """Split a normalized URL with an authority into ``(prefix, rest)``, or ``None``.
 
     Recognizes both explicit schemes (``scheme://...``) and scheme-relative
-    URLs (``//...``), tolerating leading whitespace the same way ``urlparse``
-    does. Returns ``None`` when no authority prefix is present or when the
-    authority is empty (e.g. ``sqlite:///...`` or ``///...``).
+    URLs (``//...``). Returns ``None`` when no authority prefix is present or
+    when the authority is empty (e.g. ``sqlite:///...`` or ``///...``).
     """
-    start = len(connection_string) - len(connection_string.lstrip())
-    if connection_string.startswith("//", start):
-        prefix = connection_string[: start + 2]
-        rest = connection_string[start + 2 :]
+    if normalized.startswith("//"):
+        prefix = "//"
+        rest = normalized[2:]
     else:
-        scheme_sep = connection_string.find("://", start)
-        if scheme_sep == -1 or any(
-            ch in connection_string[start:scheme_sep] for ch in "/?#"
-        ):
+        scheme_sep = normalized.find("://")
+        if scheme_sep == -1 or any(ch in normalized[:scheme_sep] for ch in "/?#"):
             return None
-        prefix = connection_string[: scheme_sep + 3]
-        rest = connection_string[scheme_sep + 3 :]
+        prefix = normalized[: scheme_sep + 3]
+        rest = normalized[scheme_sep + 3 :]
 
     if rest.startswith("/"):
         return None
@@ -148,90 +255,112 @@ def _split_authority_prefix(connection_string: str) -> tuple[str, str] | None:
 
 
 def _is_ipv6_hostport(text: str) -> bool:
-    """Return True if *text* is a bracketed IPv6 literal with an optional port."""
+    """Return True if *text* is a valid bracketed IPv6 literal with an optional port."""
     if not text.startswith("["):
         return False
     close = text.find("]")
     if close == -1:
         return False
-    tail = text[close + 1 :]
-    return tail == "" or (tail.startswith(":") and tail[1:].isdigit())
-
-
-def _authority_looks_passwordless(authority: str) -> bool:
-    """Return True if *authority* has ``:`` only in a port or IPv6 literal."""
-    if _is_ipv6_hostport(authority):
-        return True
-    user_part, sep, host_part = authority.partition("@")
-    if not sep or ":" in user_part or "@" in host_part:
+    host = text[1:close]
+    addr, pct, zone = host.partition("%")
+    if pct and (not zone or any(ch in zone for ch in ":@/?#")):
         return False
-    if _is_ipv6_hostport(host_part):
-        return True
-    _, colon, port = host_part.rpartition(":")
-    return bool(colon) and port.isdigit()
-
-
-def _has_query_continuation(after: str) -> bool:
-    """Return True if *after* contains ``&key=value`` before any ``?`` or ``#``."""
-    end = min(
-        (i for ch in "?#" if (i := after.find(ch)) != -1),
-        default=len(after),
+    try:
+        ipaddress.IPv6Address(addr)
+    except ValueError:
+        return False
+    tail = text[close + 1 :]
+    return tail == "" or (
+        tail.startswith(":") and tail[1:].isascii() and tail[1:].isdigit()
     )
-    return any("=" in segment for segment in after[:end].split("&")[1:])
 
 
-def _find_userinfo_separator(rest: str) -> int:
-    """Return the index of the ``@`` separating userinfo from host, or ``-1``.
+def _scan_secret_param_end(
+    rest: str, start: int, query_end: int, at: int, *, absorb_end: int | None
+) -> int | None:
+    """Return the end index of a secret parameter covering *at*, or ``None``."""
+    cur = start
+    while cur <= query_end:
+        next_amp = rest.find("&", cur, query_end)
+        seg_end = next_amp if next_amp != -1 else query_end
+        is_last = next_amp == -1
+        effective_end = absorb_end if (is_last and absorb_end is not None) else seg_end
 
-    Scans ``@`` positions from right to left so passwords containing unencoded
-    ``/``, ``?``, ``#``, or ``@`` stay inside the userinfo span, while an ``@``
-    inside a trailing ``?query`` value (such as an email address, even when
-    followed by ``/``) is skipped. An ``@`` within the strict authority (before
-    the first ``/``, ``?``, or ``#``) is always accepted even if the host is
-    malformed (e.g. contains ``&``), and a malformed host after an unencoded
-    password delimiter falls back conservatively rather than disabling masking.
-    """
-    first_delim = _first_authority_delimiter(rest)
-    authority = rest[:first_delim]
-    first_colon = authority.find(":")
-    if first_colon == -1:
-        return -1
-
-    passwordless_authority = _authority_looks_passwordless(authority)
-    end = len(rest)
-    fallback_at = -1
-    while True:
-        at = rest.rfind("@", first_colon + 1, end)
-        if at == -1:
-            return fallback_at
-
-        if at < first_delim:
-            return at
-
-        after = rest[at + 1 :]
-        query_continues = _has_query_continuation(after)
-        q = rest.rfind("?", 0, at)
-        if q != -1 and query_continues:
-            end = at
-            continue
-
-        host_end = _first_authority_delimiter(after)
-        hostport = after[:host_end]
-        if (q != -1 or "#" in rest[:at]) and any(ch in hostport for ch in "&= \t\r\n"):
-            if query_continues or ("/" not in after and "?" not in after):
-                if fallback_at == -1 and not query_continues:
-                    fallback_at = at
-                end = at
-                continue
-
-        if q != -1 and "=" in rest[q + 1 : at]:
-            if passwordless_authority or (
-                "/" not in after and "?" not in after and "@" in rest[first_colon:q]
+        if cur <= at < effective_end:
+            segment = rest[cur:seg_end]
+            full_name, full_sep, _ = segment.partition("=")
+            if (
+                full_sep
+                and _query_param_mask(full_name) is not None
+                and at >= cur + len(full_name) + 1
             ):
-                end = at
-                continue
+                return effective_end
+            sub_cur = cur
+            for sub in segment.split("?"):
+                name, sep, _ = sub.partition("=")
+                if sep and _query_param_mask(name) is not None:
+                    val_start = sub_cur + len(name) + 1
+                    if at >= val_start:
+                        return effective_end
+                sub_cur += len(sub) + 1
+            return None
 
-        return at
+        if is_last:
+            break
+        cur = seg_end + 1
+    return None
+
+
+def _scan_fragment_secret_end(rest: str, frag_start: int, at: int) -> int | None:
+    """Scan ``#``-separated fragment segments for a secret value covering *at*."""
+    end = len(rest)
+    cur = frag_start
+    while cur <= end:
+        next_hash = rest.find("#", cur)
+        seg_end = next_hash if next_hash != -1 else end
+        found = _scan_secret_param_end(
+            rest,
+            cur,
+            seg_end,
+            at,
+            absorb_end=end if next_hash != -1 else None,
+        )
+        if found is not None:
+            return found
+        if next_hash == -1 or at <= next_hash:
+            return None
+        cur = next_hash + 1
+    return None
+
+
+def _secret_param_end_covering(rest: str, at: int) -> int | None:
+    """Return the end index of a secret query/fragment value covering *at*, or ``None``.
+
+    When ``at`` sits inside a secret query parameter (such as a BigQuery JSON
+    ``credentials`` value containing ``@`` in ``client_email`` before
+    ``private_key``), treating ``at`` as the userinfo separator would expose the
+    trailing portion of that secret. Returning the end of the secret parameter
+    lets the caller mask the complete ambiguous span conservatively.
+    """
+    q0 = rest.find("?", 0, at)
+    hash0 = rest.find("#", 0, at)
+    if q0 == -1 and hash0 == -1:
+        return None
+
+    end = len(rest)
+    if hash0 != -1 and (q0 == -1 or hash0 < q0):
+        return _scan_fragment_secret_end(rest, hash0 + 1, at)
+
+    hash_pos = rest.find("#", q0 + 1)
+    query_end = hash_pos if hash_pos != -1 else end
+    found = _scan_secret_param_end(
+        rest, q0 + 1, query_end, at, absorb_end=end if hash_pos != -1 else None
+    )
+    if found is not None:
+        return found
+    if hash_pos != -1 and at > hash_pos:
+        return _scan_fragment_secret_end(rest, hash_pos + 1, at)
+    return None
 
 
 def redact_connection_string(connection_string: str) -> str:
@@ -241,9 +370,13 @@ def redact_connection_string(connection_string: str) -> str:
     Databricks token), so the raw value must never reach the logs or the UI.
 
     Userinfo is masked by position (between ``://`` or scheme-relative ``//``
-    and the ``@`` preceding the host) rather than via ``urlparse(...).password``
-    so passwords containing unencoded URL delimiters (``/``, ``?``, ``#``, ``@``)
-    or characters rejected by ``urlparse`` are still redacted without raising.
+    and the rightmost ``@`` after the first authority ``:``) rather than via
+    ``urlparse(...).password`` so passwords containing unencoded URL delimiters
+    (``/``, ``?``, ``#``, ``@``) or characters rejected by ``urlparse`` are
+    still redacted without raising. When a ``:`` in the authority makes a later
+    ``@`` ambiguous with a query secret (e.g. a domain-scoped BigQuery project
+    followed by inline JSON credentials), the full ambiguous credential span is
+    masked conservatively while retaining query-secret masking on the remainder.
 
     An uploaded Kyuubi truststore is also collapsed: it is base64 keystore bytes
     and runs to hundreds of kilobytes, which would otherwise be emitted verbatim
@@ -251,21 +384,40 @@ def redact_connection_string(connection_string: str) -> str:
     than the password slot — a BigQuery service-account key, a Snowflake private
     key and its passphrase, a Kyuubi truststore password — are masked by name.
     """
-    split = _split_authority_prefix(connection_string)
+    normalized = _normalize_for_redaction(connection_string)
+    split = _split_authority_prefix(normalized)
     if split is None:
-        return _redact_query_and_fragment(connection_string)
+        return _redact_query_and_fragment(normalized)
 
     prefix, rest = split
-    at = _find_userinfo_separator(rest)
+    first_delim = _first_authority_delimiter(rest)
+    authority = rest[:first_delim]
+    first_colon = authority.find(":")
+    if first_colon == -1 or _is_ipv6_hostport(authority):
+        return prefix + _redact_query_and_fragment(rest)
+
+    at = rest.rfind("@", first_colon + 1)
     if at == -1:
         return prefix + _redact_query_and_fragment(rest)
+
+    secret_end = _secret_param_end_covering(rest, at)
+    if secret_end is not None:
+        username = rest[:first_colon]
+        redacted_tail = _redact_query_and_fragment(
+            rest[secret_end:], assume_in_query=True
+        )
+        return f"{prefix}{username}:***{redacted_tail}"
 
     userinfo = rest[:at]
     host_and_tail = rest[at + 1 :]
     username, colon, password = userinfo.partition(":")
     if not (colon and password):
         return prefix + _redact_query_and_fragment(rest)
-    return f"{prefix}{username}:***@{_redact_query_and_fragment(host_and_tail)}"
+    swallowed_query = rest.find("?", 0, at) != -1 or rest.find("#", 0, at) != -1
+    redacted_tail = _redact_query_and_fragment(
+        host_and_tail, assume_in_query=swallowed_query
+    )
+    return f"{prefix}{username}:***@{redacted_tail}"
 
 
 def schema_filter(connection: Mapping[str, Any]) -> list[str] | None:
