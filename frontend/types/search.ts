@@ -25,7 +25,7 @@ export type GlobalSearchItem = {
 	synonyms?: string[];
 	/** When a person last saved the object (ISO), null when nobody has. */
 	modified?: string | null;
-	/** The account or group that owns it, or null when nobody does. */
+	/** Owner shown in Discovery: the table's for a column, the term's for an attribute. */
 	owner_id?: string | null;
 	tags?: { id: string; name: string }[];
 };

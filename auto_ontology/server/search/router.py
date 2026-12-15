@@ -93,17 +93,21 @@ class GlobalSearchFilters(BaseModel):
     returns no Tag:
 
     ``owners`` holds owner ids (a user or a group), and may hold the
-    ``(blanks)`` sentinel for "nobody"; it matches the object's owner, a column's table's, or a column attribute's term's. ``modified``
-    is ``never`` or the current ``today`` / ``week`` / ``month`` / ``year``
-    and reaches Terms, attributes and analyses, the kinds that record an
-    edit. ``documentation`` is ``documented`` or ``undocumented``, judged on
+    ``(blanks)`` sentinel for objects with no owner or a deleted owner; it
+    matches the object's owner, except that columns use their table's owner
+    and both kinds of attribute use their term's owner. ``modified`` is
+    ``never`` or the current ``today`` / ``week`` /
+    ``month`` / ``year`` and reaches Terms, attributes, analyses and Tags.
+    An unedited Tag counts as ``never``. ``documentation`` is ``documented``
+    or ``undocumented``, judged on
     the description. ``zones`` holds zone ids and may hold the ``(blanks)``
     sentinel for "in no zone"; it reaches Database, Schema, Table, View and
     Column, which sit in zones directly or through what they live under.
 
     ``queries_count`` counts the stored SQL statements linked to a Table,
     View, Column, SQL attribute or analysis; ``columns_count`` the columns of
-    a Table or View; ``attributes_count`` the attributes of a Term. Each is a
+    a Table or View; ``attributes_count`` the visible attributes of a Term
+    (SQL attributes need a stored statement). Each is a
     comparison (``op`` against ``value``, and ``value_to`` for ``between``).
     ``data_types`` is a family of a Column's SQL type. ``certification``
     reaches Terms (which can be partially certified) and attributes, where

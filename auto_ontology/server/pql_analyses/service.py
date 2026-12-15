@@ -33,6 +33,7 @@ from auto_ontology.dal.pql_analyses import (
     find_pql_analysis_by_pql,
     get_pql_analysis_by_id,
     list_pql_analyses,
+    update_pql_analysis_node,
     upsert_pql_analysis_node,
 )
 
@@ -71,7 +72,7 @@ def create_pql_analysis(
 
     Raises :class:`PqlAnalysisNameConflict` when ``name`` is already used and
     :class:`PqlAnalysisPqlConflict` when ``pql`` is already attached. Returns
-    ``{id, name, description, pql}``.
+    ``{id, name, description, pql}`` along with the audit fields from creation.
     """
     name_conflict = find_pql_analysis_by_name(name, exclude_id=None)
     if name_conflict is not None:
@@ -91,6 +92,7 @@ def create_pql_analysis(
     with write_transaction():
         upsert_pql_analysis_node(analysis_id, name, description, pql)
         record_created(tables.pql_analysis, analysis_id, created_by)
+        audit = fetch_audit(tables.pql_analysis, analysis_id)
     _embed(analysis_id)
 
     return {
@@ -98,7 +100,7 @@ def create_pql_analysis(
         "name": name,
         "description": description,
         "pql": pql,
-        **fetch_audit(tables.pql_analysis, analysis_id),
+        **audit,
     }
 
 
@@ -133,7 +135,9 @@ def update_pql_analysis(
         )
 
     with write_transaction():
-        upsert_pql_analysis_node(analysis_id, name, description, pql)
+        # The existence check above can race with DELETE. Never insert on PUT.
+        if not update_pql_analysis_node(analysis_id, name, description, pql):
+            return None
         record_edited(tables.pql_analysis, analysis_id, modified_by)
         # Read in the same transaction so the response carries this save's
         # attribution, not a later writer's.
@@ -158,10 +162,8 @@ def delete_pql_analysis(analysis_id: str) -> dict[str, str] | None:
 
     Returns ``{"id": analysis_id}`` on success, or ``None`` when not found.
     """
-    if get_pql_analysis_by_id(analysis_id) is None:
+    if not delete_pql_analysis_node(analysis_id):
         return None
-
-    delete_pql_analysis_node(analysis_id)
 
     from auto_ontology.vdb import get_semantic_vdb
 

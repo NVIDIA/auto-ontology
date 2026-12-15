@@ -19,11 +19,11 @@ filter. The table below says which kinds each filter reaches.
 ===============  =========================================================
 filter           kinds it can answer for
 ===============  =========================================================
-owners           Database, Schema, Table/View, Term, SqlAttribute,
-                 CustomAnalysis, PqlAnalysis (own owner); Column (its
-                 table's); ColumnAttribute (its term's)
+owners           Database, Schema, Table/View, Term, CustomAnalysis,
+                 PqlAnalysis (own owner); Column (its table's);
+                 ColumnAttribute and SqlAttribute (their term's)
 modified         Term, ColumnAttribute, SqlAttribute, CustomAnalysis,
-                 PqlAnalysis -- the kinds that record an edit
+                 PqlAnalysis, Tag -- the kinds that record an edit
 documentation    every kind with a description (all but Tag)
 zones            Database, Schema, Table/View, Column
 queries_count    Table/View, Column, SqlAttribute, CustomAnalysis -- the
@@ -41,11 +41,13 @@ Every filter is optional and ``None`` / empty narrows by nothing.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy import (
     ColumnElement,
+    CompoundSelect,
+    Select,
     and_,
     case,
     false,
@@ -60,6 +62,8 @@ from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal import column_attribute_reviews as column_reviews
 from auto_ontology.dal import schema as s
 from auto_ontology.dal import sql_attribute_reviews as sql_reviews
+from auto_ontology.dal.groups import owner_ids_select
+from auto_ontology.dal.sql_attributes import has_stored_sql
 from auto_ontology.dal.terms import term_certification_expr
 from auto_ontology.semantic.constants import (
     LABEL_COLUMN_ATTRIBUTE,
@@ -68,6 +72,9 @@ from auto_ontology.semantic.constants import (
     LABEL_TERM,
     SEMANTIC_SOURCE,
 )
+
+# A Tag is a searchable settings object, not a catalog or semantic node.
+LABEL_TAG = "Tag"
 
 #: ``zones`` entry meaning "in no zone at all", beside the zone ids. Same
 #: spelling as the tag filter's ``(Blanks)``, for the same reason.
@@ -120,6 +127,9 @@ class SearchNarrowing:
     certification: tuple[str, ...] = ()
     attributes_count: CountFilter | None = None
     conflicted: bool = False
+    _owner_directory: Select | CompoundSelect | None = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
     _active: tuple[str, ...] = field(init=False, repr=False, default=())
 
     def __post_init__(self) -> None:
@@ -149,6 +159,12 @@ class SearchNarrowing:
         if not clauses:
             return None
         return clauses[0] if len(clauses) == 1 else and_(*clauses)
+
+    def with_owner_directory(self) -> SearchNarrowing:
+        """Resolve the directory once, and only for searches that ask for blanks."""
+        if UNASSIGNED_FILTER_VALUE not in self.owners:
+            return self
+        return replace(self, _owner_directory=owner_ids_select())
 
     @property
     def needs_review_join(self) -> bool:
@@ -248,6 +264,12 @@ _TABLES = {
     LABEL_PQL_ANALYSIS: s.pql_analysis,
 }
 
+# Shared with the search breadcrumbs: both attribute kinds use their visible Term.
+ATTRIBUTE_TERM_LINKS = {
+    LABEL_COLUMN_ATTRIBUTE: s.column_attribute__term,
+    LABEL_SQL_ATTRIBUTE: s.sql_attribute__term,
+}
+
 
 def _compare(expr: Any, spec: CountFilter) -> ColumnElement[bool]:
     if spec.op == "gt":
@@ -267,19 +289,16 @@ def _compare(expr: Any, spec: CountFilter) -> ColumnElement[bool]:
 
 
 def _owned_by(owner: Any, n: SearchNarrowing) -> ColumnElement[bool]:
-    """*owner* is one of the chosen ids, or -- for the sentinel -- nobody.
-
-    An empty write clears an owner, so "nobody" is null or empty. A deleted
-    account leaves its id behind, which the page reads as unassigned but this
-    cannot, as the directory is outside the schema; such an object is not
-    matched by the sentinel.
-    """
+    """Match chosen IDs or owners the picker can no longer resolve."""
     ids = [o for o in n.owners if o != UNASSIGNED_FILTER_VALUE]
     clauses = []
     if ids:
         clauses.append(owner.in_(ids))
     if UNASSIGNED_FILTER_VALUE in n.owners:
-        clauses.append(func.coalesce(owner, "") == "")
+        directory = n._owner_directory
+        if directory is None:
+            directory = select(s.user_group.c.id)
+        clauses.append(or_(owner.is_(None), owner == "", owner.not_in(directory)))
     return or_(*clauses) if len(clauses) > 1 else clauses[0]
 
 
@@ -316,33 +335,35 @@ def _term_is_visible() -> ColumnElement[bool]:
     return and_(s.term.c.source == SEMANTIC_SOURCE, represented)
 
 
-def _attribute_owner(n: SearchNarrowing) -> ColumnElement[bool]:
-    # A column attribute shows the owner of its lowest-id visible Term -- the same Term its
-    # card names (``search._attribute_breadcrumbs``), so the filter and the card agree.
+def _attribute_owner(label: str) -> Builder:
+    # Both attributes show the owner of the visible Term named in their breadcrumb.
+    attribute = _TABLES[label]
+    link = ATTRIBUTE_TERM_LINKS[label]
     owner = (
         select(s.term.c.owner_id)
-        .select_from(
-            s.column_attribute__term.join(
-                s.term, s.term.c.id == s.column_attribute__term.c.term_id
-            )
-        )
-        .where(
-            s.column_attribute__term.c.attribute_id == s.column_attribute.c.id,
-            _term_is_visible(),
-        )
+        .select_from(link.join(s.term, s.term.c.id == link.c.term_id))
+        .where(link.c.attribute_id == attribute.c.id, _term_is_visible())
         .order_by(s.term.c.id)
         .limit(1)
-        .correlate(s.column_attribute)
+        .correlate(attribute)
         .scalar_subquery()
     )
-    return _owned_by(owner, n)
+    return lambda n: _owned_by(owner, n)
 
 
 # -- last modified ----------------------------------------------------------
 
 
+def modified_search_expr(label: str) -> ColumnElement:
+    """The last actual edit, not the creation time a new tag stores in modified."""
+    table = MODIFIED_TABLES[label]
+    if label == LABEL_TAG:
+        return func.nullif(table.c.modified, table.c.created)
+    return table.c.modified
+
+
 def _modified(label: str) -> Builder:
-    column = _TABLES[label].c.modified
+    column = modified_search_expr(label)
 
     def build(n: SearchNarrowing) -> ColumnElement[bool]:
         if n.modified == "never":
@@ -461,14 +482,25 @@ def _columns_count(n: SearchNarrowing) -> ColumnElement[bool]:
 
 
 def _attributes_count(n: SearchNarrowing) -> ColumnElement[bool]:
-    column_side = _count_of(
-        s.column_attribute__term,
-        s.column_attribute__term.c.term_id,
-        s.term.c.id,
-    ).correlate(s.term)
-    sql_side = _count_of(
-        s.sql_attribute__term, s.sql_attribute__term.c.term_id, s.term.c.id
-    ).correlate(s.term)
+    column_link = s.column_attribute__term
+    column_side = (
+        select(func.count())
+        .select_from(column_link.join(s.column_attribute))
+        .where(
+            column_link.c.term_id == s.term.c.id,
+            s.column_attribute.c.source == SEMANTIC_SOURCE,
+        )
+        .correlate(s.term)
+        .scalar_subquery()
+    )
+    link = s.sql_attribute__term
+    sql_side = (
+        select(func.count())
+        .select_from(link)
+        .where(link.c.term_id == s.term.c.id, has_stored_sql(link.c.attribute_id))
+        .correlate(s.term)
+        .scalar_subquery()
+    )
     return _compare(column_side + sql_side, n.attributes_count)  # type: ignore[arg-type]
 
 
@@ -556,17 +588,18 @@ _OWNED_KINDS = (
     Labels.SCHEMA,
     Labels.TABLE,
     LABEL_TERM,
-    LABEL_SQL_ATTRIBUTE,
     Labels.CUSTOM_ANALYSIS,
     LABEL_PQL_ANALYSIS,
 )
-_MODIFIED_KINDS = (
-    LABEL_TERM,
-    LABEL_COLUMN_ATTRIBUTE,
-    LABEL_SQL_ATTRIBUTE,
-    Labels.CUSTOM_ANALYSIS,
-    LABEL_PQL_ANALYSIS,
-)
+# The same edit timestamp appears both in the filter and on the result card.
+MODIFIED_TABLES = {
+    LABEL_TERM: s.term,
+    LABEL_COLUMN_ATTRIBUTE: s.column_attribute,
+    LABEL_SQL_ATTRIBUTE: s.sql_attribute,
+    Labels.CUSTOM_ANALYSIS: s.custom_analysis,
+    LABEL_PQL_ANALYSIS: s.pql_analysis,
+    LABEL_TAG: s.tag,
+}
 
 #: filter name -> label -> clause builder. A label absent from a filter's
 #: mapping is ruled out when that filter is active.
@@ -574,9 +607,9 @@ _BUILDERS: dict[str, dict[str, Builder]] = {
     "owners": {
         **{label: _own_owner(label) for label in _OWNED_KINDS},
         Labels.COLUMN: _column_owner,
-        LABEL_COLUMN_ATTRIBUTE: _attribute_owner,
+        **{label: _attribute_owner(label) for label in ATTRIBUTE_TERM_LINKS},
     },
-    "modified": {label: _modified(label) for label in _MODIFIED_KINDS},
+    "modified": {label: _modified(label) for label in MODIFIED_TABLES},
     "documentation": {label: _documentation(label) for label in _TABLES},
     "zones": {
         label: _zones(label)

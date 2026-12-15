@@ -165,6 +165,7 @@
     "groups_for_user": "(user_id: 'str') -> 'list[dict[str, Any]]'",
     "list_groups": "() -> 'list[dict[str, Any]]'",
     "list_users_and_groups": "() -> 'dict[str, Any]'",
+    "owner_ids_select": "() -> 'Select | CompoundSelect'",
     "update_group": "(*, group_id: 'str', updates: 'dict[str, Any]', user_ids: 'list[str] | None') -> 'dict[str, Any] | None'"
   },
   "model_interchange": {
@@ -199,13 +200,14 @@
     "PqlAnalysisNameConflict": "class(Exception)",
     "PqlAnalysisPqlConflict": "class(Exception)",
     "count_pql_analyses": "(*, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, creator_ids: 'list[str] | None' = None) -> 'int'",
-    "delete_pql_analysis_node": "(analysis_id: 'str') -> 'None'",
+    "delete_pql_analysis_node": "(analysis_id: 'str') -> 'bool'",
     "embed_pql_analyses": "(embed_params: \"'EmbedParams'\", vdb: \"'PostgresVDB'\", analysis_id: 'str | None' = None, database_name: 'str | None' = None) -> 'None'",
     "fetch_pql_analyses_by_ids": "(analysis_ids: 'list[str]') -> 'dict[str, dict[str, str]]'",
     "find_pql_analysis_by_name": "(name: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "find_pql_analysis_by_pql": "(pql: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "get_pql_analysis_by_id": "(analysis_id: 'str') -> 'str | None'",
     "list_pql_analyses": "(*, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, creator_ids: 'list[str] | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, creator_order: 'list[str] | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "update_pql_analysis_node": "(analysis_id: 'str', name: 'str', description: 'str', pql: 'str') -> 'bool'",
     "upsert_pql_analysis_node": "(analysis_id: 'str', name: 'str', description: 'str', pql: 'str') -> 'None'"
   },
   "reset": {
@@ -254,6 +256,7 @@
     "NarrowingError": "class(ValueError)",
     "SearchNarrowing": "class(object)",
     "attribute_certification_expr": "(review_status: 'ColumnElement[str]') -> 'ColumnElement[str]'",
+    "modified_search_expr": "(label: 'str') -> 'ColumnElement'",
     "parse_narrowing": "(raw: 'Mapping[str, Any] | None') -> 'SearchNarrowing'"
   },
   "session": {
@@ -306,6 +309,7 @@
     "find_attr_by_name": "(name: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "get_full_sql_attribute_by_id": "(attr_id: 'str', zone_ids: 'list[str] | None' = None) -> 'dict[str, Any] | None'",
     "get_sql_attribute_by_id": "(attr_id: 'str') -> 'str | None'",
+    "has_stored_sql": "(attribute_id: 'ColumnElement[str]') -> 'ColumnElement[bool]'",
     "link_to_term": "(attr_id: 'str', term_id: 'str') -> 'None'",
     "list_sql_attributes": "() -> 'list[dict[str, Any]]'",
     "set_sql_attribute_description_suggestion": "(attr_id: 'str', description_suggestion: 'str') -> 'None'",

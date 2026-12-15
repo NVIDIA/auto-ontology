@@ -65,10 +65,14 @@ from auto_ontology.dal.column_attribute_reviews import (
     with_review as column_with_review,
 )
 from auto_ontology.dal.search_filters import (
+    ATTRIBUTE_TERM_LINKS,
+    LABEL_TAG,
+    MODIFIED_TABLES,
     NO_NARROWING,
     SearchNarrowing,
     _term_is_visible,
     attribute_certification_expr,
+    modified_search_expr,
 )
 from auto_ontology.dal.session import store
 from auto_ontology.dal.sql_attribute_reviews import (
@@ -91,17 +95,6 @@ LIST_LIMIT = 200
 #: ``table_type`` says so. It is a filter key and a count bucket, which is what
 #: lets the UI tab tables and views apart while both come from one table.
 SEARCH_TYPE_VIEW = "View"
-
-#: A tag as a hit in its own right, tabbed beside the objects it labels.
-#:
-#: Declared here rather than in ``catalog`` or ``semantic`` constants because a
-#: tag belongs to neither: it is an application object somebody created on the
-#: settings page, and search is the only thing that needs a label for it.
-#:
-#: Do not read this as the tag *filter*, which is about the objects a tag is
-#: on; this one is the tag itself, matched on its own name and opening onto
-#: its own page.
-LABEL_TAG = "Tag"
 
 #: Every label that maps to a table of its own, in the order the UI tabs them.
 _SEARCH_LABELS = (
@@ -185,16 +178,6 @@ _TAG_TARGET_COLUMNS = {
 _DATA_SCHEMA_ROUTES = {
     Labels.TABLE: None,
     Labels.COLUMN: s.catalog_table,
-}
-
-#: The ``PROPERTY_OF`` link each attribute reaches its Term through.
-#:
-#: Read twice -- once to keep unreachable attributes out of the hits, once to
-#: build the breadcrumb -- and the two have to agree on which Terms count, or an
-#: attribute passes the filter and then renders a crumb pointing elsewhere.
-_ATTRIBUTE_TERM_LINKS = {
-    LABEL_COLUMN_ATTRIBUTE: s.column_attribute__term,
-    LABEL_SQL_ATTRIBUTE: s.sql_attribute__term,
 }
 
 #: How each attribute kind attaches its last review and reads its effective
@@ -635,7 +618,7 @@ def _attribute_is_visible(label: str):
     link.
     """
     attribute = SEARCH_TABLES[label]
-    link = _ATTRIBUTE_TERM_LINKS[label]
+    link = ATTRIBUTE_TERM_LINKS[label]
     return (
         select(literal(1))
         .select_from(link.join(s.term, s.term.c.id == link.c.term_id))
@@ -848,7 +831,7 @@ def _hit_selects(
             )
             continue
 
-        if label in _ATTRIBUTE_TERM_LINKS:
+        if label in ATTRIBUTE_TERM_LINKS:
             with_review, review_status = _ATTRIBUTE_REVIEWS[label]
             selects.append(
                 _hit_select(
@@ -1000,7 +983,7 @@ def _attribute_breadcrumbs(ids_by_label: dict[str, list[str]]) -> dict[str, list
     id, which is the dead link the filter exists to prevent.
     """
     out: dict[str, list[dict]] = {}
-    for label, link in _ATTRIBUTE_TERM_LINKS.items():
+    for label, link in ATTRIBUTE_TERM_LINKS.items():
         ids = ids_by_label.get(label, [])
         if not ids:
             continue
@@ -1050,25 +1033,15 @@ def _list_rank(
     )
 
 
-#: Where each label keeps the owner and the last edit a hit card shows. A column is
-#: absent from the owner side and an attribute from the term side: neither stores
-#: one of its own, so :func:`_hit_meta` takes it from the table or the Term above.
+#: Hits that show their own owner. Columns and attributes show the owner of
+#: their table or Term instead, as they do on their detail pages.
 _HIT_OWNER_TABLES = {
     Labels.DB: s.catalog_database,
     Labels.SCHEMA: s.catalog_schema,
     Labels.TABLE: s.catalog_table,
     Labels.CUSTOM_ANALYSIS: s.custom_analysis,
     LABEL_TERM: s.term,
-    LABEL_SQL_ATTRIBUTE: s.sql_attribute,
     LABEL_PQL_ANALYSIS: s.pql_analysis,
-}
-_HIT_MODIFIED_TABLES = {
-    Labels.CUSTOM_ANALYSIS: s.custom_analysis,
-    LABEL_TERM: s.term,
-    LABEL_COLUMN_ATTRIBUTE: s.column_attribute,
-    LABEL_SQL_ATTRIBUTE: s.sql_attribute,
-    LABEL_PQL_ANALYSIS: s.pql_analysis,
-    LABEL_TAG: s.tag,
 }
 
 
@@ -1079,7 +1052,7 @@ def _hit_meta(
 
     ``modified`` is when a person last saved the object, null when nobody has.
     ``owner_id`` is the object's own, or for a column the table's and for a
-    column attribute its Term's. ``tags`` are the labels on it, by name; only
+    column or SQL attribute its Term's. ``tags`` are the labels on it, by name; only
     the kinds that can carry a tag have any. One query per table and per
     level, as in :func:`_catalog_breadcrumbs`, never one per hit.
     """
@@ -1090,7 +1063,7 @@ def _hit_meta(
 
     for label, ids in ids_by_label.items():
         owner_table = _HIT_OWNER_TABLES.get(label)
-        modified_table = _HIT_MODIFIED_TABLES.get(label)
+        modified_table = MODIFIED_TABLES.get(label)
         table = owner_table if owner_table is not None else modified_table
         if table is None or not ids:
             continue
@@ -1098,7 +1071,7 @@ def _hit_meta(
         if owner_table is not None:
             columns.append(table.c.owner_id)
         if modified_table is not None:
-            columns.append(table.c.modified)
+            columns.append(modified_search_expr(label).label("modified"))
         for row in store().query_read(select(*columns).where(table.c.id.in_(ids))):
             item = entry(row["id"])
             if owner_table is not None:
@@ -1106,17 +1079,18 @@ def _hit_meta(
             if modified_table is not None and row["modified"] is not None:
                 item["modified"] = row["modified"].isoformat()
 
-    # A column has the table's owner; a column attribute has its Term's.
+    # Resolve owners through the same parents the cards link to in their breadcrumbs.
     inherited = (
-        (Labels.COLUMN, Labels.TABLE, s.catalog_table),
-        (LABEL_COLUMN_ATTRIBUTE, LABEL_TERM, s.term),
+        ((Labels.COLUMN,), Labels.TABLE, s.catalog_table),
+        (ATTRIBUTE_TERM_LINKS, LABEL_TERM, s.term),
     )
-    for label, parent_label, parent_table in inherited:
+    for labels, parent_label, parent_table in inherited:
         parent_of: dict[str, str] = {}
-        for hit_id in ids_by_label.get(label, []):
-            for crumb in crumbs.get(hit_id, []):
-                if crumb["type"] == parent_label and crumb.get("id"):
-                    parent_of[hit_id] = crumb["id"]
+        for label in labels:
+            for hit_id in ids_by_label.get(label, []):
+                for crumb in crumbs.get(hit_id, []):
+                    if crumb["type"] == parent_label and crumb.get("id"):
+                        parent_of[hit_id] = crumb["id"]
         if not parent_of:
             continue
         owners = {
@@ -1179,7 +1153,7 @@ def _with_breadcrumbs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if row["label"] == LABEL_TERM:
             status = term_statuses.get(row["id"])
         certified = status
-        if row["label"] in _ATTRIBUTE_TERM_LINKS:
+        if row["label"] in ATTRIBUTE_TERM_LINKS:
             certified = status == "certified"
         out.append(
             {
@@ -1239,6 +1213,7 @@ def fetch_global_search(
     if not object_types:
         return []
 
+    narrow = narrow.with_owner_directory()
     selects = _hit_selects(
         tokens,
         object_types,
@@ -1324,6 +1299,7 @@ def count_global_search(
     if not object_types:
         return {}
 
+    narrow = narrow.with_owner_directory()
     selects = _hit_selects(
         tokens,
         object_types,
@@ -1425,6 +1401,7 @@ def matching_id_selects(
     if not tokens or not object_types:
         return {}
 
+    narrow = narrow.with_owner_directory()
     aliases = synonym_tokens or []
     tags = tag_ids or []
     data = data_ids or []
@@ -1461,7 +1438,7 @@ def matching_id_selects(
             selects[label] = select(table.c.id).where(
                 _term_is_visible(), _all_of(match, tagged, located, narrowed)
             )
-        elif label in _ATTRIBUTE_TERM_LINKS:
+        elif label in ATTRIBUTE_TERM_LINKS:
             statement = select(table.c.id)
             if narrow.needs_review_join:
                 # Certification reads the attribute's last review.

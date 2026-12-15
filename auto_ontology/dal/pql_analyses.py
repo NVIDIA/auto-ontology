@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.dal import schema as s
@@ -217,9 +217,8 @@ def upsert_pql_analysis_node(
     """Create or overwrite an analysis by id.
 
     The caller supplies the id — this is an upsert *by id*, not a merge by name,
-    so the service layer can decide identity before writing. Every field is
-    assigned rather than coalesced: it is a PUT, and the conflict checks above
-    have already run.
+    so creation and fixture seeding can supply their own identity. Editing an
+    existing analysis uses :func:`update_pql_analysis_node` instead.
     """
     statement = insert(s.pql_analysis).values(
         id=analysis_id, name=name, description=description, pql=pql
@@ -236,11 +235,27 @@ def upsert_pql_analysis_node(
     )
 
 
-def delete_pql_analysis_node(analysis_id: str) -> None:
-    """Delete the analysis. Nothing hangs off it, so nothing cascades."""
-    store().query_write(
-        delete(s.pql_analysis).where(s.pql_analysis.c.id == analysis_id)
+def update_pql_analysis_node(
+    analysis_id: str, name: str, description: str, pql: str
+) -> bool:
+    """Replace an existing analysis, returning false if its row is gone."""
+    rows = store().query_write(
+        update(s.pql_analysis)
+        .where(s.pql_analysis.c.id == analysis_id)
+        .values(name=name, description=description, pql=pql)
+        .returning(s.pql_analysis.c.id)
     )
+    return bool(rows)
+
+
+def delete_pql_analysis_node(analysis_id: str) -> bool:
+    """Delete the analysis, returning whether this statement removed it."""
+    rows = store().query_write(
+        delete(s.pql_analysis)
+        .where(s.pql_analysis.c.id == analysis_id)
+        .returning(s.pql_analysis.c.id)
+    )
+    return bool(rows)
 
 
 # ---------------------------------------------------------------------------

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any, NoReturn
 
-from sqlalchemy import func, select, text
+from sqlalchemy import CompoundSelect, Select, Text, column, func, select, table, text
 from sqlalchemy.exc import IntegrityError
 
 from auto_ontology.dal import schema as s
@@ -34,6 +34,7 @@ _ACCOUNT_SQL = f"""
 SELECT id, name, email, role
   FROM {FRONTEND_SCHEMA}."user"
 """
+_ACCOUNTS = table("user", column("id", Text), schema=FRONTEND_SCHEMA)
 
 
 class GroupNameTaken(ValueError):
@@ -195,6 +196,23 @@ def get_account(user_id: str) -> dict[str, Any] | None:
         return None
     account = rows[0]
     return _user_view(dict(account), account["id"])
+
+
+def owner_ids_select() -> Select | CompoundSelect:
+    """Existing owner IDs from the same accounts and groups as the owner picker.
+
+    The backend can run before Prisma has installed its account table. In
+    that case groups are the only owner IDs in the directory.
+    """
+    groups = select(s.user_group.c.id)
+    rows = store().query_read(
+        select(
+            func.to_regclass(f'{FRONTEND_SCHEMA}."user"').is_not(None).label("exists")
+        )
+    )
+    if rows and rows[0]["exists"]:
+        return groups.union_all(select(_ACCOUNTS.c.id))
+    return groups
 
 
 def list_users_and_groups() -> dict[str, Any]:

@@ -62,7 +62,16 @@ class World:
         old = datetime.now(timezone.utc) - timedelta(days=800)
         now = datetime.now(timezone.utc)
 
-        self.database = _add(s.catalog_database, name=f"{p}_db", owner_id="owner-a")
+        self.owner_a, self.owner_b = (
+            _add(
+                s.user_group,
+                name=f"{p}_{owner}",
+                color="blue",
+                role=s.GROUP_ROLE_VIEWER,
+            )
+            for owner in ("owner_a", "owner_b")
+        )
+        self.database = _add(s.catalog_database, name=f"{p}_db", owner_id=self.owner_a)
         self.schema = _add(s.catalog_schema, database_id=self.database, name=f"{p}_sch")
         self.other_schema = _add(
             s.catalog_schema, database_id=self.database, name=f"{p}_sch2"
@@ -73,7 +82,7 @@ class World:
             schema_id=self.schema,
             name=f"{p}_orders",
             description="what was ordered",
-            owner_id="owner-a",
+            owner_id=self.owner_a,
             table_type=TableTypes.BASE_TABLE,
         )
         # Undocumented, owned by someone else, in no zone, never queried.
@@ -82,7 +91,7 @@ class World:
             schema_id=self.other_schema,
             name=f"{p}_bare",
             description="   ",
-            owner_id="owner-b",
+            owner_id=self.owner_b,
             table_type=TableTypes.BASE_TABLE,
         )
         self.view = _add(
@@ -131,7 +140,7 @@ class World:
             name=f"{p}_Revenue",
             description="money in",
             source=SEMANTIC_SOURCE,
-            owner_id="owner-a",
+            owner_id=self.owner_a,
             name_certified=True,
             description_certified=True,
             modified=now,
@@ -140,7 +149,7 @@ class World:
             s.term,
             name=f"{p}_Margin",
             source=SEMANTIC_SOURCE,
-            owner_id="owner-b",
+            owner_id=self.owner_b,
             name_certified=True,
             description_certified=False,
             modified=old,
@@ -176,6 +185,7 @@ class World:
             expression="select 1",
             source="manual",
             certified=False,
+            owner_id=self.owner_b,
         )
         self.conflicted = _add(
             s.sql_attribute,
@@ -203,10 +213,10 @@ class World:
             )
 
         self.analysis = _add(
-            s.custom_analysis, name=f"{p}_analysis", owner_id="owner-a", modified=old
+            s.custom_analysis, name=f"{p}_analysis", owner_id=self.owner_a, modified=old
         )
-        self.pql = _add(s.pql_analysis, name=f"{p}_pql", owner_id="owner-b")
-        self.tag = _add(s.tag, name=f"{p}_tag")
+        self.pql = _add(s.pql_analysis, name=f"{p}_pql", owner_id=self.owner_b)
+        self.tag = _add(s.tag, name=f"{p}_tag", created=old, modified=now)
 
 
 @pytest.fixture(scope="module")
@@ -217,6 +227,7 @@ def world() -> Iterator[World]:
     with write_transaction():
         w = built
         for table, ids in (
+            (s.user_group, [w.owner_a, w.owner_b]),
             (s.zone, [w.zone]),
             (s.tag, [w.tag]),
             (s.catalog_database, [w.database]),
@@ -268,19 +279,21 @@ def test_no_narrowing_returns_everything_in_the_world(world: World) -> None:
     } <= _found(world)
 
 
-def test_owners_reach_each_kind_through_its_own_owner(world: World) -> None:
+def test_owners_reach_each_kind_through_its_displayed_owner(world: World) -> None:
     # The table, its columns, the database, a Term and its column attribute
-    # (which has the Term's owner), an analysis -- and no Tag.
-    assert _found(world, owners=["owner-a"]) == {
+    # and SQL attributes (all with the Term's owner), an analysis -- and no Tag.
+    assert _found(world, owners=[world.owner_a]) == {
         "db",
         "orders",
         "qty",
         "note",
         "Revenue",
         "net",
+        "calc",
+        "clash",
         "analysis",
     }
-    assert _found(world, owners=["owner-b"]) == {"bare", "blob", "Margin", "pql"}
+    assert _found(world, owners=[world.owner_b]) == {"bare", "blob", "Margin", "pql"}
     assert _found(world, owners=["nobody"]) == set()
 
 
@@ -320,19 +333,53 @@ def test_unassigned_owners_are_the_sentinel(world: World) -> None:
         "sch",
         "sch2",
         "orders_view",
-        "calc",
-        "clash",
     }
     # Beside a real owner it widens the selection.
-    assert _found(world, owners=["owner-b", "(blanks)"]) >= {"bare", "sch", "calc"}
+    assert _found(world, owners=[world.owner_b, "(blanks)"]) == {
+        "bare",
+        "blob",
+        "Margin",
+        "pql",
+        "sch",
+        "sch2",
+        "orders_view",
+    }
+
+
+def test_deleted_group_counts_as_unassigned_on_term_and_attribute(world: World) -> None:
+    inherited = {"Revenue", "net", "calc", "clash"}
+    with write_transaction():
+        group = _add(
+            s.user_group,
+            name=f"{world.prefix}_deleted",
+            color="blue",
+            role=s.GROUP_ROLE_VIEWER,
+        )
+        update_term = s.term.update().where(s.term.c.id == world.term)
+        store().query_write(update_term.values(owner_id=group))
+        assert not inherited & _found(world, owners=["(blanks)"])
+        store().query_write(s.user_group.delete().where(s.user_group.c.id == group))
+        try:
+            assert inherited <= _found(world, owners=["(blanks)"])
+        finally:
+            store().query_write(update_term.values(owner_id=world.owner_a))
 
 
 def test_modified_reaches_only_kinds_that_record_an_edit(world: World) -> None:
-    assert _found(world, modified="year") == {"Revenue"}
-    assert _found(world, modified="today") == {"Revenue"}
+    assert _found(world, modified="year") == {"Revenue", "tag"}
+    assert _found(world, modified="today") == {"Revenue", "tag"}
     # Never edited: the SQL attributes and the PQL analysis. Tables have no
     # such column and are ruled out rather than counted as never edited.
     assert _found(world, modified="never") == {"net", "calc", "clash", "pql"}
+
+
+def test_unedited_tags_are_never_modified(world: World) -> None:
+    fresh = _add(s.tag, name=f"{world.prefix}_fresh")
+    try:
+        assert "fresh" in _found(world, modified="never")
+        assert "fresh" not in _found(world, modified="today")
+    finally:
+        store().query_write(s.tag.delete().where(s.tag.c.id == fresh))
 
 
 def test_documentation_judges_the_trimmed_description(world: World) -> None:
@@ -471,12 +518,33 @@ def test_attributes_count_counts_both_kinds(world: World) -> None:
     assert "Margin" in _found(world, attributes_count={"op": "eq", "value": 0})
 
 
+def test_attributes_count_ignores_sql_attributes_without_statements(
+    world: World,
+) -> None:
+    with write_transaction():
+        empty = _add(s.sql_attribute, name=f"{world.prefix}_no_sql", source="manual")
+        store().query_write(
+            s.sql_attribute__term.insert().values(
+                attribute_id=empty, term_id=world.partial_term
+            )
+        )
+        try:
+            assert "Margin" in _found(world, attributes_count={"op": "eq", "value": 0})
+            assert "Margin" not in _found(
+                world, attributes_count={"op": "eq", "value": 1}
+            )
+        finally:
+            store().query_write(
+                s.sql_attribute.delete().where(s.sql_attribute.c.id == empty)
+            )
+
+
 def test_conflicted_keeps_sql_attributes_with_several_snippets(world: World) -> None:
     assert _found(world, conflicted=True) == {"clash"}
 
 
 def test_filters_combine(world: World) -> None:
-    assert _found(world, owners=["owner-a"], documentation="undocumented") == {
+    assert _found(world, owners=[world.owner_a], documentation="undocumented") == {
         "db",
         "qty",
         "analysis",

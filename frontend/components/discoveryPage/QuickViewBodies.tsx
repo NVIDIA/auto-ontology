@@ -239,7 +239,7 @@ export const AttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 	);
 };
 
-/** A SQL attribute: its definition, owner, tags and history, read from the attribute itself. */
+/** A SQL attribute: its own definition, tags and history, and its term's owner from the search hit. */
 export const SqlAttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 	const owners = useQuery(ownerQueries.all());
 	const attribute = useQuery({
@@ -261,9 +261,9 @@ export const SqlAttributeBody = ({ item }: { item: GlobalSearchItem }) => {
 			/>
 			<OwnerCard
 				title="Term Owner"
-				ownerId={detail?.owner_id}
+				ownerId={item.owner_id}
 				owners={owners.data}
-				loading={attribute.isLoading || owners.isLoading}
+				loading={owners.isLoading}
 			/>
 			<TagsCard tags={detail?.tags ?? []} loading={attribute.isLoading} />
 			{(attribute.isLoading || detail != null) && (
@@ -658,7 +658,7 @@ export const TagBody = ({ item }: { item: GlobalSearchItem }) => {
 				icon={IconName.LastUsed}
 				title="Last Modified"
 				author={detail?.modified_by_user}
-				date={detail?.modified}
+				date={detail?.modified === detail?.created ? undefined : detail?.modified}
 				loading={tag.isLoading}
 			/>
 			<FieldsCard
