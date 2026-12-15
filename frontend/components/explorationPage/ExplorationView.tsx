@@ -2328,6 +2328,10 @@ export const ExplorationView = () => {
 
 	const handleControllerChange = useCallback((nextController: GraphController | null) => {
 		controllerRef.current = nextController;
+		// Reveal keys record grafts on the canvas that owns them: a replacement canvas starts
+		// without them, so it rebuilds them. Responses of the old one still fail the controller check.
+		revealedAttributeKeysRef.current.clear();
+		revealRequestsRef.current.clear();
 		setController(nextController);
 	}, []);
 	const handleHoverNode = useCallback((hoveredNode: HoveredNode | null) => {
