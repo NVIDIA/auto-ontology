@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import String, delete, func, literal, or_, select, update
+from sqlalchemy import ColumnElement, String, delete, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.dal import schema as s
@@ -121,17 +121,12 @@ _SQL_TEXT = (
 )
 
 
-def _has_sql():
-    """An attribute with no statement is invisible to every read here.
-
-    The statement join is inner, so such an attribute never appears in a list —
-    and the counts repeat the condition, so a badge cannot promise more rows
-    than the list can show.
-    """
+def has_stored_sql(attribute_id: ColumnElement[str]) -> ColumnElement[bool]:
+    """An attribute counts as visible only when it has a stored statement."""
     return (
         select(literal(1))
-        .where(s.sql_attribute__sql.c.attribute_id == s.sql_attribute.c.id)
-        .correlate(s.sql_attribute)
+        .where(s.sql_attribute__sql.c.attribute_id == attribute_id)
+        .correlate_except(s.sql_attribute__sql)
         .exists()
     )
 
@@ -164,7 +159,7 @@ def _attribute_select():
                 ).join(s.term, s.term.c.id == s.sql_attribute__term.c.term_id)
             )
         )
-        .where(_has_sql())
+        .where(has_stored_sql(s.sql_attribute.c.id))
     )
 
 
@@ -227,7 +222,7 @@ def fetch_sql_attribute_counts(
     page it is about to render, so the response does not carry counts for the
     rest of the glossary. ``None`` counts every term.
 
-    Terms with no SqlAttributes are omitted, and the ``_has_sql`` condition is
+    Terms with no SqlAttributes are omitted, and the ``has_stored_sql`` condition is
     repeated deliberately: a count including statement-less attributes would
     render a badge larger than the list behind it.
     """
@@ -242,7 +237,7 @@ def fetch_sql_attribute_counts(
                 s.sql_attribute__term.c.attribute_id == s.sql_attribute.c.id,
             ).join(s.term, s.term.c.id == s.sql_attribute__term.c.term_id)
         )
-        .where(_has_sql())
+        .where(has_stored_sql(s.sql_attribute.c.id))
         .group_by(s.term.c.id)
     )
     scope = _zone_scope(zone_ids, data_ids_by_zone)
@@ -366,7 +361,10 @@ def count_sql_attributes_by_term_id(
                 s.sql_attribute__term.c.attribute_id == s.sql_attribute.c.id,
             )
         )
-        .where(s.sql_attribute__term.c.term_id == term_id, _has_sql())
+        .where(
+            s.sql_attribute__term.c.term_id == term_id,
+            has_stored_sql(s.sql_attribute.c.id),
+        )
     )
     scope = _zone_scope(zone_ids)
     if scope is not None:
@@ -601,7 +599,7 @@ def fetch_sql_attributes_with_sql(attr_ids: list[str]) -> list[dict[str, str]]:
             )
             .where(
                 s.sql_attribute.c.id.in_(list(attr_ids)),
-                _has_sql(),
+                has_stored_sql(s.sql_attribute.c.id),
                 ~incompatible_review(),
             )
             .order_by(s.sql_attribute.c.id, s.term.c.id)
@@ -762,7 +760,10 @@ def fetch_sql_attribute_docs_by_id(
                 s.sql_attribute__term.c.attribute_id == s.sql_attribute.c.id,
             ).join(s.term, s.term.c.id == s.sql_attribute__term.c.term_id)
         )
-        .where(s.sql_attribute.c.id.in_(list(attr_ids)), _has_sql())
+        .where(
+            s.sql_attribute.c.id.in_(list(attr_ids)),
+            has_stored_sql(s.sql_attribute.c.id),
+        )
         .order_by(s.sql_attribute.c.id, s.term.c.id)
     )
     docs_by_id: dict[str, list[dict[str, Any]]] = {}

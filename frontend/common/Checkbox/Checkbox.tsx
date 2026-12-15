@@ -16,6 +16,8 @@ export type CheckboxProps = Omit<
 	/** The "Parcial Selected" state: some, not all, of a group is chosen. Shown instead of the unchecked/checked mark. */
 	indeterminate?: boolean;
 	onChange: (checked: boolean) => void;
+	/** Turns the box green while an ancestor marked `group` is hovered, for a checkbox inside a menu row that highlights as a whole. */
+	groupHover?: boolean;
 };
 
 /**
@@ -30,6 +32,7 @@ export const Checkbox = ({
 	indeterminate = false,
 	disabled = false,
 	onChange,
+	groupHover = false,
 	...props
 }: CheckboxProps) => {
 	const inputRef = useRef<HTMLInputElement>(null);
@@ -49,7 +52,11 @@ export const Checkbox = ({
 				: IconName.CheckboxUnchecked;
 
 	return (
-		<span className="relative inline-flex h-6 w-6 shrink-0 items-center justify-center text-body">
+		<span
+			className={`relative inline-flex h-6 w-6 shrink-0 items-center justify-center text-body ${
+				groupHover ? 'transition-colors group-hover:text-action-text' : ''
+			}`}
+		>
 			<input
 				{...props}
 				ref={inputRef}

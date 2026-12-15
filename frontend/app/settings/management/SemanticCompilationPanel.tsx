@@ -12,6 +12,7 @@ import { formatDate } from '@/common/date';
 import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal } from '@/common/modal';
 import { Spinner } from '@/common/Spinner';
+import { Hint } from '@/common/Hint';
 
 /**
  * What goes with the `semantic_compilation_enabled` toggle: whether a run is
@@ -79,10 +80,8 @@ export const SemanticCompilationPanel = ({
 
 	if (!hasDatabases) {
 		return (
-			<div className="flex items-center rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
-				<span className="text-sm font-semibold text-heading">
-					Please connect any data source
-				</span>
+			<div className="flex items-center rounded-lg border border-divider bg-surface-default   px-4 py-3">
+				<span className="text-sm text-secondary">Please connect any data source</span>
 			</div>
 		);
 	}
@@ -90,7 +89,7 @@ export const SemanticCompilationPanel = ({
 	return (
 		<div className="flex flex-col gap-3">
 			{enabled && hasHistory && (
-				<div className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+				<div className="flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
 					<div className="flex flex-col">
 						<span className="text-sm font-semibold text-heading">
 							{running && 'Semantic compilation is running'}
@@ -108,12 +107,14 @@ export const SemanticCompilationPanel = ({
 						</span>
 					</div>
 					{running ? (
-						<span title="Semantic Compilation Is Running">
-							<Spinner className="h-4 w-4 shrink-0 text-action-text" />
-						</span>
+						<Hint text="Semantic Compilation Is Running">
+							<span>
+								<Spinner className="h-6 w-6 shrink-0 text-action-text" />
+							</span>
+						</Hint>
 					) : failed ? (
 						<span
-							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-red-500/15 text-red-600 dark:text-red-400"
+							className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-error-bg text-error-text"
 							title="Semantic Compilation Failed"
 						>
 							<Icon name={IconName.Close} className="h-6 w-6" />
@@ -132,7 +133,7 @@ export const SemanticCompilationPanel = ({
 			{children}
 
 			{enabled && (
-				<div className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+				<div className="flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
 					<div className="flex flex-col pr-4">
 						<span className="text-sm font-semibold text-heading">
 							Reset Semantic Layer
@@ -144,8 +145,10 @@ export const SemanticCompilationPanel = ({
 					</div>
 					<Button
 						theme={ButtonTheme.DangerOutline}
+						iconPosition="left"
 						onClick={() => setConfirmModalOpen(true)}
 					>
+						<Icon name={IconName.Refresh} className="h-6 w-6" aria-hidden />
 						Reset
 					</Button>
 				</div>
@@ -154,6 +157,7 @@ export const SemanticCompilationPanel = ({
 			<ConfirmModal
 				open={confirmModalOpen}
 				title="Reset Semantic Layer"
+				icon={IconName.Refresh}
 				message="This deletes the semantic layer and a rebuild will be triggered."
 				confirmLabel="Reset"
 				onConfirm={handleReset}

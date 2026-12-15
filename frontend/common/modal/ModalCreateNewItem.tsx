@@ -19,6 +19,23 @@ export type ModalSecondaryAction = {
 	disabled?: boolean;
 };
 
+/** A footer message: plain text, or a semibold label followed by its detail ("SQL Invalid: ..."). */
+export type ModalMessage = string | { label: string; text?: string };
+
+const FooterMessage = ({ message }: { message: ModalMessage }) =>
+	typeof message === 'string' ? (
+		<Text variant={TextVariant.Body} text={message} focusable />
+	) : (
+		<Text
+			variant={TextVariant.Body}
+			text={message.text ? `${message.label} ${message.text}` : message.label}
+			focusable
+		>
+			<span className="font-semibold">{message.label}</span>
+			{message.text ? ` ${message.text}` : null}
+		</Text>
+	);
+
 export type ModalCreateNewItemProps = {
 	open: boolean;
 	onClose: () => void;
@@ -35,7 +52,18 @@ export type ModalCreateNewItemProps = {
 	/** Optional secondary button rendered left of the submit button, e.g. "Validate SQL". */
 	secondaryAction?: ModalSecondaryAction;
 	/** Told in the footer, left of the buttons, as the file upload pop-up tells a failed upload. */
-	error?: string | null;
+	error?: ModalMessage | null;
+	/** Told in the same place, with the success icon. An `error` takes its place. */
+	success?: ModalMessage | null;
+};
+
+/**
+ * The icon on the submit button: Save keeps the save icon, and a create button (Create, Add, Invite)
+ * shows the icon of what it creates, the pop-up's own `icon`.
+ */
+const submitIconFor = (label: string, icon?: IconName): IconName | undefined => {
+	if (label.startsWith('Save')) return IconName.Save;
+	return /^(Creat|Add|Invit)/.test(label) ? icon : undefined;
 };
 
 /**
@@ -55,8 +83,13 @@ export const ModalCreateNewItem = ({
 	className = 'w-[760px] max-w-full',
 	secondaryAction,
 	error,
+	success,
 }: ModalCreateNewItemProps) => (
-	<Modal open={open} onClose={onClose} className={`flex flex-col overflow-hidden ${className}`}>
+	<Modal
+		open={open}
+		onClose={onClose}
+		className={`flex max-h-[calc(100vh-2rem)] flex-col overflow-hidden ${className}`}
+	>
 		<div className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 			<div className="flex min-w-0 items-center gap-2">
 				{icon ? (
@@ -74,12 +107,19 @@ export const ModalCreateNewItem = ({
 				<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 			</Button>
 		</div>
-		<div className="flex-1 space-y-4 bg-surface-system p-5">{children}</div>
-		<div className="flex items-center justify-between gap-4 bg-surface-default px-4 py-3">
+		<div className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-surface-system p-5">
+			{children}
+		</div>
+		<div className="flex items-center justify-between gap-4 border-t border-divider bg-surface-default px-4 py-3">
 			{error ? (
 				<div role="alert" className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.StatusError} className="h-6 w-6 shrink-0" aria-hidden />
-					<Text variant={TextVariant.Body} text={error} focusable />
+					<FooterMessage message={error} />
+				</div>
+			) : success ? (
+				<div role="status" className="flex min-w-0 items-center gap-1">
+					<Icon name={IconName.StatusSuccess} className="h-6 w-6 shrink-0" aria-hidden />
+					<FooterMessage message={success} />
 				</div>
 			) : (
 				<span />
@@ -108,12 +148,18 @@ export const ModalCreateNewItem = ({
 					loading={submitting}
 					theme={ButtonTheme.Primary}
 					size={Size.REGULAR}
-					iconPosition={submitLabel.startsWith('Save') || submitting ? 'left' : undefined}
+					iconPosition={
+						submitIconFor(submitLabel, icon) || submitting ? 'left' : undefined
+					}
 				>
 					{submitting ? (
 						<Spinner />
-					) : submitLabel.startsWith('Save') ? (
-						<Icon name={IconName.Save} className="h-6 w-6" aria-hidden />
+					) : submitIconFor(submitLabel, icon) ? (
+						<Icon
+							name={submitIconFor(submitLabel, icon)!}
+							className="h-6 w-6"
+							aria-hidden
+						/>
 					) : null}
 					{submitLabel}
 				</Button>

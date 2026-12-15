@@ -36,10 +36,12 @@ __all__ = [
     "ColumnAttribute",
     "ColumnRef",
     "ColumnSummary",
+    "ConversationUpload",
     "CustomAnalysis",
     "DataExplorationGraph",
     "DataGraphNode",
     "DatabaseSummary",
+    "DeletedConversationUpload",
     "EntityCoverageCandidate",
     "EntityCoverageResult",
     "ExplorationEdge",
@@ -48,6 +50,7 @@ __all__ = [
     "ForeignKeyRef",
     "GlobalSearchBreadcrumb",
     "GlobalSearchItem",
+    "GlobalSearchTag",
     "GraphLink",
     "IdRef",
     "NodeUpdateResult",
@@ -153,6 +156,13 @@ class GlobalSearchBreadcrumb(ApiModel):
     id: str | None = None
 
 
+class GlobalSearchTag(ApiModel):
+    """A tag on a hit, for the chips on its card."""
+
+    id: str
+    name: str
+
+
 class GlobalSearchItem(ApiModel):
     """One global-search hit: identity plus optional certified/parent path.
 
@@ -166,9 +176,21 @@ class GlobalSearchItem(ApiModel):
     table_type: str | None = None
     description: str | None = None
     certified: bool | str | None = None
+    certification_status: Literal["certified", "partial", "pending", "error"] | None = (
+        Field(
+            default=None,
+            description=(
+                "Effective certification, using the same states as the search filter. "
+                "Only terms can be partial; only an incompatible attribute review is an error."
+            ),
+        )
+    )
     parent_id: str | None = None
     breadcrumbs: list[GlobalSearchBreadcrumb] = Field(default_factory=list)
     synonyms: list[str] = Field(default_factory=list)
+    modified: str | None = None
+    owner_id: str | None = None
+    tags: list[GlobalSearchTag] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +319,9 @@ class SchemaSummary(ApiModel):
     owner_id: str | None = None
     # When the schema was added to the catalog; None for schemas that predate it.
     created: datetime | None = None
+    # A schema's page is built from the database's list, as a table's is from
+    # the schema's, so its chips travel with the row.
+    tags: list[TagChip] = Field(default_factory=list)
 
 
 class DatabaseSummary(ApiModel):
@@ -400,16 +425,16 @@ class Tag(ApiModel):
 
 
 class TagTargetType(StrEnum):
-    """Which of the five things a tag points at.
+    """Which of the six things a tag points at.
 
     Used on both sides of tagging: it is the ``type`` of a :class:`TagItem` a
     tag's page reads, and the ``type`` the attach and detach routes validate
     against — which is what makes an unknown kind a 422 from FastAPI's own
-    validation, listing the five it does accept.
+    validation, listing the six it does accept.
 
-    The five strings are also the keys ``auto_ontology.dal.tags`` resolves to a
+    The six strings are also the keys ``auto_ontology.dal.tags`` resolves to a
     ``tag_target`` column, and they are spelled out here rather than imported
-    from it: this module is the shape of the API, and pulling a five-string
+    from it: this module is the shape of the API, and pulling a six-string
     vocabulary out of the DAL made every importer of it load SQLAlchemy and the
     whole table metadata too. ``auto_ontology/server/tests/test_tag_target_type.py`` is
     what keeps the two spellings identical, since a kind the DAL has no column
@@ -417,6 +442,7 @@ class TagTargetType(StrEnum):
     """
 
     TERM = "term"
+    SCHEMA = "schema"
     TABLE = "table"
     COLUMN = "column"
     COLUMN_ATTRIBUTE = "column_attribute"
@@ -435,9 +461,9 @@ class TagItemRule(ApiModel):
 
 
 class TagItem(ApiModel):
-    """One object carrying a tag, whichever of the five kinds it is.
+    """One object carrying a tag, whichever of the six kinds it is.
 
-    ``type`` is what tells them apart, as :class:`TagTargetType` spells the five.
+    ``type`` is what tells them apart, as :class:`TagTargetType` spells the six.
 
     ``path`` says where the object sits — ``database.schema`` for a Table,
     ``database.schema.table`` for a Column, and the owning Term for either kind
@@ -542,6 +568,60 @@ class Rule(ApiModel):
 
 
 # ---------------------------------------------------------------------------
+# Conversation uploads
+# ---------------------------------------------------------------------------
+
+
+class ConversationUpload(ApiModel):
+    """A transcript uploaded through the app, and how far it has got.
+
+    ``database_name`` is the memory scope the turns were written under: the
+    database chat searches them from. ``status`` is one of ``ingesting``,
+    ``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already
+    means turn search answers from it, and ``error`` says why a ``failed`` one
+    stopped. ``uploaded_by`` is the uploader's user id from the gateway header,
+    null when the request carried none.
+    """
+
+    id: str
+    database_name: str
+    conversation_id: str
+    file_name: str
+    size_bytes: int
+    turns: int
+    status: str
+    error: str | None = None
+    uploaded_by: str | None = None
+    uploaded_at: datetime
+    graph_built_at: datetime | None = None
+
+
+class DeletedConversationUpload(ApiModel):
+    """What deleting an upload removed.
+
+    ``scope_removed`` is true when the transcript was the last thing in a scope
+    created for it, and the scope's database went with it.
+    """
+
+    database_name: str
+    conversation_id: str
+    scope_removed: bool
+
+
+class ConversationUploadConflict(ApiModel):
+    """Why an upload was refused with 409.
+
+    ``code`` is for a caller deciding what to offer: only ``exists`` is one that
+    uploading again with ``replace=true`` gets past. ``in_progress`` passes once
+    the ingest, build or delete ends, and ``lost`` means the upload was replaced,
+    deleted or reset while it ingested.
+    """
+
+    detail: str
+    code: Literal["exists", "in_progress", "lost"]
+
+
+# ---------------------------------------------------------------------------
 # Terms and attributes
 # ---------------------------------------------------------------------------
 
@@ -639,6 +719,9 @@ class ColumnAttribute(ApiModel):
     table_id: str | None = None
     sample_values: list[str] | None = None
     certified: bool | None = None
+    review_status: Literal["pending", "untracked", "current", "incompatible"] | None = (
+        None
+    )
     zones: list[ZoneChip] | None = None
     tags: list[TagChip] | None = None
     primary_column: ColumnRef | None = None
@@ -699,6 +782,11 @@ class CustomAnalysis(ApiModel):
     name: str | None = None
     description: str | None = None
     sql: str | None = None
+    owner_id: str | None = None
+    created: datetime | None = None
+    modified: datetime | None = None
+    created_by: str | None = None
+    modified_by: str | None = None
 
 
 class SqlValidationResult(ApiModel):
@@ -715,6 +803,11 @@ class PqlAnalysis(ApiModel):
     name: str | None = None
     description: str | None = None
     pql: str | None = None
+    owner_id: str | None = None
+    created: datetime | None = None
+    modified: datetime | None = None
+    created_by: str | None = None
+    modified_by: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -773,6 +866,7 @@ class DataGraphNode(ApiModel):
     sql_count: int | None = None
     terms_count: int | None = None
     zones: list[ZoneChip] = Field(default_factory=list)
+    tag_ids: list[str] = Field(default_factory=list)
     relationship_count: int | None = None
 
 
@@ -859,6 +953,11 @@ class TableSemanticFk(ApiModel):
     hit's retriever distance, ``join_verified`` whether joining the two
     columns returned a row, and ``rationale`` the model's stated reason. Each
     is ``None`` when it was not measured or the edge predates them.
+    ``data_backed`` is whether the data backs the edge: false for
+    ``llm_pick``, ``meaning_judged`` and an edge with no method, even when
+    ``join_verified`` is true, since one shared value is not a key
+    relationship. The SQL agent is shown join routes over the first two as
+    unverified.
     """
 
     source_table_id: str
@@ -878,6 +977,7 @@ class TableSemanticFk(ApiModel):
     vector_distance: float | None = None
     join_verified: bool | None = None
     rationale: str | None = None
+    data_backed: bool = False
 
 
 class TableExplorationDetails(ApiModel):

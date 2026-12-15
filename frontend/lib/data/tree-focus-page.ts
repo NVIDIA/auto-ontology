@@ -230,7 +230,6 @@ export function buildTreeFocusPageFormat(
 						key: 'certification',
 						label: 'Certification',
 						type: ComposerColumnType.CERTIFICATION,
-						align: 'center',
 					},
 				],
 				rows: schema.tables.map((table) => ({
@@ -250,6 +249,16 @@ export function buildTreeFocusPageFormat(
 						entityId: schema.id,
 					},
 				},
+				rightPanel: entitySidePanel({
+					owner: entityOwnerSection(
+						schema.owner_id,
+						owners,
+						OwnerPermission.catalog,
+						undefined,
+						'Schema Owner',
+					),
+					tags: entityTagsSection(schema.tags, tagOptions),
+				}),
 			};
 		}
 		case DataModels.TABLE: {
@@ -285,14 +294,12 @@ export function buildTreeFocusPageFormat(
 						key: 'data_type',
 						label: 'Type',
 						type: ComposerColumnType.DATA_TYPE,
-						align: 'center',
 					},
 					{ key: 'name', label: 'Name' },
 					{
 						key: 'certification',
 						label: 'Certification',
 						type: ComposerColumnType.CERTIFICATION,
-						align: 'center',
 					},
 					{ key: 'tags', label: 'Tags', type: ComposerColumnType.TAGS },
 				],

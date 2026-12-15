@@ -12,15 +12,18 @@ import { SkeletonVariant } from '@/enums/skeleton';
 type SkeletonBlockProps = {
 	className?: string;
 	variant?: SkeletonVariant;
+	/** The bar sits straight on the page, not on a card: it takes the card fill, or it would match the page and vanish. */
+	onPage?: boolean;
 };
 
 export const SkeletonBlock = ({
 	className = '',
 	variant = SkeletonVariant.TEXT,
+	onPage = false,
 }: SkeletonBlockProps) => (
 	<div
 		aria-hidden
-		className={`animate-pulse bg-surface-system ${
+		className={`animate-pulse ${onPage ? 'bg-surface-default' : 'bg-surface-system'} ${
 			variant === SkeletonVariant.CIRCLE
 				? 'rounded-full'
 				: variant === SkeletonVariant.RECTANGLE
@@ -81,9 +84,9 @@ type SkeletonTableProps = {
 export const SkeletonTable = ({ columns = 4, rows = 8 }: SkeletonTableProps) => (
 	<div
 		aria-hidden
-		className="overflow-hidden rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+		className="overflow-hidden rounded-lg border border-divider bg-surface-default  "
 	>
-		<div className="grid grid-flow-col auto-cols-fr gap-4 bg-zinc-100 px-4 py-3 dark:bg-zinc-800">
+		<div className="grid grid-flow-col auto-cols-fr gap-4 bg-surface-header px-4 py-3">
 			{Array.from({ length: columns }).map((_, index) => (
 				<SkeletonBlock key={index} className="h-3" />
 			))}
@@ -91,7 +94,7 @@ export const SkeletonTable = ({ columns = 4, rows = 8 }: SkeletonTableProps) => 
 		{Array.from({ length: rows }).map((_, rowIndex) => (
 			<div
 				key={rowIndex}
-				className="grid grid-flow-col auto-cols-fr gap-4 border-t border-zinc-100 px-4 py-3 dark:border-zinc-800"
+				className="grid grid-flow-col auto-cols-fr gap-4 border-t border-divider px-4 py-3"
 			>
 				{Array.from({ length: columns }).map((_, columnIndex) => (
 					<SkeletonBlock key={columnIndex} className="h-3" />
@@ -113,11 +116,7 @@ export const SkeletonSqlBlocks = ({ items = 3, withHeading = false }: SkeletonSq
 		{Array.from({ length: items }).map((_, index) => (
 			<div
 				key={index}
-				className={
-					withHeading
-						? 'rounded-lg border border-zinc-200 p-3 dark:border-zinc-700'
-						: undefined
-				}
+				className={withHeading ? 'rounded-lg border border-divider p-3' : undefined}
 			>
 				{withHeading ? (
 					<div className="mb-2 space-y-2">
@@ -125,8 +124,8 @@ export const SkeletonSqlBlocks = ({ items = 3, withHeading = false }: SkeletonSq
 						<SkeletonBlock className="h-3 w-64" />
 					</div>
 				) : null}
-				<div className="overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-700">
-					<div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 dark:border-zinc-700">
+				<div className="overflow-hidden rounded-lg border border-divider">
+					<div className="flex items-center justify-between border-b border-divider px-3 py-2">
 						<SkeletonBlock className="h-3 w-16" />
 						<SkeletonBlock className="h-3 w-3" />
 					</div>
@@ -141,21 +140,69 @@ export const SkeletonSqlBlocks = ({ items = 3, withHeading = false }: SkeletonSq
 	</div>
 );
 
+const DetailCard = ({ children }: { children: React.ReactNode }) => (
+	<div className="rounded-lg border border-divider bg-surface-default">
+		<div className="flex h-8 items-center gap-1 border-b border-divider px-2 py-1">
+			<SkeletonBlock variant={SkeletonVariant.CIRCLE} className="h-6 w-6 shrink-0" />
+			<SkeletonBlock className="h-4 w-28" />
+		</div>
+		{children}
+	</div>
+);
+
+/** Loading state of a single page, laid out like the catalog page it stands in for. */
 export const SkeletonDetail = () => (
-	<div className="flex flex-1 flex-col gap-6 p-6" aria-hidden>
-		<div className="space-y-3">
+	<div
+		className="flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-surface-system"
+		aria-hidden
+	>
+		<header className="flex shrink-0 items-center gap-2 border-b border-divider bg-surface-default px-7 py-4 sm:px-10">
 			<SkeletonBlock className="h-7 w-64" />
-			<SkeletonBlock className="h-4 w-2/5" />
+			<div className="ml-auto flex items-center gap-2">
+				<SkeletonBlock className="h-6 w-24" />
+				<SkeletonBlock className="h-8 w-8" variant={SkeletonVariant.RECTANGLE} />
+			</div>
+		</header>
+		<div className="grid min-h-0 flex-1 grid-cols-[1fr_300px] overflow-hidden">
+			<main className="min-w-0 space-y-6 overflow-hidden px-7 py-6 sm:px-10 sm:py-7">
+				<DetailCard>
+					<div className="space-y-2 p-3">
+						<SkeletonBlock className="h-3 w-full" />
+						<SkeletonBlock className="h-3 w-full" />
+						<SkeletonBlock className="h-3 w-2/3" />
+					</div>
+				</DetailCard>
+				<DetailCard>
+					<div className="grid grid-cols-2">
+						{Array.from({ length: 6 }).map((_, index) => (
+							<div
+								key={index}
+								className="flex min-h-12 items-center justify-between gap-4 border-b border-divider p-3 odd:border-r [&:nth-last-child(-n+2)]:border-b-0"
+							>
+								<SkeletonBlock className="h-3 w-1/3" />
+								<SkeletonBlock className="h-3 w-1/4" />
+							</div>
+						))}
+					</div>
+				</DetailCard>
+				<DetailCard>
+					<div className="space-y-3 p-3">
+						<SkeletonBlock className="h-3 w-full" />
+						{Array.from({ length: 4 }).map((_, index) => (
+							<SkeletonBlock key={index} className="h-4 w-full" />
+						))}
+					</div>
+				</DetailCard>
+			</main>
+			<aside className="space-y-4 overflow-hidden border-l border-divider bg-surface-default px-4 py-4 sm:px-5">
+				{Array.from({ length: 3 }).map((_, index) => (
+					<div key={index} className="space-y-3 rounded-lg border border-divider p-3">
+						<SkeletonBlock className="h-4 w-1/2" />
+						<SkeletonBlock className="h-3 w-full" />
+						<SkeletonBlock className="h-3 w-2/3" />
+					</div>
+				))}
+			</aside>
 		</div>
-		<div className="grid grid-cols-2 gap-4">
-			{Array.from({ length: 4 }).map((_, index) => (
-				<div key={index} className="space-y-2">
-					<SkeletonBlock className="h-3 w-1/3" />
-					<SkeletonBlock className="h-5 w-full" />
-				</div>
-			))}
-		</div>
-		<SkeletonBlock variant={SkeletonVariant.RECTANGLE} className="h-36 w-full" />
-		<SkeletonTable columns={3} rows={4} />
 	</div>
 );
