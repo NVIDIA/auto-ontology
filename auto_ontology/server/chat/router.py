@@ -74,9 +74,11 @@ poll interval (~100 ms), freeing the slot for any follow-up request.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 import json
 import logging
+import queue
 import threading
 import time
 import uuid
@@ -98,6 +100,7 @@ from auto_ontology.server.chat.helpers import (
 )
 from auto_ontology.server.chat.conversation_dal import (
     ConversationAccessError,
+    ConversationTurnCancelledError,
     create_stateless_analytics,
     persist_analytics_result,
     persist_assistant_result,
@@ -209,12 +212,16 @@ def _resolve_chat_target_db(target_db: str | None) -> str | None:
     )
 
 
+class _PendingSlotCancelledError(Exception):
+    """Internal signal when Stop cancels a request before it submits to a worker."""
+
+
 @dataclass
 class _Slot:
     """In-flight stream descriptor stored in ``_active_slots``."""
 
     key: str
-    worker: PrewarmedWorker
+    worker: PrewarmedWorker | None
     user_id: str | None
     conversation_id: UUID | None
     analytics_id: str | None
@@ -260,6 +267,16 @@ class _Slot:
     # Issuing WarmPool instance so releases target the originating pool even if
     # the module-level pool is shut down and recreated.
     pool: WarmPool | None = None
+    # Durable user message UUID created by ``prepare_conversation`` so result
+    # persistence can verify this turn is still current in Postgres.
+    turn_id: str | None = None
+    # Orphaned predecessor slot this pending replacement intends to preempt
+    # once its preemption task starts. Protected by ``_slot_lock``.
+    preempting: _Slot | None = None
+    # Event-loop wake callbacks invoked when ``chat_cancel`` cancels a pending
+    # slot while it is awaiting pool admission or preemption. Protected by
+    # ``_slot_lock``.
+    cancel_callbacks: list[Callable[[], None]] = field(default_factory=list)
 
 
 # Keyed by authenticated user + conversation_id (or a per-request unique key
@@ -284,6 +301,56 @@ _cleanup_executor = ThreadPoolExecutor(
 )
 
 
+class _FallbackCleanupWorker:
+    """Pre-started resident daemon thread for off-loop cleanup fallback.
+
+    Started eagerly before any thread exhaustion occurs so enqueuing cleanup
+    allocates no new OS thread and keeps subprocess ``kill()`` / ``join()``
+    calls off the event loop even when ``_cleanup_executor.submit()`` fails.
+    """
+
+    def __init__(self) -> None:
+        self._queue: queue.SimpleQueue[
+            tuple[Callable[..., Any], tuple[Any, ...], Future[Any]]
+        ] = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._ensure_started()
+
+    def _ensure_started(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            thread = threading.Thread(
+                target=self._run,
+                name="chat-worker-cleanup-fallback",
+                daemon=True,
+            )
+            thread.start()
+            self._thread = thread
+
+    def _run(self) -> None:
+        while True:
+            fn, args, fut = self._queue.get()
+            if not fut.set_running_or_notify_cancel():
+                continue
+            try:
+                result = fn(*args)
+            except BaseException as exc:  # noqa: BLE001
+                fut.set_exception(exc)
+            else:
+                fut.set_result(result)
+
+    def submit(self, fn: Callable[..., Any], *args: Any) -> Future[Any]:
+        self._ensure_started()
+        fut: Future[Any] = Future()
+        self._queue.put((fn, args, fut))
+        return fut
+
+
+_fallback_cleanup_worker = _FallbackCleanupWorker()
+
+
 def _sse(event: dict) -> str:
     return f"data: {json.dumps(event)}\n\n"
 
@@ -291,9 +358,10 @@ def _sse(event: dict) -> str:
 def _try_claim_slot(new_slot: _Slot) -> _Slot | None:
     """Install ``new_slot`` under its key if the previous holder is gone.
 
-    Returns the displaced slot (caller must replace its worker via the pool)
-    on success. Raises HTTPException(409) if the previous slot for this key
-    still has a live client.
+    Returns an unreleased displaced orphan (attached to ``new_slot.preempting``
+    so Stop can cancel both the pending replacement and the orphan before
+    preemption starts) on success. Raises HTTPException(409) if the previous
+    slot for this key still has a live client.
     """
 
     with _slot_lock:
@@ -303,8 +371,12 @@ def _try_claim_slot(new_slot: _Slot) -> _Slot | None:
                 status_code=409,
                 detail="Conversation in progress",
             )
+        unreleased_orphan = (
+            prev if (prev is not None and not prev.released.is_set()) else None
+        )
+        new_slot.preempting = unreleased_orphan
         _active_slots[new_slot.key] = new_slot
-        return prev
+        return unreleased_orphan
 
 
 def _release(slot: _Slot) -> None:
@@ -322,10 +394,16 @@ def _release(slot: _Slot) -> None:
         slot.client_alive.clear()
         if _active_slots.get(slot.key) is slot:
             del _active_slots[slot.key]
+        worker = slot.worker
+        lease = slot.lease
+        pool = slot.pool
+        if worker is None and lease is None:
+            slot.finished.set()
+            return
 
-    pool = slot.pool if slot.pool is not None else get_pool()
+    pool = pool if pool is not None else get_pool()
     target: PrewarmedWorker | WorkerLease = (
-        slot.lease if slot.lease is not None else slot.worker
+        lease if lease is not None else worker  # type: ignore[assignment]
     )
     if slot.cancelled.is_set() or slot.worker_failed:
         pool.replace(target)
@@ -347,18 +425,40 @@ def _log_cf_cleanup_error(done: Future[Any]) -> None:
         logger.error("Background chat worker cleanup failed", exc_info=exc)
 
 
-async def _release_off_loop(slot: _Slot) -> None:
-    """Dispatch ``_release`` onto the dedicated cleanup executor off-loop.
+def _submit_cleanup(fn: Callable[..., Any], *args: Any) -> Future[Any]:
+    """Schedule idempotent cleanup off-loop via ``_cleanup_executor`` or fallback thread."""
+    try:
+        cf_future = _cleanup_executor.submit(fn, *args)
+    except Exception:  # noqa: BLE001 — fall back to pre-started resident thread
+        logger.warning(
+            "Cleanup executor dispatch failed; using fallback cleanup thread",
+            exc_info=True,
+        )
+        cf_future = _fallback_cleanup_worker.submit(fn, *args)
+    cf_future.add_done_callback(_log_cf_cleanup_error)
+    return cf_future
 
-    Uses ``_cleanup_executor`` so Stop, orphan preemption, and failed-setup
-    cleanup cannot block the event loop through subprocess join grace periods
-    and remain runnable even when acquisition waiters saturate their threads.
-    Shielding ensures task cancellation cannot discard the in-flight cleanup.
+
+async def _release_off_loop(slot: _Slot) -> None:
+    """Dispatch ``_release`` off the event loop with an independent fallback.
+
+    Uses ``_cleanup_executor`` first and falls back to the pre-started resident
+    ``_fallback_cleanup_worker`` (or the event loop's default executor) if
+    executor submission or thread startup fails. Because ``_release`` is
+    idempotent under ``_slot_lock``, a fallback run and any late queued
+    executor callback cannot release the same lease twice. Subprocess joins
+    never execute on the event loop.
     """
     loop = asyncio.get_running_loop()
-    cf_future = _cleanup_executor.submit(_release, slot)
-    cf_future.add_done_callback(_log_cf_cleanup_error)
-    fut = asyncio.wrap_future(cf_future, loop=loop)
+    try:
+        cf_future = _submit_cleanup(_release, slot)
+        fut = asyncio.wrap_future(cf_future, loop=loop)
+    except Exception:  # noqa: BLE001 — last-resort off-loop executor fallback
+        logger.warning(
+            "Fallback cleanup thread unavailable; using default executor",
+            exc_info=True,
+        )
+        fut = loop.run_in_executor(None, _release, slot)
     try:
         await asyncio.shield(fut)
     except asyncio.CancelledError:
@@ -366,51 +466,133 @@ async def _release_off_loop(slot: _Slot) -> None:
         raise
 
 
-def _return_lease_on_cleanup(pool: WarmPool, lease: WorkerLease) -> None:
-    """Return an abandoned lease on ``_cleanup_executor`` (with sync fallback)."""
+def _schedule_cleanup_action(fn: Callable[..., Any], *args: Any, action: str) -> None:
+    """Run an idempotent pool cleanup action off-loop with safe fallback."""
     try:
-        reclaim_fut = _cleanup_executor.submit(pool.return_alive, lease)
-        reclaim_fut.add_done_callback(_log_cf_cleanup_error)
-    except Exception:  # noqa: BLE001 — fallback so a lease can never leak
+        _submit_cleanup(fn, *args)
+        return
+    except Exception:  # noqa: BLE001 — fall back off-loop if running on a loop
         logger.exception(
-            "Failed to schedule lease return on cleanup executor; returning directly"
+            "Failed to schedule %s on cleanup executor and fallback thread",
+            action,
         )
-        pool.return_alive(lease)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        fn(*args)
+        return
+    fut = loop.run_in_executor(None, fn, *args)
+    fut.add_done_callback(_consume_future_exception)
+
+
+def _return_lease_on_cleanup(pool: WarmPool, lease: WorkerLease) -> None:
+    """Return an abandoned lease off-loop (idempotent per lease)."""
+    _schedule_cleanup_action(pool.return_alive, lease, action="lease return")
 
 
 def _replace_on_cleanup(pool: WarmPool, target: PrewarmedWorker | WorkerLease) -> None:
-    """Retire an abandoned orphan on ``_cleanup_executor`` (with sync fallback)."""
-    try:
-        retire_fut = _cleanup_executor.submit(pool.replace, target)
-        retire_fut.add_done_callback(_log_cf_cleanup_error)
-    except Exception:  # noqa: BLE001 — fallback so an orphan can never leak
-        logger.exception(
-            "Failed to schedule orphan retirement on cleanup executor; retiring directly"
-        )
-        pool.replace(target)
+    """Retire an abandoned orphan off-loop (idempotent per lease)."""
+    _schedule_cleanup_action(pool.replace, target, action="orphan retirement")
 
 
 async def _wait_until_started_or_done(
     started_evt: asyncio.Event,
     fut: asyncio.Future[Any],
     deadline: float,
+    cancelled_evt: asyncio.Event | None = None,
 ) -> None:
+    if cancelled_evt is not None and cancelled_evt.is_set():
+        raise _PendingSlotCancelledError()
     remaining = deadline - time.monotonic()
     if remaining <= 0 or started_evt.is_set() or fut.done():
         return
     wait_started = asyncio.create_task(started_evt.wait())
+    wait_tasks: set[asyncio.Future[Any]] = {wait_started, fut}
+    wait_cancel: asyncio.Task[bool] | None = None
+    if cancelled_evt is not None:
+        wait_cancel = asyncio.create_task(cancelled_evt.wait())
+        wait_tasks.add(wait_cancel)
     try:
-        await asyncio.wait(
-            {wait_started, fut},
+        done, _ = await asyncio.wait(
+            wait_tasks,
             timeout=remaining,
             return_when=asyncio.FIRST_COMPLETED,
         )
+        if wait_cancel is not None and wait_cancel in done:
+            raise _PendingSlotCancelledError()
     finally:
         if not wait_started.done():
             wait_started.cancel()
+        if wait_cancel is not None and not wait_cancel.done():
+            wait_cancel.cancel()
 
 
-async def _acquire_worker(pool: WarmPool) -> WorkerLease:
+async def _await_future_or_cancel(
+    fut: asyncio.Future[WorkerLease],
+    cancelled_evt: asyncio.Event | None,
+) -> WorkerLease:
+    if cancelled_evt is None:
+        return await asyncio.shield(fut)
+    if cancelled_evt.is_set():
+        raise _PendingSlotCancelledError()
+    wait_cancel = asyncio.create_task(cancelled_evt.wait())
+    shielded = asyncio.shield(fut)
+    result_consumed = False
+    try:
+        done, _ = await asyncio.wait(
+            {shielded, wait_cancel},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if wait_cancel in done:
+            raise _PendingSlotCancelledError()
+        result_consumed = True
+        return shielded.result()
+    finally:
+        if not wait_cancel.done():
+            wait_cancel.cancel()
+        if not result_consumed:
+            shielded.add_done_callback(_consume_future_exception)
+
+
+def _register_cancel_wake(
+    pending_slot: _Slot | None,
+    loop: asyncio.AbstractEventLoop,
+) -> tuple[asyncio.Event | None, Callable[[], None] | None]:
+    if pending_slot is None:
+        return None, None
+    cancelled_evt = asyncio.Event()
+
+    def _wake() -> None:
+        try:
+            loop.call_soon_threadsafe(cancelled_evt.set)
+        except RuntimeError:
+            pass
+
+    with _slot_lock:
+        if pending_slot.cancelled.is_set() or pending_slot.released.is_set():
+            raise _PendingSlotCancelledError()
+        pending_slot.cancel_callbacks.append(_wake)
+    return cancelled_evt, _wake
+
+
+def _unregister_cancel_wake(
+    pending_slot: _Slot | None,
+    wake: Callable[[], None] | None,
+) -> None:
+    if pending_slot is None or wake is None:
+        return
+    with _slot_lock:
+        try:
+            pending_slot.cancel_callbacks.remove(wake)
+        except ValueError:
+            pass
+
+
+async def _acquire_worker(
+    pool: WarmPool,
+    *,
+    pending_slot: _Slot | None = None,
+) -> WorkerLease:
     """Acquire a worker lease off the event loop without leaking on cancellation.
 
     Runs on ``_acquire_executor`` so positive ``acquire_timeout`` waits cannot
@@ -419,14 +601,17 @@ async def _acquire_worker(pool: WarmPool) -> WorkerLease:
     cannot start before the deadline, the call raises
     ``WorkerPoolExhaustedError`` without starting a late checkout. Every
     submitted callable guarantees single ownership of its lease — either
-    delivered to the caller or returned via ``_cleanup_executor`` — even if
-    cancelled or if ``submit()`` raises after queuing the work item.
+    delivered to the caller or returned off-loop — even if cancelled or if
+    ``submit()`` raises after queuing the work item.
     """
+    loop = asyncio.get_running_loop()
+    cancelled_evt, cancel_wake = _register_cancel_wake(pending_slot, loop)
+
     timeout = pool.acquire_timeout
     if timeout == 0.0 and pool.active_count >= pool.max_workers:
+        _unregister_cancel_wake(pending_slot, cancel_wake)
         raise WorkerPoolExhaustedError(max_workers=pool.max_workers)
     deadline = None if timeout == 0.0 else time.monotonic() + timeout
-    loop = asyncio.get_running_loop()
 
     state_lock = threading.Lock()
     started = False
@@ -438,7 +623,13 @@ async def _acquire_worker(pool: WarmPool) -> WorkerLease:
     def _run() -> WorkerLease:
         nonlocal started, abandoned, result_lease
         with state_lock:
-            if abandoned:
+            if abandoned or (
+                pending_slot is not None
+                and (pending_slot.cancelled.is_set() or pending_slot.released.is_set())
+            ):
+                abandoned = True
+                if pending_slot is not None and pending_slot.cancelled.is_set():
+                    raise _PendingSlotCancelledError()
                 raise WorkerPoolExhaustedError(max_workers=pool.max_workers)
             if deadline is not None:
                 remaining = deadline - time.monotonic()
@@ -456,13 +647,18 @@ async def _acquire_worker(pool: WarmPool) -> WorkerLease:
 
         lease = pool.acquire_lease(timeout=call_timeout)
         with state_lock:
-            if abandoned:
+            if abandoned or (
+                pending_slot is not None
+                and (pending_slot.cancelled.is_set() or pending_slot.released.is_set())
+            ):
                 return_now = True
             else:
                 result_lease = lease
                 return_now = False
         if return_now:
             _return_lease_on_cleanup(pool, lease)
+            if pending_slot is not None and pending_slot.cancelled.is_set():
+                raise _PendingSlotCancelledError()
             raise WorkerPoolExhaustedError(max_workers=pool.max_workers)
         return lease
 
@@ -472,7 +668,9 @@ async def _acquire_worker(pool: WarmPool) -> WorkerLease:
         cf_future = _acquire_executor.submit(_run)
         fut = asyncio.wrap_future(cf_future, loop=loop)
         if deadline is not None:
-            await _wait_until_started_or_done(started_evt, fut, deadline)
+            await _wait_until_started_or_done(
+                started_evt, fut, deadline, cancelled_evt=cancelled_evt
+            )
             if not fut.done():
                 with state_lock:
                     if not started:
@@ -480,8 +678,19 @@ async def _acquire_worker(pool: WarmPool) -> WorkerLease:
                     timed_out_in_queue = abandoned
                 if timed_out_in_queue:
                     raise WorkerPoolExhaustedError(max_workers=pool.max_workers)
-        lease = await asyncio.shield(fut)
+        try:
+            lease = await _await_future_or_cancel(fut, cancelled_evt)
+        except WorkerPoolExhaustedError:
+            if pending_slot is not None and pending_slot.cancelled.is_set():
+                raise _PendingSlotCancelledError() from None
+            raise
         with state_lock:
+            if pending_slot is not None and (
+                pending_slot.cancelled.is_set() or pending_slot.released.is_set()
+            ):
+                abandoned = True
+                result_lease = lease
+                raise _PendingSlotCancelledError()
             delivered = True
             result_lease = None
         return lease
@@ -497,64 +706,110 @@ async def _acquire_worker(pool: WarmPool) -> WorkerLease:
         if orphan_lease is not None:
             _return_lease_on_cleanup(pool, orphan_lease)
         raise
+    finally:
+        _unregister_cancel_wake(pending_slot, cancel_wake)
 
 
-async def _replace_and_acquire_worker(pool: WarmPool, orphan: _Slot) -> WorkerLease:
+async def _replace_and_acquire_worker(
+    pool: WarmPool,
+    orphan: _Slot,
+    *,
+    pending_slot: _Slot | None = None,
+) -> WorkerLease:
     """Atomically retire *orphan* and acquire its replacement worker lease.
 
     Dispatches on ``_preempt_executor`` so orphan preemption never queues behind
     ordinary capacity waiters on ``_acquire_executor`` and never starves
-    Stop/release work on ``_cleanup_executor``. Coupling retirement to
-    replacement reservation in ``WarmPool`` preserves orphan preemption under a
-    single-worker cap without letting another request steal the freed slot.
+    Stop/release work on ``_cleanup_executor``. The orphan is only cancelled and
+    claimed once the preemption task actually starts running, so a follow-up
+    that expires in the queue or fails before start leaves the old run intact.
     """
-    orphan_target: PrewarmedWorker | WorkerLease = (
+    orphan_target: PrewarmedWorker | WorkerLease | None = (
         orphan.lease if orphan.lease is not None else orphan.worker
     )
     orphan_pool = orphan.pool if orphan.pool is not None else pool
     timeout = pool.acquire_timeout
     deadline = None if timeout == 0.0 else time.monotonic() + timeout
     loop = asyncio.get_running_loop()
+    cancelled_evt, cancel_wake = _register_cancel_wake(pending_slot, loop)
 
     state_lock = threading.Lock()
     started = False
+    orphan_claimed = False
     abandoned = False
     delivered = False
     result_lease: WorkerLease | None = None
     started_evt = asyncio.Event()
 
     def _run() -> WorkerLease:
-        nonlocal started, abandoned, result_lease
-        with state_lock:
-            if abandoned:
-                raise WorkerPoolExhaustedError(max_workers=pool.max_workers)
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+        nonlocal started, orphan_claimed, abandoned, result_lease
+        with _slot_lock:
+            with state_lock:
+                if abandoned or (
+                    pending_slot is not None
+                    and (
+                        pending_slot.cancelled.is_set()
+                        or pending_slot.released.is_set()
+                    )
+                ):
                     abandoned = True
+                    if pending_slot is not None and pending_slot.cancelled.is_set():
+                        raise _PendingSlotCancelledError()
                     raise WorkerPoolExhaustedError(max_workers=pool.max_workers)
-                call_timeout = remaining
-            else:
-                call_timeout = 0.0
-            started = True
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        abandoned = True
+                        raise WorkerPoolExhaustedError(max_workers=pool.max_workers)
+                    call_timeout = remaining
+                else:
+                    call_timeout = 0.0
+                started = True
+                if not orphan.released.is_set() and orphan_target is not None:
+                    orphan.cancelled.set()
+                    orphan.released.set()
+                    orphan.client_alive.clear()
+                    orphan_claimed = True
+                else:
+                    orphan_claimed = False
+                if pending_slot is not None and pending_slot.preempting is orphan:
+                    pending_slot.preempting = None
         try:
             loop.call_soon_threadsafe(started_evt.set)
         except RuntimeError:
             pass
 
-        if orphan_pool is pool:
-            lease = pool.replace_and_acquire_lease(orphan_target, timeout=call_timeout)
+        cancel_event = pending_slot.cancelled if pending_slot is not None else None
+        if orphan_claimed and orphan_target is not None:
+            if orphan_pool is pool:
+                lease = pool.replace_and_acquire_lease(
+                    orphan_target,
+                    timeout=call_timeout,
+                    cancel_event=cancel_event,
+                )
+            else:
+                _replace_on_cleanup(orphan_pool, orphan_target)
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _PendingSlotCancelledError()
+                lease = pool.acquire_lease(timeout=call_timeout)
         else:
-            _replace_on_cleanup(orphan_pool, orphan_target)
+            if cancel_event is not None and cancel_event.is_set():
+                raise _PendingSlotCancelledError()
             lease = pool.acquire_lease(timeout=call_timeout)
+
         with state_lock:
-            if abandoned:
+            if abandoned or (
+                pending_slot is not None
+                and (pending_slot.cancelled.is_set() or pending_slot.released.is_set())
+            ):
                 return_now = True
             else:
                 result_lease = lease
                 return_now = False
         if return_now:
             _return_lease_on_cleanup(pool, lease)
+            if pending_slot is not None and pending_slot.cancelled.is_set():
+                raise _PendingSlotCancelledError()
             raise WorkerPoolExhaustedError(max_workers=pool.max_workers)
         return lease
 
@@ -564,34 +819,65 @@ async def _replace_and_acquire_worker(pool: WarmPool, orphan: _Slot) -> WorkerLe
         cf_future = _preempt_executor.submit(_run)
         fut = asyncio.wrap_future(cf_future, loop=loop)
         if deadline is not None:
-            await _wait_until_started_or_done(started_evt, fut, deadline)
+            await _wait_until_started_or_done(
+                started_evt, fut, deadline, cancelled_evt=cancelled_evt
+            )
             if not fut.done():
-                with state_lock:
-                    if not started:
-                        abandoned = True
-                    timed_out_in_queue = abandoned
+                with _slot_lock:
+                    with state_lock:
+                        if not started:
+                            abandoned = True
+                        timed_out_in_queue = abandoned
                 if timed_out_in_queue:
                     raise WorkerPoolExhaustedError(max_workers=pool.max_workers)
-        lease = await asyncio.shield(fut)
+        try:
+            lease = await _await_future_or_cancel(fut, cancelled_evt)
+        except WorkerPoolExhaustedError:
+            if pending_slot is not None and pending_slot.cancelled.is_set():
+                raise _PendingSlotCancelledError() from None
+            raise
         with state_lock:
+            if pending_slot is not None and (
+                pending_slot.cancelled.is_set() or pending_slot.released.is_set()
+            ):
+                abandoned = True
+                result_lease = lease
+                raise _PendingSlotCancelledError()
             delivered = True
             result_lease = None
         return lease
     except BaseException:
-        with state_lock:
-            abandoned = True
-            need_retire_orphan = not started
-            orphan_lease = None if delivered else result_lease
-            result_lease = None
+        with _slot_lock:
+            with state_lock:
+                abandoned = True
+                was_claimed = orphan_claimed
+                orphan_lease = None if delivered else result_lease
+                result_lease = None
+            if pending_slot is not None:
+                if _active_slots.get(pending_slot.key) is pending_slot:
+                    if (
+                        not was_claimed
+                        and not orphan.released.is_set()
+                        and not pending_slot.cancelled.is_set()
+                    ):
+                        # Preemption never started: leave the orphaned run
+                        # undisturbed so it finishes and persists normally.
+                        _active_slots[pending_slot.key] = orphan
+                    else:
+                        del _active_slots[pending_slot.key]
+                pending_slot.preempting = None
+                pending_slot.client_alive.clear()
+                pending_slot.released.set()
+                pending_slot.finished.set()
         if fut is not None:
             fut.add_done_callback(_consume_future_exception)
         if cf_future is not None:
             cf_future.cancel()
-        if need_retire_orphan:
-            _replace_on_cleanup(orphan_pool, orphan_target)
         if orphan_lease is not None:
             _return_lease_on_cleanup(pool, orphan_lease)
         raise
+    finally:
+        _unregister_cancel_wake(pending_slot, cancel_wake)
 
 
 async def _watch_disconnect(http_request: Request, slot: _Slot) -> None:
@@ -672,12 +958,16 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
         return None
 
     try:
-        persist_result_message(
+        wrote = persist_result_message(
             conversation_id=slot.conversation_id,
             user_id=slot.user_id,
             content=content,
             sql_response=sql_response,
+            turn_id=slot.turn_id,
+            is_cancelled=slot.cancelled.is_set,
         )
+        if wrote is False:
+            return None
     except Exception:  # noqa: BLE001 — persistence must not break SSE
         logger.exception("Failed to persist chart/result message")
 
@@ -697,15 +987,13 @@ def _pump(slot: _Slot) -> None:
 
     persisted = False
 
-    def persist_event(event: dict) -> None:
+    def persist_event(event: dict) -> bool:
+        """Persist a terminal event; return False if cancelled or superseded."""
         nonlocal persisted
-        if (
-            persisted
-            or slot.cancelled.is_set()
-            or slot.user_id is None
-            or slot.analytics_id is None
-        ):
-            return
+        if slot.cancelled.is_set():
+            return False
+        if persisted or slot.user_id is None or slot.analytics_id is None:
+            return True
 
         event_type = event.get("type")
         if event_type == "result":
@@ -722,20 +1010,24 @@ def _pump(slot: _Slot) -> None:
             sql_code = slot.last_sql
             target_db = None
         else:
-            return
+            return True
         if not response and not sql_code:
-            return
+            return True
 
         try:
             if slot.conversation_id is not None:
-                persist_assistant_result(
+                wrote = persist_assistant_result(
                     conversation_id=slot.conversation_id,
                     user_id=slot.user_id,
                     analytics_id=slot.analytics_id,
                     response=response,
                     sql_code=sql_code,
                     target_db=target_db,
+                    turn_id=slot.turn_id,
+                    is_cancelled=slot.cancelled.is_set,
                 )
+                if wrote is False:
+                    return False
             else:
                 persist_analytics_result(
                     analytics_id=slot.analytics_id,
@@ -747,9 +1039,11 @@ def _pump(slot: _Slot) -> None:
             persisted = True
         except Exception:  # noqa: BLE001 — persistence must not break SSE
             logger.exception("Failed to persist assistant conversation turn")
+        return True
 
     completed = False
     try:
+        assert slot.worker is not None
         for item in slot.worker.events():
             if slot.cancelled.is_set():
                 break
@@ -766,7 +1060,8 @@ def _pump(slot: _Slot) -> None:
                 # Streamed straight through for the live view; remembered so
                 # the failure paths above have something to persist.
                 slot.last_sql = str(event.get("sql") or "") or None
-            persist_event(event)
+            if not persist_event(event):
+                break
             with slot.buffer_lock:
                 slot.buffer.append(event)
             if event.get("type") == "result" and not slot.cancelled.is_set():
@@ -783,9 +1078,9 @@ def _pump(slot: _Slot) -> None:
         logger.exception("Agent stream failed")
         slot.worker_failed = True
         error_event = {"type": "error", "message": f"Agent stream failed: {exc}"}
-        persist_event(error_event)
-        with slot.buffer_lock:
-            slot.buffer.append(error_event)
+        if persist_event(error_event):
+            with slot.buffer_lock:
+                slot.buffer.append(error_event)
     finally:
         if not completed and not slot.cancelled.is_set():
             slot.worker_failed = True
@@ -903,54 +1198,16 @@ async def chat_completions(
 
     subject_token = _subject_token(http_request)
 
-    # Check conversation-level contention before taking a pool slot:
-    # - A still-connected sibling gets 409 immediately without touching the pool.
-    # - An orphaned sibling (disconnected client) is atomically claimed and
-    #   handed to ``replace_and_acquire_lease`` so its retired capacity slot
-    #   transfers directly to this request without another caller stealing it.
-    preempted_orphan: _Slot | None = None
-    if request.conversation_id is not None:
-        with _slot_lock:
-            existing = _active_slots.get(key)
-            if existing is not None:
-                if existing.client_alive.is_set():
-                    raise HTTPException(
-                        status_code=409,
-                        detail="Conversation in progress",
-                    )
-                if not existing.released.is_set():
-                    existing.cancelled.set()
-                    existing.released.set()
-                    existing.client_alive.clear()
-                    preempted_orphan = existing
-
-    pool = get_pool()
-    try:
-        if preempted_orphan is not None:
-            lease = await _replace_and_acquire_worker(pool, preempted_orphan)
-        else:
-            lease = await _acquire_worker(pool)
-    except WorkerPoolExhaustedError as exc:
-        if preempted_orphan is not None:
-            with _slot_lock:
-                if _active_slots.get(key) is preempted_orphan:
-                    del _active_slots[key]
-        raise HTTPException(
-            status_code=503,
-            detail=str(exc),
-            headers={"Retry-After": _POOL_BUSY_RETRY_AFTER_S},
-        ) from exc
-    except BaseException:
-        if preempted_orphan is not None:
-            with _slot_lock:
-                if _active_slots.get(key) is preempted_orphan:
-                    del _active_slots[key]
-        raise
-
-    worker = lease.worker
+    # Reserve the conversation slot BEFORE waiting for pool admission so:
+    # - A concurrent request for the same conversation gets 409 (not 503) even
+    #   while this request waits on cold startup or capacity.
+    # - Stop can cancel this pending owner (and any unclaimed orphan it is
+    #   waiting to preempt) instead of acknowledging a released orphan.
+    # - An orphaned predecessor is only cancelled/retired once preemption
+    #   actually starts executing, leaving it untouched on pre-start queue expiry.
     slot = _Slot(
         key=key,
-        worker=worker,
+        worker=None,
         user_id=user_id,
         conversation_id=request.conversation_id,
         analytics_id=None,
@@ -958,36 +1215,150 @@ async def chat_completions(
         client_alive=threading.Event(),
         cancelled=threading.Event(),
         released=threading.Event(),
-        lease=lease,
-        pool=pool,
     )
     slot.client_alive.set()
 
+    preempted_orphan: _Slot | None = None
+    if request.conversation_id is not None:
+        preempted_orphan = _try_claim_slot(slot)
+
+    try:
+        pool = get_pool()
+        if preempted_orphan is not None:
+            lease = await _replace_and_acquire_worker(
+                pool, preempted_orphan, pending_slot=slot
+            )
+        else:
+            lease = await _acquire_worker(
+                pool,
+                pending_slot=slot if request.conversation_id is not None else None,
+            )
+    except _PendingSlotCancelledError:
+        with _slot_lock:
+            if _active_slots.get(key) is slot:
+                del _active_slots[key]
+            slot.preempting = None
+            slot.client_alive.clear()
+            slot.released.set()
+            slot.finished.set()
+        return StreamingResponse(
+            iter(["data: [DONE]\n\n"]),
+            media_type="text/event-stream",
+            headers=_SSE_HEADERS,
+        )
+    except WorkerPoolExhaustedError as exc:
+        if request.conversation_id is not None:
+            with _slot_lock:
+                if _active_slots.get(key) is slot:
+                    if (
+                        preempted_orphan is not None
+                        and not preempted_orphan.released.is_set()
+                        and not slot.cancelled.is_set()
+                    ):
+                        _active_slots[key] = preempted_orphan
+                    else:
+                        del _active_slots[key]
+                slot.preempting = None
+                slot.client_alive.clear()
+                slot.released.set()
+                slot.finished.set()
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+            headers={"Retry-After": _POOL_BUSY_RETRY_AFTER_S},
+        ) from exc
+    except BaseException:
+        if request.conversation_id is not None:
+            with _slot_lock:
+                if _active_slots.get(key) is slot:
+                    if (
+                        preempted_orphan is not None
+                        and not preempted_orphan.released.is_set()
+                        and not slot.cancelled.is_set()
+                    ):
+                        _active_slots[key] = preempted_orphan
+                    else:
+                        del _active_slots[key]
+                slot.preempting = None
+                slot.client_alive.clear()
+                slot.released.set()
+                slot.finished.set()
+        raise
+
+    # Atomically bind the acquired lease to our slot. If Stop cancelled this
+    # pending slot right as the lease arrived, return the clean worker alive
+    # immediately without running DB prep or submitting.
+    with _slot_lock:
+        if (
+            slot.cancelled.is_set()
+            or slot.released.is_set()
+            or (
+                request.conversation_id is not None
+                and _active_slots.get(key) is not slot
+            )
+        ):
+            reclaim_lease = True
+            slot.preempting = None
+            slot.client_alive.clear()
+            slot.released.set()
+            slot.finished.set()
+        else:
+            slot.worker = lease.worker
+            slot.lease = lease
+            slot.pool = pool
+            slot.preempting = None
+            if request.conversation_id is None:
+                _active_slots[key] = slot
+            reclaim_lease = False
+
+    if reclaim_lease:
+        _return_lease_on_cleanup(pool, lease)
+        return StreamingResponse(
+            iter(["data: [DONE]\n\n"]),
+            media_type="text/event-stream",
+            headers=_SSE_HEADERS,
+        )
+
+    worker = lease.worker
+    prep_cancelled = threading.Event()
     submitted = False
     pump_started = False
     try:
-        displaced = _try_claim_slot(slot)
-
-        if displaced is not None and not displaced.released.is_set():
-            # Previous client disconnected after the pre-check — replace the
-            # orphan via the pool so its worker and slot are freed immediately.
-            displaced.cancelled.set()
-            await _release_off_loop(displaced)
-
         conversation_history: list[dict[str, str | None]] = []
         if request.conversation_id is not None and user_id is not None:
-            try:
-                prepared = await asyncio.to_thread(
+
+            def _is_prep_cancelled() -> bool:
+                return prep_cancelled.is_set() or slot.cancelled.is_set()
+
+            prep_task = asyncio.create_task(
+                asyncio.to_thread(
                     prepare_conversation,
                     conversation_id=request.conversation_id,
                     user_id=user_id,
                     question=request.question,
                     source=http_request.headers.get("x-auto-ontology-source") or "api",
+                    is_cancelled=_is_prep_cancelled,
+                )
+            )
+            try:
+                prepared = await prep_task
+            except ConversationTurnCancelledError:
+                if not slot.released.is_set():
+                    await _release_off_loop(slot)
+                slot.finished.set()
+                return StreamingResponse(
+                    iter(["data: [DONE]\n\n"]),
+                    media_type="text/event-stream",
+                    headers=_SSE_HEADERS,
                 )
             except ConversationAccessError as exc:
                 raise HTTPException(
                     status_code=404, detail="Conversation not found"
                 ) from exc
+            except asyncio.CancelledError:
+                prep_cancelled.set()
+                prep_task.add_done_callback(_consume_future_exception)
+                raise
             except Exception as exc:
                 logger.exception("Failed to prepare conversation history")
                 raise HTTPException(
@@ -995,6 +1366,7 @@ async def chat_completions(
                 ) from exc
 
             slot.analytics_id = prepared.analytics_id
+            slot.turn_id = getattr(prepared, "user_message_id", None)
             conversation_history = [
                 {
                     "question": turn.question,
@@ -1042,7 +1414,9 @@ async def chat_completions(
         threading.Thread(target=_pump, args=(slot,), daemon=True).start()
         pump_started = True
     except BaseException:
+        prep_cancelled.set()
         if not pump_started:
+            slot.finished.set()
             if submitted:
                 slot.worker_failed = True
             try:
@@ -1120,10 +1494,25 @@ async def chat_cancel(conversation_id: UUID, request: Request) -> dict[str, bool
     key = f"{user_id}:{conversation_id}"
     with _slot_lock:
         slot = _active_slots.get(key)
+        if slot is None:
+            return {"cancelled": False}
+        slot.cancelled.set()
+        callbacks = list(slot.cancel_callbacks)
+        slot.cancel_callbacks.clear()
+        preempted = slot.preempting
+        slot.preempting = None
+        if preempted is not None and not preempted.released.is_set():
+            preempted.cancelled.set()
+        else:
+            preempted = None
 
-    if slot is None:
-        return {"cancelled": False}
+    for callback in callbacks:
+        try:
+            callback()
+        except Exception:  # noqa: BLE001
+            pass
 
-    slot.cancelled.set()
     await _release_off_loop(slot)
+    if preempted is not None:
+        await _release_off_loop(preempted)
     return {"cancelled": True}

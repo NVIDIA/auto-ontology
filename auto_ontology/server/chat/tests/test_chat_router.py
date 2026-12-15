@@ -18,9 +18,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from auto_ontology.server.chat import router
+from auto_ontology.server.chat import conversation_dal, router
 from auto_ontology.server.chat import worker as worker_module
 from auto_ontology.server.chat.conversation_dal import ConversationAccessError
+from auto_ontology.server.chat.tests.test_conversation_dal import _install_fake_db
 from auto_ontology.server.chat.worker import WarmPool
 
 _USER_HEADER = "x-auto-ontology-user-id"
@@ -1098,10 +1099,6 @@ async def test_orphan_preemption_does_not_queue_behind_saturated_acquire_executo
         # _acquire_executor being completely saturated.
         assert await asyncio.to_thread(orphan_worker.kill_started.wait, 1.0)
 
-        # Stop can still locate the orphan while retirement is in flight.
-        cancel_res = await router.chat_cancel(conv_id, _DummyRequest())  # type: ignore[arg-type]
-        assert cancel_res == {"cancelled": True}
-
         start = time.monotonic()
         kill_gate.set()
         response = await asyncio.wait_for(preempt_task, timeout=1.5)
@@ -1111,10 +1108,12 @@ async def test_orphan_preemption_does_not_queue_behind_saturated_acquire_executo
         assert orphan_worker.kill_calls == 1
         assert len(created) == 2
 
-        # Drain stream so pump finishes and releases the replacement slot.
+        # Replacement worker runs and finishes cleanly without being stolen by waiter.
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline and not created[1].started.is_set():
             await asyncio.sleep(0.01)
+        assert created[1].started.is_set()
+        assert created[1].submitted is True
     finally:
         kill_gate.set()
         waiter.cancel()
@@ -1183,8 +1182,8 @@ async def test_failed_executor_submit_reclaims_late_lease_and_retires_orphan(
         await asyncio.sleep(0.01)
     assert pool2.active_count == 0
 
-    # 3) _replace_and_acquire_worker: submit() raises with delayed queued callable —
-    # must retire the orphan AND leak no replacement lease.
+    # 3) _replace_and_acquire_worker: submit() raises BEFORE the queued callable
+    # starts — must leave the orphan untouched AND leak no replacement lease.
     pool3 = WarmPool(max_workers=1, acquire_timeout=0.0)
     orphan_lease = pool3.acquire_lease()
     orphan_worker = created[-1]
@@ -1221,11 +1220,46 @@ async def test_failed_executor_submit_reclaims_late_lease_and_retires_orphan(
     with pytest.raises(RuntimeError, match="can't start preempt thread"):
         await router._replace_and_acquire_worker(pool3, orphan_slot)
     assert await asyncio.to_thread(preempt_ran.wait, 2.0)
-    deadline = time.monotonic() + 2.0
-    while time.monotonic() < deadline and pool3.active_count != 0:
-        await asyncio.sleep(0.01)
-    assert orphan_worker.kill_calls == 1
+    await asyncio.sleep(0.03)
+    assert orphan_worker.kill_calls == 0
+    assert orphan_slot.cancelled.is_set() is False
+    assert orphan_slot.released.is_set() is False
+    assert pool3.active_count == 1
+    pool3.return_alive(orphan_lease)
     assert pool3.active_count == 0
+
+    # 4) _replace_and_acquire_worker: callable already started and completed
+    # BEFORE submit() raises — must retire the orphan AND reclaim the new lease.
+    pool4 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    orphan_lease4 = pool4.acquire_lease()
+    orphan_worker4 = created[-1]
+    orphan_slot4 = router._Slot(
+        key="u:c4",
+        worker=orphan_lease4.worker,
+        lease=orphan_lease4,
+        pool=pool4,
+        user_id="u",
+        conversation_id=uuid.uuid4(),
+        analytics_id="a4",
+        question="old4",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+
+    class _SyncPreemptThenRaiseExecutor:
+        def submit(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+            fn(*args, **kwargs)
+            raise RuntimeError("preempt thread failed after completion")
+
+    monkeypatch.setattr(router, "_preempt_executor", _SyncPreemptThenRaiseExecutor())
+    with pytest.raises(RuntimeError, match="preempt thread failed after completion"):
+        await router._replace_and_acquire_worker(pool4, orphan_slot4)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and pool4.active_count != 0:
+        await asyncio.sleep(0.01)
+    assert orphan_worker4.kill_calls == 1
+    assert pool4.active_count == 0
 
 
 def test_pump_does_not_persist_late_result_after_cancellation(
@@ -1259,3 +1293,743 @@ def test_pump_does_not_persist_late_result_after_cancellation(
     router._pump(slot)
     assert persisted == []
     assert slot.finished.is_set()
+
+
+def test_pump_commit_race_prevents_cancelled_answer_from_pairing_with_next_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Gated race: pause after pump accepts result, cancel, commit B, then resume A."""
+    db = _install_fake_db(monkeypatch)
+    monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
+    monkeypatch.setattr(router, "_release", lambda _slot: None)
+
+    conv_id = uuid.uuid4()
+    prep_a = conversation_dal.prepare_conversation(
+        conversation_id=conv_id, user_id="u1", question="Question A", source="api"
+    )
+
+    persist_entered = threading.Event()
+    persist_resume = threading.Event()
+    real_persist = conversation_dal.persist_assistant_result
+
+    def gated_persist(**kw: Any) -> bool:
+        persist_entered.set()
+        persist_resume.wait(timeout=5.0)
+        return real_persist(**kw)
+
+    monkeypatch.setattr(router, "persist_assistant_result", gated_persist)
+
+    worker_a = _StreamWorker(
+        serial=1,
+        events=[{"type": "result", "answer": {"response": "Stale Answer A"}}],
+    )
+    slot_a = router._Slot(
+        key=f"u1:{conv_id}",
+        worker=worker_a,  # type: ignore[arg-type]
+        user_id="u1",
+        conversation_id=conv_id,
+        analytics_id=prep_a.analytics_id,
+        question="Question A",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+        turn_id=prep_a.user_message_id,
+    )
+    pump_thread = threading.Thread(target=router._pump, args=(slot_a,), daemon=True)
+    pump_thread.start()
+    # Pump accepted the result and passed its outer slot.cancelled check.
+    assert persist_entered.wait(timeout=2.0)
+
+    # Stop cancels A and frees the slot; Question B commits before A enters DB txn.
+    slot_a.cancelled.set()
+    prep_b = conversation_dal.prepare_conversation(
+        conversation_id=conv_id, user_id="u1", question="Question B", source="api"
+    )
+
+    # Allow A's paused persistence to continue.
+    persist_resume.set()
+    pump_thread.join(timeout=2.0)
+    assert slot_a.finished.is_set()
+
+    # Stale Answer A was rejected and never paired with Question B.
+    assert not any(
+        m["role"] == "assistant" and m["content"] == "Stale Answer A"
+        for m in db.messages
+    )
+    assert conversation_dal._rows_to_history(db.messages) == []
+
+    # Uncancelled Question B still persists normally.
+    monkeypatch.setattr(router, "persist_assistant_result", real_persist)
+    worker_b = _StreamWorker(
+        serial=2,
+        events=[{"type": "result", "answer": {"response": "Answer B"}}],
+    )
+    slot_b = router._Slot(
+        key=f"u1:{conv_id}",
+        worker=worker_b,  # type: ignore[arg-type]
+        user_id="u1",
+        conversation_id=conv_id,
+        analytics_id=prep_b.analytics_id,
+        question="Question B",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+        turn_id=prep_b.user_message_id,
+    )
+    router._pump(slot_b)
+    history = conversation_dal._rows_to_history(db.messages)
+    assert len(history) == 1
+    assert history[0].question == "Question B"
+    assert history[0].response == "Answer B"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_completion_during_prepare_does_not_insert_question_after_successor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling task A before DB lock must not let A insert Q_A after successor Q_B."""
+    db = _install_fake_db(monkeypatch)
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(router, "semantic_layer_calculated", lambda: True)
+    monkeypatch.setattr(router, "_resolve_chat_target_db", lambda db_name: db_name)
+    monkeypatch.setattr(router, "_subject_token", lambda _req: None)
+    monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    created: list[_StreamWorker] = []
+
+    def make_worker() -> _StreamWorker:
+        w = _StreamWorker(
+            serial=len(created) + 1,
+            events=[{"type": "result", "answer": {"response": "Answer B"}}],
+        )
+        created.append(w)
+        return w
+
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", make_worker)
+    pool = WarmPool(max_workers=2, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    prep_a_entered = threading.Event()
+    prep_a_resume = threading.Event()
+    prep_a_done = threading.Event()
+    real_prepare = conversation_dal.prepare_conversation
+
+    def gated_prepare(**kw: Any) -> Any:
+        if kw["question"] == "Question A":
+            prep_a_entered.set()
+            prep_a_resume.wait(timeout=5.0)
+            try:
+                return real_prepare(**kw)
+            finally:
+                prep_a_done.set()
+        return real_prepare(**kw)
+
+    monkeypatch.setattr(router, "prepare_conversation", gated_prepare)
+    monkeypatch.setattr(
+        router, "persist_assistant_result", conversation_dal.persist_assistant_result
+    )
+
+    conv_id = uuid.uuid4()
+
+    class _DummyRequest:
+        headers: dict[str, str] = {_USER_HEADER: "user-1"}
+
+        async def is_disconnected(self) -> bool:
+            return False
+
+    try:
+        # Start Request A and pause before its thread acquires the DB lock.
+        task_a = asyncio.create_task(
+            router.chat_completions(
+                router.ChatRequest(question="Question A", conversation_id=conv_id),
+                _DummyRequest(),  # type: ignore[arg-type]
+            )
+        )
+        assert await asyncio.to_thread(prep_a_entered.wait, 2.0)
+
+        # Cancel Request A; its slot frees while its setup thread is still paused.
+        task_a.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task_a
+
+        # Successor Request B saves Question B and runs to completion.
+        resp_b = await router.chat_completions(
+            router.ChatRequest(question="Question B", conversation_id=conv_id),
+            _DummyRequest(),  # type: ignore[arg-type]
+        )
+        assert resp_b.status_code == 200
+
+        # Let Request A's abandoned setup thread resume; it must abort cleanly
+        # without inserting Question A after Question B.
+        prep_a_resume.set()
+        assert await asyncio.to_thread(prep_a_done.wait, 2.0)
+
+        # Wait for Request B's pump to finish persisting Answer B.
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and pool.active_count != 0:
+            await asyncio.sleep(0.01)
+        assert pool.active_count == 0
+
+        assert all(m["content"] != "Question A" for m in db.messages)
+        history = conversation_dal._rows_to_history(db.messages)
+        assert len(history) == 1
+        assert history[0].question == "Question B"
+        assert history[0].response == "Answer B"
+    finally:
+        prep_a_resume.set()
+        pool.shutdown()
+        router._active_slots.clear()
+
+
+@pytest.mark.asyncio
+async def test_stop_during_preemption_cancels_pending_replacement_before_and_after_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop during preemption cancels the pending replacement so it never submits."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(router, "semantic_layer_calculated", lambda: True)
+    monkeypatch.setattr(router, "_resolve_chat_target_db", lambda db: db)
+    monkeypatch.setattr(router, "_subject_token", lambda _req: None)
+    monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    prepared_questions: list[str] = []
+    persisted: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        router,
+        "prepare_conversation",
+        lambda **kw: (
+            prepared_questions.append(kw["question"])
+            or _PreparedStub(analytics_id="a-new", history=[])
+        ),
+    )
+    monkeypatch.setattr(
+        router, "persist_assistant_result", lambda **kw: persisted.append(kw)
+    )
+
+    class _DummyRequest:
+        headers: dict[str, str] = {_USER_HEADER: "user-1"}
+
+        async def is_disconnected(self) -> bool:
+            return False
+
+    # 1) Stop arrives AFTER preemption started (mid-kill of orphan).
+    kill_gate = threading.Event()
+    created: list[_StreamWorker] = []
+
+    def make_worker() -> _StreamWorker:
+        w = _StreamWorker(
+            serial=len(created) + 1,
+            kill_gate=kill_gate if not created else None,
+        )
+        created.append(w)
+        return w
+
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", make_worker)
+    pool1 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool1)
+
+    conv_id1 = uuid.uuid4()
+    orphan_lease1 = pool1.acquire_lease()
+    orphan_worker1 = created[0]
+    orphan_slot1 = router._Slot(
+        key=f"user-1:{conv_id1}",
+        worker=orphan_lease1.worker,
+        lease=orphan_lease1,
+        pool=pool1,
+        user_id="user-1",
+        conversation_id=conv_id1,
+        analytics_id="a1",
+        question="old",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    router._active_slots[orphan_slot1.key] = orphan_slot1
+
+    try:
+        preempt_task = asyncio.create_task(
+            router.chat_completions(
+                router.ChatRequest(question="cancelled-new", conversation_id=conv_id1),
+                _DummyRequest(),  # type: ignore[arg-type]
+            )
+        )
+        assert await asyncio.to_thread(orphan_worker1.kill_started.wait, 2.0)
+
+        cancel_res = await router.chat_cancel(conv_id1, _DummyRequest())  # type: ignore[arg-type]
+        assert cancel_res == {"cancelled": True}
+
+        kill_gate.set()
+        resp = await asyncio.wait_for(preempt_task, timeout=2.0)
+        assert resp.status_code == 200
+        chunks = [chunk async for chunk in resp.body_iterator]
+        assert chunks == ["data: [DONE]\n\n"]
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and pool1.active_count != 0:
+            await asyncio.sleep(0.01)
+
+        assert orphan_worker1.kill_calls == 1
+        assert prepared_questions == []
+        assert persisted == []
+        assert not any(w.submitted for w in created[1:])
+        assert pool1.active_count == 0
+        assert router._active_slots == {}
+    finally:
+        kill_gate.set()
+        pool1.shutdown()
+        router._active_slots.clear()
+
+    # 2) Stop arrives BEFORE preemption starts (still queued on _preempt_executor).
+    orig_preempt_executor = router._preempt_executor
+    tiny_preempt = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(router, "_preempt_executor", tiny_preempt)
+    blocker_entered = threading.Event()
+    blocker_release = threading.Event()
+
+    def block_preempt() -> None:
+        blocker_entered.set()
+        blocker_release.wait(timeout=5.0)
+
+    blocker_fut = tiny_preempt.submit(block_preempt)
+    assert await asyncio.to_thread(blocker_entered.wait, 2.0)
+
+    created2: list[_StreamWorker] = []
+
+    def make_worker2() -> _StreamWorker:
+        w = _StreamWorker(serial=len(created2) + 1)
+        created2.append(w)
+        return w
+
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", make_worker2)
+    pool2 = WarmPool(max_workers=1, acquire_timeout=5.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool2)
+
+    conv_id2 = uuid.uuid4()
+    orphan_lease2 = pool2.acquire_lease()
+    orphan_worker2 = created2[0]
+    orphan_slot2 = router._Slot(
+        key=f"user-1:{conv_id2}",
+        worker=orphan_lease2.worker,
+        lease=orphan_lease2,
+        pool=pool2,
+        user_id="user-1",
+        conversation_id=conv_id2,
+        analytics_id="a2",
+        question="old2",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    router._active_slots[orphan_slot2.key] = orphan_slot2
+
+    try:
+        preempt_task2 = asyncio.create_task(
+            router.chat_completions(
+                router.ChatRequest(
+                    question="queued-cancelled", conversation_id=conv_id2
+                ),
+                _DummyRequest(),  # type: ignore[arg-type]
+            )
+        )
+        await asyncio.sleep(0.05)
+
+        cancel_res2 = await router.chat_cancel(conv_id2, _DummyRequest())  # type: ignore[arg-type]
+        assert cancel_res2 == {"cancelled": True}
+
+        resp2 = await asyncio.wait_for(preempt_task2, timeout=2.0)
+        assert resp2.status_code == 200
+        chunks2 = [chunk async for chunk in resp2.body_iterator]
+        assert chunks2 == ["data: [DONE]\n\n"]
+        assert orphan_worker2.kill_calls == 1
+        assert pool2.active_count == 0
+
+        blocker_release.set()
+        await asyncio.to_thread(blocker_fut.result, 2.0)
+        await asyncio.sleep(0.03)
+        assert len(created2) == 1  # Never spawned replacement after Stop.
+        assert prepared_questions == []
+        assert router._active_slots == {}
+    finally:
+        blocker_release.set()
+        monkeypatch.setattr(router, "_preempt_executor", orig_preempt_executor)
+        tiny_preempt.shutdown(wait=True)
+        pool2.shutdown()
+        router._active_slots.clear()
+
+    # 3) Stop arrives AFTER old worker exits and WHILE replacement is cold-starting
+    #    (so a lease completes after Stop): lease must be reclaimed without submitting.
+    repl_ready_gate = threading.Event()
+    repl_ready_started = threading.Event()
+    created3: list[_StreamWorker] = []
+
+    class _SlowReplacementWorker(_StreamWorker):
+        def drain_until_ready(self, timeout: float | None = None) -> bool:
+            repl_ready_started.set()
+            repl_ready_gate.wait(timeout=5.0)
+            return True
+
+    def make_worker3() -> _StreamWorker:
+        idx = len(created3) + 1
+        w: _StreamWorker = (
+            _StreamWorker(serial=idx)
+            if idx == 1
+            else _SlowReplacementWorker(serial=idx)
+        )
+        created3.append(w)
+        return w
+
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", make_worker3)
+    pool3 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool3)
+
+    conv_id3 = uuid.uuid4()
+    orphan_lease3 = pool3.acquire_lease()
+    orphan_slot3 = router._Slot(
+        key=f"user-1:{conv_id3}",
+        worker=orphan_lease3.worker,
+        lease=orphan_lease3,
+        pool=pool3,
+        user_id="user-1",
+        conversation_id=conv_id3,
+        analytics_id="a3",
+        question="old3",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    router._active_slots[orphan_slot3.key] = orphan_slot3
+
+    try:
+        preempt_task3 = asyncio.create_task(
+            router.chat_completions(
+                router.ChatRequest(
+                    question="late-lease-cancelled", conversation_id=conv_id3
+                ),
+                _DummyRequest(),  # type: ignore[arg-type]
+            )
+        )
+        assert await asyncio.to_thread(repl_ready_started.wait, 2.0)
+
+        cancel_res3 = await router.chat_cancel(conv_id3, _DummyRequest())  # type: ignore[arg-type]
+        assert cancel_res3 == {"cancelled": True}
+
+        resp3 = await asyncio.wait_for(preempt_task3, timeout=2.0)
+        assert resp3.status_code == 200
+        chunks3 = [chunk async for chunk in resp3.body_iterator]
+        assert chunks3 == ["data: [DONE]\n\n"]
+
+        # Unblock cold-start so the late lease arrives; it must be returned
+        # cleanly without ever being submitted.
+        repl_ready_gate.set()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and pool3.active_count != 0:
+            await asyncio.sleep(0.01)
+
+        assert created3[0].kill_calls == 1
+        assert created3[1].submitted is False
+        assert prepared_questions == []
+        assert persisted == []
+        assert pool3.active_count == 0
+        assert router._active_slots == {}
+    finally:
+        repl_ready_gate.set()
+        pool3.shutdown()
+        router._active_slots.clear()
+
+
+@pytest.mark.asyncio
+async def test_preemption_queue_expiry_leaves_orphan_undisturbed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A follow-up expiring in ``_preempt_executor`` queue must not cancel/kill the orphan."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(router, "semantic_layer_calculated", lambda: True)
+    monkeypatch.setattr(router, "_resolve_chat_target_db", lambda db: db)
+    monkeypatch.setattr(router, "_subject_token", lambda _req: None)
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    orphan_w = _StreamWorker(serial=1)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: orphan_w)
+    pool = WarmPool(max_workers=1, acquire_timeout=0.06)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    tiny_preempt = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(router, "_preempt_executor", tiny_preempt)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def occupy() -> None:
+        entered.set()
+        release.wait(timeout=5.0)
+
+    bfut = tiny_preempt.submit(occupy)
+    assert await asyncio.to_thread(entered.wait, 2.0)
+
+    conv_id = uuid.uuid4()
+    orphan_lease = pool.acquire_lease()
+    orphan_slot = router._Slot(
+        key=f"user-1:{conv_id}",
+        worker=orphan_lease.worker,
+        lease=orphan_lease,
+        pool=pool,
+        user_id="user-1",
+        conversation_id=conv_id,
+        analytics_id="a1",
+        question="old",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    router._active_slots[orphan_slot.key] = orphan_slot
+
+    class _DummyRequest:
+        headers: dict[str, str] = {_USER_HEADER: "user-1"}
+
+    try:
+        with pytest.raises(router.HTTPException) as exc_info:
+            await router.chat_completions(
+                router.ChatRequest(
+                    question="timed-out-followup", conversation_id=conv_id
+                ),
+                _DummyRequest(),  # type: ignore[arg-type]
+            )
+        assert exc_info.value.status_code == 503
+
+        # Release the executor queue so any abandoned callable runs and exits cleanly.
+        release.set()
+        await asyncio.to_thread(bfut.result, 2.0)
+        await asyncio.sleep(0.05)
+
+        assert orphan_slot.cancelled.is_set() is False
+        assert orphan_slot.released.is_set() is False
+        assert orphan_w.kill_calls == 0
+        assert orphan_w.is_alive() is True
+        assert router._active_slots.get(orphan_slot.key) is orphan_slot
+        assert pool.active_count == 1
+    finally:
+        release.set()
+        tiny_preempt.shutdown(wait=True)
+        pool.shutdown()
+        router._active_slots.clear()
+
+
+@pytest.mark.asyncio
+async def test_same_conversation_during_cold_start_gets_409_while_other_gets_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reserving conversation ownership before pool admission returns 409 for same conv."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(router, "semantic_layer_calculated", lambda: True)
+    monkeypatch.setattr(router, "_resolve_chat_target_db", lambda db: db)
+    monkeypatch.setattr(router, "_subject_token", lambda _req: None)
+    monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
+    monkeypatch.setattr(router, "persist_assistant_result", lambda **_kw: None)
+    monkeypatch.setattr(
+        router,
+        "prepare_conversation",
+        lambda **_kw: _PreparedStub(analytics_id="a1", history=[]),
+    )
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    ready_gate = threading.Event()
+    ready_entered = threading.Event()
+
+    class _SlowColdWorker(_StreamWorker):
+        def drain_until_ready(self, timeout: float | None = None) -> bool:
+            ready_entered.set()
+            ready_gate.wait(timeout=5.0)
+            return True
+
+    slow_w = _SlowColdWorker(serial=1)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: slow_w)
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    conv_a = uuid.uuid4()
+    conv_b = uuid.uuid4()
+
+    class _DummyRequest:
+        headers: dict[str, str] = {_USER_HEADER: "user-1"}
+
+        async def is_disconnected(self) -> bool:
+            return False
+
+    task_a = asyncio.create_task(
+        router.chat_completions(
+            router.ChatRequest(question="q1", conversation_id=conv_a),
+            _DummyRequest(),  # type: ignore[arg-type]
+        )
+    )
+    try:
+        assert await asyncio.to_thread(ready_entered.wait, 2.0)
+
+        # Same conversation while Request A is cold-starting -> 409 (not 503).
+        with pytest.raises(router.HTTPException) as same_exc:
+            await router.chat_completions(
+                router.ChatRequest(question="q2", conversation_id=conv_a),
+                _DummyRequest(),  # type: ignore[arg-type]
+            )
+        assert same_exc.value.status_code == 409
+
+        # Unrelated conversation when pool is full -> 503 + Retry-After, and its
+        # temporary pending slot is cleaned up immediately.
+        with pytest.raises(router.HTTPException) as other_exc:
+            await router.chat_completions(
+                router.ChatRequest(question="q3", conversation_id=conv_b),
+                _DummyRequest(),  # type: ignore[arg-type]
+            )
+        assert other_exc.value.status_code == 503
+        assert other_exc.value.headers is not None
+        assert other_exc.value.headers.get("Retry-After") == "5"
+        assert f"user-1:{conv_b}" not in router._active_slots
+
+        # Cancelling Request A cleans up its pending owner and reclaims the lease.
+        task_a.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task_a
+        assert f"user-1:{conv_a}" not in router._active_slots
+
+        ready_gate.set()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and pool.active_count != 0:
+            await asyncio.sleep(0.01)
+        assert pool.active_count == 0
+    finally:
+        ready_gate.set()
+        if not task_a.done():
+            task_a.cancel()
+            try:
+                await task_a
+            except BaseException:
+                pass
+        pool.shutdown()
+        router._active_slots.clear()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_executor_failure_uses_idempotent_off_loop_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When ``_cleanup_executor.submit()`` fails, fallback releases off-loop exactly once."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(router, "semantic_layer_calculated", lambda: True)
+    monkeypatch.setattr(router, "_resolve_chat_target_db", lambda db: db)
+    monkeypatch.setattr(router, "_subject_token", lambda _req: None)
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    # 1) Pump thread startup fails AND _cleanup_executor raises after queuing a
+    #    late callback — fallback must run off-loop (loop stays responsive during
+    #    gated kill()) and late callback must not double-release.
+    kill_gate = threading.Event()
+    w1 = _StreamWorker(serial=1, kill_gate=kill_gate)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: w1)
+    pool1 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool1)
+
+    late_callback_done = threading.Event()
+
+    class _LateCallbackRaisingCleanupExec:
+        def submit(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+            def late_runner() -> None:
+                time.sleep(0.03)
+                try:
+                    fn(*args, **kwargs)
+                finally:
+                    late_callback_done.set()
+
+            threading.Thread(target=late_runner, daemon=True).start()
+            raise RuntimeError("can't start cleanup thread")
+
+    class _FailingPumpThread(threading.Thread):
+        def start(self) -> None:
+            if getattr(self, "_target", None) is router._pump:
+                raise RuntimeError("can't start pump thread")
+            super().start()
+
+    monkeypatch.setattr(router, "_cleanup_executor", _LateCallbackRaisingCleanupExec())
+    monkeypatch.setattr(router.threading, "Thread", _FailingPumpThread)
+
+    class _DummyRequest:
+        headers: dict[str, str] = {}
+
+    task = asyncio.create_task(
+        router.chat_completions(router.ChatRequest(question="secret"), _DummyRequest())  # type: ignore[arg-type]
+    )
+    try:
+        # Verify kill() started on the fallback thread while the event loop stays alive.
+        ticks = 0
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not w1.kill_started.is_set():
+            await asyncio.sleep(0.01)
+            ticks += 1
+        assert w1.kill_started.is_set()
+        for _ in range(3):
+            await asyncio.sleep(0.01)
+            ticks += 1
+        assert ticks >= 3
+
+        kill_gate.set()
+        with pytest.raises(RuntimeError, match="can't start pump thread"):
+            await task
+        assert await asyncio.to_thread(late_callback_done.wait, 2.0)
+
+        assert w1.kill_calls == 1
+        assert pool1.active_count == 0
+        assert router._active_slots == {}
+    finally:
+        kill_gate.set()
+        pool1.shutdown()
+        router._active_slots.clear()
+
+    # 2) Stop (chat_cancel) also recovers cleanly when _cleanup_executor fails.
+    w2 = _StreamWorker(serial=2)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: w2)
+    pool2 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool2)
+
+    class _HardFailCleanupExec:
+        def submit(self, *_a: Any, **_kw: Any) -> Any:
+            raise RuntimeError("cleanup executor shut down")
+
+    monkeypatch.setattr(router, "_cleanup_executor", _HardFailCleanupExec())
+
+    conv_id = uuid.uuid4()
+    lease2 = pool2.acquire_lease()
+    slot2 = router._Slot(
+        key=f"user-1:{conv_id}",
+        worker=lease2.worker,
+        lease=lease2,
+        pool=pool2,
+        user_id="user-1",
+        conversation_id=conv_id,
+        analytics_id="a2",
+        question="q2",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    slot2.client_alive.set()
+    router._active_slots[slot2.key] = slot2
+
+    res = await router.chat_cancel(conv_id, _DummyRequest())  # type: ignore[arg-type]
+    assert res == {"cancelled": True}
+    assert w2.kill_calls == 1
+    assert pool2.active_count == 0
+    assert router._active_slots == {}

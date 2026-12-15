@@ -72,6 +72,10 @@ _REAP_POLL_MAX_S = 0.5
 # unwind after terminating their children.
 _SHUTDOWN_STARTUP_WAIT_S = 0.5
 
+# Bounded retry budget ``WarmPool.shutdown()`` spends retrying termination of
+# children that survive the first kill pass before returning surviving count.
+_SHUTDOWN_RETRY_BUDGET_S = 0.5
+
 # Bounded concurrency configuration for ``WarmPool``.
 # Each worker is a full Python subprocess importing LangChain, retrievers, and
 # connectors, and each active worker drives paid LLM calls. Cap concurrent
@@ -811,6 +815,26 @@ class WarmPool:
         self._cond.notify_all()
         return True
 
+    def _standby_slot_occupied_locked(self) -> bool:
+        """Return True when the single standby budget is held (ready, warming, or retiring)."""
+        self._reap_exited_standby_retiring_locked()
+        if self._standby is not None:
+            if _is_worker_exited(self._standby):
+                self._standby = None
+            else:
+                return True
+        return (
+            self._standby_spawning
+            or bool(self._starting_standby_workers)
+            or bool(self._standby_retiring)
+        )
+
+    def _collect_live_retiring_locked(self) -> list[PrewarmedWorker]:
+        workers: dict[int, PrewarmedWorker] = {}
+        workers.update(self._retiring_workers)
+        workers.update(self._standby_retiring)
+        return list(workers.values())
+
     def _should_spawn_standby_locked(
         self, *, reaped_active: bool, reaped_standby: bool
     ) -> bool:
@@ -1097,9 +1121,11 @@ class WarmPool:
             if not claimed:
                 # Ownership was already transferred to refresh() or shutdown().
                 return
+            self._reap_exited_standby_retiring_locked()
             if (
                 not self._closed
                 and generation == self._standby_generation
+                and not self._standby_retiring
                 and (self._standby is None or _is_worker_exited(self._standby))
             ):
                 self._standby = worker
@@ -1347,6 +1373,7 @@ class WarmPool:
         worker: PrewarmedWorker | WorkerLease,
         *,
         timeout: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> WorkerLease:
         """Retire *worker* and retain its slot for the replacement checkout.
 
@@ -1373,9 +1400,12 @@ class WarmPool:
                 transfer_id = 0
 
         if old_worker is None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise WorkerPoolExhaustedError("Chat worker preemption was cancelled")
             return self.acquire_lease(timeout=wait_timeout)
 
         standby: PrewarmedWorker | None = None
+        standby_gen = 0
         owns_transfer = True
         need_reaper_after_slot = False
         try:
@@ -1390,6 +1420,15 @@ class WarmPool:
                 with self._cond:
                     if self._closed:
                         raise WorkerPoolExhaustedError("Chat worker pool is shut down")
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise WorkerPoolExhaustedError(
+                            "Chat worker preemption was cancelled"
+                        )
+                    # Enforce the admission deadline before either reservation
+                    # branch so a slow kill past ``timeout`` never reserves a
+                    # replacement slot or spawns a child after expiry.
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise WorkerPoolExhaustedError(max_workers=self._max_workers)
                     if exited:
                         # Exclusively convert our reserved transfer slot into a
                         # starting slot under ``_cond`` so no competing caller
@@ -1402,6 +1441,7 @@ class WarmPool:
                             )
                         if self._standby is not None:
                             standby = self._standby
+                            standby_gen = self._standby_generation
                             self._standby = None
                         self._starting += 1
                         break
@@ -1418,6 +1458,7 @@ class WarmPool:
                             need_reaper_after_slot = True
                         if self._standby is not None:
                             standby = self._standby
+                            standby_gen = self._standby_generation
                             self._standby = None
                         self._starting += 1
                         break
@@ -1435,6 +1476,7 @@ class WarmPool:
                     deadline is not None
                     and time.monotonic() < deadline
                     and not self._closed_event.is_set()
+                    and (cancel_event is None or not cancel_event.is_set())
                     and not _is_worker_exited(old_worker)
                 ):
                     try:
@@ -1447,19 +1489,62 @@ class WarmPool:
         finally:
             if owns_transfer:
                 need_reaper = False
+                spawn_standby = False
                 with self._cond:
                     still_held = self._transferring_workers.pop(transfer_id, None)
                     if still_held is not None:
                         if _is_worker_exited(still_held):
                             self._cond.notify_all()
+                            if (
+                                not self._closed
+                                and not self._standby_slot_occupied_locked()
+                            ):
+                                spawn_standby = True
                         else:
                             self._retiring_workers[id(still_held)] = still_held
                             need_reaper = not self._closed
                 if need_reaper:
-                    self._ensure_reaper()
+                    try:
+                        self._ensure_reaper()
+                    except Exception:  # noqa: BLE001 — preserve admission error; child remains tracked
+                        logger.exception(
+                            "Failed to start reaper for abandoned preempted chat worker"
+                        )
+                elif spawn_standby:
+                    try:
+                        self._spawn_async()
+                    except Exception:  # noqa: BLE001 — preserve admission error
+                        logger.exception(
+                            "Failed to replenish standby after abandoned preemption"
+                        )
 
         if need_reaper_after_slot:
-            self._ensure_reaper()
+            try:
+                self._ensure_reaper()
+            except BaseException:
+                retire_standby: PrewarmedWorker | None = None
+                with self._cond:
+                    self._starting -= 1
+                    if standby is not None and not _is_worker_exited(standby):
+                        if (
+                            not self._closed
+                            and standby_gen == self._standby_generation
+                            and not self._standby_slot_occupied_locked()
+                        ):
+                            self._standby = standby
+                            self._standby_pending = False
+                        else:
+                            self._standby_retiring[id(standby)] = standby
+                            retire_standby = standby
+                    self._cond.notify_all()
+                if retire_standby is not None:
+                    try:
+                        self._retire_standby_worker(retire_standby, trigger_spawn=False)
+                    except Exception:  # noqa: BLE001 — preserve original reaper error
+                        logger.exception(
+                            "Failed to retire detached standby after reaper startup error"
+                        )
+                raise
 
         return self._finish_acquire_from_reserved_slot(standby)
 
@@ -1486,24 +1571,31 @@ class WarmPool:
 
             has_startup_error = getattr(tracked, "startup_error", None) is not None
             exited = _is_worker_exited(tracked)
+            self._reap_exited_standby_retiring_locked()
 
             if self._closed:
                 retire_worker = True
                 self._retiring_workers[id(tracked)] = tracked
             elif exited:
                 self._cond.notify_all()
-                if self._standby is None or _is_worker_exited(self._standby):
-                    self._standby = None
+                if not self._standby_slot_occupied_locked():
                     should_spawn = True
+                elif self._standby is None:
+                    self._standby_pending = True
             elif has_startup_error:
                 retire_worker = True
                 self._retiring_workers[id(tracked)] = tracked
-            elif self._standby is None or _is_worker_exited(self._standby):
-                # Seat the warm worker before waking a waiter so it is reused
-                # directly without paying a cold start.
+            elif not self._standby_slot_occupied_locked():
+                # Standby position is free across ready, warming, and retiring
+                # states: seat the warm worker before waking a waiter so it is
+                # reused directly without paying a cold start.
                 self._standby = tracked
+                self._standby_pending = False
                 self._cond.notify_all()
             else:
+                # Standby position is already occupied (ready, warming, or
+                # retiring); keep tracked in request retirement until exit so
+                # total live subprocesses stay within max_workers + 1 standby.
                 retire_worker = True
                 self._retiring_workers[id(tracked)] = tracked
 
@@ -1549,8 +1641,19 @@ class WarmPool:
 
         self._spawn_async()
 
-    def shutdown(self) -> None:
-        """Tear down on server shutdown so we don't leak orphaned subprocs."""
+    def shutdown(self, *, retry_timeout: float | None = None) -> int:
+        """Tear down on server shutdown so we don't leak orphaned subprocs.
+
+        Completes immediately once all children exit. If any child survives the
+        initial kill pass (or finishes spawning while closing), retries killing
+        survivors within a bounded *retry_timeout* budget and returns the number
+        of remaining live children still tracked for retry.
+        """
+        retry_budget = (
+            _SHUTDOWN_RETRY_BUDGET_S
+            if retry_timeout is None
+            else _validate_timeout(retry_timeout, name="retry_timeout")
+        )
         with self._cond:
             self._closed = True
             self._closed_event.set()
@@ -1575,10 +1678,7 @@ class WarmPool:
                 for transferring in self._transferring_workers.values():
                     self._retiring_workers[id(transferring)] = transferring
                 self._transferring_workers.clear()
-            to_kill_map: dict[int, PrewarmedWorker] = {}
-            to_kill_map.update(self._retiring_workers)
-            to_kill_map.update(self._standby_retiring)
-            to_kill = list(to_kill_map.values())
+            to_kill = self._collect_live_retiring_locked()
             self._cond.notify_all()
         self._reaper_stop.set()
 
@@ -1601,6 +1701,43 @@ class WarmPool:
                 self._cond.wait(timeout=min(remaining, threading.TIMEOUT_MAX))
             self._reap_exited_retiring_locked()
             self._reap_exited_standby_retiring_locked()
+            pending = self._collect_live_retiring_locked()
+
+        if pending and retry_budget > 0:
+            retry_deadline = time.monotonic() + retry_budget
+            delay = _REAP_POLL_INITIAL_S
+            while pending:
+                if time.monotonic() >= retry_deadline:
+                    break
+                for worker in pending:
+                    if _is_worker_exited(worker):
+                        continue
+                    try:
+                        worker.kill()
+                    except Exception:  # noqa: BLE001 — keep retrying remaining children
+                        logger.exception(
+                            "Retry kill failed for chat worker during shutdown"
+                        )
+                with self._cond:
+                    self._reap_exited_retiring_locked()
+                    self._reap_exited_standby_retiring_locked()
+                    pending = self._collect_live_retiring_locked()
+                    if not pending:
+                        break
+                    remaining = retry_deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._cond.wait(
+                        timeout=min(delay, remaining, threading.TIMEOUT_MAX)
+                    )
+                    self._reap_exited_retiring_locked()
+                    self._reap_exited_standby_retiring_locked()
+                    pending = self._collect_live_retiring_locked()
+                delay = min(delay * 2, _REAP_POLL_MAX_S)
+
+        with self._cond:
+            self._reap_exited_retiring_locked()
+            self._reap_exited_standby_retiring_locked()
             survivors = len(self._retiring_workers) + len(self._standby_retiring)
 
         if survivors:
@@ -1609,9 +1746,11 @@ class WarmPool:
                 "still tracked for retry",
                 survivors,
             )
+        return survivors
 
 
 _pool: WarmPool | None = None
+_draining_pools: list[WarmPool] = []
 _pool_lock = threading.Lock()
 
 
@@ -1625,13 +1764,35 @@ def get_pool() -> WarmPool:
         return _pool
 
 
-def shutdown_pool() -> None:
+def shutdown_pool(*, retry_timeout: float | None = None) -> int:
+    """Shut down the module-level pool and retry any previously surviving pools.
+
+    Retains pools with surviving children in ``_draining_pools`` so a follow-up
+    teardown attempt can still terminate them rather than dropping ownership.
+    Returns the total number of children still alive after the bounded retry
+    budget.
+    """
     global _pool
     with _pool_lock:
-        pool = _pool
-        _pool = None
-    if pool is not None:
-        pool.shutdown()
+        pools: list[WarmPool] = list(_draining_pools)
+        _draining_pools.clear()
+        if _pool is not None:
+            pools.append(_pool)
+            _pool = None
+
+    total_survivors = 0
+    still_draining: list[WarmPool] = []
+    for pool in pools:
+        survivors = pool.shutdown(retry_timeout=retry_timeout)
+        if survivors > 0:
+            total_survivors += survivors
+            still_draining.append(pool)
+
+    if still_draining:
+        with _pool_lock:
+            _draining_pools.extend(still_draining)
+
+    return total_survivors
 
 
 def refresh_chat_workers() -> None:

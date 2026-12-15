@@ -1510,3 +1510,330 @@ def test_shutdown_unblocks_stalled_startup_and_retains_surviving_child_for_retry
         proc.kill_error = None
         proc.alive = False
         pool.shutdown()
+
+
+def test_replace_and_acquire_lease_checks_deadline_before_both_reservation_branches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Slow termination past ``acquire_timeout`` must not reserve a replacement slot."""
+    _disable_background_spawn(monkeypatch)
+
+    class _SlowExitWorker(_StubWorker):
+        def __init__(self, serial: int, delay: float, **kw: Any) -> None:
+            super().__init__(serial=serial, **kw)
+            self._delay = delay
+
+        def kill(self) -> None:
+            self.kill_calls += 1
+            time.sleep(self._delay)
+            if not self._alive_after_kill:
+                self._alive = False
+
+    # 1) max_workers=1: exit confirmed after 0.15s (> 0.05s deadline) must NOT
+    #    reserve or spawn a replacement child.
+    slow_exited = _SlowExitWorker(serial=1, delay=0.15)
+    unspawned = _StubWorker(serial=2)
+    q1 = [slow_exited, unspawned]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q1.pop(0))
+
+    pool1 = WarmPool(max_workers=1, acquire_timeout=0.05)
+    old_lease = pool1.acquire_lease()
+    with pytest.raises(WorkerPoolExhaustedError):
+        pool1.replace_and_acquire_lease(old_lease)
+    assert slow_exited.is_alive() is False
+    assert unspawned in q1
+    assert pool1.active_count == 0
+
+    # 2) max_workers=2: unfinished termination past deadline must NOT reserve
+    #    the second open slot either, and must hand the live child to the reaper.
+    slow_alive = _SlowExitWorker(serial=10, delay=0.15, alive_after_kill=True)
+    unspawned2 = _StubWorker(serial=11)
+    q2 = [slow_alive, unspawned2]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q2.pop(0))
+
+    pool2 = WarmPool(max_workers=2, acquire_timeout=0.05)
+    try:
+        old_lease2 = pool2.acquire_lease()
+        with pytest.raises(WorkerPoolExhaustedError):
+            pool2.replace_and_acquire_lease(old_lease2)
+        assert slow_alive.is_alive() is True
+        assert unspawned2 in q2
+        assert pool2.active_count == 1  # Only live retiring orphan counted.
+
+        slow_alive._alive_after_kill = False
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and pool2.active_count != 0:
+            time.sleep(0.02)
+        assert slow_alive.is_alive() is False
+        assert pool2.active_count == 0
+    finally:
+        slow_alive._alive_after_kill = False
+        slow_alive._alive = False
+        pool2.shutdown()
+
+    # 3) Timely exit before deadline still transfers the slot exclusively.
+    fast_old = _SlowExitWorker(serial=20, delay=0.005)
+    fast_new = _StubWorker(serial=21)
+    q3 = [fast_old, fast_new]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q3.pop(0))
+
+    pool3 = WarmPool(max_workers=1, acquire_timeout=0.5)
+    lease3 = pool3.acquire_lease()
+    new_lease3 = pool3.replace_and_acquire_lease(lease3)
+    assert new_lease3.worker is fast_new
+    assert pool3.active_count == 1
+    pool3.return_alive(new_lease3)
+    assert pool3.active_count == 0
+
+
+def test_replace_and_acquire_lease_rolls_back_slot_and_standby_on_reaper_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If ``_ensure_reaper()`` fails after reserving a second slot, roll back cleanly."""
+    _disable_background_spawn(monkeypatch)
+
+    # 1) Standby position stays free: detached standby is restored and slot is freed.
+    live_orphan = _StubWorker(serial=1, alive_after_kill=True)
+    standby_w = _StubWorker(serial=2)
+    extra_w = _StubWorker(serial=3)
+    q1 = [live_orphan, standby_w, extra_w]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q1.pop(0))
+
+    pool1 = WarmPool(max_workers=2, acquire_timeout=0.0)
+    try:
+        orphan_lease = pool1.acquire_lease()
+        pool1._spawn_sync()
+        assert pool1._standby is standby_w
+
+        monkeypatch.setattr(
+            pool1,
+            "_ensure_reaper",
+            lambda: (_ for _ in ()).throw(RuntimeError("can't start reaper")),
+        )
+        with pytest.raises(RuntimeError, match="can't start reaper"):
+            pool1.replace_and_acquire_lease(orphan_lease)
+
+        # Reserved slot rolled back; only the still-alive orphan holds capacity.
+        assert pool1.active_count == 1
+        assert pool1._standby is standby_w
+        assert standby_w.is_alive() is True
+
+        # Slot 2 is usable immediately and reuses the restored standby.
+        lease2 = pool1.acquire_lease()
+        assert lease2.worker is standby_w
+        assert pool1.active_count == 2
+        pool1.return_alive(lease2)
+
+        # Once the orphan exits, both slots are free.
+        live_orphan._alive = False
+        assert pool1.active_count == 0
+    finally:
+        live_orphan._alive_after_kill = False
+        live_orphan._alive = False
+        pool1.shutdown()
+
+    # 2) Pool refreshed before reaper fails: stale detached standby is retired,
+    #    not restored into ``_standby``.
+    live_orphan2 = _StubWorker(serial=10, alive_after_kill=True)
+    stale_standby = _StubWorker(serial=11)
+    q2 = [live_orphan2, stale_standby]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q2.pop(0))
+
+    pool2 = WarmPool(max_workers=2, acquire_timeout=0.0)
+    try:
+        orphan_lease2 = pool2.acquire_lease()
+        pool2._spawn_sync()
+        assert pool2._standby is stale_standby
+
+        def refresh_then_fail_reaper() -> None:
+            pool2._standby_generation += 1
+            raise RuntimeError("reaper failed after refresh")
+
+        monkeypatch.setattr(pool2, "_ensure_reaper", refresh_then_fail_reaper)
+        with pytest.raises(RuntimeError, match="reaper failed after refresh"):
+            pool2.replace_and_acquire_lease(orphan_lease2)
+
+        assert pool2.active_count == 1
+        assert pool2._standby is None
+        assert stale_standby.kill_calls == 1
+        assert stale_standby.is_alive() is False
+    finally:
+        live_orphan2._alive_after_kill = False
+        live_orphan2._alive = False
+        pool2.shutdown()
+
+
+def test_return_alive_enforces_single_standby_budget_across_retiring_and_warming(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Returned workers must not become standby while a standby is retiring or warming."""
+    real_spawn_async = WarmPool._spawn_async
+    _disable_background_spawn(monkeypatch)
+
+    # 1) Retiring standby (e.g., after refresh()): repeated refreshes + requests
+    #    at max_workers=1 must never exceed 2 live subprocesses.
+    standby_a = _StubWorker(serial=1, alive_after_kill=True)
+    req_b = _StubWorker(serial=2)
+    req_c = _StubWorker(serial=3)
+    q = [standby_a, req_b, req_c]
+    spawned: list[_StubWorker] = []
+
+    def spawn_next() -> _StubWorker:
+        w = q.pop(0)
+        spawned.append(w)
+        return w
+
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", spawn_next)
+
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    try:
+        pool._spawn_sync()
+        assert pool._standby is standby_a
+        pool.refresh()  # standby_a moves to _standby_retiring and remains alive.
+        assert standby_a.is_alive() is True
+        assert pool._standby is None
+
+        lease_b = pool.acquire_lease()
+        assert lease_b.worker is req_b
+        assert sum(1 for w in spawned if w.is_alive()) == 2  # A + B only
+
+        # Returning B while A is still retiring must retire B, NOT seat B as standby.
+        pool.return_alive(lease_b)
+        assert pool._standby is None
+        assert req_b.kill_calls == 1
+        assert req_b.is_alive() is False
+        assert pool.active_count == 0
+
+        # Refreshing again + acquiring C still keeps <= 2 live subprocesses (A + C).
+        pool.refresh()
+        lease_c = pool.acquire_lease()
+        assert lease_c.worker is req_c
+        assert sum(1 for w in spawned if w.is_alive()) == 2  # A + C only
+
+        # Once retiring standby A exits, returning C preserves warm reuse.
+        standby_a._alive_after_kill = False
+        standby_a._alive = False
+        pool.return_alive(lease_c)
+        assert pool._standby is req_c
+        assert req_c.kill_calls == 0
+        reused = pool.acquire_lease()
+        assert reused.worker is req_c
+        pool.return_alive(reused)
+    finally:
+        standby_a._alive_after_kill = False
+        standby_a._alive = False
+        pool.shutdown()
+
+    # 2) Warming standby: returning a request worker while a standby is warming
+    #    retires the returned worker instead of seating a second standby.
+    warm_gate = threading.Event()
+    warm_started = threading.Event()
+
+    class _WarmingStandby(_StubWorker):
+        def drain_until_ready(self, timeout: float | None = None) -> bool:
+            warm_started.set()
+            return super().drain_until_ready(timeout=timeout)
+
+    warming_a = _WarmingStandby(serial=10, ready_gate=warm_gate)
+    req_d = _StubWorker(serial=11)
+    q2 = [warming_a, req_d]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q2.pop(0))
+
+    pool2 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    try:
+        monkeypatch.setattr(WarmPool, "_spawn_async", real_spawn_async)
+        pool2._spawn_async()
+        assert warm_started.wait(timeout=2.0)
+
+        lease_d = pool2.acquire_lease()
+        assert lease_d.worker is req_d
+        pool2.return_alive(lease_d)
+        assert pool2._standby is None
+        assert req_d.kill_calls == 1
+        assert req_d.is_alive() is False
+
+        warm_gate.set()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and pool2._standby is not warming_a:
+            time.sleep(0.01)
+        assert pool2._standby is warming_a
+    finally:
+        warm_gate.set()
+        pool2.shutdown()
+
+
+def test_shutdown_pool_retries_transient_and_retains_persistent_survivors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lifespan ``shutdown_pool()`` retries surviving children within a bounded budget."""
+    _disable_background_spawn(monkeypatch)
+    monkeypatch.setattr(worker_module, "_pool", None)
+    monkeypatch.setattr(worker_module, "_draining_pools", [])
+
+    class _TransientFailWorker(_StubWorker):
+        def __init__(self, serial: int, fail_times: int) -> None:
+            super().__init__(serial=serial)
+            self._fail_times = fail_times
+
+        def kill(self) -> None:
+            self.kill_calls += 1
+            if self._fail_times > 0:
+                self._fail_times -= 1
+                raise OSError("transient EPERM")
+            self._alive = False
+
+    # 1) Single shutdown_pool() call retries a transient kill failure and reaps it.
+    transient = _TransientFailWorker(serial=1, fail_times=1)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: transient)
+    pool1 = worker_module.get_pool()
+    pool1.acquire_lease()
+
+    start = time.monotonic()
+    survivors = worker_module.shutdown_pool()
+    elapsed = time.monotonic() - start
+    assert survivors == 0
+    assert elapsed < 1.0
+    assert transient.kill_calls == 2
+    assert transient.is_alive() is False
+    assert pool1.active_count == 0
+    assert worker_module._draining_pools == []
+
+    # 2) Persistent unkillable survivor stays tracked in _draining_pools so a
+    #    follow-up shutdown_pool() call still owns and terminates it, while
+    #    immediate completion path remains fast when children exit on pass 1.
+    stubborn = _StubWorker(
+        serial=2, kill_error=OSError("persistent EPERM"), alive_on_kill_error=True
+    )
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: stubborn)
+    pool2 = worker_module.get_pool()
+    pool2.acquire_lease()
+
+    try:
+        survivors2 = worker_module.shutdown_pool(retry_timeout=0.08)
+        assert survivors2 == 1
+        assert stubborn.kill_calls >= 2
+        assert stubborn.is_alive() is True
+        assert pool2 in worker_module._draining_pools
+        assert worker_module._pool is None
+
+        # Once the error clears, a retry shutdown_pool() reaps the survivor.
+        stubborn._kill_error = None
+        assert worker_module.shutdown_pool(retry_timeout=0.08) == 0
+        assert stubborn.is_alive() is False
+        assert pool2.active_count == 0
+        assert worker_module._draining_pools == []
+    finally:
+        stubborn._kill_error = None
+        stubborn._alive = False
+        worker_module.shutdown_pool(retry_timeout=0.0)
+
+    # 3) Immediate completion path when child exits on pass 1.
+    clean = _StubWorker(serial=3)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: clean)
+    pool3 = worker_module.get_pool()
+    pool3.acquire_lease()
+    t0 = time.monotonic()
+    assert worker_module.shutdown_pool() == 0
+    assert time.monotonic() - t0 < 0.1
+    assert clean.kill_calls == 1
+    assert clean.is_alive() is False
