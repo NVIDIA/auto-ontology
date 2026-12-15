@@ -123,6 +123,8 @@ export type SchemaEditCardProps = {
 	disabled: boolean;
 	/** Told when a new tag starts or finishes being created, so Save can wait for it. */
 	onCreatingTag?: (creating: boolean) => void;
+	/** A tag finished being created: append it to the schema's current draft. */
+	onTagCreated: (tag: TagChip) => void;
 	/** The current edit session, so a tag created for one that has ended is not staged. */
 	getSession: () => number;
 };

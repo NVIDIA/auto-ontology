@@ -79,6 +79,7 @@ const SchemaTagsEditor = ({
 	onChange,
 	disabled,
 	onCreating,
+	onCreated,
 	getSession,
 }: {
 	tags: TagChip[];
@@ -86,6 +87,8 @@ const SchemaTagsEditor = ({
 	disabled: boolean;
 	/** Told when a new tag starts or finishes being created, so Save can wait for it. */
 	onCreating?: (creating: boolean) => void;
+	/** Appends a freshly created tag to the parent's current draft (never a stale copy). */
+	onCreated: (tag: TagChip) => void;
 	/** The current edit session, to tell a tag created for one that has since ended. */
 	getSession: () => number;
 }) => {
@@ -112,7 +115,7 @@ const SchemaTagsEditor = ({
 			if (tag == null) return { error: 'Failed to create the tag.' };
 			const chip = { id: tag.id, name: tag.name, created: tag.created };
 			await addTagToVocabulary(queryClient, chip);
-			if (getSession() === session) apply([...latest.current, chip]);
+			if (getSession() === session) onCreated(chip);
 			return {};
 		} finally {
 			onCreating?.(false);
@@ -180,6 +183,7 @@ const SchemaEditCard = ({
 	onChange,
 	disabled,
 	onCreatingTag,
+	onTagCreated,
 	getSession,
 }: SchemaEditCardProps) => {
 	const ownerId = draft.owner_id !== undefined ? draft.owner_id : schema.owner_id;
@@ -206,6 +210,7 @@ const SchemaEditCard = ({
 								onChange={(next) => onChange({ tags: next })}
 								disabled={disabled}
 								onCreating={onCreatingTag}
+								onCreated={onTagCreated}
 								getSession={getSession}
 							/>
 						}
@@ -536,6 +541,21 @@ export const DatabaseSchemas = ({
 											setCreatingTags((count) =>
 												Math.max(0, count + (creating ? 1 : -1)),
 											)
+										}
+										onTagCreated={(tag) =>
+											setDrafts((current) => {
+												const tags =
+													current[schema.id]?.tags ?? schema.tags ?? [];
+												if (tags.some((item) => item.id === tag.id))
+													return current;
+												return {
+													...current,
+													[schema.id]: {
+														...current[schema.id],
+														tags: [...tags, tag],
+													},
+												};
+											})
 										}
 										onChange={(patch) =>
 											setDrafts((current) => ({
