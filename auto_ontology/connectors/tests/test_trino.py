@@ -280,6 +280,54 @@ def test_execute_returns_a_frame_with_the_result_columns() -> None:
     assert frame["n"].tolist() == [1, 2]
 
 
+@pytest.mark.parametrize(
+    ("type_code", "value"),
+    [
+        ("bigint", 2**53 + 1),
+        ("integer", 2**31 - 1),
+        ("smallint", 32767),
+        ("tinyint", 127),
+    ],
+)
+def test_an_integer_column_with_a_null_keeps_exact_values(
+    type_code: str, value: int
+) -> None:
+    """pandas would read the column as float64, rounding ids above 2**53."""
+    database = _database()
+    fake = _wire(database)
+    fake.description = [("id", type_code)]
+    fake.rows = [[value], [None]]
+
+    frame = database.execute('SELECT "id" FROM "t"')
+
+    assert frame["id"].tolist() == [value, None]
+    assert type(frame["id"].iloc[0]) is int
+
+
+def test_a_double_column_with_a_null_stays_float() -> None:
+    database = _database()
+    fake = _wire(database)
+    fake.description = [("ratio", "double")]
+    fake.rows = [[0.5], [None]]
+
+    assert database.execute('SELECT "ratio" FROM "t"')["ratio"].dtype == "float64"
+
+
+def test_duplicate_integer_columns_with_nulls_are_each_kept_exact() -> None:
+    big = 2**53 + 1
+    database = _database()
+    fake = _wire(database)
+    fake.description = [("id", "bigint"), ("id", "bigint"), ("id", "double")]
+    fake.rows = [[big, None, 0.5], [None, big, None]]
+
+    frame = database.execute('SELECT a.id, b.id, c.id FROM "a", "b", "c"')
+
+    assert list(frame.columns) == ["id", "id", "id"]
+    assert frame.iloc[:, 0].tolist() == [big, None]
+    assert frame.iloc[:, 1].tolist() == [None, big]
+    assert frame.dtypes.iloc[2] == "float64"
+
+
 def test_a_statement_with_no_result_set_yields_an_empty_frame() -> None:
     database = _database()
     fake = _wire(database)

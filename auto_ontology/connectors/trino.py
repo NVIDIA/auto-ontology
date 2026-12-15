@@ -196,6 +196,9 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     }
 
 
+_INTEGER_TYPES = frozenset({"tinyint", "smallint", "integer", "bigint"})
+
+
 def _run(cursor: Any, sql: str, parameters: Optional[list]) -> pd.DataFrame:
     """Execute *sql* on *cursor* and collect the result as a DataFrame."""
     if parameters:
@@ -203,10 +206,19 @@ def _run(cursor: Any, sql: str, parameters: Optional[list]) -> pd.DataFrame:
     else:
         cursor.execute(sql)
     rows = cursor.fetchall()
-    if cursor.description is None:
+    description = cursor.description
+    if description is None:
         return pd.DataFrame()
-    columns = [str(desc[0]) for desc in cursor.description]
-    return pd.DataFrame(rows, columns=columns)
+    columns = [str(desc[0]) for desc in description]
+    frame = pd.DataFrame(rows, columns=columns)
+    dtypes = frame.dtypes
+    # pandas turns an integer column that holds a NULL into float64, which
+    # rounds ids above 2**53 and shows the NULL as NaN.
+    for position, desc in enumerate(description):
+        if desc[1] in _INTEGER_TYPES and dtypes.iloc[position] == "float64":
+            values = [row[position] for row in rows]
+            frame.isetitem(position, pd.Series(values, dtype=object))
+    return frame
 
 
 class TrinoDatabase(SQLDatabase):
