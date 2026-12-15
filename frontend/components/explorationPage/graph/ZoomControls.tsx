@@ -81,7 +81,12 @@ export const ZoomControls = ({ controller }: ZoomControlsProps) => {
 					aria-label="Reset View to Initial Position"
 					className={`${panelClass} w-10 border border-transparent transition-colors hover:border-action-selected hover:bg-action-light-hover hover:text-action-text`}
 				>
-					<Icon name={IconName.MaximizeView} className="h-6 w-6" aria-hidden />
+					{/* Zoomed out there is more to take in, so the icon says "maximize"; zoomed in, "minimize". */}
+					<Icon
+						name={zoom < 1 ? IconName.MaximizeView : IconName.MinimizeView}
+						className="h-6 w-6"
+						aria-hidden
+					/>
 				</button>
 			</Hint>
 		</div>

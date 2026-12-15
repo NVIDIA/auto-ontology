@@ -4,6 +4,7 @@
 
 'use client';
 
+import { HighlightedSql } from '@/common/HighlightedSql';
 import { useState, type ReactNode } from 'react';
 import NextLink from 'next/link';
 
@@ -69,6 +70,8 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 		<Modal
 			open={link != null}
 			onClose={onClose}
+			dismissible
+			ariaLabel="Connection query"
 			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
 		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
@@ -134,8 +137,10 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 							/>
 						}
 					>
-						<pre className="rounded-lg bg-surface-code p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
-							<code>{sql}</code>
+						<pre className="rounded-lg bg-surface-code p-3 text-sm whitespace-pre-wrap wrap-anywhere text-action-text">
+							<code>
+								<HighlightedSql code={sql} />
+							</code>
 						</pre>
 					</Section>
 				)}

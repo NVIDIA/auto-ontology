@@ -4,6 +4,7 @@
 
 'use client';
 
+import { HighlightedSql } from '@/common/HighlightedSql';
 import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 
@@ -299,8 +300,10 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 											text={query.sql}
 										/>
 									</div>
-									<pre className="mt-2 rounded-lg bg-surface-code p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
-										<code>{query.sql}</code>
+									<pre className="mt-2 rounded-lg bg-surface-code p-3 text-sm whitespace-pre-wrap wrap-anywhere text-action-text">
+										<code>
+											<HighlightedSql code={query.sql} />
+										</code>
 									</pre>
 								</li>
 							);

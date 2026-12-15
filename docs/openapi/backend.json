@@ -1123,10 +1123,71 @@
         "title": "ConversationUploadConflict",
         "type": "object"
       },
+      "CountFilter": {
+        "description": "A numeric comparison against a count.\n\n``value_to`` is the upper bound of ``between`` and is required for it;\nthe other operators ignore it.",
+        "properties": {
+          "op": {
+            "enum": [
+              "gt",
+              "gte",
+              "lt",
+              "lte",
+              "eq",
+              "between"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "integer"
+          },
+          "value_to": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value To"
+          }
+        },
+        "required": [
+          "op",
+          "value"
+        ],
+        "title": "CountFilter",
+        "type": "object"
+      },
       "CustomAnalysis": {
         "additionalProperties": true,
         "description": "A verified SQL example, joined with the text of its ``Sql`` node.",
         "properties": {
+          "created": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
           "description": {
             "anyOf": [
               {
@@ -1142,6 +1203,29 @@
             "title": "Id",
             "type": "string"
           },
+          "modified": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified"
+          },
+          "modified_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified By"
+          },
           "name": {
             "anyOf": [
               {
@@ -1152,6 +1236,17 @@
               }
             ],
             "title": "Name"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "sql": {
             "anyOf": [
@@ -2419,8 +2514,53 @@
         "type": "object"
       },
       "GlobalSearchFilters": {
-        "description": "What a query is matched against, and which kinds of object it may hit.\n\nTwo flags widen the match beyond an object's name: ``description`` adds\nits description and ``synonyms`` adds a Term's aliases.\n\nTheir defaults differ, which is deliberate rather than an oversight.\n``description`` is off because matching prose is the narrower, more\nsurprising behaviour to opt into. ``synonyms`` is on because alias\nmatching is what this endpoint did for its whole life before the flag\nexisted, and defaulting it off would quietly take Terms away from every\ncaller that does not send the flag.\n\n``objects``, ``tags`` and ``data`` all narrow rather than widen, and\n``None`` for any of them means no narrowing -- an empty list would\notherwise have to mean \"nothing\", which is not a search anyone asks for.\n\n``tags`` holds tag ids, and may hold ``UNTAGGED_FILTER_VALUE`` beside them\nfor the objects carrying no tag at all. Any one of the entries is enough\nfor a hit, so ticking two tags widens the selection within the narrowing.\nOnly five kinds can carry a tag, so a search narrowed to a tag returns no\nDatabase, Schema or analysis -- they come back only when the untagged\nsentinel is present, since a kind that cannot be tagged is untagged.\n\n``data`` holds database ids and schema ids together, and narrows to what\nlives under them: a row matches if its own schema, or that schema's\ndatabase, is among them. Only Table, View and Column live anywhere, so\nthis one narrows the result to those three outright -- a Term picked out\nby an alias is dropped along with the rest.",
+        "description": "What a query is matched against, and which kinds of object it may hit.\n\nThree flags widen the match beyond an object's name: ``description`` adds\nits description, ``synonyms`` adds a Term's aliases, and ``tag_names`` adds\nthe names of the tags on an object.\n\nTag-name matching is opt-in, independently of Term aliases.\n``description`` is off because matching prose is the narrower, more\nsurprising behaviour to opt into. ``synonyms`` is on because alias\nmatching is what this endpoint did for its whole life before the flag\nexisted, and defaulting it off would quietly take Terms away from every\ncaller that does not send the flag.\n\n``objects``, ``tags`` and ``data`` all narrow rather than widen, and\n``None`` for any of them means no narrowing -- an empty list would\notherwise have to mean \"nothing\", which is not a search anyone asks for.\n\n``tags`` holds tag ids, and may hold ``UNTAGGED_FILTER_VALUE`` beside them\nfor the objects carrying no tag at all. Any one of the entries is enough\nfor a hit, so ticking two tags widens the selection within the narrowing.\nOnly six kinds can carry a tag, so a search narrowed to a tag returns no\nDatabase or analysis -- they come back only when the untagged\nsentinel is present, since a kind that cannot be tagged is untagged.\n\n``data`` holds database ids and schema ids together, and narrows to what\nlives under them: a row matches if its own schema, or that schema's\ndatabase, is among them. Only Table, View and Column live anywhere, so\nthis one narrows the result to those three outright -- a Term picked out\nby an alias is dropped along with the rest.\n\nThe rest narrow by an attribute of the object and are all optional. Each\nreaches only the kinds that have the attribute, and a kind that does not\nis dropped while the filter is set -- a Tag has no owner, so ``owners``\nreturns no Tag:\n\n``owners`` holds owner ids (a user or a group), and may hold the\n``(blanks)`` sentinel for objects with no owner or a deleted owner; it\nmatches the object's owner, except that columns use their table's owner\nand both kinds of attribute use their term's owner. ``modified`` is\n``never`` or the current ``today`` / ``week`` /\n``month`` / ``year`` and reaches Terms, attributes, analyses and Tags.\nAn unedited Tag counts as ``never``. ``documentation`` is ``documented``\nor ``undocumented``, judged on\nthe description. ``zones`` holds zone ids and may hold the ``(blanks)``\nsentinel for \"in no zone\"; it reaches Database, Schema, Table, View and\nColumn, which sit in zones directly or through what they live under.\n\n``queries_count`` counts the stored SQL statements linked to a Table,\nView, Column, SQL attribute or analysis; ``columns_count`` the columns of\na Table or View; ``attributes_count`` the visible attributes of a Term\n(SQL attributes need a stored statement). Each is a\ncomparison (``op`` against ``value``, and ``value_to`` for ``between``).\n``data_types`` is a family of a Column's SQL type. ``certification``\nreaches Terms (which can be partially certified) and attributes, where\n``error`` is a review found incompatible. ``conflicted`` keeps the SQL\nattributes holding more than one SQL snippet.",
         "properties": {
+          "attributes_count": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CountFilter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "certification": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "certified",
+                    "partial",
+                    "pending",
+                    "error"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Certification"
+          },
+          "columns_count": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CountFilter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "conflicted": {
+            "default": false,
+            "title": "Conflicted",
+            "type": "boolean"
+          },
           "data": {
             "anyOf": [
               {
@@ -2435,10 +2575,65 @@
             ],
             "title": "Data"
           },
+          "data_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "text",
+                    "integer",
+                    "decimal",
+                    "datetime",
+                    "boolean",
+                    "unrecognized"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Types"
+          },
           "description": {
             "default": false,
             "title": "Description",
             "type": "boolean"
+          },
+          "documentation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "documented",
+                  "undocumented"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documentation"
+          },
+          "modified": {
+            "anyOf": [
+              {
+                "enum": [
+                  "never",
+                  "today",
+                  "week",
+                  "month",
+                  "year"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified"
           },
           "objects": {
             "anyOf": [
@@ -2454,9 +2649,38 @@
             ],
             "title": "Objects"
           },
+          "owners": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owners"
+          },
+          "queries_count": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CountFilter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "synonyms": {
             "default": true,
             "title": "Synonyms",
+            "type": "boolean"
+          },
+          "tag_names": {
+            "default": false,
+            "title": "Tag Names",
             "type": "boolean"
           },
           "tags": {
@@ -2472,6 +2696,20 @@
               }
             ],
             "title": "Tags"
+          },
+          "zones": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zones"
           }
         },
         "title": "GlobalSearchFilters",
@@ -2487,6 +2725,24 @@
             },
             "title": "Breadcrumbs",
             "type": "array"
+          },
+          "certification_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "certified",
+                  "partial",
+                  "pending",
+                  "error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Effective certification, using the same states as the search filter. Only terms can be partial; only an incompatible attribute review is an error.",
+            "title": "Certification Status"
           },
           "certified": {
             "anyOf": [
@@ -2517,6 +2773,17 @@
             "title": "Id",
             "type": "string"
           },
+          "modified": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified"
+          },
           "name": {
             "anyOf": [
               {
@@ -2527,6 +2794,17 @@
               }
             ],
             "title": "Name"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "parent_id": {
             "anyOf": [
@@ -2556,6 +2834,13 @@
               }
             ],
             "title": "Table Type"
+          },
+          "tags": {
+            "items": {
+              "$ref": "#/components/schemas/GlobalSearchTag"
+            },
+            "title": "Tags",
+            "type": "array"
           },
           "type": {
             "title": "Type",
@@ -2589,6 +2874,26 @@
           "search_term"
         ],
         "title": "GlobalSearchRequest",
+        "type": "object"
+      },
+      "GlobalSearchTag": {
+        "additionalProperties": true,
+        "description": "A tag on a hit, for the chips on its card.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "GlobalSearchTag",
         "type": "object"
       },
       "GraphLink": {
@@ -3645,6 +3950,29 @@
         "additionalProperties": true,
         "description": "A verified PQL few-shot. The PQL text is a property, not a child node.",
         "properties": {
+          "created": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
           "description": {
             "anyOf": [
               {
@@ -3660,6 +3988,29 @@
             "title": "Id",
             "type": "string"
           },
+          "modified": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified"
+          },
+          "modified_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified By"
+          },
           "name": {
             "anyOf": [
               {
@@ -3670,6 +4021,17 @@
               }
             ],
             "title": "Name"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
           },
           "pql": {
             "anyOf": [
@@ -3811,7 +4173,7 @@
         "type": "object"
       },
       "RuleCreate": {
-        "description": "A rule as the create dialog sends it.\n\n``search_term``, ``text_match_option`` and ``filters`` are the\n``/search/global-search`` request being saved, spelled the way that route\ntakes it.\n\n``filters.objects`` is the search's tab rather than a switch anybody set:\nthe dialog opens over a result list, and saving from *Tables* means the rule\nlabels tables. Omitted for the *All* tab, and stored omitted -- see\n:func:`create_rule` -- because \"no kind was picked\" and \"the kinds picked\nwere none\" are not the same rule.",
+        "description": "A rule as the create dialog sends it.\n\n``search_term``, ``text_match_option`` and ``filters`` are the\n``/search/global-search`` request being saved, spelled the way that route\ntakes it.\n\n``filters.objects`` is the search's tab rather than a switch anybody set:\nthe dialog opens over a result list, and saving from *Tables* means the rule\nlabels tables. Omitted for the *All* tab, and stored omitted -- see\n:func:`create_rule` -- because \"no kind was picked\" and \"the kinds picked\nwere none\" are not the same rule.\n\nWith ``filters.tag_names`` on, the search text only matches names of tags\nnot applied by a rule. This prevents rules keeping each other's labels\nalive after the original match disappears. Explicit ``filters.tags``\nstill matches tag IDs regardless of who applied them.",
         "properties": {
           "filters": {
             "$ref": "#/components/schemas/GlobalSearchFilters"
@@ -3968,6 +4330,13 @@
               }
             ],
             "title": "Tables Count"
+          },
+          "tags": {
+            "items": {
+              "$ref": "#/components/schemas/TagChip"
+            },
+            "title": "Tags",
+            "type": "array"
           }
         },
         "required": [
@@ -5619,7 +5988,7 @@
       },
       "TagItem": {
         "additionalProperties": true,
-        "description": "One object carrying a tag, whichever of the five kinds it is.\n\n``type`` is what tells them apart, as :class:`TagTargetType` spells the five.\n\n``path`` says where the object sits \u2014 ``database.schema`` for a Table,\n``database.schema.table`` for a Column, and the owning Term for either kind\nof attribute, which are properties of one in the same sense and so are\ndescribed the same way. Null only for a Term, which is a glossary entry\nrather than a catalog object and sits under nothing.\n\n``tagged_by`` and ``rule`` are where the label came from, for the page's\n\"Tagged By\" column: the account that applied it by hand, or the rule that\nmatched. At most one is set \u2014 a label has one source \u2014 and both null is an\nanswer rather than a gap: it is what an attach carrying no identity records,\nso the page reads it as \"Auto Generated\", the deployment having labelled\nthis itself. A row written before either column existed reads the same way,\nsince a label nobody claimed is a label nobody claimed.\n\n``tagged_by`` is an opaque Better Auth user id, resolved to a name by the\ngateway for the reason :class:`Tag`'s authors are: the accounts live in a\nschema this service does not own. An id that resolves to nothing reads as\n\"Auto Generated\" as well \u2014 these are not foreign keys, so an account can be\ndeleted and leave the label behind, and the column names a person or a rule\nor neither rather than spelling out which kind of nobody this is.\n\nThe four id fields are the same relationships as ids, which is what a link\nto the object's own page is built from: a Table and a Column are addressed\nby their whole catalog chain, an attribute by the Term whose page lists it,\nand a Term by its own id alone. Each kind fills only the ones it has.",
+        "description": "One object carrying a tag, whichever of the six kinds it is.\n\n``type`` is what tells them apart, as :class:`TagTargetType` spells the six.\n\n``path`` says where the object sits \u2014 ``database.schema`` for a Table,\n``database.schema.table`` for a Column, and the owning Term for either kind\nof attribute, which are properties of one in the same sense and so are\ndescribed the same way. Null only for a Term, which is a glossary entry\nrather than a catalog object and sits under nothing.\n\n``tagged_by`` and ``rule`` are where the label came from, for the page's\n\"Tagged By\" column: the account that applied it by hand, or the rule that\nmatched. At most one is set \u2014 a label has one source \u2014 and both null is an\nanswer rather than a gap: it is what an attach carrying no identity records,\nso the page reads it as \"Auto Generated\", the deployment having labelled\nthis itself. A row written before either column existed reads the same way,\nsince a label nobody claimed is a label nobody claimed.\n\n``tagged_by`` is an opaque Better Auth user id, resolved to a name by the\ngateway for the reason :class:`Tag`'s authors are: the accounts live in a\nschema this service does not own. An id that resolves to nothing reads as\n\"Auto Generated\" as well \u2014 these are not foreign keys, so an account can be\ndeleted and leave the label behind, and the column names a person or a rule\nor neither rather than spelling out which kind of nobody this is.\n\nThe four id fields are the same relationships as ids, which is what a link\nto the object's own page is built from: a Table and a Column are addressed\nby their whole catalog chain, an attribute by the Term whose page lists it,\nand a Term by its own id alone. Each kind fills only the ones it has.",
         "properties": {
           "database_id": {
             "anyOf": [
@@ -5762,9 +6131,10 @@
         "type": "object"
       },
       "TagTargetType": {
-        "description": "Which of the five things a tag points at.\n\nUsed on both sides of tagging: it is the ``type`` of a :class:`TagItem` a\ntag's page reads, and the ``type`` the attach and detach routes validate\nagainst \u2014 which is what makes an unknown kind a 422 from FastAPI's own\nvalidation, listing the five it does accept.\n\nThe five strings are also the keys ``auto_ontology.dal.tags`` resolves to a\n``tag_target`` column, and they are spelled out here rather than imported\nfrom it: this module is the shape of the API, and pulling a five-string\nvocabulary out of the DAL made every importer of it load SQLAlchemy and the\nwhole table metadata too. ``auto_ontology/server/tests/test_tag_target_type.py`` is\nwhat keeps the two spellings identical, since a kind the DAL has no column\nfor would answer 500 rather than the 422 this enum exists to produce.",
+        "description": "Which of the six things a tag points at.\n\nUsed on both sides of tagging: it is the ``type`` of a :class:`TagItem` a\ntag's page reads, and the ``type`` the attach and detach routes validate\nagainst \u2014 which is what makes an unknown kind a 422 from FastAPI's own\nvalidation, listing the six it does accept.\n\nThe six strings are also the keys ``auto_ontology.dal.tags`` resolves to a\n``tag_target`` column, and they are spelled out here rather than imported\nfrom it: this module is the shape of the API, and pulling a six-string\nvocabulary out of the DAL made every importer of it load SQLAlchemy and the\nwhole table metadata too. ``auto_ontology/server/tests/test_tag_target_type.py`` is\nwhat keeps the two spellings identical, since a kind the DAL has no column\nfor would answer 500 rather than the 422 this enum exists to produce.",
         "enum": [
           "term",
+          "schema",
           "table",
           "column",
           "column_attribute",
@@ -7677,7 +8047,7 @@
     },
     "/api/custom-analyses": {
       "get": {
-        "description": "CustomAnalysis nodes joined with their HAS_SQL neighbour.\n\n*query*, when given, keeps the analyses whose name contains it\n(case-insensitive).\n\nAnalyses come back ordered by name, and *skip*/*limit* select one page of\nthat order; ``total`` counts every match, so a caller knows when to stop\nasking. Omitting *limit* returns every matching analysis.",
+        "description": "CustomAnalysis nodes joined with their HAS_SQL neighbour.\n\n*query*, when given, keeps the analyses whose name contains it\n(case-insensitive).\n\n*filter_owner_ids* filters by owner and *filter_creator_ids* by original author.\nWhen both are supplied, both filters must match. Analyses come\nback ordered by *sort_by* (name by default, reversed with *descending*), and\n*skip*/*limit* select one page of that order; ``total`` counts every match, so a caller knows when to stop\nasking. Omitting *limit* returns every matching analysis.",
         "operationId": "list_custom_analyses_api_custom_analyses_get",
         "parameters": [
           {
@@ -7696,6 +8066,72 @@
               ],
               "description": "Case-insensitive substring filter on the analysis name.",
               "title": "Query"
+            }
+          },
+          {
+            "description": "What to order the analyses by; ``created_by`` orders by the creator's account name. Ties fall back to name, then id.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "name",
+              "description": "What to order the analyses by; ``created_by`` orders by the creator's account name. Ties fall back to name, then id.",
+              "enum": [
+                "name",
+                "created",
+                "modified",
+                "created_by"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reverse the order.",
+            "in": "query",
+            "name": "descending",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Reverse the order.",
+              "title": "Descending",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Comma-separated user or group ids: only analyses owned by any of them.",
+            "in": "query",
+            "name": "filter_owner_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user or group ids: only analyses owned by any of them.",
+              "title": "Filter Owner Ids"
+            }
+          },
+          {
+            "description": "Comma-separated user ids: only analyses created by any of them.",
+            "in": "query",
+            "name": "filter_creator_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user ids: only analyses created by any of them.",
+              "title": "Filter Creator Ids"
             }
           },
           {
@@ -9049,7 +9485,7 @@
     },
     "/api/pql-analyses": {
       "get": {
-        "description": "PqlAnalysis nodes ``{id, name, description, pql}``.\n\n*query*, ``skip`` and ``limit`` behave as they do on ``/custom-analyses``:\na name filter over a page of the name order, with ``total`` counting\nevery match rather than the rows on this page.",
+        "description": "PqlAnalysis nodes ``{id, name, description, pql}``.\n\n*query*, *sort_by*, *descending*, *filter_owner_ids*, *filter_creator_ids*,\n``skip`` and ``limit``\nbehave as they do on ``/custom-analyses``: a filter over a page of the\nchosen order, with ``total`` counting every match rather than the rows on\nthis page.",
         "operationId": "list_pql_analyses_api_pql_analyses_get",
         "parameters": [
           {
@@ -9068,6 +9504,72 @@
               ],
               "description": "Case-insensitive substring filter on the analysis name.",
               "title": "Query"
+            }
+          },
+          {
+            "description": "What to order the analyses by; ``created_by`` orders by the creator's account name. Ties fall back to name, then id.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "name",
+              "description": "What to order the analyses by; ``created_by`` orders by the creator's account name. Ties fall back to name, then id.",
+              "enum": [
+                "name",
+                "created",
+                "modified",
+                "created_by"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Reverse the order.",
+            "in": "query",
+            "name": "descending",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Reverse the order.",
+              "title": "Descending",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Comma-separated user or group ids: only analyses owned by any of them.",
+            "in": "query",
+            "name": "filter_owner_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user or group ids: only analyses owned by any of them.",
+              "title": "Filter Owner Ids"
+            }
+          },
+          {
+            "description": "Comma-separated user ids: only analyses created by any of them.",
+            "in": "query",
+            "name": "filter_creator_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated user ids: only analyses created by any of them.",
+              "title": "Filter Creator Ids"
             }
           },
           {
@@ -9597,7 +10099,7 @@
     },
     "/api/search/global-search": {
       "post": {
-        "description": "Fulltext global search across catalog and semantic nodes.\n\nRequires at least two characters after trimming. ``contains`` is the only\nmatch option. Results are capped at 200 and ranked so names that contain\nevery token sort first, then Terms an alias matched.\n\n``filters.synonyms`` turns that alias matching off, which drops the Terms\nreached only by one and empties the ``synonyms`` reported on every hit --\nwith it off, no alias caused a hit, so there is none to name.\n\n``filters.tags`` narrows to the objects carrying one of those tags, or --\nfor the untagged sentinel among them -- carrying none. Labels a rule\napplied count the same as labels applied by hand.\n\n``filters.data`` narrows to what lives under the given databases and\nschemas, which leaves Tables, Views and Columns and nothing else.",
+        "description": "Fulltext global search across catalog and semantic nodes.\n\nNeeds at least two characters after trimming, or none at all: an empty term\nmatches every object and is narrowed by the filters alone. ``contains`` is\nthe only match option. Relevance decides which rows make the 200-row cap (names that\ncontain every token first, then Terms an alias matched); the page itself\ncomes back A to Z by name.\n\n``filters.synonyms`` turns that alias matching off, which drops the Terms\nreached only by one and empties the ``synonyms`` reported on every hit --\nwith it off, no alias caused a hit, so there is none to name.\n\n``filters.tags`` narrows to the objects carrying one of those tags, or --\nfor the untagged sentinel among them -- carrying none. Labels a rule\napplied count the same as labels applied by hand.\n\n``filters.data`` narrows to what lives under the given databases and\nschemas, which leaves Tables, Views and Columns and nothing else.",
         "operationId": "post_global_search_api_search_global_search_post",
         "requestBody": {
           "content": {
@@ -10501,7 +11003,7 @@
     },
     "/api/tags/{tag_id}/targets": {
       "get": {
-        "description": "Return the objects this tag labels, as one page across the five kinds.\n\nOrdered by name, case-insensitively, with *skip*/*limit* selecting one\nwindow of that order; ``total`` counts everything the tag labels, so a\ncaller knows when to stop asking. Omitting *limit* returns every object,\nwhich is what a caller wanting the whole list in one answer asks for.\n\nEach row says where its label came from -- the account that applied it or\nthe rule that matched -- which is the \"Tagged By\" column on the tag's page.\n\n404 for an unknown tag rather than an empty page: the page reads this beside\n:func:`get_tag`, and a tag that is gone should say so once rather than draw\nas a tag with nothing tagged. An *existing* tag with nothing tagged is the\nopposite case and answers 200 with an empty ``data``, which the page renders\nas its empty state.",
+        "description": "Return the objects this tag labels, as one page across the six kinds.\n\nOrdered by name, case-insensitively, with *skip*/*limit* selecting one\nwindow of that order; ``total`` counts everything the tag labels, so a\ncaller knows when to stop asking. Omitting *limit* returns every object,\nwhich is what a caller wanting the whole list in one answer asks for.\n\nEach row says where its label came from -- the account that applied it or\nthe rule that matched -- which is the \"Tagged By\" column on the tag's page.\n\n404 for an unknown tag rather than an empty page: the page reads this beside\n:func:`get_tag`, and a tag that is gone should say so once rather than draw\nas a tag with nothing tagged. An *existing* tag with nothing tagged is the\nopposite case and answers 200 with an empty ``data``, which the page renders\nas its empty state.",
         "operationId": "list_tag_targets_api_tags__tag_id__targets_get",
         "parameters": [
           {

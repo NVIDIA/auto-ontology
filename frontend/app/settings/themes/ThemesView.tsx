@@ -177,7 +177,7 @@ const ThemeCard = ({
 			role="radio"
 			aria-checked={selected}
 			onClick={() => onSelect(id)}
-			className={`group flex h-[248px] w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-[20px] border border-[var(--color-menu-divider)] bg-surface-default text-left transition-shadow focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action ${
+			className={`group flex h-[248px] w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-[20px] border border-[var(--color-menu-divider)] bg-surface-default text-left shadow-backdrop transition-shadow focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action ${
 				selected ? '' : 'hover:shadow-menu'
 			}`}
 		>

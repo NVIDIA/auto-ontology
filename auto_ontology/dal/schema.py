@@ -1276,6 +1276,9 @@ custom_analysis = Table(
     Column("name", Text, nullable=False, unique=True),
     Column("description", Text, nullable=True),
     _imported_id(),
+    # Whoever created the analysis owns it; the page filters and sorts on these.
+    _owner_id(),
+    *_edited(),
 )
 
 # HAS_SQL: CustomAnalysis -> Sql.
@@ -1306,6 +1309,8 @@ pql_analysis = Table(
     Column("description", Text, nullable=True),
     Column("pql", Text, nullable=True),
     _imported_id(),
+    _owner_id(),
+    *_edited(),
 )
 
 # Declared in auto_ontology/semantic/constants.py and referenced by reset.py's
@@ -1483,16 +1488,16 @@ tag = Table(
     Index("uq_tag_name_lower", text("lower(TRIM(BOTH FROM name))"), unique=True),
 )
 
-# TAGGED is polymorphic: a tag can label a Term, a Table, a Column, a
+# TAGGED is polymorphic: a tag can label a Term, a Schema, a Table, a Column, a
 # ColumnAttribute or a SqlAttribute. Same nullable-FKs-and-a-CHECK shape as
 # `zone_target`, and for the same reason -- a (kind, id) pair can carry no
 # foreign key, so deleting a column would leave a row pointing at nothing and
 # the tag's page would list objects that no longer exist. Here the cascade
 # removes the label with the thing it labelled.
 #
-# Databases and Schemas are deliberately absent. A tag is applied to the objects
-# a query names, and the two container tiers already reach their contents
-# through `zone_target`, which is what scopes access.
+# A Schema is taggable, so a whole namespace can carry a label. Databases are
+# still absent: the top container tier already reaches its contents through
+# `zone_target`, which is what scopes access.
 tag_target = Table(
     "tag_target",
     METADATA,
@@ -1502,6 +1507,12 @@ tag_target = Table(
         "term_id",
         Text,
         ForeignKey(term.c.id, ondelete="CASCADE"),
+        nullable=True,
+    ),
+    Column(
+        "schema_id",
+        Text,
+        ForeignKey(catalog_schema.c.id, ondelete="CASCADE"),
         nullable=True,
     ),
     Column(
@@ -1578,8 +1589,8 @@ tag_target = Table(
         nullable=True,
     ),
     CheckConstraint(
-        "num_nonnulls(term_id, table_id, column_id, column_attribute_id, "
-        "sql_attribute_id) = 1",
+        "num_nonnulls(term_id, schema_id, table_id, column_id, "
+        "column_attribute_id, sql_attribute_id) = 1",
         name="exactly_one_target",
     ),
     # One row per (tag, object), as one constraint per target column rather than
@@ -1593,6 +1604,7 @@ tag_target = Table(
     # is needed. The reverse read, "the tags on this object", leads with the
     # target column instead and is served by the indexes declared below.
     UniqueConstraint("tag_id", "term_id", name="uq_tag_target_tag_id_term_id"),
+    UniqueConstraint("tag_id", "schema_id", name="uq_tag_target_tag_id_schema_id"),
     UniqueConstraint("tag_id", "table_id", name="uq_tag_target_tag_id_table_id"),
     UniqueConstraint("tag_id", "column_id", name="uq_tag_target_tag_id_column_id"),
     UniqueConstraint(
@@ -1867,6 +1879,7 @@ Index("ix_user_group__member_user_id", user_group__member.c.user_id)
 # "The tags on this object", which every detail page asks for its own kind. The
 # unique constraints on tag_target lead with `tag_id` and so cannot serve it.
 Index("ix_tag_target_term_id", tag_target.c.term_id)
+Index("ix_tag_target_schema_id", tag_target.c.schema_id)
 Index("ix_tag_target_table_id", tag_target.c.table_id)
 Index("ix_tag_target_column_id", tag_target.c.column_id)
 Index("ix_tag_target_column_attribute_id", tag_target.c.column_attribute_id)

@@ -167,7 +167,7 @@ def test_a_vector_write_that_fails_is_reported_rather_than_counted(
         is None
     )
     assert nodes.replaced and paths.replaced
-    assert not nodes.deleted and not paths.deleted
+    assert nodes.deleted and paths.deleted
 
 
 class _Claim:

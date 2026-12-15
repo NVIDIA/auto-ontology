@@ -21,7 +21,7 @@ export type NodeType =
 // mirrored here from the `--color-obj-*` tokens in `globals.css`.
 const SQL_OBJECT_ICON_COLOR = '#da4430'; // AO obj-project
 const TABLE_OBJECT_ICON_COLOR = '#f19f7a'; // AO obj-table
-const TERM_OBJECT_ICON_COLOR = '#47bac5'; // AO obj-term
+const TERM_OBJECT_ICON_COLOR = '#a7cb77'; // AO obj-term
 const COLUMN_ATTRIBUTE_OBJECT_ICON_COLOR = '#4c6bba'; // AO obj-visualization
 const CUSTOM_ANALYSIS_OBJECT_ICON_COLOR = '#bb3bdc'; // AO obj-analysis
 const SQL_ATTRIBUTE_OBJECT_ICON_COLOR = '#f3c65b'; // AO obj-metric
@@ -55,7 +55,7 @@ export const NODE_TYPE_ACCENT_COLOR: Record<NodeType, string> = {
  * `--color-obj-*` tokens in `globals.css`).
  */
 export const NODE_TYPE_ACCENT_COLOR_DARK: Record<NodeType, string> = {
-	term: '#5ec4dc', // AO obj-term
+	term: '#b6d48b', // AO obj-term
 	table: '#f4aa90', // AO obj-table
 	view: '#70c1d7', // System Tag "View" (dark)
 	materializedView: '#2da9d7', // Figma Exploration nodes: Materialized View
@@ -72,7 +72,7 @@ export const NODE_TYPE_ACCENT_COLOR_DARK: Record<NodeType, string> = {
  * Object Visual (`--color-objv-*`) value in light mode.
  */
 export const NODE_TYPE_TAG_TEXT_COLOR: Record<NodeType, string> = {
-	term: '#27737a',
+	term: '#58762d',
 	table: '#b94714',
 	view: '#377750',
 	materializedView: '#2da9d7',
@@ -86,7 +86,7 @@ export const NODE_TYPE_TAG_TEXT_COLOR: Record<NodeType, string> = {
 
 /** The same System Tag text/icon colours in dark mode (Tags - Dark). */
 export const NODE_TYPE_TAG_TEXT_COLOR_DARK: Record<NodeType, string> = {
-	term: '#5ec4dc',
+	term: '#b6d48b',
 	table: '#f4aa90',
 	view: '#70c1d7',
 	materializedView: '#2da9d7',
