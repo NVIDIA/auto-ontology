@@ -4155,7 +4155,7 @@
         "type": "object"
       },
       "RuleCreate": {
-        "description": "A rule as the create dialog sends it.\n\n``search_term``, ``text_match_option`` and ``filters`` are the\n``/search/global-search`` request being saved, spelled the way that route\ntakes it.\n\n``filters.objects`` is the search's tab rather than a switch anybody set:\nthe dialog opens over a result list, and saving from *Tables* means the rule\nlabels tables. Omitted for the *All* tab, and stored omitted -- see\n:func:`create_rule` -- because \"no kind was picked\" and \"the kinds picked\nwere none\" are not the same rule.",
+        "description": "A rule as the create dialog sends it.\n\n``search_term``, ``text_match_option`` and ``filters`` are the\n``/search/global-search`` request being saved, spelled the way that route\ntakes it.\n\n``filters.objects`` is the search's tab rather than a switch anybody set:\nthe dialog opens over a result list, and saving from *Tables* means the rule\nlabels tables. Omitted for the *All* tab, and stored omitted -- see\n:func:`create_rule` -- because \"no kind was picked\" and \"the kinds picked\nwere none\" are not the same rule.\n\nWith ``filters.tag_names`` on, the search text only matches names of tags\nnot applied by a rule. This prevents rules keeping each other's labels\nalive after the original match disappears. Explicit ``filters.tags``\nstill matches tag IDs regardless of who applied them.",
         "properties": {
           "filters": {
             "$ref": "#/components/schemas/GlobalSearchFilters"

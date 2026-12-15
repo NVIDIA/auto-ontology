@@ -333,6 +333,7 @@ def global_search(
     include_description: bool,
     include_synonyms: bool,
     include_tag_names: bool = False,
+    exclude_rule_tag_names: bool = False,
     tags: list[str] | None = None,
     data: list[str] | None = None,
     narrowing: Mapping[str, Any] | None = None,
@@ -356,6 +357,7 @@ def global_search(
         prepared.types,
         include_description=include_description,
         include_tag_names=include_tag_names,
+        exclude_rule_tag_names=exclude_rule_tag_names,
         synonym_tokens=synonym_tokens,
         tag_ids=prepared.tag_ids,
         include_untagged=prepared.include_untagged,
@@ -379,10 +381,10 @@ def match_selects(
     include_description: bool,
     include_synonyms: bool,
     include_tag_names: bool = False,
+    exclude_rule_tag_names: bool = False,
     tags: list[str] | None = None,
     data: list[str] | None = None,
     narrowing: Mapping[str, Any] | None = None,
-    ignore_tag_name_rule_id: str | None = None,
 ) -> dict[str, Select]:
     """The same match as :func:`global_search`, uncapped, as unexecuted
     statements — one ``SELECT id`` per object type.
@@ -390,9 +392,8 @@ def match_selects(
     The path a rule replays on ingest. It goes through :func:`_prepare_search`
     like the other two, which is the whole point of it being here rather than
     a direct call into the DAL: what counts as a match -- the tokens, the
-    object types, whether aliases are consulted -- is decided once, so a rule
-    cannot come to label something the dialog that created it would not have
-    shown.
+    object types, whether aliases are consulted -- is decided once. Both rule
+    paths exclude rule-applied tags from text matching.
 
     What it does *not* share with :func:`global_search` is the cap. That is
     deliberate and is the difference between the two callers: a person is shown
@@ -437,12 +438,12 @@ def match_selects(
         prepared.types,
         include_description=include_description,
         include_tag_names=include_tag_names,
+        exclude_rule_tag_names=exclude_rule_tag_names,
         synonym_tokens=prepared.synonym_tokens,
         tag_ids=prepared.tag_ids,
         include_untagged=prepared.include_untagged,
         data_ids=prepared.data_ids,
         narrow=prepared.narrow,
-        ignore_tag_name_rule_id=ignore_tag_name_rule_id,
     )
 
 

@@ -363,7 +363,7 @@ def _match_where(
     *,
     include_description: bool,
     include_tag_names: bool = False,
-    ignore_tag_name_rule_id: str | None = None,
+    exclude_rule_tag_names: bool = False,
 ) -> ColumnElement[bool]:
     """Everything the query text is matched against, for one label.
 
@@ -386,7 +386,12 @@ def _match_where(
     match = _text_match(SEARCH_TABLES[label], tokens, described)
     if include_tag_names and tokens and label in _TAG_TARGET_COLUMNS:
         # An object is also found by the name of a tag it carries, the way a Term is by an alias.
-        return or_(match, _tag_name_match(label, tokens, ignore_tag_name_rule_id))
+        return or_(
+            match,
+            _tag_name_match(
+                label, tokens, exclude_rule_tag_names=exclude_rule_tag_names
+            ),
+        )
     return match
 
 
@@ -447,7 +452,7 @@ def _tagged_exists(label: str, tag_ids: list[str] | None):
 
 
 def _tag_name_match(
-    label: str, tokens: list[str], ignore_rule_id: str | None = None
+    label: str, tokens: list[str], *, exclude_rule_tag_names: bool
 ) -> ColumnElement[bool]:
     """EXISTS a tag on this entity whose name contains every token.
 
@@ -467,12 +472,10 @@ def _tag_name_match(
         )
         .correlate(table)
     )
-    if ignore_rule_id is not None:
-        # A rule must not keep matching an object just because it labelled it.
-        # IS DISTINCT FROM keeps hand-applied labels, whose rule_id is NULL.
-        statement = statement.where(
-            s.tag_target.c.rule_id.is_distinct_from(ignore_rule_id)
-        )
+    if exclude_rule_tag_names:
+        # Rules must not match each other's output: two rules could otherwise
+        # keep both labels alive after the original match disappeared.
+        statement = statement.where(s.tag_target.c.rule_id.is_(None))
     return statement.exists()
 
 
@@ -714,6 +717,7 @@ def _synonym_term_select(
     tokens: list[str],
     include_description: bool,
     include_tag_names: bool = False,
+    exclude_rule_tag_names: bool = False,
     tag_ids: list[str],
     include_untagged: bool,
     data_ids: list[str],
@@ -765,6 +769,7 @@ def _synonym_term_select(
                     tokens,
                     include_description=include_description,
                     include_tag_names=include_tag_names,
+                    exclude_rule_tag_names=exclude_rule_tag_names,
                 ),
                 False,
             )
@@ -783,7 +788,7 @@ def _table_where(
     *,
     include_description: bool,
     include_tag_names: bool = False,
-    ignore_tag_name_rule_id: str | None = None,
+    exclude_rule_tag_names: bool = False,
 ) -> ColumnElement[bool]:
     """The ``catalog_table`` filter, which serves two tabs from one table."""
     wants_table = Labels.TABLE in object_types
@@ -793,7 +798,7 @@ def _table_where(
         tokens,
         include_description=include_description,
         include_tag_names=include_tag_names,
-        ignore_tag_name_rule_id=ignore_tag_name_rule_id,
+        exclude_rule_tag_names=exclude_rule_tag_names,
     )
     if wants_table and wants_view:
         return match
@@ -806,6 +811,7 @@ def _hit_selects(
     *,
     include_description: bool,
     include_tag_names: bool = False,
+    exclude_rule_tag_names: bool = False,
     synonym_tokens: list[str],
     tag_ids: list[str],
     include_untagged: bool,
@@ -842,6 +848,7 @@ def _hit_selects(
             tokens,
             include_description=include_description,
             include_tag_names=include_tag_names,
+            exclude_rule_tag_names=exclude_rule_tag_names,
         )
 
         if label == LABEL_TERM:
@@ -884,6 +891,7 @@ def _hit_selects(
                         object_types,
                         include_description=include_description,
                         include_tag_names=include_tag_names,
+                        exclude_rule_tag_names=exclude_rule_tag_names,
                     ),
                     _tag_where(
                         Labels.TABLE, tag_ids, include_untagged=include_untagged
@@ -1194,6 +1202,7 @@ def fetch_global_search(
     *,
     include_description: bool,
     include_tag_names: bool = False,
+    exclude_rule_tag_names: bool = False,
     synonym_tokens: list[str] | None = None,
     tag_ids: list[str] | None = None,
     include_untagged: bool = False,
@@ -1231,6 +1240,7 @@ def fetch_global_search(
         object_types,
         include_description=include_description,
         include_tag_names=include_tag_names,
+        exclude_rule_tag_names=exclude_rule_tag_names,
         synonym_tokens=synonym_tokens or [],
         tag_ids=tag_ids or [],
         include_untagged=include_untagged,
@@ -1257,6 +1267,7 @@ def fetch_global_search(
         tokens=tokens,
         include_description=include_description,
         include_tag_names=include_tag_names,
+        exclude_rule_tag_names=exclude_rule_tag_names,
         tag_ids=tag_ids or [],
         include_untagged=include_untagged,
         data_ids=data_ids or [],
@@ -1358,12 +1369,12 @@ def matching_id_selects(
     *,
     include_description: bool,
     include_tag_names: bool = False,
+    exclude_rule_tag_names: bool = False,
     synonym_tokens: list[str] | None = None,
     tag_ids: list[str] | None = None,
     include_untagged: bool = False,
     data_ids: list[str] | None = None,
     narrow: SearchNarrowing = NO_NARROWING,
-    ignore_tag_name_rule_id: str | None = None,
 ) -> dict[str, Select]:
     """The same match as the list, as one ``SELECT id`` per label — unexecuted.
 
@@ -1404,8 +1415,8 @@ def matching_id_selects(
     to one is a tag on a Table. :func:`_table_where` already decides which of
     the two tabs the caller asked for.
 
-    Rule replay requires text. When checking tag names, it can ignore tags it
-    applied itself so a tag does not keep its own rule's match alive.
+    Rule replay requires text. Its tag-name match ignores labels applied by
+    any rule, just like the list search used when first applying a rule.
     """
     if not tokens or not object_types:
         return {}
@@ -1434,7 +1445,7 @@ def matching_id_selects(
             tokens,
             include_description=include_description,
             include_tag_names=include_tag_names,
-            ignore_tag_name_rule_id=ignore_tag_name_rule_id,
+            exclude_rule_tag_names=exclude_rule_tag_names,
         )
         tagged = _tag_where(label, tags, include_untagged=include_untagged)
         located = _data_where(label, data)
@@ -1469,7 +1480,7 @@ def matching_id_selects(
                     object_types,
                     include_description=include_description,
                     include_tag_names=include_tag_names,
-                    ignore_tag_name_rule_id=ignore_tag_name_rule_id,
+                    exclude_rule_tag_names=exclude_rule_tag_names,
                 ),
                 _tag_where(Labels.TABLE, tags, include_untagged=include_untagged),
                 _data_where(Labels.TABLE, data),

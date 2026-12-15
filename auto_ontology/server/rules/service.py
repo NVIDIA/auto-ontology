@@ -141,6 +141,7 @@ def find_targets(
         objects=filters.get("objects"),
         include_description=filters.get("description", False),
         include_tag_names=filters.get("tag_names", False),
+        exclude_rule_tag_names=True,
         include_synonyms=filters.get("synonyms", True),
         tags=filters.get("tags"),
         data=filters.get("data"),
@@ -236,11 +237,11 @@ def replay_search(rule: dict[str, Any]) -> dict[str, Select]:
         objects=filters.get("objects"),
         include_description=filters.get("description", False),
         include_tag_names=filters.get("tag_names", False),
+        exclude_rule_tag_names=True,
         include_synonyms=filters.get("synonyms", True),
         tags=filters.get("tags"),
         data=filters.get("data"),
         narrowing=filters,
-        ignore_tag_name_rule_id=rule["id"],
     )
     return _taggable_selects(selects)
 
@@ -281,10 +282,9 @@ def reapply_rules() -> tuple[int, int]:
     of labels it was about to re-apply; a rule that fails a phase has only that
     phase skipped.
 
-    Rules still do not read each other's work -- a rule's search matches names,
-    descriptions and aliases, never tags -- so within a phase the order is free.
-    Worth stating because the obvious next feature, filtering by tag, would end
-    that and would need an order these phases do not impose.
+    Text matching on tag names ignores labels applied by any rule, so rules
+    cannot keep each other's labels alive through a text match. An explicit
+    tag-ID filter still checks which labels the object carries.
     """
     rules = rules_dal.list_rules()
     if not rules:

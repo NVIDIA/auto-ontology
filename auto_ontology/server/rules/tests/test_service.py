@@ -8,7 +8,7 @@ The search :func:`find_targets` replays is mocked out, and so is the DAL
 :func:`label_targets` delegates to, because what is worth pinning here is the
 bit in between: which hits become labels, and as which kind.
 
-Global search answers over ten kinds and only five accept a tag, so a rule saved
+Global search answers over ten kinds and only six accept a tag, so a rule saved
 from the *All* tab routinely matches objects it cannot label. Dropping those
 quietly is the intended behaviour, and the easiest thing to get wrong in a way
 nothing else catches: passing an untaggable kind through would raise from the
@@ -150,6 +150,7 @@ def test_stored_filters_are_handed_to_the_search_as_saved() -> None:
     assert search["objects"] == ["Table"]
     assert search["include_description"] is True
     assert search["include_tag_names"] is True
+    assert search["exclude_rule_tag_names"] is True
     assert search["include_synonyms"] is False
     assert search["search_term"] == "revenue"
     assert search["text_match_option"] == "contains"
@@ -160,8 +161,8 @@ def test_stored_filters_are_handed_to_the_search_as_saved() -> None:
 # --------------------------------------------------------------------------
 #
 # The other half of a rule's life, and a different search: creating a rule
-# labels what the person saw and inherits the list's cap, while replaying one
-# labels what the catalog now holds and must not. What is worth pinning here
+# inherits the list's cap, while replaying one labels all matching objects
+# the catalog now holds. What is worth pinning here
 # is the same thing as above -- which kinds survive the trip -- plus the two
 # things a nightly unattended pass turns into an outage if they are wrong: one
 # bad rule must not stop the rest, and an empty deployment must not raise.
@@ -251,11 +252,11 @@ def test_the_stored_search_is_what_gets_replayed() -> None:
         "objects": None,
         "include_description": False,
         "include_tag_names": False,
+        "exclude_rule_tag_names": True,
         "include_synonyms": True,
         "tags": None,
         "data": None,
         "narrowing": {},
-        "ignore_tag_name_rule_id": "rule-1",
     }
 
 
@@ -273,8 +274,8 @@ def test_stored_filters_reach_the_uncapped_search_too() -> None:
     assert match[0].kwargs["objects"] == ["Column"]
     assert match[0].kwargs["include_description"] is True
     assert match[0].kwargs["include_tag_names"] is True
+    assert match[0].kwargs["exclude_rule_tag_names"] is True
     assert match[0].kwargs["include_synonyms"] is False
-    assert match[0].kwargs["ignore_tag_name_rule_id"] == "rule-1"
     assert match[0].kwargs["tags"] == ["tag-9"]
     assert match[0].kwargs["data"] == ["schema-3"]
     # The attribute filters ride in the same stored dict.
