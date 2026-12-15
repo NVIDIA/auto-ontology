@@ -98,14 +98,13 @@ async def import_model(
     embed: bool = Query(default=True),
 ) -> dict:
     """Import a native Auto Ontology or Apache Ossie model YAML file or raw YAML body."""
-    if replace:
-        # Replacement can update or delete semantics across several owners, so
-        # it requires the caller's own catalog-wide permission rather than an
-        # owner group's permission for any one row.
-        enforce_edit(
-            request,
-            EditSubject(permission=CATALOG_EDIT, owner_id=None),
-        )
+    # Either mode can write semantics, including reviewed state, across
+    # several owners, so both require the caller's own catalog-wide
+    # permission rather than an owner group's permission for any one row.
+    enforce_edit(
+        request,
+        EditSubject(permission=CATALOG_EDIT, owner_id=None),
+    )
 
     if file is not None:
         raw = await file.read()
