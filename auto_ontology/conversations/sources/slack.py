@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -226,9 +226,9 @@ def parse_messages(text: str) -> list[Message]:
 def resolve_author(messages: list[Message]) -> list[Message] | None:
     """Name the workflow app's post from its body, or drop it.
 
-    Returns ``None`` for the app's own daily reminder, which has no author
-    because no person wrote it and nothing to extract because it says the same
-    sentence every day. 2,207 of one export's 2,210 authorless threads are
+    Returns ``None`` for the app's own daily reminder when nobody replied to
+    it, which has no author because no person wrote it and nothing to extract
+    because it says the same sentence every day. 2,207 of one export's 2,210 authorless threads are
     workflow posts in the two standup channels; about a quarter of those are
     reminders.
     """
@@ -239,7 +239,13 @@ def resolve_author(messages: list[Message]) -> list[Message] | None:
         return messages
 
     if _REMINDER in root.body.lower():
-        return None
+        # Replying to the reminder in its thread is a natural way to post a
+        # standup, so only the reminder goes: the first reply opens the thread,
+        # and is resolved in turn in case the app posted it too.
+        replies = messages[1:]
+        if not replies:
+            return None
+        return resolve_author([replace(replies[0], is_reply=False), *replies[1:]])
 
     first_line = root.body.split("\n", 1)[0].strip()
     found = _UPDATE_AUTHOR.match(first_line)

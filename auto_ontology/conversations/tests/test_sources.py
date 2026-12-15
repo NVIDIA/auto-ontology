@@ -248,6 +248,28 @@ def test_slack_recovers_a_workflow_author_and_drops_the_reminder(
     assert ":update:" not in turns[0].question
 
 
+def test_slack_keeps_the_replies_to_a_reminder(tmp_path: Path) -> None:
+    _channel(
+        tmp_path,
+        "standup",
+        [
+            _record(
+                1.0,
+                "2025-09-02 09:00:00 Unknown User: Please post your daily update\n"
+                "Reply 2025-09-02 09:10:00 Sunny Thakkar: retested REMIX-4720\n"
+                "Reply 2025-09-02 09:12:00 Lindsay Lutz: on the 1.3 test plan",
+            )
+        ],
+    )
+
+    (turn,) = create_source("slack", tmp_path).get_turns("standup")
+
+    assert "daily update" not in turn.question + turn.answer
+    # The first reply now opens the thread, so it reads as a message, not a reply.
+    assert turn.question == "2025-09-02 09:10:00 Sunny Thakkar: retested REMIX-4720"
+    assert turn.answer.startswith("Reply 2025-09-02 09:12:00 Lindsay Lutz")
+
+
 def test_slack_redacts_a_disclosed_credential(tmp_path: Path) -> None:
     _channel(
         tmp_path,
