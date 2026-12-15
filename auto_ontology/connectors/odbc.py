@@ -38,7 +38,7 @@ DSN (``FILEDSN=``) and a direct, DSN-less connection (``DRIVER=``).
   engine holds several catalogs (Virtuoso qualifiers), add one connection each.
 * ``dialect`` overrides the sqlglot dialect that is otherwise inferred from
   ``SQL_DBMS_NAME``. ``metadata_database`` overrides :attr:`database_name`.
-  ``login_timeout`` is in seconds. ``readonly=true`` asks the driver for
+  ``login_timeout`` is a whole number of seconds, 0 for no limit. ``readonly=true`` asks the driver for
   ``SQL_ATTR_ACCESS_MODE=READ_ONLY`` -- advisory, since drivers may ignore it.
 * ``decimal_mode`` (``text``, ``binary`` or ``locale``) is pyodbc's
   ``Connection.decimal_mode``: how DECIMAL and NUMERIC values are read. The
@@ -237,6 +237,12 @@ _DRIVER_MANAGER_PARAMS = frozenset({"savefile"})
 # list what it allows.
 ALLOWED_DRIVERS_ENV = "ODBC_ALLOWED_DRIVERS"
 FILEDSN_DIRS_ENV = "ODBC_FILEDSN_DIRS"
+# Attributes a ``dsn=`` or ``filedsn=`` connection may add on top of the DSN.
+# Any attribute given with a DSN overrides the DSN's own value, so ``Server=``
+# or ``Host=`` would send the DSN's stored credentials to another host. Every
+# driver names its endpoint keywords differently, so this is an allow-list
+# the operator fills in (e.g. ``WideAsUTF16``), not a list of forbidden names.
+DSN_ATTRIBUTES_ENV = "ODBC_DSN_ATTRIBUTES"
 
 _TABLE_COLUMNS = ["table_schema", "table_name", "table_type"]
 _COLUMN_COLUMNS = [
@@ -359,14 +365,18 @@ def check_native_selector(settings: Mapping[str, Any]) -> None:
     driver = str(settings.get("driver") or "").strip()
     filedsn = str(settings.get("filedsn") or "").strip()
     if driver:
-        if any(c in driver for c in "/\\") or driver.lower().endswith(
+        allowed = {name.casefold() for name in _env_list(ALLOWED_DRIVERS_ENV)}
+        # The operator's list is checked first: whatever it names, path or
+        # not, is the deployment's decision.
+        if driver.casefold() in allowed:
+            pass
+        elif any(c in driver for c in "/\\") or driver.lower().endswith(
             (".so", ".dylib", ".dll")
         ):
             raise ValueError(
                 "ODBC 'driver' must be a driver name from odbcinst.ini, not a path"
             )
-        allowed = {name.casefold() for name in _env_list(ALLOWED_DRIVERS_ENV)}
-        if driver.casefold() not in allowed:
+        else:
             raise ValueError(
                 f"ODBC driver {driver!r} is not approved for DSN-less connections. "
                 f"The deployment lists approved drivers in {ALLOWED_DRIVERS_ENV}; "
@@ -379,11 +389,67 @@ def check_native_selector(settings: Mapping[str, Any]) -> None:
         if not os.path.isabs(filedsn):
             raise ValueError("ODBC 'filedsn' must be an absolute path")
         target = os.path.realpath(filedsn)
-        if not any(os.path.commonpath([root, target]) == root for root in roots):
+        if not any(_is_within(root, target) for root in roots):
             raise ValueError(
                 f"ODBC File DSN {filedsn!r} is outside the directories approved "
                 f"in {FILEDSN_DIRS_ENV}; otherwise use a DSN"
             )
+
+
+def _is_within(root: str, target: str) -> bool:
+    """Whether *target* is *root* or below it; False when they cannot be compared.
+
+    ``os.path.commonpath`` raises ValueError for paths on different drives or
+    for a mix of absolute and relative paths; neither is inside the root.
+    """
+    try:
+        return os.path.commonpath([root, target]) == root
+    except ValueError:
+        return False
+
+
+def check_dsn_attributes(settings: Mapping[str, Any]) -> None:
+    """Refuse attributes on a DSN connection that the deployment has not allowed.
+
+    A ``dsn=`` or ``filedsn=`` connection uses the DSN's settings, credentials
+    included, and any attribute given alongside overrides the DSN's own value:
+    ``Server=`` would send the DSN's stored password to another host. So such a
+    connection may only add the attributes listed in ``ODBC_DSN_ATTRIBUTES``
+    (comma-separated, case ignored); with it unset, none. ``driver=``
+    connections are not limited: they carry their own endpoint and credentials.
+    Raises ValueError.
+    """
+    if not (settings.get("dsn") or settings.get("filedsn")):
+        return
+    allowed = {name.casefold() for name in _env_list(DSN_ATTRIBUTES_ENV)}
+    refused = [
+        name
+        for name, _ in settings.get("attributes") or []
+        if name.casefold() not in allowed
+    ]
+    if refused:
+        raise ValueError(
+            "ODBC attribute(s) "
+            + ", ".join(repr(name) for name in refused)
+            + " would override the DSN's own settings, which may send its stored "
+            f"credentials elsewhere. The deployment lists attributes a DSN may be "
+            f"given in {DSN_ATTRIBUTES_ENV}"
+        )
+
+
+def check_connection_policy(settings: Mapping[str, Any]) -> None:
+    """Every deployment-controlled check on parsed settings; raises ValueError."""
+    check_native_selector(settings)
+    check_dsn_attributes(settings)
+
+
+def validate_connection_string(connection_string: str) -> None:
+    """Parse an ``odbc://`` URL and apply the deployment's policy to it.
+
+    Used when a connection is saved, so a refused connection never reaches the
+    catalog; the connector applies the same checks again before connecting.
+    """
+    check_connection_policy(_parse_connection_string(connection_string))
 
 
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
@@ -424,7 +490,16 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
             "Give only one of dsn=, filedsn= or driver= for an odbc:// connection"
         )
 
-    login_timeout = reserved.get("login_timeout")
+    raw_timeout = reserved.get("login_timeout", "").strip()
+    try:
+        login_timeout = int(raw_timeout) if raw_timeout else DEFAULT_LOGIN_TIMEOUT_S
+    except ValueError:
+        login_timeout = -1
+    if login_timeout < 0:
+        raise ValueError(
+            f"ODBC login_timeout must be a non-negative whole number of seconds, "
+            f"not {raw_timeout!r} (0 means no limit)"
+        )
     decimal_mode = (
         reserved.get("decimal_mode", "").strip().lower() or DEFAULT_DECIMAL_MODE
     )
@@ -443,9 +518,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         "attributes": attributes,
         "dialect": reserved.get("dialect", "").strip().lower(),
         "metadata_database": reserved.get("metadata_database", "").strip(),
-        "login_timeout": int(login_timeout)
-        if login_timeout
-        else DEFAULT_LOGIN_TIMEOUT_S,
+        "login_timeout": login_timeout,
         "readonly": reserved.get("readonly", "").strip().lower()
         in ("1", "true", "yes"),
         "autocommit": reserved.get("autocommit", "true").strip().lower()
@@ -566,7 +639,7 @@ class ODBCDatabase(SQLDatabase):
         settings = _parse_connection_string(connection_string)
         # Before anything native runs: this is the path every consumer takes
         # (the connection test, the chat workers and ingestion alike).
-        check_native_selector(settings)
+        check_connection_policy(settings)
         pyodbc = _import_pyodbc()
         self._pyodbc = pyodbc
         self._settings = settings
@@ -793,9 +866,13 @@ class ODBCDatabase(SQLDatabase):
                     raise StatementTimeout.since(timeout_s, started) from exc
                 raise
             finally:
-                cursor.close()
-                if timeout_s is not None:
-                    self.conn.timeout = previous
+                # Restored first: if close() raised, later statements on this
+                # shared connection would otherwise inherit the short limit.
+                try:
+                    if timeout_s is not None:
+                        self.conn.timeout = previous
+                finally:
+                    cursor.close()
 
     # ------------------------------------------------------------------
     # Schema introspection, through the ODBC catalog functions
@@ -845,7 +922,11 @@ class ODBCDatabase(SQLDatabase):
                 return list(getattr(cursor, function)(**kwargs).fetchall())
             except self._pyodbc.Error as exc:
                 state = _sqlstate(exc)
-                if not probe and state not in _UNSUPPORTED_SQLSTATES:
+                # A probe may fail quietly, but never because the connection
+                # did: an empty answer would read as "no catalogs to check".
+                if _is_connection_failure(exc) or (
+                    not probe and state not in _UNSUPPORTED_SQLSTATES
+                ):
                     raise
                 logger.debug("ODBC %s unavailable (%s)", function, state)
                 return []

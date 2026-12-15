@@ -907,13 +907,40 @@ def test_a_listed_driver_connects(
 @pytest.mark.parametrize(
     "driver", ["/tmp/evil.so", "..\\evil.dll", "libevil.dylib", "./x"]
 )
-def test_a_driver_path_is_refused_even_when_listed(
+def test_a_driver_path_is_refused_unless_the_operator_lists_it(
     fake: SimpleNamespace, monkeypatch: MonkeyPatch, driver: str
 ) -> None:
-    monkeypatch.setenv("ODBC_ALLOWED_DRIVERS", driver)
+    monkeypatch.setenv("ODBC_ALLOWED_DRIVERS", "Some Driver")
     with pytest.raises(ValueError, match="not a path"):
         ODBCDatabase(f"odbc://u@/?driver={driver}")
     assert fake.seen is None
+    # The list is the deployment's decision, so an entry it names is used.
+    monkeypatch.setenv("ODBC_ALLOWED_DRIVERS", f"Some Driver, {driver}")
+    ODBCDatabase(f"odbc://u@/?driver={driver}")
+    assert fake.seen is not None
+
+
+def test_a_driver_name_holding_a_slash_works_once_listed(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ODBC_ALLOWED_DRIVERS", "IBM DB2/400 Driver")
+    ODBCDatabase("odbc://u@/?driver=IBM+DB2%2F400+Driver&System=h")
+    assert fake.seen[0].startswith("Driver=IBM DB2/400 Driver;System=h")
+
+
+def test_a_file_dsn_that_cannot_be_compared_is_outside(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, tmp_path: Any
+) -> None:
+    # What os.path.commonpath does for paths on different Windows drives.
+    def incomparable(paths: list[str]) -> str:
+        raise ValueError("Paths don't have the same drive")
+
+    monkeypatch.setenv("ODBC_FILEDSN_DIRS", str(tmp_path))
+    monkeypatch.setattr(
+        "auto_ontology.connectors.odbc.os.path.commonpath", incomparable
+    )
+    with pytest.raises(ValueError, match="outside the directories"):
+        ODBCDatabase(f"odbc://u@/?filedsn={tmp_path / 'x.dsn'}")
 
 
 def test_a_file_dsn_must_sit_in_an_approved_directory(
@@ -1220,3 +1247,106 @@ def test_a_lost_connection_during_view_text_is_raised(
     monkeypatch.setattr(FakeCursor, "execute", lost)
     with pytest.raises(FakeError, match="link failure"):
         db.get_views()
+
+
+# ----------------------------------------------------------------------
+# A DSN's own settings may not be overridden unless the operator allows it
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("selector", ["dsn=Prod", "filedsn={dir}/prod.dsn"])
+@pytest.mark.parametrize("name", ["Server", "Host", "Address", "PORT", "UID", "X"])
+def test_a_dsn_connection_refuses_overriding_attributes(
+    fake: SimpleNamespace,
+    monkeypatch: MonkeyPatch,
+    tmp_path: Any,
+    selector: str,
+    name: str,
+) -> None:
+    monkeypatch.setenv("ODBC_FILEDSN_DIRS", str(tmp_path))
+    monkeypatch.delenv("ODBC_DSN_ATTRIBUTES", raising=False)
+    url = f"odbc://u@/?{selector.format(dir=tmp_path)}&{name}=attacker.example"
+    with pytest.raises(ValueError, match="override the DSN"):
+        ODBCDatabase(url)
+    assert fake.seen is None  # refused before the driver saw the DSN
+
+
+def test_listed_attributes_may_be_added_to_a_dsn(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ODBC_DSN_ATTRIBUTES", "WideAsUTF16, Encoding")
+    ODBCDatabase("odbc://u@/?dsn=Prod&wideasutf16=Yes")
+    assert fake.seen[0] == "DSN=Prod;wideasutf16=Yes;UID=u"
+    with pytest.raises(ValueError, match="'Server'"):
+        ODBCDatabase("odbc://u@/?dsn=Prod&WideAsUTF16=Yes&Server=h")
+
+
+def test_a_dsn_less_connection_names_its_own_endpoint(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ODBC_ALLOWED_DRIVERS", "Drv")
+    monkeypatch.delenv("ODBC_DSN_ATTRIBUTES", raising=False)
+    ODBCDatabase("odbc://u:p@/?driver=Drv&Server=h&Port=1")
+    assert fake.seen[0] == "Driver=Drv;Server=h;Port=1;UID=u;PWD=p"
+
+
+def test_saving_a_dsn_override_is_refused(monkeypatch: MonkeyPatch) -> None:
+    from auto_ontology.server.connections.service import _validate_required_fields
+
+    monkeypatch.delenv("ODBC_DSN_ATTRIBUTES", raising=False)
+    form = {"type": "odbc", "dsn": "Prod", "attributes": "Server=attacker.example"}
+    with pytest.raises(ValueError, match="ODBC_DSN_ATTRIBUTES"):
+        _validate_required_fields(form)
+    monkeypatch.setenv("ODBC_DSN_ATTRIBUTES", "server")
+    _validate_required_fields(form)
+
+
+# ----------------------------------------------------------------------
+# Probes, login_timeout and the per-statement timeout
+# ----------------------------------------------------------------------
+
+
+def test_the_catalog_probe_raises_on_a_lost_connection(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    db = ODBCDatabase(URL)
+
+    def failing(state: str) -> Any:
+        def catalog(self: FakeCursor, name: str, **kwargs: Any) -> FakeCursor:
+            raise FakeError(state, "x")
+
+        return catalog
+
+    monkeypatch.setattr(FakeCursor, "_catalog", failing("08S01"))
+    with pytest.raises(FakeError):
+        db._catalog_names()
+    # Any other failure still only skips the catalog-name check.
+    monkeypatch.setattr(FakeCursor, "_catalog", failing("HY000"))
+    assert db._catalog_names() == []
+
+
+@pytest.mark.parametrize("value", ["abc", "-1", "1.5"])
+def test_a_bad_login_timeout_names_the_parameter(value: str) -> None:
+    with pytest.raises(ValueError, match="login_timeout"):
+        _parse_connection_string(f"{URL}&login_timeout={value}")
+
+
+@pytest.mark.parametrize(("value", "expected"), [("0", 0), ("5", 5), ("", 30)])
+def test_login_timeout_values(value: str, expected: int) -> None:
+    settings = _parse_connection_string(f"{URL}&login_timeout={value}")
+    assert settings["login_timeout"] == expected
+
+
+def test_the_statement_timeout_is_restored_even_if_close_fails(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    db = ODBCDatabase(URL)
+    fake.conn.timeout = 7
+
+    def broken_close(self: FakeCursor) -> None:
+        raise FakeError("HY000", "close failed")
+
+    monkeypatch.setattr(FakeCursor, "close", broken_close)
+    with pytest.raises(FakeError, match="close failed"):
+        db.execute("SELECT 1", timeout_s=2)
+    assert fake.conn.timeout == 7

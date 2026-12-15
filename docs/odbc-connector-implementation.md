@@ -58,10 +58,13 @@ These are the three connection-string forms of the ODBC specification: a User or
 DSN (which scope it comes from is the driver manager's business), a File DSN and a direct
 DSN-less connection. `_parse_connection_string` enforces:
 
-- **Exactly one** of `dsn`, `filedsn`, `driver`. `check_native_selector` refuses a
-  `driver` not listed in `ODBC_ALLOWED_DRIVERS` (and any driver path) and a `filedsn`
-  outside `ODBC_FILEDSN_DIRS`. It runs in `__init__` before `pyodbc.connect`, and at
-  save time from the connections service.
+- **Exactly one** of `dsn`, `filedsn`, `driver`. `check_connection_policy` applies the
+  deployment's settings to the parsed URL: `check_native_selector` refuses a `driver`
+  not listed in `ODBC_ALLOWED_DRIVERS` and a `filedsn` outside `ODBC_FILEDSN_DIRS`,
+  and `check_dsn_attributes` refuses attributes on a DSN connection that are not in
+  `ODBC_DSN_ATTRIBUTES`, since they override the DSN's own settings and could send its
+  stored credentials to another host. It runs in `__init__` before `pyodbc.connect`,
+  and at save time (`validate_connection_string`) from the connections service.
 - **Reserved parameters** (`_RESERVED_PARAMS`) are the connector's own: the three form
   selectors above, `catalog`, `dialect`, `metadata_database`, `login_timeout`, `readonly`,
   `autocommit` and `decimal_mode`. Each may appear once: a repeat is refused rather than resolved,

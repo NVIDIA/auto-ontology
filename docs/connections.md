@@ -272,10 +272,10 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 | `catalog` | The catalog (qualifier) this connection covers; the driver's default if omitted. |
 | `dialect` | A sqlglot dialect name, overriding the one inferred from the engine. |
 | `metadata_database` | The connection's name for routing. The UI sets it from "Connection Name". |
-| `login_timeout` | Seconds; default 30. |
+| `login_timeout` | Whole seconds; default 30, 0 for no limit. |
 | `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. |
 | `decimal_mode` | How DECIMAL and NUMERIC values are read: `text` (default), `binary` or `locale`. See "Decimals are read as text". |
-| anything else | Passed to the driver verbatim as an ODBC attribute (`Server`, `Port`, `Database`, ...). |
+| anything else | Passed to the driver verbatim as an ODBC attribute (`Server`, `Port`, `Database`, ...). With a DSN or File DSN, only attributes the deployment allows; see "Approving drivers and File DSNs". |
 
 Each parameter above may appear only once. In the connection form, the
 "Attributes" field cannot set `dsn`, `filedsn`, `driver`, `catalog`, `dialect` or
@@ -303,17 +303,35 @@ not whoever saves a connection, decides which of these are allowed:
 
 | Setting | Effect |
 |---|---|
-| `ODBC_ALLOWED_DRIVERS` | Comma-separated driver names from `odbcinst.ini` (case ignored) that `driver=` may use. Unset: no DSN-less connections. A path is always refused. |
+| `ODBC_ALLOWED_DRIVERS` | Comma-separated driver names from `odbcinst.ini` (case ignored) that `driver=` may use. Unset: no DSN-less connections. A path to a driver library is refused unless it is listed here exactly. |
 | `ODBC_FILEDSN_DIRS` | Directories (comma- or path-separator-separated) that may hold File DSNs. `filedsn=` must be an absolute path inside one of them. Unset: no File DSNs. |
+| `ODBC_DSN_ATTRIBUTES` | Comma-separated attribute names (case ignored) that a `dsn=` or `filedsn=` connection may add to the DSN. Unset: none. |
 
-A `dsn=` connection needs no approval: the DSN is defined by the operator in
-`odbc.ini`. The check runs when a connection is saved and again before every
+A `dsn=` connection needs no approval of its own: the DSN is defined by the operator
+in `odbc.ini`. But any attribute given with a DSN overrides the DSN's own value, and
+the DSN may hold a user name and password: `dsn=Prod&Server=other.example` would send
+Prod's password to `other.example`. Each driver names its host setting differently
+(`Server`, `Host`, `Address`, `Servername`, ...), so no list of forbidden names would
+be complete. Attributes on a DSN connection are therefore refused unless the operator
+lists them in `ODBC_DSN_ATTRIBUTES`; list only ones that cannot redirect the
+connection, such as Virtuoso's `WideAsUTF16`. `driver=` connections may set any
+attribute: they carry their own endpoint and credentials.
+
+The check runs when a connection is saved and again before every
 connect, in the API and the ingestion runtime alike, so set these the same way in
 both.
 
 Install the optional dependency with `uv sync --extra odbc`. A driver manager
 (unixODBC or iODBC) and the DBMS's ODBC driver are system packages, installed
 separately in every API and ingestion runtime.
+
+For containers, build with `docker build --build-arg WITH_ODBC=true .`, or for Compose
+set `WITH_ODBC=true` in `.env` before `docker compose up -d --build`. That installs
+pyodbc and unixODBC into the backend and ingestion images. It does not install any
+DBMS's driver: add the driver package and its `odbcinst.ini` entry in an image built
+on top, and mount the DSNs (`/etc/odbc.ini`, or `ODBCINI`) and File DSNs. Set
+`ODBC_ALLOWED_DRIVERS`, `ODBC_FILEDSN_DIRS` and `ODBC_DSN_ATTRIBUTES` in `.env`; both
+services read them at run time.
 
 #### Connection forms
 
@@ -398,6 +416,8 @@ once per driver manager against any reachable DBMS:
 ```sh
 export AUTO_ONTOLOGY_ODBC_TEST_URL='odbc://user:password@/?dsn=MyDSN'
 export AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL='<a statement that runs for several seconds>'  # optional: timeout test
+# Only if the URL adds attributes to the DSN (e.g. &WideAsUTF16=Yes): allow them
+export ODBC_DSN_ATTRIBUTES=WideAsUTF16
 
 # unixODBC (the default pyodbc build)
 uv run pytest auto_ontology/connectors/tests/test_odbc.py -k live
@@ -432,7 +452,8 @@ skipped, and CI does not install the extra.
   relocated through `ODBCSYSINI`, and the iODBC one with the real
   `/Library/ODBC/odbc.ini`; an unmodified system INI holding a Unicode-driver DSN was
   not tried on unixODBC. Put the option in the URL instead:
-  `...?dsn=Name&WideAsUTF16=Yes`. This is a driver behaviour, not the connector's or
+  `...?dsn=Name&WideAsUTF16=Yes`, with `WideAsUTF16` listed in `ODBC_DSN_ATTRIBUTES`.
+  This is a driver behaviour, not the connector's or
   pyodbc's, and the driver also requires the option when it is missing from a User DSN.
 - **File DSNs do not work on unixODBC 2.3.14.** `filedsn=` failed with `IM002` for an
   absolute path, a bare name and a path without the `.dsn` suffix; naming the driver

@@ -247,10 +247,11 @@ def _validate_required_fields(connection: dict[str, Any]) -> None:
         build_connection_string(connection)
     if conn_type == "odbc":
         # The connector checks this again at connect time; checking at save
-        # keeps an unapproved driver or File DSN out of the catalog altogether.
-        from auto_ontology.connectors.odbc import check_native_selector
+        # keeps an unapproved driver, File DSN or DSN override out of the
+        # catalog altogether.
+        from auto_ontology.connectors.odbc import validate_connection_string
 
-        check_native_selector(connection)
+        validate_connection_string(build_connection_string(connection))
 
 
 def create_connection(
