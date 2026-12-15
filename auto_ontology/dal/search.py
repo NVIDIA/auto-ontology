@@ -41,6 +41,7 @@ from typing import Any
 from sqlalchemy import (
     ARRAY,
     Boolean,
+    ColumnElement,
     Select,
     Text,
     and_,
@@ -363,7 +364,7 @@ def _match_where(
     include_description: bool,
     include_tag_names: bool = False,
     ignore_tag_name_rule_id: str | None = None,
-):
+) -> ColumnElement[bool]:
     """Everything the query text is matched against, for one label.
 
     The single definition of "this row matched", which is what the three read
@@ -445,7 +446,9 @@ def _tagged_exists(label: str, tag_ids: list[str] | None):
     )
 
 
-def _tag_name_match(label: str, tokens: list[str], ignore_rule_id: str | None = None):
+def _tag_name_match(
+    label: str, tokens: list[str], ignore_rule_id: str | None = None
+) -> ColumnElement[bool]:
     """EXISTS a tag on this entity whose name contains every token.
 
     What "Search In Tags" asks for: typing ``PII`` finds the objects labelled
@@ -781,7 +784,7 @@ def _table_where(
     include_description: bool,
     include_tag_names: bool = False,
     ignore_tag_name_rule_id: str | None = None,
-):
+) -> ColumnElement[bool]:
     """The ``catalog_table`` filter, which serves two tabs from one table."""
     wants_table = Labels.TABLE in object_types
     wants_view = SEARCH_TYPE_VIEW in object_types
