@@ -105,6 +105,8 @@ import StatusSuccessSvg from './svg/status-success.svg';
 import StatusErrorSvg from './svg/status-error.svg';
 import ChevronDoubleLeftSvg from './svg/chevron-double-left.svg';
 import ChevronLeftSvg from './svg/chevron-left.svg';
+import UndoSvg from './svg/undo.svg';
+import RedoSvg from './svg/redo.svg';
 import ChevronUpSvg from './svg/chevron-up.svg';
 import SemanticFabricSvg from './svg/semantic-fabric.svg';
 import UserManagementSvg from './svg/user-management.svg';
@@ -250,6 +252,8 @@ export enum IconName {
 	StatusError = 'status-error',
 	ChevronDoubleLeft = 'chevron-double-left',
 	ChevronLeft = 'chevron-left',
+	Undo = 'undo',
+	Redo = 'redo',
 	ChevronUp = 'chevron-up',
 	/** The design system's settings navigation icons. */
 	SemanticFabric = 'semantic-fabric',
@@ -382,6 +386,8 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.StatusError]: StatusErrorSvg,
 	[IconName.ChevronDoubleLeft]: ChevronDoubleLeftSvg,
 	[IconName.ChevronLeft]: ChevronLeftSvg,
+	[IconName.Undo]: UndoSvg,
+	[IconName.Redo]: RedoSvg,
 	[IconName.ChevronUp]: ChevronUpSvg,
 	[IconName.SemanticFabric]: SemanticFabricSvg,
 	[IconName.UserManagement]: UserManagementSvg,

@@ -66,6 +66,7 @@ import {
 } from './graph/nodeTypeColors';
 import type { NodeType } from './graph/nodeTypeColors';
 import { ViewToggle } from './graph/ViewToggle';
+import { UndoRedoControls } from './graph/UndoRedoControls';
 import { ZoomControls } from './graph/ZoomControls';
 import { ExplorationSettings, type SettingsSchema } from './ExplorationSettings';
 import { ActiveExpansionCard } from './ActiveExpansionCard';
@@ -1862,6 +1863,12 @@ export const ExplorationView = () => {
 		[layer, router],
 	);
 
+	// Undo/redo history of expand/collapse toggles (node ids, newest last). A
+	// toggle is its own inverse, so undo and redo both re-run the toggle.
+	const undoStackRef = useRef<string[]>([]);
+	const redoStackRef = useRef<string[]>([]);
+	const [historySizes, setHistorySizes] = useState({ undo: 0, redo: 0 });
+
 	// Single-clicking a node selects it — see `handleSelectNode` above,
 	// passed straight through to `GraphCanvas` as `onClickNode` — which is
 	// what opens the node's side panel. Double-clicking a node toggles its
@@ -2029,6 +2036,54 @@ export const ExplorationView = () => {
 		],
 	);
 
+	const syncHistorySizes = useCallback(() => {
+		setHistorySizes({
+			undo: undoStackRef.current.length,
+			redo: redoStackRef.current.length,
+		});
+	}, []);
+
+	// A user's own double-click: toggle, then remember it (a new action drops redo).
+	const handleUserToggleNode = useCallback(
+		(nodeId: string) => {
+			handleDoubleClickNode(nodeId);
+			undoStackRef.current.push(nodeId);
+			redoStackRef.current = [];
+			syncHistorySizes();
+		},
+		[handleDoubleClickNode, syncHistorySizes],
+	);
+
+	const handleUndo = useCallback(() => {
+		const nodeId = undoStackRef.current.pop();
+		if (nodeId == null) return;
+		handleDoubleClickNode(nodeId);
+		redoStackRef.current.push(nodeId);
+		syncHistorySizes();
+	}, [handleDoubleClickNode, syncHistorySizes]);
+
+	const handleRedo = useCallback(() => {
+		const nodeId = redoStackRef.current.pop();
+		if (nodeId == null) return;
+		handleDoubleClickNode(nodeId);
+		undoStackRef.current.push(nodeId);
+		syncHistorySizes();
+	}, [handleDoubleClickNode, syncHistorySizes]);
+
+	// Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z, except while typing in a field.
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return;
+			const target = event.target as HTMLElement | null;
+			if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+			event.preventDefault();
+			if (event.shiftKey) handleRedo();
+			else handleUndo();
+		};
+		window.addEventListener('keydown', onKeyDown);
+		return () => window.removeEventListener('keydown', onKeyDown);
+	}, [handleUndo, handleRedo]);
+
 	// Reads the real hop chain behind a clicked semantic edge for the Relationship pop-up.
 	// Nothing is added to the graph: the pop-up lists the chain, the canvas only
 	// spotlights the two terms and the line.
@@ -2113,6 +2168,9 @@ export const ExplorationView = () => {
 		setSqlAttributesNodeId(null);
 		expandedIdsRefs.current.forEach((expandedIdsRef) => expandedIdsRef.current.clear());
 		setLimitNoticeDismissed(false);
+		undoStackRef.current = [];
+		redoStackRef.current = [];
+		setHistorySizes({ undo: 0, redo: 0 });
 		pendingCollapseIdsRef.current.clear();
 		setExpandedNodesById(new Map());
 		setConnectionHopsByEdgeId(new Map());
@@ -2481,6 +2539,12 @@ export const ExplorationView = () => {
 						)}
 					</div>
 					<ViewToggle layer={layer} onToggle={handleToggleLayer} />
+					<UndoRedoControls
+						canUndo={historySizes.undo > 0}
+						canRedo={historySizes.redo > 0}
+						onUndo={handleUndo}
+						onRedo={handleRedo}
+					/>
 				</div>
 				<div className="pointer-events-auto flex items-start gap-2">
 					<ZoomControls controller={controller} />
@@ -2549,7 +2613,7 @@ export const ExplorationView = () => {
 					onSelectNode={handleSelectNode}
 					onSelectEdge={handleSelectEdge}
 					onClickNode={handleSelectNode}
-					onDoubleClickNode={handleDoubleClickNode}
+					onDoubleClickNode={handleUserToggleNode}
 					onHoverNode={handleHoverNode}
 					onHoverEdge={setHoveredEdgePosition}
 					onOpenConnection={setConnectionEdgeId}
