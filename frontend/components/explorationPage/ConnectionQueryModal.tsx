@@ -56,7 +56,7 @@ const Section = ({
 	</section>
 );
 
-/** The most foreign keys drawn as their own chain; the rest stay listed under Foreign Keys. */
+/** The most foreign keys drawn as their own chain; the rest are listed under More Foreign Keys. */
 const MAX_FOREIGN_KEY_CHAINS = 3;
 
 const tablePathNode = (table: ExplorationDataNode): ExplorationLinkPathNodeDto => ({
@@ -200,9 +200,10 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 						</pre>
 					</Section>
 				)}
-				{(link?.foreignKeys?.length ?? 0) > 0 && (
-					<Section icon={IconName.Column} title="Foreign Keys">
-						{link?.foreignKeys?.map((key) => (
+				{(link?.foreignKeys?.length ?? 0) > MAX_FOREIGN_KEY_CHAINS && (
+					// The chains above draw the first few keys; only the rest are listed.
+					<Section icon={IconName.Column} title="More Foreign Keys">
+						{link?.foreignKeys?.slice(MAX_FOREIGN_KEY_CHAINS).map((key) => (
 							<p
 								key={`${key.sourceColumn}:${key.targetColumn}`}
 								className="text-sm text-body"
