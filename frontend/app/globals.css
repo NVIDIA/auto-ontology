@@ -118,10 +118,10 @@
 	--color-obj-workbook: #6c91f1;
 	--color-obj-database: #2da9d7;
 	--color-obj-dataflow: #91cde3;
-	--color-obj-term: #47bac5;
+	--color-obj-term: #a7cb77;
 	--color-obj-schema: #7cd49f;
 	--color-obj-published-ds: #7ac297;
-	--color-obj-tag: #a7cb77;
+	--color-obj-tag: #47bac5;
 	--color-obj-query: #289f34;
 	--color-obj-attribute: #21843d;
 
@@ -140,10 +140,10 @@
 	--color-objv-workbook: #215aea;
 	--color-objv-database: #1c7292;
 	--color-objv-dataflow: #257593;
-	--color-objv-term: #27737a;
+	--color-objv-term: #58762d;
 	--color-objv-schema: #287b49;
 	--color-objv-published-ds: #377750;
-	--color-objv-tag: #58762d;
+	--color-objv-tag: #27737a;
 	--color-objv-query: #1e7726;
 	--color-objv-attribute: #1d7335;
 
@@ -162,6 +162,8 @@
 	 * a dark-mode value.
 	 */
 	--shadow-menu: 0 2px 6px 0 var(--color-shadow-menu);
+	/* "Shadow - Backdrop": the resting shadow of a clickable card. */
+	--shadow-backdrop: 0 0 6px 0 var(--color-shadow-backdrop);
 
 	--animate-progress-indeterminate: progress-indeterminate 1.4s ease-in-out infinite;
 }
@@ -221,7 +223,7 @@
 	--color-surface-notification: #1b1b1d;
 	--color-surface-default: #202026;
 	--color-surface-code: #0d0d0f;
-	--color-surface-text-edit: rgb(155 189 190 / 0.12);
+	--color-surface-text-edit: rgb(120 170 235 / 0.12);
 	--color-surface-upload: #252c3a;
 	--color-surface-popup: #2a2a31;
 	--color-overlay-popup: rgb(42 42 49 / 0.5);
@@ -273,10 +275,10 @@
 	--color-obj-workbook: #75a4f7;
 	--color-obj-database: #47bce8;
 	--color-obj-dataflow: #a6dceb;
-	--color-obj-term: #5ec4dc;
+	--color-obj-term: #b6d48b;
 	--color-obj-schema: #90dec4;
 	--color-obj-published-ds: #70c1d7;
-	--color-obj-tag: #b6d48b;
+	--color-obj-tag: #5ec4dc;
 	--color-obj-query: #42ba4e;
 	--color-obj-attribute: #3ca359;
 
@@ -294,10 +296,10 @@
 	--color-objv-workbook: #7aa7f7;
 	--color-objv-database: #47bce8;
 	--color-objv-dataflow: #a6dceb;
-	--color-objv-term: #5ec4dc;
+	--color-objv-term: #b6d48b;
 	--color-objv-schema: #90dec4;
 	--color-objv-published-ds: #70c1d7;
-	--color-objv-tag: #b6d48b;
+	--color-objv-tag: #5ec4dc;
 	--color-objv-query: #44bd50;
 	--color-objv-attribute: #43b663;
 }

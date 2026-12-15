@@ -11,23 +11,45 @@ import { useEffect, useMemo, useState } from 'react';
 import { EmptyState, NoResults } from '@/common/EmptyState';
 import { FilterMenu, type FilterGroup } from '@/common/FilterMenu';
 import { InputsSearch } from '@/common/InputsSearch';
-import { SortMenu } from '@/common/SortMenu';
+import { PageTitle } from '@/common/PageTitle';
+import { SortMenu, TOOLBAR_BUTTON } from '@/common/SortMenu';
+import { AnalyticsCard } from './AnalyticsCard';
 import { ToastVariant } from '@/enums/toast';
 import { Icon, IconName } from '@/common/icons';
-import { SkeletonTable } from '@/common/Skeleton';
+import { SkeletonBlock, SkeletonTable } from '@/common/Skeleton';
+import { SkeletonVariant } from '@/enums/skeleton';
 import { Table, TablePager } from '@/common/Table';
 import { Toast } from '@/common/Toast';
 import { UserAvatar } from '@/common/UserAvatar';
 import { initials } from '@/lib/initials';
 import { analyticsApi } from '@/api/analytics';
 import { formatDate } from '@/common/date';
+import { downloadTextFile, toCsv } from '@/lib/data/connector-list';
 import { usePagination } from '@/hooks/usePagination';
 import type { ConversationAnalytics } from '@/types/analytics';
 import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
 import type { TableColumn } from '@/types/table';
 
 const CSV_HEADERS = ['Timestamp', 'User', 'Source', 'Question', 'Reasoning', 'SQL'];
-const escapeCsv = (value: string) => `"${value.replace(/"/g, '""')}"`;
+
+const downloadRows = (analytics: ConversationAnalytics[]) => {
+	const csv = toCsv(
+		CSV_HEADERS,
+		analytics.map((row) => [
+			formatDate(row.question_timestamp),
+			row.user.name || row.user.email,
+			row.source ?? '',
+			row.question ?? '',
+			row.response ?? '',
+			row.sql ?? '',
+		]),
+	);
+	downloadTextFile(
+		`auto-ontology-analytics-${formatDate(Date.now(), 'YYYY-MM')}.csv`,
+		`\uFEFF${csv}`,
+		'text/csv;charset=utf-8;',
+	);
+};
 
 const COLUMNS: TableColumn<ConversationAnalytics>[] = [
 	{
@@ -121,17 +143,15 @@ export const AnalyticsView = () => {
 	const [rows, setRows] = useState<ConversationAnalytics[]>([]);
 	const [total, setTotal] = useState(0);
 	const [loading, setLoading] = useState(true);
-	const [downloading, setDownloading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	// Kept apart from `error`: the table below only renders while `error` is
-	// null, so a failed export must not take the rows already on screen with it.
-	const [downloadError, setDownloadError] = useState<string | null>(null);
 	const [searchQuery, setSearchQuery] = useState('');
 	const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
 	const [sortBy, setSortBy] = useState<SortKey>('timestamp');
 	const [direction, setDirection] = useState<SortDirection>('desc');
 	// Whether the list has scrolled, which is when the toolbar's divider shows.
 	const [scrolled, setScrolled] = useState(false);
+	// Cards are the default, as in the glossary; the button beside Sort switches to the table.
+	const [cardView, setCardView] = useState(true);
 
 	// The whole report is read once, as the download does, so that search,
 	// filters and sorting work across every row and not only the page on screen.
@@ -218,51 +238,17 @@ export const AnalyticsView = () => {
 	});
 	const pageRows = visibleRows.slice(skip, skip + pageSize);
 
-	const downloadRows = (analytics: ConversationAnalytics[]) => {
-		const lines = [
-			CSV_HEADERS.join(','),
-			...analytics.map((row) =>
-				[
-					formatDate(row.question_timestamp),
-					row.user.name || row.user.email,
-					row.source ?? '',
-					row.question ?? '',
-					row.response ?? '',
-					row.sql ?? '',
-				]
-					.map(escapeCsv)
-					.join(','),
-			),
-		];
-		const csv = lines.join('\r\n');
-
-		const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
-		const url = URL.createObjectURL(blob);
-		const filename = `auto-ontology-analytics-${formatDate(Date.now(), 'YYYY-MM')}.csv`;
-		const anchor = document.createElement('a');
-		anchor.href = url;
-		anchor.download = filename;
-		document.body.appendChild(anchor);
-		anchor.click();
-		anchor.remove();
-		URL.revokeObjectURL(url);
-	};
-
-	const handleDownload = async () => {
-		setDownloading(true);
-		setDownloadError(null);
-		downloadRows(visibleRows);
-		setDownloading(false);
-	};
-
 	return (
 		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
 			{/* The toolbar stays put while the table scrolls beneath it. */}
 			{!loading && total > 0 && (
 				<div
-					className={`sticky top-0 z-10 shrink-0 border-b bg-surface-system px-10 pt-6 ${scrolled ? 'border-divider' : 'border-transparent'}`}
+					className={`sticky top-0 z-10 shrink-0 border-b bg-surface-system px-10 pt-10 ${scrolled ? 'border-divider' : 'border-transparent'}`}
 				>
-					<div className="mb-5 flex items-center gap-3">
+					<PageTitle icon={IconName.ChartLine} className="mb-5">
+						Analytics
+					</PageTitle>
+					<div className="mb-5 flex items-center gap-2">
 						<InputsSearch
 							value={searchQuery}
 							onChange={setSearchQuery}
@@ -289,12 +275,25 @@ export const AnalyticsView = () => {
 									setDirection(nextDirection);
 								}}
 							/>
+							<button
+								type="button"
+								onClick={() => setCardView((current) => !current)}
+								aria-label={
+									cardView ? 'Switch to table view' : 'Switch to card view'
+								}
+								className={`inline-flex items-center justify-center transition-colors ${TOOLBAR_BUTTON}`}
+							>
+								<Icon
+									name={cardView ? IconName.ViewList : IconName.ViewCard}
+									className="h-6 w-6"
+								/>
+							</button>
 							{/* "Green Outline" from the design system's Buttons page. */}
 							<Button
 								theme={ButtonTheme.Outline}
 								iconPosition="left"
-								disabled={visibleRows.length === 0 || downloading}
-								onClick={handleDownload}
+								disabled={visibleRows.length === 0}
+								onClick={() => downloadRows(visibleRows)}
 							>
 								<Icon name={IconName.Download} className="h-6 w-6" />
 								Download
@@ -309,7 +308,34 @@ export const AnalyticsView = () => {
 				onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
 			>
 				{loading && (
-					<div role="status" aria-label="Loading analytics" className="pt-6">
+					// The toolbar above only appears once there are rows, so the title, search row and
+					// table are all drawn here, in the places they will land.
+					<div role="status" aria-label="Loading analytics" className="pt-10">
+						<div aria-hidden className="mb-5 flex h-9 items-center gap-3">
+							<SkeletonBlock
+								onPage
+								variant={SkeletonVariant.CIRCLE}
+								className="h-6 w-6 shrink-0"
+							/>
+							<SkeletonBlock onPage className="h-6 w-28" />
+						</div>
+						<div aria-hidden className="mb-5 flex items-center gap-2">
+							<SkeletonBlock
+								onPage
+								variant={SkeletonVariant.RECTANGLE}
+								className="h-9 min-w-0 flex-1"
+							/>
+							<SkeletonBlock
+								onPage
+								variant={SkeletonVariant.RECTANGLE}
+								className="h-9 w-9 shrink-0"
+							/>
+							<SkeletonBlock
+								onPage
+								variant={SkeletonVariant.RECTANGLE}
+								className="h-9 w-[116px] shrink-0"
+							/>
+						</div>
 						<SkeletonTable columns={6} rows={10} />
 					</div>
 				)}
@@ -328,7 +354,15 @@ export const AnalyticsView = () => {
 					visibleRows.length === 0 &&
 					filtering && <NoResults message="No Analytics Match The Search Or Filters" />}
 
-				{!loading && error == null && pageRows.length > 0 && (
+				{!loading && error == null && pageRows.length > 0 && cardView && (
+					<ul className="flex flex-col gap-4 pt-1">
+						{pageRows.map((row) => (
+							<AnalyticsCard key={row.id} row={row} />
+						))}
+					</ul>
+				)}
+
+				{!loading && error == null && pageRows.length > 0 && !cardView && (
 					<Table columns={COLUMNS} rows={pageRows} rowKey={(row) => row.id} />
 				)}
 
@@ -344,14 +378,6 @@ export const AnalyticsView = () => {
 				title="Couldn't load analytics"
 				variant={ToastVariant.Error}
 				onClose={() => setError(null)}
-			/>
-
-			<Toast
-				open={downloadError !== null}
-				message={downloadError ?? ''}
-				title="Couldn't download analytics"
-				variant={ToastVariant.Error}
-				onClose={() => setDownloadError(null)}
 			/>
 		</div>
 	);
