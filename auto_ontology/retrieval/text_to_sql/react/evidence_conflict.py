@@ -32,22 +32,21 @@ Whether a query applies the evidence's denominator is checked
 deterministically, ratio by ratio, over the ratios the statement itself
 computes, in its own clauses and in the bodies of the CTEs and derived
 tables it reads — a set operation's CTEs included — whose results the
-statement is built from; a CTE no branch reads contributes nothing, so
-an unused sum-based share cannot make two count-based shares look
-mixed. A subquery in
+statement is built from. Unused projections do not contribute ratios;
+projections needed to filter, join, group, or order rows still count.
+A subquery in
 expression position is a scope of its own, and the ratios inside one are
-not the statement's — except for reachability: a scalar subquery in the
-projection list computes (part of) the answer, so a CTE it reads is read
-by the statement, though the ratios written inside the subquery itself
-are still its own. A predicate in the projection only filters, so a
-subquery inside one is not followed. Each division's denominator is classified by
+not the statement's unless it is a scalar subquery in the projection
+list that computes (part of) the answer. A predicate in the projection
+only filters, so a subquery inside one is not followed when collecting
+ratios. Each division's denominator is classified by
 what it states — a COUNT the count basis, a SUM the total basis, a
 divide-by-zero guard (a NULLIF, a GREATEST or LEAST over an aggregate, a
-COALESCE) the basis of the argument it guards, a windowed aggregate its
-function's basis (a window over a function that is not an aggregate
-states none the check can name), a column followed back to the
-projection its CTE or
-derived table gives it, by name — or by position when the source
+COALESCE) the basis of the argument it guards, a filtered or windowed
+aggregate its function's basis (a window over a function that is not an
+aggregate states none the check can name), a column followed back to the
+projection its CTE or derived table gives it, including through a
+plain star over a single source, by name — or by position when the source
 declares a column list — through a renamed alias as well as its own
 name, a scalar subquery by the expression it
 projects — and an average, which is a numerator over a count of rows,
@@ -186,23 +185,16 @@ def conflict_rejection(
     if not conflicts:
         return None
     blocking: list[tuple[int, EvidenceConflict]] = []
+    bases: set[str | None] | None = None
     for index, conflict in enumerate(conflicts):
         if conflict.kind == "denominator":
             if index in ctx.evidence_denominator_refused:
                 continue
-            if _applies_evidence_basis(conflict, statement):
-                # Every ratio agrees: the query applies the evidence's
-                # formula outright. One hold-back per conflict per
-                # episode, as for a single ratio: a resubmission under
-                # a changed alias is the same conflict, and the
-                # resubmission is the one the answer's note is recorded
-                # from.
-                blocking.append((index, conflict))
-            elif _any_ratio_applies_evidence_basis(conflict, statement):
-                # One ratio on the evidence's basis earns one hold-back
-                # per conflict per episode, as a population conflict
-                # gets: a rewrite that keeps an extra column on that
-                # basis is not bounced again for it.
+            if bases is None:
+                bases = set(_ratio_bases(statement))
+            if conflict.evidence_basis in bases:
+                # One matching ratio earns one hold-back per conflict;
+                # a rewrite that keeps it is not bounced again for it.
                 blocking.append((index, conflict))
         elif index not in ctx.evidence_population_refused:
             # Once per conflict per episode, not once per query text: a
@@ -248,14 +240,7 @@ def applied_conflicts(
     faithful answers; that kind is disclosed by ``population_note``
     instead, whose wording takes no side.
     """
-    if statement is None or not ctx.evidence_conflicts:
-        return []
-    return [
-        conflict
-        for conflict in ctx.evidence_conflicts
-        if conflict.kind == "denominator"
-        and _applies_evidence_basis(conflict, statement)
-    ]
+    return _matching_denominator_conflicts(ctx, statement, unanimous=True)
 
 
 def mixed_conflicts(
@@ -270,15 +255,21 @@ def mixed_conflicts(
     no disclosure at all. Passive like ``applied_conflicts``: only
     conflicts already read for the episode are considered.
     """
-    if statement is None or not ctx.evidence_conflicts:
+    return _matching_denominator_conflicts(ctx, statement, unanimous=False)
+
+
+def _matching_denominator_conflicts(
+    ctx: ToolContext, statement: exp.Expression | None, *, unanimous: bool
+) -> list[EvidenceConflict]:
+    if statement is None:
         return []
-    return [
-        conflict
-        for conflict in ctx.evidence_conflicts
-        if conflict.kind == "denominator"
-        and _any_ratio_applies_evidence_basis(conflict, statement)
-        and not _applies_evidence_basis(conflict, statement)
-    ]
+    conflicts = [c for c in ctx.evidence_conflicts or [] if c.kind == "denominator"]
+    if not conflicts:
+        return []
+    bases = set(_ratio_bases(statement))
+    if not bases or (len(bases) == 1) != unanimous:
+        return []
+    return [c for c in conflicts if c.evidence_basis in bases]
 
 
 def episode_population_conflicts(ctx: ToolContext) -> list[EvidenceConflict]:
@@ -583,7 +574,12 @@ def _blank_quoted(text: str) -> str:
 def _denominator_aggregate_bases(node: exp.Expression) -> set[str]:
     """The bases the aggregates in a formula denominator state."""
     bases: set[str] = set()
-    for part in node.walk(bfs=True):
+    for part in node.walk(
+        bfs=True,
+        prune=lambda part: (
+            isinstance(part.parent, exp.Filter) and part.arg_key == "expression"
+        ),
+    ):
         if isinstance(part, exp.Count):
             bases.add("count")
         elif isinstance(part, exp.Sum):
@@ -893,38 +889,6 @@ def _after_quoted(text: str, start: int) -> int:
     return -1
 
 
-def _applies_evidence_basis(
-    conflict: EvidenceConflict, statement: exp.Expression
-) -> bool:
-    """Whether *statement*'s ratios all divide by the evidence's basis.
-
-    This is the recording test — the one behind the answer's note.
-    Every ratio in the query must be classified and agree: a query whose
-    share follows the question but which also carries a per-row column
-    over a count does not apply the evidence's formula, and one ratio the
-    check cannot classify leaves the matter open — either way the query
-    is not recorded as following the evidence, since a false note is
-    worse than none.
-    """
-    bases = _ratio_bases(statement)
-    return bool(bases) and all(basis == conflict.evidence_basis for basis in bases)
-
-
-def _any_ratio_applies_evidence_basis(
-    conflict: EvidenceConflict, statement: exp.Expression
-) -> bool:
-    """Whether any classified ratio in *statement* divides by the
-    evidence's basis.
-
-    This is the hold-back test, deliberately weaker than the recording
-    test: a hold-back costs one turn and states its own reason, so a
-    query that follows the evidence in one ratio is sent back even when
-    another ratio — a per-row division, a plain-column one — cannot be
-    classified and so keeps the query from being recorded.
-    """
-    return any(basis == conflict.evidence_basis for basis in _ratio_bases(statement))
-
-
 # What an expression states as a denominator: "sum" or "count" when it
 # states a basis, _NO_BASIS when it provably states none (constants only),
 # _UNKNOWN when it may carry one the check cannot read.
@@ -941,9 +905,8 @@ def _ratio_bases(statement: exp.Expression) -> list[str | None]:
     A ratio is a division, a multiplication by a reciprocal, or an
     average — each embodies a denominator. The statement's own clauses
     are read, and the bodies of the CTEs and derived tables it reads:
-    the statement's result is computed from those bodies, so a ratio
-    inside one is the statement's. A CTE no branch reads contributes
-    nothing — its ratios are not the statement's — and a body is read
+    projections contribute only if the result depends on them. A CTE
+    no branch reads contributes nothing, and a body is read
     once even when two scopes reach it. A subquery in expression
     position is a scope of its own — a ratio inside one is that
     subquery's, not the statement's — except a scalar subquery in the
@@ -956,7 +919,9 @@ def _ratio_bases(statement: exp.Expression) -> list[str | None]:
     the query's ratios unanimous.
     """
     bases: list[str | None] = []
-    _collect_ratios(statement, {}, {}, bases, set())
+    usage = _ProjectionUsage()
+    usage.visit(statement, {}, {})
+    _collect_ratios(statement, {}, {}, bases, set(), usage)
     return bases
 
 
@@ -966,6 +931,7 @@ def _collect_ratios(
     ctes: dict[str, _NamedSource],
     out: list[str | None],
     seen: set[int],
+    usage: _ProjectionUsage,
     enclosing: tuple[dict[str, _NamedSource], dict[str, _NamedSource]] | None = None,
 ) -> None:
     # *enclosing* is the scope the nearest enclosing select was read
@@ -980,7 +946,9 @@ def _collect_ratios(
         parent_ctes = ctes
         env, ctes = _scope_env(node, parent_env, parent_ctes)
         child_enclosing = (parent_env, parent_ctes)
-        for binding in _reachable_cte_bindings(node, parent_env, parent_ctes).values():
+        for binding in _reachable_cte_bindings(
+            node, parent_env, parent_ctes, usage
+        ).values():
             if id(binding.select) not in seen:
                 seen.add(id(binding.select))
                 _collect_ratios(
@@ -989,6 +957,7 @@ def _collect_ratios(
                     _definition_ctes(binding, ctes),
                     out,
                     seen,
+                    usage,
                     child_enclosing,
                 )
         # A scalar subquery in the projection list computes (part of)
@@ -997,9 +966,9 @@ def _collect_ratios(
         # here, each in its own scope. A subquery used only as a
         # predicate is excluded by _projection_subqueries, as it is
         # for reachability — it only filters, so it states no ratio.
-        for projection in node.expressions:
+        for projection in usage.projections(node):
             for body in _projection_subqueries(projection):
-                _collect_ratios(body, env, ctes, out, seen, child_enclosing)
+                _collect_ratios(body, env, ctes, out, seen, usage, child_enclosing)
     elif isinstance(node, exp.SetOperation):
         # Each side of a set operation is a scope of its own, but both
         # are this submission's ratios. (UNION, EXCEPT and INTERSECT are
@@ -1012,7 +981,9 @@ def _collect_ratios(
         parent_ctes = ctes
         env, ctes = _scope_env(node, parent_env, parent_ctes)
         child_enclosing = (parent_env, parent_ctes)
-        for binding in _reachable_cte_bindings(node, parent_env, parent_ctes).values():
+        for binding in _reachable_cte_bindings(
+            node, parent_env, parent_ctes, usage
+        ).values():
             if id(binding.select) not in seen:
                 seen.add(id(binding.select))
                 _collect_ratios(
@@ -1021,11 +992,12 @@ def _collect_ratios(
                     _definition_ctes(binding, ctes),
                     out,
                     seen,
+                    usage,
                     child_enclosing,
                 )
         for side in (node.this, node.args.get("expression")):
             if side is not None:
-                _collect_ratios(side, env, ctes, out, seen, child_enclosing)
+                _collect_ratios(side, env, ctes, out, seen, usage, child_enclosing)
         return
     if isinstance(node, _DIVISIONS):
         _record(out, _basis_of_expression(node.args.get("expression"), env, ctes))
@@ -1033,7 +1005,7 @@ def _collect_ratios(
         # The denominator is not: classifying it is the line above, and
         # what sits inside it (a subquery's HAVING, say) is not its basis.
         if node.this is not None:
-            _collect_ratios(node.this, env, ctes, out, seen, child_enclosing)
+            _collect_ratios(node.this, env, ctes, out, seen, usage, child_enclosing)
         return
     if isinstance(node, exp.Pow) and _literal_number(node.args.get("expression")) == -1:
         # A multiplication by POWER(x, -1) divides by x.
@@ -1044,6 +1016,12 @@ def _collect_ratios(
         out.append("count")
         return
     for child in _child_expressions(node):
+        if (
+            isinstance(node, exp.Select)
+            and child.arg_key == "expressions"
+            and not usage.includes(node, child)
+        ):
+            continue
         if isinstance(child, exp.With):
             # A CTE body is visited from the Select/SetOperation branch
             # above, only when a FROM or JOIN reads it; the generic
@@ -1076,6 +1054,7 @@ def _collect_ratios(
                         _definition_ctes(binding, ctes),
                         out,
                         seen,
+                        usage,
                         child_enclosing,
                     )
                 else:
@@ -1107,10 +1086,11 @@ def _collect_ratios(
                         definition_ctes,
                         out,
                         seen,
+                        usage,
                         child_enclosing,
                     )
             continue
-        _collect_ratios(child, env, ctes, out, seen, child_enclosing)
+        _collect_ratios(child, env, ctes, out, seen, usage, child_enclosing)
 
 
 def _unaliased_derived_scope(
@@ -1140,6 +1120,7 @@ def _reachable_cte_bindings(
     node: exp.Expression,
     parent_env: dict[str, _NamedSource],
     parent_ctes: dict[str, _NamedSource],
+    usage: _ProjectionUsage,
 ) -> dict[int, _NamedSource]:
     """The CTEs *node* reads in FROM/JOIN position, transitively.
 
@@ -1224,7 +1205,7 @@ def _reachable_cte_bindings(
                             current, scope, scoped_ctes
                         )
                         stack.append((source.this, definition_env, definition_ctes))
-            for projection in current.expressions:
+            for projection in usage.projections(current):
                 for body in _projection_subqueries(projection):
                     stack.append((body, scoped_env, scoped_ctes))
             continue
@@ -1566,6 +1547,287 @@ def _is_star(projection: exp.Expression) -> bool:
     return isinstance(projection, exp.Column) and isinstance(projection.this, exp.Star)
 
 
+def _row_binding(
+    source: exp.Expression | None, env: dict[str, _NamedSource]
+) -> _NamedSource | None:
+    if isinstance(source, exp.Table):
+        return env.get(source.alias_or_name.lower())
+    if isinstance(source, exp.Subquery):
+        key = source.alias.lower() if source.alias else f"\x00unaliased_{id(source)}"
+        return env.get(key)
+    return None
+
+
+class _ProjectionUsage:
+    """Trace requested columns back to the expressions that produce them.
+
+    Visit a row source even when none of its outputs are read: its own
+    predicates and grouping can still change which rows reach the result.
+    Track usage by AST identity so multiple consumers of a CTE keep the
+    union of their dependencies. This pass never rewrites the SQL.
+    """
+
+    def __init__(self) -> None:
+        self._live: dict[int, set[int]] = {}
+        self._scopes: dict[
+            int, tuple[dict[str, _NamedSource], dict[str, _NamedSource]]
+        ] = {}
+        self._star_reads: set[tuple[int, str | None]] = set()
+        self._requests: dict[tuple[int, tuple[str, ...]], frozenset[str] | None] = {}
+
+    def includes(self, select: exp.Select, projection: exp.Expression) -> bool:
+        live = self._live.get(id(select))
+        return live is None or id(projection) in live
+
+    def projections(self, select: exp.Select) -> list[exp.Expression]:
+        return [p for p in select.expressions if self.includes(select, p)]
+
+    def visit(
+        self,
+        query: exp.Expression,
+        env: dict[str, _NamedSource],
+        ctes: dict[str, _NamedSource],
+        names: frozenset[str] | None = None,
+        aliases: tuple[str, ...] = (),
+    ) -> None:
+        # None means all outputs; an empty set means only row membership.
+        if isinstance(query, exp.Subquery):
+            self.visit(query.this, env, ctes, names, aliases)
+            return
+        key = (id(query), aliases)
+        if key in self._requests:
+            previous = self._requests[key]
+            if previous is None or (names is not None and names <= previous):
+                return
+            self._requests[key] = None if names is None else names | previous
+            if names is not None:
+                names -= previous
+        else:
+            self._requests[key] = names
+        if isinstance(query, exp.SetOperation):
+            scope, visible = _scope_env(query, env, ctes)
+            left, right = query.this, query.expression
+            if (
+                isinstance(query, exp.Union)
+                and query.args.get("distinct") is False
+                and not any(
+                    query.args.get(k) for k in ("by_name", "side", "kind", "order")
+                )
+                and names is not None
+                and isinstance(left, exp.Selectable)
+                and isinstance(right, exp.Selectable)
+                and len(left.selects) == len(right.selects)
+                and not any(_is_star(p) for p in (*left.selects, *right.selects))
+            ):
+                positions = [
+                    i
+                    for i, projection in enumerate(left.selects)
+                    if (name := self._output_name(projection, i, aliases)) in names
+                    or (names and not name)
+                ]
+                self.visit(left, scope, visible, names, aliases)
+                self.visit(
+                    right,
+                    scope,
+                    visible,
+                    frozenset(right.selects[i].output_name.lower() for i in positions),
+                )
+            else:
+                # Set comparisons and ambiguous column mappings retain whole rows.
+                self.visit(left, scope, visible)
+                self.visit(right, scope, visible)
+            return
+        if not isinstance(query, exp.Select):
+            return
+
+        select_id = id(query)
+        if select_id not in self._scopes:
+            self._live[select_id] = set()
+            self._scopes[select_id] = _scope_env(query, env, ctes)
+            self._visit_clauses(query)
+        scope, visible = self._scopes[select_id]
+        group = query.args.get("group")
+        parent = query.parent
+        if (
+            query.args.get("distinct")
+            or (group is not None and group.args.get("all"))
+            or (
+                isinstance(parent, exp.CTE)
+                and isinstance(parent.parent, exp.With)
+                and parent.parent.args.get("recursive")
+            )
+            or (aliases and any(_is_star(p) for p in query.expressions))
+        ):
+            # These shapes use all outputs or make their positions unknown.
+            names = None
+        for position, projection in enumerate(query.expressions):
+            if _is_star(projection):
+                if names is None or names:
+                    star = (
+                        projection.this
+                        if isinstance(projection, exp.Column)
+                        else projection
+                    )
+                    if names is None or any(star.args.values()):
+                        self._keep(query, projection)
+                    else:
+                        # SELECT * can forward just the names its caller reads.
+                        self._live[select_id].add(id(projection))
+                        for name in names:
+                            self._read_star(projection, scope, visible, name, query)
+                continue
+            name = self._output_name(projection, position, aliases)
+            if names is None or name in names or (names and not name):
+                self._keep(query, projection)
+
+    @staticmethod
+    def _output_name(
+        projection: exp.Expression, position: int, aliases: tuple[str, ...]
+    ) -> str:
+        if position < len(aliases):
+            return aliases[position]
+        return projection.output_name.lower()
+
+    def _require(
+        self,
+        binding: _NamedSource,
+        env: dict[str, _NamedSource],
+        ctes: dict[str, _NamedSource],
+        names: frozenset[str] | None,
+    ) -> None:
+        self.visit(
+            binding.select,
+            _definition_env(binding, env),
+            _definition_ctes(binding, ctes),
+            names,
+            binding.columns,
+        )
+
+    def _read_star(
+        self,
+        projection: exp.Expression,
+        env: dict[str, _NamedSource],
+        ctes: dict[str, _NamedSource],
+        name: str | None,
+        select: exp.Select | None = None,
+    ) -> None:
+        key = (id(projection), name)
+        if key in self._star_reads or (id(projection), None) in self._star_reads:
+            return
+        self._star_reads.add(key)
+        qualifier = (
+            projection.table.lower() if isinstance(projection, exp.Column) else ""
+        )
+        if qualifier:
+            sources = [env.get(qualifier)]
+        elif select is not None:
+            # A bare star exposes local FROM columns, not correlated columns.
+            sources = [_row_binding(source, env) for source in _from_sources(select)]
+        else:
+            sources = list(env.values())
+        for binding in sources:
+            if binding is not None and binding.row_source:
+                self._require(
+                    binding, env, ctes, None if name is None else frozenset({name})
+                )
+
+    def _keep(self, query: exp.Select, projection: exp.Expression) -> None:
+        live = self._live[id(query)]
+        env, ctes = self._scopes[id(query)]
+        if _is_star(projection):
+            live.add(id(projection))
+            self._read_star(projection, env, ctes, None, query)
+            # Modifiers such as REPLACE can themselves refer to input columns.
+            star = projection.this if isinstance(projection, exp.Column) else projection
+            for child in _child_expressions(star):
+                self._scan(child, env, ctes)
+            return
+        if id(projection) not in live:
+            live.add(id(projection))
+            self._scan(projection, env, ctes)
+
+    def _visit_clauses(self, query: exp.Select) -> None:
+        env, ctes = self._scopes[id(query)]
+        row_sources: list[_NamedSource] = []
+        for source in _from_sources(query):
+            binding = _row_binding(source, env)
+            if source is not None and binding is not None and binding.row_source:
+                row_sources.append(binding)
+                # These source modifiers can remap output names. Without
+                # resolving that mapping, retain the source's projections.
+                remaps_outputs = source.args.get("pivots") or (
+                    isinstance(source, exp.Table) and source.alias_column_names
+                )
+                self._require(
+                    binding, env, ctes, None if remaps_outputs else frozenset()
+                )
+            elif source is not None and not isinstance(
+                source, (exp.Table, exp.Subquery)
+            ):
+                self._scan(source, env, ctes)
+
+        for clause in _child_expressions(query):
+            if clause.arg_key in ("expressions", "with_", "with", "from_", "from"):
+                continue
+            if isinstance(clause, exp.Join):
+                if clause.args.get("method") == "NATURAL":
+                    for binding in row_sources:
+                        self._require(binding, env, ctes, None)
+                for column in clause.args.get("using") or []:
+                    for binding in row_sources:
+                        self._require(
+                            binding, env, ctes, frozenset({column.name.lower()})
+                        )
+                if (predicate := clause.args.get("on")) is not None:
+                    self._scan(predicate, env, ctes)
+                continue
+            if isinstance(clause, (exp.Group, exp.Order)):
+                for item in clause.expressions:
+                    ordinal = item.this if isinstance(item, exp.Ordered) else item
+                    if isinstance(ordinal, exp.Literal) and ordinal.is_int:
+                        position = int(ordinal.this)
+                        if any(_is_star(p) for p in query.expressions):
+                            for projection in query.expressions:
+                                self._keep(query, projection)
+                        elif 1 <= position <= len(query.expressions):
+                            self._keep(query, query.expressions[position - 1])
+            self._scan(clause, env, ctes, output_query=query)
+
+    def _scan(
+        self,
+        node: exp.Expression,
+        env: dict[str, _NamedSource],
+        ctes: dict[str, _NamedSource],
+        output_query: exp.Select | None = None,
+    ) -> None:
+        if isinstance(node, (exp.Select, exp.SetOperation, exp.Subquery)):
+            # References in a correlated predicate can still use an outer
+            # projection, even if its own ratios are not reported.
+            self.visit(node, env, ctes)
+            return
+        if isinstance(node, exp.Column):
+            if _is_star(node):
+                self._read_star(node, env, ctes, None)
+                return
+            name, table = node.name.lower(), node.table.lower()
+            for alias, binding in env.items():
+                if binding.row_source and (not table or table == alias):
+                    # An unqualified whole-row reference can also name the source.
+                    self._require(
+                        binding,
+                        env,
+                        ctes,
+                        None if not table and name == alias else frozenset({name}),
+                    )
+            if not table and output_query is not None:
+                for projection in output_query.expressions:
+                    if projection.output_name.lower() == name:
+                        self._keep(output_query, projection)
+            return
+        for child in _child_expressions(node):
+            self._scan(child, env, ctes, output_query)
+
+
 def _alias_columns(alias: exp.Expression | None) -> tuple[str, ...]:
     """The column names an alias declares, in order, or ``()``.
 
@@ -1638,6 +1900,9 @@ def _basis_of_expression(
         return "count"
     if isinstance(node, exp.Sum):
         return "count" if _is_count_idiom(node) else "sum"
+    if isinstance(node, exp.Filter):
+        # FILTER changes which rows enter the aggregate, not its basis.
+        return _basis_of_expression(node.this, env, ctes, depth + 1)
     if isinstance(node, exp.Column):
         return _column_basis(node, env, ctes, depth)
     if isinstance(node, exp.Subquery):
@@ -1677,7 +1942,7 @@ def _basis_of_expression(
         # number, a rank — states no basis the check can name: that is
         # _UNKNOWN, not _NO_BASIS, so the ratio it divides stays in the
         # way of calling the query's ratios unanimous.
-        if isinstance(node.this, exp.AggFunc):
+        if isinstance(node.this, (exp.AggFunc, exp.Filter)):
             return _basis_of_expression(node.this, env, ctes, depth + 1)
         return _UNKNOWN
     if isinstance(node, (exp.Add, exp.Sub, exp.Mul)):
@@ -1706,27 +1971,12 @@ def _column_basis(
 ) -> str:
     """The basis of the projection a CTE or derived table gives *column*."""
     name = column.name.lower()
-    table = column.args.get("table")
-    if table:
-        binding = env.get(str(table).lower())
+    if column.table:
+        binding = env.get(column.table.lower())
         if binding is None:
             return _UNKNOWN
-        projection = _projection(binding.select, name, binding.columns)
-        if projection is None:
-            return _UNKNOWN
-        # The projection is resolved where the source was defined, not
-        # where it is read: a consumer's alias over a CTE name must not
-        # overwrite the binding the definition used — and the CTEs
-        # visible there come from the definition's own map, not from
-        # the alias map, which may have lost one to a shadowing alias
-        # or a qualified table.
-        scope, scope_ctes = _scope_env(
-            binding.select,
-            _definition_env(binding, env),
-            _definition_ctes(binding, ctes),
-        )
-        return _basis_of_expression(projection, scope, scope_ctes, depth + 1)
-    found: list[tuple[_NamedSource, exp.Expression]] = []
+        return _binding_column_basis(binding, name, env, ctes, depth) or _UNKNOWN
+    found: list[str] = []
     seen: set[int] = set()
     for binding in env.values():
         # A CTE the query merely declares is visible by name but is not
@@ -1743,22 +1993,71 @@ def _column_basis(
         if id(binding.select) in seen:
             continue
         seen.add(id(binding.select))
-        projection = _projection(binding.select, name, binding.columns)
-        if projection is not None:
-            found.append((binding, projection))
-    if len(found) != 1:
-        # Absent from every row source, or named by two of them: either
-        # way the column's basis is not the check's to state.
+        basis = _binding_column_basis(binding, name, env, ctes, depth)
+        if basis is not None:
+            found.append(basis)
+    # Absent from every row source, or possibly named by multiple sources.
+    return found[0] if len(found) == 1 else _UNKNOWN
+
+
+def _binding_column_basis(
+    binding: _NamedSource,
+    name: str,
+    env: dict[str, _NamedSource],
+    ctes: dict[str, _NamedSource],
+    depth: int,
+) -> str | None:
+    """Resolve a name in a source. None means no matching projection."""
+    if depth > _MAX_DEPTH:
         return _UNKNOWN
-    binding, projection = found[0]
-    # As above: the projection is resolved where its source was
-    # defined, not where the column is read.
+    select = binding.select
+    projection = _projection(select, name, binding.columns)
+    if projection is None and not any(_is_star(p) for p in select.expressions):
+        return None
+    # Resolve in the source's definition scope, where its aliases and CTEs
+    # cannot be overwritten by the consumer.
     scope, scope_ctes = _scope_env(
-        binding.select,
+        select,
         _definition_env(binding, env),
         _definition_ctes(binding, ctes),
     )
-    return _basis_of_expression(projection, scope, scope_ctes, depth + 1)
+    if projection is not None:
+        return _basis_of_expression(projection, scope, scope_ctes, depth + 1)
+
+    # A plain SELECT * forwards names unchanged from one local row source.
+    # Do not guess when joins, modifiers, or an output column list can
+    # change which column an expansion exposes.
+    if (
+        not isinstance(select, exp.Select)
+        or binding.columns
+        or len(select.expressions) != 1
+    ):
+        return _UNKNOWN
+    star = select.expressions[0]
+    if isinstance(star, exp.Column):
+        qualifier, star = star.table.lower(), star.this
+    else:
+        qualifier = ""
+    if any(star.args.values()):
+        return _UNKNOWN
+    sources = _from_sources(select)
+    if qualifier:
+        sources = [
+            s for s in sources if s is not None and s.alias_or_name.lower() == qualifier
+        ]
+    if len(sources) != 1:
+        return _UNKNOWN
+    source = sources[0]
+    if (
+        source is None
+        or source.args.get("pivots")
+        or (isinstance(source, exp.Table) and source.alias_column_names)
+    ):
+        return _UNKNOWN
+    upstream = _row_binding(source, scope)
+    if upstream is None or not upstream.row_source:
+        return _UNKNOWN
+    return _binding_column_basis(upstream, name, scope, scope_ctes, depth + 1)
 
 
 def _combine(bases: list[str]) -> str:
