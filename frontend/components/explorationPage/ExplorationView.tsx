@@ -349,6 +349,13 @@ export const ExplorationView = () => {
 	const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<NodeType>>(
 		(restored?.hiddenKinds as ReadonlySet<NodeType> | undefined) ?? defaultHiddenKinds(layer),
 	);
+	// Each layer starts with its own hidden kinds. Reset when the layer itself changes (not when the
+	// switch is clicked), so the old layer never briefly shows the other layer's defaults.
+	const [hiddenKindsLayer, setHiddenKindsLayer] = useState(layer);
+	if (hiddenKindsLayer !== layer) {
+		setHiddenKindsLayer(layer);
+		setHiddenKinds(defaultHiddenKinds(layer));
+	}
 	const toggleKind = useCallback((kind: NodeType) => {
 		setHiddenKinds((current) => {
 			const next = new Set(current);
@@ -2235,13 +2242,6 @@ export const ExplorationView = () => {
 	const handleToggleLayer = useCallback(() => {
 		setSearch('');
 		setPickedSearchNodeId(null);
-		setHiddenKinds(
-			defaultHiddenKinds(
-				layer === ExplorationLayer.Semantic
-					? ExplorationLayer.Data
-					: ExplorationLayer.Semantic,
-			),
-		);
 		setHiddenSchemaIds(new Set());
 		clearGraphInteraction();
 		router.replace(
