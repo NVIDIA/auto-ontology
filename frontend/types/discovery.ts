@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { SearchObjectType } from '@/enums/search';
+import type { SortDirection } from '@/types/sortMenu';
 import type { CountFilter, DocumentationFilter, ModifiedFilter } from '@/types/search';
 
 /**
@@ -79,4 +80,22 @@ export type DiscoveryFilters = {
 export type DiscoverySearch = {
 	term: string;
 	filters: DiscoveryFilters;
+};
+
+export type DiscoverySortKey = 'type' | 'name' | 'modified';
+
+/**
+ * What the page was showing when it was left: the term, the filters, the tab and the sort. It lives
+ * in the module rather than in the component so that it outlives the page (going to another page
+ * and coming back finds the search as it was) but not the document: a browser refresh reloads the
+ * module and starts empty, and signing out does a full page load too.
+ */
+export type SavedDiscovery = {
+	query: string;
+	filters: DiscoveryFilters;
+	applied: DiscoverySearch | null;
+	committed: DiscoveryFilters;
+	selectedTab: string;
+	sortBy: DiscoverySortKey;
+	sortDirection: SortDirection;
 };

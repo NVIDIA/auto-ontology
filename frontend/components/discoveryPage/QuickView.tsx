@@ -4,7 +4,8 @@
 
 'use client';
 
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { tagPath } from '@/app/settings/tags/tags-path';
 import { Button } from '@/common/Button';
@@ -112,11 +113,13 @@ const QuickViewBody = ({ item, kind }: { item: GlobalSearchItem; kind: SearchObj
 
 /**
  * Where the object lives, as the design's breadcrumbs draw it: each place with its kind's icon,
- * joined by "»". A path of three or more shows its first and last place with "…" between, the
- * hidden ones in its tooltip, so the line stays one line in a narrow panel.
+ * joined by "»". A path of three or more shows its first and last place with a "…" button
+ * between; activating it (by mouse or keyboard) reveals the places in between.
  */
 const QuickViewBreadcrumbs = ({ crumbs }: { crumbs: GlobalSearchItem['breadcrumbs'] }) => {
-	const shown = crumbs.length > 2 ? [crumbs[0], null, crumbs[crumbs.length - 1]] : crumbs;
+	const [expanded, setExpanded] = useState(false);
+	const collapsed = crumbs.length > 2 && !expanded;
+	const shown = collapsed ? [crumbs[0], null, crumbs[crumbs.length - 1]] : crumbs;
 	const hidden = crumbs
 		.slice(1, -1)
 		.map((crumb) => crumb.name)
@@ -124,7 +127,7 @@ const QuickViewBreadcrumbs = ({ crumbs }: { crumbs: GlobalSearchItem['breadcrumb
 	return (
 		<nav
 			aria-label="Location"
-			className="flex min-w-0 flex-nowrap items-center gap-0.5 text-sm text-secondary"
+			className={`flex min-w-0 items-center gap-0.5 text-sm text-secondary ${collapsed ? 'flex-nowrap' : 'flex-wrap'}`}
 		>
 			{shown.map((crumb, index) => (
 				<Fragment key={crumb ? `${crumb.type}:${crumb.id ?? crumb.name}` : 'hidden'}>
@@ -134,9 +137,16 @@ const QuickViewBreadcrumbs = ({ crumbs }: { crumbs: GlobalSearchItem['breadcrumb
 						</span>
 					)}
 					{crumb == null ? (
-						<span title={hidden} className="shrink-0 py-1 pr-2 pl-1">
+						<button
+							type="button"
+							title={hidden}
+							aria-label={`Show the places in between: ${hidden}`}
+							aria-expanded={false}
+							onClick={() => setExpanded(true)}
+							className="shrink-0 cursor-pointer rounded py-1 pr-2 pl-1 hover:bg-action-light-hover"
+						>
 							…
-						</span>
+						</button>
 					) : (
 						<span className="flex min-w-0 items-center gap-1 rounded py-1 pr-2 pl-1">
 							{SEARCH_TYPE_ICON[crumb.type as SearchObjectType] != null && (
@@ -152,6 +162,43 @@ const QuickViewBreadcrumbs = ({ crumbs }: { crumbs: GlobalSearchItem['breadcrumb
 				</Fragment>
 			))}
 		</nav>
+	);
+};
+
+/** Offers a retry when a read behind the open panel failed, so a failure is not mistaken for an empty card. */
+const QuickViewLoadFailure = () => {
+	const queryClient = useQueryClient();
+	const cache = queryClient.getQueryCache();
+	const failedCount = useSyncExternalStore(
+		(onChange) => cache.subscribe(onChange),
+		() =>
+			cache.findAll({
+				queryKey: ['quick-view'],
+				predicate: (query) =>
+					query.state.status === 'error' && query.getObserversCount() > 0,
+			}).length,
+		() => 0,
+	);
+	if (failedCount === 0) return null;
+	return (
+		<div
+			role="alert"
+			className="flex items-center justify-between gap-2 rounded-lg border border-divider bg-surface-default p-3 text-sm text-error-text"
+		>
+			<span>Some details could not be loaded.</span>
+			<button
+				type="button"
+				className={HEADER_LINK}
+				onClick={() =>
+					void queryClient.refetchQueries({
+						queryKey: ['quick-view'],
+						predicate: (query) => query.state.status === 'error',
+					})
+				}
+			>
+				Retry
+			</button>
+		</div>
 	);
 };
 
@@ -203,7 +250,9 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps): ReactN
 						<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 					</Button>
 				</div>
-				{item.breadcrumbs.length > 0 && <QuickViewBreadcrumbs crumbs={item.breadcrumbs} />}
+				{item.breadcrumbs.length > 0 && (
+					<QuickViewBreadcrumbs key={item.id} crumbs={item.breadcrumbs} />
+				)}
 				<div className="flex flex-wrap items-center gap-2 px-1">
 					{links.map((link) => (
 						<Link
@@ -219,6 +268,7 @@ export const QuickView = ({ item, onClose, onNavigate }: QuickViewProps): ReactN
 				</div>
 			</header>
 			<div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-5">
+				<QuickViewLoadFailure />
 				<QuickViewBody item={item} kind={kind} />
 			</div>
 		</aside>

@@ -1746,6 +1746,8 @@ export const GraphCanvas = ({
 			let nearestDistance = EDGE_HIT_RADIUS_PX;
 			graphology.forEachEdge((edge, _attributes, source, target) => {
 				if (renderer.getEdgeDisplayData(edge)?.hidden) return;
+				// Structural lines (an expansion's own grafts) are never clickable.
+				if (graphology.getEdgeAttribute(edge, 'kind') === 'structural') return;
 				if (
 					renderer.getNodeDisplayData(source)?.hidden ||
 					renderer.getNodeDisplayData(target)?.hidden

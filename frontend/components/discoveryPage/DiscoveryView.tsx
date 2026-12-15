@@ -49,7 +49,12 @@ import { ButtonTheme, Size } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { TextMatchOption, type SearchObjectType } from '@/enums/search';
 import { notifyRulesChanged } from '@/hooks/useRulesChanged';
-import type { DiscoveryFilters, DiscoverySearch } from '@/types/discovery';
+import type {
+	DiscoveryFilters,
+	DiscoverySearch,
+	DiscoverySortKey,
+	SavedDiscovery,
+} from '@/types/discovery';
 import type { SortDirection } from '@/types/sortMenu';
 import type { RuleTagDraft } from '@/types/rules';
 import type {
@@ -64,8 +69,6 @@ import {
 	discoveryFiltersMatchNothing,
 	discoveryFiltersNarrow,
 } from './DiscoveryFiltersPanel';
-
-type DiscoverySortKey = 'type' | 'name' | 'modified';
 
 const SORT_OPTIONS: { key: DiscoverySortKey; label: string }[] = [
 	{ key: 'type', label: 'Type' },
@@ -233,21 +236,6 @@ const openingSearch = (term: string): DiscoverySearch | null => {
 
 const SEARCH_DEBOUNCE_MS = 350;
 
-/**
- * What the page was showing when it was left: the term, the filters, the tab and the sort. It lives
- * in the module rather than in the component so that it outlives the page (going to another page
- * and coming back finds the search as it was) but not the document: a browser refresh reloads the
- * module and starts empty, and signing out does a full page load too.
- */
-type SavedDiscovery = {
-	query: string;
-	filters: DiscoveryFilters;
-	applied: DiscoverySearch | null;
-	committed: DiscoveryFilters;
-	selectedTab: string;
-	sortBy: DiscoverySortKey;
-	sortDirection: SortDirection;
-};
 let savedDiscovery: SavedDiscovery | null = null;
 
 export type DiscoveryViewProps = {
@@ -288,7 +276,11 @@ export const DiscoveryView = ({
 	const [restored] = useState<SavedDiscovery | null>(() =>
 		initialQuery.trim() === '' ? savedDiscovery : null,
 	);
-	const [query, setQuery] = useState(restored?.query ?? initialQuery);
+	// The field comes back with the term the restored results were run for, not with text typed
+	// after it that never searched.
+	const [query, setQuery] = useState(
+		restored != null ? (restored.applied?.term ?? restored.query) : initialQuery,
+	);
 	const [filters, setFilters] = useState<DiscoveryFilters>(
 		restored?.filters ?? DEFAULT_DISCOVERY_FILTERS,
 	);
@@ -505,6 +497,9 @@ export const DiscoveryView = ({
 		const timer = window.setTimeout(() => setRuleCreated(false), 8000);
 		return () => window.clearTimeout(timer);
 	}, [ruleCreated]);
+	// A search still waiting on its pause belongs to the term a hand-over replaces; left to fire it
+	// would overwrite the new search with the old term. (A ref cannot be touched while rendering.)
+	useEffect(() => cancelPendingSearch(), [handedOver]);
 	if (handover !== handedOver) {
 		setHandedOver(handover);
 		setQuery(initialQuery);
