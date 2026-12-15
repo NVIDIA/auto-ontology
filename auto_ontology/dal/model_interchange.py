@@ -22,7 +22,17 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import Table, any_, case, func, literal, select, tuple_, update
+from sqlalchemy import (
+    Table,
+    any_,
+    case,
+    exists,
+    func,
+    literal,
+    select,
+    tuple_,
+    update,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
@@ -1957,6 +1967,74 @@ def _scoped_semantic_deletions(
             ),
         )
     )
+    # Protection for a declared FK's omitted target is row-level, not
+    # attribute-wide: the declared (column, attribute) pair survives, but
+    # every other in-scope FK to that attribute is undeclared and goes,
+    # reviewed or not. Identities match on imported_id or live id, as the
+    # keep sets above do.
+    protected_fks = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id not in keep_attrs
+    ]
+    if protected_fks:
+        # Resolve declared identities to live ids first, matching on live id
+        # or imported_id as omitted() does: export emits live ids, which a
+        # coalesce(imported_id, id) match would miss on any row an earlier
+        # import created under a foreign id.
+        def live_ids(
+            table: Table, identities: list[str], scope: Any
+        ) -> dict[str, list[str]]:
+            found: dict[str, list[str]] = {}
+            unique = sorted(set(identities))
+            for start in range(0, len(unique), session.IN_QUERY_BATCH):
+                batch = unique[start : start + session.IN_QUERY_BATCH]
+                for row in store().query_read(
+                    select(table.c.id, table.c.imported_id).where(
+                        scope,
+                        table.c.id.in_(batch) | table.c.imported_id.in_(batch),
+                    )
+                ):
+                    for identity in (row["id"], row["imported_id"]):
+                        if identity in batch:
+                            found.setdefault(identity, []).append(row["id"])
+            return found
+
+        live_columns = live_ids(
+            s.catalog_column,
+            [fk.column_id for fk in protected_fks],
+            s.catalog_column.c.id.in_(scoped_columns),
+        )
+        live_attrs = live_ids(
+            s.column_attribute,
+            [fk.column_attribute_id for fk in protected_fks],
+            s.column_attribute.c.id.in_(attribute_in_scope),
+        )
+        declared_pairs = [
+            (column_id, attribute_id)
+            for fk in protected_fks
+            for column_id in live_columns.get(fk.column_id, [])
+            for attribute_id in live_attrs.get(fk.column_attribute_id, [])
+        ]
+        protected_attr_ids = sorted(
+            {attribute_id for _, attribute_id in declared_pairs}
+        )
+        if protected_attr_ids:
+            deletions.append(
+                (
+                    s.column__semantic_fk,
+                    s.column__semantic_fk.c.column_id.in_(scoped_columns)
+                    # Only an attribute anchored in scope is this import's to
+                    # replace FKs against; an out-of-scope target's pairs
+                    # survive whether or not one of them is declared.
+                    & s.column__semantic_fk.c.attribute_id.in_(attribute_in_scope)
+                    & s.column__semantic_fk.c.attribute_id.in_(protected_attr_ids)
+                    & tuple_(
+                        s.column__semantic_fk.c.column_id,
+                        s.column__semantic_fk.c.attribute_id,
+                    ).not_in(declared_pairs),
+                )
+            )
     deletions.append(
         (
             s.column__has_attribute,
@@ -2002,7 +2080,15 @@ def _delete_scoped_semantics_not_in_payload(
     An attribute that loses its in-scope owner links to an outside owner is
     re-anchored on a remaining owner, as ``_update_matched_attributes`` does
     for a declared one, and marked for re-embedding so its vectors follow
-    the links it has left.
+    the links it has left. A repeat import rediscovers such a successor --
+    an omitted attribute of a declared Term whose owners are all outside
+    this scope -- and marks it again, so a skipped or interrupted embedding
+    flush, or an anchor transfer a merge-key collision blocked last time,
+    is repaired by re-running the same document instead of being lost with
+    the already-removed links. There is no durable record of pending vector
+    repair, so rediscovery cannot tell a successor whose flush already
+    succeeded from one whose did not: every repeat import re-embeds it.
+    That bounded churn is the price of repair without an outbox.
     """
     lost_in_scope_owner: list[str] = []
     for table, predicate in _scoped_semantic_deletions(document, live_db_ids):
@@ -2014,9 +2100,81 @@ def _delete_scoped_semantics_not_in_payload(
                 )
             ]
         store().query_write(table.delete().where(predicate))
-    if not lost_in_scope_owner:
+
+    keep = [
+        attr.id
+        for term in document.semantic_layer.terms
+        for attr in term.columns_attributes
+    ] + [fk.column_attribute_id for fk in document.semantic_layer.semantic_fks]
+    term_ids = [term.id for term in document.semantic_layer.terms]
+    term_names = [term.name for term in document.semantic_layer.terms if term.name]
+
+    def owner_in_scope(in_scope: bool) -> Any:
+        return exists(
+            select(1)
+            .select_from(
+                s.column__has_attribute.join(
+                    s.catalog_column,
+                    s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+                )
+                .join(
+                    s.catalog_table,
+                    s.catalog_table.c.id == s.catalog_column.c.table_id,
+                )
+                .join(
+                    s.catalog_schema,
+                    s.catalog_schema.c.id == s.catalog_table.c.schema_id,
+                )
+            )
+            .where(
+                s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
+                s.catalog_schema.c.database_id.in_(live_db_ids)
+                if in_scope
+                else s.catalog_schema.c.database_id.notin_(live_db_ids),
+            )
+        )
+
+    successors = (
+        [
+            row["id"]
+            for row in store().query_read(
+                select(s.column_attribute.c.id)
+                .select_from(
+                    s.column_attribute.join(
+                        s.column_attribute__term,
+                        s.column_attribute__term.c.attribute_id
+                        == s.column_attribute.c.id,
+                    ).join(
+                        s.term,
+                        s.term.c.id == s.column_attribute__term.c.term_id,
+                    )
+                )
+                .where(
+                    # Live id or imported_id, as omitted() matches: export
+                    # emits live ids even on rows an earlier import created
+                    # under a foreign id.
+                    s.term.c.id.in_(term_ids)
+                    | s.term.c.imported_id.in_(term_ids)
+                    | (
+                        s.term.c.name.in_(term_names or [""])
+                        & (s.term.c.source == SEMANTIC_SOURCE)
+                    ),
+                    s.column_attribute.c.id.notin_(keep or [""]),
+                    s.column_attribute.c.imported_id.is_(None)
+                    | s.column_attribute.c.imported_id.notin_(keep or [""]),
+                    owner_in_scope(False),
+                    ~owner_in_scope(True),
+                )
+                .distinct()
+            )
+        ]
+        if term_ids and live_db_ids
+        else []
+    )
+    repair_ids = sorted(set(lost_in_scope_owner) | set(successors))
+    if not repair_ids:
         return
-    for attribute_id in sorted(set(lost_in_scope_owner)):
+    for attribute_id in repair_ids:
         owners = store().query_read(
             select(
                 s.catalog_column.c.id,
@@ -2048,30 +2206,34 @@ def _delete_scoped_semantics_not_in_payload(
             continue
         # Moving the anchor onto a column that already owns an attribute
         # with the same merge key would fail the whole import on the unique
-        # constraint; keep the stale anchor instead.
-        collision = store().query_read(
-            select(s.column_attribute.c.id).where(
-                s.column_attribute.c.id != attribute_id,
-                s.column_attribute.c.name == stored[0]["name"],
-                s.column_attribute.c.term_name == stored[0]["term_name"],
-                s.column_attribute.c.source == stored[0]["source"],
-                s.column_attribute.c.source_column == owners[0]["name"],
-                s.column_attribute.c.table_id == owners[0]["table_id"],
+        # constraint, so take the first remaining owner that does not
+        # collide; if every one does, keep the stale anchor and let a
+        # repeat import reattempt once the collision clears.
+        for owner in owners:
+            collision = store().query_read(
+                select(s.column_attribute.c.id).where(
+                    s.column_attribute.c.id != attribute_id,
+                    s.column_attribute.c.name == stored[0]["name"],
+                    s.column_attribute.c.term_name == stored[0]["term_name"],
+                    s.column_attribute.c.source == stored[0]["source"],
+                    s.column_attribute.c.source_column == owner["name"],
+                    s.column_attribute.c.table_id == owner["table_id"],
+                )
             )
-        )
-        if collision:
-            continue
-        store().query_write(
-            update(s.column_attribute)
-            .where(s.column_attribute.c.id == attribute_id)
-            .values(
-                source_column=owners[0]["name"],
-                table_id=owners[0]["table_id"],
+            if collision:
+                continue
+            store().query_write(
+                update(s.column_attribute)
+                .where(s.column_attribute.c.id == attribute_id)
+                .values(
+                    source_column=owner["name"],
+                    table_id=owner["table_id"],
+                )
             )
-        )
-    mark_column_reviews_of_attributes(lost_in_scope_owner)
+            break
+    mark_column_reviews_of_attributes(repair_ids)
     if embed_buffer is not None:
-        embed_buffer.replaced_semantic_ids.update(lost_in_scope_owner)
+        embed_buffer.replaced_semantic_ids.update(repair_ids)
 
 
 def _conflict(

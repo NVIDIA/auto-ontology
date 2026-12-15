@@ -1895,6 +1895,231 @@ def test_replace_keeps_a_declared_fk_target_with_no_outside_use(
     assert edge == [{"column_id": world.customer_ref}]
 
 
+def test_replace_removes_undeclared_fks_to_a_protected_attribute(
+    world: World,
+) -> None:
+    """Protecting a declared FK's omitted target covers only that row: an
+    undeclared in-scope FK to the same attribute is still replaced away,
+    reviewed or not."""
+    _link(
+        s.column__semantic_fk,
+        column_id=world.customer_id,
+        attribute_id=world.attribute,
+        method="reviewed",
+        reviewed_by="reviewer-1",
+        reviewed_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+
+    mi.apply_import_model(document, replace=True)
+
+    edges = store().query_read(
+        select(s.column__semantic_fk.c.column_id).where(
+            s.column__semantic_fk.c.attribute_id == world.attribute
+        )
+    )
+    assert edges == [{"column_id": world.customer_ref}]
+    assert _attribute_columns(world.attribute) == {world.order_id}
+
+
+def test_replace_protects_a_declared_fk_named_by_live_id(world: World) -> None:
+    """Export emits live ids even on rows an earlier import created under a
+    foreign id, so declared-pair protection must match live id or
+    imported_id, not coalesce(imported_id, id). The document carries no
+    evidence for the declared pair, so if protection misses it and the row
+    is deleted and re-inserted, its reviewed evidence is gone."""
+    store().query_write(
+        s.catalog_column.update()
+        .where(s.catalog_column.c.id == world.customer_ref)
+        .values(imported_id=f"{world.prefix}-foreign-customer-ref")
+    )
+    store().query_write(
+        s.column__semantic_fk.update()
+        .where(s.column__semantic_fk.c.column_id == world.customer_ref)
+        .values(
+            method="reviewed",
+            reviewed_by="reviewer-1",
+            reviewed_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
+        )
+    )
+    _link(
+        s.column__semantic_fk,
+        column_id=world.customer_id,
+        attribute_id=world.attribute,
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    for fk in document.semantic_layer.semantic_fks:
+        fk.method = None
+        fk.reviewed_by = None
+        fk.reviewed_at = None
+
+    mi.apply_import_model(document, replace=True)
+
+    edges = store().query_read(
+        select(
+            s.column__semantic_fk.c.column_id,
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.reviewed_by,
+        ).where(s.column__semantic_fk.c.attribute_id == world.attribute)
+    )
+    assert edges == [
+        {
+            "column_id": world.customer_ref,
+            "method": "reviewed",
+            "reviewed_by": "reviewer-1",
+        }
+    ]
+
+
+def test_replace_keeps_fks_to_an_out_of_scope_attribute(world: World) -> None:
+    """An attribute anchored and owned in another database is not this
+    import's to replace FKs against: declaring one pair must not make the
+    undeclared pair replaceable."""
+    other_table, other_column = _other_database_column(world)
+    _link(
+        s.column__has_attribute,
+        column_id=other_column,
+        attribute_id=world.attribute,
+    )
+    store().query_write(
+        s.column__has_attribute.delete().where(
+            s.column__has_attribute.c.column_id == world.order_id
+        )
+    )
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attribute)
+        .values(source_column="order_id", table_id=other_table)
+    )
+    _link(
+        s.column__semantic_fk,
+        column_id=world.customer_id,
+        attribute_id=world.attribute,
+        method="reviewed",
+        reviewed_by="reviewer-1",
+        reviewed_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    # Declare exactly one pair against the outside attribute, as a
+    # hand-edited scoped document would.
+    from auto_ontology.server.model_interchange.schemas import ModelSemanticFk
+
+    document.semantic_layer.semantic_fks[:] = [
+        ModelSemanticFk(
+            column_id=world.customer_ref,
+            column_attribute_id=world.attribute,
+        )
+    ]
+
+    mi.apply_import_model(document, replace=True)
+
+    edges = store().query_read(
+        select(s.column__semantic_fk.c.column_id)
+        .where(s.column__semantic_fk.c.attribute_id == world.attribute)
+        .order_by(s.column__semantic_fk.c.column_id)
+    )
+    assert {e["column_id"] for e in edges} == {world.customer_ref, world.customer_id}
+
+
+def test_replace_reattempts_a_blocked_anchor_transfer(world: World) -> None:
+    """When the surviving owner's merge key collides, the first replacement
+    keeps the stale in-scope anchor. A repeat after the collision clears
+    must reattempt the transfer instead of leaving split ownership."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    other_table, other_column = _other_database_column(world)
+    _link(
+        s.column__has_attribute,
+        column_id=other_column,
+        attribute_id=world.attribute,
+    )
+    stored = store().query_read(
+        select(
+            s.column_attribute.c.name,
+            s.column_attribute.c.term_name,
+            s.column_attribute.c.source,
+        ).where(s.column_attribute.c.id == world.attribute)
+    )[0]
+    collision = _add(
+        s.column_attribute,
+        name=stored["name"],
+        term_name=stored["term_name"],
+        source=stored["source"],
+        source_column="order_id",
+        table_id=other_table,
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    document.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+
+    mi.apply_import_model(document, replace=True)
+
+    anchor = store().query_read(
+        select(s.column_attribute.c.table_id).where(
+            s.column_attribute.c.id == world.attribute
+        )
+    )
+    assert anchor == [{"table_id": world.orders}]
+    assert _attribute_columns(world.attribute) == {other_column}
+
+    store().query_write(
+        s.column_attribute.delete().where(s.column_attribute.c.id == collision)
+    )
+    buffer = ImportEmbedBuffer()
+    mi.apply_import_model(document, replace=True, embed_buffer=buffer)
+
+    anchor = store().query_read(
+        select(
+            s.column_attribute.c.source_column,
+            s.column_attribute.c.table_id,
+        ).where(s.column_attribute.c.id == world.attribute)
+    )
+    assert anchor == [{"source_column": "order_id", "table_id": other_table}]
+    assert world.attribute in buffer.replaced_semantic_ids
+
+
+def test_repeat_replace_requeues_a_successors_vectors(world: World) -> None:
+    """A successor kept under another database's ownership is rediscovered
+    on a repeat import, so a skipped or interrupted embedding flush can be
+    repaired by re-running the same document."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    _, other_column = _other_database_column(world)
+    _link(
+        s.column__has_attribute,
+        column_id=other_column,
+        attribute_id=world.attribute,
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    document.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+
+    mi.apply_import_model(document, replace=True)
+    buffer = ImportEmbedBuffer()
+    mi.apply_import_model(document, replace=True, embed_buffer=buffer)
+
+    assert world.attribute in buffer.replaced_semantic_ids
+    assert {
+        r["metadata"]["database_name"] for r in _queued(buffer, world.attribute)
+    } == {f"{world.prefix}-other"}
+
+
 def test_a_shared_terms_vector_is_rebuilt_in_every_database(world: World) -> None:
     """The flush deletes a replaced Term's vectors by id, which removes the
     copy in every database it represents, so each copy must be rebuilt."""
