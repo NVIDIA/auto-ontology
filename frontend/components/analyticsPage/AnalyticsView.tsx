@@ -24,41 +24,31 @@ import { UserAvatar } from '@/common/UserAvatar';
 import { initials } from '@/lib/initials';
 import { analyticsApi } from '@/api/analytics';
 import { formatDate } from '@/common/date';
+import { downloadTextFile, toCsv } from '@/lib/data/connector-list';
 import { usePagination } from '@/hooks/usePagination';
 import type { ConversationAnalytics } from '@/types/analytics';
 import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
 import type { TableColumn } from '@/types/table';
 
 const CSV_HEADERS = ['Timestamp', 'User', 'Source', 'Question', 'Reasoning', 'SQL'];
-const escapeCsv = (value: string) => `"${value.replace(/"/g, '""')}"`;
 
 const downloadRows = (analytics: ConversationAnalytics[]) => {
-	const lines = [
-		CSV_HEADERS.join(','),
-		...analytics.map((row) =>
-			[
-				formatDate(row.question_timestamp),
-				row.user.name || row.user.email,
-				row.source ?? '',
-				row.question ?? '',
-				row.response ?? '',
-				row.sql ?? '',
-			]
-				.map(escapeCsv)
-				.join(','),
-		),
-	];
-	const csv = lines.join('\r\n');
-
-	const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
-	const url = URL.createObjectURL(blob);
-	const anchor = document.createElement('a');
-	anchor.href = url;
-	anchor.download = `auto-ontology-analytics-${formatDate(Date.now(), 'YYYY-MM')}.csv`;
-	document.body.appendChild(anchor);
-	anchor.click();
-	anchor.remove();
-	URL.revokeObjectURL(url);
+	const csv = toCsv(
+		CSV_HEADERS,
+		analytics.map((row) => [
+			formatDate(row.question_timestamp),
+			row.user.name || row.user.email,
+			row.source ?? '',
+			row.question ?? '',
+			row.response ?? '',
+			row.sql ?? '',
+		]),
+	);
+	downloadTextFile(
+		`auto-ontology-analytics-${formatDate(Date.now(), 'YYYY-MM')}.csv`,
+		`\uFEFF${csv}`,
+		'text/csv;charset=utf-8;',
+	);
 };
 
 const COLUMNS: TableColumn<ConversationAnalytics>[] = [
