@@ -604,6 +604,23 @@ def test_update_connection_refuses_a_token_sent_to_an_http_controller() -> None:
     write_secret.assert_not_called()
 
 
+def test_update_validates_an_http_controller_against_the_stored_token() -> None:
+    """A blank token means "unchanged"; the stored one still makes it unsafe."""
+    with (
+        patch.object(service, "_stored_connection", return_value=_pinot_connection()),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+    ):
+        with pytest.raises(ValueError):
+            service.update_connection(
+                database_name="database",
+                connection=_pinot_connection(controller="http://ctl:9000", password=""),
+            )
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "overrides",
     [

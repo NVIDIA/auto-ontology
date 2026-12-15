@@ -398,9 +398,36 @@ def test_redact_masks_a_controller_url_with_credentials() -> None:
     assert "http_scheme=https" in redacted
 
 
-def test_redact_keeps_a_plain_controller_url() -> None:
-    url = "pinot://broker/default?controller=https%3A%2F%2Fctl%3A9443"
+def test_redact_masks_a_secret_in_the_controller_path() -> None:
+    redacted = redact_connection_string(
+        "pinot://broker/default?controller=ctl%3A9443%2Fs3cret"
+    )
+    assert "s3cret" not in redacted
+
+
+def test_redact_keeps_whitespace_in_the_logged_string() -> None:
+    """Only the name is matched without tabs; the string is logged as given."""
+    url = "trino://user@host:443/catalog?source=a\tb"
     assert redact_connection_string(url) == url
+
+
+@pytest.mark.parametrize(
+    ("host", "scheme"), [("https://broker", "http"), ("http://broker", "https")]
+)
+def test_factory_rejects_a_protocol_that_contradicts_the_pasted_scheme(
+    host: str, scheme: str
+) -> None:
+    with pytest.raises(ValueError, match="make them match"):
+        build_connection_string(
+            _connection(host=host, http_scheme=scheme, password="token")
+        )
+
+
+def test_factory_accepts_a_protocol_that_matches_the_pasted_scheme() -> None:
+    url = build_connection_string(
+        _connection(host="https://broker", http_scheme="HTTPS")
+    )
+    assert "http_scheme=https" in url
 
 
 def test_failed_connector_log_never_holds_controller_credentials(
@@ -442,6 +469,19 @@ def test_execute_decodes_the_result_table() -> None:
     assert frame["n"].tolist() == [3, 1]
     assert pd.api.types.is_datetime64_any_dtype(frame["ts"])
     assert cluster.queries[-1]["sql"] == 'SELECT city, n, ts FROM "trips"'
+
+
+def test_repeated_timestamp_column_names_are_each_parsed() -> None:
+    db, cluster = _database()
+    cluster.queue(
+        _result(
+            [("ts", "TIMESTAMP"), ("ts", "TIMESTAMP")],
+            [["2026-01-02 03:04:05.0", "2026-01-03 00:00:00.0"]],
+        )
+    )
+    frame = db.execute("SELECT ts, ts FROM t")
+    assert list(frame.columns) == ["ts", "ts"]
+    assert all(pd.api.types.is_datetime64_any_dtype(frame.iloc[:, i]) for i in range(2))
 
 
 def test_multistage_engine_is_on_by_default() -> None:

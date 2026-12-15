@@ -386,11 +386,16 @@ def _coerce_timestamps(
     frame: pd.DataFrame, columns: list[str], types: list[str]
 ) -> pd.DataFrame:
     """Parse ``TIMESTAMP`` columns, which the broker renders as strings."""
-    for column, column_type in zip(columns, types):
+    # By position: a name can repeat (``SELECT ts, ts``), and ``frame[name]``
+    # is then a frame rather than a column.
+    for position, (column, column_type) in enumerate(zip(columns, types)):
         if column_type != "TIMESTAMP":
             continue
         try:
-            frame[column] = pd.to_datetime(frame[column], errors="coerce", utc=True)
+            frame.isetitem(
+                position,
+                pd.to_datetime(frame.iloc[:, position], errors="coerce", utc=True),
+            )
         except (TypeError, ValueError):
             logger.debug("Could not parse %r as a timestamp column", column)
     return frame

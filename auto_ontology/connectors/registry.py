@@ -96,13 +96,16 @@ def _redact_query(query: str) -> str:
     pairs = []
     for pair in query.split("&"):
         name, separator, value = pair.partition("=")
-        decoded = unquote_plus(name)
+        # Tab, CR and LF are dropped as ``urllib.parse`` drops them before it
+        # splits a URL: ``to<TAB>ken=`` reaches a connector as ``token=``.
+        decoded = unquote_plus(re.sub(r"[\t\r\n]", "", name))
         if separator and value:
             if decoded == "truststore_data":
                 pair = f"{name}=<keystore>"
-            elif decoded == "controller" and "@" in unquote_plus(value):
-                # Pinot's controller URL: credentials pasted into it are
-                # refused, but the refused string is still logged.
+            elif decoded == "controller":
+                # Pinot's controller URL. Credentials pasted into it are
+                # refused, but the refused string is still logged, and a
+                # secret can sit in the userinfo, the path or the query.
                 pair = f"{name}=***"
             elif _SECRET_QUERY_NAME.search(decoded):
                 pair = f"{name}=***"
@@ -122,12 +125,7 @@ def redact_connection_string(connection_string: str) -> str:
     than the password slot — a BigQuery service-account key, a Snowflake private
     key and its passphrase, a Kyuubi truststore password, a Pinot bearer token —
     are masked by name.
-
-    Tab, CR and LF are stripped first, as ``urllib.parse`` does before it
-    splits a URL: ``to<TAB>ken=`` reaches a connector as ``token=``, so it must
-    be matched as one here too.
     """
-    connection_string = re.sub(r"[\t\r\n]", "", connection_string)
     base, question, query = connection_string.partition("?")
     connection_string = base + question + _redact_query(query)
     parsed = urlparse(connection_string)

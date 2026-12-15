@@ -387,9 +387,15 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
                     "use the password or token field"
                 )
             params.append(f"controller={_enc(controller)}")
-        http_scheme = (
-            str(connection.get("http_scheme") or "").strip().lower() or scheme_from_host
-        )
+        explicit_scheme = str(connection.get("http_scheme") or "").strip().lower()
+        if explicit_scheme and scheme_from_host and explicit_scheme != scheme_from_host:
+            # Either answer could be the mistake, and picking http would send
+            # credentials in cleartext to a broker pasted as https.
+            raise ValueError(
+                f"Pinot broker address uses {scheme_from_host}:// but Protocol "
+                f"is {explicit_scheme}; make them match or leave Protocol empty"
+            )
+        http_scheme = explicit_scheme or scheme_from_host
         if http_scheme:
             params.append(f"http_scheme={_enc(http_scheme)}")
 
