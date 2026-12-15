@@ -1831,7 +1831,9 @@ def _scoped_semantic_deletions(
     from in-scope columns when an outside owner link remains. An owner link
     that is the attribute's only one stays: every semantic FK reader finds
     the target column through it, so removing it would strand the outside
-    edge it keeps alive.
+    edge it keeps alive. An attribute a declared semantic FK targets is
+    likewise never deleted, even when the document does not declare the
+    attribute itself: deleting it would cascade to the declared FK row.
     """
     deletions: list[tuple[Table, Any]] = []
 
@@ -1917,25 +1919,24 @@ def _scoped_semantic_deletions(
     used_outside = owned_outside | s.column_attribute.c.id.in_(
         attribute_used_outside(s.column__semantic_fk)
     )
-    omitted_in_scope = s.column_attribute.c.id.in_(attribute_in_scope) & omitted(
-        s.column_attribute, keep_attrs
-    )
     # A semantic FK the document declares against an attribute it does not
     # declare is a partial-document reference: export emits FKs by source
     # column and attributes by Term, so the pair can legitimately arrive
-    # without its attribute. The FK importer protects those edges; the link
-    # deletions must not remove them or the owner link they resolve through.
+    # without its attribute. The FK importer protects those edges; neither
+    # the link deletions nor the attribute deletion below may remove them,
+    # the owner link they resolve through, or the attribute itself, whose
+    # delete would cascade to the declared FK row.
     declared_fk_attrs = [
         fk.column_attribute_id for fk in document.semantic_layer.semantic_fks
     ]
-    link_omitted_in_scope = s.column_attribute.c.id.in_(attribute_in_scope) & omitted(
+    omitted_in_scope = s.column_attribute.c.id.in_(attribute_in_scope) & omitted(
         s.column_attribute, keep_attrs + declared_fk_attrs
     )
 
     def omitted_attributes(condition: Any) -> Any:
         return (
             select(s.column_attribute.c.id)
-            .where(link_omitted_in_scope & condition)
+            .where(omitted_in_scope & condition)
             .distinct()
         )
 

@@ -1863,6 +1863,38 @@ def test_replace_keeps_a_declared_fk_to_an_omitted_shared_attribute(
     assert edge == [{"column_id": world.customer_ref}]
 
 
+def test_replace_keeps_a_declared_fk_target_with_no_outside_use(
+    world: World,
+) -> None:
+    """The same partial reference with no outside use at all: the declared
+    FK target must not be deleted as an omitted attribute, or the delete
+    cascades to the very FK row the document declares."""
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    assert any(
+        fk.column_attribute_id == world.attribute
+        for fk in document.semantic_layer.semantic_fks
+    )
+
+    mi.apply_import_model(document, replace=True)
+
+    stored = store().query_read(
+        select(s.column_attribute.c.id).where(
+            s.column_attribute.c.id == world.attribute
+        )
+    )
+    assert stored
+    assert _attribute_columns(world.attribute) == {world.order_id}
+    edge = store().query_read(
+        select(s.column__semantic_fk.c.column_id).where(
+            s.column__semantic_fk.c.column_id == world.customer_ref,
+            s.column__semantic_fk.c.attribute_id == world.attribute,
+        )
+    )
+    assert edge == [{"column_id": world.customer_ref}]
+
+
 def test_a_shared_terms_vector_is_rebuilt_in_every_database(world: World) -> None:
     """The flush deletes a replaced Term's vectors by id, which removes the
     copy in every database it represents, so each copy must be rebuilt."""
