@@ -92,7 +92,9 @@ _SECRET = re.compile(
     r"(?P<gap>(?:\s+\w+){0,3}?\s*(?:\b(?:is|are)\b(?:\s*[=:])?|=|:)\s*)"
     # Up to whitespace, since a password may hold any punctuation, but not
     # into the next label: "password: abc123;token: def456" is two secrets.
-    rf"[`\"']?(?P<value>(?:(?![;,&]\s*(?:{_LABEL})\b\s*(?:\b(?:is|are)\b|=|:))\S)+)",
+    # The first character is the value's whatever it is, so a password that
+    # opens with ";token:" is not split down to nothing.
+    rf"[`\"']?(?P<value>\S(?:(?![;,&]\s*(?:{_LABEL})\b\s*(?:\b(?:is|are)\b|=|:))\S)*)",
     re.I,
 )
 
@@ -150,6 +152,9 @@ _NOT_A_SECRET = frozenset(
     }
 )
 
+#: What a value split off at, before the next label.
+_CHAIN = re.compile(r"[;,&]\s*")
+
 #: The rest of an emoji shortcode once its opening colon is taken.
 _SHORTCODE = re.compile(r"[\w+-]+:")
 
@@ -174,13 +179,20 @@ def redact(text: str) -> str:
             return False
         return len(value) >= _SHORT_SECRET or any(c.isdigit() for c in value)
 
+    # Where a credential split off a redacted one would start: what follows
+    # "password: abc123;" is the rest of a disclosure, not a sentence.
+    chained = -1
+
     def swap(match: re.Match[str]) -> str:
+        nonlocal chained
         # The separator's colon opens the shortcode: "token :pensive:".
         emoji = match.group("gap").endswith(":") and _SHORTCODE.fullmatch(
             match.group("value")
         )
-        if emoji or not secret(match.group("value")):
+        if match.start() != chained and (emoji or not secret(match.group("value"))):
             return match.group(0)
+        after = _CHAIN.match(match.string, match.end())
+        chained = after.end() if after else -1
         return f"{match.group('label')}{match.group('gap')}{_REDACTED}"
 
     def swap_line(match: re.Match[str]) -> str:
