@@ -31,6 +31,7 @@ and the two cannot drift.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -41,6 +42,8 @@ from auto_ontology.conversations.model import Turn, turns_from_sessions
 from auto_ontology.conversations.sources.base import ConversationSource
 
 __all__ = ["SlackSource", "redact"]
+
+logger = logging.getLogger(__name__)
 
 #: Where the channel directories sit under the root. The raw export is kept
 #: beside what is derived from it -- the hash that pins it, the question set
@@ -56,7 +59,9 @@ _SUBDIR = "export"
 _MESSAGE = re.compile(
     r"^(?P<reply>Reply )?"
     r"(?P<stamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) "
-    r"(?P<author>.+?):[ ]?(?P<body>.*)$"
+    # No brackets: a pasted log line has the same stamp-then-colon shape, and
+    # all 89 of one export's that did put a bracket where the name would be.
+    r"(?P<author>[^\[\]]+?):[ ]?(?P<body>.*)$"
 )
 
 #: The author of a Slack Workflow post, written into the body because the app
@@ -116,7 +121,9 @@ _MEETING = re.compile(
     r"|meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}"
     r"|teams\.(?:microsoft|live)\.com/(?:l/meetup-join|meet)/"
     r"|webex\.com/(?:meet|join|[\w-]+/j\.php)"
-    r")[^\s|>]*",
+    r")[^\s|>]*"
+    # Slack's <url|label> often repeats the link as its label.
+    r"(?:\|[^>\n]*(?=>))?",
     re.I,
 )
 
@@ -211,6 +218,10 @@ def parse_messages(text: str) -> list[Message]:
     pending: list[str] = []
 
     def flush() -> None:
+        if not messages and any(line.strip() for line in pending):
+            logger.warning(
+                "dropping %d line(s) before a thread's first message", len(pending)
+            )
         if messages and pending:
             body = "\n".join([messages[-1].body, *pending]).rstrip()
             messages[-1] = Message(

@@ -22,7 +22,11 @@ import pytest
 
 from auto_ontology.conversations.model import turns_from_sessions
 from auto_ontology.conversations.sources import SOURCE_REGISTRY, create_source
-from auto_ontology.conversations.sources.slack import redact
+from auto_ontology.conversations.sources.slack import (
+    parse_messages,
+    redact,
+    thread_day,
+)
 
 
 def _write(root: Path, conversation_id: str, sessions: list) -> None:
@@ -227,6 +231,28 @@ def test_slack_keeps_a_day_in_one_session_when_a_thread_began_earlier(
         (1, "September-02-2025"),
     ]
     assert [t.question.split(": ", 1)[1] for t in turns[1:]] == ["first", "third"]
+
+
+def test_slack_keeps_a_pasted_log_line_in_its_message() -> None:
+    messages = parse_messages(
+        "2025-09-02 10:00:00 Chris Workman: crashes on load\n"
+        "2025-08-30 09:59:58 [main] ERROR c.f.Foo: boom\n"
+        "2025-08-30 09:59:58 [1,905ms] [Error] [omni.usd._impl.utils] Traceback: x"
+    )
+
+    assert [m.author for m in messages] == ["Chris Workman"]
+    assert "[main] ERROR c.f.Foo: boom" in messages[0].body
+    assert thread_day(messages) == "2025-09-02"
+
+
+def test_slack_warns_about_text_before_the_first_message(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("WARNING"):
+        messages = parse_messages("stray line\n2025-09-02 10:00:00 Chris Workman: hi")
+
+    assert [m.body for m in messages] == ["hi"]
+    assert "before a thread's first message" in caplog.text
 
 
 def test_slack_attaches_continuation_lines_to_the_message_above(tmp_path: Path) -> None:
@@ -436,7 +462,9 @@ def test_slack_redacts_a_long_credential_whole(text: str, kept: str) -> None:
     ],
 )
 def test_slack_redacts_a_meeting_link(link: str) -> None:
-    assert redact(f"join <{link}|here> at 10") == "join <[REDACTED]|here> at 10"
+    assert redact(f"join <{link}> at 10") == "join <[REDACTED]> at 10"
+    bare = link.split("://", 1)[1]
+    assert redact(f"join <{link}|{bare}> at 10") == "join <[REDACTED]> at 10"
 
 
 @pytest.mark.parametrize(
