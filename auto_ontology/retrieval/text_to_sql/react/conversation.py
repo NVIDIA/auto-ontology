@@ -289,7 +289,7 @@ def conversation(ctx: ToolContext, query: str) -> str:
     if not hits.note and not hits.turns:
         where = (
             "this database's past conversations"
-            if ctx.memory_scope
+            if ctx.memory_scope is not None
             else "any past conversation"
         )
         nothing = (

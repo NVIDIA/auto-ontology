@@ -290,8 +290,13 @@ class ToolContext:
 
     @property
     def memory_scope(self) -> str | None:
-        """The memory conversation tools read: the chosen database, else every one."""
-        return self.database_name if self.database_chosen else None
+        """The memory conversation tools read: the chosen database, else every one.
+
+        A chosen database that came out empty reads no memory, not all of it.
+        """
+        if not self.database_chosen:
+            return None
+        return self.database_name or ""
 
     def show_table(self, schema: str | None, name: str | None) -> None:
         if name:

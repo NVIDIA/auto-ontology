@@ -796,7 +796,7 @@ def test_with_no_database_a_turn_is_read_by_its_memory_qualified_name(
     read takes the name the search showed rather than a database it never had.
     """
     reads = _stored(monkeypatch, [_row("shop/h2h", 3, "Pickup runs 09:00.")])
-    unselected = ToolContext(connectors=[])
+    unselected = ToolContext(connectors=[], database_chosen=False)
 
     text = read_turn(unselected, "shop/h2h", 3)
 
@@ -848,7 +848,7 @@ def test_no_database_searches_every_memory(
 ) -> None:
     calls = _found(monkeypatch, FakeHits())
 
-    unselected = ToolContext(connectors=[])
+    unselected = ToolContext(connectors=[], database_chosen=False)
     answer = conversation(unselected, "rate limit")
 
     assert calls == [{"query": "rate limit", "database_name": None, "cutoff": None}]
@@ -867,6 +867,18 @@ def test_a_database_the_episode_defaulted_to_still_searches_every_memory(
     assert calls == [{"query": "rate limit", "database_name": None, "cutoff": None}]
 
 
+def test_a_chosen_database_that_came_out_empty_searches_no_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _found(monkeypatch, FakeHits())
+
+    emptied = ToolContext(connectors=[], database_name=None, database_chosen=True)
+    answer = conversation(emptied, "rate limit")
+
+    assert calls == [{"query": "rate limit", "database_name": "", "cutoff": None}]
+    assert "any past conversation" not in answer
+
+
 def test_a_search_across_memories_shows_and_cites_qualified_transcripts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -877,7 +889,7 @@ def test_a_search_across_memories_shows_and_cites_qualified_transcripts(
             by_relevance=[("shop/notes", 5)],
         ),
     )
-    unselected = ToolContext(connectors=[])
+    unselected = ToolContext(connectors=[], database_chosen=False)
 
     text = conversation(unselected, "cap")
 
