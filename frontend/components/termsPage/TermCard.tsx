@@ -40,7 +40,7 @@ export const TermCard = ({ term, owners, stats, onClick }: TermCardProps) => {
 				<div className="flex min-w-0 items-center gap-1">
 					<Icon name={IconName.Terms} className="h-6 w-6 shrink-0 text-body" />
 					<h2
-						className="min-w-0 truncate text-xl font-semibold text-body"
+						className="min-w-0 truncate text-xl leading-7 font-semibold text-body"
 						title={term.name}
 					>
 						{term.name}

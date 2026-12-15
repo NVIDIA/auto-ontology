@@ -42,7 +42,8 @@ type Draft = {
 	name: string;
 	description: string;
 	color: string;
-	role: Role;
+	/** `null` until a role is picked on a new group. */
+	role: Role | null;
 	userIds: string[];
 };
 
@@ -51,7 +52,7 @@ const emptyDraft = (): Draft => ({
 	name: '',
 	description: '',
 	color: DEFAULT_GROUP_COLOR,
-	role: Role.Viewer,
+	role: null,
 	userIds: [],
 });
 
@@ -282,7 +283,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 			name,
 			description: draft.description.trim() === '' ? null : draft.description.trim(),
 			color: draft.color,
-			role: draft.role,
+			role: draft.role ?? Role.Viewer,
 			user_ids: draft.userIds.filter((id) => known.has(id) || stillMembers.has(id)),
 		};
 		const result =
@@ -329,7 +330,8 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 
 	const isEmpty = !loading && !loadError && groups.length === 0;
 
-	const canSave = (draft?.name.trim() ?? '') !== '' && !saving && !usersLoading;
+	const canSave =
+		(draft?.name.trim() ?? '') !== '' && draft?.role != null && !saving && !usersLoading;
 
 	return (
 		<section className="flex flex-1 flex-col">
@@ -392,7 +394,7 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 									Groups
 								</Text>
 							</div>
-							<div className="flex items-center gap-3">
+							<div className="flex items-center gap-2">
 								<InputsSearch
 									value={query}
 									onChange={setQuery}
@@ -502,7 +504,8 @@ export const GroupsSection = ({ users, usersLoading, refreshToken }: GroupsSecti
 								</label>
 								<Dropdown
 									id="group-role"
-									value={draft.role}
+									value={draft.role as Role}
+									placeholder="Select Role"
 									options={ROLE_OPTIONS}
 									onChange={(next) => setDraft({ ...draft, role: next })}
 								/>

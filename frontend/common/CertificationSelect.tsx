@@ -10,7 +10,6 @@ import { Popover } from '@/common/Popover';
 import { CertificationStatus } from '@/enums/certification';
 import { Icon, IconName } from '@/common/icons';
 import { fieldStatus } from '@/lib/certification';
-import { Hint } from '@/common/Hint';
 
 export type CertificationSelectProps = {
 	/** Current value of the single boolean flag this control edits. */
@@ -62,40 +61,32 @@ export const CertificationSelect = ({
 			className="inline-flex items-center"
 			panelClassName="min-w-[197px] overflow-hidden !border-0 !shadow-menu py-1.5"
 			trigger={({ toggle }) => (
-				<Hint
-					text={
+				<button
+					type="button"
+					// `aria-disabled` rather than `disabled`: the menu hands focus back to this
+					// button as a choice is made, and a disabled button would drop it while the
+					// save is pending. Activation is blocked here instead.
+					onClick={(event) => {
+						if (saving) return;
+						toggle(event);
+					}}
+					aria-disabled={saving}
+					// The badge inside is decorative, so the trigger has to name the
+					// status it is about to change as well as the action.
+					aria-label={
 						saving
 							? 'Saving Certification…'
 							: `Set Certification (${CERTIFICATION_LABEL[status]})`
 					}
+					className={`group inline-flex items-center gap-1 rounded-lg transition-colors ${saving ? '' : 'hover:bg-action-light-hover'} ${saving ? 'cursor-default opacity-70' : 'cursor-pointer'}`}
 				>
-					<button
-						type="button"
-						// `aria-disabled` rather than `disabled`: the menu hands focus back to this
-						// button as a choice is made, and a disabled button would drop it while the
-						// save is pending. Activation is blocked here instead.
-						onClick={(event) => {
-							if (saving) return;
-							toggle(event);
-						}}
-						aria-disabled={saving}
-						// The badge inside is decorative, so the trigger has to name the
-						// status it is about to change as well as the action.
-						aria-label={
-							saving
-								? 'Saving Certification…'
-								: `Set Certification (${CERTIFICATION_LABEL[status]})`
-						}
-						className={`group inline-flex items-center gap-1 rounded-lg transition-colors ${saving ? '' : 'hover:bg-action-light-hover'} ${saving ? 'cursor-default opacity-70' : 'cursor-pointer'}`}
-					>
-						<CertificationBadge status={status} iconOnly={!showLabel} decorative />
-						{/* No spinner: swapping the arrow for one moves the cell as the save starts. */}
-						<Icon
-							name={IconName.ArrowDownFull}
-							className="h-6 w-6 shrink-0 text-body transition-colors group-hover:text-action-text"
-						/>
-					</button>
-				</Hint>
+					<CertificationBadge status={status} iconOnly={!showLabel} decorative />
+					{/* No spinner: swapping the arrow for one moves the cell as the save starts. */}
+					<Icon
+						name={IconName.ArrowDownFull}
+						className="h-6 w-6 shrink-0 text-body transition-colors group-hover:text-action-text"
+					/>
+				</button>
 			)}
 		>
 			{({ close }) => (

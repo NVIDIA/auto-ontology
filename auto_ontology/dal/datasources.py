@@ -46,7 +46,12 @@ from auto_ontology.dal.sql_fragments import (
     table_description_certified_expr,
     table_description_expr,
 )
-from auto_ontology.dal.tags import TARGET_COLUMN, TARGET_TABLE, fetch_tags_map
+from auto_ontology.dal.tags import (
+    TARGET_COLUMN,
+    TARGET_SCHEMA,
+    TARGET_TABLE,
+    fetch_tags_map,
+)
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_BRIDGE
 from auto_ontology.utils.sample_values import (
@@ -202,6 +207,7 @@ def fetch_schemas_for_database(
     rows = store().query_read(statement)
     if not rows:
         return None
+    tags = fetch_tags_map(TARGET_SCHEMA, [r["id"] for r in rows])
     return {
         "schemas_count": len(rows),
         "schemas": [
@@ -212,6 +218,7 @@ def fetch_schemas_for_database(
                 "owner_id": r["owner_id"],
                 "created": r["created"],
                 "tables_count": int(r["tables_count"]),
+                "tags": tags.get(r["id"], []),
             }
             for r in rows
         ],

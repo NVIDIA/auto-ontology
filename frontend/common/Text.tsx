@@ -55,8 +55,8 @@ const VARIANT_CLASS: Record<TextVariant, string> = {
 	[TextVariant.Inherit]: '',
 	// The design's 20px title sits on a 20px line, so the truncating box would clip the
 	// descender of a g or y; the padding gives it room, and the margin takes it back.
-	[TextVariant.PageTitle]: 'text-xl font-semibold text-heading -mb-1 pb-1',
-	[TextVariant.CardTitle]: 'text-base font-semibold text-body',
+	[TextVariant.PageTitle]: 'text-xl leading-7 font-semibold text-heading -mb-1 pb-1',
+	[TextVariant.CardTitle]: 'text-sm font-semibold text-body',
 	[TextVariant.Heading]: 'text-sm font-semibold text-heading',
 	[TextVariant.Subheading]: 'text-sm font-semibold text-heading',
 	[TextVariant.Body]: 'text-sm text-body',
@@ -68,9 +68,12 @@ const VARIANT_CLASS: Record<TextVariant, string> = {
 	[TextVariant.Label]: 'text-xs font-semibold text-secondary',
 	[TextVariant.Overline]: 'text-xs font-semibold uppercase text-secondary',
 };
+/** Marks a clipped line that already has a tooltip of its own, so the app-wide one skips it. */
+export const ELLIPSIS_HANDLED_ATTR = 'data-ellipsis-handled';
+
 export const TOOLTIP_CLASS =
-	// The design system's "AO-IL Tooltip": Background/Default, no border, 8px padding and corners, 12/18 text, the menu shadow.
-	'z-[1000] block max-h-[60vh] max-w-[min(500px,90vw)] overflow-y-auto whitespace-pre-wrap wrap-anywhere rounded-lg border-0 bg-surface-default p-2 text-xs leading-[18px] text-body shadow-menu';
+	// The design system's "AO-IL Tooltip": Background/Default, no border, 8px padding and corners, Body 14 (14/20 regular) text, the menu shadow.
+	'z-[1000] block max-h-[60vh] max-w-[min(500px,90vw)] overflow-y-auto whitespace-pre-wrap wrap-anywhere rounded-lg border-0 bg-surface-default p-2 text-sm leading-5 font-normal text-body shadow-menu';
 
 const cx = (...classes: (string | false | undefined)[]) => classes.filter(Boolean).join(' ');
 export const Text = ({
@@ -124,6 +127,7 @@ export const Text = ({
 	const line = (
 		<Element
 			ref={attach}
+			{...{ [ELLIPSIS_HANDLED_ATTR]: '' }}
 			onPointerEnter={measure}
 			onFocus={measure}
 			// An intact line has nothing to reveal, so it stays out of the tab

@@ -1,4 +1,12 @@
 {
+  "analysis_audit": {
+    "analysis_order": "(table: 'Table', sort_by: 'str', descending: 'bool') -> 'list'",
+    "audit_columns": "(table: 'Table') -> 'list'",
+    "fetch_audit": "(table: 'Table', analysis_id: 'str') -> 'dict[str, Any]'",
+    "owner_matching": "(table: 'Table', owner_ids: 'list[str] | None') -> 'list'",
+    "record_created": "(table: 'Table', analysis_id: 'str', created_by: 'str | None') -> 'None'",
+    "record_edited": "(table: 'Table', analysis_id: 'str', modified_by: 'str | None') -> 'None'"
+  },
   "attributes": {
     "SemanticFkEvidence": "class(object)",
     "column_participates_in_semantic_fk": "(col_id: 'str') -> 'bool'",
@@ -51,25 +59,34 @@
     "verify_connectivity": "() -> 'None'"
   },
   "conversation_uploads": {
+    "BuildSupersededError": "class(Exception)",
     "DeletedUpload": "class(object)",
+    "NotBuildableError": "class(Exception)",
     "StartedUpload": "class(object)",
     "UploadConflictError": "class(Exception)",
+    "claim_next_build": "() -> 'dict[str, Any] | None'",
     "delete_conversation_graph": "(database_name: 'str', conversation_id: 'str') -> 'int'",
     "delete_upload": "(held: 'Mapping[str, Any]') -> 'DeletedUpload | None'",
+    "fail_build": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
+    "fail_delete": "(held: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
     "fail_upload": "(upload: 'Mapping[str, Any]', *, error: 'str') -> 'dict[str, Any] | None'",
     "find_database_name": "(name: 'str') -> 'str | None'",
+    "finish_build": "(upload: 'Mapping[str, Any]') -> 'dict[str, Any] | None'",
     "finish_ingest": "(upload: 'Mapping[str, Any]', *, turns: 'int') -> 'dict[str, Any] | None'",
     "get_upload": "(upload_id: 'str') -> 'dict[str, Any] | None'",
-    "hold_for_delete": "(upload_id: 'str') -> 'dict[str, Any] | None'",
+    "heartbeat_build": "(upload: 'Mapping[str, Any]') -> 'bool'",
+    "hold_for_delete": "(upload_id: 'str', *, attempt: 'Mapping[str, Any] | None' = None) -> 'dict[str, Any] | None'",
+    "holds_build": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "list_uploads": "() -> 'list[dict[str, Any]]'",
+    "request_rebuild": "(upload_id: 'str') -> 'dict[str, Any] | None'",
     "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool') -> 'StartedUpload'"
   },
   "custom_analyses": {
     "CustomAnalysisNameConflict": "class(Exception)",
     "CustomAnalysisSqlConflict": "class(Exception)",
     "CustomAnalysisSqlError": "class(SqlParseError)",
-    "count_custom_analyses": "(zone_ids: 'list[str] | None' = None, *, search: 'str | None' = None) -> 'int'",
+    "count_custom_analyses": "(zone_ids: 'list[str] | None' = None, *, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, creator_ids: 'list[str] | None' = None) -> 'int'",
     "custom_analysis_exists": "(database_name: 'str | None' = None) -> 'bool'",
     "delete_custom_analysis_node": "(analysis_id: 'str') -> 'None'",
     "detach_existing_sql_edges": "(analysis_id: 'str') -> 'None'",
@@ -81,7 +98,7 @@
     "find_analysis_by_name": "(name: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "find_analysis_by_sql": "(sql: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "get_custom_analysis_by_id": "(analysis_id: 'str') -> 'str | None'",
-    "list_custom_analyses": "(zone_ids: 'list[str] | None' = None, *, search: 'str | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'"
+    "list_custom_analyses": "(zone_ids: 'list[str] | None' = None, *, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, creator_ids: 'list[str] | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'"
   },
   "datasources": {
     "apply_metadata_batch": "(database_name: 'str', table_rows: 'list[dict]', column_rows: 'list[dict]', *, certify: 'bool' = False) -> 'None'",
@@ -141,6 +158,7 @@
   "groups": {
     "GroupNameTaken": "class(ValueError)",
     "UnknownGroupMembers": "class(ValueError)",
+    "account_name_expr": "(user_id: 'ColumnElement[str]') -> 'ColumnElement[str] | None'",
     "create_group": "(*, name: 'str', description: 'str | None', color: 'str', role: 'str', user_ids: 'list[str]') -> 'dict[str, Any]'",
     "delete_group": "(group_id: 'str') -> 'bool'",
     "get_account": "(user_id: 'str') -> 'dict[str, Any] | None'",
@@ -148,6 +166,7 @@
     "groups_for_user": "(user_id: 'str') -> 'list[dict[str, Any]]'",
     "list_groups": "() -> 'list[dict[str, Any]]'",
     "list_users_and_groups": "() -> 'dict[str, Any]'",
+    "owner_ids_select": "() -> 'Select | CompoundSelect'",
     "update_group": "(*, group_id: 'str', updates: 'dict[str, Any]', user_ids: 'list[str] | None') -> 'dict[str, Any] | None'"
   },
   "model_interchange": {
@@ -181,14 +200,15 @@
   "pql_analyses": {
     "PqlAnalysisNameConflict": "class(Exception)",
     "PqlAnalysisPqlConflict": "class(Exception)",
-    "count_pql_analyses": "(*, search: 'str | None' = None) -> 'int'",
-    "delete_pql_analysis_node": "(analysis_id: 'str') -> 'None'",
+    "count_pql_analyses": "(*, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, creator_ids: 'list[str] | None' = None) -> 'int'",
+    "delete_pql_analysis_node": "(analysis_id: 'str') -> 'bool'",
     "embed_pql_analyses": "(embed_params: \"'EmbedParams'\", vdb: \"'PostgresVDB'\", analysis_id: 'str | None' = None, database_name: 'str | None' = None) -> 'None'",
     "fetch_pql_analyses_by_ids": "(analysis_ids: 'list[str]') -> 'dict[str, dict[str, str]]'",
     "find_pql_analysis_by_name": "(name: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "find_pql_analysis_by_pql": "(pql: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "get_pql_analysis_by_id": "(analysis_id: 'str') -> 'str | None'",
-    "list_pql_analyses": "(*, search: 'str | None' = None, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "list_pql_analyses": "(*, search: 'str | None' = None, owner_ids: 'list[str] | None' = None, creator_ids: 'list[str] | None' = None, sort_by: 'str' = 'name', descending: 'bool' = False, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "update_pql_analysis_node": "(analysis_id: 'str', name: 'str', description: 'str', pql: 'str') -> 'bool'",
     "upsert_pql_analysis_node": "(analysis_id: 'str', name: 'str', description: 'str', pql: 'str') -> 'None'"
   },
   "reset": {
@@ -222,20 +242,29 @@
     "wait_for_reset": "(database_name: 'str') -> 'None'"
   },
   "search": {
-    "count_global_search": "(tokens: 'list[str]', object_types: 'set[str]', *, include_description: 'bool', synonym_tokens: 'list[str] | None' = None, tag_ids: 'list[str] | None' = None, include_untagged: 'bool' = False, data_ids: 'list[str] | None' = None) -> 'dict[str, int]'",
-    "fetch_global_search": "(tokens: 'list[str]', object_types: 'set[str]', *, include_description: 'bool', synonym_tokens: 'list[str] | None' = None, tag_ids: 'list[str] | None' = None, include_untagged: 'bool' = False, data_ids: 'list[str] | None' = None, limit: 'int' = 200, synonym_limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
+    "count_global_search": "(tokens: 'list[str]', object_types: 'set[str]', *, include_description: 'bool', include_tag_names: 'bool' = False, synonym_tokens: 'list[str] | None' = None, tag_ids: 'list[str] | None' = None, include_untagged: 'bool' = False, data_ids: 'list[str] | None' = None, narrow: 'SearchNarrowing' = SearchNarrowing(owners=(), modified=None, documentation=None, zones=(), queries_count=None, data_types=(), columns_count=None, certification=(), attributes_count=None, conflicted=False)) -> 'dict[str, int]'",
+    "fetch_global_search": "(tokens: 'list[str]', object_types: 'set[str]', *, include_description: 'bool', include_tag_names: 'bool' = False, exclude_rule_tag_names: 'bool' = False, synonym_tokens: 'list[str] | None' = None, tag_ids: 'list[str] | None' = None, include_untagged: 'bool' = False, data_ids: 'list[str] | None' = None, narrow: 'SearchNarrowing' = SearchNarrowing(owners=(), modified=None, documentation=None, zones=(), queries_count=None, data_types=(), columns_count=None, certification=(), attributes_count=None, conflicted=False), limit: 'int' = 200, synonym_limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
     "filter_special_characters": "(input_string: 'str') -> 'str'",
     "is_view_table_type": "(table_type: 'str | None') -> 'bool'",
-    "matching_id_selects": "(tokens: 'list[str]', object_types: 'set[str]', *, include_description: 'bool', synonym_tokens: 'list[str] | None' = None, tag_ids: 'list[str] | None' = None, include_untagged: 'bool' = False, data_ids: 'list[str] | None' = None) -> 'dict[str, Select]'",
+    "matching_id_selects": "(tokens: 'list[str]', object_types: 'set[str]', *, include_description: 'bool', include_tag_names: 'bool' = False, exclude_rule_tag_names: 'bool' = False, synonym_tokens: 'list[str] | None' = None, tag_ids: 'list[str] | None' = None, include_untagged: 'bool' = False, data_ids: 'list[str] | None' = None, narrow: 'SearchNarrowing' = SearchNarrowing(owners=(), modified=None, documentation=None, zones=(), queries_count=None, data_types=(), columns_count=None, certification=(), attributes_count=None, conflicted=False)) -> 'dict[str, Select]'",
     "search_object_type": "(label: 'str | None', table_type: 'str | None' = None) -> 'str | None'",
     "search_tokens": "(search_term: 'str') -> 'list[str]'",
     "synonym_matches_tokens": "(synonym: 'str', tokens: 'list[str]') -> 'bool'",
     "synonym_word_tokens": "(search_term: 'str') -> 'list[str]'"
   },
+  "search_filters": {
+    "CountFilter": "class(object)",
+    "NarrowingError": "class(ValueError)",
+    "SearchNarrowing": "class(object)",
+    "attribute_certification_expr": "(review_status: 'ColumnElement[str]') -> 'ColumnElement[str]'",
+    "modified_search_expr": "(label: 'str') -> 'ColumnElement'",
+    "parse_narrowing": "(raw: 'Mapping[str, Any] | None') -> 'SearchNarrowing'"
+  },
   "session": {
     "StoreConn": "class(object)",
     "dispose_engine": "() -> 'None'",
     "get_engine": "() -> 'Engine'",
+    "in_write_transaction": "() -> 'bool'",
     "sqlalchemy_url": "() -> 'str'",
     "store": "() -> 'StoreConn'",
     "write_transaction": "() -> 'Iterator[None]'"
@@ -281,6 +310,7 @@
     "find_attr_by_name": "(name: 'str', exclude_id: 'str | None') -> 'dict[str, str] | None'",
     "get_full_sql_attribute_by_id": "(attr_id: 'str', zone_ids: 'list[str] | None' = None) -> 'dict[str, Any] | None'",
     "get_sql_attribute_by_id": "(attr_id: 'str') -> 'str | None'",
+    "has_stored_sql": "(attribute_id: 'ColumnElement[str]') -> 'ColumnElement[bool]'",
     "link_to_term": "(attr_id: 'str', term_id: 'str') -> 'None'",
     "list_sql_attributes": "() -> 'list[dict[str, Any]]'",
     "set_sql_attribute_description_suggestion": "(attr_id: 'str', description_suggestion: 'str') -> 'None'",
@@ -352,6 +382,7 @@
     "get_term_certification": "(term_id: 'str', zone_ids: 'list[str] | None' = None) -> 'str | None'",
     "get_term_record_for_table": "(table_id: 'str') -> 'dict[str, str] | None'",
     "semantic_layer_calculated": "() -> 'bool'",
+    "term_certification_expr": "(table_ids: 'list[str] | None' = None) -> 'ColumnElement[str]'",
     "term_is_in_scope": "(term_id: 'str', zone_ids: 'list[str] | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None) -> 'bool'",
     "update_term": "(term_id: 'str', *, name: 'str | None' = None, description: 'str | None' = None, name_certified: 'bool | None' = None, description_certified: 'bool | None' = None, owner_id: 'str | None' = None, set_owner: 'bool' = False, modified_by: 'str | None' = None, touch: 'bool' = False) -> 'dict[str, Any] | None'",
     "upsert_table_term": "(name: 'str', description: 'str', table_id: 'str', synonyms: 'list[str] | None' = None, fallback_reason: 'str | None' = None) -> 'tuple[str, str] | None'"
