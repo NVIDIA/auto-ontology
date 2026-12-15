@@ -1751,7 +1751,7 @@ def test_replace_keeps_an_omitted_attribute_used_outside_scope(
     case, where its only links are the world's in-scope ones) the omitted
     attribute is still deleted, so the guard cannot widen into keeping
     every linked attribute."""
-    _, other_column = _other_database_column(world)
+    other_table, other_column = _other_database_column(world)
     if outside_link == "has_attribute":
         _link(
             s.column__has_attribute,
@@ -1788,9 +1788,33 @@ def test_replace_keeps_an_omitted_attribute_used_outside_scope(
         assert _attribute_columns(world.attribute) == set()
         return
     assert stored
+    # The document dropped the attribute, so its undeclared in-scope
+    # semantic FK goes either way.
+    in_scope_edge = store().query_read(
+        select(s.column__semantic_fk.c.column_id).where(
+            s.column__semantic_fk.c.column_id == world.customer_ref,
+            s.column__semantic_fk.c.attribute_id == world.attribute,
+        )
+    )
+    assert in_scope_edge == []
     if outside_link == "has_attribute":
-        assert other_column in _attribute_columns(world.attribute)
+        # An outside owner remains, so the in-scope owner link goes and
+        # the attribute re-anchors on the outside column.
+        assert _attribute_columns(world.attribute) == {other_column}
+        anchor = store().query_read(
+            select(
+                s.column_attribute.c.source_column,
+                s.column_attribute.c.table_id,
+            ).where(s.column_attribute.c.id == world.attribute)
+        )
+        assert anchor == [{"source_column": "order_id", "table_id": other_table}]
     else:
+        # The in-scope owner link is the attribute's only one, and the
+        # outside reviewed edge resolves its target column through it, so
+        # it stays and the edge still resolves end to end.
+        from auto_ontology.dal.attributes import fetch_semantic_fk_ends
+
+        assert _attribute_columns(world.attribute) == {world.order_id}
         edge = store().query_read(
             select(
                 s.column__semantic_fk.c.method,
@@ -1798,6 +1822,45 @@ def test_replace_keeps_an_omitted_attribute_used_outside_scope(
             ).where(s.column__semantic_fk.c.column_id == other_column)
         )
         assert edge == [{"method": "reviewed", "reviewed_by": "reviewer-1"}]
+        ends = fetch_semantic_fk_ends(f"{world.prefix}-other")
+        assert [
+            (e["source_column_id"], e["target_attribute_id"], e["target_table_name"])
+            for e in ends
+        ] == [(other_column, world.attribute, "orders")]
+
+
+def test_replace_keeps_a_declared_fk_to_an_omitted_shared_attribute(
+    world: World,
+) -> None:
+    """Export emits semantic FKs by source column and attributes by Term,
+    so a document can declare an FK against an attribute it does not
+    declare. That partial reference is protected: the edge and the owner
+    link it resolves through survive a scoped replacement, even when an
+    outside owner would otherwise let both be removed."""
+    _, other_column = _other_database_column(world)
+    _link(
+        s.column__has_attribute,
+        column_id=other_column,
+        attribute_id=world.attribute,
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    assert any(
+        fk.column_attribute_id == world.attribute
+        for fk in document.semantic_layer.semantic_fks
+    )
+
+    mi.apply_import_model(document, replace=True)
+
+    assert _attribute_columns(world.attribute) == {world.order_id, other_column}
+    edge = store().query_read(
+        select(s.column__semantic_fk.c.column_id).where(
+            s.column__semantic_fk.c.column_id == world.customer_ref,
+            s.column__semantic_fk.c.attribute_id == world.attribute,
+        )
+    )
+    assert edge == [{"column_id": world.customer_ref}]
 
 
 def test_a_shared_terms_vector_is_rebuilt_in_every_database(world: World) -> None:

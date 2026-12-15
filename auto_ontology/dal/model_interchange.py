@@ -1065,6 +1065,10 @@ def _preflight_import(document: AutoOntologyModelDocument, *, replace: bool) -> 
             if not isinstance(bindings[db.id], _Unbound)
         ]
         for table, predicate in _scoped_semantic_deletions(document, live_db_ids):
+            # Link tables carry no id and no identity to conflict-check;
+            # only entity deletions feed the deleted sets.
+            if "id" not in table.c:
+                continue
             deleted[table.name] = {
                 row["id"]
                 for row in store().query_read(select(table.c.id).where(predicate))
@@ -1478,7 +1482,7 @@ def apply_import_model(
             document, id_map, created, skipped, embed_buffer, column_meta
         )
         if replace:
-            _delete_scoped_semantics_not_in_payload(document, live_db_ids)
+            _delete_scoped_semantics_not_in_payload(document, live_db_ids, embed_buffer)
         _import_foreign_keys(document, id_map)
         _import_joins(document, id_map)
         _import_terms(
@@ -1822,7 +1826,12 @@ def _scoped_semantic_deletions(
     a column outside it (as that column's attribute, or as the target of its
     semantic FK) is shared, and deleting it would cascade to the outside
     database's links, including a reviewed edge. The attribute itself
-    survives, as a shared Term does.
+    survives, as a shared Term does. Its semantic FKs from in-scope columns
+    that this document does not declare are removed, as are its owner links
+    from in-scope columns when an outside owner link remains. An owner link
+    that is the attribute's only one stays: every semantic FK reader finds
+    the target column through it, so removing it would strand the outside
+    edge it keeps alive.
     """
     deletions: list[tuple[Table, Any]] = []
 
@@ -1902,19 +1911,62 @@ def _scoped_semantic_deletions(
             .distinct()
         )
 
+    owned_outside = s.column_attribute.c.id.in_(
+        attribute_used_outside(s.column__has_attribute)
+    )
+    used_outside = owned_outside | s.column_attribute.c.id.in_(
+        attribute_used_outside(s.column__semantic_fk)
+    )
+    omitted_in_scope = s.column_attribute.c.id.in_(attribute_in_scope) & omitted(
+        s.column_attribute, keep_attrs
+    )
+    # A semantic FK the document declares against an attribute it does not
+    # declare is a partial-document reference: export emits FKs by source
+    # column and attributes by Term, so the pair can legitimately arrive
+    # without its attribute. The FK importer protects those edges; the link
+    # deletions must not remove them or the owner link they resolve through.
+    declared_fk_attrs = [
+        fk.column_attribute_id for fk in document.semantic_layer.semantic_fks
+    ]
+    link_omitted_in_scope = s.column_attribute.c.id.in_(attribute_in_scope) & omitted(
+        s.column_attribute, keep_attrs + declared_fk_attrs
+    )
+
+    def omitted_attributes(condition: Any) -> Any:
+        return (
+            select(s.column_attribute.c.id)
+            .where(link_omitted_in_scope & condition)
+            .distinct()
+        )
+
+    # An omitted attribute kept alive by outside use loses its in-scope
+    # semantic FKs: the document dropped it, so a reviewed in-scope edge
+    # must not keep ranking as reviewed. Its in-scope owner links go only
+    # when an outside owner remains to anchor it; otherwise the owner link
+    # is what the outside edge resolves its target column through.
+    scoped_columns = select(s.catalog_column.c.id).where(
+        s.catalog_column.c.table_id.in_(scoped_tables)
+    )
     deletions.append(
         (
-            s.column_attribute,
-            s.column_attribute.c.id.in_(attribute_in_scope)
-            & s.column_attribute.c.id.notin_(
-                attribute_used_outside(s.column__has_attribute)
-            )
-            & s.column_attribute.c.id.notin_(
-                attribute_used_outside(s.column__semantic_fk)
-            )
-            & omitted(s.column_attribute, keep_attrs),
+            s.column__semantic_fk,
+            s.column__semantic_fk.c.column_id.in_(scoped_columns)
+            & s.column__semantic_fk.c.attribute_id.in_(
+                omitted_attributes(used_outside)
+            ),
         )
     )
+    deletions.append(
+        (
+            s.column__has_attribute,
+            s.column__has_attribute.c.column_id.in_(scoped_columns)
+            & s.column__has_attribute.c.attribute_id.in_(
+                omitted_attributes(owned_outside)
+            ),
+        )
+    )
+
+    deletions.append((s.column_attribute, omitted_in_scope & ~used_outside))
 
     # Only terms whose every representing table is inside this import.
     outside = (
@@ -1942,10 +1994,83 @@ def _scoped_semantic_deletions(
 def _delete_scoped_semantics_not_in_payload(
     document: AutoOntologyModelDocument,
     live_db_ids: list[str],
+    embed_buffer: ImportEmbedBuffer | None = None,
 ) -> None:
-    """Apply the same replacement plan that preflight checked, in one transaction."""
+    """Apply the same replacement plan that preflight checked, in one transaction.
+
+    An attribute that loses its in-scope owner links to an outside owner is
+    re-anchored on a remaining owner, as ``_update_matched_attributes`` does
+    for a declared one, and marked for re-embedding so its vectors follow
+    the links it has left.
+    """
+    lost_in_scope_owner: list[str] = []
     for table, predicate in _scoped_semantic_deletions(document, live_db_ids):
+        if table is s.column__has_attribute:
+            lost_in_scope_owner = [
+                row["attribute_id"]
+                for row in store().query_read(
+                    select(table.c.attribute_id).where(predicate).distinct()
+                )
+            ]
         store().query_write(table.delete().where(predicate))
+    if not lost_in_scope_owner:
+        return
+    for attribute_id in sorted(set(lost_in_scope_owner)):
+        owners = store().query_read(
+            select(
+                s.catalog_column.c.id,
+                s.catalog_column.c.name,
+                s.catalog_column.c.table_id,
+            )
+            .select_from(
+                s.column__has_attribute.join(
+                    s.catalog_column,
+                    s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+                )
+            )
+            .where(s.column__has_attribute.c.attribute_id == attribute_id)
+            .order_by(s.catalog_column.c.id)
+        )
+        stored = store().query_read(
+            select(
+                s.column_attribute.c.name,
+                s.column_attribute.c.term_name,
+                s.column_attribute.c.source,
+                s.column_attribute.c.source_column,
+                s.column_attribute.c.table_id,
+            ).where(s.column_attribute.c.id == attribute_id)
+        )
+        if not owners or not stored:
+            continue
+        anchor = (stored[0]["source_column"], stored[0]["table_id"])
+        if anchor in {(o["name"], o["table_id"]) for o in owners}:
+            continue
+        # Moving the anchor onto a column that already owns an attribute
+        # with the same merge key would fail the whole import on the unique
+        # constraint; keep the stale anchor instead.
+        collision = store().query_read(
+            select(s.column_attribute.c.id).where(
+                s.column_attribute.c.id != attribute_id,
+                s.column_attribute.c.name == stored[0]["name"],
+                s.column_attribute.c.term_name == stored[0]["term_name"],
+                s.column_attribute.c.source == stored[0]["source"],
+                s.column_attribute.c.source_column == owners[0]["name"],
+                s.column_attribute.c.table_id == owners[0]["table_id"],
+            )
+        )
+        if collision:
+            continue
+        store().query_write(
+            update(s.column_attribute)
+            .where(s.column_attribute.c.id == attribute_id)
+            .values(
+                source_column=owners[0]["name"],
+                table_id=owners[0]["table_id"],
+            )
+        )
+    mark_column_reviews_of_attributes(lost_in_scope_owner)
+    if embed_buffer is not None:
+        embed_buffer.replaced_semantic_ids.update(lost_in_scope_owner)
 
 
 def _conflict(
