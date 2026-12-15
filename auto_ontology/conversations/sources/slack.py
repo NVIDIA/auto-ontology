@@ -83,6 +83,8 @@ _LABEL = (
     r"passwords?|passwd|pwd|passcode|api[_ ]?key|secret|token"
     r"|(?:access|beta|branch|steam)[ _]code"
 )
+#: Another disclosure starting: punctuation, a whole label, its separator.
+_NEXT = rf"[;,&]\s*(?:{_LABEL})\b\s*(?:\b(?:is|are)\b|=|:)"
 _SECRET = re.compile(
     rf"(?P<label>{_LABEL})"
     # A few words may sit between the label and the separator: "password for
@@ -92,9 +94,9 @@ _SECRET = re.compile(
     r"(?P<gap>(?:\s+\w+){0,3}?\s*(?:\b(?:is|are)\b(?:\s*[=:])?|=|:)\s*)"
     # Up to whitespace, since a password may hold any punctuation, but not
     # into the next label: "password: abc123;token: def456" is two secrets.
-    # The first character is the value's whatever it is, so a password that
-    # opens with ";token:" is not split down to nothing.
-    rf"[`\"']?(?P<value>\S(?:(?![;,&]\s*(?:{_LABEL})\b\s*(?:\b(?:is|are)\b|=|:))\S)*)",
+    # Empty when the next label follows at once ("password: ;token: x"), so
+    # that label is left whole for the next match.
+    rf"[`\"']?(?P<value>(?={_NEXT})|\S(?:(?!{_NEXT})\S)*)",
     re.I,
 )
 
@@ -185,6 +187,10 @@ def redact(text: str) -> str:
 
     def swap(match: re.Match[str]) -> str:
         nonlocal chained
+        if not match.group("value"):
+            after = _CHAIN.match(match.string, match.end())
+            chained = after.end() if after else -1
+            return match.group(0)
         # The separator's colon opens the shortcode: "token :pensive:".
         emoji = match.group("gap").endswith(":") and _SHORTCODE.fullmatch(
             match.group("value")

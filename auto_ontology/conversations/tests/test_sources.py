@@ -427,7 +427,8 @@ def test_slack_leaves_an_emoji_shortcode_alone(tmp_path: Path) -> None:
         ("token: hunter2: ok", "token: [REDACTED] ok"),
         ("password: ;tokenABC123", "password: [REDACTED]"),
         ("password: abc,tokens", "password: [REDACTED]"),
-        ("password: ;token:required", "password: [REDACTED]"),
+        ("password: ;token:required", "password: ;token:[REDACTED]"),
+        ("password: ;token: 123456", "password: ;token: [REDACTED]"),
         ("password: abc123;token:required", "password: [REDACTED];token:[REDACTED]"),
     ],
 )
