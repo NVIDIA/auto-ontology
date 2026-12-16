@@ -156,6 +156,54 @@ parsing prose. Results are capped at 100 rows, with `row_count` and `truncated`
 reporting what was withheld. It emits MCP progress notifications as the agent
 works, mirroring the reasoning trace the web UI shows.
 
+#### Check what an aggregate counts
+
+A client can use `sql` and `rows` to check an answer before passing it to another
+agent. For example, try this variation on [WideWorldImporters question 17](https://github.com/NVIDIA/auto-ontology-eval/blob/10e956becb644fa4e20baefa9ef5e5b8f21479bf/datasets/wideworldimporters/evaluation.json#L162-L171)
+with the [sample database](https://github.com/NVIDIA/auto-ontology-eval/tree/10e956becb644fa4e20baefa9ef5e5b8f21479bf/datasets/wideworldimporters).
+
+> Which five suppliers had the most units ordered for items in Novelty Items
+> or Clothing? Return supplier ID, order line count and total quantity.
+> Count each order line once. Break ties by ascending supplier ID.
+
+An item can belong to both groups. Look at the returned `sql` to see whether
+a line for that item contributes twice. To check the numbers independently,
+run this read-only query against the same PostgreSQL sample and compare all
+three columns of the five ordered rows. `EXISTS` tests membership once per line.
+
+```sql
+SELECT i.supplierid AS supplier_id, count(*) AS line_count, sum(l.quantity) AS units
+FROM sales.orderlines AS l
+JOIN warehouse.stockitems AS i ON i.stockitemid = l.stockitemid
+WHERE EXISTS (
+    SELECT 1
+    FROM warehouse.stockitemstockgroups AS m
+    JOIN warehouse.stockgroups AS g ON g.stockgroupid = m.stockgroupid
+    WHERE m.stockitemid = i.stockitemid
+      AND g.stockgroupname IN ('Novelty Items', 'Clothing')
+)
+GROUP BY i.supplierid
+ORDER BY units DESC, supplier_id
+LIMIT 5;
+```
+
+| supplier_id | line_count | units |
+| ---: | ---: | ---: |
+| 4 | 77618 | 2842918 |
+| 5 | 44577 | 244010 |
+| 12 | 15856 | 137217 |
+| 1 | 1036 | 127356 |
+| 10 | 18937 | 104165 |
+
+Joining the matching memberships directly before summing gives the same five
+supplier IDs in the same order, but changes supplier 4's total to **3,398,446**
+units. Checking the ranking alone would miss the error.
+
+If `sql` is absent or `truncated` is true, leave the check unresolved until
+you can inspect the query and the complete result with the same permissions
+and data snapshot. A SQL `LIMIT` also bounds the result even when MCP reports
+`truncated=false`.
+
 ### About `check_readiness`
 
 Answering a question needs two independent things: a compiled semantic layer to
