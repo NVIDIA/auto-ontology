@@ -122,7 +122,7 @@ to a file outside the cluster, running psql from your workstation (for
 example over `kubectl port-forward`) so the file lands there:
 
 ```sql
-\copy (SELECT column_id, attribute_id, use_in_join_paths, reviewed_by, reviewed_at FROM column__semantic_fk WHERE method = 'reviewed') TO 'reviewed_semantic_fks.csv' CSV HEADER
+\copy (SELECT column_id, attribute_id, use_in_join_paths, reviewed_by, reviewed_at, containment, vector_distance, join_verified, rationale FROM column__semantic_fk WHERE method = 'reviewed') TO 'reviewed_semantic_fks.csv' CSV HEADER
 ```
 
 The export alone does not retain every review: it carries a semantic FK
@@ -132,7 +132,12 @@ term link. Imports may run while the older release is active, so an
 import there can change `use_in_join_paths` after the rows above were
 saved. The restore therefore treats the value already on a surviving
 edge as the later decision and keeps it; the saved value is used only
-when the edge itself has to be reinserted. Straight after a later
+when the edge itself has to be reinserted. The saved evidence
+(`containment`, `vector_distance`, `join_verified`, and `rationale`)
+works the same way: a surviving edge keeps whatever evidence it
+currently carries, and the saved evidence is written only when a
+deleted edge is reinserted, so recreating it does not lose the
+evidence the review was recorded with. Straight after a later
 upgrade, before reopening curation or imports and with semantic
 compilation still off, load the saved rows into a staging table in one
 psql session, run from the workstation directory holding the saved
@@ -147,9 +152,13 @@ CREATE TEMP TABLE saved_reviewed_semantic_fks (
   use_in_join_paths boolean NOT NULL,
   reviewed_by text,
   reviewed_at timestamptz,
+  containment double precision,
+  vector_distance double precision,
+  join_verified boolean,
+  rationale text,
   restore_confirmed boolean NOT NULL DEFAULT false
 );
-\copy saved_reviewed_semantic_fks (column_id, attribute_id, use_in_join_paths, reviewed_by, reviewed_at) FROM 'reviewed_semantic_fks.csv' CSV HEADER
+\copy saved_reviewed_semantic_fks (column_id, attribute_id, use_in_join_paths, reviewed_by, reviewed_at, containment, vector_distance, join_verified, rationale) FROM 'reviewed_semantic_fks.csv' CSV HEADER
 SELECT count(*) FROM saved_reviewed_semantic_fks;
 ```
 
@@ -228,9 +237,11 @@ Then restore the reviews:
 
 ```sql
 INSERT INTO column__semantic_fk
-  (column_id, attribute_id, use_in_join_paths, method, reviewed_by, reviewed_at)
+  (column_id, attribute_id, use_in_join_paths, method, reviewed_by, reviewed_at,
+   containment, vector_distance, join_verified, rationale)
 SELECT column_id, attribute_id, use_in_join_paths, 'reviewed',
-       reviewed_by, reviewed_at
+       reviewed_by, reviewed_at,
+       containment, vector_distance, join_verified, rationale
 FROM saved_reviewed_semantic_fks AS saved
 WHERE EXISTS (SELECT 1 FROM catalog_column AS c
               WHERE c.id = saved.column_id)
