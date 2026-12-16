@@ -126,7 +126,7 @@ const TermNode = ({
 				x={x}
 				y={y + r + 13}
 				textAnchor="middle"
-				className="fill-secondary text-[11px] font-semibold"
+				className="fill-secondary text-[12px] font-semibold"
 			>
 				{label(name)}
 			</text>
