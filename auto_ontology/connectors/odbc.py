@@ -89,13 +89,15 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_LOGIN_TIMEOUT_S = 30
 
-# How DECIMAL and NUMERIC values are read (pyodbc >= 5.4, ``decimal_mode``).
+# How DECIMAL and NUMERIC values are read (pyodbc >= 5.5, ``decimal_mode``).
 # pyodbc's default, ``binary``, has the driver fill a SQL_NUMERIC_STRUCT, and a
 # driver that fills it wrongly turns every value into a wrong number without an
 # error: the Virtuoso ODBC driver 08.03.3321 writes its own internal numeric
 # format there, which pyodbc reads as Decimal('-0') (verified on unixODBC and
 # iODBC). Converting DECIMAL to text is a conversion every driver must support,
 # and is how pyodbc read decimals before 5.4, so it is the default here.
+# pyodbc 5.4 reads them only the binary way, with no decimal_mode to change
+# it, so the connector refuses to run on 5.4 (see _setup).
 DEFAULT_DECIMAL_MODE = "text"
 _DECIMAL_MODES = frozenset({"text", "binary", "locale"})
 
@@ -191,6 +193,12 @@ _SQL_ATTR_CURRENT_CATALOG = 109
 
 # SQL_CATALOG_USAGE bit: a catalog name may prefix a table in DML statements.
 _SQL_CU_DML_STATEMENTS = 0x1
+# SQL_SCHEMA_USAGE bit: schema names may appear in DML.
+_SQL_SU_DML_STATEMENTS = 0x1
+# A name that needs no quoting: what a driver without quoted identifiers takes.
+_BARE_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$#@]*")
+_TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
+_FALSE_WORDS = frozenset({"0", "false", "no", "off"})
 
 # The SQL-standard metadata schema: present in many engines, never worth ingesting.
 _SYSTEM_SCHEMAS = frozenset({"information_schema"})
@@ -467,6 +475,25 @@ def validate_connection_string(connection_string: str) -> None:
     check_connection_policy(_parse_connection_string(connection_string))
 
 
+def _flag(reserved: Mapping[str, str], name: str, *, default: bool) -> bool:
+    """A true/false setting; its default when absent, ValueError when misspelled.
+
+    ``autocommit=flase`` must not quietly turn autocommit on, so a value that is
+    not one of the recognised spellings is refused rather than read as false.
+    """
+    raw = reserved.get(name, "").strip()
+    if not raw:
+        return default
+    word = raw.lower()
+    if word in _TRUE_WORDS:
+        return True
+    if word in _FALSE_WORDS:
+        return False
+    raise ValueError(
+        f"ODBC {name} must be true or false (also 1/0, yes/no, on/off), not {raw!r}"
+    )
+
+
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     """Split an ``odbc://`` URL into settings. Raises ValueError when unusable."""
     parsed = urlparse(connection_string)
@@ -542,10 +569,8 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         "dialect": dialect,
         "metadata_database": reserved.get("metadata_database", "").strip(),
         "login_timeout": login_timeout,
-        "readonly": reserved.get("readonly", "").strip().lower()
-        in ("1", "true", "yes"),
-        "autocommit": reserved.get("autocommit", "true").strip().lower()
-        not in ("0", "false", "no"),
+        "readonly": _flag(reserved, "readonly", default=False),
+        "autocommit": _flag(reserved, "autocommit", default=True),
         "decimal_mode": decimal_mode,
     }
 
@@ -693,14 +718,13 @@ class ODBCDatabase(SQLDatabase):
 
     def _setup(self, settings: dict[str, Any], schemas: list[str] | None) -> None:
         """Read what the driver reports and fix this connection's scope."""
-        # A pyodbc older than 5.4 has no decimal_mode and always reads text.
-        if hasattr(self.conn, "decimal_mode"):
-            self.conn.decimal_mode = settings["decimal_mode"]
+        self._set_decimal_mode(settings["decimal_mode"])
         self._dbms_name = str(self._getinfo(_SQL_DBMS_NAME) or "")
         self._dbms_version = str(self._getinfo(_SQL_DBMS_VER) or "")
-        self._quote = (
-            str(self._getinfo(_SQL_IDENTIFIER_QUOTE_CHAR) or '"').strip() or '"'
-        )
+        # None: the lookup failed, so the standard double quote. A blank is the
+        # driver saying it has no quoted identifiers (see _quote_name).
+        quote = self._getinfo(_SQL_IDENTIFIER_QUOTE_CHAR)
+        self._quote = '"' if quote is None else str(quote).strip()
         self._catalog_separator = str(self._getinfo(_SQL_CATALOG_NAME_SEPARATOR) or ".")
         self._catalog_at_end = self._getinfo(_SQL_CATALOG_LOCATION) == _SQL_CL_END
         # Escapes '_' and '%' in pattern arguments to catalog functions; empty
@@ -717,21 +741,39 @@ class ODBCDatabase(SQLDatabase):
         # an unscoped SQLTables returns only the bound catalog's objects and
         # would silently hide the rest of a multi-catalog engine.
         self._bound_catalog = str(self._getinfo(_SQL_DATABASE_NAME) or "")
-        self._catalog = settings["catalog"] or self._default_catalog()
-        if self._catalog and self._catalog.casefold() != self._bound_catalog.casefold():
-            self._switch_catalog()
+        self._catalog = (
+            self._listed_spelling(settings["catalog"])
+            if settings["catalog"]
+            else self._default_catalog()
+        )
         usage = self._getinfo(_SQL_CATALOG_USAGE)
         self._catalog_in_names = bool(
             self._catalog and isinstance(usage, int) and usage & _SQL_CU_DML_STATEMENTS
         )
+        if self._catalog and self._catalog.casefold() != self._bound_catalog.casefold():
+            switched = self._switch_catalog()
+            if settings["catalog"] and not switched and not self._catalog_in_names:
+                # Bare names would resolve in the bound catalog: metadata from
+                # one catalog, statements run against another.
+                raise ValueError(
+                    f"The ODBC driver cannot work in catalog {self._catalog!r}: it "
+                    "refuses to switch to it and does not allow catalog names in "
+                    "statements. Use a DSN bound to that catalog instead"
+                )
         # Engines without schemas (MySQL, for one) report SQL_SCHEMA_USAGE 0
         # and a NULL TABLE_SCHEM. Their tables are shown under the catalog's
         # name, which is a display value only: it is never sent back as a
         # schema (see _table_rows and qualify). Unknown usage means schemas.
         schema_usage = self._getinfo(_SQL_SCHEMA_USAGE)
         self._has_schemas = not (isinstance(schema_usage, int) and schema_usage == 0)
-        # Display schemas seen standing in for a NULL TABLE_SCHEM.
-        self._standin_schemas: set[str] = set()
+        # Whether schema.table may be written in statements: the DML bit, or
+        # unknown usage (assume the standard form).
+        self._schema_in_names = not isinstance(schema_usage, int) or bool(
+            schema_usage & _SQL_SU_DML_STATEMENTS
+        )
+        # (shown schema, table), case folded, of tables listed with a NULL
+        # TABLE_SCHEM: their shown schema is the catalog's name, not a schema.
+        self._standin_tables: set[tuple[str, str]] = set()
         # (when listed, rows) from the last SQLTables call; see _tables_listing.
         self._tables_cache: tuple[float, list[Any]] | None = None
         self._schema_filter = (
@@ -783,6 +825,40 @@ class ODBCDatabase(SQLDatabase):
         """``SQL_DBMS_NAME`` as the driver reports it (e.g. ``OpenLink Virtuoso``)."""
         return self._dbms_name
 
+    def _set_decimal_mode(self, mode: str) -> None:
+        """Apply ``decimal_mode``; refuse a pyodbc that can only read binary.
+
+        pyodbc 5.5 added ``Connection.decimal_mode``. 5.4 reads every DECIMAL
+        and NUMERIC through ``SQL_NUMERIC_STRUCT`` with no way to change it,
+        which on drivers that fill the struct wrongly (Virtuoso 08.03.3321)
+        returns wrong numbers without an error, so it is refused. Before 5.4
+        pyodbc read decimals as text, which is this connector's default.
+        """
+        if hasattr(self.conn, "decimal_mode"):
+            self.conn.decimal_mode = mode
+            return
+        version = str(getattr(self._pyodbc, "version", ""))
+        numbers = tuple(int(p) for p in re.findall(r"\d+", version)[:2])
+        if numbers >= (5, 4) or mode != DEFAULT_DECIMAL_MODE:
+            raise ODBCConfigurationError(
+                f"pyodbc {version or '(unknown version)'} cannot read DECIMAL and "
+                f"NUMERIC values as {mode!r}. Install pyodbc 5.5 or later, as the "
+                "connector's 'odbc' extra requires"
+            )
+
+    def _listed_spelling(self, catalog: str) -> str:
+        """*catalog* as the driver spells it in its catalog list, if listed.
+
+        The name is matched against the list ignoring case, but quoted in SQL as
+        given, and quoted names are case-sensitive on most engines: ``demo``
+        must become the listed ``Demo``. Unlisted names are kept as typed;
+        :meth:`get_schemas` reports a catalog that does not exist.
+        """
+        for listed in self._catalog_names():
+            if listed.casefold() == catalog.casefold():
+                return listed
+        return catalog
+
     def _default_catalog(self) -> str:
         """The catalog to cover when ``catalog=`` is not given.
 
@@ -829,26 +905,29 @@ class ODBCDatabase(SQLDatabase):
             + "). Name the catalog this connection covers with catalog=."
         )
 
-    def _switch_catalog(self) -> None:
-        """Make the covered catalog the session's current one.
+    def _switch_catalog(self) -> bool:
+        """Make the covered catalog the session's current one; whether it took.
 
         Some drivers resolve catalog functions relative to the current catalog:
         Virtuoso's ``SQLForeignKeys`` returns nothing for a table outside it, even
         when asked for that table by catalog name. The standard attribute also
-        makes bare names resolve there. A driver that refuses it is left as is --
-        names are still catalog-qualified, only such lookups are affected -- and
-        a catalog that does not exist is reported by :meth:`get_schemas`.
+        makes bare names resolve there. A refusal is logged and returned: where
+        names carry the catalog only such lookups are affected, and where they
+        cannot, :meth:`_setup` refuses the connection. A catalog that does not
+        exist is reported by :meth:`get_schemas`.
         """
         try:
             self.conn.set_attr(_SQL_ATTR_CURRENT_CATALOG, self._catalog)
+            return True
         # TypeError: a pyodbc before 5.4 takes only integer attribute values.
-        # The ``odbc`` extra requires 5.4, but a deployment may pin its own.
+        # The ``odbc`` extra requires 5.5, but a deployment may pin its own.
         except (self._pyodbc.Error, TypeError) as exc:
             logger.debug(
                 "ODBC driver refused current catalog %r (%s)",
                 self._catalog,
                 _sqlstate(exc),
             )
+            return False
 
     def _getinfo(self, key: int) -> Any:
         try:
@@ -889,7 +968,19 @@ class ODBCDatabase(SQLDatabase):
         return [f"catalog={catalog}"] if catalog else []
 
     def _quote_name(self, name: str) -> str:
+        """*name* quoted with the driver's quote character.
+
+        A driver that reports a blank ``SQL_IDENTIFIER_QUOTE_CHAR`` has no quoted
+        identifiers: names go bare, and one that would need quoting is refused
+        rather than sent in a form the driver cannot parse.
+        """
         q = self._quote
+        if not q:
+            if _BARE_IDENTIFIER.fullmatch(name):
+                return name
+            raise ValueError(
+                f"ODBC name {name!r} needs quoting, which this driver does not support"
+            )
         return f"{q}{name.replace(q, q + q)}{q}"
 
     def qualify(self, schema: Optional[str], table: str) -> str:
@@ -904,8 +995,9 @@ class ODBCDatabase(SQLDatabase):
         ``catalog:schema.table`` on Informix and ``schema.table@catalog`` where
         the catalog is an Oracle database link.
         """
-        if not schema or self._is_standin(schema):
-            # No schema: the catalog name shown in its place is not one.
+        if not schema or not self._schema_in_names or self._is_standin(schema, table):
+            # No schema, or none allowed in statements: the catalog name shown
+            # in its place is not one.
             parts = [table]
         else:
             parts = [schema, table]
@@ -920,10 +1012,14 @@ class ODBCDatabase(SQLDatabase):
             return f"{name}{separator}{catalog}"
         return f"{catalog}{separator}{name}"
 
-    def _is_standin(self, schema: str) -> bool:
-        """Whether *schema* is the catalog's name shown for a table with none."""
+    def _is_standin(self, schema: str, table: str) -> bool:
+        """Whether *schema* is the catalog's name shown for *table*, which has none.
+
+        Decided per table: a catalog can hold both tables without a schema and a
+        real schema of the same name.
+        """
         folded = schema.casefold()
-        if folded in self._standin_schemas:
+        if (folded, table.casefold()) in self._standin_tables:
             return True
         return (
             not self._has_schemas
@@ -1128,7 +1224,9 @@ class ODBCDatabase(SQLDatabase):
             return self._catalog_rows("tables")
         escaped = self._pattern(self._catalog)
         rows = self._catalog_rows("tables", catalog=escaped)
-        if not rows and escaped != self._catalog:
+        # Retried when nothing returned is the covered catalog's: a literal
+        # driver may have matched another catalog spelt like the escaped name.
+        if escaped != self._catalog and not any(self._in_scope(r[0]) for r in rows):
             logger.debug(
                 "ODBC SQLTables found nothing for escaped catalog %r; "
                 "trying it unescaped",
@@ -1152,6 +1250,7 @@ class ODBCDatabase(SQLDatabase):
         ``SQLTables`` again rather than reuse this pass's listing.
         """
         rows = []
+        standins: set[tuple[str, str]] = set()
         for row in self._tables_listing(refresh=refresh):
             catalog, schema, name, raw_type = row[0], row[1], row[2], row[3]
             if not self._in_scope(catalog):
@@ -1165,7 +1264,7 @@ class ODBCDatabase(SQLDatabase):
             physical = _text(schema) or None
             schema_name = physical or _text(catalog) or ""
             if physical is None and schema_name:
-                self._standin_schemas.add(schema_name.casefold())
+                standins.add((schema_name.casefold(), str(_text(name)).casefold()))
             keep = (
                 self._schema_ok(schema_name)
                 if allowlisted
@@ -1173,6 +1272,8 @@ class ODBCDatabase(SQLDatabase):
             )
             if keep:
                 rows.append((schema_name, _text(name), raw_type, physical))
+        # Replaced, not added to: a table no longer listed leaves no trace.
+        self._standin_tables = standins
         return sorted(rows, key=lambda r: (r[0], r[1]))
 
     def _catalog_names(self) -> list[str]:

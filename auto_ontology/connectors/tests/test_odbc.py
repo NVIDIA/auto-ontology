@@ -1214,10 +1214,30 @@ def test_an_unknown_decimal_mode_is_refused() -> None:
         _parse_connection_string(f"{URL}&decimal_mode=float")
 
 
-def test_a_pyodbc_without_decimal_mode_still_connects(fake: SimpleNamespace) -> None:
+def test_a_pyodbc_before_5_4_still_connects(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.modules["pyodbc"], "version", "5.3.0", raising=False)
     assert not hasattr(fake.conn, "decimal_mode")
     ODBCDatabase(URL)  # nothing to set; pyodbc < 5.4 reads decimals as text
     assert not hasattr(fake.conn, "decimal_mode")
+
+
+def test_pyodbc_5_4_is_refused_since_it_reads_decimals_only_as_binary(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.modules["pyodbc"], "version", "5.4.0", raising=False)
+    with pytest.raises(ODBCConfigurationError, match="pyodbc 5.5"):
+        ODBCDatabase(URL)
+    assert fake.conn.closed
+
+
+def test_an_older_pyodbc_cannot_honour_a_non_text_decimal_mode(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.modules["pyodbc"], "version", "5.3.0", raising=False)
+    with pytest.raises(ODBCConfigurationError, match="'binary'"):
+        ODBCDatabase(f"{URL}&decimal_mode=binary")
 
 
 # ----------------------------------------------------------------------
@@ -1757,3 +1777,134 @@ def test_a_driver_taking_the_catalog_literally_is_asked_again_unescaped(
     assert list(db.get_tables().table_name) == ["Orders"]
     tables = [kw for kw in _calls(fake, "tables") if kw.get("catalog") != "%"]
     assert tables == [{"catalog": "Demo\\_1"}, {"catalog": "Demo_1"}]
+
+
+# ----------------------------------------------------------------------
+# Booleans, quoting, catalog addressability, stand-ins, schema DML
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("autocommit", "flase"), ("readonly", "treu"), ("readonly", "2")],
+)
+def test_a_misspelt_true_false_setting_is_refused(name: str, value: str) -> None:
+    with pytest.raises(ValueError, match=f"ODBC {name} must be true or false"):
+        _parse_connection_string(f"{URL}&{name}={value}")
+
+
+@pytest.mark.parametrize(
+    ("query", "readonly", "autocommit"),
+    [
+        ("", False, True),
+        ("&readonly=on&autocommit=off", True, False),
+        ("&readonly=YES&autocommit=0", True, False),
+        ("&readonly=false&autocommit=True", False, True),
+    ],
+)
+def test_true_false_spellings(query: str, readonly: bool, autocommit: bool) -> None:
+    settings = _parse_connection_string(f"{URL}{query}")
+    assert (settings["readonly"], settings["autocommit"]) == (readonly, autocommit)
+
+
+def test_a_driver_without_quoted_identifiers_gets_bare_names(
+    fake: SimpleNamespace,
+) -> None:
+    fake.conn.info[29] = " "  # SQL_IDENTIFIER_QUOTE_CHAR: blank = not supported
+    db = ODBCDatabase(URL)
+    assert db.qualify("demo", "Orders") == "Demo.demo.Orders"
+    with pytest.raises(ValueError, match="needs quoting"):
+        db.qualify("demo", "Order Details")
+
+
+def test_an_unreadable_quote_character_falls_back_to_double_quotes(
+    fake: SimpleNamespace,
+) -> None:
+    del fake.conn.info[29]  # the lookup fails, which is not a blank answer
+    assert ODBCDatabase(URL).qualify("demo", "Orders") == '"Demo"."demo"."Orders"'
+
+
+def _refuse_switch(monkeypatch: MonkeyPatch) -> None:
+    def refuse(self: FakeConnection, attr: int, value: str) -> None:
+        raise FakeError("HYC00", "optional feature not implemented")
+
+    monkeypatch.setattr(FakeConnection, "set_attr", refuse)
+
+
+def test_a_catalog_sql_cannot_address_is_refused(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    _refuse_switch(monkeypatch)
+    fake.conn.info[92] = 0  # SQL_CATALOG_USAGE: no catalog names in DML
+    with pytest.raises(ValueError, match="cannot work in catalog 'Other'"):
+        ODBCDatabase(f"{URL}&catalog=Other")
+    assert fake.conn.closed
+
+
+def test_a_refused_switch_is_fine_when_names_carry_the_catalog(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    _refuse_switch(monkeypatch)  # SQL_CATALOG_USAGE stays 17: DML allowed
+    db = ODBCDatabase(f"{URL}&catalog=Other")
+    assert db.qualify("demo", "T") == '"Other"."demo"."T"'
+
+
+def test_a_typed_catalog_takes_the_drivers_spelling(fake: SimpleNamespace) -> None:
+    db = ODBCDatabase(f"{URL}&catalog=other")  # the driver lists "Other"
+    assert db._catalog == "Other"
+    assert db.qualify("demo", "T") == '"Other"."demo"."T"'
+
+
+def test_a_real_schema_named_like_the_catalog_keeps_its_name(
+    fake: SimpleNamespace,
+) -> None:
+    fake.conn.catalog["tables"] = [
+        ("Demo", None, "Loose", "TABLE", None),  # no schema: shown under "Demo"
+        ("Demo", "Demo", "Tax", "TABLE", None),  # a real schema called Demo
+    ]
+    db = ODBCDatabase(URL)
+    db.get_tables()
+    assert db.qualify("Demo", "Loose") == '"Demo"."Loose"'
+    assert db.qualify("Demo", "Tax") == '"Demo"."Demo"."Tax"'
+
+
+def test_stand_ins_are_rebuilt_with_each_listing(fake: SimpleNamespace) -> None:
+    fake.conn.catalog["tables"] = [("Demo", None, "T", "TABLE", None)]
+    db = ODBCDatabase(URL)
+    db.get_tables()
+    assert db.qualify("Demo", "T") == '"Demo"."T"'
+    # The table now has a schema of that name: the old stand-in must not linger.
+    fake.conn.catalog["tables"] = [("Demo", "Demo", "T", "TABLE", None)]
+    db.get_tables()
+    assert db.qualify("Demo", "T") == '"Demo"."Demo"."T"'
+
+
+def test_schemas_stay_out_of_names_the_driver_says_dml_cannot_take(
+    fake: SimpleNamespace,
+) -> None:
+    fake.conn.info[91] = 2  # SQL_SCHEMA_USAGE: schemas exist, not in DML
+    db = ODBCDatabase(URL)
+    assert db.qualify("demo", "Orders") == '"Demo"."Orders"'
+
+
+def test_the_unescaped_retry_runs_when_no_row_is_the_covered_catalogs(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    # A literal driver matches the escaped name against a catalog that is
+    # really called "Demo\_1"; none of those rows belong to "Demo_1".
+    fake.conn.info[14] = "\\"
+    fake.conn.info[16] = "Demo_1"
+    fake.conn.catalogs = ["Demo_1", "Demo\\_1"]
+    real = FakeCursor._catalog
+
+    def literal(self: FakeCursor, name: str, **kwargs: Any) -> FakeCursor:
+        if name == "tables" and kwargs.get("catalog") not in (None, "%"):
+            self.conn.catalog_calls.append((name, kwargs))
+            cat = kwargs["catalog"]
+            self._rows = [(cat, "demo", f"In_{cat}", "TABLE", None)]
+            return self
+        return real(self, name, **kwargs)
+
+    monkeypatch.setattr(FakeCursor, "_catalog", literal)
+    db = ODBCDatabase(URL)
+    assert list(db.get_tables().table_name) == ["In_Demo_1"]

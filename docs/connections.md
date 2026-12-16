@@ -273,7 +273,7 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 | `dialect` | A sqlglot dialect name, overriding the one inferred from the engine. An unknown name (e.g. `postgresql` for `postgres`) is refused when the connection is saved. |
 | `metadata_database` | The connection's name for routing. The UI sets it from "Connection Name". |
 | `login_timeout` | Whole seconds; default 30, 0 for no limit. |
-| `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. With `autocommit=false`, a failed statement is rolled back, so it cannot leave the shared connection in an aborted transaction. |
+| `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. Both take `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off`; any other value is refused, so a typo cannot flip the setting. With `autocommit=false`, a failed statement is rolled back, so it cannot leave the shared connection in an aborted transaction. |
 | `decimal_mode` | How DECIMAL and NUMERIC values are read: `text` (default), `binary` or `locale`. See "Decimals are read as text". |
 | anything else | Passed to the driver verbatim as an ODBC attribute (`Server`, `Port`, `Database`, ...). With a DSN or File DSN, only attributes the deployment allows; see "Approving drivers and File DSNs". |
 
@@ -336,7 +336,9 @@ pyodbc and unixODBC into the backend and ingestion images. It does not install a
 DBMS's driver: add the driver package and its `odbcinst.ini` entry in an image built
 on top, and mount the DSNs (`/etc/odbc.ini`, or `ODBCINI`) and File DSNs. Set
 `ODBC_ALLOWED_DRIVERS`, `ODBC_FILEDSN_DIRS` and `ODBC_DSN_ATTRIBUTES` in `.env`; both
-services read them at run time.
+services read them at run time. Mount the same DSN definitions into both, too: each
+resolves `dsn=` on its own, and a User DSN wins over a System DSN of the same name, so
+differing files would put one source's catalog behind another source's queries.
 
 #### Connection forms
 
@@ -354,8 +356,9 @@ both driver managers, against OpenLink Virtuoso:
 | Direct, by driver name | `driver=Name&HOST=...` (also `Address=`, `SERVER=`) | works | works |
 | Direct, by driver path | `driver=/path/driver.so&...` | works | fails |
 
-The connector refuses the last form (see "Approving drivers and File DSNs"); the
-row records what the driver managers do.
+The connector refuses a driver path unless `ODBC_ALLOWED_DRIVERS` lists it exactly (see
+"Approving drivers and File DSNs"), and even a listed path works only where the driver
+manager accepts paths: on iODBC above it fails. The rows record what the driver managers do.
 
 \* Virtuoso-specific, measured on both driver managers: see "A System DSN can lose driver options" under Caveats.
 
@@ -472,15 +475,17 @@ skipped, and CI does not install the extra.
   choice, not something the connector can correct.
 - **Statement timeouts** use `SQL_ATTR_QUERY_TIMEOUT` in whole seconds, rounded up,
   and depend on the driver honouring it.
-- **Decimals are read as text.** pyodbc 5.4 and later default to reading DECIMAL and
-  NUMERIC into a `SQL_NUMERIC_STRUCT` (`decimal_mode = 'binary'`). The Virtuoso ODBC
+- **Decimals are read as text.** pyodbc 5.4 reads DECIMAL and NUMERIC into a
+  `SQL_NUMERIC_STRUCT`, and 5.5 keeps that as its default (`decimal_mode = 'binary'`). The Virtuoso ODBC
   driver 08.03.3321 fills that struct with its own internal numeric format, so every
   value came back as `Decimal('-0')`, with no error, on both unixODBC and iODBC. The
   connector therefore sets `decimal_mode` to `text`, which every driver supports and
   which is how pyodbc read decimals before 5.4; values then come back exact, including
   ones with more digits than a float holds. Bound `Decimal` parameters were not
   affected. Set `decimal_mode=binary` for a driver known to fill the struct correctly,
-  or `locale` for one that formats numbers with grouping separators.
+  or `locale` for one that formats numbers with grouping separators. `decimal_mode`
+  arrived in pyodbc 5.5, so the `odbc` extra requires 5.5; on pyodbc 5.4, which can only
+  read the struct, the connector refuses to connect rather than return wrong numbers.
 - **Read-only is advisory.** `readonly=true` sets `SQL_ATTR_ACCESS_MODE`, which
   drivers may ignore, so the connector does not claim engine-enforced read-only
   (`supports_read_only` is false).

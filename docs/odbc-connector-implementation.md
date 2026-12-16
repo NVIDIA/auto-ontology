@@ -37,7 +37,7 @@ deployment without the `odbc` extra still loads every other connector, and a mis
 | Register `"odbc": ODBCDatabase`; add to the tuple of connectors that take a `schemas` allowlist | `auto_ontology/connectors/registry.py` |
 | Build an `odbc://` URL from a connection form | `auto_ontology/connectors/connection_string_factory.py` (the `odbc` branch) |
 | Required-field validation for the type | `auto_ontology/server/connections/service.py` (`_validate_required_fields`, alongside `fabric`) |
-| Optional dependency | `pyproject.toml` (`odbc = ["pyodbc>=5.4.0"]`; 5.4 is the first to accept the string value `_switch_catalog` sets) |
+| Optional dependency | `pyproject.toml` (`odbc = ["pyodbc>=5.5.0"]`, added with `uv add`; 5.5 is the first with `Connection.decimal_mode`, see `_set_decimal_mode`) |
 | Tests | `auto_ontology/connectors/tests/test_odbc.py` |
 | Frontend type, fields, icon, schema picker | `frontend/…/enums/connection.ts`, `types/connection.ts`, `common/icons/svg/odbc.svg`, `Icon.tsx`, `ConnectionTypeStep.tsx`, `ConnectionModal.tsx` |
 | User docs | `docs/connections.md` |
@@ -194,6 +194,11 @@ qualifiers), add one connection per catalog.
   driver reports no database name at all. A connection never runs
   unscoped when the driver has a catalog: unscoped calls may span catalogs, and rows
   from two catalogs with the same `schema.table` would merge.
+- A `catalog=` given in the URL takes the driver's own spelling from its catalog list
+  (`_listed_spelling`): the name is matched ignoring case, but quoted names are
+  case-sensitive on most engines. If the driver refuses to switch to it and does not
+  allow catalog names in DML, the connection is refused: bare names would resolve in the
+  bound catalog while the metadata came from the requested one.
 - Every catalog call is scoped to the covered catalog (`_catalog_args`), because an
   unscoped `SQLTables` returns only the bound catalog and would hide the rest of a
   multi-catalog engine without saying so.
@@ -220,6 +225,13 @@ tables. Where the catalog goes is the driver's: `SQL_CATALOG_NAME_SEPARATOR` and
 `"catalog":"schema"."table"` on Informix and `"schema"."table"@"catalog"` where the catalog
 is an Oracle database link (`_with_catalog`, also used for the catalog-qualified
 `information_schema.views`).
+
+The schema is written only where `SQL_SCHEMA_USAGE` allows it in DML (or reports nothing),
+and never for a table listed without one: the catalog's name shown in its place is a
+stand-in, tracked per table (`_is_standin`), since a catalog can hold both schema-less
+tables and a real schema of the same name. A blank `SQL_IDENTIFIER_QUOTE_CHAR` means the
+driver has no quoted identifiers: names go bare, and one that needs quoting is refused
+(`_quote_name`); a failed lookup still falls back to `"`.
 
 ## 8. Driver managers: what the connector does not do
 
@@ -319,16 +331,18 @@ one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`), as described i
 
 ## 13. Known limits
 
-- Verified against OpenLink Virtuoso 8.3 only, on macOS (arm64) with unixODBC 2.3.14, iODBC
-  3.52.16 and pyodbc 5.5.0. On both managers the same checks gave identical results across
-  38 catalogs. Other drivers are untested.
+- Verified on macOS (arm64) with unixODBC 2.3.14, iODBC 3.52.16 and pyodbc 5.5.0: the live
+  tests against OpenLink Virtuoso 8.3 on both managers, with identical results across 38
+  catalogs, and connection, catalog and qualified-name checks against SQLite (OpenLink
+  SQLite driver), Informix 11 and Oracle 18 (OpenLink UDA Multi-Tier) on iODBC. Other
+  drivers are untested.
 - The full ingestion into Postgres, with embeddings, was never run with this connector. The
   connector-level extraction (`extract_tabular_db_data`) was.
 - A System DSN lost the Virtuoso Unicode driver's `WideAsUTF16` option in the tests made;
-  put it in the URL (`&WideAsUTF16=Yes`). A User DSN and the connection string kept it.
+  put it in the URL (`&WideAsUTF16=Yes`) and list `WideAsUTF16` in `ODBC_DSN_ATTRIBUTES`,
+  which a DSN connection needs before it may add an attribute. A User DSN and the
+  connection string kept it.
 - Linked tables whose source is down list their metadata and fail when queried; profiling
   treats that as no profile.
 - Turn driver-manager tracing off: it can write connection strings, including the password,
   to a log.
-- `pyproject.toml` was edited by hand for the `odbc` extra, and `uv.lock` was not refreshed.
-  The repository's rule is `uv add`; redo it that way before merging.
