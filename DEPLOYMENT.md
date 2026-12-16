@@ -128,31 +128,91 @@ example over `kubectl port-forward`) so the file lands there:
 The export alone does not retain every review: it carries a semantic FK
 only when the target attribute is linked to a term in the exported scope,
 and a reviewed edge can target an attribute with an owning column but no
-term link. Straight after a later upgrade, before reopening curation and
-with semantic compilation still off, restore each saved review (writing
-any empty saved field as `NULL`):
+term link. Imports may run while the older release is active, so an
+import there can change `use_in_join_paths` after the rows above were
+saved. The restore therefore treats the value already on a surviving
+edge as the later decision and keeps it; the saved value is used only
+when the edge itself has to be reinserted. Straight after a later
+upgrade, before reopening curation or imports and with semantic
+compilation still off, load the saved rows into a staging table in one
+psql session, run from the workstation directory holding the saved
+file. Loading the CSV, rather than substituting saved values into SQL
+literals, keeps values containing an apostrophe intact, and empty saved
+fields load as `NULL`:
+
+```sql
+CREATE TEMP TABLE saved_reviewed_semantic_fks (
+  column_id text NOT NULL,
+  attribute_id text NOT NULL,
+  use_in_join_paths boolean NOT NULL,
+  reviewed_by text,
+  reviewed_at timestamptz
+);
+\copy saved_reviewed_semantic_fks FROM 'reviewed_semantic_fks.csv' CSV HEADER
+SELECT count(*) FROM saved_reviewed_semantic_fks;
+```
+
+Still in that session, check for surviving edges whose
+`use_in_join_paths` no longer matches the saved value:
+
+```sql
+SELECT saved.column_id, saved.attribute_id,
+       saved.use_in_join_paths AS saved, fk.use_in_join_paths AS current
+FROM saved_reviewed_semantic_fks AS saved
+JOIN column__semantic_fk AS fk
+  ON fk.column_id = saved.column_id
+ AND fk.attribute_id = saved.attribute_id
+WHERE fk.use_in_join_paths <> saved.use_in_join_paths;
+```
+
+Each row is a change made after the save, for example by an import on
+the older release; a replacing import that deleted the edge and added
+it back without the field also shows up here when the saved value was
+`false`, carrying the default `true` rather than a decision anyone made. The restore below keeps the
+current value, so a join an import disabled stays disabled and a
+deliberate later import change stays in place. If you know a listed
+change was not deliberate and the saved value should win for that edge,
+set that edge back before continuing; do not assume either value is
+right without checking.
+
+Also list saved rows whose column or attribute no longer exists, as a
+semantic reset or a re-ingest that dropped it would leave things.
+Record those reviews: they cannot be restored, and only the
+pre-downgrade backup holds them. The restore skips them, so one missing
+end does not block every other review:
+
+```sql
+SELECT column_id, attribute_id FROM saved_reviewed_semantic_fks AS saved
+WHERE NOT EXISTS (SELECT 1 FROM catalog_column AS c
+                  WHERE c.id = saved.column_id)
+   OR NOT EXISTS (SELECT 1 FROM column_attribute AS a
+                  WHERE a.id = saved.attribute_id);
+```
+
+Then restore the reviews:
 
 ```sql
 INSERT INTO column__semantic_fk
   (column_id, attribute_id, use_in_join_paths, method, reviewed_by, reviewed_at)
-VALUES ('<saved>', '<saved>', '<saved>', 'reviewed', '<saved>', '<saved>')
+SELECT column_id, attribute_id, use_in_join_paths, 'reviewed',
+       reviewed_by, reviewed_at
+FROM saved_reviewed_semantic_fks AS saved
+WHERE EXISTS (SELECT 1 FROM catalog_column AS c
+              WHERE c.id = saved.column_id)
+  AND EXISTS (SELECT 1 FROM column_attribute AS a
+              WHERE a.id = saved.attribute_id)
 ON CONFLICT (column_id, attribute_id) DO UPDATE
-SET use_in_join_paths = EXCLUDED.use_in_join_paths,
-    method = 'reviewed',
+SET method = 'reviewed',
     reviewed_by = EXCLUDED.reviewed_by,
     reviewed_at = EXCLUDED.reviewed_at;
 ```
 
-Check that each statement reports one row; the saved
-`use_in_join_paths` is never empty, and its saved `t`/`f` form is valid
-quoted as shown. The insert form also restores an edge the older release
+Check that the insert reports the staging row count minus the orphaned
+rows listed above. The insert form also restores an edge the older release
 deleted while leaving both ends, for example through a replacing import;
 there is no curation or API path that re-adds a deleted reviewed edge
-yet, so do not rely on re-confirming it there. If the column or attribute
-itself is gone, as a semantic reset or a re-ingest that dropped it would
-leave things, the insert fails on its foreign key and only the
-pre-downgrade backup holds that review. Once every saved review is
-restored, turn semantic compilation back on if it was on before; turning it on starts a pass.
+yet, so do not rely on re-confirming it there. Once every restorable
+saved review is restored, turn semantic compilation back on if it was on before; turning it on starts a pass.
 Note the pending attribute ids too: their repair intent does not survive
 the downgrade, and a later upgrade plus repeat import does not rediscover
 it, so those attributes need a manual re-embed. If both are zero,
