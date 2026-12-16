@@ -13,6 +13,7 @@ pgvector reset cannot fire before there is something to write.
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 from typing import Any, Iterator
 from unittest.mock import patch
 
@@ -45,6 +46,7 @@ def _conversation(n: int = 2) -> Conversation:
             )
             for i in range(n)
         ),
+        source="chat",
     )
 
 
@@ -120,6 +122,36 @@ def test_writes_the_database_then_every_turn(upserts: list) -> None:
     ]
     assert list(frame["id"]) == ["turn-0", "turn-1"]
     assert list(frame["question"]) == ["q0", "q1"]
+
+
+def test_every_turn_records_the_format_it_was_read_from(upserts: list) -> None:
+    conversation = replace(_conversation(2), source="slack")
+
+    ingest_conversation(conversation, database_name="slack_v1_qa")
+
+    turns = [call for call in upserts if call[0] == Labels.CONVERSATION]
+    assert [values["source"] for _l, _m, values, _k in turns] == ["slack", "slack"]
+    # Also on a re-ingest, or a turn stored as one format stays that format.
+    assert all(kwargs["on_match"]["source"] == "slack" for *_, kwargs in turns)
+
+
+def test_the_database_row_is_not_marked_with_the_format(upserts: list) -> None:
+    # A database can hold transcripts of both formats, and a dialect on an
+    # upload scope would keep it from being cleaned up once emptied.
+    ingest_conversation(_conversation(1), database_name="beam_42")
+
+    label, _match, values, _kwargs = upserts[0]
+    assert label == Labels.DB
+    assert values == {"name": "beam_42"}
+
+
+def test_a_conversation_with_no_source_is_refused(upserts: list) -> None:
+    with pytest.raises(ValueError, match="no source"):
+        ingest_conversation(
+            replace(_conversation(1), source=None), database_name="beam_42"
+        )
+
+    assert upserts == []
 
 
 def test_every_turn_hangs_off_the_database(upserts: list) -> None:
