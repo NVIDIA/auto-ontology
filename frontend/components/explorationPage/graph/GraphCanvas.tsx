@@ -383,7 +383,7 @@ const SATELLITE_LINK_DISTANCE = 150;
 const SATELLITE_CHARGE = -250;
 type SimLink = SimulationLinkDatum<SimNode>;
 
-/** One node to graft onto the live graph from `GraphController.addExpansion`. */
+/** One node to graft onto the live graph. */
 export type ExpansionNodeInput = {
 	id: string;
 	kind: NodeType;
@@ -396,18 +396,26 @@ export type ExpansionNodeInput = {
 	detail?: string;
 };
 
-/** One edge to graft onto the live graph from `GraphController.addExpansion`. */
+/** One edge to graft onto the live graph. */
 export type ExpansionEdgeInput = {
 	source: string;
 	target: string;
 };
 
+/** A single origin's contribution to a batch of graph updates. */
+export type GraphExpansionInput = {
+	originNodeId: string;
+	nodes: ExpansionNodeInput[];
+	edges: ExpansionEdgeInput[];
+	/** Real node new nodes are placed around, when `originNodeId` is only a key. */
+	parentId?: string;
+	/** `false` leaves the camera alone (background grafts). Default `true`. */
+	fit?: boolean;
+};
+
 /**
- * Imperative handle shared with `ZoomControls`/`ExplorationView`. `addExpansion`
- * mutates the live graphology graph and d3-force simulation directly instead of
- * going through the `graph` prop, so growing the graph on a node click doesn't
- * replay the full teardown/rebuild (and its fade-out/re-scatter/fade-in intro)
- * that a `graph` prop change triggers below.
+ * Imperative handle shared with `ZoomControls` and `ExplorationView`.
+ * Expansions mutate the live graph without rebuilding it from the `graph` prop.
  */
 export type GraphController = {
 	getCamera: () => ReturnType<Sigma<GraphNodeAttributes, GraphEdgeAttributes>['getCamera']>;
@@ -426,41 +434,26 @@ export type GraphController = {
 	 * Pans/zooms the camera to bring the given node into view when it's
 	 * currently off-screen (a no-op when it's already visible) — the same
 	 * "only move the camera when it actually needs to" behavior
-	 * `addExpansion` gets from `focusExpansionIfOffscreen` below, exposed
+	 * `addExpansions` gets from `focusExpansionIfOffscreen` below, exposed
 	 * standalone for callers that select a node without expanding it (e.g.
 	 * picking a result from the search dropdown or a `?semanticId=`/
 	 * `?dataId=` deep link).
 	 */
 	focusNode: (nodeId: string) => void;
 	/**
-	 * Also pans/zooms the camera to bring the origin and its newly-connected
-	 * nodes into view when any of them land off-screen — see
-	 * `focusExpansionIfOffscreen`'s own comment below for why that matters
-	 * most for a Term's expansion onto Tables elsewhere in the base graph.
-	 * A no-op camera-wise when everything's already visible.
+	 * Adds all origins before refreshing the layout and renderer once.
+	 * Fits the origin and its connected nodes when `fit` is enabled and needed.
 	 */
-	addExpansion: (
-		originNodeId: string,
-		nodes: ExpansionNodeInput[],
-		edges: ExpansionEdgeInput[],
-		options?: {
-			/** Real node new nodes are placed around, when `originNodeId` is only a key. */
-			parentId?: string;
-			/** `false` leaves the camera alone (background grafts). Default `true`. */
-			fit?: boolean;
-		},
-	) => void;
+	addExpansions: (expansions: readonly GraphExpansionInput[]) => void;
 	/**
-	 * Reverses one origin's `addExpansion` call. Base nodes and nodes or edges
+	 * Drops the requested origins in one batch. Base nodes and nodes or edges
 	 * shared with another live expansion stay in place. Returns the ids of the
-	 * nodes actually removed, or `null` if the origin has no recorded expansion.
+	 * nodes actually removed.
 	 */
-	removeExpansion: (originNodeId: string) => string[] | null;
+	removeExpansions: (originNodeIds: readonly string[]) => ReadonlySet<string>;
 	/**
-	 * Calls `listener` now and after every node add/drop with how many nodes
-	 * of each kind are on the live graph (base nodes plus any expansion), so
-	 * the legend can list only the kinds actually visible. Returns the
-	 * unsubscribe function.
+	 * Reports how many nodes of each kind are on the live graph, initially
+	 * and once per frame with additions or removals. Returns the unsubscribe function.
 	 */
 	subscribeNodeKinds: (
 		listener: (counts: Partial<Record<NodeType, number>>) => void,
@@ -1435,18 +1428,19 @@ export const GraphCanvas = ({
 		// origin's own entry, so a later `removeExpansion` for *this* origin
 		// behaves correctly either way and every origin that shares a node/edge
 		// has to let go before it actually disappears.
-		const addExpansion: GraphController['addExpansion'] = (
+		const addExpansion = ({
 			originNodeId,
 			nodes,
 			edges,
-			options,
-		) => {
+			parentId,
+			fit,
+		}: GraphExpansionInput): string[] => {
 			const origin = graphology.hasNode(originNodeId)
 				? graphology.getNodeAttributes(originNodeId)
 				: null;
 			const placement =
-				options?.parentId != null && graphology.hasNode(options.parentId)
-					? graphology.getNodeAttributes(options.parentId)
+				parentId != null && graphology.hasNode(parentId)
+					? graphology.getNodeAttributes(parentId)
 					: origin;
 			const originX = placement?.x ?? 0;
 			const originY = placement?.y ?? 0;
@@ -1572,28 +1566,28 @@ export const GraphCanvas = ({
 				edgeKeys: addedEdgeKeys,
 			});
 
-			// d3-force snapshots `nodes`/`links` when assigned rather than
-			// watching the arrays live, so the grown arrays have to be re-fed in —
-			// existing nodes keep their current position/velocity either way,
-			// only the newly-pushed ones get initialized.
-			simulation.nodes(simNodes);
-			linkForce.links(simLinks);
-			bboxFreezeArmed = true;
-			simulation.alphaDecay(DEFAULT_ALPHA_DECAY).alpha(0.5).restart();
-			renderer.refresh();
-			// Also frames every *pre-existing* neighbour of the origin (e.g. another
-			// Table already linked to it by a direct SQL/FOREIGN_KEY edge on the base
-			// graph) — not just the nodes/edges this specific expansion just grafted
-			// on. A Table's own expansion never re-states that already-drawn edge in
-			// `nodes`/`edges` above (it's already on the canvas), so without this, a
-			// real, already-visible connection sitting off-screen looks exactly like
-			// a missing one the moment a user expands the table expecting to see it.
+			if (fit === false) return [];
 			const neighborIds = graphology.hasNode(originNodeId)
 				? graphology.neighbors(originNodeId)
 				: [];
-			if (options?.fit !== false) {
-				focusExpansionIfOffscreen([originNodeId, ...addedNodeIds, ...neighborIds]);
-			}
+			return [originNodeId, ...addedNodeIds, ...neighborIds];
+		};
+
+		const finishExpansionBatch = (alpha: number) => {
+			// d3-force snapshots `nodes`/`links` when assigned rather than
+			// watching the arrays live. Re-feed them once after all mutations.
+			simulation.nodes(simNodes);
+			linkForce.links(simLinks);
+			bboxFreezeArmed = true;
+			simulation.alphaDecay(DEFAULT_ALPHA_DECAY).alpha(alpha).restart();
+			renderer.refresh();
+		};
+
+		const addExpansions: GraphController['addExpansions'] = (expansions) => {
+			if (expansions.length === 0) return;
+			const fitNodeIds = expansions.flatMap(addExpansion);
+			finishExpansionBatch(0.5);
+			if (fitNodeIds.length > 0) focusExpansionIfOffscreen(fitNodeIds);
 		};
 
 		// Reverses one origin's `addExpansion` — see the `GraphController` type
@@ -1604,12 +1598,16 @@ export const GraphCanvas = ({
 		// alive by another expansion — including, since `addExpansion` self-
 		// protects a non-base origin, this very node's *own* still-live
 		// expansion rooted on it — in place.
-		const removeExpansion: GraphController['removeExpansion'] = (originNodeId) => {
+		const removeExpansion = (
+			originNodeId: string,
+			removedNodeIds: Set<string>,
+			removedEdgeKeys: Set<string>,
+		) => {
 			const entry = expansionsByOrigin.get(originNodeId);
-			if (entry == null) return null;
+			if (entry == null) return;
 			expansionsByOrigin.delete(originNodeId);
 
-			const removedNodeIds: string[] = [];
+			const originRemovedNodes: string[] = [];
 			entry.nodeIds.forEach((nodeId) => {
 				if (baseNodeIds.has(nodeId)) return;
 				const nextCount = (nodeRefCount.get(nodeId) ?? 1) - 1;
@@ -1618,7 +1616,7 @@ export const GraphCanvas = ({
 					return;
 				}
 				nodeRefCount.delete(nodeId);
-				removedNodeIds.push(nodeId);
+				originRemovedNodes.push(nodeId);
 			});
 
 			// Releases the self-protection `addExpansion` granted this origin
@@ -1634,24 +1632,14 @@ export const GraphCanvas = ({
 					nodeRefCount.set(originNodeId, nextOriginCount);
 				} else {
 					nodeRefCount.delete(originNodeId);
-					removedNodeIds.push(originNodeId);
+					originRemovedNodes.push(originNodeId);
 				}
 			}
 
-			const removedNodeIdSet = new Set(removedNodeIds);
-			// The React-state `activeNodeId` this ref mirrors updates one render
-			// behind (it's set from an effect) — if it currently points at a node
-			// this collapse is about to drop (e.g. a Column/Term whose panel was
-			// open), null it out immediately rather than leaving it dangling
-			// until that effect catches up, since `renderer.refresh()` below
-			// re-runs `nodeReducer` synchronously against the *already*-mutated
-			// graph.
-			if (activeNodeIdRef.current != null && removedNodeIdSet.has(activeNodeIdRef.current)) {
-				activeNodeIdRef.current = null;
-			}
-			removedNodeIds.forEach((nodeId) => {
+			originRemovedNodes.forEach((nodeId) => {
 				if (graphology.hasNode(nodeId)) graphology.dropNode(nodeId);
 				simNodesById.delete(nodeId);
+				removedNodeIds.add(nodeId);
 			});
 			// Mirrors the node ref-counting above: an edge this origin
 			// contributed to `edgeRefCount` (whether it created it outright or
@@ -1659,7 +1647,6 @@ export const GraphCanvas = ({
 			// only actually gets dropped once every origin that wanted it has
 			// let go. Edges to a node dropped above are already gone via
 			// graphology's own `dropNode` cascade, hence the `hasEdge` guard.
-			const removedEdgeKeys: string[] = [];
 			entry.edgeKeys.forEach((edgeKey) => {
 				const nextCount = (edgeRefCount.get(edgeKey) ?? 1) - 1;
 				if (nextCount > 0) {
@@ -1667,30 +1654,34 @@ export const GraphCanvas = ({
 					return;
 				}
 				edgeRefCount.delete(edgeKey);
-				removedEdgeKeys.push(edgeKey);
-			});
-			removedEdgeKeys.forEach((edgeKey) => {
 				if (graphology.hasEdge(edgeKey)) graphology.dropEdge(edgeKey);
+				removedEdgeKeys.add(edgeKey);
 			});
+		};
 
-			simNodes = simNodes.filter((node) => !removedNodeIdSet.has(node.id));
-			const removedEdgeKeySet = new Set(removedEdgeKeys);
+		const removeExpansions: GraphController['removeExpansions'] = (originNodeIds) => {
+			const removedNodeIds = new Set<string>();
+			const removedEdgeKeys = new Set<string>();
+			originNodeIds.forEach((id) => removeExpansion(id, removedNodeIds, removedEdgeKeys));
+			if (removedNodeIds.size === 0 && removedEdgeKeys.size === 0) return removedNodeIds;
+
+			// The view clears its selection after this call; reducers must stop
+			// reading the removed node before refreshing the renderer.
+			if (activeNodeIdRef.current != null && removedNodeIds.has(activeNodeIdRef.current)) {
+				activeNodeIdRef.current = null;
+			}
+			simNodes = simNodes.filter((node) => !removedNodeIds.has(node.id));
 			simLinks = simLinks.filter((link) => {
 				const sourceId = simLinkEndpointId(link.source);
 				const targetId = simLinkEndpointId(link.target);
-				if (removedNodeIdSet.has(sourceId) || removedNodeIdSet.has(targetId)) return false;
+				if (removedNodeIds.has(sourceId) || removedNodeIds.has(targetId)) return false;
 				return (
-					!removedEdgeKeySet.has(structuralEdgeKey(sourceId, targetId)) &&
-					!removedEdgeKeySet.has(structuralEdgeKey(targetId, sourceId))
+					!removedEdgeKeys.has(structuralEdgeKey(sourceId, targetId)) &&
+					!removedEdgeKeys.has(structuralEdgeKey(targetId, sourceId))
 				);
 			});
 
-			simulation.nodes(simNodes);
-			linkForce.links(simLinks);
-			bboxFreezeArmed = true;
-			simulation.alphaDecay(DEFAULT_ALPHA_DECAY).alpha(0.4).restart();
-			renderer.refresh();
-
+			finishExpansionBatch(0.4);
 			return removedNodeIds;
 		};
 
@@ -1959,8 +1950,8 @@ export const GraphCanvas = ({
 				renderer.refresh();
 			},
 			focusNode: (nodeId) => focusExpansionIfOffscreen([nodeId]),
-			addExpansion,
-			removeExpansion,
+			addExpansions,
+			removeExpansions,
 			subscribeNodeKinds: (listener) => {
 				const emit = () => {
 					const counts: Partial<Record<NodeType, number>> = {};

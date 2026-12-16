@@ -4,7 +4,15 @@
 
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+	type CSSProperties,
+} from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 
@@ -45,6 +53,7 @@ import type {
 	ExpansionEdgeInput,
 	ExpansionNodeInput,
 	GraphController,
+	GraphExpansionInput,
 	HighlightedPath,
 	HoveredNode,
 } from './graph/GraphCanvas';
@@ -62,6 +71,7 @@ import {
 	isBulkRevealAvailable,
 	isTermAttributeKind,
 } from './graph/attributeReveal';
+import { createFrameBatch } from './graph/frameBatch';
 import { isTermExcluded } from './graph/termVisibility';
 import { ViewToggle } from './graph/ViewToggle';
 import { UndoRedoControls } from './graph/UndoRedoControls';
@@ -235,6 +245,18 @@ const NO_AUTO_REVEAL_ATTRIBUTES: ReadonlySet<TermAttributeKind> = new Set();
 const DATA_DEFAULT_HIDDEN_KINDS: ReadonlySet<NodeType> = new Set<NodeType>(['column']);
 const defaultHiddenKinds = (layer: ExplorationLayer): ReadonlySet<NodeType> =>
 	layer === ExplorationLayer.Data ? DATA_DEFAULT_HIDDEN_KINDS : SEMANTIC_DEFAULT_HIDDEN_KINDS;
+
+type RevealKind = TermAttributeKind | 'column';
+type PendingReveal = {
+	controller: GraphController;
+	key: string;
+	request: object;
+	parentId: string;
+	kind: RevealKind;
+	nodes: ExpansionNodeInput[];
+	edges: ExpansionEdgeInput[];
+	entities: Map<string, ExpansionEntity>;
+};
 
 const legendKinds: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'term', icon: IconName.Terms, label: 'Terms' },
@@ -493,11 +515,7 @@ export const ExplorationView = () => {
 	const [expandedNodesById, setExpandedNodesById] = useState<Map<string, ExpansionEntity>>(
 		new Map(),
 	);
-	// Check that an in-flight attribute request still belongs to a term on the graph.
-	const semanticGraphRef = useRef<ExplorationGraph>(EMPTY_GRAPH);
-	useEffect(() => {
-		semanticGraphRef.current = semanticGraph;
-	}, [semanticGraph]);
+	const canCommitRevealRef = useRef<(kind: RevealKind, parentId: string) => boolean>(() => false);
 
 	const loadedSemanticDatabaseIdRef = useRef<string | null | undefined>(undefined);
 
@@ -617,138 +635,173 @@ export const ExplorationView = () => {
 		);
 	}, [dataId, layer, router, semanticId]);
 
-	const mergeExpandedNodes = useCallback((newEntities: Map<string, ExpansionEntity>) => {
-		setExpandedNodesById((previous) => new Map([...previous, ...newEntities]));
-	}, []);
-
-	// Grafts one kind of attribute onto a term for the Settings toggles.
-	const revealTermAttributes = useCallback(
-		async (termId: string, kind: TermAttributeKind) => {
-			const activeController = controllerRef.current;
-			const key = `${kind}:${termId}`;
-			if (activeController == null || revealedAttributeKeysRef.current.has(key)) return;
-			revealedAttributeKeysRef.current.add(key);
-			const request = {};
-			revealRequestsRef.current.set(key, request);
-			const release = () => {
-				if (revealRequestsRef.current.get(key) !== request) return;
+	const flushReveals = useCallback((batch: PendingReveal[]) => {
+		const currentController = controllerRef.current;
+		if (currentController == null) return;
+		const expansions: GraphExpansionInput[] = [];
+		const mergedEntities = new Map<string, ExpansionEntity>();
+		for (const { controller, key, request, parentId, kind, nodes, edges, entities } of batch) {
+			if (
+				controller !== currentController ||
+				revealRequestsRef.current.get(key) !== request
+			) {
+				continue;
+			}
+			// A filter or toggle may change after a result is queued, before this frame.
+			if (!canCommitRevealRef.current(kind, parentId)) {
 				revealRequestsRef.current.delete(key);
 				revealedAttributeKeysRef.current.delete(key);
-			};
-
-			const nodes: ExpansionNodeInput[] = [];
-			const edges: ExpansionEdgeInput[] = [];
-			const entities = new Map<string, ExpansionEntity>();
-			if (kind === 'columnAttribute') {
-				const response = await termsApi.getColumnAttributes(termId, {
-					skip: 0,
-					limit: TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT,
-				});
-				if (response.error) {
-					release();
-					return;
-				}
-				if (response.data) {
-					response.data.forEach((attribute) =>
-						addColumnAttribute(termId, attribute, nodes, edges, entities),
-					);
-				}
-			} else {
-				const response = await termsApi.getSqlAttributes(termId, {
-					skip: 0,
-					limit: TERM_SQL_ATTRIBUTE_EXPAND_LIMIT,
-				});
-				if (response.error) {
-					release();
-					return;
-				}
-				if (response.data) {
-					response.data.forEach((attribute) =>
-						addSqlAttribute(termId, attribute, nodes, edges, entities),
-					);
-				}
+				continue;
 			}
-			if (controllerRef.current !== activeController) return;
+			expansions.push({ originNodeId: `reveal:${key}`, parentId, nodes, edges, fit: false });
+			entities.forEach((entity, id) => mergedEntities.set(id, entity));
+		}
+		if (expansions.length === 0) return;
+		currentController.addExpansions(expansions);
+		setExpandedNodesById((previous) => {
+			const next = new Map(previous);
+			mergedEntities.forEach((entity, id) => next.set(id, entity));
+			return next;
+		});
+	}, []);
+	const revealBatchRef = useRef<ReturnType<typeof createFrameBatch<PendingReveal>> | null>(null);
+	useEffect(() => {
+		const batch = createFrameBatch(flushReveals);
+		revealBatchRef.current = batch;
+		return () => {
+			batch.clear();
+			revealBatchRef.current = null;
+		};
+	}, [flushReveals]);
+
+	// Grafts one kind of attribute onto a term for the Settings toggles.
+	const revealTermAttributes = useCallback(async (termId: string, kind: TermAttributeKind) => {
+		const activeController = controllerRef.current;
+		const key = `${kind}:${termId}`;
+		if (activeController == null || revealedAttributeKeysRef.current.has(key)) return;
+		revealedAttributeKeysRef.current.add(key);
+		const request = {};
+		revealRequestsRef.current.set(key, request);
+		const release = () => {
 			if (revealRequestsRef.current.get(key) !== request) return;
-			if (!semanticGraphRef.current.nodes.some((node) => node.id === termId)) {
+			revealRequestsRef.current.delete(key);
+			revealedAttributeKeysRef.current.delete(key);
+		};
+
+		const nodes: ExpansionNodeInput[] = [];
+		const edges: ExpansionEdgeInput[] = [];
+		const entities = new Map<string, ExpansionEntity>();
+		if (kind === 'columnAttribute') {
+			const response = await termsApi.getColumnAttributes(termId, {
+				skip: 0,
+				limit: TERM_COLUMN_ATTRIBUTE_EXPAND_LIMIT,
+			});
+			if (response.error) {
 				release();
 				return;
 			}
-			if (nodes.length === 0) return;
-
-			activeController.addExpansion(`reveal:${key}`, nodes, edges, {
-				parentId: termId,
-				fit: false,
+			if (response.data) {
+				response.data.forEach((attribute) =>
+					addColumnAttribute(termId, attribute, nodes, edges, entities),
+				);
+			}
+		} else {
+			const response = await termsApi.getSqlAttributes(termId, {
+				skip: 0,
+				limit: TERM_SQL_ATTRIBUTE_EXPAND_LIMIT,
 			});
-			mergeExpandedNodes(entities);
-		},
-		[mergeExpandedNodes],
-	);
+			if (response.error) {
+				release();
+				return;
+			}
+			if (response.data) {
+				response.data.forEach((attribute) =>
+					addSqlAttribute(termId, attribute, nodes, edges, entities),
+				);
+			}
+		}
+		if (controllerRef.current !== activeController) return;
+		if (revealRequestsRef.current.get(key) !== request) return;
+		if (nodes.length === 0) return;
+
+		revealBatchRef.current?.enqueue({
+			controller: activeController,
+			key,
+			request,
+			parentId: termId,
+			kind,
+			nodes,
+			edges,
+			entities,
+		});
+	}, []);
 
 	// Grafts a table's own columns onto the Data layer for the Columns toggle: the first
 	// `COLUMN_EXPAND_LIMIT` per table.
-	const revealTableColumns = useCallback(
-		async (table: ExplorationDataNode) => {
-			const activeController = controllerRef.current;
-			const key = `column:${table.id}`;
-			if (activeController == null || revealedAttributeKeysRef.current.has(key)) return;
-			revealedAttributeKeysRef.current.add(key);
-			// Same ownership as a Term's reveal: only the request that still owns the key grafts or
-			// releases it.
-			const request = {};
-			revealRequestsRef.current.set(key, request);
+	const revealTableColumns = useCallback(async (table: ExplorationDataNode) => {
+		const activeController = controllerRef.current;
+		const key = `column:${table.id}`;
+		if (activeController == null || revealedAttributeKeysRef.current.has(key)) return;
+		revealedAttributeKeysRef.current.add(key);
+		// Same ownership as a Term's reveal: only the request that still owns the key grafts or
+		// releases it.
+		const request = {};
+		revealRequestsRef.current.set(key, request);
 
-			const response = await datasources.getColumnsForTable(table.id, {
-				skip: 0,
-				limit: COLUMN_EXPAND_LIMIT,
+		const response = await datasources.getColumnsForTable(table.id, {
+			skip: 0,
+			limit: COLUMN_EXPAND_LIMIT,
+		});
+		if (revealRequestsRef.current.get(key) !== request) return;
+		if (response.error) {
+			revealRequestsRef.current.delete(key);
+			revealedAttributeKeysRef.current.delete(key);
+			return;
+		}
+		if (controllerRef.current !== activeController) return;
+		const nodes: ExpansionNodeInput[] = [];
+		const edges: ExpansionEdgeInput[] = [];
+		const entities = new Map<string, ExpansionEntity>();
+		(response.data ?? []).forEach((column) => {
+			const columnNodeId = `column:${column.id}`;
+			nodes.push({
+				id: columnNodeId,
+				kind: 'column',
+				label: column.column_name,
+				schemaId: table.schemaId,
+				detail: columnDetail(table.name, column.data_type),
 			});
-			if (revealRequestsRef.current.get(key) !== request) return;
-			if (response.error) {
-				revealRequestsRef.current.delete(key);
-				revealedAttributeKeysRef.current.delete(key);
-				return;
-			}
-			if (controllerRef.current !== activeController) return;
-			const nodes: ExpansionNodeInput[] = [];
-			const edges: ExpansionEdgeInput[] = [];
-			const entities = new Map<string, ExpansionEntity>();
-			(response.data ?? []).forEach((column) => {
-				const columnNodeId = `column:${column.id}`;
-				nodes.push({
-					id: columnNodeId,
-					kind: 'column',
-					label: column.column_name,
-					schemaId: table.schemaId,
-					detail: columnDetail(table.name, column.data_type),
-				});
-				edges.push({ source: table.id, target: columnNodeId });
-				entities.set(columnNodeId, {
-					id: columnNodeId,
-					kind: 'column',
-					name: column.column_name,
-					description: column.description ?? null,
-					viewHref: catalogPathFromFocusId(
-						`${table.databaseId}|${table.schemaId}|${table.id}|${column.id}`,
-					),
-					databaseId: table.databaseId,
-					databaseName: table.databaseName,
-					schemaId: table.schemaId,
-					schemaName: table.schemaName,
-					tableId: table.id,
-					tableName: table.name,
-					dataType: column.data_type ?? undefined,
-				});
+			edges.push({ source: table.id, target: columnNodeId });
+			entities.set(columnNodeId, {
+				id: columnNodeId,
+				kind: 'column',
+				name: column.column_name,
+				description: column.description ?? null,
+				viewHref: catalogPathFromFocusId(
+					`${table.databaseId}|${table.schemaId}|${table.id}|${column.id}`,
+				),
+				databaseId: table.databaseId,
+				databaseName: table.databaseName,
+				schemaId: table.schemaId,
+				schemaName: table.schemaName,
+				tableId: table.id,
+				tableName: table.name,
+				dataType: column.data_type ?? undefined,
 			});
-			if (nodes.length === 0) return;
+		});
+		if (nodes.length === 0) return;
 
-			activeController.addExpansion(`reveal:${key}`, nodes, edges, {
-				parentId: table.id,
-				fit: false,
-			});
-			mergeExpandedNodes(entities);
-		},
-		[mergeExpandedNodes],
-	);
+		revealBatchRef.current?.enqueue({
+			controller: activeController,
+			key,
+			request,
+			parentId: table.id,
+			kind: 'column',
+			nodes,
+			edges,
+			entities,
+		});
+	}, []);
 
 	// The selected node, readable inside callbacks without making them depend on it.
 	const activeNodeIdLiveRef = useRef<string | null>(activeNodeId);
@@ -1007,6 +1060,7 @@ export const ExplorationView = () => {
 		setSqlAttributesNodeId(null);
 		revealedAttributeKeysRef.current.clear();
 		revealRequestsRef.current.clear();
+		revealBatchRef.current?.clear();
 		setLimitNoticeDismissed(false);
 		setGraphLimitNoticeDismissed(false);
 		undoStackRef.current = [];
@@ -1054,10 +1108,10 @@ export const ExplorationView = () => {
 
 	const handleControllerChange = useCallback((nextController: GraphController | null) => {
 		controllerRef.current = nextController;
-		// Reveal keys record grafts on the canvas that owns them: a replacement canvas starts
-		// without them, so it rebuilds them. Responses of the old one still fail the controller check.
+		// A replacement canvas owns none of the previous canvas's work.
 		revealedAttributeKeysRef.current.clear();
 		revealRequestsRef.current.clear();
+		revealBatchRef.current?.clear();
 		setController(nextController);
 	}, []);
 	const handleHoverNode = useCallback((hoveredNode: HoveredNode | null) => {
@@ -1137,17 +1191,17 @@ export const ExplorationView = () => {
 		);
 	const pruneBulkReveals = useCallback(
 		(activeController: GraphController, keep: (kind: string, parentId: string) => boolean) => {
-			const removedIds = new Set<string>();
+			const originsToRemove: string[] = [];
 			revealedAttributeKeysRef.current.forEach((key) => {
 				const separator = key.indexOf(':');
 				if (keep(key.slice(0, separator), key.slice(separator + 1))) return;
 				// Revoke in-flight requests before dropping a finished reveal.
 				revealedAttributeKeysRef.current.delete(key);
 				revealRequestsRef.current.delete(key);
-				activeController
-					.removeExpansion(`reveal:${key}`)
-					?.forEach((id) => removedIds.add(id));
+				originsToRemove.push(`reveal:${key}`);
 			});
+			if (originsToRemove.length === 0) return;
+			const removedIds = activeController.removeExpansions(originsToRemove);
 			if (removedIds.size === 0) return;
 			setExpandedNodesById((previous) => {
 				const next = new Map(previous);
@@ -1176,6 +1230,25 @@ export const ExplorationView = () => {
 		autoRevealAttributeKinds,
 		hiddenKinds,
 	);
+	const revealColumns = allowBulkReveal && !hiddenKinds.has('column');
+	useLayoutEffect(() => {
+		// A scheduled frame must see the latest committed settings, even before passive effects prune.
+		canCommitRevealRef.current = (kind, parentId) =>
+			allowBulkReveal &&
+			visibleBaseNodeIds.has(parentId) &&
+			(layer === ExplorationLayer.Data
+				? kind === 'column' && revealColumns
+				: kind === 'columnAttribute'
+					? revealColumnAttributes
+					: kind === 'sqlAttribute' && revealSqlAttributes);
+	}, [
+		allowBulkReveal,
+		layer,
+		revealColumnAttributes,
+		revealColumns,
+		revealSqlAttributes,
+		visibleBaseNodeIds,
+	]);
 	useEffect(() => {
 		if (
 			controller == null ||
@@ -1213,7 +1286,6 @@ export const ExplorationView = () => {
 		pruneBulkReveals,
 	]);
 	// Likewise the Columns toggle on the Data layer, for visible base tables and views.
-	const revealColumns = allowBulkReveal && !hiddenKinds.has('column');
 	useEffect(() => {
 		if (
 			controller == null ||
