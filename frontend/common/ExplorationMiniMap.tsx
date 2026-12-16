@@ -45,15 +45,18 @@ export const ExplorationMiniMap = ({
 	const href = `/exploration?semanticId=${encodeURIComponent(termId)}`;
 	const random = seeded(termId);
 	const neighbours = related.slice(0, MAX_NEIGHBOURS).map((term, index, all) => {
-		// Spread round the Term at uneven distances and sizes, the nearer ones larger; some
-		// land past the frame's edge, which crops them, as the zoomed-in graph does.
+		// Spread round the Term at uneven distances and sizes. Each stays inside the frame, so
+		// every line runs the whole way to its node and none is cropped.
 		const angle = (index / all.length) * 2 * Math.PI + random() * 0.6;
 		const distance = 42 + random() * 60;
+		const r = 10 + random() * 6;
+		const clamp = (value: number, min: number, max: number) =>
+			Math.min(Math.max(value, min), max);
 		return {
 			...term,
-			x: CENTER.x + Math.cos(angle) * distance * 1.3,
-			y: CENTER.y + Math.sin(angle) * distance,
-			r: 10 + random() * 6,
+			x: clamp(CENTER.x + Math.cos(angle) * distance * 1.3, r + 4, WIDTH - r - 4),
+			y: clamp(CENTER.y + Math.sin(angle) * distance, r + 4, HEIGHT - r - 12),
+			r,
 		};
 	});
 	return (
