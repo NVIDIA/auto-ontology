@@ -1833,6 +1833,77 @@ def test_merge_semantic_fk_stores_evidence_with_a_new_edge_only(world) -> None:
     ]
 
 
+def test_merge_semantic_fk_clears_review_attribution_for_a_declared_edge(
+    world,
+) -> None:
+    """Review attribution belongs to a reviewed edge only: a declared edge
+    carrying it would attribute a review nobody made."""
+    from datetime import datetime, timezone
+
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+
+    a.merge_semantic_fk(
+        world.columns["orders.customer_id"],
+        attr,
+        a.SemanticFkEvidence(
+            method="declared",
+            reviewed_by="user-1",
+            reviewed_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
+        ),
+    )
+
+    rows = store().query_read(
+        select(
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.reviewed_by,
+            s.column__semantic_fk.c.reviewed_at,
+        ).where(s.column__semantic_fk.c.attribute_id == attr)
+    )
+    assert rows == [{"method": "declared", "reviewed_by": None, "reviewed_at": None}]
+
+
+def test_merge_semantic_fk_keeps_review_attribution_for_a_reviewed_edge(
+    world,
+) -> None:
+    from datetime import datetime, timezone
+
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    reviewed_at = datetime(2026, 12, 15, tzinfo=timezone.utc)
+
+    a.merge_semantic_fk(
+        world.columns["orders.customer_id"],
+        attr,
+        a.SemanticFkEvidence(
+            method="reviewed", reviewed_by="user-1", reviewed_at=reviewed_at
+        ),
+    )
+    # A conflicting declared write is a no-op: it must not clear the review.
+    a.merge_semantic_fk(
+        world.columns["orders.customer_id"],
+        attr,
+        a.SemanticFkEvidence(method="declared", reviewed_by="user-2"),
+    )
+
+    rows = store().query_read(
+        select(
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.reviewed_by,
+            s.column__semantic_fk.c.reviewed_at,
+        ).where(s.column__semantic_fk.c.attribute_id == attr)
+    )
+    assert rows == [
+        {"method": "reviewed", "reviewed_by": "user-1", "reviewed_at": reviewed_at}
+    ]
+
+
 def test_merge_semantic_fk_without_evidence_leaves_it_null(world) -> None:
     world.table("customers")
     world.column("customers", "id")

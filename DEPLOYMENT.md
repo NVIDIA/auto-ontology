@@ -94,26 +94,45 @@ not necessarily the revision before the current one. Every revision between
 the two values runs its `downgrade()`, and several of them drop tables or
 columns, so a multi-release downgrade can lose far more than the one
 revision worked through here: `56c2f2a8e15e` (semantic FK review). Before
-downgrading, check what that revision would lose:
+downgrading, check what that revision would lose. Stop model imports and
+curation edits first: start no new import, let any import already running
+finish, and make sure no one reviews semantic FKs meanwhile, but leave the
+backend running, because the export below goes through it. An import or a
+review that lands after the check can add reviewed edges or pending
+repairs the check and the export never saw, so keep both stopped until
+the rollback is done. Then check:
 
 ```sql
 SELECT count(*) FROM column__semantic_fk WHERE method = 'reviewed';
 SELECT id FROM column_attribute WHERE embedding_repair_pending;
 ```
 
-If either is non-zero, finish the pending imports first if you can, export
-the model to retain review attribution outside the database, and note the
-pending attribute ids: their repair intent does not survive the downgrade,
-and a later upgrade plus repeat import does not rediscover it, so those
-attributes need a manual re-embed. If both are zero, downgrading that
-revision loses none of that data.
+If either is non-zero, export the model to retain review attribution
+outside the database, and note the pending attribute ids: their repair
+intent does not survive the downgrade, and a later upgrade plus repeat
+import does not rediscover it, so those attributes need a manual
+re-embed. If both are zero, downgrading that revision loses none of that
+data.
 
 Then scale the backend and ingestion Deployments to 0 so nothing writes
-against the schema mid-downgrade, back up the database, and run the
+against the schema mid-downgrade, and wait for their pods to terminate
+before backing up or downgrading: scaling returns as soon as the desired
+replica count is set, while a terminating pod can still write. Only once
+no backend or ingestion pod remains, back up the database and run the
 downgrade from the newer backend image (the older image does not contain
-the newer migration files). The image entrypoint only accepts its service
-modes, so override it, loading the release Secret for the database
-environment:
+the newer migration files):
+
+```bash
+# <fullname> is the release name unless fullnameOverride is set.
+kubectl scale deployment/<fullname> deployment/ingestion \
+  -n <namespace> --replicas=0
+kubectl wait --for=delete pods -n <namespace> --timeout=5m \
+  -l 'app.kubernetes.io/instance=<release>,app.kubernetes.io/component in (backend,ingestion)'
+```
+
+If the wait reports no matching pods, they have already terminated. The
+image entrypoint only accepts its service modes, so override it, loading
+the release Secret for the database environment:
 
 ```bash
 kubectl run alembic-downgrade -n <namespace> --rm -i --restart=Never \

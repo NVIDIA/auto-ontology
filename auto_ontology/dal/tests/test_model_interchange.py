@@ -2120,6 +2120,112 @@ def test_replace_removes_undeclared_fks_to_a_protected_attribute(
     assert _attribute_columns(world.attribute) == {world.order_id}
 
 
+@pytest.mark.parametrize("declared_by", ["live_id", "imported_id"])
+def test_replace_keeps_undeclared_fk_to_attribute_declared_by_either_id(
+    world: World, declared_by: str
+) -> None:
+    """Mixed identities must classify consistently: the document declares
+    the attribute by one of its ids and names it in a semantic FK by the
+    other. The attribute is declared either way, so it is not a protected
+    omitted target and an undeclared reviewed FK to it survives."""
+    foreign = f"{world.prefix}-foreign-attribute"
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attribute)
+        .values(imported_id=foreign)
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    assert any(d.id == world.attribute for d in declarations)
+    if declared_by == "imported_id":
+        for declaration in declarations:
+            if declaration.id == world.attribute:
+                declaration.id = foreign
+    else:
+        for fk in document.semantic_layer.semantic_fks:
+            if fk.column_attribute_id == world.attribute:
+                fk.column_attribute_id = foreign
+    # Linked after the export from a column the document does not declare,
+    # so no authoritative replacement covers this pair. Only the
+    # protected-target deletion could remove it, and the attribute is
+    # declared, so it must not.
+    returns = _add(s.catalog_table, schema_id=world.schema, name="returns")
+    return_ref = _add(
+        s.catalog_column,
+        table_id=returns,
+        name="order_ref",
+        data_type="integer",
+        ordinal_position=1,
+        is_nullable=True,
+    )
+    _link(
+        s.column__semantic_fk,
+        column_id=return_ref,
+        attribute_id=world.attribute,
+        method="reviewed",
+        reviewed_by="reviewer-1",
+        reviewed_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
+    )
+
+    mi.apply_import_model(document, replace=True)
+
+    edges = store().query_read(
+        select(
+            s.column__semantic_fk.c.column_id,
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.reviewed_by,
+        )
+        .where(s.column__semantic_fk.c.attribute_id == world.attribute)
+        .order_by(s.column__semantic_fk.c.column_id)
+    )
+    assert {edge["column_id"] for edge in edges} == {
+        world.customer_ref,
+        return_ref,
+    }
+    reviewed = [edge for edge in edges if edge["column_id"] == return_ref]
+    assert reviewed[0]["method"] == "reviewed"
+    assert reviewed[0]["reviewed_by"] == "reviewer-1"
+
+
+def test_scoped_replacement_keep_lists_bind_as_single_arrays() -> None:
+    """Keep lists travel as one array parameter each, deduplicated, however
+    many ids the document declares: an expanding ``NOT IN`` binds one
+    parameter per id (twice, for live and imported ids) and PostgreSQL
+    rejects a statement past 65,535 of them."""
+    from sqlalchemy.dialects import postgresql
+
+    from auto_ontology.server.model_interchange.schemas import (
+        ModelColumnAttribute,
+        ModelCustomAnalysis,
+        ModelSqlAttribute,
+        ModelTerm,
+    )
+
+    ids = [f"keep-{n}" for n in range(3000)] * 2
+    document = AutoOntologyModelDocument()
+    document.semantic_layer.terms = [
+        ModelTerm(
+            id="term-1",
+            columns_attributes=[ModelColumnAttribute(id=i) for i in ids],
+        )
+    ]
+    document.semantic_layer.sql_attributes.manual = [
+        ModelSqlAttribute(id=i) for i in ids
+    ]
+    document.semantic_layer.custom_analyses = [ModelCustomAnalysis(id=i) for i in ids]
+
+    deletions = mi._scoped_semantic_deletions(document, ["db-1"])
+
+    assert deletions
+    for table, predicate in deletions:
+        compiled = select(1).where(predicate).compile(dialect=postgresql.dialect())
+        binds = {id(bind): bind for bind in compiled.binds.values()}.values()
+        assert not any(bind.expanding for bind in binds), table.name
+        for bind in binds:
+            if isinstance(bind.value, list):
+                assert bind.value == sorted(set(bind.value)), table.name
+
+
 def test_replace_protects_a_declared_fk_named_by_live_id(world: World) -> None:
     """Export emits live ids even on rows an earlier import created under a
     foreign id, so declared-pair protection must match live id or

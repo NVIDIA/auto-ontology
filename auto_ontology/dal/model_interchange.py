@@ -1866,6 +1866,31 @@ def _semantic_fk_pair_not_in(pairs: list[tuple[str, str]]) -> Any:
     )
 
 
+def _id_in(column: Any, ids: Iterable[str]) -> Any:
+    """``column`` in ``ids``, with the ids as one deduplicated array bind."""
+    return column == any_(literal(sorted(set(ids)), ARRAY(column.type)))
+
+
+def _identity_not_in(table: Table, keep: Iterable[str]) -> Any:
+    """Predicate matching rows neither identity of which is in ``keep``.
+
+    A row is kept when the document names its live ``id`` or its
+    ``imported_id``; a ``NULL`` ``imported_id`` names nothing, so such a row
+    is kept by its live id alone. The keep list travels as a deduplicated
+    array parameter per identity, so the bind count stays at two however
+    many ids the document declares: a ``NOT IN`` over the list binds one
+    parameter per id, twice over for the two identities, and PostgreSQL
+    rejects a statement past 65,535 of them. Two ``= ANY`` checks rather
+    than one unnested anti-join on ``id OR imported_id``: the ``OR`` join
+    condition cannot hash, so that form compares every row against every
+    keep id on exactly the large documents this exists for.
+    """
+    keep_ids = sorted(set(keep))
+    return ~_id_in(table.c.id, keep_ids) & (
+        table.c.imported_id.is_(None) | ~_id_in(table.c.imported_id, keep_ids)
+    )
+
+
 def _scoped_semantic_deletions(
     document: AutoOntologyModelDocument,
     live_db_ids: list[str],
@@ -1894,11 +1919,6 @@ def _scoped_semantic_deletions(
     """
     deletions: list[tuple[Table, Any]] = []
 
-    def omitted(table: Table, keep: list[str]) -> Any:
-        return table.c.id.notin_(keep or [""]) & (
-            table.c.imported_id.is_(None) | table.c.imported_id.notin_(keep or [""])
-        )
-
     keep_terms = [term.id for term in document.semantic_layer.terms]
     keep_attrs = [
         attr.id
@@ -1919,7 +1939,7 @@ def _scoped_semantic_deletions(
                 s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
             )
         )
-        .where(s.catalog_schema.c.database_id.in_(live_db_ids))
+        .where(_id_in(s.catalog_schema.c.database_id, live_db_ids))
     )
 
     for owner_table, link_table, owner_column, keep in (
@@ -1948,7 +1968,10 @@ def _scoped_semantic_deletions(
             .distinct()
         )
         deletions.append(
-            (owner_table, owner_table.c.id.in_(in_scope) & omitted(owner_table, keep))
+            (
+                owner_table,
+                owner_table.c.id.in_(in_scope) & _identity_not_in(owner_table, keep),
+            )
         )
 
     attribute_in_scope = (
@@ -1986,9 +2009,9 @@ def _scoped_semantic_deletions(
     declared_fk_attrs = [
         fk.column_attribute_id for fk in document.semantic_layer.semantic_fks
     ]
-    omitted_in_scope = s.column_attribute.c.id.in_(attribute_in_scope) & omitted(
-        s.column_attribute, keep_attrs + declared_fk_attrs
-    )
+    omitted_in_scope = s.column_attribute.c.id.in_(
+        attribute_in_scope
+    ) & _identity_not_in(s.column_attribute, keep_attrs + declared_fk_attrs)
 
     def omitted_attributes(condition: Any) -> Any:
         return (
@@ -2019,20 +2042,21 @@ def _scoped_semantic_deletions(
     # every other in-scope FK to that attribute is undeclared and goes,
     # reviewed or not. Identities match on imported_id or live id, as the
     # keep sets above do.
+    declared_attr_ids = set(keep_attrs)
     protected_fks = [
         fk
         for fk in document.semantic_layer.semantic_fks
-        if fk.column_attribute_id not in keep_attrs
+        if fk.column_attribute_id not in declared_attr_ids
     ]
     if protected_fks:
         # Resolve declared identities to live ids first, matching on live id
-        # or imported_id as omitted() does: export emits live ids, which a
+        # or imported_id as _identity_not_in does: export emits live ids, which a
         # coalesce(imported_id, id) match would miss on any row an earlier
         # import created under a foreign id.
         def live_ids(
             table: Table, identities: list[str], scope: Any
-        ) -> dict[str, list[str]]:
-            found: dict[str, list[str]] = {}
+        ) -> dict[str, list[tuple[str, str | None]]]:
+            found: dict[str, list[tuple[str, str | None]]] = {}
             unique = sorted(set(identities))
             for start in range(0, len(unique), session.IN_QUERY_BATCH):
                 batch = unique[start : start + session.IN_QUERY_BATCH]
@@ -2044,7 +2068,9 @@ def _scoped_semantic_deletions(
                 ):
                     for identity in (row["id"], row["imported_id"]):
                         if identity in batch:
-                            found.setdefault(identity, []).append(row["id"])
+                            found.setdefault(identity, []).append(
+                                (row["id"], row["imported_id"])
+                            )
             return found
 
         live_columns = live_ids(
@@ -2058,13 +2084,20 @@ def _scoped_semantic_deletions(
             s.column_attribute.c.id.in_(attribute_in_scope),
         )
         # Deduplicated: one live row can match a declared identity by both
-        # its id and its imported_id, and a pair can be declared twice.
+        # its id and its imported_id, and a pair can be declared twice. A
+        # resolved attribute the document declares by either identity is
+        # not an omitted target at all, whichever identity the FK named it
+        # by, so its other FKs are not this deletion's to replace.
         declared_pairs = sorted(
             {
                 (column_id, attribute_id)
                 for fk in protected_fks
-                for column_id in live_columns.get(fk.column_id, [])
-                for attribute_id in live_attrs.get(fk.column_attribute_id, [])
+                for column_id, _ in live_columns.get(fk.column_id, [])
+                for attribute_id, imported_id in live_attrs.get(
+                    fk.column_attribute_id, []
+                )
+                if attribute_id not in declared_attr_ids
+                and imported_id not in declared_attr_ids
             }
         )
         protected_attr_ids = sorted(
@@ -2079,7 +2112,7 @@ def _scoped_semantic_deletions(
                     # replace FKs against; an out-of-scope target's pairs
                     # survive whether or not one of them is declared.
                     & s.column__semantic_fk.c.attribute_id.in_(attribute_in_scope)
-                    & s.column__semantic_fk.c.attribute_id.in_(protected_attr_ids)
+                    & _id_in(s.column__semantic_fk.c.attribute_id, protected_attr_ids)
                     & _semantic_fk_pair_not_in(declared_pairs),
                 )
             )
@@ -2112,7 +2145,7 @@ def _scoped_semantic_deletions(
             s.term.c.id.in_(inside)
             & s.term.c.id.notin_(outside)
             & (s.term.c.source == SEMANTIC_SOURCE)
-            & omitted(s.term, keep_terms),
+            & _identity_not_in(s.term, keep_terms),
         )
     )
     return deletions
@@ -2178,9 +2211,9 @@ def _delete_scoped_semantics_not_in_payload(
             )
             .where(
                 s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
-                s.catalog_schema.c.database_id.in_(live_db_ids)
+                _id_in(s.catalog_schema.c.database_id, live_db_ids)
                 if in_scope
-                else s.catalog_schema.c.database_id.notin_(live_db_ids),
+                else ~_id_in(s.catalog_schema.c.database_id, live_db_ids),
             )
         )
 
@@ -2189,9 +2222,7 @@ def _delete_scoped_semantics_not_in_payload(
             row["id"]
             for row in store().query_read(
                 select(s.column_attribute.c.id).where(
-                    s.column_attribute.c.id.notin_(keep or [""]),
-                    s.column_attribute.c.imported_id.is_(None)
-                    | s.column_attribute.c.imported_id.notin_(keep or [""]),
+                    _identity_not_in(s.column_attribute, keep),
                     s.column_attribute.c.embedding_repair_pending.is_(True),
                     owner_in_scope(False),
                     ~owner_in_scope(True),

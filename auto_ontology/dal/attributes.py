@@ -1149,7 +1149,9 @@ def merge_semantic_fk(
     Refuses as well when either end is a column flagged ``is_not_useful``.
 
     *evidence* is stored with a new edge only; an existing edge keeps the
-    evidence it was written with.
+    evidence it was written with. Review attribution is stored only for a
+    ``reviewed`` edge: beside any other method it would attribute a review
+    nobody made, so it is cleared rather than stored.
     """
     if not _same_database(src_column_id, tgt_attr_id):
         logger.warning(
@@ -1165,13 +1167,13 @@ def merge_semantic_fk(
             tgt_attr_id,
         )
         return False
+    values = asdict(evidence) if evidence else {}
+    if values.get("method") != "reviewed":
+        values["reviewed_by"] = None
+        values["reviewed_at"] = None
     store().query_write(
         insert(s.column__semantic_fk)
-        .values(
-            column_id=src_column_id,
-            attribute_id=tgt_attr_id,
-            **(asdict(evidence) if evidence else {}),
-        )
+        .values(column_id=src_column_id, attribute_id=tgt_attr_id, **values)
         .on_conflict_do_nothing()
     )
     return True
