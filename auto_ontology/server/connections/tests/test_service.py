@@ -309,6 +309,29 @@ def test_test_connection_accepts_a_fresh_snowflake_key_without_a_password() -> N
     assert "private_key=" in url
 
 
+def test_test_connection_accepts_password_auth_for_a_new_snowflake_account() -> None:
+    stored = {
+        **_snowflake_connection(account="old-account"),
+        "private_key": "stored-key",
+        "private_key_passphrase": "stored-passphrase",
+    }
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "create_connector", return_value=_StubConnector([])
+        ) as create_connector,
+    ):
+        service.test_connection(
+            _snowflake_connection(account="new-account", password="fresh-password"),
+            replacing="database",
+        )
+
+    connection_string = create_connector.call_args.args[0]
+    url = urlsplit(connection_string)
+    assert url.password == "fresh-password"
+    assert "private_key=" not in connection_string
+
+
 def test_test_connection_rejects_renaming_the_database_it_replaces() -> None:
     with patch.object(
         service, "_stored_connection", return_value=_databricks_connection()

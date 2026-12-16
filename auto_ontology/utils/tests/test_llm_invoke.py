@@ -42,6 +42,8 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
         ("gpt-5-deployment-alias", False),
         ("custom-reasoning-deployment", False),
         ("o3-mini", False),
+        ("aws/anthropic/bedrock-claude-opus-4-8", False),
+        ("aws/anthropic/bedrock-claude-sonnet-5", False),
     ],
 )
 def test_temperature_is_only_sent_for_recognized_supported_models(

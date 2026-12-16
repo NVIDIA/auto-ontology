@@ -186,10 +186,27 @@ def _with_stored_secrets(
         return {**connection, **missing}
 
     if require_all_credentials:
-        raise ValueError(
-            "Re-enter the password or other credentials when changing the "
-            "connection type or destination."
-        )
+        connection_type = str(connection.get("type") or "").strip().lower()
+        if connection_type == "snowflake":
+            if str(connection.get("private_key") or "").strip() or (
+                stored.get("private_key")
+                and not str(connection.get("password") or "").strip()
+            ):
+                required_fields = {"private_key", "private_key_passphrase"}
+            else:
+                required_fields = {"password"}
+        elif connection_type == "bigquery":
+            required_fields = {"credentials_json"}
+        else:
+            required_fields = {"password"}
+            if connection_type == "kyuubi" and connection.get("truststore"):
+                required_fields.add("truststore_password")
+
+        if required_fields.intersection(missing):
+            raise ValueError(
+                "Re-enter the password or other credentials when changing the "
+                "connection type or destination."
+            )
     if "password" in missing:
         raise ValueError(
             "Re-enter the password when changing the connection type or destination."

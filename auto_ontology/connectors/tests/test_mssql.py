@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -414,7 +415,7 @@ class FakeCursor:
     def fetchall(self) -> list[tuple[Any, ...]]:
         return self.rows
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[tuple[Any, ...]]:
         return iter(self.rows)
 
     def close(self) -> None:
