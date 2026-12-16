@@ -687,3 +687,128 @@ def test_oracle_individual_schema_selection_is_allowed(
     stored = json.loads(insert_connection.call_args.kwargs["connection"])
     assert stored["schemas"] == schemas
     trigger_ingest.assert_called_once()
+
+
+@pytest.mark.parametrize("replacing", [None, "database"])
+@pytest.mark.parametrize("schemas", [["HR", "hr"], ["HR", '"hr"'], ["ß", "SS"]])
+def test_test_connection_rejects_oracle_case_colliding_schemas(
+    replacing: str | None,
+    schemas: list[str],
+) -> None:
+    connection = _oracle_connection(schemas=schemas)
+    if replacing is not None:
+        connection["password"] = ""
+        connection.pop("type")
+
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "create_connector") as create_connector,
+    ):
+        with pytest.raises(ValueError, match="differ only in case"):
+            service.test_connection(connection, replacing=replacing)
+
+    create_connector.assert_not_called()
+
+
+@pytest.mark.parametrize("replacing", [None, "database"])
+@pytest.mark.parametrize(
+    "schemas", [["HR"], ["hr"], ['"hr"'], ["HR", '"hr "'], ["I", "ı"]]
+)
+def test_test_connection_accepts_non_colliding_oracle_schemas(
+    replacing: str | None,
+    schemas: list[str],
+) -> None:
+    connector = _StubConnector(["HR", "hr", "SALES"])
+    connection = _oracle_connection(schemas=schemas)
+    if replacing is not None:
+        connection["password"] = ""
+
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "create_connector", return_value=connector),
+    ):
+        assert service.test_connection(connection, replacing=replacing) == [
+            "HR",
+            "hr",
+            "SALES",
+        ]
+
+    assert connector.closed
+
+
+@pytest.mark.parametrize("operation", ["test", "test_replacing", "create", "update"])
+@pytest.mark.parametrize("schemas", [["HR", "hr"], ["HR", '"hr"']])
+def test_oracle_explicit_schema_with_colliding_schemas_is_rejected(
+    operation: str,
+    schemas: list[str],
+) -> None:
+    """Explicit ``schema`` does not bypass validating ``schemas`` on any path."""
+    connection = _oracle_connection(schema="HR", schemas=schemas)
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "create_connector") as create_connector,
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "_refresh_connection_caches") as refresh,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        with pytest.raises(ValueError, match="differ only in case"):
+            if operation == "test":
+                service.test_connection(connection)
+            elif operation == "test_replacing":
+                service.test_connection(connection, replacing="database")
+            elif operation == "create":
+                service.create_connection(connection=connection)
+            else:
+                service.update_connection(
+                    database_name="database", connection=connection
+                )
+
+    create_connector.assert_not_called()
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+    refresh.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["test", "test_replacing", "create", "update"])
+def test_oracle_explicit_schema_with_single_schema_is_accepted(
+    operation: str,
+) -> None:
+    """Explicit ``schema`` paired with its single-element ``schemas`` succeeds everywhere."""
+    connector = _StubConnector(["HR", "SALES"])
+    connection = _oracle_connection(schema="HR", schemas=["HR"])
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "create_connector", return_value=connector),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        if operation == "test":
+            assert service.test_connection(connection) == ["HR", "SALES"]
+            assert connector.closed
+        elif operation == "test_replacing":
+            assert service.test_connection(connection, replacing="database") == [
+                "HR",
+                "SALES",
+            ]
+            assert connector.closed
+        elif operation == "create":
+            service.create_connection(connection=connection)
+            stored = json.loads(insert_connection.call_args.kwargs["connection"])
+            assert "schema" not in stored
+            assert stored["schemas"] == ["HR"]
+            trigger_ingest.assert_called_once()
+        else:
+            service.update_connection(database_name="database", connection=connection)
+            stored = json.loads(insert_connection.call_args.kwargs["connection"])
+            assert "schema" not in stored
+            assert stored["schemas"] == ["HR"]
+            trigger_ingest.assert_called_once()

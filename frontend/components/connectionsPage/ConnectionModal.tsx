@@ -7,7 +7,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { connectionsApi } from '@/api/connections';
 import { ModalWithSteps, type StepperFooterAction } from '@/common/modal';
-import { oracleSchemaConflictMessage } from '@/components/connectionsPage/oracleSchemaValidation';
 import { ConnectionConnectStep } from '@/components/connectionsPage/steps/ConnectionConnectStep';
 import { ConnectionSelectDataStep } from '@/components/connectionsPage/steps/ConnectionSelectDataStep';
 import { ConnectionTypeStep } from '@/components/connectionsPage/steps/ConnectionTypeStep';
@@ -170,11 +169,6 @@ export const ConnectionModal = ({
 	// already confirmed it exists, so there is nothing left to choose.
 	const explicitSchema = (values.schema ?? '').trim();
 
-	const oracleSchemaConflict = useMemo(() => {
-		if (connectionType !== ConnectionType.ORACLE || explicitSchema) return null;
-		return oracleSchemaConflictMessage(selectedSchemas);
-	}, [connectionType, explicitSchema, selectedSchemas]);
-
 	const steps = useMemo(() => {
 		const base = editing ? [CONNECT_STEP] : [TYPE_STEP, CONNECT_STEP];
 		return supportsSchemaSelection && !explicitSchema ? [...base, SCHEMA_STEP] : base;
@@ -319,10 +313,6 @@ export const ConnectionModal = ({
 			setAlert(`Connection must be tested before ${editing ? 'saving' : 'creating'}.`);
 			return;
 		}
-		if (oracleSchemaConflict != null) {
-			setAlert(oracleSchemaConflict);
-			return;
-		}
 
 		setLoading(true);
 		setAlert(null);
@@ -339,7 +329,7 @@ export const ConnectionModal = ({
 		}
 
 		onConfirm();
-	}, [buildConnection, connection, editing, isConnectionTested, onConfirm, oracleSchemaConflict]);
+	}, [buildConnection, connection, editing, isConnectionTested, onConfirm]);
 
 	const renderStepContent = (step: number) => {
 		switch (steps[step]) {
@@ -395,7 +385,6 @@ export const ConnectionModal = ({
 		const isLastStep = activeStep === steps.length - 1;
 		// Require a successful test before advancing so the schema list can load.
 		const blocked = !canContinue || loading || testingConnection || !isConnectionTested;
-		const submitBlocked = blocked || oracleSchemaConflict != null;
 
 		actions.push(
 			isLastStep
@@ -404,7 +393,7 @@ export const ConnectionModal = ({
 						onClick: () => {
 							void handleSubmit();
 						},
-						disabled: submitBlocked,
+						disabled: blocked,
 						loading,
 					}
 				: { label: 'Next', onClick: handleNext, disabled: blocked, loading },
@@ -422,12 +411,9 @@ export const ConnectionModal = ({
 		loading,
 		onCancel,
 		onTypeStep,
-		oracleSchemaConflict,
 		steps.length,
 		testingConnection,
 	]);
-
-	const schemaAlert = steps[activeStep] === SCHEMA_STEP ? oracleSchemaConflict : null;
 
 	return (
 		<ModalWithSteps
@@ -438,7 +424,7 @@ export const ConnectionModal = ({
 			activeStep={activeStep}
 			onActiveStepChange={setActiveStep}
 			footerActions={footerActions}
-			alert={alert ?? schemaAlert}
+			alert={alert}
 		>
 			{renderStepContent(activeStep)}
 		</ModalWithSteps>

@@ -256,14 +256,14 @@ def _output_type_handler(cursor: Any, metadata: Any) -> Any:
 
 
 def validate_oracle_schemas(
-    schemas: Iterable[str] | None, *, unquote: bool = True
+    schemas: Iterable[str] | None, *, strip_quotes: bool = True
 ) -> None:
     """Reject schema names that differ only by case.
 
     The catalog keys schemas case-insensitively, so ``HR`` and ``"hr"``
     would land on one key and one of them would vanish from the ingest.
     """
-    if unquote:
+    if strip_quotes:
         normalized: set[str] = set()
         for raw in schemas or ():
             name = raw.strip()
@@ -557,7 +557,7 @@ class OracleDatabase(SQLDatabase):
             logger.warning("Oracle schema allowlist entry %r matches no schema", name)
         # The catalog keys schemas case-insensitively, so ``HR`` and ``"hr"``
         # would land on one key and one of them would vanish from the ingest.
-        validate_oracle_schemas(resolved, unquote=False)
+        validate_oracle_schemas(resolved, strip_quotes=False)
         self._resolved_schemas = sorted(resolved)
         return self._resolved_schemas
 

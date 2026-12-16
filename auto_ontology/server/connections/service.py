@@ -217,6 +217,7 @@ def test_connection(
     # at the form. Left to ingestion it would be logged and skipped, and the
     # tables they meant to exclude would be ingested anyway.
     from_connection(connection)
+    _validate_required_fields(connection)
 
     connection_string = build_connection_string(connection)
     connector = create_connector(connection_string)
@@ -242,7 +243,7 @@ def test_connection(
 
 
 def _validate_required_fields(connection: dict[str, Any]) -> None:
-    """Reject invalid connection settings before they can be persisted."""
+    """Reject invalid connection settings before testing or persisting."""
     conn_type = str(connection.get("type") or "").strip().lower()
     if conn_type == "fabric":
         build_connection_string(connection)
