@@ -436,12 +436,17 @@ def get_connectors() -> list[SQLDatabase]:
                 ):
                     _retrying_generation = _cache_generation
                     existing_names = {c.database_name for c in _connectors}
-                    threading.Thread(
-                        target=_retry_connectors,
-                        args=(list(_pending), _cache_generation, existing_names),
-                        name="connector-retry",
-                        daemon=True,
-                    ).start()
+                    try:
+                        threading.Thread(
+                            target=_retry_connectors,
+                            args=(list(_pending), _cache_generation, existing_names),
+                            name="connector-retry",
+                            daemon=True,
+                        ).start()
+                    except Exception:
+                        logger.exception("Failed to start connector retry thread")
+                        _retrying_generation = None
+                        _retry_after = time.monotonic() + _RETRY_INTERVAL_S
                 return list(_connectors)
 
         # Each source yields (connection string, schema allowlist, and table filter).
@@ -469,10 +474,9 @@ def get_connectors() -> list[SQLDatabase]:
             if not sources:
                 # CONNECTION_STRINGS carries no connection dict, so an env-configured
                 # connection cannot express a table filter.
-                raw = os.environ.get("CONNECTION_STRINGS", "")
                 sources = [
                     lambda cs=cs: (cs, None, TableFilter())
-                    for cs in parse_connection_strings(raw)
+                    for cs in configured_connection_strings()
                 ]
 
             pending = [

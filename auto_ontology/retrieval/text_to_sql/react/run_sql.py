@@ -26,6 +26,7 @@ from typing import Any, Protocol
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.scope import Scope, build_scope
 
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.datasources import (
@@ -87,6 +88,45 @@ _FORBIDDEN_FUNCTION_PREFIXES = ("pg_", "dblink", "lo_")
 _ALLOWED_PG_FUNCTIONS = frozenset({"pg_typeof", "pg_column_size", "pg_size_pretty"})
 _SQL_SERVER_PASS_THROUGH_FUNCTIONS = frozenset(
     {"openquery", "openrowset", "opendatasource"}
+)
+# Read-only SQL Server column methods (XML / spatial / hierarchyid) used to
+# distinguish ``alias.col.method(...)`` from ``otherdb.schema.fn(...)`` when
+# catalog metadata is not available to check whether ``col`` is a real column.
+_SQL_SERVER_COLUMN_METHODS = frozenset(
+    {
+        "exist",
+        "nodes",
+        "query",
+        "value",
+        "asbinaryzm",
+        "asgml",
+        "astextzm",
+        "bufferwithcurves",
+        "bufferwithtolerance",
+        "curven",
+        "curvetolinewithtolerance",
+        "envelopeangle",
+        "envelopecenter",
+        "filter",
+        "getancestor",
+        "getlevel",
+        "getreparentedvalue",
+        "hasm",
+        "hasz",
+        "instanceof",
+        "isdescendantof",
+        "isnull",
+        "lat",
+        "long",
+        "m",
+        "makevalid",
+        "numcurves",
+        "reduce",
+        "reorientobject",
+        "shortestlineto",
+        "tostring",
+        "z",
+    }
 )
 
 
@@ -380,8 +420,83 @@ def _dot_chain(dot: exp.Dot) -> list[exp.Expression]:
     return parts
 
 
+def _is_sql_server_column_method(name: str) -> bool:
+    return name in _SQL_SERVER_COLUMN_METHODS or name.startswith("st")
+
+
+def _visible_sources_for_dot(
+    dot: exp.Dot, scopes_by_expr: dict[exp.Expression, Scope]
+) -> dict[str, exp.Table | Scope]:
+    """Return only table/derived-table sources visible in *dot*'s lexical scope."""
+    current_node = dot.parent
+    scope: Scope | None = None
+    while current_node is not None:
+        if current_node in scopes_by_expr:
+            scope = scopes_by_expr[current_node]
+            break
+        current_node = current_node.parent
+    if scope is None:
+        return {}
+
+    sources: dict[str, exp.Table | Scope] = {}
+    current_scope: Scope | None = scope
+    while current_scope is not None:
+        for name, (_node, src) in current_scope.selected_sources.items():
+            sources.setdefault(name.lower(), src)
+        for name, src in current_scope.lateral_sources.items():
+            sources.setdefault(name.lower(), src)
+        if not current_scope.can_be_correlated:
+            break
+        current_scope = current_scope.parent
+    return sources
+
+
+def _is_scoped_column_method(
+    dot: exp.Dot,
+    receiver_name: str,
+    column_name: str,
+    func_name: str,
+    scopes_by_expr: dict[exp.Expression, Scope],
+    schema_catalog: CatalogNames | None,
+) -> bool:
+    """True when ``receiver.column.func(...)`` resolves to a column in *dot*'s scope."""
+    src = _visible_sources_for_dot(dot, scopes_by_expr).get(receiver_name.lower())
+    if src is None:
+        return False
+    if isinstance(src, Scope):
+        named = {
+            name.lower()
+            for name in src.expression.named_selects
+            if name and name != "*"
+        }
+        if column_name.lower() in named:
+            return True
+        has_star = any(
+            isinstance(select_expr, exp.Star)
+            or (
+                isinstance(select_expr, exp.Column)
+                and isinstance(select_expr.this, exp.Star)
+            )
+            for select_expr in getattr(src.expression, "selects", ())
+        )
+        return has_star and _is_sql_server_column_method(func_name)
+    if isinstance(src, exp.Table):
+        if schema_catalog is not None:
+            resolved = catalog_table(src.name, src.db or None, schema_catalog)
+            columns = schema_catalog.columns(resolved, src.db or None)
+            return columns is not None and column_name.lower() in {
+                c.lower() for c in columns
+            }
+        return _is_sql_server_column_method(func_name)
+    return False
+
+
 def catalog_scope_problems(
-    statement: exp.Expression, catalog: str, dialect: str | None
+    statement: exp.Expression,
+    catalog: str,
+    dialect: str | None,
+    *,
+    schema_catalog: CatalogNames | None = None,
 ) -> list[str]:
     """Check multipart table and function names against the connector's catalog binding."""
     is_sql_server = dialect == "tsql"
@@ -403,12 +518,12 @@ def catalog_scope_problems(
                 f"{table.name}. This database's catalog is {catalog!r}; leave the catalog "
                 "out or use it."
             )
-    local_receivers = _derived_names(statement)
-    for table in statement.find_all(exp.Table):
-        if table.alias:
-            local_receivers.add(table.alias.lower())
-        if table.name:
-            local_receivers.add(table.name.lower())
+    root_scope = build_scope(statement)
+    scopes_by_expr = (
+        {scope.expression: scope for scope in root_scope.traverse()}
+        if root_scope is not None
+        else {}
+    )
     for dot in statement.find_all(exp.Dot):
         if not isinstance(dot.expression, exp.Func):
             continue
@@ -420,14 +535,21 @@ def catalog_scope_problems(
             continue
         if len(parts) == 3:
             cat_raw = parts[0].name
-            if cat_raw.lower() in local_receivers:
-                # Column method call on a local table or alias (e.g. o.payload.value(...)),
-                # not a catalog.schema.function() reference.
+            schema_raw = parts[1].name
+            func_raw = _function_name(dot.expression)
+            if _is_scoped_column_method(
+                dot,
+                cat_raw,
+                schema_raw,
+                func_raw,
+                scopes_by_expr,
+                schema_catalog,
+            ):
+                # Column method call on a column visible in this lexical scope
+                # (e.g. o.payload.value(...)), not a catalog.schema.function().
                 continue
             cat_name = cat_raw if is_sql_server else cat_raw.lower()
             if cat_name and cat_name != bound_name:
-                schema_raw = parts[1].name
-                func_raw = _function_name(dot.expression)
                 problems.append(
                     f"Not allowed: catalog {cat_raw!r} in "
                     f"{cat_raw}.{schema_raw}.{func_raw}(). This database's "
@@ -437,7 +559,10 @@ def catalog_scope_problems(
 
 
 def sql_server_catalog_scope_problems(
-    statement: exp.Expression, connector: SQLDatabase
+    statement: exp.Expression,
+    connector: SQLDatabase,
+    *,
+    schema_catalog: CatalogNames | None = None,
 ) -> list[str]:
     """Reject remote query sources and enforce the connector's catalog binding.
 
@@ -459,7 +584,9 @@ def sql_server_catalog_scope_problems(
         if getattr(connector, "requires_bound_catalog", False):
             return ["Could not verify the SQL Server database binding."]
         return []
-    return catalog_scope_problems(statement, catalog, "tsql")
+    return catalog_scope_problems(
+        statement, catalog, "tsql", schema_catalog=schema_catalog
+    )
 
 
 def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResult:
@@ -470,10 +597,14 @@ def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResu
     if check.problems or check.statement is None:
         return check
     if dialect == "tsql":
-        if problems := sql_server_catalog_scope_problems(check.statement, connector):
+        if problems := sql_server_catalog_scope_problems(
+            check.statement, connector, schema_catalog=catalog
+        ):
             return CheckResult(problems, check.statement)
     elif bound := bound_catalog(connector):
-        if problems := catalog_scope_problems(check.statement, bound, dialect):
+        if problems := catalog_scope_problems(
+            check.statement, bound, dialect, schema_catalog=catalog
+        ):
             return CheckResult(problems, check.statement)
     if problems := _stale_reviewed_sql(ctx, connector, sql):
         return CheckResult(problems, check.statement)

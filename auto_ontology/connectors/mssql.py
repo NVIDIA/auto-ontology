@@ -107,9 +107,15 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     if not database:
         raise ValueError("SQL Server connection string is missing a database")
     try:
-        port = parsed.port or 1433
+        parsed_port = parsed.port
     except ValueError as exc:
         raise ValueError("SQL Server connection string has an invalid port") from exc
+    if parsed_port is None:
+        port = 1433
+    elif parsed_port == 0:
+        raise ValueError("SQL Server connection string has an invalid port")
+    else:
+        port = parsed_port
 
     return {
         "server": unquote(parsed.hostname),

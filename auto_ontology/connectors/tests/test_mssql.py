@@ -100,6 +100,12 @@ def test_parse_mssql_connection_string_requires_host_and_database() -> None:
         _parse_connection_string("mssql:///sales")
     with pytest.raises(ValueError, match="missing a database"):
         _parse_connection_string("mssql://analyst:secret@db.example.com")
+    with pytest.raises(ValueError, match="invalid port"):
+        _parse_connection_string("mssql://analyst:secret@db.example.com:0/sales")
+    assert (
+        _parse_connection_string("mssql://analyst:secret@db.example.com/sales")["port"]
+        == 1433
+    )
 
 
 @pytest.mark.parametrize(
