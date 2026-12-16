@@ -10,7 +10,7 @@ const WIDTH = 220;
 const HEIGHT = 172;
 const CENTER = { x: WIDTH / 2, y: HEIGHT / 2 };
 /** The most neighbours drawn: a busy Term fills the frame, as it does in Exploration. */
-const MAX_NEIGHBOURS = 28;
+const MAX_NEIGHBOURS = 12;
 const MAX_LABEL = 14;
 
 const label = (name: string) =>
@@ -48,12 +48,12 @@ export const ExplorationMiniMap = ({
 		// Spread round the Term at uneven distances and sizes, the nearer ones larger; some
 		// land past the frame's edge, which crops them, as the zoomed-in graph does.
 		const angle = (index / all.length) * 2 * Math.PI + random() * 0.6;
-		const distance = 34 + random() * 100;
+		const distance = 42 + random() * 60;
 		return {
 			...term,
 			x: CENTER.x + Math.cos(angle) * distance * 1.3,
 			y: CENTER.y + Math.sin(angle) * distance,
-			r: 5 + random() * 9,
+			r: 10 + random() * 6,
 		};
 	});
 	return (
@@ -88,7 +88,7 @@ export const ExplorationMiniMap = ({
 					{neighbours.map((node) => (
 						<TermNode key={node.id} x={node.x} y={node.y} r={node.r} name={node.name} />
 					))}
-					<TermNode x={CENTER.x} y={CENTER.y} r={18} name={termName} active />
+					<TermNode x={CENTER.x} y={CENTER.y} r={22} name={termName} active />
 				</svg>
 			</Link>
 		</div>
