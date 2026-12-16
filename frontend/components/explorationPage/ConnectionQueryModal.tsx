@@ -69,9 +69,9 @@ const tablePathNode = (table: ExplorationDataNode): ExplorationLinkPathNodeDto =
 
 /**
  * The connection as the chains the Relationship pop-up draws: each foreign key as
- * table -CONTAINS-> column -FOREIGN_KEY-> column <-CONTAINS- table, or, for a link that only
- * joins in SQL, the two tables with the join between them. A column has no page of its own here,
- * so it carries no catalog ids and draws unlinked.
+ * table -CONTAINS-> column -FOREIGN_KEY-> column <-CONTAINS- table, and the two tables with
+ * the join between them when the link joins in SQL (the only chain for a SQL-only link). A
+ * column has no page of its own here, so it carries no catalog ids and draws unlinked.
  */
 const connectionChains = (
 	link: ExplorationLink,
@@ -81,8 +81,11 @@ const connectionChains = (
 	const from = tablePathNode(source);
 	const to = tablePathNode(target);
 	const keys = link.foreignKeys ?? [];
-	if (keys.length === 0) return [[{ source: from, relationship: 'JOINED_IN_QUERY', target: to }]];
-	return keys.slice(0, MAX_FOREIGN_KEY_CHAINS).map((key) => {
+	const sqlChain: ExplorationLinkPathHopDto[] = [
+		{ source: from, relationship: 'JOINED_IN_QUERY', target: to },
+	];
+	if (keys.length === 0) return [sqlChain];
+	const foreignKeyChains = keys.slice(0, MAX_FOREIGN_KEY_CHAINS).map((key) => {
 		const sourceColumn = {
 			id: `${source.id}:${key.sourceColumn}`,
 			name: key.sourceColumn,
@@ -99,6 +102,8 @@ const connectionChains = (
 			{ source: targetColumn, relationship: 'CONTAINED_IN', target: to },
 		];
 	});
+	// A connection can join in SQL as well as by foreign key; show both.
+	return (link.queries?.length ?? 0) > 0 ? [sqlChain, ...foreignKeyChains] : foreignKeyChains;
 };
 
 /**
