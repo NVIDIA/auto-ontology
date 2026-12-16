@@ -482,6 +482,10 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
                 raise ValueError(
                     "Set the ODBC password in 'password', not 'attributes'"
                 )
+            if name.lower() in ("uid", "user"):
+                # A second UID= would compete with the user field's, and the
+                # driver picks one: maybe not the user the form shows.
+                raise ValueError("Set the ODBC user in 'user', not 'attributes'")
             if name.lower() in FORM_OWNED_PARAMS:
                 raise ValueError(
                     f"Set the ODBC {name!r} in its own field, not 'attributes'"

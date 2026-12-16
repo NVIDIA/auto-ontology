@@ -99,11 +99,11 @@ textarea) or as an object, and maps the form's `database` to `metadata_database`
    `-0`. A pyodbc without the attribute (< 5.4) already reads text.
 3. Everything from here on runs in `_setup`; if it raises, the connection is closed
    before the error propagates. Read `SQL_DBMS_NAME`, `SQL_DBMS_VER`, `SQL_IDENTIFIER_QUOTE_CHAR` and
-   `SQL_CATALOG_NAME_SEPARATOR` with `SQLGetInfo`.
+   `SQL_CATALOG_NAME_SEPARATOR` and `SQL_CATALOG_LOCATION` with `SQLGetInfo`.
 4. Choose the dialect: the `dialect=` override, else `_dialect_for(dbms_name)` (section 5).
 5. Work out the catalog this connection covers (section 7), and switch the session to it.
 6. Read `SQL_CATALOG_USAGE`; if bit `SQL_CU_DML_STATEMENTS` is set, names in DML may carry a
-   catalog prefix, and `qualify()` will add it.
+   catalog, and `qualify()` will add it.
 7. Set `database_name` to `metadata_database`, else the catalog, else the DSN, else `odbc`.
 
 `database_name` is how Auto-Ontology routes SQL to a connection, so two connections to the
@@ -143,6 +143,11 @@ position**, which the standard fixes. The position comments in the code (`0 cat,
   also returns the physical schema (`None`), which is what `SQLPrimaryKeys` and
   `SQLForeignKeys` receive, and `qualify` writes `catalog.table`, not
   `catalog.catalog.table`.
+- **One `SQLTables` call per pass.** `get_tables` reads the table list and starts an
+  introspection pass; `get_columns`, `get_views`, `get_pks` and `get_fks` reuse it
+  (`_tables_listing`) instead of calling `SQLTables` again. `get_schemas` also reads it
+  afresh, and a listing older than `_TABLES_LISTING_TTL_S` (60 s) is read again, so a
+  long-lived connection never answers from an old list.
 - **Foreign keys** are kept only when both ends are in the covered catalog; a key into
   another catalog could otherwise attach to a same-named local table.
 - **`SQLGetInfo`** values a driver does not support fall back to a default and are logged
@@ -200,9 +205,14 @@ qualifiers), add one connection per catalog.
 - `ingest_scope_terms` returns `["catalog=X"]` only when a catalog is set, so changing the
   catalog re-ingests. Going from a named catalog to none still changes the terms.
 
-`qualify(schema, table)` quotes each part with the driver's own quote character and prepends
-the catalog when `SQL_CATALOG_USAGE` allows it. Without that prefix a bare `schema.table`
-would resolve in the session's default catalog and profile the wrong tables.
+`qualify(schema, table)` quotes each part with the driver's own quote character and adds
+the catalog when `SQL_CATALOG_USAGE` allows it in DML, whether or not the table has a schema.
+Without it a bare name would resolve in the session's current catalog and profile the wrong
+tables. Where the catalog goes is the driver's: `SQL_CATALOG_NAME_SEPARATOR` and
+`SQL_CATALOG_LOCATION` give `"catalog"."schema"."table"` on most engines,
+`"catalog":"schema"."table"` on Informix and `"schema"."table"@"catalog"` where the catalog
+is an Oracle database link (`_with_catalog`, also used for the catalog-qualified
+`information_schema.views`).
 
 ## 8. Driver managers: what the connector does not do
 

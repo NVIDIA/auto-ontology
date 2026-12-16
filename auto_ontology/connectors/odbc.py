@@ -180,6 +180,10 @@ _SQL_IDENTIFIER_QUOTE_CHAR = 29
 _SQL_CATALOG_NAME_SEPARATOR = 41
 _SQL_SCHEMA_USAGE = 91
 _SQL_CATALOG_USAGE = 92
+_SQL_CATALOG_LOCATION = 114
+# How long one SQLTables listing is reused; see ODBCDatabase._tables_listing.
+_TABLES_LISTING_TTL_S = 60.0
+_SQL_CL_END = 2  # the catalog follows the name, as in Oracle's table@dblink
 
 # ODBC's standard connection attribute for the session's current catalog.
 _SQL_ATTR_CURRENT_CATALOG = 109
@@ -204,7 +208,11 @@ _RESERVED_PARAMS = frozenset(
         "decimal_mode",
     }
 )
-_FORBIDDEN_PARAMS = frozenset({"pwd", "password"})
+# Credentials belong in the URL's userinfo. The password is refused in the
+# query so it is redacted from logs; the user name so that it is given once:
+# a UID= attribute next to the userinfo's user would send two UID keywords,
+# and the driver would pick one, perhaps not the user the form shows.
+_FORBIDDEN_PARAMS = frozenset({"pwd", "password", "uid", "user"})
 
 # Reserved parameters the connection form sets from its own fields. Given again
 # as free-form attributes they would compete with those fields (a second
@@ -472,7 +480,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         if lowered in _FORBIDDEN_PARAMS:
             raise ValueError(
                 f"Put the ODBC {name} in the URL's userinfo (odbc://user:password@...), "
-                "not the query string, so it is redacted from logs"
+                "not the query string"
             )
         if lowered in _RESERVED_PARAMS:
             # One value each: keeping the first of two would let a free-form
@@ -693,6 +701,7 @@ class ODBCDatabase(SQLDatabase):
             str(self._getinfo(_SQL_IDENTIFIER_QUOTE_CHAR) or '"').strip() or '"'
         )
         self._catalog_separator = str(self._getinfo(_SQL_CATALOG_NAME_SEPARATOR) or ".")
+        self._catalog_at_end = self._getinfo(_SQL_CATALOG_LOCATION) == _SQL_CL_END
         self._dialect = settings["dialect"] or _dialect_for(self._dbms_name)
         if not settings["dialect"] and (
             self._dialect == _DEFAULT_DIALECT
@@ -719,6 +728,8 @@ class ODBCDatabase(SQLDatabase):
         self._has_schemas = not (isinstance(schema_usage, int) and schema_usage == 0)
         # Display schemas seen standing in for a NULL TABLE_SCHEM.
         self._standin_schemas: set[str] = set()
+        # (when listed, rows) from the last SQLTables call; see _tables_listing.
+        self._tables_cache: tuple[float, list[Any]] | None = None
         self._schema_filter = (
             {name.strip().casefold() for name in schemas if name.strip()} or None
             if schemas
@@ -880,19 +891,30 @@ class ODBCDatabase(SQLDatabase):
     def qualify(self, schema: Optional[str], table: str) -> str:
         """Quote with the driver's own identifier quote character.
 
-        Where the engine allows a catalog prefix in DML (``SQL_CATALOG_USAGE``),
-        the covered catalog is prepended: ``catalog.schema.table``. A bare
-        ``schema.table`` would resolve against the session's default catalog, so
-        a connection to any other catalog would profile the wrong tables.
+        Where the engine allows a catalog in DML (``SQL_CATALOG_USAGE``), the
+        covered catalog is added, whether or not the table has a schema: a bare
+        name would resolve against the session's current catalog, so a
+        connection to any other catalog would profile the wrong tables. How it
+        is added is the driver's: ``SQL_CATALOG_NAME_SEPARATOR`` and
+        ``SQL_CATALOG_LOCATION`` give ``catalog.schema.table`` on most engines,
+        ``catalog:schema.table`` on Informix and ``schema.table@catalog`` where
+        the catalog is an Oracle database link.
         """
         if not schema or self._is_standin(schema):
             # No schema: the catalog name shown in its place is not one.
             parts = [table]
         else:
             parts = [schema, table]
-        if self._catalog_in_names and schema:
-            parts.insert(0, self._catalog)
-        return ".".join(self._quote_name(part) for part in parts)
+        name = ".".join(self._quote_name(part) for part in parts)
+        return self._with_catalog(name) if self._catalog_in_names else name
+
+    def _with_catalog(self, name: str) -> str:
+        """*name* (quoted) qualified by the covered catalog, as the driver says."""
+        catalog = self._quote_name(self._catalog)
+        separator = self._catalog_separator
+        if self._catalog_at_end:
+            return f"{name}{separator}{catalog}"
+        return f"{catalog}{separator}{name}"
 
     def _is_standin(self, schema: str) -> bool:
         """Whether *schema* is the catalog's name shown for a table with none."""
@@ -1041,8 +1063,30 @@ class ODBCDatabase(SQLDatabase):
             finally:
                 cursor.close()
 
+    def _tables_listing(self, *, refresh: bool = False) -> list[Any]:
+        """The covered catalog's ``SQLTables`` rows, reused within one pass.
+
+        Ingestion reads tables, columns, views and keys in turn, and each needs
+        the table list: one ``SQLTables`` call serves them all. ``refresh``
+        (what :meth:`get_tables` and :meth:`get_schemas` ask for) starts a new
+        pass; a listing older than ``_TABLES_LISTING_TTL_S`` is read again
+        anyway, so a long-lived connection never answers from an old one.
+        """
+        with self._lock:
+            cached = self._tables_cache
+            now = time.monotonic()
+            if (
+                not refresh
+                and cached is not None
+                and now - cached[0] < _TABLES_LISTING_TTL_S
+            ):
+                return cached[1]
+            rows = self._catalog_rows("tables", **self._catalog_args())
+            self._tables_cache = (now, rows)
+            return rows
+
     def _table_rows(
-        self, *, allowlisted: bool = True
+        self, *, allowlisted: bool = True, refresh: bool = False
     ) -> list[tuple[str, str, str, str | None]]:
         """(schema, table, type, physical schema) for every table and view.
 
@@ -1052,10 +1096,11 @@ class ODBCDatabase(SQLDatabase):
         the driver; the stand-in name never is.
 
         With ``allowlisted=False`` the ``schemas`` allowlist is not applied, which
-        is how :meth:`get_schemas` lists what could be chosen.
+        is how :meth:`get_schemas` lists what could be chosen. ``refresh`` reads
+        ``SQLTables`` again rather than reuse this pass's listing.
         """
         rows = []
-        for row in self._catalog_rows("tables", **self._catalog_args()):
+        for row in self._tables_listing(refresh=refresh):
             catalog, schema, name, raw_type = row[0], row[1], row[2], row[3]
             if not self._in_scope(catalog):
                 continue
@@ -1103,7 +1148,10 @@ class ODBCDatabase(SQLDatabase):
                     + ", ".join(sorted(known, key=str.casefold))
                 )
         return sorted(
-            {schema for schema, _, _, _ in self._table_rows(allowlisted=False)},
+            {
+                schema
+                for schema, _, _, _ in self._table_rows(allowlisted=False, refresh=True)
+            },
             key=str.casefold,
         )
 
@@ -1111,7 +1159,7 @@ class ODBCDatabase(SQLDatabase):
         """Tables and views from ``SQLTables``."""
         rows = [
             (schema, name, self._table_type(raw))
-            for schema, name, raw, _ in self._table_rows()
+            for schema, name, raw, _ in self._table_rows(refresh=True)
         ]
         return pd.DataFrame(rows, columns=_TABLE_COLUMNS)
 
@@ -1180,7 +1228,7 @@ class ODBCDatabase(SQLDatabase):
         if self._catalog_in_names:
             queries.append(
                 "SELECT table_schema, table_name, view_definition FROM "
-                f"{self._quote_name(self._catalog)}.information_schema.views"
+                + self._with_catalog("information_schema.views")
             )
         queries.append(
             "SELECT table_schema, table_name, view_definition, table_catalog "

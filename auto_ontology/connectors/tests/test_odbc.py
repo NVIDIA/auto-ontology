@@ -500,7 +500,8 @@ def test_qualify_uses_the_drivers_quote_character(fake: SimpleNamespace) -> None
     db = ODBCDatabase(URL)
     # The covered catalog is prepended where the driver allows it in DML.
     assert db.qualify("demo", "Artist") == '"Demo"."demo"."Artist"'
-    assert db.qualify(None, 'we"ird') == '"we""ird"'
+    # With no schema the catalog is still named (SQL_CATALOG_USAGE allows it).
+    assert db.qualify(None, 'we"ird') == '"Demo"."we""ird"'
 
 
 def test_close_closes_the_connection(fake: SimpleNamespace) -> None:
@@ -1186,7 +1187,8 @@ def test_qualify_on_a_schemaless_engine_works_before_any_scan(
 ) -> None:
     db = ODBCDatabase("odbc://u@/?dsn=MySQL")
     assert db.qualify("shop", "Orders") == '"shop"."Orders"'
-    assert db.qualify(None, "Orders") == '"Orders"'
+    # MySQL names a table database.table: the catalog, even with no schema.
+    assert db.qualify(None, "Orders") == '"shop"."Orders"'
 
 
 # ----------------------------------------------------------------------
@@ -1275,7 +1277,7 @@ def test_a_lost_connection_during_view_text_is_raised(
 
 
 @pytest.mark.parametrize("selector", ["dsn=Prod", "filedsn={dir}/prod.dsn"])
-@pytest.mark.parametrize("name", ["Server", "Host", "Address", "PORT", "UID", "X"])
+@pytest.mark.parametrize("name", ["Server", "Host", "Address", "PORT", "X"])
 def test_a_dsn_connection_refuses_overriding_attributes(
     fake: SimpleNamespace,
     monkeypatch: MonkeyPatch,
@@ -1551,3 +1553,136 @@ def test_saving_an_unknown_dialect_is_refused() -> None:
 
     with pytest.raises(ValueError, match="ODBC dialect"):
         _validate_required_fields({"type": "odbc", "dsn": "d", "dialect": "postgresql"})
+
+
+# ----------------------------------------------------------------------
+# Qualified names follow SQL_CATALOG_NAME_SEPARATOR and SQL_CATALOG_LOCATION
+# ----------------------------------------------------------------------
+
+
+def test_informix_names_put_a_colon_after_the_database(fake: SimpleNamespace) -> None:
+    fake.conn.info[41] = ":"  # SQL_CATALOG_NAME_SEPARATOR
+    fake.conn.info[114] = 1  # SQL_CATALOG_LOCATION: start
+    db = ODBCDatabase(URL)
+    assert db.qualify("informix", "customer") == '"Demo":"informix"."customer"'
+
+
+def test_a_catalog_at_the_end_follows_the_name(fake: SimpleNamespace) -> None:
+    fake.conn.info[41] = "@"
+    fake.conn.info[114] = 2  # SQL_CL_END, as for an Oracle database link
+    db = ODBCDatabase(URL)
+    assert db.qualify("scott", "emp") == '"scott"."emp"@"Demo"'
+
+
+def test_a_table_without_a_schema_still_names_its_catalog(
+    fake: SimpleNamespace,
+) -> None:
+    db = ODBCDatabase(URL)
+    assert db.qualify("", "T") == '"Demo"."T"'
+    assert db.qualify(None, "T") == '"Demo"."T"'
+
+
+def test_the_view_text_lookup_uses_the_catalog_separator(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    fake.conn.info[41] = ":"
+    ODBCDatabase(URL).get_views()
+    issued = [sql for sql, _, _ in fake.conn.executed]
+    assert any('"Demo":information_schema.views' in sql for sql in issued)
+
+
+# ----------------------------------------------------------------------
+# The user name is given once, in the userinfo or the form's user field
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["UID", "uid", "User", "USER"])
+def test_a_user_name_attribute_is_refused_in_the_form(name: str) -> None:
+    with pytest.raises(ValueError, match="'user'"):
+        build_connection_string(
+            {"type": "odbc", "dsn": "d", "user": "u", "attributes": f"{name}=other"}
+        )
+
+
+@pytest.mark.parametrize("name", ["UID", "User"])
+def test_a_user_name_in_the_url_query_is_refused(
+    fake: SimpleNamespace, name: str
+) -> None:
+    with pytest.raises(ValueError, match="userinfo"):
+        ODBCDatabase(f"odbc://u@/?dsn=d&{name}=other")
+    assert fake.seen is None
+
+
+def test_connector_settings_may_come_from_the_attributes_field() -> None:
+    # Not driver attributes: they never reach the driver, so no DSN allow-list.
+    url = build_connection_string(
+        {
+            "type": "odbc",
+            "dsn": "d",
+            "attributes": "login_timeout=5\nreadonly=true\nautocommit=false",
+        }
+    )
+    settings = _parse_connection_string(url)
+    assert (
+        settings["login_timeout"],
+        settings["readonly"],
+        settings["autocommit"],
+    ) == (
+        5,
+        True,
+        False,
+    )
+    assert settings["attributes"] == []
+
+
+# ----------------------------------------------------------------------
+# One SQLTables call per introspection pass
+# ----------------------------------------------------------------------
+
+
+def _listings(fake: SimpleNamespace) -> int:
+    """SQLTables calls for the covered catalog (not the catalog-list probe)."""
+    return sum(
+        1
+        for name, kwargs in fake.conn.catalog_calls
+        if name == "tables" and kwargs.get("catalog") != "%"
+    )
+
+
+def test_an_ingestion_pass_lists_tables_once(fake: SimpleNamespace) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL)
+    # The order catalog/extract.py reads a source in.
+    db.get_tables()
+    db.get_columns()
+    db.get_views()
+    db.get_pks()
+    db.get_fks()
+    assert _listings(fake) == 1
+
+
+def test_get_tables_starts_a_new_pass(fake: SimpleNamespace) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL)
+    assert "Added" not in set(db.get_tables().table_name)
+    fake.conn.catalog["tables"].append(("Demo", "demo", "Added", "TABLE", None))
+    assert "Added" in set(db.get_tables().table_name)
+    assert _listings(fake) == 2
+
+
+def test_an_old_listing_is_read_again(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    _populate(fake.conn)
+    clock = [1000.0]
+    monkeypatch.setattr(
+        "auto_ontology.connectors.odbc.time.monotonic", lambda: clock[0]
+    )
+    db = ODBCDatabase(URL)
+    db.get_tables()
+    db.get_columns()
+    assert _listings(fake) == 1
+    clock[0] += 61  # past _TABLES_LISTING_TTL_S
+    db.get_columns()
+    assert _listings(fake) == 2

@@ -280,10 +280,15 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 Each parameter above may appear only once. In the connection form, the
 "Attributes" field cannot set `dsn`, `filedsn`, `driver`, `catalog`, `dialect` or
 `metadata_database`: those have their own fields, and a second value would change
-what the connection is routed by.
+what the connection is routed by. It can set `login_timeout`, `readonly`,
+`autocommit` and `decimal_mode`, which have no field of their own. They are the
+connector's settings, not ODBC attributes: they never reach the driver, so they
+cannot override a DSN and `ODBC_DSN_ATTRIBUTES` does not apply to them.
 
-The password goes in the URL's userinfo, never in the query string: only the
-userinfo is redacted from logs, so `PWD=` and `Password=` parameters are refused.
+The user name and password go in the URL's userinfo, never in the query string.
+Only the userinfo is redacted from logs, so `PWD=` and `Password=` parameters are
+refused; `UID=` and `User=` are refused too, since a second user name next to the
+userinfo's would leave the driver to pick one.
 Attribute names are checked too:
 
 - A name holds letters, digits, `_`, `.`, `-` and inner spaces only. A `;`, `=`
