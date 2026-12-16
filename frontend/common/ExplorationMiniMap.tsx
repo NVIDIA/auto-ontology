@@ -9,14 +9,22 @@ import { Icon, IconName } from '@/common/icons';
 const WIDTH = 220;
 const HEIGHT = 172;
 const CENTER = { x: WIDTH / 2, y: HEIGHT / 2 };
-/** The most neighbours drawn: past this the map would only be clutter at this size. */
-const MAX_NEIGHBOURS = 6;
-const RADIUS_X = 78;
-const RADIUS_Y = 48;
+/** The most neighbours drawn: a busy Term fills the frame, as it does in Exploration. */
+const MAX_NEIGHBOURS = 28;
 const MAX_LABEL = 14;
 
 const label = (name: string) =>
 	name.length > MAX_LABEL ? `${name.slice(0, MAX_LABEL - 1)}…` : name;
+
+/** A repeatable 0..1 sequence for a Term, so its map looks the same on every visit. */
+const seeded = (seed: string) => {
+	let state = 0;
+	for (const char of seed) state = (state * 31 + char.charCodeAt(0)) >>> 0;
+	return () => {
+		state = (state * 1664525 + 1013904223) >>> 0;
+		return state / 2 ** 32;
+	};
+};
 
 type Neighbour = { id: string; name: string };
 
@@ -35,12 +43,17 @@ export const ExplorationMiniMap = ({
 	related: Neighbour[];
 }) => {
 	const href = `/exploration?semanticId=${encodeURIComponent(termId)}`;
+	const random = seeded(termId);
 	const neighbours = related.slice(0, MAX_NEIGHBOURS).map((term, index, all) => {
-		const angle = (index / all.length) * 2 * Math.PI - Math.PI / 2;
+		// Spread round the Term at uneven distances and sizes, the nearer ones larger; some
+		// land past the frame's edge, which crops them, as the zoomed-in graph does.
+		const angle = (index / all.length) * 2 * Math.PI + random() * 0.6;
+		const distance = 34 + random() * 100;
 		return {
 			...term,
-			x: CENTER.x + RADIUS_X * Math.cos(angle),
-			y: CENTER.y + RADIUS_Y * Math.sin(angle),
+			x: CENTER.x + Math.cos(angle) * distance * 1.3,
+			y: CENTER.y + Math.sin(angle) * distance,
+			r: 5 + random() * 9,
 		};
 	});
 	return (
@@ -58,7 +71,7 @@ export const ExplorationMiniMap = ({
 			<Link
 				href={href}
 				aria-label={`Open ${termName} in Exploration`}
-				className="block h-[172px] bg-surface-system"
+				className="block h-[172px] overflow-hidden bg-surface-system"
 			>
 				<svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="h-full w-full" aria-hidden>
 					{neighbours.map((node) => (
@@ -68,14 +81,14 @@ export const ExplorationMiniMap = ({
 							y1={CENTER.y}
 							x2={node.x}
 							y2={node.y}
-							className="stroke-obj-term/50"
-							strokeWidth={1}
+							className="stroke-obj-term/60"
+							strokeWidth={1.25}
 						/>
 					))}
 					{neighbours.map((node) => (
-						<TermNode key={node.id} x={node.x} y={node.y} r={11} name={node.name} />
+						<TermNode key={node.id} x={node.x} y={node.y} r={node.r} name={node.name} />
 					))}
-					<TermNode x={CENTER.x} y={CENTER.y} r={16} name={termName} active />
+					<TermNode x={CENTER.x} y={CENTER.y} r={18} name={termName} active />
 				</svg>
 			</Link>
 		</div>
@@ -108,13 +121,20 @@ const TermNode = ({
 		<foreignObject x={x - r / 2} y={y - r / 2} width={r} height={r}>
 			<Icon name={IconName.Terms} className="h-full w-full text-obj-term" aria-hidden />
 		</foreignObject>
-		<text
-			x={x}
-			y={y + r + 9}
-			textAnchor="middle"
-			className={`text-[7px] ${active ? 'fill-heading font-semibold' : 'fill-secondary'}`}
-		>
-			{label(name)}
-		</text>
+		{active ? (
+			<text
+				x={x}
+				y={y + r + 9}
+				textAnchor="middle"
+				className="fill-heading text-[7px] font-semibold"
+			>
+				{label(name)}
+			</text>
+		) : (
+			// Too small to read, so a name shows as three dots, as Exploration draws it.
+			[-3, 0, 3].map((dx) => (
+				<circle key={dx} cx={x + dx} cy={y + r + 4} r={0.8} className="fill-secondary" />
+			))
+		)}
 	</g>
 );
