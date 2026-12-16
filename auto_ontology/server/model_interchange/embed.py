@@ -319,6 +319,61 @@ def _clear_embedding_repair_pending(attribute_ids: set[str]) -> None:
         )
 
 
+def _outstanding_repairs(attribute_ids: set[str]) -> set[str]:
+    """The ids whose repair marker is still set in the store.
+
+    Whether repair is still owed is the marker, not what the embedder
+    returned: a fully embedded repair whose anchor is still stale keeps
+    its marker, and only reading it back reports that honestly.
+    """
+    if not attribute_ids:
+        return set()
+    from sqlalchemy import select
+
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal import session
+    from auto_ontology.dal.session import store
+
+    ids = sorted(attribute_ids)
+    batch_size = max(1, session.IN_QUERY_BATCH)
+    outstanding: set[str] = set()
+    for start in range(0, len(ids), batch_size):
+        outstanding.update(
+            row["id"]
+            for row in store().query_read(
+                select(s.column_attribute.c.id).where(
+                    s.column_attribute.c.id.in_(ids[start : start + batch_size]),
+                    s.column_attribute.c.embedding_repair_pending.is_(True),
+                )
+            )
+        )
+    return outstanding
+
+
+def _replace_placements(
+    vdb: Any, embedded_rows: list[dict[str, Any]], attribute_ids: set[str]
+) -> set[tuple[str, str]]:
+    """Write replacement placements, then prune the ones they supersede.
+
+    Write first: deleting by id before writing left an interrupted repair
+    with no placements at all. Written by placement, the new rows upsert
+    beside the old, the dedupe keeps one row per written placement, and
+    placements the id has left are removed last. An interruption leaves
+    old and new side by side with the marker still set, and the next
+    replacing import repeats this safely.
+    """
+    records = to_vdb_records(embedded_rows)
+    if not records:
+        return set()
+    written = {_placement(record) for batch in records for record in batch}
+    vdb.run(records, by_placement=True)
+    vdb.delete_placements(sorted(written), keep_placement_rows=True)
+    stale = vdb.stored_placements(sorted(attribute_ids)) - written
+    if stale:
+        vdb.delete_placements(sorted(stale))
+    return written
+
+
 def embeddings_configured() -> bool:
     """Whether an embed key is set, without which the flush writes nothing."""
     return bool(resolve("EMBED", "API_KEY"))
@@ -403,9 +458,11 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
         # keeps its old vectors and its marker, as does every repair when
         # the endpoint refuses the batch.
         try:
-            embedded = embed_rows(
-                buffer.repair_rows, get_embed_params(), what="pending repair"
-            )
+            params = get_embed_params()
+            # Stamped like a backfill row: an unstamped repair counts as
+            # current and would hide a later model switch.
+            stamp_embed_model(buffer.repair_rows, params)
+            embedded = embed_rows(buffer.repair_rows, params, what="pending repair")
             records = to_vdb_records(embedded)
             written_placements = {
                 _placement(record) for batch in records for record in batch
@@ -421,25 +478,13 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
                 if placements and placements <= written_placements
             }
             rows_to_write = [row for row in embedded if _placement(row)[0] in complete]
+            written: set[tuple[str, str]] = set()
             if complete:
-                semantic_vdb = get_semantic_vdb()
-                for live_id in sorted(complete):
-                    semantic_vdb.delete_by_id(live_id)
-                write_embedded_rows(semantic_vdb, rows_to_write)
-                _clear_embedding_repair_pending(complete)
-            result["backfilled"] += len(
-                {
-                    placement
-                    for placement in written_placements
-                    if placement[0] in complete
-                }
-            )
-            if complete != buffer.repair_semantic_ids:
-                result["backfill_failed"] = True
-                logger.warning(
-                    "Some pending embedding repairs did not embed every "
-                    "placement; a later import retries them"
+                written = _replace_placements(
+                    get_semantic_vdb(), rows_to_write, complete
                 )
+                _clear_embedding_repair_pending(complete)
+            result["backfilled"] += len(written)
         except Exception:  # noqa: BLE001 -- the import itself already succeeded
             result["backfill_failed"] = True
             logger.warning(
@@ -471,6 +516,28 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
                 "Embedding matched rows with no vector failed; a later import "
                 "retries them",
                 exc_info=True,
+            )
+
+    # Repair still owed is read from the marker after the flush, never
+    # inferred from what embedded: a fully embedded repair whose anchor
+    # is still stale, a partly embedded one, and a pending id this import
+    # itself changed all keep their marker, and all must report.
+    queued_repairs = buffer.repair_semantic_ids | buffer.replaced_semantic_ids
+    if queued_repairs:
+        try:
+            owed = _outstanding_repairs(queued_repairs)
+        except Exception:  # noqa: BLE001 -- report owed rather than guess
+            owed = queued_repairs
+            logger.warning(
+                "Could not read pending embedding repair markers",
+                exc_info=True,
+            )
+        if owed:
+            result["backfill_failed"] = True
+            logger.warning(
+                "Pending embedding repairs still owed for %d attribute(s); "
+                "a later import retries them",
+                len(owed),
             )
 
     return result

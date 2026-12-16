@@ -228,6 +228,14 @@ def _document(world: World):
     )
 
 
+def _export_database(world: World, database_id: str) -> AutoOntologyModelDocument:
+    return mi.assemble_export_document(
+        mi.fetch_export_rows([database_id]),
+        dialect_by_db_name={f"{world.prefix}-other": "postgres"},
+        sql_column_resolver=lambda sql, database_name: [],
+    )
+
+
 @pytest.mark.parametrize(
     ("condition_column", "should_publish"),
     [("customer_id", True), ("missing_customer_id", False)],
@@ -2848,14 +2856,7 @@ def test_anchor_retry_does_not_take_a_key_the_import_creates(world: World) -> No
         .where(s.catalog_table.c.id == other_table)
     )[0]["database_id"]
 
-    def other_document():
-        return mi.assemble_export_document(
-            mi.fetch_export_rows([other_db]),
-            dialect_by_db_name={f"{world.prefix}-other": "postgres"},
-            sql_column_resolver=lambda sql, database_name: [],
-        )
-
-    survivor = other_document()
+    survivor = _export_database(world, other_db)
     term = next(t for t in survivor.semantic_layer.terms if t.id == world.term)
     term.columns_attributes[:] = [
         d for d in term.columns_attributes if d.id != world.attribute
@@ -2907,7 +2908,7 @@ def test_anchor_retry_does_not_take_a_key_the_import_creates(world: World) -> No
     assert marker == [{"embedding_repair_pending": True}]
 
     # Once the document no longer needs the key, the retry settles.
-    settled_document = other_document()
+    settled_document = _export_database(world, other_db)
     for settled_term in settled_document.semantic_layer.terms:
         settled_term.columns_attributes[:] = [
             d
@@ -2929,6 +2930,263 @@ def test_anchor_retry_does_not_take_a_key_the_import_creates(world: World) -> No
         )
     )
     assert marker == [{"embedding_repair_pending": False}]
+
+
+def _pending_declared_collision(world: World) -> tuple[str, str, str, str, dict]:
+    """Pending X anchored in the first database, linked only to the second,
+    where a replacement attribute occupies X's destination merge key.
+
+    Returns (other_db, other_table, other_column, replacement_id, stored).
+    """
+    other_table, other_column = _other_database_column(world)
+    _link(s.table__term, table_id=other_table, term_id=world.term)
+    _link(
+        s.column__has_attribute,
+        column_id=other_column,
+        attribute_id=world.attribute,
+    )
+    stored = store().query_read(
+        select(
+            s.column_attribute.c.name,
+            s.column_attribute.c.term_name,
+            s.column_attribute.c.source,
+        ).where(s.column_attribute.c.id == world.attribute)
+    )[0]
+    collision = _add(
+        s.column_attribute,
+        name=stored["name"],
+        term_name=stored["term_name"],
+        source=stored["source"],
+        source_column="order_id",
+        table_id=other_table,
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    document.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+    mi.apply_import_model(document, replace=True)
+    assert _attribute_columns(world.attribute) == {other_column}
+
+    store().query_write(
+        s.column_attribute.delete().where(s.column_attribute.c.id == collision)
+    )
+    other_db = store().query_read(
+        select(s.catalog_schema.c.database_id)
+        .select_from(
+            s.catalog_table.join(
+                s.catalog_schema,
+                s.catalog_schema.c.id == s.catalog_table.c.schema_id,
+            )
+        )
+        .where(s.catalog_table.c.id == other_table)
+    )[0]["database_id"]
+
+    survivor = _export_database(world, other_db)
+    term = next(t for t in survivor.semantic_layer.terms if t.id == world.term)
+    term.columns_attributes[:] = [
+        d for d in term.columns_attributes if d.id != world.attribute
+    ]
+    survivor.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in survivor.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+    term.columns_attributes.append(
+        ModelColumnAttribute(
+            id=f"{world.prefix}-replacement-attribute",
+            name=stored["name"],
+            description="the replacement",
+            column_id=other_column,
+        )
+    )
+    mi.apply_import_model(survivor, replace=True)
+    created = store().query_read(
+        select(s.column_attribute.c.id).where(
+            s.column_attribute.c.imported_id == f"{world.prefix}-replacement-attribute"
+        )
+    )
+    assert len(created) == 1
+    return other_db, other_table, other_column, created[0]["id"], stored
+
+
+def test_a_declared_pending_anchor_waits_for_an_occupied_key(world: World) -> None:
+    """Reimporting the surviving database's unchanged export, which declares
+    both the pending attribute and the attribute occupying its destination
+    merge key, must not abort on the unique constraint: the document's other
+    updates apply, the anchor stays stale with its marker and a conflict,
+    and the move settles once the occupying declaration is removed."""
+    other_db, other_table, other_column, created_id, stored = (
+        _pending_declared_collision(world)
+    )
+    del other_column, stored
+
+    # The unchanged export declares both attributes; only X's description
+    # is edited, and that edit must still land.
+    declared = _export_database(world, other_db)
+    declared_ids = {
+        d.id for t in declared.semantic_layer.terms for d in t.columns_attributes
+    }
+    assert world.attribute in declared_ids
+    assert created_id in declared_ids
+    for t in declared.semantic_layer.terms:
+        for d in t.columns_attributes:
+            if d.id == world.attribute:
+                d.description = "edited while pending"
+    summary = mi.apply_import_model(declared, replace=True)
+
+    assert _attribute_row(world.attribute)["description"] == "edited while pending"
+    pending = store().query_read(
+        select(
+            s.column_attribute.c.source_column,
+            s.column_attribute.c.table_id,
+            s.column_attribute.c.embedding_repair_pending,
+        ).where(s.column_attribute.c.id == world.attribute)
+    )
+    assert pending == [
+        {
+            "source_column": "id",
+            "table_id": world.orders,
+            "embedding_repair_pending": True,
+        }
+    ]
+    reported = {(c["entity"], c["field"], c["reason"]) for c in summary["conflicts"]}
+    assert ("column_attribute", "source_column", "merge key in use") in reported
+
+    # Removing the occupying declaration frees the key in the same import.
+    freed = _export_database(world, other_db)
+    for t in freed.semantic_layer.terms:
+        t.columns_attributes[:] = [
+            d for d in t.columns_attributes if d.id != created_id
+        ]
+    mi.apply_import_model(freed, replace=True)
+    settled = store().query_read(
+        select(
+            s.column_attribute.c.source_column,
+            s.column_attribute.c.table_id,
+        ).where(s.column_attribute.c.id == world.attribute)
+    )
+    assert settled == [{"source_column": "order_id", "table_id": other_table}]
+
+
+def test_a_fresh_anchor_move_onto_a_taken_key_is_rejected(world: World) -> None:
+    """Deferral is only for an existing handoff. Moving a settled, unmarked
+    attribute onto a taken merge key keeps the old behaviour: the import
+    is rejected whole and nothing is written."""
+    from sqlalchemy.exc import IntegrityError
+
+    other_table, other_column = _other_database_column(world)
+    _link(s.table__term, table_id=other_table, term_id=world.term)
+    stored = store().query_read(
+        select(
+            s.column_attribute.c.name,
+            s.column_attribute.c.term_name,
+            s.column_attribute.c.source,
+        ).where(s.column_attribute.c.id == world.attribute)
+    )[0]
+    occupant = _add(
+        s.column_attribute,
+        name=stored["name"],
+        term_name=stored["term_name"],
+        source=stored["source"],
+        source_column="order_id",
+        table_id=other_table,
+    )
+    _link(s.column__has_attribute, column_id=other_column, attribute_id=occupant)
+    _link(s.column_attribute__term, attribute_id=occupant, term_id=world.term)
+    other_db = store().query_read(
+        select(s.catalog_schema.c.database_id)
+        .select_from(
+            s.catalog_table.join(
+                s.catalog_schema,
+                s.catalog_schema.c.id == s.catalog_table.c.schema_id,
+            )
+        )
+        .where(s.catalog_table.c.id == other_table)
+    )[0]["database_id"]
+    document = mi.assemble_export_document(
+        mi.fetch_export_rows([world.database, other_db]),
+        dialect_by_db_name={
+            world.prefix: "postgres",
+            f"{world.prefix}-other": "postgres",
+        },
+        sql_column_resolver=lambda sql, database_name: [],
+    )
+    for term in document.semantic_layer.terms:
+        for declaration in term.columns_attributes:
+            if declaration.id == world.attribute:
+                declaration.column_id = other_column
+
+    with pytest.raises(IntegrityError):
+        mi.apply_import_model(document, replace=True)
+
+    assert _attribute_columns(world.attribute) == {world.order_id}
+    anchor = store().query_read(
+        select(
+            s.column_attribute.c.source_column,
+            s.column_attribute.c.table_id,
+            s.column_attribute.c.embedding_repair_pending,
+        ).where(s.column_attribute.c.id == world.attribute)
+    )
+    assert anchor == [
+        {
+            "source_column": "id",
+            "table_id": world.orders,
+            "embedding_repair_pending": False,
+        }
+    ]
+
+
+def test_a_rename_taken_at_the_old_anchor_waits_with_the_move(
+    world: World,
+) -> None:
+    """A deferred move plus a rename whose new key is taken at the old
+    anchor: the rename waits too, reported as a conflict, instead of
+    aborting the import on the intermediate key."""
+    other_db, other_table, other_column, _created_id, stored = (
+        _pending_declared_collision(world)
+    )
+    # The renamed key is taken at the destination as well as the old anchor.
+    destination = _add(
+        s.column_attribute,
+        name=f"{world.prefix}-renamed-id",
+        term_name=stored["term_name"],
+        source=stored["source"],
+        source_column="order_id",
+        table_id=other_table,
+    )
+    _link(s.column__has_attribute, column_id=other_column, attribute_id=destination)
+    _link(s.column_attribute__term, attribute_id=destination, term_id=world.term)
+    blocker = _add(
+        s.column_attribute,
+        name=f"{world.prefix}-renamed-id",
+        term_name=stored["term_name"],
+        source=stored["source"],
+        source_column="id",
+        table_id=world.orders,
+    )
+    _link(s.column__has_attribute, column_id=world.order_id, attribute_id=blocker)
+    declared = _export_database(world, other_db)
+    for term in declared.semantic_layer.terms:
+        for declaration in term.columns_attributes:
+            if declaration.id == world.attribute:
+                declaration.name = f"{world.prefix}-renamed-id"
+
+    summary = mi.apply_import_model(declared, replace=True)
+
+    assert _attribute_row(world.attribute)["name"] == stored["name"]
+    reported = {(c["entity"], c["field"], c["reason"]) for c in summary["conflicts"]}
+    assert ("column_attribute", "name", "merge key in use") in reported
+    assert ("column_attribute", "source_column", "merge key in use") in reported
+    pending = store().query_read(
+        select(s.column_attribute.c.embedding_repair_pending).where(
+            s.column_attribute.c.id == world.attribute
+        )
+    )
+    assert pending == [{"embedding_repair_pending": True}]
 
 
 def test_a_shared_terms_vector_is_rebuilt_in_every_database(world: World) -> None:

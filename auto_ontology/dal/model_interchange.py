@@ -1509,6 +1509,8 @@ def apply_import_model(
             conflicts=conflicts,
             renamed_terms=renamed_terms,
         )
+        deferred_anchors: dict[str, str] = {}
+        preferred_columns: dict[str, list[str]] = {}
         _import_column_attributes(
             document,
             id_map,
@@ -1520,6 +1522,8 @@ def apply_import_model(
             updated=updated,
             conflicts=conflicts,
             renamed_terms=renamed_terms,
+            deferred_anchors=deferred_anchors,
+            preferred_columns=preferred_columns,
         )
         _import_semantic_fks(
             document,
@@ -1533,14 +1537,7 @@ def apply_import_model(
             # by now -- created attributes, matched anchors, Term renames
             # -- so a pending anchor retry settles against the keys the
             # document actually leaves behind, never ahead of them.
-            _settle_pending_anchors(
-                {
-                    id_map[attr.id]
-                    for term in document.semantic_layer.terms
-                    for attr in term.columns_attributes
-                    if attr.id in id_map
-                }
-            )
+            _settle_anchors(preferred_columns, deferred_anchors, conflicts)
         # Created SqlAttributes embed the name each Term kept, which differs
         # from the document's when a rename was rejected.
         stored_names = {
@@ -2242,7 +2239,7 @@ def _delete_scoped_semantics_not_in_payload(
     is marked ``embedding_repair_pending`` in this transaction so its
     vectors follow the links it has left. Settling the handoff is not
     this function's job: the anchor transfer runs in
-    :func:`_settle_pending_anchors` after the document's own writes, so
+    :func:`_settle_anchors` after the document's own writes, so
     a retry can never take a merge key the document is about to create,
     and queueing the repair runs in :func:`_queue_pending_repairs`, the
     one place that queues pending attributes. The marker means the
@@ -2282,21 +2279,58 @@ def _delete_scoped_semantics_not_in_payload(
     mark_column_reviews_of_attributes(lost_in_scope_owner)
 
 
-def _settle_pending_anchors(declared_live_ids: set[str]) -> None:
-    """Move every pending attribute's stale anchor onto a surviving owner.
+def _merge_key_taken(
+    attribute_id: str,
+    name: str | None,
+    term_name: str | None,
+    source: str | None,
+    source_column: str | None,
+    table_id: str | None,
+) -> bool:
+    """Whether another attribute already holds this merge key."""
+    return bool(
+        store().query_read(
+            select(s.column_attribute.c.id).where(
+                s.column_attribute.c.id != attribute_id,
+                s.column_attribute.c.name == name,
+                s.column_attribute.c.term_name == term_name,
+                s.column_attribute.c.source == source,
+                s.column_attribute.c.source_column == source_column,
+                s.column_attribute.c.table_id == table_id,
+            )
+        )
+    )
 
-    Runs after the document's writes, against the transaction's final
-    merge keys: a retry examined against stored rows alone could take
-    the key a new attribute in the same document needs, and the import
-    would roll back on the unique constraint every time it is repeated.
-    The document's writes win; a retry whose destination is occupied
-    keeps its stale anchor and its marker, and a later replacing import
-    reattempts once the collision clears. Candidates are settled one at
-    a time in this transaction, so retries also resolve against each
-    other's moves, and the stored row is re-read here so a Term rename
-    in this import is already reflected in the merge key. A declared
-    attribute is excluded: its anchor follows the document in
-    ``_update_matched_attributes``.
+
+def _settle_anchors(
+    preferred_columns: dict[str, list[str]],
+    deferred: dict[str, str],
+    conflicts: list[dict[str, Any]] | None,
+) -> None:
+    """Move stale anchors onto a surviving owner, collision-aware.
+
+    The one place a refused or retried anchor move is written. Runs after
+    the document's writes, against the transaction's final merge keys: a
+    retry examined against stored rows alone could take the key a new
+    attribute in the same document needs, and the import would roll back
+    on the unique constraint every time it is repeated. Candidates are
+    owned attributes whose anchor is stale and that are either pending
+    repair or had their document move deferred by
+    ``_update_matched_attributes`` because the destination key was taken
+    when the matched writer ran; deferred moves go first, since the
+    document wins over a stale retry, and a destination another matched
+    row vacated later in the same import settles here with no conflict.
+    Owners are re-read now, so they are exactly the links the import
+    keeps, with the document's declared live columns first. A move whose
+    every destination is occupied keeps the stale anchor, gains or keeps
+    the repair marker so a later replacing import reattempts, and a
+    deferred document move is reported as a conflict. Candidates are
+    settled one at a time in this transaction, so retries also resolve
+    against each other's moves, and the stored row is re-read here so a
+    Term rename in this import is already reflected in the merge key.
+    Two pending attributes swapping keys cannot settle row by row
+    without a temporary key; both keep their marker and conflict until
+    one key frees up.
     """
     owned = exists(
         select(1).where(
@@ -2317,7 +2351,7 @@ def _settle_pending_anchors(declared_live_ids: set[str]) -> None:
             s.catalog_column.c.table_id == s.column_attribute.c.table_id,
         )
     )
-    candidates = [
+    pending = [
         row["id"]
         for row in store().query_read(
             select(s.column_attribute.c.id)
@@ -2325,10 +2359,12 @@ def _settle_pending_anchors(declared_live_ids: set[str]) -> None:
                 s.column_attribute.c.embedding_repair_pending.is_(True),
                 owned,
                 ~anchor_settled,
-                ~_id_in(s.column_attribute.c.id, declared_live_ids),
             )
             .order_by(s.column_attribute.c.id)
         )
+    ]
+    candidates = sorted(deferred, key=lambda live_id: live_id) + [
+        live_id for live_id in pending if live_id not in deferred
     ]
     moved: list[str] = []
     for attribute_id in candidates:
@@ -2352,38 +2388,69 @@ def _settle_pending_anchors(declared_live_ids: set[str]) -> None:
                 s.column_attribute.c.name,
                 s.column_attribute.c.term_name,
                 s.column_attribute.c.source,
+                s.column_attribute.c.source_column,
+                s.column_attribute.c.table_id,
+                s.column_attribute.c.embedding_repair_pending,
             ).where(s.column_attribute.c.id == attribute_id)
         )
         if not owners or not stored:
             continue
+        preferred = preferred_columns.get(attribute_id, [])
+        owners.sort(
+            key=lambda owner: (
+                preferred.index(owner["id"])
+                if owner["id"] in preferred
+                else len(preferred),
+                owner["id"],
+            )
+        )
         # Moving the anchor onto a column that already owns an attribute
         # with the same merge key would fail the whole import on the
         # unique constraint, so take the first remaining owner that does
         # not collide; if every one does, keep the stale anchor and let
         # a repeat import reattempt once the collision clears.
         for owner in owners:
-            collision = store().query_read(
-                select(s.column_attribute.c.id).where(
-                    s.column_attribute.c.id != attribute_id,
-                    s.column_attribute.c.name == stored[0]["name"],
-                    s.column_attribute.c.term_name == stored[0]["term_name"],
-                    s.column_attribute.c.source == stored[0]["source"],
-                    s.column_attribute.c.source_column == owner["name"],
-                    s.column_attribute.c.table_id == owner["table_id"],
-                )
-            )
-            if collision:
+            if _merge_key_taken(
+                attribute_id,
+                stored[0]["name"],
+                stored[0]["term_name"],
+                stored[0]["source"],
+                owner["name"],
+                owner["table_id"],
+            ):
                 continue
-            store().query_write(
-                update(s.column_attribute)
-                .where(s.column_attribute.c.id == attribute_id)
-                .values(
-                    source_column=owner["name"],
-                    table_id=owner["table_id"],
+            if (
+                owner["name"] != stored[0]["source_column"]
+                or owner["table_id"] != stored[0]["table_id"]
+            ):
+                store().query_write(
+                    update(s.column_attribute)
+                    .where(s.column_attribute.c.id == attribute_id)
+                    .values(
+                        source_column=owner["name"],
+                        table_id=owner["table_id"],
+                    )
                 )
-            )
-            moved.append(attribute_id)
+                moved.append(attribute_id)
             break
+        else:
+            if not stored[0]["embedding_repair_pending"]:
+                store().query_write(
+                    update(s.column_attribute)
+                    .where(s.column_attribute.c.id == attribute_id)
+                    .values(embedding_repair_pending=True)
+                )
+            if attribute_id in deferred:
+                _conflict(
+                    conflicts,
+                    "column_attribute",
+                    attribute_id,
+                    deferred[attribute_id],
+                    "source_column",
+                    f"{stored[0]['source_column']}@{stored[0]['table_id']}",
+                    f"{owners[0]['name']}@{owners[0]['table_id']}" if owners else None,
+                    "merge key in use",
+                )
     if moved:
         mark_column_reviews_of_attributes(moved)
 
@@ -2533,6 +2600,7 @@ def _update_matched_attributes(
     declared_columns: dict[str, list[str]] | None = None,
     declared_sources: dict[str, set[tuple[str, str]]] | None = None,
     scope_columns: set[str] | None = None,
+    deferred_anchors: dict[str, str] | None = None,
 ) -> set[str]:
     """Give matched ColumnAttributes the document's values (``replace``).
 
@@ -2556,6 +2624,8 @@ def _update_matched_attributes(
                 s.column_attribute.c.name,
                 s.column_attribute.c.description,
                 s.column_attribute.c.certified,
+                s.column_attribute.c.source,
+                s.column_attribute.c.embedding_repair_pending,
                 *(s.column_attribute.c[f] for f in _ATTRIBUTE_STRUCTURE),
             ).where(s.column_attribute.c.id.in_([live for live, _ in matched.values()]))
         )
@@ -2628,7 +2698,69 @@ def _update_matched_attributes(
         # Renaming the Term already rewrote term_name here, so nothing above
         # differs, but the vector still embeds the old name.
         term_renamed = context[yaml_id]["live_term_id"] in (renamed_terms or set())
-        if not changes and not term_renamed and not obsolete and not restored:
+        deferred = False
+        if "source_column" in changes or "table_id" in changes:
+            # A document anchor move onto a taken merge key must not abort
+            # the import on the unique constraint -- an unchanged export
+            # declares a pending attribute on its surviving column while
+            # another attribute occupies that key. Defer only the anchor
+            # fields to _settle_anchors, which retries after every write
+            # (a destination vacated later in this import still settles);
+            # the document's other updates apply now, and the attribute
+            # still counts as changed so its rows rebuild from committed
+            # state either way.
+            final = {**row, **changes}
+            # Only a handoff that already exists defers: the anchor was
+            # stale before this import, or the marker is set. A fresh
+            # document move from a settled anchor onto a taken key keeps
+            # the old behaviour and is rejected whole, rather than
+            # committing half-applied with a marker no reimport can clear.
+            anchor_stale = stored_source not in set(
+                stored_link_sources.get(live_id, {}).values()
+            )
+            if (row["embedding_repair_pending"] or anchor_stale) and _merge_key_taken(
+                live_id,
+                final["name"],
+                final["term_name"],
+                final["source"],
+                final["source_column"],
+                final["table_id"],
+            ):
+                changes.pop("source_column", None)
+                changes.pop("table_id", None)
+                # The remaining write lands at the old anchor: a rename
+                # whose new key is taken there would still abort, so it
+                # waits for a later import too, reported now.
+                if ("name" in changes or "term_name" in changes) and _merge_key_taken(
+                    live_id,
+                    final["name"],
+                    final["term_name"],
+                    final["source"],
+                    row["source_column"],
+                    row["table_id"],
+                ):
+                    for field in ("name", "term_name"):
+                        if field in changes:
+                            _conflict(
+                                conflicts,
+                                "column_attribute",
+                                live_id,
+                                yaml_id,
+                                field,
+                                row[field],
+                                changes.pop(field),
+                                "merge key in use",
+                            )
+                deferred = True
+                if deferred_anchors is not None:
+                    deferred_anchors[live_id] = yaml_id
+        if (
+            not changes
+            and not deferred
+            and not term_renamed
+            and not obsolete
+            and not restored
+        ):
             continue
         if changes:
             store().query_write(
@@ -2663,7 +2795,9 @@ def _queue_pending_repairs(embed_buffer: ImportEmbedBuffer) -> None:
     The one place pending repairs are queued, called by every replacing
     import that embeds, after its writes. The marker is the only bound: whether the
     document declares the attribute, names it in a semantic FK, or omits
-    it, and whichever database owns it, the import rebuilds its vectors
+    it, and whichever database owns it -- including an attribute whose
+    document anchor move was refused for a taken merge key -- the import
+    rebuilds its vectors
     from committed state, so backfill alone never keeps stale-but-present
     vectors or obsolete placements. Repairs queue apart from the
     import's own replaced rows, so a backlog batch the embedding
@@ -3211,6 +3345,8 @@ def _import_column_attributes(
     updated: dict[str, int] | None = None,
     conflicts: list[dict[str, Any]] | None = None,
     renamed_terms: set[str] | None = None,
+    deferred_anchors: dict[str, str] | None = None,
+    preferred_columns: dict[str, list[str]] | None = None,
 ) -> None:
     attr_items: list[tuple[str, dict[str, Any]]] = []
     context: dict[str, dict[str, Any]] = {}
@@ -3298,7 +3434,13 @@ def _import_column_attributes(
             # Only links to columns this document describes are its to
             # remove: a database-scoped document leaves other databases alone.
             scope_columns={id_map[c] for c in column_meta if c in id_map},
+            deferred_anchors=deferred_anchors,
         )
+    if preferred_columns is not None:
+        for attr_id, columns in declared_columns.items():
+            live_id = attr_results.get(attr_id, (None, True))[0]
+            if live_id is not None:
+                preferred_columns[live_id] = list(reversed(columns))
 
     has_attribute_rows: list[dict[str, Any]] = []
     property_of_rows: list[dict[str, Any]] = []
