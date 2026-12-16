@@ -226,3 +226,83 @@ def test_get_connectors_skips_a_connection_it_cannot_build(
     assert [c.database_name for c in healed] == ["sqlite:///ok", "sqlite:///flaky"]
     assert healed[0] is first[0]
     assert len(registry._pending) == 1
+
+
+def test_cold_connector_load_does_not_block_readers_or_invalidation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+
+    creation_started = threading.Event()
+    allow_creation_to_finish = threading.Event()
+    invalidation_finished = threading.Event()
+    created: list[SimpleNamespace] = []
+
+    def fake_create_connector(
+        _connection_string: str,
+        schemas: list[str] | None = None,
+        table_filter: object = None,
+    ) -> SimpleNamespace:
+        if not created:
+            creation_started.set()
+            assert allow_creation_to_finish.wait(2)
+        connector = SimpleNamespace(
+            database_name="db",
+            closed=False,
+            close=lambda: setattr(connector, "closed", True),
+        )
+        created.append(connector)
+        return connector
+
+    monkeypatch.setattr(registry, "create_connector", fake_create_connector)
+    monkeypatch.setattr(
+        registry, "build_connection_string", lambda _connection: "sqlite:///db"
+    )
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections",
+        lambda: [{"database": "db", "type": "sqlite"}],
+    )
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    monkeypatch.setattr(registry, "_retrying_generation", None)
+    monkeypatch.setattr(registry, "_loading_generation", None)
+    monkeypatch.setattr(registry, "_cache_generation", 0)
+
+    initial_result: list[list[SimpleNamespace]] = []
+    initial_load = threading.Thread(
+        target=lambda: initial_result.append(registry.get_connectors())
+    )
+    initial_load.start()
+    assert creation_started.wait(1)
+
+    concurrent_result: list[list[SimpleNamespace]] = []
+    concurrent_read = threading.Thread(
+        target=lambda: concurrent_result.append(registry.get_connectors())
+    )
+    concurrent_read.start()
+    concurrent_read.join(1)
+
+    def invalidate() -> None:
+        registry.invalidate_connectors_cache()
+        invalidation_finished.set()
+
+    invalidation = threading.Thread(target=invalidate)
+    invalidation.start()
+    try:
+        assert not concurrent_read.is_alive()
+        assert invalidation_finished.wait(1)
+    finally:
+        allow_creation_to_finish.set()
+        initial_load.join(1)
+        concurrent_read.join(1)
+        invalidation.join(1)
+
+    assert not initial_load.is_alive()
+    assert concurrent_result == [[]]
+    assert initial_result == [[]]
+    assert created[0].closed is True
+
+    loaded = registry.get_connectors()
+    assert len(loaded) == 1
+    assert loaded[0] is created[1]
