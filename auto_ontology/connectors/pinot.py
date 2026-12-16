@@ -210,10 +210,19 @@ def _param(params: dict[str, str], key: str) -> str | None:
     return params.get(key) or None
 
 
-def _is_true(value: str | None, default: bool) -> bool:
+def _is_true(name: str, value: str | None, default: bool) -> bool:
+    """Read a boolean flag, refusing a value that is neither true nor false.
+
+    A typo such as ``multistage=enabled`` would otherwise quietly mean false.
+    """
     if value is None:
         return default
-    return value.strip().lower() in ("1", "true", "yes", "on")
+    flag = value.strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return True
+    if flag in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"Pinot {name} must be true or false, not {value!r}")
 
 
 def _http_scheme(value: str | None, port: int, has_credentials: bool) -> str:
@@ -323,16 +332,22 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
             "http_scheme=http to allow cleartext"
         )
 
+    # The database goes into a header and prefixes every table name, so a
+    # second path segment (``/db/extra``) is a typo, not part of the name.
+    database = unquote(parsed.path.strip("/")) or DEFAULT_DATABASE
+    if "/" in database:
+        raise ValueError(f"Pinot database name cannot contain '/': {database!r}")
+
     return {
         "broker_url": f"{http_scheme}://{_authority(parsed.hostname, port)}",
         "controller_url": controller_url,
         "controller_inferred": not _param(query, "controller"),
-        "database": unquote(parsed.path.strip("/")) or DEFAULT_DATABASE,
+        "database": database,
         "username": username,
         "password": password,
         "token": token,
-        "verify_ssl": _is_true(_param(query, "verify_ssl"), default=True),
-        "multistage": _is_true(_param(query, "multistage"), default=True),
+        "verify_ssl": _is_true("verify_ssl", _param(query, "verify_ssl"), default=True),
+        "multistage": _is_true("multistage", _param(query, "multistage"), default=True),
     }
 
 
@@ -862,11 +877,16 @@ class PinotDatabase(SQLDatabase):
         probe counts a real table instead, which the single-stage engine
         answers from segment metadata. With no table to count, nothing can
         prove the broker serves queries, so only its health check is read.
+
+        The broker is probed before the controller when it can be, so a
+        failure names the service that is actually down.
         """
-        tables = self._table_names()
         if self._settings["multistage"]:
             self.execute("SELECT 1")
-        elif tables:
+            self._table_names()
+            return
+        tables = self._table_names()
+        if tables:
             self.execute(
                 f"SELECT COUNT(*) FROM {self.qualify(self._database_name, tables[0])}"
             )

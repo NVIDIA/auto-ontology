@@ -340,6 +340,39 @@ def test_factory_treats_a_blank_multistage_as_unset(value: str) -> None:
     assert "multistage" not in build_connection_string(_connection(multistage=value))
 
 
+@pytest.mark.parametrize("flag", ["multistage", "verify_ssl"])
+@pytest.mark.parametrize("value", ["enabled", "t", "maybe"])
+def test_unrecognized_boolean_flags_are_rejected(flag: str, value: str) -> None:
+    with pytest.raises(ValueError, match=f"{flag} must be true or false"):
+        _parse_connection_string(f"pinot://broker?{flag}={value}")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("true", True),
+        ("ON", True),
+        ("1", True),
+        ("false", False),
+        ("off", False),
+        ("0", False),
+    ],
+)
+def test_boolean_flags_accept_true_and_false_spellings(
+    value: str, expected: bool
+) -> None:
+    assert (
+        _parse_connection_string(f"pinot://broker?multistage={value}")["multistage"]
+        is expected
+    )
+
+
+@pytest.mark.parametrize("path", ["/db/extra", "/db%2Fextra"])
+def test_database_with_a_slash_is_rejected(path: str) -> None:
+    with pytest.raises(ValueError, match="cannot contain '/'"):
+        _parse_connection_string(f"pinot://broker{path}")
+
+
 def test_database_defaults_to_default() -> None:
     assert _parse_connection_string("pinot://broker")["database"] == "default"
 
@@ -801,10 +834,24 @@ def test_ping_fails_when_the_controller_is_down() -> None:
         db.ping()
 
 
+def test_multistage_ping_probes_the_broker_before_the_controller() -> None:
+    """A wrong controller must not hide whether the broker answers."""
+    db, cluster = _database()
+    cluster.controller_status = 503
+    with pytest.raises(PinotError, match="controller"):
+        db.ping()
+    assert cluster.queries == [
+        {"sql": "SELECT 1", "queryOptions": "useMultistageEngine=true"}
+    ]
+
+
 def _refuse_controller(db: PinotDatabase, cluster: _FakeCluster) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         if ":9000" in str(request.url):
             raise httpx.ConnectError("TLS handshake failed", request=request)
+        if request.url.path == "/query/sql":
+            # The broker answers on whichever scheme the settings chose.
+            return httpx.Response(200, json=_result([("1", "INT")], [[1]]))
         return cluster.handle(request)
 
     db._client = httpx.Client(transport=httpx.MockTransport(handle))

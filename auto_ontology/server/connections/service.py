@@ -187,7 +187,7 @@ def test_connection(
     itself, and blank credentials are filled from the stored ones so the test
     exercises exactly what the update would save.
     """
-    database_name = str(connection.get("database") or "").strip()
+    database_name = _connection_name(connection)
     if not database_name:
         raise ValueError("Database name is required")
 
@@ -240,6 +240,18 @@ def test_connection(
         connector.close()
 
 
+def _connection_name(connection: dict[str, Any]) -> str:
+    """The name a connection is stored and looked up under, trimmed.
+
+    Pinot's database is optional and means ``default`` when blank, as it does
+    in the connection string, so a Pinot connection is named that too.
+    """
+    name = str(connection.get("database") or "").strip()
+    if not name and str(connection.get("type") or "").strip().lower() == "pinot":
+        return "default"
+    return name
+
+
 def _validate_required_fields(connection: dict[str, Any]) -> None:
     """Reject invalid Fabric or Pinot settings before they can break the registry load."""
     connection_type = str(connection.get("type") or "").strip().lower()
@@ -267,7 +279,7 @@ def create_connection(
 
     # Stored trimmed, the way the connectors and the duplicate check read it,
     # so " sales " can't be saved beside "sales".
-    database_name = str(connection.get("database") or "").strip()
+    database_name = _connection_name(connection)
     if not database_name:
         raise ValueError("Database name is required")
     connection["database"] = database_name
