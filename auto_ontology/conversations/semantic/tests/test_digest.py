@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Sequence
 from datetime import date
 
 import pytest
@@ -203,7 +204,7 @@ def test_notes_that_would_be_cut_too_thin_are_listed_as_headings() -> None:
 def test_a_conversation_built_alone_is_condensed_for_the_ones_beside_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def condense(run):
+    def condense(run: Sequence[Digest]) -> Digest:
         return Digest(
             run[0].conversation_id, None, 0, 0, None, "x" * 900, level=run[0].level + 1
         )
@@ -249,7 +250,7 @@ def test_runs_fit_the_budget_and_hold_at_least_two_notes() -> None:
 
 
 def test_notes_that_fit_get_no_level_above(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(_):
+    def fail(_: Sequence[Digest]) -> Digest:
         raise AssertionError("condensed notes that fit")
 
     monkeypatch.setattr(digest, "_condense", fail)
@@ -258,7 +259,7 @@ def test_notes_that_fit_get_no_level_above(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_levels_are_added_until_one_fits(monkeypatch: pytest.MonkeyPatch) -> None:
-    def condense(run):
+    def condense(run: Sequence[Digest]) -> Digest:
         first, last = run[0], run[-1]
         return Digest(
             "c1",
@@ -360,7 +361,7 @@ def test_a_small_conversation_stays_beside_a_large_one() -> None:
 def test_the_largest_conversation_is_condensed_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def condense(run):
+    def condense(run: Sequence[Digest]) -> Digest:
         return Digest(
             run[0].conversation_id,
             None,
@@ -382,7 +383,7 @@ def test_the_largest_conversation_is_condensed_first(
 def test_many_conversations_that_fit_alone_are_condensed_together(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def condense(run):
+    def condense(run: Sequence[Digest]) -> Digest:
         return Digest(
             run[0].conversation_id, None, 0, 0, None, "x" * 300, level=run[0].level + 1
         )

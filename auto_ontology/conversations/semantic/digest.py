@@ -575,8 +575,9 @@ MIN_NOTE_CHARS = 200
 HEADINGS_ONLY = "[Left out the text of every note"
 
 _CONDENSED = (
-    "Each of these notes condenses many shorter ones. Pass a note's dates as "
-    "start and end to read the notes under it."
+    "Each of these notes condenses many shorter ones, and each line starts "
+    "with its date and the turns it came from. Pass a note's dates as start "
+    "and end to read the notes under it."
 )
 
 
