@@ -26,36 +26,14 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from sqlalchemy import any_, literal, not_, select
+
+from auto_ontology.dal import schema as s
+from auto_ontology.dal.session import store
+
 logger = logging.getLogger(__name__)
 
 __all__ = ["OutlineEntry", "conversation_outline", "format_outline", "outline_listing"]
-
-#: Statements first recorded from a turn, with the session that turn opened.
-#: ``object`` nodes are left out: they are the subjects ``list_subjects``
-#: names, and a thing is not something that was said at a point in time.
-_SQL = """
-WITH placed AS (
-    SELECT n.conversation_id,
-           n.name,
-           n.kinds,
-           (SELECT min(t) FROM unnest(n.turn_indexes) AS t) AS turn_index
-    FROM conversation_node n
-    JOIN catalog_database d ON d.id = n.database_id
-    WHERE d.name = :database_name
-      AND NOT ('object' = ANY(n.kinds))
-      AND n.turn_indexes IS NOT NULL
-)
-SELECT p.conversation_id, p.turn_index, c.session_index, c.time_anchor,
-       p.name, 'proposed' = ANY(p.kinds) AS proposed
-FROM placed p
-JOIN catalog_database d ON d.name = :database_name
-LEFT JOIN conversation c
-  ON c.database_id = d.id
- AND c.conversation_id = p.conversation_id
- AND c.turn_index = p.turn_index
-WHERE p.turn_index IS NOT NULL
-ORDER BY p.conversation_id, p.turn_index, p.name
-"""
 
 
 @dataclass(frozen=True)
@@ -79,30 +57,52 @@ def conversation_outline(database_name: str) -> tuple[OutlineEntry, ...]:
     Empty when there is no conversation graph, and on a failure to read: this
     answers one optional tool call, and an episode that can still search must
     not die because the outline behind it could not be built.
+
+    ``object`` nodes are left out: they are the subjects ``list_subjects``
+    names, and a thing is not something that was said at a point in time.
     """
-    from sqlalchemy import text
-
-    from auto_ontology.dal.session import get_engine
-
+    n, c, db = s.conversation_node, s.conversation, s.catalog_database
+    in_database = db.c.name == database_name
     try:
-        with get_engine().connect() as connection:
-            rows = connection.execute(
-                text(_SQL), {"database_name": database_name}
-            ).fetchall()
+        nodes = store().query_read(
+            select(n.c.conversation_id, n.c.name, n.c.kinds, n.c.turn_indexes)
+            .select_from(n.join(db, db.c.id == n.c.database_id))
+            .where(
+                in_database,
+                not_(literal("object") == any_(n.c.kinds)),
+                n.c.turn_indexes.is_not(None),
+            )
+        )
+        turns = store().query_read(
+            select(
+                c.c.conversation_id, c.c.turn_index, c.c.session_index, c.c.time_anchor
+            )
+            .select_from(c.join(db, db.c.id == c.c.database_id))
+            .where(in_database)
+        )
     except Exception:  # noqa: BLE001 - an outline is never worth an episode
         logger.exception("Could not read the outline for %s", database_name)
         return ()
-    return tuple(
-        OutlineEntry(
-            conversation_id=str(row[0]),
-            turn_index=int(row[1]),
-            session_index=None if row[2] is None else int(row[2]),
-            time_anchor=row[3],
-            name=str(row[4]),
-            proposed=bool(row[5]),
+    turn_of = {(str(t["conversation_id"]), int(t["turn_index"])): t for t in turns}
+    entries = []
+    for node in nodes:
+        if not node["turn_indexes"]:
+            continue
+        conversation_id, first = str(node["conversation_id"]), min(node["turn_indexes"])
+        turn = turn_of.get((conversation_id, first), {})
+        session = turn.get("session_index")
+        entries.append(
+            OutlineEntry(
+                conversation_id=conversation_id,
+                turn_index=int(first),
+                session_index=None if session is None else int(session),
+                time_anchor=turn.get("time_anchor"),
+                name=str(node["name"]),
+                proposed="proposed" in (node["kinds"] or ()),
+            )
         )
-        for row in rows
-    )
+    entries.sort(key=lambda e: (e.conversation_id, e.turn_index, e.name))
+    return tuple(entries)
 
 
 _HEADING = (

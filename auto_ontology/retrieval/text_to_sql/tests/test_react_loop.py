@@ -1965,7 +1965,7 @@ def test_the_subjects_tool_lists_the_graph_and_is_not_evidence(
 ) -> None:
     # Names are the index, not the content. An answer recited from them would
     # be a reader quoting headings, which submit's evidence rule refuses.
-    monkeypatch.setattr(loop, "inventory_listing", lambda _: "Account lockout, Redis")
+    monkeypatch.setattr(loop, "inventory_listing", lambda *_: "Account lockout, Redis")
     conversation_ctx.database_name = "beam"
 
     observation = loop._subjects(conversation_ctx)
@@ -1982,7 +1982,7 @@ def test_the_subjects_tool_is_refused_while_a_cutoff_holds(
 ) -> None:
     # The list spans every turn, so under a cutoff it would name subjects
     # first raised after the date the user excluded.
-    monkeypatch.setattr(loop, "inventory_listing", lambda _: "Account lockout, Redis")
+    monkeypatch.setattr(loop, "inventory_listing", lambda *_: "Account lockout, Redis")
     conversation_ctx.database_name = "beam"
     conversation_ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
 

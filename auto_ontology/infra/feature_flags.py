@@ -213,23 +213,16 @@ def _read_stored_flag(key: str) -> bool | None:
 def is_conversation_briefing_enabled() -> bool:
     """Whether an episode that searches conversations is briefed on them first.
 
-    Two sections, both derived from the transcripts and neither from the
-    question: how to read a transcript in which work arrives as a paste rather
-    than as a claim, and the list of subjects the graph holds, so a search can
-    be run for a subject the question did not name.
+    The briefing is derived from the transcripts and never from the question:
+    how to read a transcript in which work arrives as a paste rather than as
+    a claim, and the tools that list the subjects the graph holds, outline
+    it, and read the dated notes written when the graph is built.
 
-    On unless an instance turns it off, unlike the opt-in flags above, because
-    this one does not spend anything or change what is stored: both sections
-    are read from rows ingest already wrote, and an episode that does not
-    search conversations never sees either. There is nothing for an operator
-    to weigh up before it runs for the first time.
-
-    The row remains for the case the sections are unwanted, and for turning
-    them off without a deploy. Comparing against a run that predates them
-    needs no row either way -- that run's answers are already stored, and
-    re-measuring an arm that cannot have changed would only cost money.
+    On by its registry default, unlike the opt-in flags above: an episode
+    that does not search conversations never sees any of it. Turned off, the
+    graph build also stops writing the notes, which saves their model calls.
     """
-    return read_configuration_flag(CONVERSATION_BRIEFING_ENABLED_KEY, default=True)
+    return is_flag_enabled(CONVERSATION_BRIEFING_ENABLED_KEY)
 
 
 def read_configuration_int(

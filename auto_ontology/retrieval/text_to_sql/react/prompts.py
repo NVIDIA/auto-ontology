@@ -724,7 +724,8 @@ OUTLINE_TOOL = {
     },
 }
 
-#: The notes built at ingest by :mod:`auto_ontology.conversations.semantic.digest`.
+#: The notes written with each transcript's graph by
+#: :mod:`auto_ontology.conversations.semantic.digest`.
 #: A note keeps what happened and when, about thirty words a turn, and drops
 #: what was explained or worked out in it. A summary answered from the notes
 #: alone loses exactly that: on BEAM 100K the summaries that read the notes and

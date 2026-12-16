@@ -2,7 +2,61 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import pytest
+
+from auto_ontology.retrieval.conversation import outline
 from auto_ontology.retrieval.conversation.outline import OutlineEntry, format_outline
+
+
+def test_a_statement_is_placed_at_the_first_turn_it_cites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nodes = [
+        {
+            "conversation_id": "c1",
+            "name": "Chose Flask",
+            "kinds": ["decision"],
+            "turn_indexes": [9, 4],
+        },
+        {
+            "conversation_id": "c1",
+            "name": "Palette code",
+            "kinds": ["proposed"],
+            "turn_indexes": [2],
+        },
+        {
+            "conversation_id": "c1",
+            "name": "Empty",
+            "kinds": ["fact"],
+            "turn_indexes": [],
+        },
+    ]
+    turns = [
+        {
+            "conversation_id": "c1",
+            "turn_index": 2,
+            "session_index": 0,
+            "time_anchor": "d0",
+        },
+        {
+            "conversation_id": "c1",
+            "turn_index": 4,
+            "session_index": 1,
+            "time_anchor": "d1",
+        },
+    ]
+    answers = iter([nodes, turns])
+
+    class _Store:
+        def query_read(self, _query):
+            return next(answers)
+
+    monkeypatch.setattr(outline, "store", _Store)
+
+    assert outline.conversation_outline("db") == (
+        OutlineEntry("c1", 2, 0, "d0", "Palette code", proposed=True),
+        OutlineEntry("c1", 4, 1, "d1", "Chose Flask"),
+    )
 
 
 def _entry(turn: int, session: int, name: str, **kw) -> OutlineEntry:

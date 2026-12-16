@@ -23,7 +23,11 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Create the table of dated notes on spans of a transcript."""
+    """Create the table of dated notes on spans of a transcript.
+
+    A note at ``level`` 0 is on turns; one above condenses the notes of the
+    level below, over ``time_anchor`` through ``until_anchor``.
+    """
     op.create_table(
         "conversation_digest",
         sa.Column(
@@ -38,6 +42,8 @@ def upgrade() -> None:
         sa.Column("first_turn", sa.Integer(), nullable=False),
         sa.Column("last_turn", sa.Integer(), nullable=False),
         sa.Column("time_anchor", sa.Text(), nullable=True),
+        sa.Column("until_anchor", sa.Text(), nullable=True),
+        sa.Column("level", sa.Integer(), server_default="0", nullable=False),
         sa.Column("note", sa.Text(), nullable=False),
         sa.Column(
             "created_at",
@@ -55,8 +61,9 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "database_id",
             "conversation_id",
+            "level",
             "first_turn",
-            name="uq_conversation_digest_database_conversation_turn",
+            name="uq_conversation_digest_database_conversation_level_turn",
         ),
     )
 

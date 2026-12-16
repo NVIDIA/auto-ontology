@@ -232,6 +232,143 @@ def test_a_condensed_note_runs_from_its_earliest_to_its_latest_day() -> None:
     assert digest._span_of_days(run) == ("November-02-2026", "November-09-2026")
 
 
+def test_a_span_runs_from_its_earliest_to_its_latest_turn() -> None:
+    turns = [_turn(i, 0) for i in range(3)]
+    for turn, day in zip(
+        turns, ("November-05-2026", "November-02-2026", "November-09-2026")
+    ):
+        turn["time_anchor"] = day
+
+    (span,) = spans_of(turns)
+
+    assert (span.time_anchor, span.until_anchor) == (
+        "November-02-2026",
+        "November-09-2026",
+    )
+
+
+def test_a_span_on_one_day_has_no_end_day() -> None:
+    turns = [_turn(i, 0) for i in range(2)]
+    for turn in turns:
+        turn["time_anchor"] = "November-05-2026"
+
+    (span,) = spans_of(turns)
+
+    assert (span.time_anchor, span.until_anchor) == ("November-05-2026", None)
+
+
+@pytest.mark.parametrize("limit", [400, 700, 1_000, 2_500, 9_000])
+def test_a_listing_never_exceeds_its_limit(limit: int) -> None:
+    long = "\n".join(f"[{i}] something that happened" for i in range(40))
+    digests = [_digest(i * 10, long, session=i) for i in range(30)]
+
+    assert len(format_digests(digests, limit)) <= limit
+
+
+def test_headings_over_the_limit_say_how_many_notes_are_left_out() -> None:
+    digests = [_digest(i * 10, "[1] x", session=i) for i in range(200)]
+
+    text = format_digests(digests, 1_000)
+
+    assert len(text) <= 1_000
+    assert "more notes left out" in text and text.startswith("Notes on what")
+
+
+def _of(conversation: str, first: int, level: int = 0, size: int = 900) -> Digest:
+    return Digest(
+        conversation, None, first, first, "November-01-2026", "x" * size, level=level
+    )
+
+
+def test_a_small_conversation_stays_beside_a_large_one() -> None:
+    large = [_of("big", i) for i in range(40)] + [_of("big", 0, level=1)]
+    small = [_of("small", 0, size=200)]
+
+    chosen = digest.deepest_fitting(large + small, 5_000)
+
+    assert {(d.conversation_id, d.level) for d in chosen} == {("big", 1), ("small", 0)}
+
+
+def test_the_largest_conversation_is_condensed_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def condense(run):
+        return Digest(
+            run[0].conversation_id,
+            None,
+            run[0].first_turn,
+            run[-1].last_turn,
+            run[0].time_anchor,
+            "x" * 900,
+            level=run[0].level + 1,
+        )
+
+    monkeypatch.setattr(digest, "_condense", condense)
+    notes = [_of("big", i) for i in range(30)] + [_of(f"s{i}", 0) for i in range(5)]
+
+    above = digest.levels_above(notes, budget=10_000)
+
+    assert above and {d.conversation_id for d in above} == {"big"}
+
+
+def test_many_conversations_that_fit_alone_are_condensed_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def condense(run):
+        return Digest(
+            run[0].conversation_id, None, 0, 0, None, "x" * 300, level=run[0].level + 1
+        )
+
+    monkeypatch.setattr(digest, "_condense", condense)
+    notes = [_of(f"c{c}", i) for c in range(10) for i in range(4)]
+
+    above = digest.levels_above(notes, budget=5_000)
+
+    tops = {d.conversation_id: d for d in above}
+    rest = {d.conversation_id for d in notes} - set(tops)
+    total = sum(
+        digest._listing_size([d for d in notes if d.conversation_id == c]) for c in rest
+    ) + digest._listing_size(list(tops.values()))
+    assert above and total <= 5_000 * digest.STRETCH
+
+
+def test_a_full_rebuild_replaces_every_note_of_the_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored = {}
+    monkeypatch.setattr(digest, "_database_id", lambda _: "db-1")
+    monkeypatch.setattr(digest, "fetch_turns", lambda _: [])
+    monkeypatch.setattr(
+        digest, "_store", lambda *args, **kwargs: stored.update(kwargs) or True
+    )
+
+    digest.build_digests("db")
+
+    assert stored["everything"] is True
+
+
+def test_a_rebuild_of_one_conversation_replaces_only_its_notes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored = {}
+    monkeypatch.setattr(digest, "_database_id", lambda _: "db-1")
+    monkeypatch.setattr(
+        digest, "fetch_turns", lambda _: [_turn(0, 0, conversation="c2")]
+    )
+    monkeypatch.setattr(digest, "_store", lambda *a, **k: stored.update(k) or True)
+
+    assert digest.build_digests("db", conversation_ids=["c1"]) == 0
+    assert stored["everything"] is False and list(stored["conversation_ids"]) == ["c1"]
+
+
+def test_a_reversed_range_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(digest, "fetch_digests", lambda _: DATED)
+
+    assert digest_listing(
+        "db", 10_000, start="2026-11-05", end="2026-11-03"
+    ).startswith("Error: start 2026-11-05 is after end")
+
+
 def test_an_unreadable_day_is_an_error_not_every_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

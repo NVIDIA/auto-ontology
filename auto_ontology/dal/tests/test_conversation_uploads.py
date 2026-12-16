@@ -162,6 +162,18 @@ def _add_graph(scope: str, conversation_id: str) -> None:
     )
 
 
+def _add_note(scope: str, conversation_id: str) -> None:
+    store().query_write(
+        s.conversation_digest.insert().values(
+            database_id=_database_id(scope),
+            conversation_id=conversation_id,
+            first_turn=0,
+            last_turn=0,
+            note="[0] User said something.",
+        )
+    )
+
+
 def _count(table: Table, scope: str, conversation_id: str | None = None) -> int:
     query = (
         select(func.count().label("n"))
@@ -592,6 +604,8 @@ def test_dropping_a_graph_leaves_other_transcripts_and_the_turns(scope: str) -> 
     _add_turn(scope, "c1")
     _add_graph(scope, "c1")
     _add_graph(scope, "c2")
+    _add_note(scope, "c1")
+    _add_note(scope, "c2")
 
     assert dal.delete_conversation_graph(scope, "c1") == 2
 
@@ -599,6 +613,8 @@ def test_dropping_a_graph_leaves_other_transcripts_and_the_turns(scope: str) -> 
     assert _count(s.conversation_node, scope, "c2") == 2
     assert _edges(scope) == 1
     assert _count(s.conversation, scope, "c1") == 1
+    assert _count(s.conversation_digest, scope, "c1") == 0
+    assert _count(s.conversation_digest, scope, "c2") == 1
 
 
 # -- delete -------------------------------------------------------------------
@@ -624,15 +640,19 @@ def test_a_scope_with_another_transcript_is_kept(scope: str) -> None:
     upload = _ingested(scope, "c1")
     _add_turn(scope, "c1")
     _add_graph(scope, "c1")
+    _add_note(scope, "c1")
     _add_turn(scope, "c2")
+    _add_note(scope, "c2")
 
     deleted = _delete(upload["id"])
 
     assert deleted is not None and not deleted.scope_removed
     assert _count(s.conversation, scope, "c1") == 0
     assert _count(s.conversation_node, scope, "c1") == 0
+    assert _count(s.conversation_digest, scope, "c1") == 0
     assert _edges(scope) == 0
     assert _count(s.conversation, scope, "c2") == 1
+    assert _count(s.conversation_digest, scope, "c2") == 1
 
 
 def test_a_database_with_a_schema_is_kept(scope: str) -> None:

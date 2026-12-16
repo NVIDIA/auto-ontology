@@ -409,7 +409,9 @@ def _subjects(ctx: ToolContext) -> str:
             f"{ctx.recorded_cutoff.phrase()}: the list covers every turn. "
             "Search with purpose=conversation instead."
         )
-    return inventory_listing(ctx.database_name)
+    return inventory_listing(
+        ctx.database_name, config.max_conversation_observation_chars()
+    )
 
 
 def _outline(ctx: ToolContext) -> str:
@@ -438,6 +440,14 @@ def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
     was written from the turns it cites, and says what happened rather than
     that something did. So a call that found notes marks the transcripts as
     read, and a summary may be answered from them.
+
+    That is a trade-off with the tool's description, which calls the notes a
+    map and asks for searches before details are reported. A summary or an
+    ordering question is about the whole transcript, and the notes are the
+    only evidence that covers all of it; refusing them would push the agent
+    into searches that return pieces, which is what the notes exist to fix.
+    A question that rests on exact wording or a figure is still steered to
+    the cited turns by the description, not by this check.
 
     Refused under a cutoff for the reason :func:`_subjects` is.
     """

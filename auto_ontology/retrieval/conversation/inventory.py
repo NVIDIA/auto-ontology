@@ -31,19 +31,14 @@ from __future__ import annotations
 
 import logging
 
+from sqlalchemy import any_, literal, select
+
+from auto_ontology.dal import schema as s
+from auto_ontology.dal.session import store
+
 logger = logging.getLogger(__name__)
 
 __all__ = ["conversation_inventory", "inventory_listing"]
-
-_SQL = """
-SELECT DISTINCT n.name
-FROM conversation_node n
-JOIN catalog_database d ON d.id = n.database_id
-WHERE d.name = :database_name
-  AND 'object' = ANY(n.kinds)
-  AND n.type <> 'Timestamp'
-ORDER BY 1
-"""
 
 
 def conversation_inventory(database_name: str) -> tuple[str, ...]:
@@ -55,23 +50,28 @@ def conversation_inventory(database_name: str) -> tuple[str, ...]:
     optional tool call, and an episode that can still search must not die
     because the listing behind it could not be built.
     """
-    from sqlalchemy import text
-
-    from auto_ontology.dal.session import get_engine
-
+    n, db = s.conversation_node, s.catalog_database
+    query = (
+        select(n.c.name)
+        .distinct()
+        .select_from(n.join(db, db.c.id == n.c.database_id))
+        .where(
+            db.c.name == database_name,
+            literal("object") == any_(n.c.kinds),
+            n.c.type != "Timestamp",
+        )
+        .order_by(n.c.name)
+    )
     try:
-        with get_engine().connect() as connection:
-            rows = connection.execute(
-                text(_SQL), {"database_name": database_name}
-            ).fetchall()
+        rows = store().query_read(query)
     except Exception:  # noqa: BLE001 - a prompt section is never worth an episode
         logger.exception("Could not read the inventory for %s", database_name)
         return ()
-    return tuple(str(row[0]) for row in rows)
+    return tuple(str(row["name"]) for row in rows)
 
 
-def inventory_listing(database_name: str) -> str:
-    """:func:`conversation_inventory` as one tool observation.
+def inventory_listing(database_name: str, limit: int) -> str:
+    """:func:`conversation_inventory` as one tool observation of at most *limit*.
 
     An observation rather than a section of the system prompt, which is where
     this started. As a preamble the list is paid for on every question and
@@ -80,6 +80,9 @@ def inventory_listing(database_name: str) -> str:
     costs nothing until a model decides its question is broad enough to want
     it, and the deciding is done from the question -- which is the same
     judgement the model already makes about what to search for.
+
+    Over *limit* the list is cut at a name and says so, so the model knows to
+    search for a subject it does not see.
     """
     names = conversation_inventory(database_name)
     if not names:
@@ -87,8 +90,24 @@ def inventory_listing(database_name: str) -> str:
             "No subjects are recorded for this database's past conversations. "
             "There may be no transcripts, or none may be indexed."
         )
-    return (
+    heading = (
         f"Every subject these transcripts record ({len(names)}). A name says "
         "the subject was discussed and nothing about what was said, which "
-        "only a conversation search returns.\n\n" + ", ".join(names)
+        "only a conversation search returns.\n\n"
     )
+    text = heading + ", ".join(names)
+    if len(text) <= limit:
+        return text
+    cut = (
+        f"\n\nThe list is incomplete: {{}} of {len(names)} subjects fit. Search "
+        "with purpose=conversation for a subject not shown."
+    )
+    room = limit - len(heading) - len(cut.format(len(names)))
+    shown: list[str] = []
+    size = 0
+    for name in names:
+        if size + len(name) + 2 > room:
+            break
+        shown.append(name)
+        size += len(name) + 2
+    return (heading + ", ".join(shown) + cut.format(len(shown)))[:limit]

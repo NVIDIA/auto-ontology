@@ -27,7 +27,7 @@ and a note that skipped the middle would read as complete.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
@@ -36,7 +36,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import and_, delete, insert, select
 
-from auto_ontology.conversations.embedding_rows import _parse_anchor
+from auto_ontology.conversations.embedding_rows import parse_anchor
 from auto_ontology.conversations.store import fetch_turns
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
@@ -122,6 +122,7 @@ class Span:
     session_index: int | None
     time_anchor: str | None
     turns: tuple[dict[str, Any], ...]
+    until_anchor: str | None = None
 
     @property
     def first_turn(self) -> int:
@@ -175,12 +176,17 @@ def spans_of(turns: Sequence[dict[str, Any]], limit: int = SPAN_CHARS) -> list[S
     def close() -> None:
         if current:
             first = current[0]
+            earliest, latest = _earliest_and_latest(
+                [t.get("time_anchor") for t in current]
+            )
+            earliest = earliest or first.get("time_anchor")
             spans.append(
                 Span(
                     conversation_id=str(first["conversation_id"]),
                     session_index=first.get("session_index"),
-                    time_anchor=first.get("time_anchor"),
+                    time_anchor=earliest,
                     turns=tuple(current),
+                    until_anchor=latest if latest != earliest else None,
                 )
             )
 
@@ -201,7 +207,10 @@ def spans_of(turns: Sequence[dict[str, Any]], limit: int = SPAN_CHARS) -> list[S
 def _write_note(span: Span) -> Digest:
     from auto_ontology.utils.llm_invoke import get_llm_client, invoke_with_retry
 
-    when = f" It took place on {span.time_anchor}." if span.time_anchor else ""
+    if span.until_anchor:
+        when = f" It took place from {span.time_anchor} to {span.until_anchor}."
+    else:
+        when = f" It took place on {span.time_anchor}." if span.time_anchor else ""
     response = invoke_with_retry(
         get_llm_client(temperature=0.0, max_tokens=4096),
         [
@@ -221,6 +230,7 @@ def _write_note(span: Span) -> Digest:
         last_turn=span.last_turn,
         time_anchor=span.time_anchor,
         note=str(response.content).strip(),
+        until_anchor=span.until_anchor,
     )
 
 
@@ -293,40 +303,59 @@ def _condense(run: Sequence[Digest]) -> Digest:
 
 
 def _span_of_days(run: Sequence[Digest]) -> tuple[str | None, str | None]:
-    """The earliest and latest day *run* covers, as written in its anchors.
+    """The earliest and latest day *run* covers, as written in its anchors."""
+    found = _earliest_and_latest(
+        [a for d in run for a in (d.time_anchor, d.until_anchor)]
+    )
+    if found == (None, None):
+        return run[0].time_anchor, run[-1].until_anchor or run[-1].time_anchor
+    return found
 
-    Not its first and last note's: a thread replied to weeks later puts a
-    late day among early ones.
+
+def _earliest_and_latest(
+    anchors: Sequence[str | None],
+) -> tuple[str | None, str | None]:
+    """The earliest and latest of *anchors* by day, as written.
+
+    Not the first and last: a thread replied to weeks later puts a late day
+    among early ones. ``(None, None)`` when none is a readable day.
     """
     days = [
         (day, anchor)
-        for d in run
-        for anchor in (d.time_anchor, d.until_anchor)
-        if anchor and (day := _parse_anchor(anchor)) is not None
+        for anchor in anchors
+        if anchor and (day := parse_anchor(anchor)) is not None
     ]
     if not days:
-        return run[0].time_anchor, run[-1].until_anchor or run[-1].time_anchor
+        return None, None
     return min(days)[1], max(days)[1]
 
 
 def levels_above(
     digests: Sequence[Digest], *, budget: int = LISTING_CHARS, workers: int = 4
 ) -> list[Digest]:
-    """The notes condensed from *digests*, level by level, until one level fits.
+    """The notes condensed from *digests*, level by level, until they fit together.
 
-    *digests* are one level of notes; each conversation is condensed on its
-    own. A level whose notes would be shortened past :data:`STRETCH` gets one
-    above it, so a set that fits as it is gets none.
+    *digests* are one level of notes, of one conversation or several. Each
+    conversation is condensed on its own, but against the budget they share:
+    while the top notes of all of them would be shortened past
+    :data:`STRETCH`, the largest that can still shrink gets a level above, so
+    a set that fits as it is gets none.
     """
     above: list[Digest] = []
-    by_conversation: dict[str, list[Digest]] = {}
+    tops: dict[str, list[Digest]] = {}
     for d in digests:
-        by_conversation.setdefault(d.conversation_id, []).append(d)
+        tops.setdefault(d.conversation_id, []).append(d)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        for current in by_conversation.values():
-            while len(current) > 1 and _listing_size(current) > budget * STRETCH:
-                current = list(pool.map(_condense, groups_of(current, budget)))
-                above.extend(current)
+        while (total := sum(map(_listing_size, tops.values()))) > budget * STRETCH:
+            shrinkable = [c for c, top in tops.items() if len(top) > 1]
+            if not shrinkable:
+                break
+            largest = max(shrinkable, key=lambda c: _listing_size(tops[c]))
+            share = budget * _listing_size(tops[largest]) // total
+            tops[largest] = list(
+                pool.map(_condense, groups_of(tops[largest], max(1, share)))
+            )
+            above.extend(tops[largest])
     return above
 
 
@@ -335,27 +364,41 @@ def build_digests(
     *,
     conversation_ids: Sequence[str] | None = None,
     workers: int = 4,
+    still_ours: Callable[[], bool] | None = None,
 ) -> int:
     """Write the notes for *database_name*'s transcripts, replacing any before.
 
-    Returns the number of notes written, the levels above included. All of a
-    conversation's notes are written in one transaction after every one of
-    them is back, so a failed call leaves the previous notes in place rather
-    than half of a new set.
+    Returns the number of notes written, the levels above included. Without
+    *conversation_ids* every note of the database is replaced, a transcript
+    that has no turns left included; with them, only theirs, and their levels
+    are sized against their own notes alone. All the notes are written in one
+    transaction after every one of them is back, so a failed call leaves the
+    previous notes in place rather than half of a new set.
+
+    *still_ours*, when given, is asked inside that transaction and the write
+    is skipped, returning 0, once it answers ``False``.
     """
+    database_id = _database_id(database_name)
     turns = fetch_turns(database_name)
     if conversation_ids is not None:
         wanted = {str(c) for c in conversation_ids}
         turns = [t for t in turns if str(t["conversation_id"]) in wanted]
     spans = spans_of(turns)
-    if not spans:
-        return 0
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         digests = list(pool.map(_write_note, spans))
     digests += levels_above(digests, workers=workers)
-    _store(database_name, digests)
-    logger.info("Wrote %d notes for %s", len(digests), database_name)
-    return len(digests)
+    written = _store(
+        database_id,
+        database_name,
+        digests,
+        conversation_ids=conversation_ids or (),
+        everything=conversation_ids is None,
+        still_ours=still_ours,
+    )
+    if written:
+        logger.info("Wrote %d notes for %s", len(digests), database_name)
+        return len(digests)
+    return 0
 
 
 def build_levels(database_name: str, *, workers: int = 4) -> int:
@@ -363,49 +406,79 @@ def build_levels(database_name: str, *, workers: int = 4) -> int:
 
     Returns the number of notes written above the turns.
     """
+    database_id = _database_id(database_name)
     turns = [d for d in fetch_digests(database_name) if d.level == 0]
     above = levels_above(turns, workers=workers)
-    _store(
-        database_name,
-        above,
-        from_level=1,
-        conversation_ids={d.conversation_id for d in turns},
-    )
+    _store(database_id, database_name, above, from_level=1, everything=True)
     logger.info("Wrote %d notes above the turns for %s", len(above), database_name)
     return len(above)
 
 
+def _database_id(database_name: str) -> str:
+    rows = store().query_read(
+        select(s.catalog_database.c.id).where(
+            s.catalog_database.c.name == database_name
+        )
+    )
+    if not rows:
+        raise ValueError(f"no database named {database_name!r}")
+    return str(rows[0]["id"])
+
+
 def _store(
+    database_id: str,
     database_name: str,
     digests: Sequence[Digest],
     *,
     from_level: int = 0,
     conversation_ids: Iterable[str] = (),
-) -> None:
-    """Replace the notes from *from_level* up for the conversations in *digests*
-    and in *conversation_ids*, the latter for ones left with none there."""
+    everything: bool = False,
+    still_ours: Callable[[], bool] | None = None,
+) -> bool:
+    """Replace the notes from *from_level* up, under the database read at the start.
+
+    Replaced for the conversations in *digests* and in *conversation_ids*, the
+    latter for ones left with none, or for every conversation with
+    *everything*. Raises when the database is no longer the one read, renamed
+    or replaced while the notes were written. Returns whether it wrote.
+    """
     d = s.conversation_digest
     with write_transaction():
         handle = store()
-        rows = handle.query_read(
-            select(s.catalog_database.c.id).where(
-                s.catalog_database.c.name == database_name
+        if still_ours is not None and not still_ours():
+            logger.info("Not writing the notes for %s: superseded", database_name)
+            return False
+        same = handle.query_read(
+            select(s.catalog_database.c.id)
+            .where(
+                s.catalog_database.c.id == database_id,
+                s.catalog_database.c.name == database_name,
             )
+            .with_for_update()
         )
-        if not rows:
-            raise ValueError(f"no database named {database_name!r}")
-        database_id = str(rows[0]["id"])
-        conversations = {x.conversation_id for x in digests} | set(conversation_ids)
-        for conversation_id in conversations:
+        if not same:
+            raise ValueError(
+                f"database {database_name!r} was renamed or replaced while its "
+                "notes were written; build them again"
+            )
+        if everything:
             handle.query_write(
                 delete(d).where(
-                    and_(
-                        d.c.database_id == database_id,
-                        d.c.conversation_id == conversation_id,
-                        d.c.level >= from_level,
-                    )
+                    and_(d.c.database_id == database_id, d.c.level >= from_level)
                 )
             )
+        else:
+            conversations = {x.conversation_id for x in digests}
+            for conversation_id in sorted(conversations | set(conversation_ids)):
+                handle.query_write(
+                    delete(d).where(
+                        and_(
+                            d.c.database_id == database_id,
+                            d.c.conversation_id == conversation_id,
+                            d.c.level >= from_level,
+                        )
+                    )
+                )
         for digest in digests:
             handle.query_write(
                 insert(d).values(
@@ -420,6 +493,7 @@ def _store(
                     note=digest.note,
                 )
             )
+    return True
 
 
 def fetch_digests(database_name: str) -> list[Digest]:
@@ -460,8 +534,10 @@ def fetch_digests(database_name: str) -> list[Digest]:
 _HEADING = (
     "Notes on what happened in these past conversations, in order. Each line "
     "starts with the turn it came from; read that turn when an answer rests "
-    "    on its exact wording or figures."
+    "on its exact wording or figures."
 )
+
+_CUT = "\n[...]"
 
 _CONDENSED = (
     "Each of these notes condenses many shorter ones. Pass a note's dates as "
@@ -470,11 +546,12 @@ _CONDENSED = (
 
 
 def format_digests(digests: Sequence[Digest], limit: int) -> str:
-    """*digests* as one observation of at most about *limit* characters.
+    """*digests* as one observation of at most *limit* characters.
 
     Over the limit, every note is shortened by the same share rather than the
     late ones dropped: a question about how something ended needs the end as
-    much as one about how it began needs the start.
+    much as one about how it began needs the start. Only when the headings
+    alone overrun it are the later notes left out, and the listing says so.
     """
     if not digests:
         return (
@@ -486,15 +563,40 @@ def format_digests(digests: Sequence[Digest], limit: int) -> str:
     heading = _HEADING
     if any(d.level for d in digests):
         heading = f"{_HEADING} {_CONDENSED}"
-    total = len(heading) + sum(len(h) + len(n) + 3 for h, n in blocks)
-    if total > limit:
-        share = max(0.0, (limit - len(heading) - 200) / total)
-        blocks = [
-            (h, n[: int(len(n) * share)].rsplit("\n", 1)[0] + "\n[...]")
-            for h, n in blocks
-        ]
-    body = "\n\n".join(f"{h}\n{n}" for h, n in blocks)
-    return f"{heading}\n\n{body}"
+    text = _join(heading, blocks)
+    if len(text) <= limit:
+        return text
+    fixed = len(heading) + sum(len(h) + 3 + len(_CUT) for h, _ in blocks)
+    notes = sum(len(n) for _, n in blocks)
+    if fixed < limit and notes:
+        share = (limit - fixed) / notes
+        return _join(
+            heading,
+            [
+                (h, n[: int(len(n) * share)].rsplit("\n", 1)[0] + _CUT)
+                for h, n in blocks
+            ],
+        )
+    return _headings_only(heading, [h for h, _ in blocks], limit)
+
+
+def _join(heading: str, blocks: Sequence[tuple[str, str]]) -> str:
+    return "\n\n".join([heading, *(f"{h}\n{n}" for h, n in blocks)])
+
+
+def _headings_only(heading: str, headings: Sequence[str], limit: int) -> str:
+    """As many of *headings* as fit *limit* with a line saying the rest are out."""
+
+    def omitted(left: int) -> str:
+        return f"[{left} more notes left out; ask for a range of dates to see them.]"
+
+    reserve = 2 + len(omitted(len(headings)))
+    size, count = len(heading), 0
+    while count < len(headings) and size + 2 + len(headings[count]) + reserve <= limit:
+        size += 2 + len(headings[count])
+        count += 1
+    text = "\n\n".join([heading, *headings[:count], omitted(len(headings) - count)])
+    return text[:limit]
 
 
 def within(
@@ -506,30 +608,44 @@ def within(
     """
     kept = []
     for d in digests:
-        first = _parse_anchor(d.time_anchor)
+        first = parse_anchor(d.time_anchor)
         if first is None:
             continue
-        last = _parse_anchor(d.until_anchor) or first
+        last = parse_anchor(d.until_anchor) or first
         if (start is None or last >= start) and (end is None or first <= end):
             kept.append(d)
     return kept
 
 
 def deepest_fitting(digests: Sequence[Digest], limit: int) -> list[Digest]:
-    """The lowest level of *digests* that a listing of *limit* shortens by no
-    more than :data:`STRETCH`, or the highest level when none is that short."""
-    levels: dict[int, list[Digest]] = {}
+    """One level of each conversation's notes, together shortened by a listing
+    of *limit* by no more than :data:`STRETCH` where the levels allow.
+
+    Every conversation starts at its notes on turns, and the one taking the
+    most room moves up a level until the whole fits or none can move, so a
+    long conversation is condensed before a short one loses its detail and
+    every conversation stays in the listing.
+    """
+    levels: dict[str, dict[int, list[Digest]]] = {}
     for d in digests:
-        levels.setdefault(d.level, []).append(d)
-    for level in sorted(levels):
-        if _listing_size(levels[level]) <= limit * STRETCH:
-            return levels[level]
-    return levels[max(levels)] if levels else []
+        levels.setdefault(d.conversation_id, {}).setdefault(d.level, []).append(d)
+    chosen = {c: min(by_level) for c, by_level in levels.items()}
+
+    def size(c: str) -> int:
+        return _listing_size(levels[c][chosen[c]])
+
+    while sum(map(size, levels)) > limit * STRETCH:
+        movable = [c for c in levels if any(x > chosen[c] for x in levels[c])]
+        if not movable:
+            break
+        largest = max(movable, key=size)
+        chosen[largest] = min(x for x in levels[largest] if x > chosen[largest])
+    return [d for c in levels for d in levels[c][chosen[c]]]
 
 
 def _out_of_range(digests: Sequence[Digest], start: str, end: str) -> str:
     days = sorted(
-        day for d in digests if (day := _parse_anchor(d.time_anchor)) is not None
+        day for d in digests if (day := parse_anchor(d.time_anchor)) is not None
     )
     asked = f"from {start or 'the start'} through {end or 'the end'}"
     if not days:
@@ -554,9 +670,11 @@ def digest_listing(
     bounds = {"start": start, "end": end}
     days: dict[str, date | None] = {}
     for name, value in bounds.items():
-        days[name] = _parse_anchor(value) if value else None
+        days[name] = parse_anchor(value) if value else None
         if value and days[name] is None:
             return f"Error: {name} must be one day, written YYYY-MM-DD, got {value!r}."
+    if days["start"] and days["end"] and days["start"] > days["end"]:
+        return f"Error: start {start} is after end {end}; swap them."
     try:
         digests = fetch_digests(database_name)
     except Exception:  # noqa: BLE001 - notes are never worth an episode
