@@ -68,8 +68,57 @@ def upserts() -> Iterator[list[tuple[Any, ...]]]:
             "auto_ontology.conversations.ingest._delete_turns_not_in",
             return_value=[],
         ),
+        patch("auto_ontology.conversations.ingest._stored_turns", return_value={}),
     ):
         yield calls
+
+
+def _stored(conversation: Conversation) -> dict:
+    return {
+        t.index: (t.index, t.session_index, t.question, t.answer, t.time_anchor)
+        for t in conversation.turns
+    }
+
+
+def test_an_edited_transcript_loses_its_notes(upserts: list) -> None:
+    edited = _conversation(2)
+    with (
+        patch(
+            "auto_ontology.conversations.ingest._stored_turns",
+            return_value=_stored(_conversation(3)),
+        ),
+        patch("auto_ontology.conversations.ingest._delete_notes") as delete,
+    ):
+        ingest_conversation(edited, database_name="beam_42")
+
+    delete.assert_called_once_with("db-1", "42")
+
+
+def test_turns_only_appended_keep_the_notes(upserts: list) -> None:
+    with (
+        patch(
+            "auto_ontology.conversations.ingest._stored_turns",
+            return_value=_stored(_conversation(2)),
+        ),
+        patch("auto_ontology.conversations.ingest._delete_notes") as delete,
+    ):
+        ingest_conversation(_conversation(4), database_name="slack")
+
+    delete.assert_not_called()
+
+
+def test_the_same_transcript_again_keeps_its_notes(upserts: list) -> None:
+    same = _conversation(2)
+    with (
+        patch(
+            "auto_ontology.conversations.ingest._stored_turns",
+            return_value=_stored(same),
+        ),
+        patch("auto_ontology.conversations.ingest._delete_notes") as delete,
+    ):
+        ingest_conversation(same, database_name="beam_42")
+
+    delete.assert_not_called()
 
 
 def test_turns_the_new_transcript_lacks_are_deleted(upserts: list) -> None:

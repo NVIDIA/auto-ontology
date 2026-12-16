@@ -135,6 +135,14 @@
       "category": "Conversations - population",
       "default": false,
       "description": "Double-checks memory built from past conversations against the original turns. Slower builds."
+    },
+    {
+      "key": "conversation_briefing_enabled",
+      "name": "Conversation Overview",
+      "group": "Retrieval",
+      "category": "Conversations - retrieval",
+      "default": true,
+      "description": "Writes dated notes on each past conversation when its memory is built, and lets the agent list its subjects, outline and notes before searching it."
     }
   ]
 }

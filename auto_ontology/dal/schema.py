@@ -545,6 +545,50 @@ conversation_upload = Table(
     ),
 )
 
+#: Dated notes on one span of a transcript's turns, written once at build time.
+#:
+#: The graph and the turn vectors answer a question about one thing; neither
+#: says what a conversation covered, because every route into them starts from
+#: a search. These rows are that overview: a model reads a span of turns in
+#: order and writes what happened in it, keeping the figures, names and dates.
+#: A span is a slice of one session -- a whole session is often longer than a
+#: model reads well -- so ``first_turn``/``last_turn`` say what each note covers
+#: and the turns stay one ``read_turn`` away from it. ``level`` 0 is a note on
+#: turns; a note at level *n* condenses consecutive notes at level *n - 1*,
+#: dated from ``time_anchor`` through ``until_anchor``.
+conversation_digest = Table(
+    "conversation_digest",
+    METADATA,
+    _id(),
+    Column(
+        "database_id",
+        Text,
+        ForeignKey(catalog_database.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("conversation_id", Text, nullable=False),
+    Column("session_index", Integer, nullable=True),
+    Column("first_turn", Integer, nullable=False),
+    Column("last_turn", Integer, nullable=False),
+    Column("time_anchor", Text, nullable=True),
+    Column("until_anchor", Text, nullable=True),
+    Column("level", Integer, nullable=False, server_default="0"),
+    Column("note", Text, nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    UniqueConstraint(
+        "database_id",
+        "conversation_id",
+        "level",
+        "first_turn",
+        name="uq_conversation_digest_database_conversation_level_turn",
+    ),
+)
+
 # ---------------------------------------------------------------------------
 # Conversation semantic tier — one transcript's graph
 # ---------------------------------------------------------------------------
