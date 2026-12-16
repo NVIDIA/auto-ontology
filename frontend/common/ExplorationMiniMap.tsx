@@ -89,7 +89,7 @@ export const ExplorationMiniMap = ({
 							x2={node.x}
 							y2={node.y}
 							className="stroke-obj-term/60"
-							strokeWidth={2.5}
+							strokeWidth={1.5}
 						/>
 					))}
 					{connections
