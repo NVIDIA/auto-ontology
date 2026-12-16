@@ -275,6 +275,17 @@ def test_headings_over_the_limit_say_how_many_notes_are_left_out() -> None:
     assert text.startswith("Notes on what")
 
 
+def test_notes_cut_to_nothing_are_listed_as_headings_only() -> None:
+    digests = [_digest(i * 10, "[1] a short note", session=i) for i in range(40)]
+    fixed = len(digest._HEADING) + sum(
+        len(h) + 3 + len(digest._CUT) for h, _ in map(digest._block, digests)
+    )
+
+    text = format_digests(digests, fixed + 20)
+
+    assert digest.HEADINGS_ONLY in text and "a short note" not in text
+
+
 def _of(conversation: str, first: int, level: int = 0, size: int = 900) -> Digest:
     return Digest(
         conversation, None, first, first, "November-01-2026", "x" * size, level=level
