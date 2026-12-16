@@ -215,7 +215,8 @@ def _run(cursor: Any, sql: str, parameters: Optional[list]) -> pd.DataFrame:
     # pandas turns an integer column that holds a NULL into float64, which
     # rounds ids above 2**53 and shows the NULL as NaN.
     for position, desc in enumerate(description):
-        if desc[1] in _INTEGER_TYPES and dtypes.iloc[position] == "float64":
+        is_integer = str(desc[1]).lower() in _INTEGER_TYPES
+        if is_integer and dtypes.iloc[position] == "float64":
             values = [row[position] for row in rows]
             frame.isetitem(position, pd.Series(values, dtype=object))
     return frame

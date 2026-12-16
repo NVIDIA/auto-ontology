@@ -300,8 +300,42 @@ def test_an_integer_column_with_a_null_keeps_exact_values(
 
     frame = database.execute('SELECT "id" FROM "t"')
 
+    assert frame["id"].dtype == "object"
     assert frame["id"].tolist() == [value, None]
     assert type(frame["id"].iloc[0]) is int
+
+
+def test_an_upper_case_integer_type_name_is_still_kept_exact() -> None:
+    big = 2**53 + 1
+    database = _database()
+    fake = _wire(database)
+    fake.description = [("id", "BIGINT")]
+    fake.rows = [[big], [None]]
+
+    assert database.execute('SELECT "id" FROM "t"')["id"].tolist() == [big, None]
+
+
+@pytest.mark.parametrize(
+    ("rows", "dtype", "values"),
+    [
+        ([[1], [2]], "int64", [1, 2]),
+        ([[None], [None]], "object", [None, None]),
+        ([], "object", []),
+    ],
+    ids=["no-null", "all-null", "no-rows"],
+)
+def test_an_integer_column_without_a_mixed_null_keeps_its_dtype(
+    rows: list[list[Any]], dtype: str, values: list[Any]
+) -> None:
+    database = _database()
+    fake = _wire(database)
+    fake.description = [("id", "bigint")]
+    fake.rows = rows
+
+    frame = database.execute('SELECT "id" FROM "t"')
+
+    assert frame["id"].dtype == dtype
+    assert frame["id"].tolist() == values
 
 
 def test_a_double_column_with_a_null_stays_float() -> None:
