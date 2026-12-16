@@ -26,7 +26,6 @@ def test_review_downgrade_refuses_without_acknowledging_data_loss() -> None:
     import subprocess
     import sys
     import uuid
-    from urllib.parse import quote
 
     if not os.environ.get("POSTGRES_USER") or not os.environ.get("POSTGRES_PASSWORD"):
         pytest.skip("POSTGRES_* not set")
@@ -36,19 +35,24 @@ def test_review_downgrade_refuses_without_acknowledging_data_loss() -> None:
         pytest.skip("POSTGRES_HOST is a Unix socket")
 
     from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
     from sqlalchemy.exc import IntegrityError
 
-    def url(database: str) -> str:
-        user = quote(os.environ["POSTGRES_USER"], safe="")
-        password = quote(os.environ["POSTGRES_PASSWORD"], safe="")
-        host = os.environ.get("POSTGRES_HOST", "localhost")
-        port = os.environ.get("POSTGRES_PORT", "5432")
-        return f"postgresql+psycopg://{user}:{password}@{host}:{port}/{database}"
+    from auto_ontology.dal.session import sqlalchemy_url
 
+    # Credentials come from the settings layer via session.sqlalchemy_url(),
+    # the same URL the alembic subprocess builds. The engines stay local to
+    # this test rather than session.py's pooled fixture engine: the scratch
+    # engine targets a separate database, and the AUTOCOMMIT admin engine
+    # that creates/drops it is test-owned, so the test never borrows or
+    # disposes the process-global pool. Both keep the pooled engine's
+    # connection safeguards (bounded connect, search_path pinned to public).
+    connect_args = {"connect_timeout": 3, "options": "-c search_path=public"}
     scratch = f"ao_mig_guard_{uuid.uuid4().hex[:12]}"
     admin = create_engine(
-        url(os.environ.get("POSTGRES_DATABASE", "auto_ontology")),
+        sqlalchemy_url(),
         isolation_level="AUTOCOMMIT",
+        connect_args=connect_args,
     )
     env = {**os.environ, "POSTGRES_DATABASE": scratch}
 
@@ -74,7 +78,10 @@ def test_review_downgrade_refuses_without_acknowledging_data_loss() -> None:
         upgraded = alembic("upgrade", "head")
         assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
 
-        engine = create_engine(url(scratch))
+        engine = create_engine(
+            make_url(sqlalchemy_url()).set(database=scratch),
+            connect_args=connect_args,
+        )
         with engine.begin() as conn:
             conn.execute(
                 text("INSERT INTO catalog_database (id, name) VALUES ('db', 'db')")
