@@ -424,29 +424,67 @@ def _is_sql_server_column_method(name: str) -> bool:
     return name in _SQL_SERVER_COLUMN_METHODS or name.startswith("st")
 
 
+def _declared_column_aliases(
+    node: exp.Expression | None, src: Scope
+) -> set[str] | None:
+    """Return lower-cased column aliases declared on a CTE or derived table."""
+    if node is not None:
+        node_aliases = getattr(node, "alias_column_names", None)
+        if node_aliases:
+            return {name.lower() for name in node_aliases if name}
+    parent = src.expression.parent
+    while isinstance(parent, (exp.Subquery, exp.CTE)):
+        parent_aliases = getattr(parent, "alias_column_names", None)
+        if parent_aliases:
+            return {name.lower() for name in parent_aliases if name}
+        if parent.args.get("alias") is not None:
+            break
+        parent = parent.parent
+    return None
+
+
 def _visible_sources_for_dot(
-    dot: exp.Dot, scopes_by_expr: dict[exp.Expression, Scope]
-) -> dict[str, exp.Table | Scope]:
+    dot: exp.Dot, scopes_by_expr: dict[int, Scope]
+) -> dict[str, tuple[exp.Expression | None, exp.Table | Scope]]:
     """Return only table/derived-table sources visible in *dot*'s lexical scope."""
     current_node = dot.parent
     scope: Scope | None = None
     while current_node is not None:
-        if current_node in scopes_by_expr:
-            scope = scopes_by_expr[current_node]
+        if (found := scopes_by_expr.get(id(current_node))) is not None:
+            scope = found
             break
         current_node = current_node.parent
     if scope is None:
         return {}
 
-    sources: dict[str, exp.Table | Scope] = {}
+    sources: dict[str, tuple[exp.Expression | None, exp.Table | Scope]] = {}
     current_scope: Scope | None = scope
     while current_scope is not None:
-        for name, (_node, src) in current_scope.selected_sources.items():
-            sources.setdefault(name.lower(), src)
+        for name, (node, src) in current_scope.selected_sources.items():
+            sources.setdefault(name.lower(), (node, src))
+        parent_selected = (
+            current_scope.parent.selected_sources
+            if current_scope.parent is not None
+            else {}
+        )
         for name, src in current_scope.lateral_sources.items():
-            sources.setdefault(name.lower(), src)
+            parent_entry = parent_selected.get(name)
+            node = (
+                parent_entry[0]
+                if parent_entry is not None and parent_entry[1] is src
+                else None
+            )
+            sources.setdefault(name.lower(), (node, src))
         if not current_scope.can_be_correlated:
             break
+        if current_scope.is_udtf and current_scope.parent is not None:
+            # A lateral/APPLY source sees only earlier siblings (already added
+            # from lateral_sources) and scopes enclosing the parent SELECT, not
+            # itself or later sibling joins in parent.selected_sources.
+            if not current_scope.parent.can_be_correlated:
+                break
+            current_scope = current_scope.parent.parent
+            continue
         current_scope = current_scope.parent
     return sources
 
@@ -456,14 +494,18 @@ def _is_scoped_column_method(
     receiver_name: str,
     column_name: str,
     func_name: str,
-    scopes_by_expr: dict[exp.Expression, Scope],
+    scopes_by_expr: dict[int, Scope],
     schema_catalog: CatalogNames | None,
 ) -> bool:
     """True when ``receiver.column.func(...)`` resolves to a column in *dot*'s scope."""
-    src = _visible_sources_for_dot(dot, scopes_by_expr).get(receiver_name.lower())
-    if src is None:
+    entry = _visible_sources_for_dot(dot, scopes_by_expr).get(receiver_name.lower())
+    if entry is None:
         return False
+    node, src = entry
     if isinstance(src, Scope):
+        declared = _declared_column_aliases(node, src)
+        if declared is not None:
+            return column_name.lower() in declared
         named = {
             name.lower()
             for name in src.expression.named_selects
@@ -520,7 +562,7 @@ def catalog_scope_problems(
             )
     root_scope = build_scope(statement)
     scopes_by_expr = (
-        {scope.expression: scope for scope in root_scope.traverse()}
+        {id(scope.expression): scope for scope in root_scope.traverse()}
         if root_scope is not None
         else {}
     )

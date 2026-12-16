@@ -1083,3 +1083,87 @@ def test_replacement_test_inherits_type_and_accepts_a_new_host() -> None:
     assert tested["type"] == "databricks"
     assert tested["host"] == "other.databricks.com"
     assert tested["password"] == stored["password"]
+
+
+@pytest.mark.parametrize("connection_type", ["mssql", "sqlserver"])
+@pytest.mark.parametrize("vault", [False, True], ids=["catalog", "vault"])
+def test_create_sql_server_rejects_an_existing_catalog_database(
+    connection_type: str, vault: bool
+) -> None:
+    """A leftover or upload-created catalog row must not be silently attached."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "find_database_name", return_value="shop") as find_db,
+        patch.object(service, "is_vault_configured", return_value=vault),
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches") as refresh_caches,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+        pytest.raises(ValueError, match="catalog database named 'shop' already exists"),
+    ):
+        service.create_connection(
+            connection=_mssql_connection(type=connection_type, database="Shop")
+        )
+
+    find_db.assert_called_once_with("Shop")
+    write_secret.assert_not_called()
+    insert_connection.assert_not_called()
+    refresh_caches.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+def test_create_sql_server_checks_catalog_database_after_acquiring_scope_lock() -> None:
+    existing: str | None = None
+
+    @contextmanager
+    def upload_creates_scope(database_name: str) -> Iterator[None]:
+        nonlocal existing
+        assert database_name == "Shop"
+        existing = "shop"
+        yield
+
+    with (
+        patch.object(service, "hold_scope", upload_creates_scope),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "find_database_name", side_effect=lambda _: existing),
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+        pytest.raises(ValueError, match="catalog database named 'shop' already exists"),
+    ):
+        service.create_connection(connection=_mssql_connection(database="Shop"))
+
+    write_secret.assert_not_called()
+    insert_connection.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+def test_create_sql_server_succeeds_when_catalog_database_is_absent() -> None:
+    connection = _mssql_connection(database="Shop")
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "find_database_name", return_value=None) as find_db,
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches") as refresh_caches,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        service.create_connection(connection=connection)
+
+    find_db.assert_called_once_with("Shop")
+    insert_connection.assert_called_once()
+    refresh_caches.assert_called_once_with()
+    trigger_ingest.assert_called_once_with(connection)
+
+
+def test_test_connection_rejects_new_sql_server_when_catalog_database_exists() -> None:
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "find_database_name", return_value="shop") as find_db,
+        patch.object(service, "create_connector") as create_connector,
+        pytest.raises(ValueError, match="catalog database named 'shop' already exists"),
+    ):
+        service.test_connection(_mssql_connection(database="Shop"))
+
+    find_db.assert_called_once_with("Shop")
+    create_connector.assert_not_called()
