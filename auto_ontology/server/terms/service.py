@@ -13,7 +13,7 @@ from auto_ontology.dal import attributes as attributes_dal
 from auto_ontology.dal import sql_attributes as sql_attr_dal
 from auto_ontology.dal import terms as terms_dal
 from auto_ontology.dal.column_attribute_reviews import record_column_review
-from auto_ontology.dal.session import write_transaction
+from auto_ontology.dal.session import read_snapshot, write_transaction
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
 from auto_ontology.semantic.embed import build_semantic_embedder
 from auto_ontology.server.datasources import service as datasources_service
@@ -27,6 +27,7 @@ from auto_ontology.utils.embedding import embed_docs_into_vdb
 logger = logging.getLogger(__name__)
 
 
+@read_snapshot()
 def list_terms_page(
     *,
     zone_ids: list[str] | None = None,
@@ -38,6 +39,9 @@ def list_terms_page(
     descending: bool = False,
 ) -> dict[str, Any]:
     """Assemble one page of the Terms list with its per-card count breakdowns.
+
+    Read the page, its total and the per-term counts from one snapshot so a
+    concurrent edit cannot change the result set between queries.
 
     Resolving *zone_ids* to accessible catalog ids costs several store round
     trips, so it happens once here and is threaded through the reads that

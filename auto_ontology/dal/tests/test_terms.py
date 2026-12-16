@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -215,6 +216,33 @@ def test_the_list_its_total_and_the_scope_check_agree(world) -> None:
     for row in listed:
         assert t.term_is_in_scope(row["id"]) is True
     assert t.term_is_in_scope(world.terms["Floating"]) is False
+
+
+def test_term_page_and_total_share_a_snapshot_during_a_rename(
+    world, monkeypatch
+) -> None:
+    from auto_ontology.server.terms.service import list_terms_page
+
+    world.table("orders")
+    term_id = world.term("Order", represents=("orders",))
+    original = f"{world.prefix}-Order"
+    renamed = f"{world.prefix}-Purchase"
+    fetch = t.fetch_all_terms
+
+    def fetch_then_rename(**kwargs):
+        rows = fetch(**kwargs)
+        # Commit on a separate connection after the page read, before COUNT.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(t.update_term, term_id, name=renamed).result(timeout=10)
+        return rows
+
+    with monkeypatch.context() as patch:
+        patch.setattr(t, "fetch_all_terms", fetch_then_rename)
+        page = list_terms_page(search=original, limit=1)
+
+    assert [row["id"] for row in page["terms"]] == [term_id]
+    assert page["total"] == 1
+    assert list_terms_page(search=original, limit=1)["total"] == 0
 
 
 def test_search_is_case_insensitive_and_narrows_the_total_too(world) -> None:
