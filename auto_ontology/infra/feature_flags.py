@@ -149,6 +149,7 @@ PII_DETECTION_ENABLED_KEY = "pii_detection_enabled"
 # every build, and an instance that has never chosen pays for nothing it did
 # not ask for.
 CONVERSATION_VERIFY_ENABLED_KEY = "conversation_verify_enabled"
+CONVERSATION_BRIEFING_ENABLED_KEY = "conversation_briefing_enabled"
 
 # Written by the SQL Query Timeout field on Settings > Management: how long
 # a statement the text-to-SQL agent issues may run before it is cancelled. An
@@ -207,6 +208,28 @@ def _read_stored_flag(key: str) -> bool | None:
         "Configuration %s holds unrecognised value %r; ignoring it", key, row[0]
     )
     return None
+
+
+def is_conversation_briefing_enabled() -> bool:
+    """Whether an episode that searches conversations is briefed on them first.
+
+    Two sections, both derived from the transcripts and neither from the
+    question: how to read a transcript in which work arrives as a paste rather
+    than as a claim, and the list of subjects the graph holds, so a search can
+    be run for a subject the question did not name.
+
+    On unless an instance turns it off, unlike the opt-in flags above, because
+    this one does not spend anything or change what is stored: both sections
+    are read from rows ingest already wrote, and an episode that does not
+    search conversations never sees either. There is nothing for an operator
+    to weigh up before it runs for the first time.
+
+    The row remains for the case the sections are unwanted, and for turning
+    them off without a deploy. Comparing against a run that predates them
+    needs no row either way -- that run's answers are already stored, and
+    re-measuring an arm that cannot have changed would only cost money.
+    """
+    return read_configuration_flag(CONVERSATION_BRIEFING_ENABLED_KEY, default=True)
 
 
 def read_configuration_int(

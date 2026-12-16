@@ -30,12 +30,16 @@ from langchain_core.messages import (
 )
 
 from auto_ontology.connectors.base import SQLDatabase
+from auto_ontology.conversations.semantic.digest import digest_listing
 from auto_ontology.conversations.store import turn_anchors
+from auto_ontology.infra.feature_flags import is_conversation_briefing_enabled
 from auto_ontology.retrieval.conversation.cutoff import (
     admits_nothing,
     parse_cutoff,
     recorded_by,
 )
+from auto_ontology.retrieval.conversation.inventory import inventory_listing
+from auto_ontology.retrieval.conversation.outline import outline_listing
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     QueryResponse,
     _run_sql,
@@ -386,6 +390,76 @@ def _retrieve(
     return retrieve(ctx, query, kinds)
 
 
+def _subjects(ctx: ToolContext) -> str:
+    """Every subject this database's transcripts record, by name.
+
+    Leaves ``ctx.conversation_retrieved`` alone, unlike a search. Names are
+    the index, not the content: an answer built from this list and nothing
+    else would be a reader reciting headings, which is exactly the answer
+    ``submit``'s evidence rule exists to refuse.
+
+    Refused while a recorded-time cutoff holds: the list spans every turn, so
+    it would name subjects first raised after the cutoff the user set.
+    """
+    if not ctx.database_name:
+        return "No database selected, so there are no conversations to list."
+    if ctx.recorded_cutoff is not None:
+        return (
+            "Not available while this question is limited to evidence "
+            f"{ctx.recorded_cutoff.phrase()}: the list covers every turn. "
+            "Search with purpose=conversation instead."
+        )
+    return inventory_listing(ctx.database_name)
+
+
+def _outline(ctx: ToolContext) -> str:
+    """What this database's transcripts covered, session by session.
+
+    Leaves ``ctx.conversation_retrieved`` alone for the reason
+    :func:`_subjects` does, and is refused under a cutoff for the same one.
+    """
+    if not ctx.database_name:
+        return "No database selected, so there are no conversations to outline."
+    if ctx.recorded_cutoff is not None:
+        return (
+            "Not available while this question is limited to evidence "
+            f"{ctx.recorded_cutoff.phrase()}: the outline covers every turn. "
+            "Search with purpose=conversation instead."
+        )
+    return outline_listing(
+        ctx.database_name, config.max_conversation_observation_chars()
+    )
+
+
+def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
+    """The dated notes written for this database's transcripts, or those from *start* through *end*.
+
+    Unlike the subject list and the outline, the notes are evidence: each line
+    was written from the turns it cites, and says what happened rather than
+    that something did. So a call that found notes marks the transcripts as
+    read, and a summary may be answered from them.
+
+    Refused under a cutoff for the reason :func:`_subjects` is.
+    """
+    if not ctx.database_name:
+        return "No database selected, so there are no conversations to read."
+    if ctx.recorded_cutoff is not None:
+        return (
+            "Not available while this question is limited to evidence "
+            f"{ctx.recorded_cutoff.phrase()}: the notes cover every turn. "
+            "Search with purpose=conversation instead."
+        )
+    listing = digest_listing(
+        ctx.database_name,
+        config.max_conversation_observation_chars(),
+        start=start,
+        end=end,
+    )
+    if not listing.startswith(("No notes", "Error:")):
+        ctx.conversation_retrieved = True
+    return listing
+
+
 def _can_run_queries(ctx: ToolContext) -> bool:
     return ctx.can_run_queries is None or ctx.can_run_queries()
 
@@ -556,6 +630,9 @@ def _dispatch(
         ToolName.READ_TURN: lambda conversation="", turn=0: read_turn(
             ctx, conversation, turn
         ),
+        ToolName.SUBJECTS: lambda: _subjects(ctx),
+        ToolName.OUTLINE: lambda: _outline(ctx),
+        ToolName.NOTES: lambda start="", end="": _notes(ctx, start, end),
         ToolName.RUN_SQL: lambda sql="": run_sql(ctx, sql),
         ToolName.GREP: lambda page=0, pattern="", offset=0: grep(
             ctx, page, pattern, offset
@@ -616,12 +693,16 @@ def run_episode(
     # cannot write a query at all. Neither wants the dialect rules, the
     # exemplars or the value anchors, all of which only shape SQL.
     writes_sql = mode != EpisodeMode.PREDICT and ctx.calculation_answers
+    # Read here rather than inside ``prompts``, which stays a pure function of
+    # its arguments so a prompt can be asserted without a database.
+    briefing = ctx.conversation_answers and is_conversation_briefing_enabled()
     system_prompt = prompts.system_prompt_for(
         mode,
         dialect,
         calculation_answers=ctx.calculation_answers,
         information_answers=ctx.information_answers,
         conversation_answers=ctx.conversation_answers,
+        conversation_briefing=briefing,
     )
     if custom_prompts:
         system_prompt = f"{system_prompt}\n\n{custom_prompts}"
@@ -677,6 +758,7 @@ def run_episode(
             calculation_answers=ctx.calculation_answers,
             information_answers=ctx.information_answers,
             conversation_answers=ctx.conversation_answers,
+            conversation_briefing=briefing,
             ask_user=asks,
             lookups=_lookups(ctx),
         )

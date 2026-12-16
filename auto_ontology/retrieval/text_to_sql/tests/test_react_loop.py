@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import itertools
 import json
 from collections.abc import Callable
 from datetime import date
@@ -1899,3 +1900,206 @@ def test_a_question_the_user_answered_is_not_asked_again(ctx: ToolContext) -> No
     assert observations[1].startswith("You already made this exact call")
     assert asked == ["Which customers?"]
     assert result.tool_calls == 3
+
+
+def test_the_briefing_adds_two_blocks_and_changes_nothing_else() -> None:
+    # The subjects line is spliced into a tool list rather than appended to
+    # the prompt, which means editing a string every episode in the product
+    # already depends on. Every prompt the briefing does not apply to has to
+    # come out exactly as before, and the ones it does apply to have to differ
+    # only by the blocks it adds -- not by a rewrapped line somewhere else.
+    for mode in (EpisodeMode.SQL, EpisodeMode.AUTO, EpisodeMode.PREDICT):
+        for calc, info, conv in itertools.product([False, True], repeat=3):
+            flags = {
+                "calculation_answers": calc,
+                "information_answers": info,
+                "conversation_answers": conv,
+            }
+            off = prompts.system_prompt_for(mode, "mysql", **flags)
+            on = prompts.system_prompt_for(
+                mode, "mysql", conversation_briefing=True, **flags
+            )
+            if mode == EpisodeMode.PREDICT or not conv:
+                assert on == off
+                continue
+            assert "list_subjects" in on and "list_subjects" not in off
+            stripped = on.replace(prompts._SUBJECTS_LINE, "", 1).replace(
+                f"\n\n{prompts._CONVERSATION_READING}", "", 1
+            )
+            assert stripped == off
+
+
+def test_nothing_outside_a_briefed_conversation_episode_sees_the_tool() -> None:
+    for mode in (EpisodeMode.SQL, EpisodeMode.AUTO, EpisodeMode.PREDICT):
+        for calc, info, conv in itertools.product([False, True], repeat=3):
+            for last_turn in (False, True):
+                tools = prompts.tools_for(
+                    mode,
+                    last_turn=last_turn,
+                    calculation_answers=calc,
+                    information_answers=info,
+                    conversation_answers=conv,
+                )
+                assert "list_subjects" not in [t["function"]["name"] for t in tools]
+
+
+def test_the_subjects_tool_is_offered_only_where_conversations_are_searchable() -> None:
+    def names(**flags: bool) -> list[str]:
+        return [
+            t["function"]["name"] for t in prompts.tools_for(EpisodeMode.SQL, **flags)
+        ]
+
+    assert "list_subjects" not in names(conversation_briefing=True)
+    assert "list_subjects" not in names(conversation_answers=True)
+    assert "list_subjects" in names(
+        conversation_answers=True, conversation_briefing=True
+    )
+    # Nothing to list is still nothing to say: a listing cannot end an episode.
+    assert "list_subjects" not in names(
+        conversation_answers=True, conversation_briefing=True, last_turn=True
+    )
+
+
+def test_the_subjects_tool_lists_the_graph_and_is_not_evidence(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Names are the index, not the content. An answer recited from them would
+    # be a reader quoting headings, which submit's evidence rule refuses.
+    monkeypatch.setattr(loop, "inventory_listing", lambda _: "Account lockout, Redis")
+    conversation_ctx.database_name = "beam"
+
+    observation = loop._subjects(conversation_ctx)
+
+    assert observation == "Account lockout, Redis"
+    assert conversation_ctx.conversation_retrieved is False
+    refused, submission = loop.submit(conversation_ctx, "", response="Account lockout.")
+    assert submission is None
+    assert "past conversations (purpose=conversation)" in refused
+
+
+def test_the_subjects_tool_is_refused_while_a_cutoff_holds(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The list spans every turn, so under a cutoff it would name subjects
+    # first raised after the date the user excluded.
+    monkeypatch.setattr(loop, "inventory_listing", lambda _: "Account lockout, Redis")
+    conversation_ctx.database_name = "beam"
+    conversation_ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+
+    observation = loop._subjects(conversation_ctx)
+
+    assert observation.startswith("Not available while this question is limited")
+    assert "Redis" not in observation
+
+
+def test_the_outline_is_offered_beside_the_subjects() -> None:
+    def names(**flags: bool) -> list[str]:
+        return [
+            t["function"]["name"] for t in prompts.tools_for(EpisodeMode.SQL, **flags)
+        ]
+
+    assert "outline_conversations" not in names(conversation_answers=True)
+    assert "outline_conversations" in names(
+        conversation_answers=True, conversation_briefing=True
+    )
+    assert "outline_conversations" not in names(
+        conversation_answers=True, conversation_briefing=True, last_turn=True
+    )
+
+
+def test_the_outline_is_not_evidence_and_is_refused_under_a_cutoff(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(loop, "outline_listing", lambda *_: "- turn 2: Flask backend")
+    conversation_ctx.database_name = "beam"
+
+    assert loop._outline(conversation_ctx) == "- turn 2: Flask backend"
+    assert conversation_ctx.conversation_retrieved is False
+
+    conversation_ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    observation = loop._outline(conversation_ctx)
+    assert observation.startswith("Not available while this question is limited")
+    assert "Flask" not in observation
+
+
+def test_the_notes_are_offered_with_the_briefing() -> None:
+    def names(**flags: bool) -> list[str]:
+        return [
+            t["function"]["name"] for t in prompts.tools_for(EpisodeMode.SQL, **flags)
+        ]
+
+    assert "read_session_notes" not in names(conversation_answers=True)
+    assert "read_session_notes" in names(
+        conversation_answers=True, conversation_briefing=True
+    )
+
+
+def test_notes_found_are_evidence_and_none_found_are_not(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation_ctx.database_name = "beam"
+    monkeypatch.setattr(
+        loop, "digest_listing", lambda *_, **__: "No notes are recorded."
+    )
+    loop._notes(conversation_ctx)
+    assert conversation_ctx.conversation_retrieved is False
+
+    monkeypatch.setattr(loop, "digest_listing", lambda *_, **__: "Error: end must")
+    loop._notes(conversation_ctx, end="soon")
+    assert conversation_ctx.conversation_retrieved is False
+
+    monkeypatch.setattr(
+        loop, "digest_listing", lambda *_, **__: "[2] User chose Flask."
+    )
+    assert loop._notes(conversation_ctx) == "[2] User chose Flask."
+    assert conversation_ctx.conversation_retrieved is True
+
+
+def test_the_dates_asked_for_reach_the_notes(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation_ctx.database_name = "slack"
+    asked: dict[str, str] = {}
+    monkeypatch.setattr(
+        loop,
+        "digest_listing",
+        lambda *_, **range_: asked.update(range_) or "[670] Notes.",
+    )
+
+    loop._dispatch(
+        conversation_ctx,
+        prompts.ToolName.NOTES,
+        {"start": "2026-11-04", "end": "2026-11-04"},
+        [prompts.ToolName.NOTES],
+    )
+
+    assert asked == {"start": "2026-11-04", "end": "2026-11-04"}
+
+
+def test_an_answer_in_words_is_not_capped_at_the_query_summary() -> None:
+    words = prompts.SUBMIT_WITH_OPTIONAL_SQL_TOOL["function"]["parameters"][
+        "properties"
+    ]["response"]["description"]
+    query = prompts.SUBMIT_TOOL["function"]["parameters"]["properties"]["response"][
+        "description"
+    ]
+
+    assert "With sql empty: the answer itself, not a description" in words
+    assert "only this field" in words
+    assert "long" not in words
+    assert query.startswith("Two to four")
+
+
+def test_the_notes_are_refused_under_a_cutoff(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        loop, "digest_listing", lambda *_, **__: "[2] User chose Flask."
+    )
+    conversation_ctx.database_name = "beam"
+    conversation_ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+
+    observation = loop._notes(conversation_ctx)
+
+    assert observation.startswith("Not available while this question is limited")
+    assert conversation_ctx.conversation_retrieved is False

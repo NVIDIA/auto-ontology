@@ -1,0 +1,242 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+from datetime import date
+
+import pytest
+
+from auto_ontology.conversations.semantic import digest
+from auto_ontology.conversations.semantic.digest import (
+    Digest,
+    digest_listing,
+    format_digests,
+    spans_of,
+    within,
+)
+
+
+def _turn(index: int, session: int, size: int = 10, conversation: str = "c1") -> dict:
+    return {
+        "conversation_id": conversation,
+        "turn_index": index,
+        "session_index": session,
+        "time_anchor": f"day {session}",
+        "question": "q" * size,
+        "answer": "a" * size,
+    }
+
+
+def test_spans_never_cross_a_session_or_a_conversation() -> None:
+    turns = [_turn(0, 0), _turn(1, 0), _turn(2, 1), _turn(0, 0, conversation="c2")]
+
+    spans = spans_of(turns)
+
+    assert [(s.conversation_id, s.first_turn, s.last_turn) for s in spans] == [
+        ("c1", 0, 1),
+        ("c1", 2, 2),
+        ("c2", 0, 0),
+    ]
+    assert spans[1].time_anchor == "day 1"
+
+
+def test_a_long_session_is_cut_before_the_turn_that_overflows() -> None:
+    turns = [_turn(i, 0, size=30) for i in range(5)]
+
+    spans = spans_of(turns, limit=130)
+
+    assert [(s.first_turn, s.last_turn) for s in spans] == [(0, 1), (2, 3), (4, 4)]
+
+
+def test_one_turn_over_the_limit_is_still_a_span() -> None:
+    assert len(spans_of([_turn(0, 0, size=500)], limit=100)) == 1
+
+
+def test_the_span_text_numbers_every_turn() -> None:
+    (span,) = spans_of([_turn(7, 0), _turn(8, 0)])
+
+    assert span.text().startswith("[7] USER: ")
+    assert "\n\n[8] USER: " in span.text()
+
+
+def _digest(first: int, note: str, session: int = 0) -> Digest:
+    return Digest("c1", session, first, first + 9, "March-15-2024", note)
+
+
+def test_notes_are_headed_by_session_turns_and_date() -> None:
+    text = format_digests([_digest(0, "[2] User chose Flask.")], 10_000)
+
+    assert "Session 1, turns 0-9 (March-15-2024):\n[2] User chose Flask." in text
+    assert "Conversation c1" not in text
+
+
+def test_over_the_limit_every_note_is_shortened_not_the_last_dropped() -> None:
+    long = "\n".join(f"[{i}] something that happened" for i in range(200))
+    digests = [_digest(0, long), _digest(10, long, session=1)]
+
+    text = format_digests(digests, 3_000)
+
+    assert len(text) <= 3_000
+    assert "Session 1," in text and "Session 2," in text
+    assert text.count("[...]") == 2
+
+
+def test_no_notes_says_to_search() -> None:
+    assert "purpose=conversation" in format_digests([], 10_000)
+
+
+def _dated(first: int, anchor: str | None) -> Digest:
+    return Digest("c1", first, first, first, anchor, f"[{first}] note")
+
+
+DATED = [
+    _dated(0, "November-03-2026"),
+    _dated(1, "November-04-2026"),
+    _dated(2, "November-04-2026"),
+    _dated(3, "November-05-2026"),
+    _dated(4, None),
+]
+
+
+def test_a_range_keeps_both_end_days_and_drops_undated_notes() -> None:
+    kept = within(DATED, date(2026, 11, 4), date(2026, 11, 5))
+
+    assert [d.first_turn for d in kept] == [1, 2, 3]
+    assert [d.first_turn for d in within(DATED, None, date(2026, 11, 3))] == [0]
+
+
+def test_a_listing_for_one_day_holds_only_that_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(digest, "fetch_digests", lambda _: DATED)
+
+    text = digest_listing("db", 10_000, start="2026-11-04", end="2026-11-04")
+
+    assert "[1] note" in text and "[2] note" in text
+    assert "[0] note" not in text and "[3] note" not in text
+
+
+def test_no_dates_lists_every_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(digest, "fetch_digests", lambda _: DATED)
+
+    assert digest_listing("db", 10_000).count(" note") == len(DATED)
+
+
+def test_an_empty_range_says_where_the_notes_are(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(digest, "fetch_digests", lambda _: DATED)
+
+    text = digest_listing("db", 10_000, start="2025-11-04", end="2025-11-04")
+
+    assert text.startswith("No notes are dated from 2025-11-04 through 2025-11-04")
+    assert "2026-11-03 to 2026-11-05" in text
+
+
+def _long(first: int, day: int, level: int = 0, until: int | None = None) -> Digest:
+    return Digest(
+        "c1",
+        None,
+        first,
+        first,
+        f"November-{day:02d}-2026",
+        f"[{first}] level {level} " + "x" * 900,
+        until_anchor=f"November-{until:02d}-2026" if until else None,
+        level=level,
+    )
+
+
+TREE = [_long(i, 1 + i // 4) for i in range(20)] + [
+    _long(0, 1, level=1, until=3),
+    _long(10, 3, level=1, until=5),
+]
+
+
+def test_notes_that_fit_twice_over_are_listed_not_their_level_above() -> None:
+    assert {d.level for d in digest.deepest_fitting(TREE, 10_000)} == {0}
+
+
+def test_notes_cut_past_half_give_way_to_the_level_above() -> None:
+    chosen = digest.deepest_fitting(TREE, 5_000)
+
+    assert [d.first_turn for d in chosen] == [0, 10] and {d.level for d in chosen} == {
+        1
+    }
+
+
+def test_a_range_on_a_condensed_note_lists_the_notes_under_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(digest, "fetch_digests", lambda _: TREE)
+
+    whole = digest_listing("db", 5_000)
+    one_day = digest_listing("db", 5_000, start="2026-11-02", end="2026-11-02")
+
+    assert "level 1" in whole and "Pass a note's dates" in whole
+    assert "(November-01-2026 to November-03-2026)" in whole
+    assert "level 1" not in one_day and one_day.count("level 0") == 4
+
+
+def test_a_condensed_note_overlapping_a_range_is_in_it() -> None:
+    kept = within(TREE[-2:], date(2026, 11, 2), date(2026, 11, 2))
+
+    assert [d.first_turn for d in kept] == [0]
+
+
+def test_runs_fit_the_budget_and_hold_at_least_two_notes() -> None:
+    notes = [_long(i, 1) for i in range(30)]
+
+    runs = digest.groups_of(notes, budget=10_000)
+
+    assert len(runs) == 5 and all(len(r) == 6 for r in runs)
+    assert all(len(r) >= 2 for r in digest.groups_of(notes[:3], budget=100_000))
+
+
+def test_notes_that_fit_get_no_level_above(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(_):
+        raise AssertionError("condensed notes that fit")
+
+    monkeypatch.setattr(digest, "_condense", fail)
+
+    assert digest.levels_above([_long(i, 1) for i in range(10)]) == []
+
+
+def test_levels_are_added_until_one_fits(monkeypatch: pytest.MonkeyPatch) -> None:
+    def condense(run):
+        first, last = run[0], run[-1]
+        return Digest(
+            "c1",
+            None,
+            first.first_turn,
+            last.last_turn,
+            first.time_anchor,
+            "x" * 900,
+            until_anchor=last.time_anchor,
+            level=first.level + 1,
+        )
+
+    monkeypatch.setattr(digest, "_condense", condense)
+    monkeypatch.setattr(digest, "SPAN_CHARS", 5_000)
+
+    above = digest.levels_above([_long(i, 1) for i in range(200)], budget=6_000)
+
+    assert {d.level for d in above} == {1, 2}
+    top = [d for d in above if d.level == 2]
+    assert digest._listing_size(top) <= 6_000 * digest.STRETCH
+    assert top[0].first_turn == 0 and top[-1].last_turn == 199
+
+
+def test_a_condensed_note_runs_from_its_earliest_to_its_latest_day() -> None:
+    run = [_long(0, 5), _long(1, 2), _long(2, 9), _long(3, 4)]
+
+    assert digest._span_of_days(run) == ("November-02-2026", "November-09-2026")
+
+
+def test_an_unreadable_day_is_an_error_not_every_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(digest, "fetch_digests", lambda _: DATED)
+
+    assert digest_listing("db", 10_000, end="early November").startswith(
+        "Error: end must be one day"
+    )
