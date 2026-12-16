@@ -443,6 +443,12 @@ export type GraphController = {
 		originNodeId: string,
 		nodes: ExpansionNodeInput[],
 		edges: ExpansionEdgeInput[],
+		options?: {
+			/** Real node new nodes are placed around, when `originNodeId` is only a key. */
+			parentId?: string;
+			/** `false` leaves the camera alone (background grafts). Default `true`. */
+			fit?: boolean;
+		},
 	) => void;
 	/**
 	 * Reverses one origin's `addExpansion` call. Base nodes and nodes or edges
@@ -1429,12 +1435,21 @@ export const GraphCanvas = ({
 		// origin's own entry, so a later `removeExpansion` for *this* origin
 		// behaves correctly either way and every origin that shares a node/edge
 		// has to let go before it actually disappears.
-		const addExpansion: GraphController['addExpansion'] = (originNodeId, nodes, edges) => {
+		const addExpansion: GraphController['addExpansion'] = (
+			originNodeId,
+			nodes,
+			edges,
+			options,
+		) => {
 			const origin = graphology.hasNode(originNodeId)
 				? graphology.getNodeAttributes(originNodeId)
 				: null;
-			const originX = origin?.x ?? 0;
-			const originY = origin?.y ?? 0;
+			const placement =
+				options?.parentId != null && graphology.hasNode(options.parentId)
+					? graphology.getNodeAttributes(options.parentId)
+					: origin;
+			const originX = placement?.x ?? 0;
+			const originY = placement?.y ?? 0;
 			const nodeTypeColor = isDark ? NODE_TYPE_COLOR_DARK : NODE_TYPE_COLOR_LIGHT;
 			const addedNodeIds: string[] = [];
 			const addedEdgeKeys: string[] = [];
@@ -1576,7 +1591,9 @@ export const GraphCanvas = ({
 			const neighborIds = graphology.hasNode(originNodeId)
 				? graphology.neighbors(originNodeId)
 				: [];
-			focusExpansionIfOffscreen([originNodeId, ...addedNodeIds, ...neighborIds]);
+			if (options?.fit !== false) {
+				focusExpansionIfOffscreen([originNodeId, ...addedNodeIds, ...neighborIds]);
+			}
 		};
 
 		// Reverses one origin's `addExpansion` — see the `GraphController` type

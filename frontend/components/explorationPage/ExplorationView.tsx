@@ -702,7 +702,10 @@ export const ExplorationView = () => {
 			}
 			if (nodes.length === 0) return;
 
-			activeController.addExpansion(`reveal:${key}`, nodes, edges);
+			activeController.addExpansion(`reveal:${key}`, nodes, edges, {
+				parentId: termId,
+				fit: false,
+			});
 			mergeExpandedNodes(entities);
 		},
 		[mergeExpandedNodes],
@@ -764,7 +767,10 @@ export const ExplorationView = () => {
 			});
 			if (nodes.length === 0) return;
 
-			activeController.addExpansion(`reveal:${key}`, nodes, edges);
+			activeController.addExpansion(`reveal:${key}`, nodes, edges, {
+				parentId: table.id,
+				fit: false,
+			});
 			mergeExpandedNodes(entities);
 		},
 		[mergeExpandedNodes],
@@ -972,7 +978,11 @@ export const ExplorationView = () => {
 	}, [relationshipsOpen]);
 	const handleStageSelect = useCallback(
 		(nodeId: string | null) => {
-			if (nodeId == null && performance.now() - popupPressAtRef.current < 600) return;
+			if (nodeId == null && performance.now() - popupPressAtRef.current < 600) {
+				// Consumed: only the click that dismissed the pop-up is swallowed.
+				popupPressAtRef.current = 0;
+				return;
+			}
 			handleSelectNode(nodeId);
 		},
 		[handleSelectNode],
@@ -1130,10 +1140,11 @@ export const ExplorationView = () => {
 				return next;
 			});
 			if (activeNodeIdRef.current != null && removedIds.has(activeNodeIdRef.current)) {
-				setActiveNodeId(null);
+				// Not a history entry: the node is gone, but the URL must stop naming it.
+				selectNode(null);
 			}
 		},
-		[],
+		[selectNode],
 	);
 	// Kinds currently on the canvas (base nodes plus expansions), for the legend.
 	const [kindCountsState, setVisibleKindCounts] = useState<Partial<Record<NodeType, number>>>({});
@@ -1253,9 +1264,13 @@ export const ExplorationView = () => {
 		() => new Set([...graph.nodes.map((node) => node.id), ...expandedNodesById.keys()]),
 		[graph.nodes, expandedNodesById],
 	);
+	// History may only land on a node the canvas shows: visible base nodes plus revealed ones.
 	useEffect(() => {
-		graphNodeIdsLiveRef.current = graphNodeIds;
-	}, [graphNodeIds]);
+		graphNodeIdsLiveRef.current = new Set([
+			...visibleBaseNodes.map((node) => node.id),
+			...expandedNodesById.keys(),
+		]);
+	}, [visibleBaseNodes, expandedNodesById]);
 	// Attribute Columns/SQL Attributes only ever belong to a Term, so these
 	// two look themselves up directly in `semanticGraph` — unlike
 	// `relationshipsNode` above, there's no Data-layer counterpart to also

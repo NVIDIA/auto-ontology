@@ -490,7 +490,9 @@ def _drop_attribute(attribute: str) -> None:
     )
 
 
-def test_column_details_carry_the_attribute_owner_for_both_link_kinds(world) -> None:
+def test_column_details_carry_the_attribute_owner_for_both_link_kinds(
+    world: World,
+) -> None:
     attribute = _customer_reference(world)
     try:
         before = e.fetch_column_exploration_details(world.columns["customers.id"])
@@ -639,7 +641,9 @@ def test_a_database_filter_ignores_limit(world) -> None:
     assert payload["has_more_nodes"] is False
 
 
-def test_data_graph_leaves_full_page_unmarked_when_no_nodes_are_omitted(world) -> None:
+def test_data_graph_leaves_full_page_unmarked_when_no_nodes_are_omitted(
+    world: World,
+) -> None:
     world.table("orders")
     world.table("customers")
     zone_id = world.zone("Sales", "orders", "customers")
@@ -730,7 +734,7 @@ def test_semantic_database_filter_ignores_limit(world) -> None:
 
 
 def test_semantic_graph_leaves_full_page_unmarked_when_no_terms_are_omitted(
-    semantic,
+    semantic: World,
 ) -> None:
     zone_id = semantic.zone("Sales", "orders", "island")
 
