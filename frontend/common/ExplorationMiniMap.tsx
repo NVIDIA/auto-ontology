@@ -45,11 +45,14 @@ export const ExplorationMiniMap = ({
 	href,
 	name: termName,
 	related,
+	layer = 'semantic',
 }: {
 	/** Where the Exploration graph opens on this object. */
 	href: string;
 	name: string;
 	related: Neighbour[];
+	/** Which Exploration layer it opens on: Terms as discs, or the Data layer's tables as squares. */
+	layer?: 'semantic' | 'data';
 }) => {
 	const random = seeded(href);
 	// Every connection gets a line. The first few also get a node, near the Term; the rest sit
@@ -91,36 +94,49 @@ export const ExplorationMiniMap = ({
 							y1={CENTER.y}
 							x2={node.x}
 							y2={node.y}
-							className="stroke-obj-term/60"
+							className={layer === 'data' ? 'stroke-action' : 'stroke-obj-term/60'}
 							strokeWidth={1.5}
 						/>
 					))}
 					{connections
 						.filter((node) => node.shown)
 						.map((node) => (
-							<TermNode
+							<MapNode
 								key={node.id}
+								layer={layer}
 								x={node.x}
 								y={node.y}
 								r={node.r}
 								name={node.name}
 							/>
 						))}
-					<TermNode x={CENTER.x} y={CENTER.y} r={22} name={termName} active />
+					<MapNode
+						layer={layer}
+						x={CENTER.x}
+						y={CENTER.y}
+						r={22}
+						name={termName}
+						active
+					/>
 				</svg>
 			</div>
 		</div>
 	);
 };
 
-/** A Term as Exploration draws it: a soft green disc with the Term mark, its name below. */
-const TermNode = ({
+/**
+ * An object as Exploration draws it: a Term is a soft green disc with the Term mark, a table
+ * a soft orange rounded square with the table mark, each with its name below.
+ */
+const MapNode = ({
+	layer,
 	x,
 	y,
 	r,
 	name,
 	active = false,
 }: {
+	layer: 'semantic' | 'data';
 	x: number;
 	y: number;
 	r: number;
@@ -128,16 +144,54 @@ const TermNode = ({
 	active?: boolean;
 }) => (
 	<g>
-		<circle
-			cx={x}
-			cy={y}
-			r={r}
-			className={`fill-surface-default stroke-obj-term ${active ? '' : 'opacity-80'}`}
-			strokeWidth={active ? 2 : 1.5}
-		/>
-		<circle cx={x} cy={y} r={r} className="fill-obj-term/15" />
+		{layer === 'data' ? (
+			<>
+				{active && (
+					<rect
+						x={x - r - 5}
+						y={y - r - 5}
+						width={2 * r + 10}
+						height={2 * r + 10}
+						rx={r * 0.5}
+						className="fill-obj-table/20"
+					/>
+				)}
+				<rect
+					x={x - r}
+					y={y - r}
+					width={2 * r}
+					height={2 * r}
+					rx={r * 0.35}
+					className="fill-surface-default stroke-obj-table"
+					strokeWidth={active ? 2 : 1.5}
+				/>
+				<rect
+					x={x - r}
+					y={y - r}
+					width={2 * r}
+					height={2 * r}
+					rx={r * 0.35}
+					className="fill-obj-table/15"
+				/>
+			</>
+		) : (
+			<>
+				<circle
+					cx={x}
+					cy={y}
+					r={r}
+					className={`fill-surface-default stroke-obj-term ${active ? '' : 'opacity-80'}`}
+					strokeWidth={active ? 2 : 1.5}
+				/>
+				<circle cx={x} cy={y} r={r} className="fill-obj-term/15" />
+			</>
+		)}
 		<foreignObject x={x - r / 2} y={y - r / 2} width={r} height={r}>
-			<Icon name={IconName.Terms} className="h-full w-full text-obj-term" aria-hidden />
+			<Icon
+				name={layer === 'data' ? IconName.Table : IconName.Terms}
+				className={`h-full w-full ${layer === 'data' ? 'text-obj-table' : 'text-obj-term'}`}
+				aria-hidden
+			/>
 		</foreignObject>
 		{active ? (
 			<text
@@ -200,5 +254,12 @@ export const DataExplorationMiniMap = ({
 			related.push({ id: other, name: names.get(other) ?? '' });
 		}
 	}
-	return <ExplorationMiniMap href={dataExplorationHref(tableId)} name={name} related={related} />;
+	return (
+		<ExplorationMiniMap
+			href={dataExplorationHref(tableId)}
+			name={name}
+			related={related}
+			layer="data"
+		/>
+	);
 };
