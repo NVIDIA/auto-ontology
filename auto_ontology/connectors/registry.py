@@ -137,7 +137,10 @@ def redact_connection_string(connection_string: str) -> str:
     """
     base, question, query = connection_string.partition("?")
     connection_string = base + question + _redact_query(query)
-    parsed = urlparse(connection_string)
+    try:
+        parsed = urlparse(connection_string)
+    except ValueError:
+        return "<unparseable connection string>"
     if not parsed.password:
         return connection_string
     userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
@@ -452,26 +455,36 @@ def get_connectors() -> list[SQLDatabase]:
         ]
 
     loaded: list[SQLDatabase] = []
-    pending = [source for source in sources if not _load_connector(source, loaded)]
-    if not sources:
-        logger.warning(
-            "No connections configured. Add CONNECTION_STRINGS to your .env "
-            "or create a connection in Settings → Connections."
-        )
+    stale_connectors: list[SQLDatabase] = []
+    try:
+        pending = [source for source in sources if not _load_connector(source, loaded)]
+        if not sources:
+            logger.warning(
+                "No connections configured. Add CONNECTION_STRINGS to your .env "
+                "or create a connection in Settings → Connections."
+            )
 
-    with _connectors_lock:
-        if generation != _cache_generation or _loading_generation != generation:
-            stale_connectors = loaded
-        elif sources:
-            _connectors = loaded
-            _pending = pending
-            _retry_after = time.monotonic() + _RETRY_INTERVAL_S
-            stale_connectors = []
-        else:
-            stale_connectors = []
-        if _loading_generation == generation:
-            _loading_generation = None
-        connectors = list(_connectors or [])
+        with _connectors_lock:
+            if generation != _cache_generation or _loading_generation != generation:
+                stale_connectors = loaded
+            elif sources:
+                _connectors = loaded
+                _pending = pending
+                _retry_after = time.monotonic() + _RETRY_INTERVAL_S
+            if _loading_generation == generation:
+                _loading_generation = None
+            connectors = list(_connectors or [])
+    except Exception:
+        logger.exception("Failed to load configured connectors")
+        with _connectors_lock:
+            if _loading_generation == generation:
+                _loading_generation = None
+            if generation == _cache_generation:
+                connectors = list(_connectors or [])
+                stale_connectors = loaded
+            else:
+                connectors = list(_connectors or [])
+                stale_connectors = loaded
 
     for connector in stale_connectors:
         try:

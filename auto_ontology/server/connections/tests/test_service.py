@@ -545,6 +545,45 @@ def test_test_connection_requires_stored_key_passphrase_for_new_account() -> Non
         private_key_passphrase="",
     )
 
+    updated = service._with_stored_secrets(
+        incoming,
+        stored,
+        bind_to_destination=True,
+        require_all_credentials=True,
+    )
+
+    assert updated["private_key"] == "new-private-key"
+
+
+def test_test_connection_requires_a_passphrase_for_an_encrypted_key() -> None:
+    stored = _snowflake_keypair_connection(
+        account="old-account", private_key_passphrase="stored-passphrase"
+    )
+    incoming = _snowflake_keypair_connection(
+        account="new-account",
+        private_key="-----BEGIN ENCRYPTED PRIVATE KEY-----\nnew-key\n",
+        private_key_passphrase="",
+    )
+
+    with pytest.raises(ValueError, match="Re-enter the.*credentials"):
+        service._with_stored_secrets(
+            incoming,
+            stored,
+            bind_to_destination=True,
+            require_all_credentials=True,
+        )
+
+
+def test_test_connection_requires_a_kyuubi_password_for_uploaded_truststores() -> None:
+    stored = _kyuubi_connection()
+    incoming = {
+        **stored,
+        "host": "new-hive.example.com",
+        "truststore": "",
+        "truststore_file": "base64-keystore",
+        "truststore_password": "",
+    }
+
     with pytest.raises(ValueError, match="Re-enter the.*credentials"):
         service._with_stored_secrets(
             incoming,

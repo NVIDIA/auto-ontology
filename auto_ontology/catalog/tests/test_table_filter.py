@@ -280,23 +280,25 @@ def test_cold_connector_load_does_not_block_readers_or_invalidation(
     concurrent_read = threading.Thread(
         target=lambda: concurrent_result.append(registry.get_connectors())
     )
-    concurrent_read.start()
-    concurrent_read.join(1)
-
-    def invalidate() -> None:
-        registry.invalidate_connectors_cache()
-        invalidation_finished.set()
-
-    invalidation = threading.Thread(target=invalidate)
-    invalidation.start()
+    invalidation: threading.Thread | None = None
     try:
+        concurrent_read.start()
+        concurrent_read.join(1)
         assert not concurrent_read.is_alive()
+
+        def invalidate() -> None:
+            registry.invalidate_connectors_cache()
+            invalidation_finished.set()
+
+        invalidation = threading.Thread(target=invalidate)
+        invalidation.start()
         assert invalidation_finished.wait(1)
     finally:
         allow_creation_to_finish.set()
         initial_load.join(1)
         concurrent_read.join(1)
-        invalidation.join(1)
+        if invalidation is not None:
+            invalidation.join(1)
 
     assert not initial_load.is_alive()
     assert concurrent_result == [[]]
@@ -306,3 +308,43 @@ def test_cold_connector_load_does_not_block_readers_or_invalidation(
     loaded = registry.get_connectors()
     assert len(loaded) == 1
     assert loaded[0] is created[1]
+
+
+def test_malformed_connection_string_does_not_stop_healthy_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+
+    created: list[str] = []
+
+    def fake_create_connector(
+        connection_string: str,
+        schemas: list[str] | None = None,
+        table_filter: object = None,
+    ) -> SimpleNamespace:
+        if "[" in connection_string:
+            raise ValueError("malformed URL")
+        created.append(connection_string)
+        return SimpleNamespace(database_name=connection_string, close=lambda: None)
+
+    monkeypatch.setattr(registry, "create_connector", fake_create_connector)
+    monkeypatch.setattr(
+        registry,
+        "build_connection_string",
+        lambda connection: connection["connection_string"],
+    )
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections",
+        lambda: [
+            {"connection_string": "mssql://user:p@[bad-host/db", "type": "mssql"},
+            {"connection_string": "sqlite:///healthy", "type": "sqlite"},
+        ],
+    )
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_loading_generation", None)
+
+    loaded = registry.get_connectors()
+
+    assert created == ["sqlite:///healthy"]
+    assert [connector.database_name for connector in loaded] == ["sqlite:///healthy"]
