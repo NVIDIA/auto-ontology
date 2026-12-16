@@ -9639,6 +9639,17 @@
               }
             ],
             "title": "Relationship Type"
+          },
+          "term_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Id"
           }
         },
         "required": ["id"],
@@ -10379,8 +10390,13 @@
       },
       "DataExplorationGraph": {
         "additionalProperties": true,
-        "description": "``{nodes, links}`` for the data layer, in one response.",
+        "description": "Nodes and links for the data layer, with truncation metadata.",
         "properties": {
+          "has_more_nodes": {
+            "default": false,
+            "title": "Has More Nodes",
+            "type": "boolean"
+          },
           "links": {
             "items": {
               "$ref": "#/components/schemas/ExplorationEdge"
@@ -13066,8 +13082,13 @@
       },
       "SemanticExplorationGraph": {
         "additionalProperties": true,
-        "description": "``{nodes, links}`` for the semantic layer, in one response.",
+        "description": "Nodes and links for the semantic layer, with truncation metadata.",
         "properties": {
+          "has_more_nodes": {
+            "default": false,
+            "title": "Has More Nodes",
+            "type": "boolean"
+          },
           "links": {
             "items": {
               "$ref": "#/components/schemas/GraphLink"

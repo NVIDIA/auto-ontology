@@ -34,6 +34,7 @@ import {
 	SQUARE_CORNER_RATIO,
 } from './NodeSquareProgram';
 import { dataNodeKind, isSquareKind, type NodeType } from './nodeTypeColors';
+import { isExcludedByTermFilter } from './termVisibility';
 
 export type HoveredNode = {
 	id: string;
@@ -344,6 +345,8 @@ type GraphNodeAttributes = {
 	kind: NodeType;
 	/** Data objects only: the schema they belong to, and their "database • schema" line. */
 	schemaId?: string;
+	/** Attributes only: the term whose Certification / Tags filters they follow. */
+	ownerTermId?: string;
 	detail?: string;
 	/** Read by `NodeBorderProgram` (see `NodeCircleBorderProgram` above). */
 	borderColor: string;
@@ -380,21 +383,15 @@ const SATELLITE_LINK_DISTANCE = 150;
 const SATELLITE_CHARGE = -250;
 type SimLink = SimulationLinkDatum<SimNode>;
 
-/**
- * One node to graft onto the live graph from `GraphController.addExpansion`.
- * `kind` can be any `NodeType` — a Table expansion only ever grafts on
- * `schema`/`column`/`term` nodes, but a Term expansion (see `expandTermNode`
- * in `ExplorationView.tsx`) grafts on the `table`/`term` nodes it links to
- * (some of which may already be permanent nodes on the base graph — see
- * `GraphController`'s own doc comment for how those are told apart) plus
- * its own `columnAttribute`/`sqlAttribute` nodes.
- */
+/** One node to graft onto the live graph from `GraphController.addExpansion`. */
 export type ExpansionNodeInput = {
 	id: string;
 	kind: NodeType;
 	label: string;
 	/** Owning schema, so the Schemas filter (`hiddenSchemaIds`) can hide a grafted node with its schema's other nodes. */
 	schemaId?: string;
+	/** Owning term for an attribute, so filters hide it together with its term. */
+	ownerTermId?: string;
 	/** The line under the caption while Settings > Details is on. */
 	detail?: string;
 };
@@ -448,25 +445,9 @@ export type GraphController = {
 		edges: ExpansionEdgeInput[],
 	) => void;
 	/**
-	 * Reverses one origin's `addExpansion` call (a double click collapsing a
-	 * table or term back down). Nodes/edges shared with another still-live
-	 * expansion (e.g. a Schema or Term reachable from two expanded tables, or
-	 * a structural edge two different expansions both grafted) are kept —
-	 * only removed once every origin referencing them has been collapsed.
-	 * That includes the origin node itself: if it has its own still-live
-	 * expansion rooted on it (e.g. a Column grafted by a Table's expansion,
-	 * then separately double-clicked to graft its own children), it stays
-	 * put — collapsing whichever expansion first grafted it on must never
-	 * orphan its own children. A node that was already part of the *base*
-	 * graph when this origin expanded onto it (e.g. a Term expanding onto
-	 * one of its tables that's already on the graph) is never removed at
-	 * all, no matter how many origins referenced it — only nodes an
-	 * expansion itself created are ever dropped. Returns the node ids that
-	 * were actually dropped from the graph (which may include the origin
-	 * itself) so callers can prune their own id → entity lookups, or `null`
-	 * if this origin has no recorded expansion yet (e.g. its `addExpansion`
-	 * fetch is still in flight) — callers use that to know a pending expand
-	 * should be cancelled instead of grafted on once it resolves.
+	 * Reverses one origin's `addExpansion` call. Base nodes and nodes or edges
+	 * shared with another live expansion stay in place. Returns the ids of the
+	 * nodes actually removed, or `null` if the origin has no recorded expansion.
 	 */
 	removeExpansion: (originNodeId: string) => string[] | null;
 	/**
@@ -588,11 +569,6 @@ type GraphCanvasProps = {
 	 * node drag (see `draggedEventsTolerance` in its own mouse captor), so
 	 * this doesn't fire while repositioning a node. */
 	onClickNode: (nodeId: string) => void;
-	/** Double-clicking a node — toggles expanding/collapsing a table, or a
-	 * term grafted onto the graph by expanding one, on top of whatever
-	 * `onClickNode` already did for the click that started this double
-	 * click. */
-	onDoubleClickNode: (nodeId: string) => void;
 	onHoverNode: (hoveredNode: HoveredNode | null) => void;
 	/** A Data-layer connection under the cursor (null once it leaves). */
 	onHoverEdge: (hoveredEdge: HoveredNode | null) => void;
@@ -615,7 +591,6 @@ export const GraphCanvas = ({
 	onSelectNode: onSelectNodeProp,
 	onSelectEdge: onSelectEdgeProp,
 	onClickNode: onClickNodeProp,
-	onDoubleClickNode: onDoubleClickNodeProp,
 	onHoverNode: onHoverNodeProp,
 	onHoverEdge: onHoverEdgeProp,
 	onOpenConnection: onOpenConnectionProp,
@@ -629,7 +604,6 @@ export const GraphCanvas = ({
 		onSelectNode: onSelectNodeProp,
 		onSelectEdge: onSelectEdgeProp,
 		onClickNode: onClickNodeProp,
-		onDoubleClickNode: onDoubleClickNodeProp,
 		onHoverNode: onHoverNodeProp,
 		onHoverEdge: onHoverEdgeProp,
 		onOpenConnection: onOpenConnectionProp,
@@ -640,7 +614,6 @@ export const GraphCanvas = ({
 			onSelectNode: onSelectNodeProp,
 			onSelectEdge: onSelectEdgeProp,
 			onClickNode: onClickNodeProp,
-			onDoubleClickNode: onDoubleClickNodeProp,
 			onHoverNode: onHoverNodeProp,
 			onHoverEdge: onHoverEdgeProp,
 			onOpenConnection: onOpenConnectionProp,
@@ -655,10 +628,6 @@ export const GraphCanvas = ({
 				callbacksRef.current.onSelectEdge(...args)) as GraphCanvasProps['onSelectEdge'],
 			onClickNode: ((...args) =>
 				callbacksRef.current.onClickNode(...args)) as GraphCanvasProps['onClickNode'],
-			onDoubleClickNode: ((...args) =>
-				callbacksRef.current.onDoubleClickNode(
-					...args,
-				)) as GraphCanvasProps['onDoubleClickNode'],
 			onHoverNode: ((...args) =>
 				callbacksRef.current.onHoverNode(...args)) as GraphCanvasProps['onHoverNode'],
 			onHoverEdge: ((...args) =>
@@ -678,7 +647,6 @@ export const GraphCanvas = ({
 		onSelectNode,
 		onSelectEdge,
 		onClickNode,
-		onDoubleClickNode,
 		onHoverNode,
 		onHoverEdge,
 		onOpenConnection,
@@ -897,11 +865,15 @@ export const GraphCanvas = ({
 		// node data at render time, so the reducer's return type has to be
 		// widened past what `Sigma.Settings['nodeReducer']` declares in
 		// order to swap it per-node below.
-		// Terms the Certification / Tags settings leave out.
-		const isTermFilteredOut = (nodeId: string, kind: NodeType) => {
-			const { visibleTermIds: terms, visibleDataIds: data } = displaySettingsRef.current;
-			if (kind === 'term') return terms != null && !terms.has(nodeId);
-			return isSquareKind(kind) && data != null && !data.has(nodeId);
+		// Edges and nodes use the same visibility rule, including an attribute's owning term.
+		const isNodeHidden = (nodeId: string, data: GraphNodeAttributes) => {
+			const { hiddenSchemaIds, visibleTermIds, visibleDataIds } = displaySettingsRef.current;
+			return (
+				hiddenKindsRef.current.has(data.kind) ||
+				(data.schemaId != null && hiddenSchemaIds.has(data.schemaId)) ||
+				isExcludedByTermFilter(nodeId, data, visibleTermIds) ||
+				(isSquareKind(data.kind) && visibleDataIds != null && !visibleDataIds.has(nodeId))
+			);
 		};
 
 		const nodeReducer = (
@@ -954,11 +926,7 @@ export const GraphCanvas = ({
 				borderColor: isDimmed
 					? nodeTypeBorderColorDimmed[data.kind]
 					: NODE_TYPE_BORDER_COLOR[data.kind],
-				hidden:
-					hiddenKindsRef.current.has(data.kind) ||
-					(data.schemaId != null &&
-						displaySettingsRef.current.hiddenSchemaIds.has(data.schemaId)) ||
-					isTermFilteredOut(node, data.kind),
+				hidden: isNodeHidden(node, data),
 				zIndex: isActive || isHovered ? 1 : 0,
 				highlighted: isActive || isHovered,
 				dimmed: isDimmed,
@@ -980,19 +948,10 @@ export const GraphCanvas = ({
 					: currentActiveNodeId != null && !isConnected;
 			const isStructural = data.kind === 'structural';
 			const [edgeSource, edgeTarget] = graphology.extremities(edge);
-			const endpointHidden = (endpoint: string) => {
-				const schemaId = graphology.getNodeAttribute(endpoint, 'schemaId');
-				return (
-					hiddenKindsRef.current.has(graphology.getNodeAttribute(endpoint, 'kind')) ||
-					(schemaId != null &&
-						displaySettingsRef.current.hiddenSchemaIds.has(schemaId)) ||
-					isTermFilteredOut(endpoint, graphology.getNodeAttribute(endpoint, 'kind'))
-				);
-			};
 			if (
 				!displaySettingsRef.current.showEdges ||
-				endpointHidden(edgeSource) ||
-				endpointHidden(edgeTarget)
+				isNodeHidden(edgeSource, graphology.getNodeAttributes(edgeSource)) ||
+				isNodeHidden(edgeTarget, graphology.getNodeAttributes(edgeTarget))
 			) {
 				return { ...data, hidden: true };
 			}
@@ -1423,18 +1382,8 @@ export const GraphCanvas = ({
 			coords.preventSigmaDefault();
 		};
 
-		// A Term's own expansion (see `expandTermNode` in `ExplorationView.tsx`)
-		// almost always grafts onto Tables that are *already* permanent nodes
-		// somewhere else in the base graph (`baseNodeIds` below) — often far
-		// outside the current viewport, or already linked by an edge from the
-		// reverse direction — so the only change `addExpansion` makes can be a
-		// single edge stretching off past the container's edge, easy to miss
-		// entirely. Panning/zooming just enough to bring the whole
-		// newly-connected cluster into view (but doing nothing when it's
-		// already fully on screen) makes every expansion visibly register,
-		// without the camera jumping around for the common table expansion
-		// case where the new Schema/Column/Term nodes are already jittered
-		// right next to the origin.
+		// Bring revealed nodes into view without moving the camera when they are
+		// already fully on screen.
 		const FIT_VIEWPORT_PADDING_PX = 72;
 		const FIT_ANIMATION_DURATION_MS = 400;
 		const focusExpansionIfOffscreen = (nodeIds: string[]) => {
@@ -1491,7 +1440,7 @@ export const GraphCanvas = ({
 			const addedEdgeKeys: string[] = [];
 
 			// Self-protects a non-base origin (e.g. a Column grafted on by a
-			// Table's own expansion, then itself double-clicked to graft its
+			// Table's own expansion, then used as the origin of
 			// *own* Table/ColumnAttribute/FK-column children) against some
 			// *other* origin's `removeExpansion` dropping it later — without
 			// this, collapsing (or `clearHighlightedPath`-ing) whichever
@@ -1525,6 +1474,12 @@ export const GraphCanvas = ({
 					) {
 						graphology.setNodeAttribute(node.id, 'schemaId', node.schemaId);
 					}
+					if (
+						node.ownerTermId != null &&
+						graphology.getNodeAttribute(node.id, 'ownerTermId') == null
+					) {
+						graphology.setNodeAttribute(node.id, 'ownerTermId', node.ownerTermId);
+					}
 					// Likewise a detail line supplied later (a column's "table • type").
 					if (
 						node.detail != null &&
@@ -1553,6 +1508,7 @@ export const GraphCanvas = ({
 					type: isSquareKind(node.kind) ? 'square' : 'circle',
 					kind: node.kind,
 					schemaId: node.schemaId,
+					ownerTermId: node.ownerTermId,
 					detail: node.detail,
 					borderColor: NODE_TYPE_BORDER_COLOR[node.kind],
 				});
@@ -1723,11 +1679,9 @@ export const GraphCanvas = ({
 
 		const handleClickStage = () => onSelectNode(null);
 		const handleClickNode = ({ node }: { node: string }) => onClickNode(node);
-		const handleDoubleClickNode = ({ node, event }: { node: string; event: MouseCoords }) => {
-			// Sigma's default double-click behavior is to zoom the camera in on
-			// the node — toggling its expansion instead, so suppress that zoom.
+		const suppressNodeDoubleClickZoom = ({ event }: { event: MouseCoords }) => {
+			// Nodes have no double-click action, including Sigma's default zoom.
 			event.preventSigmaDefault();
-			onDoubleClickNode(node);
 		};
 		const handleClickEdge = ({ edge }: { edge: string }) => {
 			// Structural edges (see `GraphEdgeAttributes.kind`) have no real
@@ -1854,7 +1808,7 @@ export const GraphCanvas = ({
 		renderer.on('downStage', handleDownStage);
 		renderer.on('clickStage', handleClickStage);
 		renderer.on('clickNode', handleClickNode);
-		renderer.on('doubleClickNode', handleDoubleClickNode);
+		renderer.on('doubleClickNode', suppressNodeDoubleClickZoom);
 		renderer.on('clickEdge', handleClickEdge);
 		renderer.on('enterNode', handleEnterNode);
 		renderer.on('leaveNode', handleLeaveNode);
@@ -2036,7 +1990,6 @@ export const GraphCanvas = ({
 		graph,
 		onClickNode,
 		onControllerChange,
-		onDoubleClickNode,
 		onHoverNode,
 		onHoverEdge,
 		onOpenConnection,

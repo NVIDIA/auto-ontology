@@ -67,6 +67,7 @@ export type ExplorationLink = {
 export type ExplorationGraph = {
 	nodes: ExplorationNode[];
 	links: ExplorationLink[];
+	hasMoreNodes?: boolean;
 };
 
 /** Maps a Table or Term id to the Zones it belongs to. */
@@ -119,6 +120,7 @@ export type ExplorationRelationshipsPageDto = {
 export type SemanticExplorationGraph = {
 	nodes: SemanticGraphNodeDto[];
 	links: Array<{ source: string; target: string; relationship_types: string[] }>;
+	has_more_nodes?: boolean;
 };
 
 /** One Term/Table/Column/ColumnAttribute node along an `ExplorationLinkPathHop` chain. */
@@ -186,6 +188,7 @@ export type DataGraphEdgeDto = {
 export type DataExplorationGraph = {
 	nodes: DataGraphNodeDto[];
 	links: DataGraphEdgeDto[];
+	has_more_nodes?: boolean;
 };
 
 export type TableExplorationDetails = {
@@ -247,6 +250,7 @@ export type ColumnExplorationDetails = {
 		id: string;
 		name: string | null;
 		description: string | null;
+		term_id: string | null;
 		/** The relationship kind — `HAS_ATTRIBUTE` or `SEMANTIC_FK`. */
 		relationship_type: string | null;
 	} | null;
@@ -511,6 +515,8 @@ export type ExpansionEntity = {
 	connectionHops?: ExplorationLinkPathHopDto[] | null;
 };
 
+export type TermAttributeKind = 'columnAttribute' | 'sqlAttribute';
+
 /**
  * What the Exploration page was showing when it was left: the layer and the settings the user
  * had chosen. Kept in the module, not the component, so that going to another page and coming
@@ -519,6 +525,7 @@ export type ExpansionEntity = {
 export type SavedExploration = {
 	layer: ExplorationLayer;
 	hiddenKinds: ReadonlySet<string>;
+	autoRevealAttributeKinds: ReadonlySet<TermAttributeKind>;
 	hiddenSchemaIds: ReadonlySet<string>;
 	selectedCertifications: string[];
 	selectedTagIds: string[];

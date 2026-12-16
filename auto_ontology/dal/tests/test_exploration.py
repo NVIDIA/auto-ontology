@@ -490,6 +490,26 @@ def _drop_attribute(attribute: str) -> None:
     )
 
 
+def test_column_details_carry_the_attribute_owner_for_both_link_kinds(world) -> None:
+    attribute = _customer_reference(world)
+    try:
+        before = e.fetch_column_exploration_details(world.columns["customers.id"])
+        assert before["column_attribute"]["term_id"] is None
+
+        term = world.term("Customer", represents=("customers",))
+        _link(s.column_attribute__term, attribute_id=attribute, term_id=term)
+
+        for column, relationship in (
+            ("customers.id", "HAS_ATTRIBUTE"),
+            ("orders.customer_id", "SEMANTIC_FK"),
+        ):
+            details = e.fetch_column_exploration_details(world.columns[column])
+            assert details["column_attribute"]["term_id"] == term
+            assert details["column_attribute"]["relationship_type"] == relationship
+    finally:
+        _drop_attribute(attribute)
+
+
 def test_table_details_lists_semantic_fks_both_ways_with_evidence(world) -> None:
     attribute = _customer_reference(world)
     try:
@@ -578,6 +598,7 @@ def test_graph_nodes_carry_their_counts_and_zones(world) -> None:
 def test_links_are_filtered_to_drawn_nodes(graph) -> None:
     """A link to a truncated node would point at nothing the client has."""
     payload = e.fetch_data_exploration_graph(limit=2)
+    assert payload["has_more_nodes"] is True
     drawn = {node["id"] for node in payload["nodes"]}
     for link in payload["links"]:
         assert link["source"] in drawn and link["target"] in drawn
@@ -615,6 +636,20 @@ def test_a_database_filter_ignores_limit(world) -> None:
     world.table("items")
     payload = e.fetch_data_exploration_graph(database_id=world.database, limit=1)
     assert len(payload["nodes"]) == 3
+    assert payload["has_more_nodes"] is False
+
+
+def test_data_graph_leaves_full_page_unmarked_when_no_nodes_are_omitted(world) -> None:
+    world.table("orders")
+    world.table("customers")
+    zone_id = world.zone("Sales", "orders", "customers")
+
+    full = e.fetch_data_exploration_graph(zone_ids=[zone_id], limit=2)
+    truncated = e.fetch_data_exploration_graph(zone_ids=[zone_id], limit=1)
+    assert len(full["nodes"]) == 2
+    assert full["has_more_nodes"] is False
+    assert len(truncated["nodes"]) == 1
+    assert truncated["has_more_nodes"] is True
 
 
 # --------------------------------------------------------------------------
@@ -691,6 +726,20 @@ def test_semantic_database_filter_ignores_limit(world) -> None:
     world.term("Gamma", represents=("orders",))
     payload = e.fetch_semantic_exploration_graph(database_id=world.database, limit=1)
     assert len(payload["nodes"]) == 3
+    assert payload["has_more_nodes"] is False
+
+
+def test_semantic_graph_leaves_full_page_unmarked_when_no_terms_are_omitted(
+    semantic,
+) -> None:
+    zone_id = semantic.zone("Sales", "orders", "island")
+
+    full = e.fetch_semantic_exploration_graph(zone_ids=[zone_id], limit=3)
+    truncated = e.fetch_semantic_exploration_graph(zone_ids=[zone_id], limit=2)
+    assert len(full["nodes"]) == 3
+    assert full["has_more_nodes"] is False
+    assert len(truncated["nodes"]) == 2
+    assert truncated["has_more_nodes"] is True
 
 
 def test_semantic_related_pages_by_name(semantic) -> None:
