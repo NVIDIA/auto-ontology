@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from auto_ontology.utils import llm_invoke
 from auto_ontology.utils.llm_invoke import (
+    _openai_model_accepts_temperature,
     _structured_output_kwargs,
     _system_messages_first,
     _use_openai_client,
@@ -31,6 +32,22 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_IDS", set())
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_STRONG_REFS", {})
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
+
+
+@pytest.mark.parametrize(
+    ("model", "accepts_temperature"),
+    [
+        ("gpt-4o-mini", True),
+        ("openai/gpt-4.1", True),
+        ("gpt-5-deployment-alias", False),
+        ("custom-reasoning-deployment", False),
+        ("o3-mini", False),
+    ],
+)
+def test_temperature_is_only_sent_for_recognized_supported_models(
+    model: str, accepts_temperature: bool
+) -> None:
+    assert _openai_model_accepts_temperature(model) is accepts_temperature
 
 
 class _Model:

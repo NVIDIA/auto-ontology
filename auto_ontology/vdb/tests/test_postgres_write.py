@@ -55,14 +55,10 @@ def copy_target(
     copied: list[tuple[Any, ...]] = []
     monkeypatch.setattr(vdb, "_get_store", lambda: object())
     monkeypatch.setattr(
-        vdb,
-        "_direct_copy",
-        lambda rows, batch_size, reset_conversation=None: copied.extend(rows),
+        vdb, "_direct_copy", lambda rows, batch_size: copied.extend(rows)
     )
     monkeypatch.setattr(
-        vdb,
-        "_upsert_copy",
-        lambda rows, batch_size, reset_conversation=None: copied.extend(rows),
+        vdb, "_upsert_copy", lambda rows, batch_size: copied.extend(rows)
     )
     return vdb, copied
 

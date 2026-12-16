@@ -1193,7 +1193,7 @@ def _run_entity_sql(connector: SQLDatabase, sql: str) -> pd.DataFrame:
         raise ValueError(
             "Entity-selection SQL was not run: " + "; ".join(check.problems)
         )
-    if check.statement is None:
+    if dialect == "tsql" and check.statement is None:
         raise ValueError("Entity-selection SQL was not run: SQL could not be verified.")
     if dialect == "tsql":
         if problems := sql_server_catalog_scope_problems(check.statement, connector):

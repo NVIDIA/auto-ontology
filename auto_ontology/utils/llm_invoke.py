@@ -219,11 +219,13 @@ def _use_openai_client(model: str) -> bool:
 
 
 def _openai_model_accepts_temperature(model: str) -> bool:
-    """Reasoning model families reject an explicit temperature parameter."""
+    """Return true only for model names known to accept temperature overrides.
+
+    A custom deployment name can hide a reasoning model whose API rejects an
+    explicit temperature, so unknown names use the provider default.
+    """
     model_name = model.strip().casefold().rsplit("/", 1)[-1]
-    return not (
-        model_name.startswith("gpt-5") or model_name.startswith(("o1", "o3", "o4"))
-    )
+    return model_name.startswith(("gpt-3.5", "gpt-4", "gpt-6.1-sol"))
 
 
 def _build_client(

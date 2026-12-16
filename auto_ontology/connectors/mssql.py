@@ -168,7 +168,9 @@ class MSSQLDatabase(SQLDatabase):
                     if cursor.description is None:
                         return pd.DataFrame()
                     columns = [str(column[0]) for column in cursor.description]
-                    rows = [tuple(row) for row in cursor.fetchall()]
+                    # Iterate instead of fetchall() to avoid materializing a
+                    # second driver-side list before building the DataFrame.
+                    rows = [tuple(row) for row in cursor]
                     return pd.DataFrame(rows, columns=columns)
                 finally:
                     cursor.close()

@@ -414,6 +414,9 @@ class FakeCursor:
     def fetchall(self) -> list[tuple[Any, ...]]:
         return self.rows
 
+    def __iter__(self):
+        return iter(self.rows)
+
     def close(self) -> None:
         self.closed = True
 

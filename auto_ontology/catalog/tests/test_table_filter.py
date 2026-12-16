@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from types import SimpleNamespace
 
 import pandas as pd
@@ -173,6 +175,7 @@ def test_get_connectors_skips_a_connection_it_cannot_build(
 
     created: list[str] = []
     state = {"driver_installed": False}
+    flaky_loaded = threading.Event()
 
     def fake_create_connector(
         cs: str, schemas: list[str] | None = None, table_filter: object = None
@@ -180,6 +183,8 @@ def test_get_connectors_skips_a_connection_it_cannot_build(
         if cs.endswith("flaky") and not state["driver_installed"]:
             raise RuntimeError("source unreachable")
         created.append(cs)
+        if cs.endswith("flaky"):
+            flaky_loaded.set()
         return SimpleNamespace(database_name=cs, close=lambda: None)
 
     monkeypatch.setattr(registry, "create_connector", fake_create_connector)
@@ -211,6 +216,12 @@ def test_get_connectors_skips_a_connection_it_cannot_build(
     # be built and stays pending.
     state["driver_installed"] = True
     monkeypatch.setattr(registry, "_retry_after", 0.0)
+    healed = registry.get_connectors()
+    assert [c.database_name for c in healed] == ["sqlite:///ok"]
+    assert flaky_loaded.wait(1)
+    deadline = time.monotonic() + 1
+    while registry._retrying_generation is not None and time.monotonic() < deadline:
+        time.sleep(0.001)
     healed = registry.get_connectors()
     assert [c.database_name for c in healed] == ["sqlite:///ok", "sqlite:///flaky"]
     assert healed[0] is first[0]
