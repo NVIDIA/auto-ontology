@@ -72,10 +72,18 @@ def is_read_only_select(sql: str) -> bool:
     return True
 
 
+def _terminal_select(tree: exp.Query) -> exp.Query | None:
+    """Return the rightmost query in a set-operation chain."""
+    current: exp.Expression | None = tree
+    while isinstance(current, exp.SetOperation):
+        current = current.expression
+    return current if isinstance(current, exp.Query) else None
+
+
 def _has_trailing_order(tree: exp.Query) -> bool:
     """True when a set operation ends with a top-level ORDER BY clause."""
     current: exp.Expression | None = tree
-    while isinstance(current, exp.Union):
+    while isinstance(current, exp.SetOperation):
         if current.args.get("order") is not None:
             return True
         current = current.expression
@@ -92,11 +100,43 @@ def _apply_tsql_limit(tree: exp.Expression, max_rows: int) -> str:
     elif _has_trailing_order(tree):
         # T-SQL forbids ORDER BY inside a derived table without TOP/OFFSET,
         # so cap ordered set operations (UNION/INTERSECT/EXCEPT) with OFFSET/FETCH.
+        # sqlglot attaches OFFSET to the set-operation root and FETCH to the
+        # terminal SELECT; read and clear both before emitting one clause.
         body = tree.copy()
+        terminal = _terminal_select(body)
+        offset_node = body.args.get("offset") or (
+            terminal.args.get("offset") if terminal is not None else None
+        )
+        offset_sql = (
+            offset_node.expression.sql(dialect="tsql")
+            if isinstance(offset_node, exp.Offset)
+            and offset_node.expression is not None
+            else "0"
+        )
+        effective_limit = limit
+        terminal_cap = terminal.args.get("limit") if terminal is not None else None
+        if isinstance(terminal_cap, exp.Fetch):
+            count = terminal_cap.args.get("count")
+            options = terminal_cap.args.get("limit_options")
+            if (
+                isinstance(count, exp.Literal)
+                and count.is_int
+                and int(count.this) >= 0
+                and not (
+                    options
+                    and (options.args.get("percent") or options.args.get("with_ties"))
+                )
+            ):
+                effective_limit = min(int(count.this), limit)
+            assert terminal is not None
+            terminal.set("limit", None)
         body.set("limit", None)
         body.set("offset", None)
+        if terminal is not None:
+            terminal.set("offset", None)
         bounded = (
-            f"{body.sql(dialect='tsql')} OFFSET 0 ROWS FETCH NEXT {limit} ROWS ONLY"
+            f"{body.sql(dialect='tsql')} OFFSET {offset_sql} ROWS "
+            f"FETCH NEXT {effective_limit} ROWS ONLY"
         )
     else:
         body = tree.copy()

@@ -314,6 +314,7 @@ def test_check_query_rejects_cross_database_and_server_function_calls(
     [
         "SELECT dbo.fn_x(1)",
         "SELECT Shop.dbo.fn_x(1)",
+        "SELECT o.order_id.value('(/r/@id)[1]', 'int') FROM sales.orders AS o",
     ],
 )
 def test_check_query_allows_local_and_bound_catalog_function_calls(
@@ -322,6 +323,7 @@ def test_check_query_allows_local_and_bound_catalog_function_calls(
     connector = _SQLServerConnector(SHOP_SCRIPT)
     monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
     ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "orders")
 
     assert tool.check_query(ctx, connector, query).problems == []
 

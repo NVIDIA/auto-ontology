@@ -20,7 +20,6 @@ from auto_ontology.connectors.mssql import (
     MSSQLDatabase,
     _SQL_SS_TIMESTAMPOFFSET,
     _SQL_SS_UDT,
-    _SQL_SS_VARIANT,
     _odbc_connection_string,
     _parse_connection_string,
 )
@@ -338,9 +337,10 @@ def test_login_timeout_reports_connection_setup(monkeypatch: MonkeyPatch) -> Non
         MSSQLDatabase("mssql://analyst:secret@db.example.com/sales")
 
 
-def test_operation_without_explicit_budget_uses_finite_default(
+def test_operation_without_explicit_budget_leaves_statement_timeout_uncapped(
     monkeypatch: MonkeyPatch,
 ) -> None:
+    """Catalog reads pass timeout_s=None and must not inherit a 30s query cap."""
     connections: list[FakeConnection] = []
 
     def connect(_connection_string: str, **_kwargs: Any) -> FakeConnection:
@@ -355,7 +355,7 @@ def test_operation_without_explicit_budget_uses_finite_default(
     database.execute("SELECT 2")
 
     assert connections[1].cursor_instance.timeout == 2
-    assert connections[2].cursor_instance.timeout == 30
+    assert connections[2].cursor_instance.timeout == 0
 
 
 @pytest.mark.parametrize("connect_elapsed", [2.4, 5.0])
@@ -466,7 +466,6 @@ def test_execute_registers_output_converters_for_special_sql_server_types(
     assert set(converters) == {
         _SQL_SS_TIMESTAMPOFFSET,
         _SQL_SS_UDT,
-        _SQL_SS_VARIANT,
     }
 
     positive_raw = struct.pack("<h5HI2h", 2026, 4, 15, 10, 30, 45, 123_456_000, 5, 30)
@@ -480,7 +479,6 @@ def test_execute_registers_output_converters_for_special_sql_server_types(
     )
 
     assert converters[_SQL_SS_UDT](b"\x01\xab") == "0x01ab"
-    assert converters[_SQL_SS_VARIANT](b"\xde\xad") == "0xdead"
 
 
 class FakeODBCError(Exception):

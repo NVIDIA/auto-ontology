@@ -266,7 +266,7 @@ def test_cold_connector_load_waits_for_concurrent_readers_without_blocking_inval
     monkeypatch.setattr(registry, "_pending", [])
     monkeypatch.setattr(registry, "_retry_after", 0.0)
     monkeypatch.setattr(registry, "_retrying_generation", None)
-    monkeypatch.setattr(registry, "_loading_generation", None)
+    monkeypatch.setattr(registry, "_loading_token", None)
     monkeypatch.setattr(registry, "_cache_generation", 0)
 
     # First: a concurrent reader waits for the in-flight cold load instead of
@@ -297,8 +297,9 @@ def test_cold_connector_load_waits_for_concurrent_readers_without_blocking_inval
     assert initial_result == [[created[0]]]
     assert concurrent_result == [[created[0]]]
 
-    # Second: invalidation proceeds immediately while a cold load is in flight,
-    # and the stale connector is closed instead of published.
+    # Second: invalidation proceeds immediately while a cold load is in flight;
+    # the stale connector is closed and the caller reloads the new generation
+    # instead of returning [].
     registry.invalidate_connectors_cache()
     created.clear()
     creation_started.clear()
@@ -327,8 +328,10 @@ def test_cold_connector_load_waits_for_concurrent_readers_without_blocking_inval
             invalidation.join(1)
 
     assert not stale_load.is_alive()
-    assert stale_result == [[]]
+    assert len(created) == 2
     assert created[0].closed is True
+    assert created[1].closed is False
+    assert stale_result == [[created[1]]]
 
     loaded = registry.get_connectors()
     assert len(loaded) == 1
@@ -371,7 +374,7 @@ def test_retry_connectors_warns_when_recovered_name_duplicates_cached(
     monkeypatch.setattr(registry, "_pending", [])
     monkeypatch.setattr(registry, "_retry_after", 0.0)
     monkeypatch.setattr(registry, "_retrying_generation", None)
-    monkeypatch.setattr(registry, "_loading_generation", None)
+    monkeypatch.setattr(registry, "_loading_token", None)
 
     first = registry.get_connectors()
     assert [c.database_name for c in first] == ["shared_db"]
@@ -420,7 +423,7 @@ def test_malformed_connection_string_does_not_stop_healthy_sources(
     )
     monkeypatch.setattr(registry, "_connectors", None)
     monkeypatch.setattr(registry, "_pending", [])
-    monkeypatch.setattr(registry, "_loading_generation", None)
+    monkeypatch.setattr(registry, "_loading_token", None)
 
     loaded = registry.get_connectors()
 
