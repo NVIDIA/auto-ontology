@@ -23,7 +23,7 @@ import { Toast } from '@/common/Toast';
 import { ToastVariant } from '@/enums/toast';
 import type { CertificationStatus } from '@/enums/certification';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
-import { useMinimumDuration } from '@/hooks/useMinimumDuration';
+import { useDelayedLoader } from '@/hooks/useDelayedLoader';
 import { EmptyState } from '@/common/EmptyState';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { Icon, IconName } from '@/common/icons';
@@ -97,10 +97,12 @@ const withSchemaIds = (
 const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
 
 /**
- * Minimum time the exploration loader stays on screen: one full 7s cycle of its SVG
- * animation, so the loading text has been revealed in full before it is dismissed.
+ * Loader timing. A load faster than the delay never shows the loader (no flash); once
+ * shown it stays at least the minimum (no flicker); a long load shows it throughout, and
+ * its looping SVG text animation plays at its own readable pace.
  */
-const MIN_LOADER_MS = 7000;
+const LOADER_DELAY_MS = 250;
+const LOADER_MIN_MS = 500;
 
 /** The "View …" buttons open the full page in a new tab, so the graph keeps its place. */
 const openInNewTab = (href: string) => window.open(href, '_blank', 'noopener,noreferrer');
@@ -2074,8 +2076,11 @@ export const ExplorationView = () => {
 	useEffect(() => controller?.subscribeNodeKinds(setVisibleKindCounts), [controller]);
 	const visibleKindCounts = controller == null ? {} : kindCountsState;
 	const dataIsLoading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
-	// Keep the loader up for one full animation cycle even when data arrives faster.
-	const loading = useMinimumDuration(dataIsLoading, MIN_LOADER_MS);
+	const { busy: loading, visible: loaderVisible } = useDelayedLoader(
+		dataIsLoading,
+		LOADER_DELAY_MS,
+		LOADER_MIN_MS,
+	);
 	const error = layer === ExplorationLayer.Semantic ? semanticError : dataError;
 
 	const filteredNodes = useMemo(() => {
@@ -2337,7 +2342,7 @@ export const ExplorationView = () => {
 				</div>
 			</div>
 
-			{loading && <ExplorationLoader overlay />}
+			{loaderVisible && <ExplorationLoader overlay />}
 
 			{!loading && error != null && (
 				<div className="flex h-full items-center justify-center px-6 text-center">
