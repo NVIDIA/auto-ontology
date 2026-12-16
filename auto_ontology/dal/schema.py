@@ -1058,9 +1058,10 @@ column_attribute = Table(
     # A scoped replacement removed this attribute's in-scope owner links
     # while an outside owner kept it live, so its search vectors still
     # describe the old ownership. Set in the import transaction and cleared
-    # only after a semantic embedding flush writes the replacement rows;
-    # a repeat import uses it to rediscover exactly the successors that
-    # need repair, not every outside-only attribute under a declared Term.
+    # only after a semantic embedding flush writes the replacement rows.
+    # The marker is the only bound on repair: every replacing import that
+    # embeds queues every pending attribute that still has an owner,
+    # however the document references it and whichever database owns it.
     Column(
         "embedding_repair_pending",
         Boolean,

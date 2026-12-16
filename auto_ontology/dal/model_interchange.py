@@ -1495,7 +1495,7 @@ def apply_import_model(
             document, id_map, created, skipped, embed_buffer, column_meta
         )
         if replace:
-            _delete_scoped_semantics_not_in_payload(document, live_db_ids, embed_buffer)
+            _delete_scoped_semantics_not_in_payload(document, live_db_ids)
         _import_foreign_keys(document, id_map)
         _import_joins(document, id_map)
         _import_terms(
@@ -1555,6 +1555,8 @@ def apply_import_model(
             document, id_map, created, skipped, embed_buffer, schema_cache
         )
         _mark_term_dependents(renamed_terms, embed_buffer)
+        if replace and embed_buffer is not None:
+            _queue_pending_repairs(embed_buffer)
 
     if embed_buffer is not None:
         _queue_replacement_rows(embed_buffer)
@@ -2154,29 +2156,21 @@ def _scoped_semantic_deletions(
 def _delete_scoped_semantics_not_in_payload(
     document: AutoOntologyModelDocument,
     live_db_ids: list[str],
-    embed_buffer: ImportEmbedBuffer | None = None,
 ) -> None:
     """Apply the same replacement plan that preflight checked, in one transaction.
 
     An attribute that loses its in-scope owner links to an outside owner is
     re-anchored on a remaining owner, as ``_update_matched_attributes`` does
-    for a declared one, and marked for re-embedding so its vectors follow
-    the links it has left. The handoff also sets ``embedding_repair_pending``
-    in this transaction; a repeat import rediscovers exactly those pending
-    successors and marks them again, so a skipped or interrupted embedding
-    flush, or an anchor transfer a merge-key collision blocked last time,
-    is repaired by re-running the same document instead of being lost with
-    the already-removed links. The surviving owner's unchanged replacement
-    repairs it too: ``_update_matched_attributes`` queues a declared pending
-    attribute for replacement even when nothing else changed. The marker is
-    the bound on that rediscovery, not a Term the document declares: the
-    repeat document may omit the shared Term itself, and the marker is only
-    ever set here, on an attribute an import has just taken an in-scope
-    owner from, so a pending attribute is owed this repair whichever scoped
-    replacing import retries it. An
-    outside-only attribute with no pending marker never had an owner in
-    this scope and is left alone. The marker clears only after a semantic
-    embedding flush writes replacement rows.
+    for a declared one, and marked ``embedding_repair_pending`` in this
+    transaction so its vectors follow the links it has left. A pending
+    attribute the document does not declare also retries that anchor
+    transfer here, whichever database owns it and however the document
+    references it; a declared attribute's anchor follows the document in
+    ``_update_matched_attributes`` instead. Queueing the repair itself is
+    not this function's job: ``_queue_pending_repairs`` is the one place
+    that queues pending attributes, and the marker is its only bound. The
+    marker clears only after a semantic embedding flush writes replacement
+    rows.
     """
     lost_in_scope_owner: list[str] = []
     for table, predicate in _scoped_semantic_deletions(document, live_db_ids):
@@ -2189,53 +2183,28 @@ def _delete_scoped_semantics_not_in_payload(
             ]
         store().query_write(table.delete().where(predicate))
 
-    keep = [
+    declared = [
         attr.id
         for term in document.semantic_layer.terms
         for attr in term.columns_attributes
-    ] + [fk.column_attribute_id for fk in document.semantic_layer.semantic_fks]
+    ]
 
-    def owner_in_scope(in_scope: bool) -> Any:
-        return exists(
-            select(1)
-            .select_from(
-                s.column__has_attribute.join(
-                    s.catalog_column,
-                    s.catalog_column.c.id == s.column__has_attribute.c.column_id,
-                )
-                .join(
-                    s.catalog_table,
-                    s.catalog_table.c.id == s.catalog_column.c.table_id,
-                )
-                .join(
-                    s.catalog_schema,
-                    s.catalog_schema.c.id == s.catalog_table.c.schema_id,
-                )
-            )
-            .where(
-                s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
-                _id_in(s.catalog_schema.c.database_id, live_db_ids)
-                if in_scope
-                else ~_id_in(s.catalog_schema.c.database_id, live_db_ids),
+    owned = exists(
+        select(1).where(
+            s.column__has_attribute.c.attribute_id == s.column_attribute.c.id
+        )
+    )
+    retry_anchor = [
+        row["id"]
+        for row in store().query_read(
+            select(s.column_attribute.c.id).where(
+                _identity_not_in(s.column_attribute, declared),
+                s.column_attribute.c.embedding_repair_pending.is_(True),
+                owned,
             )
         )
-
-    successors = (
-        [
-            row["id"]
-            for row in store().query_read(
-                select(s.column_attribute.c.id).where(
-                    _identity_not_in(s.column_attribute, keep),
-                    s.column_attribute.c.embedding_repair_pending.is_(True),
-                    owner_in_scope(False),
-                    ~owner_in_scope(True),
-                )
-            )
-        ]
-        if live_db_ids
-        else []
-    )
-    repair_ids = sorted(set(lost_in_scope_owner) | set(successors))
+    ]
+    repair_ids = sorted(set(lost_in_scope_owner) | set(retry_anchor))
     if not repair_ids:
         return
     surviving_repair_ids: list[str] = []
@@ -2309,8 +2278,6 @@ def _delete_scoped_semantics_not_in_payload(
             .values(embedding_repair_pending=True)
         )
     mark_column_reviews_of_attributes(repair_ids)
-    if embed_buffer is not None:
-        embed_buffer.replaced_semantic_ids.update(repair_ids)
 
 
 def _conflict(
@@ -2469,11 +2436,7 @@ def _update_matched_attributes(
     Of the columns the document describes (*scope_columns*), it loses the links
     the document no longer declares; links to other columns stay. A removed or restored
     link counts as a change and re-embeds, so each database's vector follows
-    the links. A matched attribute with ``embedding_repair_pending`` also
-    re-embeds even when the document changes nothing: the surviving owner's
-    unchanged replacement is a supported repair path, and backfill alone
-    would keep stale-but-present vectors and obsolete placements. Returns
-    the live ids changed.
+    the links. Returns the live ids changed.
     """
     if not matched:
         return set()
@@ -2485,7 +2448,6 @@ def _update_matched_attributes(
                 s.column_attribute.c.name,
                 s.column_attribute.c.description,
                 s.column_attribute.c.certified,
-                s.column_attribute.c.embedding_repair_pending,
                 *(s.column_attribute.c[f] for f in _ATTRIBUTE_STRUCTURE),
             ).where(s.column_attribute.c.id.in_([live for live, _ in matched.values()]))
         )
@@ -2558,14 +2520,7 @@ def _update_matched_attributes(
         # Renaming the Term already rewrote term_name here, so nothing above
         # differs, but the vector still embeds the old name.
         term_renamed = context[yaml_id]["live_term_id"] in (renamed_terms or set())
-        repair_pending = bool(row["embedding_repair_pending"])
-        if (
-            not changes
-            and not term_renamed
-            and not obsolete
-            and not restored
-            and not repair_pending
-        ):
+        if not changes and not term_renamed and not obsolete and not restored:
             continue
         if changes:
             store().query_write(
@@ -2588,13 +2543,39 @@ def _update_matched_attributes(
                     s.column_attribute__term.c.attribute_id == live_id
                 )
             )
-        if changes or term_renamed or obsolete or restored:
-            changed.add(live_id)
-        if embed_buffer is not None and (
-            changes or term_renamed or obsolete or restored or repair_pending
-        ):
+        changed.add(live_id)
+        if embed_buffer is not None:
             embed_buffer.replaced_semantic_ids.add(live_id)
     return changed
+
+
+def _queue_pending_repairs(embed_buffer: ImportEmbedBuffer) -> None:
+    """Queue every pending handoff that still has an owner for replacement.
+
+    The one place pending repairs are queued, called by every replacing
+    import that embeds, after its writes. The marker is the only bound: whether the
+    document declares the attribute, names it in a semantic FK, or omits
+    it, and whichever database owns it, the import rebuilds its vectors
+    from committed state, so backfill alone never keeps stale-but-present
+    vectors or obsolete placements. The plain boolean marker relies on
+    the import advisory lock covering the transaction and the flush; if
+    publishing ever moves outside that lock, the marker needs a
+    generation so a superseded publisher cannot clear a newer handoff.
+    """
+    owned = exists(
+        select(1).where(
+            s.column__has_attribute.c.attribute_id == s.column_attribute.c.id
+        )
+    )
+    embed_buffer.replaced_semantic_ids.update(
+        row["id"]
+        for row in store().query_read(
+            select(s.column_attribute.c.id).where(
+                s.column_attribute.c.embedding_repair_pending.is_(True),
+                owned,
+            )
+        )
+    )
 
 
 def _mark_term_dependents(

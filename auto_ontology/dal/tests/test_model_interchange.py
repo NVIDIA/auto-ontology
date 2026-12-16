@@ -49,6 +49,7 @@ from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 from auto_ontology.server.model_interchange.schemas import (  # noqa: E402
     AutoOntologyModelDocument,
     ModelColumnAttribute,
+    ModelSemanticFk,
 )
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
@@ -2517,6 +2518,126 @@ def test_surviving_owners_unchanged_replace_requeues_pending_repair(
     summary = mi.apply_import_model(survivor, replace=True, embed_buffer=buffer)
 
     assert summary["updated"]["column_attributes"] == 0
+    assert world.attribute in buffer.replaced_semantic_ids
+    assert world.attribute not in buffer.backfill_semantic_ids
+    assert {
+        r["metadata"]["database_name"] for r in _queued(buffer, world.attribute)
+    } == {f"{world.prefix}-other"}
+
+
+def _make_pending(world: World) -> tuple[str, str]:
+    """Take the attribute's in-scope owner so it is pending repair under
+    the other database's owner, with no embedding flush."""
+    other_table, other_column = _other_database_column(world)
+    _link(s.table__term, table_id=other_table, term_id=world.term)
+    _link(
+        s.column__has_attribute,
+        column_id=other_column,
+        attribute_id=world.attribute,
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    document.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+    mi.apply_import_model(document, replace=True)
+    pending = store().query_read(
+        select(s.column_attribute.c.embedding_repair_pending).where(
+            s.column_attribute.c.id == world.attribute
+        )
+    )
+    assert pending == [{"embedding_repair_pending": True}]
+    return other_table, other_column
+
+
+def test_pending_repair_requeues_when_only_a_semantic_fk_names_it(
+    world: World,
+) -> None:
+    """A pending attribute referenced only by a semantic FK, not declared
+    as a term attribute, is still owed repair by a replacing import. An
+    additive import does not repair it and leaves the marker set."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    _make_pending(world)
+    document = _document(world)
+    for term in document.semantic_layer.terms:
+        term.columns_attributes[:] = [
+            d for d in term.columns_attributes if d.id != world.attribute
+        ]
+    document.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+    document.semantic_layer.semantic_fks.append(
+        ModelSemanticFk(
+            column_id=world.customer_ref, column_attribute_id=world.attribute
+        )
+    )
+
+    additive = ImportEmbedBuffer()
+    mi.apply_import_model(document, replace=False, embed_buffer=additive)
+    assert world.attribute not in additive.replaced_semantic_ids
+    pending = store().query_read(
+        select(s.column_attribute.c.embedding_repair_pending).where(
+            s.column_attribute.c.id == world.attribute
+        )
+    )
+    assert pending == [{"embedding_repair_pending": True}]
+
+    buffer = ImportEmbedBuffer()
+    mi.apply_import_model(document, replace=True, embed_buffer=buffer)
+
+    assert world.attribute in buffer.replaced_semantic_ids
+    assert world.attribute not in buffer.backfill_semantic_ids
+    assert {
+        r["metadata"]["database_name"] for r in _queued(buffer, world.attribute)
+    } == {f"{world.prefix}-other"}
+
+
+def test_pending_repair_requeues_fk_only_with_owner_in_scope(
+    world: World,
+) -> None:
+    """Same invariant when the surviving owner is inside the import scope:
+    the attribute is neither declared nor omitted, only named by an FK
+    from an in-scope column, and must still be repaired."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    other_table, other_column = _make_pending(world)
+    other_db = store().query_read(
+        select(s.catalog_schema.c.database_id)
+        .select_from(
+            s.catalog_table.join(
+                s.catalog_schema,
+                s.catalog_schema.c.id == s.catalog_table.c.schema_id,
+            )
+        )
+        .where(s.catalog_table.c.id == other_table)
+    )[0]["database_id"]
+    survivor = mi.assemble_export_document(
+        mi.fetch_export_rows([other_db]),
+        dialect_by_db_name={f"{world.prefix}-other": "postgres"},
+        sql_column_resolver=lambda sql, database_name: [],
+    )
+    for term in survivor.semantic_layer.terms:
+        term.columns_attributes[:] = [
+            d for d in term.columns_attributes if d.id != world.attribute
+        ]
+    survivor.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in survivor.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+    survivor.semantic_layer.semantic_fks.append(
+        ModelSemanticFk(column_id=other_column, column_attribute_id=world.attribute)
+    )
+
+    buffer = ImportEmbedBuffer()
+    mi.apply_import_model(survivor, replace=True, embed_buffer=buffer)
+
     assert world.attribute in buffer.replaced_semantic_ids
     assert world.attribute not in buffer.backfill_semantic_ids
     assert {
