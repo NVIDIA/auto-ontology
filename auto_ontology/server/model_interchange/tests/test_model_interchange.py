@@ -1277,3 +1277,112 @@ def test_a_failed_backfill_does_not_cost_the_import_its_own_rows(
     assert result["semantic_rows"] == 1
     assert result["backfilled"] == 0
     assert result["backfill_failed"] is True
+
+
+def test_a_failed_repair_does_not_cost_the_import_its_own_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pending repairs from an earlier handoff publish on their own: a
+    backlog batch the endpoint refuses must not discard this import's
+    own semantic rows, delete the pending rows' old vectors, or clear
+    their marker."""
+    from auto_ontology.server.model_interchange import embed
+
+    deleted: list[str] = []
+    written: list[list] = []
+    cleared: list[set[str]] = []
+
+    class FakeVDB:
+        def delete_by_id(self, node_id: str) -> int:
+            deleted.append(node_id)
+            return 1
+
+    def embed_or_fail(rows: list, params: object, what: str) -> list:
+        if any(row["metadata"]["id"] == "old" for row in rows):
+            raise RuntimeError("embedding endpoint refuses the backlog")
+        for row in rows:
+            row["metadata"]["embedding"] = [0.1]
+        return rows
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
+    monkeypatch.setattr(embed, "embed_rows", embed_or_fail)
+    monkeypatch.setattr(
+        embed, "write_embedded_rows", lambda vdb, rows: written.append(rows)
+    )
+    monkeypatch.setattr(
+        embed, "_clear_embedding_repair_pending", lambda ids: cleared.append(set(ids))
+    )
+    buffer = embed.ImportEmbedBuffer(
+        semantic_rows=[_row("new", "a")],
+        replaced_semantic_ids={"new"},
+        repair_rows=[_row("old", "b")],
+        repair_semantic_ids={"old"},
+    )
+
+    result = embed.flush_import_embeddings(buffer)
+
+    assert deleted == ["new"]
+    assert [[row["metadata"]["id"] for row in rows] for rows in written] == [["new"]]
+    assert cleared == [{"new"}]
+    assert result["semantic_rows"] == 1
+    assert result["backfilled"] == 0
+    assert result["backfill_failed"] is True
+
+
+def test_a_partly_embedded_repair_is_left_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A repair id is replaced only when every queued placement embeds:
+    a partly embedded successor keeps its old vectors and its marker,
+    while a fully embedded repair beside it still publishes."""
+    from auto_ontology.server.model_interchange import embed
+
+    deleted: list[str] = []
+    written: list[list] = []
+    cleared: list[set[str]] = []
+
+    class FakeVDB:
+        def delete_by_id(self, node_id: str) -> int:
+            deleted.append(node_id)
+            return 1
+
+    def partial_embed(rows: list, params: object, what: str) -> list:
+        embedded = [
+            row
+            for row in rows
+            if (row["metadata"]["id"], row["metadata"]["database_name"])
+            in {("done", "a"), ("partial", "a")}
+        ]
+        for row in embedded:
+            row["metadata"]["embedding"] = [0.1]
+        return embedded
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
+    monkeypatch.setattr(embed, "embed_rows", partial_embed)
+    monkeypatch.setattr(
+        embed, "write_embedded_rows", lambda vdb, rows: written.append(rows)
+    )
+    monkeypatch.setattr(
+        embed, "_clear_embedding_repair_pending", lambda ids: cleared.append(set(ids))
+    )
+    buffer = embed.ImportEmbedBuffer(
+        repair_rows=[_row("done", "a"), _row("partial", "a"), _row("partial", "b")],
+        repair_semantic_ids={"done", "partial"},
+    )
+
+    result = embed.flush_import_embeddings(buffer)
+
+    assert deleted == ["done"]
+    assert [[row["metadata"]["id"] for row in rows] for rows in written] == [["done"]]
+    assert cleared == [{"done"}]
+    assert result["semantic_rows"] == 0
+    assert result["backfilled"] == 1
+    assert result["backfill_failed"] is True

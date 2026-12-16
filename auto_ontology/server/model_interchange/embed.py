@@ -38,6 +38,12 @@ class ImportEmbedBuffer:
     # Live ids whose semantic rows the import changed: their stored vectors
     # are deleted before the fresh rows are written, since the store appends.
     replaced_semantic_ids: set[str] = field(default_factory=set)
+    # Pending embedding repairs from an earlier handoff, queued by a
+    # replacing import but published on their own: a backlog batch the
+    # embedding endpoint refuses must not cost this import its own rows,
+    # and their marker clears only when every placement is written.
+    repair_rows: list[dict[str, Any]] = field(default_factory=list)
+    repair_semantic_ids: set[str] = field(default_factory=set)
     # The matched entities the import left alone, and the matched tables. The
     # flush embeds only their (id, database) placements that have no vector,
     # so a retry repairs an import whose embed failed after it committed (#970).
@@ -270,22 +276,45 @@ def _embed_and_ingest_rows(rows: list[dict[str, Any]], vdb: Any) -> int:
 
 
 def _clear_embedding_repair_pending(attribute_ids: set[str]) -> None:
-    """Clear successor repair markers whose replacement vectors were written."""
+    """Clear successor repair markers whose handoff is fully settled.
+
+    Written vectors alone do not settle it: while the anchor still names
+    a column that no longer owns the attribute, the transfer is still
+    owed, and the marker is what makes a later replacing import retry
+    it. Clearing here would strand the stale anchor for good.
+    """
     if not attribute_ids:
         return
     # Local imports: dal.model_interchange imports this module for the buffer.
-    from sqlalchemy import update
+    from sqlalchemy import exists, select, update
 
     from auto_ontology.dal import schema as s
     from auto_ontology.dal import session
     from auto_ontology.dal.session import store
 
+    anchor_settled = exists(
+        select(1)
+        .select_from(
+            s.column__has_attribute.join(
+                s.catalog_column,
+                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+            )
+        )
+        .where(
+            s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
+            s.catalog_column.c.name == s.column_attribute.c.source_column,
+            s.catalog_column.c.table_id == s.column_attribute.c.table_id,
+        )
+    )
     ids = sorted(attribute_ids)
     batch_size = max(1, session.IN_QUERY_BATCH)
     for start in range(0, len(ids), batch_size):
         store().query_write(
             update(s.column_attribute)
-            .where(s.column_attribute.c.id.in_(ids[start : start + batch_size]))
+            .where(
+                s.column_attribute.c.id.in_(ids[start : start + batch_size]),
+                anchor_settled,
+            )
             .values(embedding_repair_pending=False)
         )
 
@@ -300,8 +329,11 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
 
     ``data_rows`` and ``semantic_rows`` count the import's own rows written to
     each collection. ``backfilled`` counts the vectors written, on top of
-    those, for matched rows that had none, and ``backfill_failed`` says whether
-    that repair failed.
+    those, repairing an earlier import's work -- pending handoffs and
+    matched rows that had no vector -- and ``backfill_failed`` says whether
+    any of that repair is still owed. Repair never shares fate with the
+    import's own rows: a backlog the endpoint refuses leaves its markers
+    set for a later import instead of discarding this one's publication.
     """
     if not embeddings_configured():
         logger.warning(
@@ -362,6 +394,59 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
         write_embedded_rows(semantic_vdb, embedded)
         _clear_embedding_repair_pending(repaired)
         result["semantic_rows"] = len(embedded)
+
+    if buffer.repair_semantic_ids:
+        # Pending handoffs publish after, and apart from, the import's own
+        # rows. The id sets are disjoint, so neither step's delete can
+        # remove the other's fresh vectors. An id is replaced only when
+        # every queued placement embedded; a partly embedded successor
+        # keeps its old vectors and its marker, as does every repair when
+        # the endpoint refuses the batch.
+        try:
+            embedded = embed_rows(
+                buffer.repair_rows, get_embed_params(), what="pending repair"
+            )
+            records = to_vdb_records(embedded)
+            written_placements = {
+                _placement(record) for batch in records for record in batch
+            }
+            queued_placements = {}
+            for row in buffer.repair_rows:
+                node_id = _placement(row)[0]
+                if node_id in buffer.repair_semantic_ids:
+                    queued_placements.setdefault(node_id, set()).add(_placement(row))
+            complete = {
+                node_id
+                for node_id, placements in queued_placements.items()
+                if placements and placements <= written_placements
+            }
+            rows_to_write = [row for row in embedded if _placement(row)[0] in complete]
+            if complete:
+                semantic_vdb = get_semantic_vdb()
+                for live_id in sorted(complete):
+                    semantic_vdb.delete_by_id(live_id)
+                write_embedded_rows(semantic_vdb, rows_to_write)
+                _clear_embedding_repair_pending(complete)
+            result["backfilled"] += len(
+                {
+                    placement
+                    for placement in written_placements
+                    if placement[0] in complete
+                }
+            )
+            if complete != buffer.repair_semantic_ids:
+                result["backfill_failed"] = True
+                logger.warning(
+                    "Some pending embedding repairs did not embed every "
+                    "placement; a later import retries them"
+                )
+        except Exception:  # noqa: BLE001 -- the import itself already succeeded
+            result["backfill_failed"] = True
+            logger.warning(
+                "Publishing pending embedding repairs failed; a later import "
+                "retries them",
+                exc_info=True,
+            )
 
     # After this import's own rows, and on their own: a repair of rows an
     # earlier import left without vectors must not cost this one its writes.
