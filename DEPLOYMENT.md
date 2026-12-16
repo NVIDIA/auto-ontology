@@ -136,12 +136,13 @@ when the edge itself has to be reinserted. The saved evidence
 (`containment`, `vector_distance`, `join_verified`, and `rationale`)
 works the same way: a surviving edge keeps whatever evidence it
 currently carries, and the saved evidence is written only when a
-deleted edge is reinserted, so recreating it does not lose the
-evidence the review was recorded with. Straight after a later
-upgrade, before reopening curation or imports and with semantic
-compilation still off, load the saved rows into a staging table in one
-psql session, run from the workstation directory holding the saved
-file. Loading the CSV, rather than substituting saved values into SQL
+deleted edge is reinserted. An edge that an import deleted and then
+recreated before the restore counts as surviving, so its evidence can
+differ from the saved values and the restore will not overwrite it.
+Straight after a later upgrade, before reopening curation or imports
+and with semantic compilation still off, load the saved rows into a
+staging table in one psql session, run from the workstation directory
+holding the saved file. Loading the CSV, rather than substituting saved values into SQL
 literals, keeps values containing an apostrophe intact, and empty saved
 fields load as `NULL`:
 
@@ -184,6 +185,50 @@ deliberate later import change stays in place. If you know a listed
 change was not deliberate and the saved value should win for that edge,
 set that edge back before continuing; do not assume either value is
 right without checking.
+
+Also list surviving edges whose current evidence differs from the
+saved evidence, as an import that deleted and recreated the edge,
+with different evidence or none, would leave things:
+
+```sql
+SELECT saved.column_id, saved.attribute_id,
+       saved.containment, fk.containment AS current_containment,
+       saved.vector_distance, fk.vector_distance AS current_vector_distance,
+       saved.join_verified, fk.join_verified AS current_join_verified,
+       saved.rationale, fk.rationale AS current_rationale
+FROM saved_reviewed_semantic_fks AS saved
+JOIN column__semantic_fk AS fk
+  ON fk.column_id = saved.column_id
+ AND fk.attribute_id = saved.attribute_id
+WHERE fk.containment IS DISTINCT FROM saved.containment
+   OR fk.vector_distance IS DISTINCT FROM saved.vector_distance
+   OR fk.join_verified IS DISTINCT FROM saved.join_verified
+   OR fk.rationale IS DISTINCT FROM saved.rationale;
+```
+
+The restore below does not write saved evidence onto a surviving
+edge, so decide each listed difference before continuing and keep the
+saved CSV until you have. Where the current evidence should stand,
+leave it; the restore keeps it. Where the saved evidence
+should win for an edge, write it back from the staging table before
+continuing, naming each such pair:
+
+```sql
+UPDATE column__semantic_fk AS fk
+SET containment = saved.containment,
+    vector_distance = saved.vector_distance,
+    join_verified = saved.join_verified,
+    rationale = saved.rationale
+FROM saved_reviewed_semantic_fks AS saved
+WHERE fk.column_id = saved.column_id
+  AND fk.attribute_id = saved.attribute_id
+  AND (saved.column_id, saved.attribute_id)
+      IN (('<column_id>', '<attribute_id>'));
+```
+
+Add one tuple per pair the saved evidence should win for, and check
+that the update reports one row per tuple listed. If the current
+evidence should win everywhere, run no update.
 
 Also list saved rows whose column or attribute no longer exists, as a
 semantic reset or a re-ingest that dropped it would leave things.
