@@ -1409,6 +1409,11 @@ export const TermsView = () => {
 					tags: entityTagsSection(term.tags, tagOptions),
 					activity: term,
 					showCreatedBy: true,
+					exploration: {
+						termId: term.id,
+						termName: term.name,
+						related: relatedTerms,
+					},
 				}),
 				// Entities and Related Terms are cards in this column on a catalog page.
 				rightPanel: { bulks: [], width: SIDE_PANEL_WIDTH },

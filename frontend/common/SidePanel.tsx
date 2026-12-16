@@ -4,6 +4,7 @@
 
 'use client';
 
+import { ExplorationMiniMap } from '@/common/ExplorationMiniMap';
 import { UserAvatar } from '@/common/UserAvatar';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
@@ -46,7 +47,15 @@ export type SidePanelActivity = {
 	date: string | null;
 };
 
+export type SidePanelExploration = {
+	kind: 'exploration';
+	termId: string;
+	termName: string;
+	related: { id: string; name: string }[];
+};
+
 export type SidePanelBulk =
+	| SidePanelExploration
 	| { kind: 'owner'; section: ComposerOwnerSection }
 	| { kind: 'tags'; section: ComposerEntityTagsSection }
 	| SidePanelActivity;
@@ -72,15 +81,19 @@ export const entitySidePanel = ({
 	tags,
 	activity,
 	showCreatedBy = false,
+	exploration,
 }: {
 	owner: ComposerOwnerSection;
 	tags: ComposerEntityTagsSection;
 	activity?: GlossaryActivity;
 	showCreatedBy?: boolean;
+	/** A Term's "View in Exploration" map, under the owner. */
+	exploration?: Omit<SidePanelExploration, 'kind'>;
 }): { bulks: SidePanelBulk[]; width: string } => ({
 	width: SIDE_PANEL_WIDTH,
 	bulks: [
 		{ kind: 'owner', section: owner },
+		...(exploration != null ? [{ kind: 'exploration' as const, ...exploration }] : []),
 		...(showCreatedBy
 			? [
 					{
@@ -536,6 +549,16 @@ export const SidePanel = ({
 							section={bulk.section}
 							editing={isEditing}
 							onChange={onChange}
+						/>
+					);
+				}
+				if (bulk.kind === 'exploration') {
+					return (
+						<ExplorationMiniMap
+							key="exploration"
+							termId={bulk.termId}
+							termName={bulk.termName}
+							related={bulk.related}
 						/>
 					);
 				}
