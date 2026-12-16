@@ -55,7 +55,6 @@ from auto_ontology.conversations.store import (
 from auto_ontology.dal.schema import CONVERSATION_NODE_SUBJECT
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff, recorded_by
 from auto_ontology.retrieval.conversation.search import (
-    OWNED_HEADROOM,
     TurnHit,
     memory_filter,
     owned_hits,
@@ -164,8 +163,8 @@ def _matched_ids(
     wanted = top_k + _SUBJECT_HEADROOM
     hits = shared_vdb(CONVERSATION_SEMANTIC_VDB_COLLECTION).retrieval(
         [vector],
-        top_k=wanted if owned is None else wanted * OWNED_HEADROOM,
-        where=memory_filter(database_name),
+        top_k=wanted,
+        where=memory_filter(database_name, owned),
     )
     found: list[str] = []
     for hit in owned_hits(hits[0] if hits else [], owned)[:wanted]:
@@ -220,8 +219,8 @@ def _matched_path_endpoints(
     scan = path_k * _PATH_SCAN
     hits = shared_vdb(ONE_HOP_PATH_VDB_COLLECTION).retrieval(
         [vector],
-        top_k=scan if owned is None else scan * OWNED_HEADROOM,
-        where=memory_filter(database_name),
+        top_k=scan,
+        where=memory_filter(database_name, owned),
     )
     # Insertion-ordered, so iterating the groups is still nearest-relation
     # first. Endpoints are collected per group rather than globally to keep a

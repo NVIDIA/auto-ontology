@@ -22,9 +22,9 @@ exchanges, and the one that matched is rarely the one holding the conclusion.
 text, which is a header plus the pair. The rows hold the transcript as it was
 said, and that is what should reach a model.
 
-**Searches one owner's transcripts.** The vector store filters on memory and
-label only, so the rows of other owners' transcripts are dropped from what it
-returns, and the text is read back through the owner's own reads either way.
+**Searches one owner's transcripts.** The vector query is limited to them, so
+other owners' rows never take a place among the nearest, and the text is read
+back through the owner's own reads either way.
 """
 
 from __future__ import annotations
@@ -41,24 +41,46 @@ from auto_ontology.conversations.store import (
 from auto_ontology.utils.retriever import embed_query
 from auto_ontology.vdb import CONVERSATION_VDB_COLLECTION, shared_vdb
 
-__all__ = ["OWNED_HEADROOM", "TurnHit", "memory_filter", "owned_hits", "search_turns"]
-
-#: How many times more rows a search for one owner asks the vector store for.
-#: Other owners' rows come back too and are dropped after, so asking for only
-#: what is wanted would leave an owner with fewer hits than a store holding
-#: only theirs would give.
-OWNED_HEADROOM = 4
+__all__ = ["TurnHit", "memory_filter", "owned_hits", "search_turns"]
 
 
-def memory_filter(database_name: str | None) -> dict[str, str]:
+def memory_filter(
+    database_name: str | None, owned: set[tuple[str, str]] | None = None
+) -> dict[str, Any]:
     """The vector ``where`` for conversational rows of one memory, or of all.
 
     ``label`` is kept either way: it guards against anything else that is
     ever written to these collections matching a conversational query.
+
+    *owned* limits it to those transcripts, as
+    :func:`~auto_ontology.conversations.store.owned_transcripts` gives them;
+    ``None`` leaves every transcript in. Filtered in the query rather than
+    after it, or other owners' nearer rows would fill the ``top_k`` budget and
+    leave an owner without the matches they have.
     """
-    if database_name is None:
-        return {"label": "Conversation"}
-    return {"database_name": database_name, "label": "Conversation"}
+    if owned is None:
+        if database_name is None:
+            return {"label": "Conversation"}
+        return {"database_name": database_name, "label": "Conversation"}
+    by_memory: dict[str, list[str]] = {}
+    for memory, conversation_id in sorted(owned):
+        by_memory.setdefault(memory, []).append(conversation_id)
+    return {
+        "$and": [
+            {"label": "Conversation"},
+            {
+                "$or": [
+                    {
+                        "$and": [
+                            {"database_name": memory},
+                            {"conversation_id": {"$in": ids}},
+                        ]
+                    }
+                    for memory, ids in by_memory.items()
+                ]
+            },
+        ]
+    }
 
 
 def owned_hits(
@@ -148,9 +170,7 @@ def search_turns(
         return []
 
     hits = shared_vdb(CONVERSATION_VDB_COLLECTION).retrieval(
-        [vector],
-        top_k=top_k if owned is None else top_k * OWNED_HEADROOM,
-        where=memory_filter(database_name),
+        [vector], top_k=top_k, where=memory_filter(database_name, owned)
     )
     matched = _closest_by_turn(
         owned_hits(hits[0] if hits else [], owned)[:top_k],

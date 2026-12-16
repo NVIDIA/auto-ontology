@@ -19,6 +19,7 @@ from unittest.mock import patch
 from auto_ontology.conversations.semantic.paths import graph_text
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff, recorded_by
 from auto_ontology.retrieval.conversation.search import TurnHit
+from auto_ontology.retrieval.conversation.tests.vdb_where import owner_filtered
 from auto_ontology.retrieval.conversation.semantic_search import (
     _by_relevance,
     _matched_ids,
@@ -58,7 +59,7 @@ class _FakeVdb:
 
     def retrieval(self, vectors: list, top_k: int, **kwargs: Any) -> list[list[dict]]:
         self.top_k = top_k
-        return [self._hits[:top_k]]
+        return [owner_filtered(self._hits, kwargs.get("where"))[:top_k]]
 
 
 def _stores(nodes: _FakeVdb, paths: _FakeVdb) -> Any:
@@ -213,11 +214,15 @@ def _in(hit: dict, conversation_id: str) -> dict:
 
 
 def test_another_owners_nodes_and_paths_are_not_matched() -> None:
+    # More of theirs, and nearer, than either route's budget holds.
     nodes = [
-        _in(_hit("theirs", "Metric", 0.1), "t"),
+        *(_in(_hit(f"theirs{n}", "Metric", 0.1), "t") for n in range(20)),
         _in(_hit("mine", "Metric", 0.2), "m"),
     ]
-    paths = [_in(_path_hit("x", "y", 0.1), "t"), _in(_path_hit("a", "b", 0.2), "m")]
+    paths = [
+        *(_in(_path_hit(f"x{n}", "y", 0.1), "t") for n in range(50)),
+        _in(_path_hit("a", "b", 0.2), "m"),
+    ]
     owned = {("mem", "m")}
 
     with _stub(nodes, paths=paths):

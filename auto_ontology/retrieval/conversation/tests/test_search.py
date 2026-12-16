@@ -18,10 +18,10 @@ from unittest.mock import patch
 import pytest
 
 from auto_ontology.retrieval.conversation.search import (
-    OWNED_HEADROOM,
     _windows,
     search_turns,
 )
+from auto_ontology.retrieval.conversation.tests.vdb_where import owner_filtered
 
 OWNER = "u1"
 
@@ -59,7 +59,7 @@ class _FakeVdb:
     def retrieval(self, vectors: list, top_k: int, **kwargs: Any) -> list[list[dict]]:
         self.where = kwargs.get("where")
         self.top_k = top_k
-        return [self._hits]
+        return [owner_filtered(self._hits, self.where)[:top_k]]
 
 
 # Distinguishes "the test did not say" from "the test said None", which is
@@ -234,12 +234,13 @@ def test_an_empty_memory_returns_nothing() -> None:
         assert search_turns("q", database_name="mem", owner=OWNER) == []
 
 
-def test_another_owners_turns_are_dropped_from_the_hits() -> None:
-    mine, theirs = _hit(1, 0.3, "mine"), _hit(2, 0.1, "theirs")
-    for hit in (mine, theirs):
+def test_closer_turns_of_another_owner_do_not_crowd_out_the_owners() -> None:
+    theirs = [_hit(index, 0.1, "theirs") for index in range(8)]
+    mine = _hit(1, 0.3, "mine")
+    for hit in (*theirs, mine):
         hit["metadata"]["database_name"] = "mem"
 
-    with _stub([theirs, mine], [_row(1, "mine")], owned={("mem", "mine")}) as (
+    with _stub([*theirs, mine], [_row(1, "mine")], owned={("mem", "mine")}) as (
         vdb,
         calls,
     ):
@@ -247,8 +248,36 @@ def test_another_owners_turns_are_dropped_from_the_hits() -> None:
 
     assert calls == [[("mine", 1, 1)]]
     assert [t.conversation_id for t in found] == ["mine"]
-    # Asked for more than wanted, so the owner's hits are not crowded out.
-    assert vdb.top_k == OWNED_HEADROOM
+    assert vdb.top_k == 1
+
+
+def test_the_owners_transcripts_are_filtered_in_the_query() -> None:
+    owned = {("mem", "b"), ("mem", "a"), ("other", "c")}
+
+    with _stub([], [], owned=owned) as (vdb, _calls):
+        search_turns("q", database_name=None, owner=OWNER)
+
+    assert vdb.where == {
+        "$and": [
+            {"label": "Conversation"},
+            {
+                "$or": [
+                    {
+                        "$and": [
+                            {"database_name": "mem"},
+                            {"conversation_id": {"$in": ["a", "b"]}},
+                        ]
+                    },
+                    {
+                        "$and": [
+                            {"database_name": "other"},
+                            {"conversation_id": {"$in": ["c"]}},
+                        ]
+                    },
+                ]
+            },
+        ]
+    }
 
 
 def test_an_owner_with_no_transcripts_searches_nothing() -> None:
