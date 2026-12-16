@@ -5,7 +5,7 @@
 """add catalog_table partition_columns
 
 Revision ID: 16e650fb237e
-Revises: ff46ad809f9d
+Revises: b3d1e5f7a902
 Create Date: 2026-12-07 12:00:00.000000
 
 """
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "16e650fb237e"
-down_revision: Union[str, Sequence[str], None] = "ff46ad809f9d"
+down_revision: Union[str, Sequence[str], None] = "b3d1e5f7a902"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
