@@ -75,6 +75,7 @@ from auto_ontology.dal.tags import (  # noqa: E402
     PII_TAG_NAME,
     TARGET_COLUMN,
     TARGET_COLUMN_ATTRIBUTE,
+    TARGET_SCHEMA,
     TARGET_SQL_ATTRIBUTE,
     TARGET_TABLE,
     TARGET_TERM,
@@ -569,6 +570,7 @@ class Tagged:
 
     def label_one_of_each(self) -> None:
         self.label(term_id=self.term)
+        self.label(schema_id=self.schema)
         self.label(table_id=self.table)
         self.label(column_id=self.column)
         self.label(column_attribute_id=self.column_attribute)
@@ -609,7 +611,7 @@ def test_a_page_is_a_window_on_one_order(tagged) -> None:
     first = [row["id"] for row in list_tag_targets(tagged.tag, limit=2)]
     rest = [row["id"] for row in list_tag_targets(tagged.tag, skip=2, limit=2)]
 
-    assert len(whole) == 5
+    assert len(whole) == 6
     assert first == whole[:2]
     assert rest == whole[2:4]
 
@@ -625,7 +627,7 @@ def test_the_total_counts_everything_the_tag_labels_not_the_page(tagged) -> None
     tagged.label_one_of_each()
 
     assert len(list_tag_targets(tagged.tag, limit=2)) == 2
-    assert count_tag_targets(tagged.tag) == 5
+    assert count_tag_targets(tagged.tag) == 6
 
 
 def test_a_tag_labelling_nothing_counts_zero(tagged) -> None:
@@ -638,7 +640,7 @@ def test_an_unknown_tag_counts_zero(prefix) -> None:
 
 
 def test_each_kind_of_object_appears_exactly_once(tagged) -> None:
-    """Five branches, five rows -- no kind dropped and none duplicated."""
+    """Six branches, six rows -- no kind dropped and none duplicated."""
     tagged.label_one_of_each()
 
     types = sorted(row["type"] for row in list_tag_targets(tagged.tag))
@@ -646,6 +648,7 @@ def test_each_kind_of_object_appears_exactly_once(tagged) -> None:
         [
             TARGET_COLUMN,
             TARGET_COLUMN_ATTRIBUTE,
+            TARGET_SCHEMA,
             TARGET_SQL_ATTRIBUTE,
             TARGET_TABLE,
             TARGET_TERM,
@@ -661,6 +664,60 @@ def test_a_tagged_term_has_no_path(tagged) -> None:
     assert item["id"] == tagged.term
     assert item["name"] == f"{tagged.prefix}-Order"
     assert item["path"] is None
+
+
+def test_a_tagged_schema_is_qualified_by_its_database(tagged) -> None:
+    tagged.label_one_of_each()
+
+    item = tagged.items()[TARGET_SCHEMA]
+    assert item["id"] == tagged.schema
+    assert item["name"] == "shop"
+    assert item["path"] == tagged.prefix
+
+
+def test_a_tagged_schema_carries_the_id_of_its_database(tagged) -> None:
+    tagged.label_one_of_each()
+
+    assert _ancestors(tagged.items()[TARGET_SCHEMA]) == {
+        "database_id": tagged.database,
+        "schema_id": None,
+        "table_id": None,
+        "term_id": None,
+    }
+
+
+def test_a_schema_can_be_tagged_and_untagged(tagged) -> None:
+    after = attach_tag(tag_id=tagged.tag, kind=TARGET_SCHEMA, item_id=tagged.schema)
+
+    assert [tag["id"] for tag in after] == [tagged.tag]
+    assert fetch_tags_map(TARGET_SCHEMA, [tagged.schema]) == {tagged.schema: after}
+    assert (
+        detach_tag(tag_id=tagged.tag, kind=TARGET_SCHEMA, item_id=tagged.schema) == []
+    )
+    assert fetch_tags_map(TARGET_SCHEMA, [tagged.schema]) == {}
+
+
+def test_a_schema_takes_a_tag_only_once(tagged) -> None:
+    tagged.label(schema_id=tagged.schema)
+
+    with pytest.raises(IntegrityError):
+        tagged.label(schema_id=tagged.schema)
+
+
+def test_a_label_names_one_object_not_a_schema_and_a_table(tagged) -> None:
+    """``exactly_one_target`` counts the schema column too."""
+    with pytest.raises(IntegrityError):
+        tagged.label(schema_id=tagged.schema, table_id=tagged.table)
+
+
+def test_deleting_a_tagged_schema_removes_its_label(tagged) -> None:
+    tagged.label_one_of_each()
+
+    store().query_write(
+        s.catalog_schema.delete().where(s.catalog_schema.c.id == tagged.schema)
+    )
+
+    assert TARGET_SCHEMA not in tagged.items()
 
 
 def test_a_tagged_table_is_qualified_by_its_database_and_schema(tagged) -> None:
@@ -870,6 +927,7 @@ def test_renaming_the_tag_leaves_its_labels_alone(tagged) -> None:
 
     assert set(tagged.items()) == {
         TARGET_TERM,
+        TARGET_SCHEMA,
         TARGET_TABLE,
         TARGET_COLUMN,
         TARGET_COLUMN_ATTRIBUTE,

@@ -48,10 +48,9 @@ def _withhold(
     with (
         patch(f"{_MODULE}.clear_values_of_pii_columns", return_value=cleared),
         patch(f"{_MODULE}.fetch_attributes_of_pii_columns", return_value=attributes),
-        patch(
-            f"{_MODULE}.get_semantic_vdb",
-            side_effect=lambda *, database_name: vdbs[database_name],
-        ),
+        # One store serves every database now; the dict order stands for the
+        # order the databases are visited in, one store per visit.
+        patch(f"{_MODULE}.get_semantic_vdb", side_effect=list(vdbs.values())),
         patch(
             f"{_MODULE}.fetch_terms_and_attributes_for_table",
             return_value=(_TERMS, _ATTRS),

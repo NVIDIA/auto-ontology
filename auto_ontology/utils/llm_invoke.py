@@ -143,6 +143,11 @@ _RETRYABLE_TOKENS = (
     "429",
     "Too Many Requests",
     "503",
+    # A reverse proxy in front of a self-hosted model answers 502 while the
+    # model server restarts or reloads. The SDK puts the status in brackets,
+    # so "[502]" does not match a 502 that is only part of the message text.
+    "[502]",
+    "Bad Gateway",
     "ResourceExhausted",
     "Service Unavailable",
     "timed out",
@@ -249,6 +254,9 @@ def _build_client(
         base_url=base_url,
         temperature=temperature,
         max_tokens=max_tokens,
+        # ChatNVIDIA's client passes its own timeout (default 60 s) on every
+        # request, which takes precedence over _TimeoutSession's default below.
+        timeout=LLM_INVOKE_TIMEOUT_S,
     )
     client._client.get_session_fn = lambda: _TimeoutSession(LLM_INVOKE_TIMEOUT_S)
     return client

@@ -29,18 +29,23 @@ export type SinglePageViewProps = {
 	onDataTableRowClick?: (sectionId: string, rowId: string) => void;
 	onEditSql?: (sectionId: string, sql: string) => void;
 	onSuggestDescription?: (sectionId: string) => Promise<string | null>;
-	onCertificationChange?: (id: string, certified: boolean) => void | Promise<void>;
+	onCertificationChange?: (
+		id: string,
+		certified: boolean,
+	) => void | boolean | Promise<void | boolean>;
 	onDataTableCertificationChange?: (
 		sectionId: string,
 		rowId: string,
 		certified: boolean,
-	) => void | Promise<void>;
+	) => void | boolean | Promise<void | boolean>;
 	canCertifyDataTableRow?: (sectionId: string, rowId: string, ownerId: string | null) => boolean;
 	inlineSaveSectionId?: string;
 	hideEditToolbar?: boolean;
 	headerActions?: ReactNode;
 	/** Draws the page as the design's catalog pages are drawn. */
 	catalogStyle?: boolean;
+	/** Adds the bordered back button ahead of the page title, as on a tag's page. */
+	back?: { href: string; label: string };
 };
 
 export const SinglePageView = ({
@@ -62,6 +67,7 @@ export const SinglePageView = ({
 	hideEditToolbar,
 	headerActions,
 	catalogStyle,
+	back,
 }: SinglePageViewProps): React.JSX.Element | null => {
 	const [loading, setLoading] = useState(true);
 	const [props, setProps] = useState<SinglePageFormat | null>(null);
@@ -103,7 +109,7 @@ export const SinglePageView = ({
 
 	if (loading) {
 		return (
-			<div className="flex flex-1" role="status" aria-label="Loading details">
+			<div className="flex min-h-0 w-full flex-1" role="status" aria-label="Loading details">
 				<SkeletonDetail />
 			</div>
 		);
@@ -143,6 +149,7 @@ export const SinglePageView = ({
 				hideEditToolbar={hideEditToolbar}
 				headerActions={headerActions}
 				catalogStyle={catalogStyle}
+				back={back}
 			/>
 		</div>
 	);

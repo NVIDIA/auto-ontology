@@ -38,6 +38,9 @@ model Message {
   content         String       @default("")
   sql_code        String?      @map("sql_code")
   sql_response    String?      @map("sql_response")
+  // Catalog database an assistant answer ran against; null on user turns,
+  // chart bubbles and failed runs.
+  target_db       String?      @map("target_db")
   created_at      DateTime     @default(now()) @map("created_at") @db.Timestamptz
   conversation    Conversation @relation(fields: [conversation_id], references: [id], onDelete: Cascade)
 
@@ -95,6 +98,9 @@ model ConversationAnalytics {
   response           String?
   response_timestamp DateTime? @map("response_timestamp") @db.Timestamptz
   sql                String?
+  // Catalog database the answer ran against; null until answered and on
+  // failed runs.
+  target_db          String?   @map("target_db")
 
   @@index([user_id])
   @@map("conversation_analytics")
@@ -108,6 +114,8 @@ model User {
   email              String
   emailVerified      Boolean                 @default(false)
   image              String?
+  // YYYY-MM-DD, set by the user on their My Profile page.
+  birthday           String?
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @updatedAt
   role               String?

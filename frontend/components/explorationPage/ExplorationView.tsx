@@ -4,23 +4,32 @@
 
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type CSSProperties,
+	type RefObject,
+} from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 
 import { datasources } from '@/api/datasources';
 import { explorationApi } from '@/api/exploration';
 import { termsApi } from '@/api/terms';
+import { Toast } from '@/common/Toast';
+import { ToastVariant } from '@/enums/toast';
+import type { CertificationStatus } from '@/enums/certification';
 import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
-import { SelectButton } from '@/common/Button';
 import { useMinimumDuration } from '@/hooks/useMinimumDuration';
 import { EmptyState } from '@/common/EmptyState';
-import { SelectButtonTheme } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { Icon, IconName } from '@/common/icons';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
+import { HighlightedMatch } from '@/common/HighlightedMatch';
 import { InputsSearch } from '@/common/InputsSearch';
-import { Text } from '@/common/Text';
 import {
 	ColumnAttributesModal,
 	DataDetailsModal,
@@ -44,56 +53,57 @@ import type {
 	HighlightedPath,
 	HoveredNode,
 } from './graph/GraphCanvas';
-import { NODE_TYPE_ACCENT_COLOR } from './graph/nodeTypeColors';
+import {
+	dataNodeKind,
+	isSquareKind,
+	NODE_TYPE_ACCENT_COLOR,
+	NODE_TYPE_ACCENT_COLOR_DARK,
+	NODE_TYPE_TAG_TEXT_COLOR,
+	NODE_TYPE_TAG_TEXT_COLOR_DARK,
+} from './graph/nodeTypeColors';
 import type { NodeType } from './graph/nodeTypeColors';
 import { ViewToggle } from './graph/ViewToggle';
 import { ZoomControls } from './graph/ZoomControls';
-import { DatabaseFilter } from './DatabaseFilter';
+import { ExplorationSettings, type SettingsSchema } from './ExplorationSettings';
 import { ActiveExpansionCard } from './ActiveExpansionCard';
+import { RelationshipModal } from './RelationshipModal';
+import { ConnectionQueryModal } from './ConnectionQueryModal';
 import { HoverNodeCard } from './HoverNodeCard';
 import { ActiveDataCard, buildDataGraph } from './ExplorationData';
 import { ExplorationLoader } from './ExplorationLoader';
 import { ActiveTermCard, buildSemanticGraph } from './ExplorationSemantic';
+import { Hint } from '@/common/Hint';
+
+// An expansion's schema, tables and columns carry the schema their entity names,
+// so hiding a schema in the Schemas filter hides what a double click grafted on
+// with it. Other kinds stay unfiltered: an entity's `schemaId` there is where the
+// expansion came from (e.g. the referring column), not the node's own schema.
+// A term's expansion is the exception for column attributes: it sets their `schemaId`
+// to their primary column's schema, so it opts them in through `extraKinds`.
+const SCHEMA_FILTERED_KINDS = new Set<ExpansionNodeInput['kind']>(['schema', 'table', 'column']);
+const withSchemaIds = (
+	nodes: ExpansionNodeInput[],
+	entities: Map<string, ExpansionEntity>,
+	extraKinds: ReadonlyArray<ExpansionNodeInput['kind']> = [],
+): ExpansionNodeInput[] =>
+	nodes.map((node) => {
+		const schemaId = entities.get(node.id)?.schemaId;
+		return schemaId == null ||
+			!(SCHEMA_FILTERED_KINDS.has(node.kind) || extraKinds.includes(node.kind))
+			? node
+			: { ...node, schemaId };
+	});
 
 const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
 
-// Prefix for the "origin" id under which a clicked semantic edge's
-// transient Table/Column/ColumnAttribute hop nodes are grafted onto the
-// graph (see `expandSemanticConnection`) — one distinct origin per edge
-// (rather than a single shared one) so expanding a connection behaves
-// exactly like expanding a node: multiple connections can be expanded at
-// once, and expanding/collapsing one never touches another's own graft
-// (`GraphController` ref-counts nodes by origin — see `collapseSemanticConnection`).
-// Never a real node id itself, so it can't collide with one.
-/** Minimum time the exploration loader animation stays on screen. */
-const MIN_LOADER_MS = 3000;
-
-const LINK_PATH_ORIGIN_PREFIX = '__link_path__:';
-const linkPathOriginId = (edgeId: string): string => `${LINK_PATH_ORIGIN_PREFIX}${edgeId}`;
-
-// The four types an `ExplorationLinkPathHopDto` node can be (see
-// `find_term_link_path` in `auto_ontology/dal/attributes.py`) — narrows the backend's
-// plain `string` `type` down to `ExpansionNodeInput`'s stricter `NodeType`
-// union, since a hop node otherwise carries no compile-time guarantee of
-// matching it.
-const PATH_NODE_TYPES = ['term', 'table', 'column', 'columnAttribute'] as const;
-type PathNodeType = (typeof PATH_NODE_TYPES)[number];
-const isPathNodeType = (type: string): type is PathNodeType =>
-	(PATH_NODE_TYPES as readonly string[]).includes(type);
-
 /**
- * The node id a path hop's Table/Column/ColumnAttribute actually has (or
- * would have) on the live graph — Table/Term reuse their own real id
- * (`expandTermNode`'s own Table nodes, or the base graph's Term nodes,
- * already do), but Column/ColumnAttribute nodes are always prefixed (see
- * `expandTableNode`/`expandColumnAttributeNode`) to avoid colliding with a
- * Table/Term id from a completely different entity.
+ * Minimum time the exploration loader stays on screen: one full 7s cycle of its SVG
+ * animation, so the loading text has been revealed in full before it is dismissed.
  */
-const pathNodeGraphId = (node: { id: string; type: string }): string => {
-	if (node.type === 'column') return `column:${node.id}`;
-	if (node.type === 'columnAttribute') return `attribute:${node.id}`;
-	return node.id;
-};
+const MIN_LOADER_MS = 7000;
+
+/** The "View …" buttons open the full page in a new tab, so the graph keeps its place. */
+const openInNewTab = (href: string) => window.open(href, '_blank', 'noopener,noreferrer');
 
 // Caps on how many Column/Term nodes a single table's expansion grafts onto
 // the graph — a very wide or heavily-tagged table would otherwise flood the
@@ -162,25 +172,59 @@ const LegendItem = ({
 	icon,
 	label,
 	count,
+	hidden = false,
+	onToggle,
 }: {
 	kind: NodeType;
 	icon: IconName;
 	label: string;
 	count?: number;
+	/** Switched off by the legend filter: drawn grey, and its nodes are hidden. */
+	hidden?: boolean;
+	onToggle?: () => void;
 }) => {
-	const color = NODE_TYPE_ACCENT_COLOR[kind];
+	// AO "System Tags": the type colour at 20% as the fill, the tag text colour for the
+	// icon and count (light and dark values), no border. Set as variables because the
+	// colours are not static class names.
+	const tagVars = {
+		'--tag-line': NODE_TYPE_ACCENT_COLOR[kind],
+		'--tag-line-dark': NODE_TYPE_ACCENT_COLOR_DARK[kind],
+		'--tag-fill': `${NODE_TYPE_ACCENT_COLOR[kind]}33`,
+		'--tag-fill-dark': `${NODE_TYPE_ACCENT_COLOR_DARK[kind]}33`,
+		'--tag-text': NODE_TYPE_TAG_TEXT_COLOR[kind],
+		'--tag-text-dark': NODE_TYPE_TAG_TEXT_COLOR_DARK[kind],
+	} as CSSProperties;
 	return (
-		<span className="flex items-center gap-1.5 text-xs font-semibold text-body">
-			<span
-				className="h-3 w-3 rounded-full border"
-				style={{ borderColor: color, backgroundColor: `${color}33` }}
-			/>
-			<Icon name={icon} className="h-6 w-6" style={{ color }} />
-			{label}
-			{count != null ? ` ${count}` : null}
-		</span>
+		<Hint text={`${hidden ? 'Show' : 'Hide'} ${label}`}>
+			<button
+				type="button"
+				onClick={onToggle}
+				aria-pressed={!hidden}
+				className={`flex h-6 cursor-pointer items-center gap-1 rounded-lg border px-1.5 text-xs font-semibold transition-opacity ${
+					hidden
+						? 'border-divider bg-surface-header text-disabled hover:opacity-80 dark:bg-surface-system'
+						: 'border-[var(--tag-line)] bg-[var(--tag-fill)] text-[var(--tag-text)] hover:opacity-80 dark:border-[var(--tag-line-dark)] dark:bg-[var(--tag-fill-dark)] dark:text-[var(--tag-text-dark)]'
+				}`}
+				style={tagVars}
+			>
+				<Icon name={icon} className="h-4 w-4 shrink-0" />
+				{count != null ? count : label}
+			</button>
+		</Hint>
 	);
 };
+
+const legendKinds: { kind: NodeType; icon: IconName; label: string }[] = [
+	{ kind: 'term', icon: IconName.Terms, label: 'Terms' },
+	{ kind: 'columnAttribute', icon: IconName.Attributes, label: 'Column Attribute' },
+	{ kind: 'sqlAttribute', icon: IconName.SystemMetric, label: 'SQL Attribute' },
+	{ kind: 'table', icon: IconName.Table, label: 'Table' },
+	{ kind: 'view', icon: IconName.View, label: 'View' },
+	{ kind: 'schema', icon: IconName.Schema, label: 'Schema' },
+	{ kind: 'column', icon: IconName.Column, label: 'Column' },
+	{ kind: 'sql', icon: IconName.CodeBracket, label: 'SQL' },
+	{ kind: 'customAnalysis', icon: IconName.Analyses, label: 'Custom Analysis' },
+];
 
 // Sigma.js touches WebGL globals at module scope, so it can only be
 // evaluated in the browser; loading it via `next/dynamic` with `ssr: false`
@@ -189,6 +233,9 @@ const GraphCanvas = dynamic(
 	() => import('./graph/GraphCanvas').then((graphCanvasModule) => graphCanvasModule.GraphCanvas),
 	{ ssr: false },
 );
+
+// Whether the reload-clears-selection rule has run for this document (see its effect).
+let reloadHandled = false;
 
 export const ExplorationView = () => {
 	const router = useRouter();
@@ -206,7 +253,94 @@ export const ExplorationView = () => {
 	const [dataLoading, setDataLoading] = useState(false);
 	const [semanticError, setSemanticError] = useState<string | null>(null);
 	const [dataError, setDataError] = useState<string | null>(null);
+	// Legend filter: node kinds switched off by clicking their chip in the bottom legend.
+	const [hiddenKinds, setHiddenKinds] = useState<ReadonlySet<NodeType>>(new Set());
+	const toggleKind = useCallback((kind: NodeType) => {
+		setHiddenKinds((current) => {
+			const next = new Set(current);
+			if (!next.delete(kind)) next.add(kind);
+			return next;
+		});
+	}, []);
+	// Settings (data layer): schemas switched off, the details line, grid dots and lines.
+	const [hiddenSchemaIds, setHiddenSchemaIds] = useState<ReadonlySet<string>>(new Set());
+	const [selectedCertifications, setSelectedCertifications] = useState<string[]>([]);
+	const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+	// The Terms matching the Certification / Tags settings, fetched the way the Terms page
+	// filters. Null (every Term shows) while neither is set or until the first answer arrives.
+	const [fetchedTerms, setFetchedTerms] = useState<{
+		key: string;
+		ids: ReadonlySet<string>;
+	} | null>(null);
+	const hasTermFilters =
+		layer === ExplorationLayer.Semantic &&
+		(selectedCertifications.length > 0 || selectedTagIds.length > 0);
+	// What the answer in `fetchedTerms` was asked for, so it is never applied to another filter.
+	const termFilterKey = JSON.stringify([selectedCertifications, selectedTagIds]);
+	// Any change of filter drops the earlier answer, so choosing a filter again (or after
+	// clearing it) always waits for a fresh one instead of reusing a stale set.
+	const [answeredKey, setAnsweredKey] = useState(termFilterKey);
+	if (answeredKey !== termFilterKey) {
+		setAnsweredKey(termFilterKey);
+		setFetchedTerms(null);
+	}
+	// The last selection whose request succeeded, restored when the next one fails.
+	const appliedTermFilterRef = useRef<{ certifications: string[]; tagIds: string[] }>({
+		certifications: [],
+		tagIds: [],
+	});
+	const [termFilterError, setTermFilterError] = useState<string | null>(null);
+	useEffect(() => {
+		if (!hasTermFilters) {
+			appliedTermFilterRef.current = { certifications: [], tagIds: [] };
+			return undefined;
+		}
+		let cancelled = false;
+		void termsApi
+			.list({
+				filterCertifications: selectedCertifications as CertificationStatus[],
+				filterTagIds: selectedTagIds,
+			})
+			.then((response) => {
+				if (cancelled) return;
+				if (response.error) {
+					setTermFilterError(response.message ?? 'Failed to filter the terms.');
+					setSelectedCertifications(appliedTermFilterRef.current.certifications);
+					setSelectedTagIds(appliedTermFilterRef.current.tagIds);
+					return;
+				}
+				appliedTermFilterRef.current = {
+					certifications: selectedCertifications,
+					tagIds: selectedTagIds,
+				};
+				setFetchedTerms({
+					key: termFilterKey,
+					ids: new Set((response.terms ?? []).map((term) => term.id)),
+				});
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [hasTermFilters, selectedCertifications, selectedTagIds, termFilterKey]);
+	// Every Term shows until the answer for the current filter arrives.
+	const matchingTermIds =
+		hasTermFilters && fetchedTerms?.key === termFilterKey ? fetchedTerms.ids : null;
+	const [showDetails, setShowDetails] = useState(false);
+	const [showGrid, setShowGrid] = useState(true);
+	const [showEdges, setShowEdges] = useState(true);
+	const handleResetSettings = useCallback(() => {
+		setHiddenSchemaIds(new Set());
+		setHiddenKinds(new Set());
+		setSelectedCertifications([]);
+		setSelectedTagIds([]);
+		setShowDetails(false);
+		setShowGrid(true);
+		setShowEdges(true);
+	}, []);
 	const [search, setSearch] = useState('');
+	// The node picked from the search dropdown: its name stays in the field (and the
+	// dropdown stays closed) until the user edits the text or clears it with the X.
+	const [pickedSearchNodeId, setPickedSearchNodeId] = useState<string | null>(null);
 	/** One database id, or null for the unfiltered (500-node) graphs. */
 	const [selectedDatabaseId, setSelectedDatabaseId] = useState<string | null>(null);
 	const [activeNodeId, setActiveNodeId] = useState<string | null>(activeNodeIdFromUrl);
@@ -217,19 +351,19 @@ export const ExplorationView = () => {
 	}, [activeNodeId]);
 	const [hoveredNodePosition, setHoveredNodePosition] = useState<HoveredNode | null>(null);
 	const [selectedSemanticEdgeId, setSelectedSemanticEdgeId] = useState<string | null>(null);
-	// The real hop chain behind each currently-expanded connection (see
-	// `expandSemanticConnection`), keyed by edge id — fetched from
+	// The real hop chain behind each clicked Term↔Term line (see
+	// `loadSemanticLinkPath`), keyed by edge id — fetched from
 	// `explorationApi.getSemanticLinkPath`. A missing key means that edge's
-	// request is still in flight (`ConnectionDetails` in
-	// `ActiveExpansionCard.tsx` treats `undefined` the same as `null`,
-	// distinct from `[]`, an edge whose two terms genuinely share no path),
+	// request is still in flight (`RelationshipModal` treats `undefined` the
+	// same as `null`, distinct from `[]`, an edge whose two terms genuinely
+	// share no path),
 	// read via `activeSemanticConnectionEntity`'s `connectionHops` below.
-	// Kept as one map (rather than a single "current" value) so multiple
-	// connections can be expanded at once, each remembering its own hops —
-	// same rationale as `expandedNodesById` below for node expansions.
 	const [connectionHopsByEdgeId, setConnectionHopsByEdgeId] = useState<
 		Map<string, ExplorationLinkPathHopDto[]>
 	>(new Map());
+	// Edges whose hop lookup failed: told apart from a successful lookup with no hops.
+	const hopLookupTicketsRef = useRef(new Map<string, number>());
+	const [failedHopEdgeIds, setFailedHopEdgeIds] = useState<Set<string>>(new Set());
 	// Mirrors `selectedSemanticEdgeId` for the same reason every other ref
 	// in this file mirrors its state — `loadSemanticLinkPath`'s fetch can
 	// resolve after the user has already clicked a different edge (or
@@ -286,11 +420,7 @@ export const ExplorationView = () => {
 	// grafted on by a Sql node's own expansion — see
 	// `expandSqlNode`/`collapseSqlNode`.
 	const expandedSqlIdsRef = useRef<Set<string>>(new Set());
-	// Mirrors `expandedSqlIdsRef` above, for semantic edges (Term↔Term
-	// "connections") whose real hop chain is currently grafted onto the
-	// graph — see `expandSemanticConnection`/`collapseSemanticConnection`.
-	const expandedConnectionIdsRef = useRef<Set<string>>(new Set());
-	// Tables/terms/schemas/columnAttributes/columns/connections double-clicked to
+	// Tables/terms/schemas/columnAttributes/columns double-clicked to
 	// collapse *while* their own expand fetch was still in flight —
 	// `controller.removeExpansion` has nothing to remove yet in that case
 	// (`addExpansion` hasn't run), so every `expandXNode` below checks this
@@ -424,6 +554,30 @@ export const ExplorationView = () => {
 		setActiveNodeId(activeNodeIdFromUrl);
 	}
 
+	// A reload always starts with nothing selected: the URL's node id is dropped once, on
+	// the first render after the page was reloaded. Links from other pages (and back/forward)
+	// still arrive with their node selected.
+	useEffect(() => {
+		// Once per document, not per mount: returning to this page by a client-side
+		// link remounts the view, and must not strip the node that link supplied.
+		if (reloadHandled) return;
+		reloadHandled = true;
+		const [navigation] = performance.getEntriesByType(
+			'navigation',
+		) as PerformanceNavigationTiming[];
+		if (navigation?.type !== 'reload') return;
+		// The entry is the document's own load: a client-side navigation to Exploration from a
+		// page that was reloaded must keep the node it arrived with.
+		if (new URL(navigation.name).pathname !== window.location.pathname) return;
+		if (semanticId == null && dataId == null) return;
+		router.replace(
+			layer === ExplorationLayer.Data ? '/exploration?view=data' : '/exploration',
+			{
+				scroll: false,
+			},
+		);
+	}, [dataId, layer, router, semanticId]);
+
 	// Every ref set above that tracks a kind of node/connection expansion,
 	// together — the single list `handleToggleLayer` below clears in full
 	// on every layer switch. Previously each ref was cleared there by a
@@ -441,22 +595,14 @@ export const ExplorationView = () => {
 		expandedColumnIdsRef,
 		expandedSqlAttributeIdsRef,
 		expandedSqlIdsRef,
-		expandedConnectionIdsRef,
 	]);
 
-	// Shared tail of every `collapseXNode`/`collapseSemanticConnection`
-	// below: drop `trackingId` from that kind's own expansion-tracking ref
-	// set, ask the controller to remove the graft, and — if it hasn't
-	// grafted anything yet because its `expandXNode` fetch is still in
-	// flight — flag it as pending instead so that fetch cancels itself
-	// rather than grafting nodes on right after this collapse. `graphId`
-	// defaults to `trackingId` for every caller except
-	// `collapseSemanticConnection`, whose graft lives under a derived
-	// origin id (see `linkPathOriginId`) rather than the raw edge id its
-	// own ref set is keyed by. Returns whether the graft was actually
-	// resolved (i.e. neither of the two guards above short-circuited it) —
-	// `collapseSemanticConnection` uses this to decide whether it's safe to
-	// drop this connection's own cached hops too.
+	// Shared tail of every `collapseXNode` below: drop `trackingId` from that
+	// kind's own expansion-tracking ref set, ask the controller to remove the
+	// graft, and — if it hasn't grafted anything yet because its `expandXNode`
+	// fetch is still in flight — flag it as pending instead so that fetch cancels
+	// itself rather than grafting nodes on right after this collapse. Returns
+	// whether the graft was actually resolved (i.e. neither guard short-circuited it).
 	const collapseExpansion = useCallback(
 		(expandedIdsRef: RefObject<Set<string>>, trackingId: string, graphId = trackingId) => {
 			const activeController = controllerRef.current;
@@ -486,13 +632,19 @@ export const ExplorationView = () => {
 		[],
 	);
 
-	// Shared tail of every `expandXNode`/`expandSemanticConnection` below:
+	// Shared tail of every `expandXNode` below:
 	// merges the entities it just fetched into `expandedNodesById` without
 	// touching any entity some other expansion already put there.
 	const mergeExpandedNodes = useCallback((newEntities: Map<string, ExpansionEntity>) => {
 		setExpandedNodesById((previous) => {
 			const next = new Map(previous);
-			newEntities.forEach((value, key) => next.set(key, value));
+			newEntities.forEach((value, key) => {
+				// A later expansion can re-emit an entity (e.g. a column re-emitting its
+				// table) without the tag ids an earlier one fetched; keep those so the
+				// tag filter doesn't start hiding the node.
+				const tagIds = value.tagIds ?? previous.get(key)?.tagIds;
+				next.set(key, tagIds === undefined ? value : { ...value, tagIds });
+			});
 			return next;
 		});
 	}, []);
@@ -633,7 +785,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(tableNode.id, activeController)) return;
 
-			activeController.addExpansion(tableNode.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				tableNode.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -816,7 +972,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(termEntity.id, activeController)) return;
 
-			activeController.addExpansion(termEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				termEntity.id,
+				withSchemaIds(expansionNodes, newEntities, ['columnAttribute']),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -884,13 +1044,18 @@ export const ExplorationView = () => {
 						databaseName: schemaEntity.databaseName,
 						schemaId: schemaEntity.schemaId,
 						schemaName: schemaEntity.name,
+						tagIds: (table.tags ?? []).map((tag) => tag.id),
 					});
 				});
 			}
 
 			if (isExpansionStale(schemaEntity.id, activeController)) return;
 
-			activeController.addExpansion(schemaEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				schemaEntity.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -993,7 +1158,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(attributeEntity.id, activeController)) return;
 
-			activeController.addExpansion(attributeEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				attributeEntity.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -1142,7 +1311,7 @@ export const ExplorationView = () => {
 				: (detailsResponse.data?.foreign_key_column ?? null);
 			if (foreignKeyColumn != null) {
 				// Reuses the `column:${id}` node id `expandTableNode` gives every
-				// Column node (see `pathNodeGraphId`'s own comment above), so a
+				// Column node so a
 				// target column already grafted on by some other expansion is
 				// shared instead of duplicated.
 				const fkColumnNodeId = `column:${foreignKeyColumn.id}`;
@@ -1227,7 +1396,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(columnEntity.id, activeController)) return;
 
-			activeController.addExpansion(columnEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				columnEntity.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -1306,7 +1479,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(attributeEntity.id, activeController)) return;
 
-			activeController.addExpansion(attributeEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				attributeEntity.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -1480,7 +1657,11 @@ export const ExplorationView = () => {
 
 			if (isExpansionStale(sqlEntity.id, activeController)) return;
 
-			activeController.addExpansion(sqlEntity.id, expansionNodes, expansionEdges);
+			activeController.addExpansion(
+				sqlEntity.id,
+				withSchemaIds(expansionNodes, newEntities),
+				expansionEdges,
+			);
 			mergeExpandedNodes(newEntities);
 		},
 		[isExpansionStale, mergeExpandedNodes],
@@ -1711,189 +1892,45 @@ export const ExplorationView = () => {
 		],
 	);
 
-	// Grafts the real hop chain behind a clicked semantic edge onto the live
-	// graph — see `linkPathOriginId`/`pathNodeGraphId` above. The mirror
-	// image of `expandTermNode`/etc: `expandedConnectionIdsRef` guards
-	// against re-fetching/re-adding a second click of an already-expanded
-	// connection, and `pendingCollapseIdsRef` (shared with every other
-	// `expandXNode` above — ids never collide across them, and this one's
-	// `linkPathOriginId` prefix guarantees that) covers the same
-	// collapsed-while-in-flight race. Unlike the single shared
-	// `LINK_PATH_ORIGIN_ID` this used to graft under, every connection now
-	// gets its own origin id, so expanding one never disturbs another's
-	// already-live graft — the same "expanding something doesn't collapse
-	// anything else" guarantee every other `expandXNode` above already
-	// gives node expansions.
-	const expandSemanticConnection = useCallback(
+	// Reads the real hop chain behind a clicked semantic edge for the Relationship pop-up.
+	// Nothing is added to the graph: the pop-up lists the chain, the canvas only
+	// spotlights the two terms and the line.
+	const loadSemanticLinkPath = useCallback(
 		async (sourceTermId: string, targetTermId: string, edgeId: string) => {
-			const activeController = controllerRef.current;
-			if (activeController == null || expandedConnectionIdsRef.current.has(edgeId)) return;
-			expandedConnectionIdsRef.current.add(edgeId);
-
-			const originId = linkPathOriginId(edgeId);
-			const response = await explorationApi.getSemanticLinkPath(sourceTermId, targetTermId);
-			const hops = response.error ? [] : (response.data?.hops ?? []);
-
-			const expansionNodes: ExpansionNodeInput[] = [];
-			const expansionEdges: ExpansionEdgeInput[] = [];
-			const seenNodeIds = new Set<string>([sourceTermId, targetTermId]);
-			const pathNodeIds = new Set<string>([sourceTermId, targetTermId]);
-			const pathEdgeKeys = new Set<string>([edgeId]);
-			// Every Table/Column/ColumnAttribute node this path grafts on,
-			// keyed by its graph id — without these, double-clicking one of
-			// them does nothing (`handleDoubleClickNode` falls through to
-			// `expandedNodesByIdRef`, which otherwise never hears about a
-			// node this graft (rather than `expandTableNode`/etc.) put on the
-			// graph) and single-clicking it shows no side panel either (see
-			// `activeExpansionEntity`).
-			const newEntities = new Map<string, ExpansionEntity>();
-
-			hops.forEach((hop) => {
-				[hop.source, hop.target].forEach((side) => {
-					const graphId = pathNodeGraphId(side);
-					pathNodeIds.add(graphId);
-					if (side.type === 'term' || seenNodeIds.has(graphId)) return;
-					seenNodeIds.add(graphId);
-					if (!isPathNodeType(side.type)) return;
-					expansionNodes.push({
-						id: graphId,
-						kind: side.type,
-						label: side.name ?? side.id,
-					});
-					// A `table`/`column` side carries its own database/schema
-					// ids (a `column` its owning `table_id`/`table_name` too —
-					// see `_enrich_catalog_path_nodes` in
-					// `auto_ontology/dal/attributes.py`) so either can be expanded
-					// onward exactly like a Term's/Schema's/Column's own
-					// Table (or a Table's own Column) neighbours elsewhere in
-					// this file — `columnAttribute` never does (no such
-					// lookup exists for it here), so it stays viewable but
-					// not further expandable, same as elsewhere in this file
-					// when an entity's own owner ids are missing.
-					let viewHref = '/data';
-					if (
-						side.type === 'table' &&
-						side.database_id != null &&
-						side.schema_id != null
-					) {
-						viewHref = catalogPathFromFocusId(
-							`${side.database_id}|${side.schema_id}|${side.id}`,
-						);
-					} else if (
-						side.type === 'column' &&
-						side.database_id != null &&
-						side.schema_id != null &&
-						side.table_id != null
-					) {
-						viewHref = catalogPathFromFocusId(
-							`${side.database_id}|${side.schema_id}|${side.table_id}|${side.id}`,
-						);
-					}
-					newEntities.set(graphId, {
-						id: graphId,
-						kind: side.type,
-						name: side.name ?? side.id,
-						description: null,
-						viewHref,
-						databaseId: side.database_id ?? undefined,
-						databaseName: side.database_name ?? undefined,
-						schemaId: side.schema_id ?? undefined,
-						schemaName: side.schema_name ?? undefined,
-						tableId: side.type === 'column' ? (side.table_id ?? undefined) : undefined,
-						tableName:
-							side.type === 'column' ? (side.table_name ?? undefined) : undefined,
-					});
-				});
-				const sourceGraphId = pathNodeGraphId(hop.source);
-				const targetGraphId = pathNodeGraphId(hop.target);
-				expansionEdges.push({ source: sourceGraphId, target: targetGraphId });
-				// Both directions, since a hop node reused from an unrelated,
-				// already-expanded origin (e.g. `expandTermNode`'s own Table)
-				// may have had this exact edge added in the opposite order —
-				// `GraphController.addExpansion` skips re-adding an edge that
-				// already exists (see its own doc comment) but never renames
-				// the key it already has, so the edge's *actual* graphology
-				// key can be either.
-				pathEdgeKeys.add(`${sourceGraphId}:${targetGraphId}`);
-				pathEdgeKeys.add(`${targetGraphId}:${sourceGraphId}`);
+			// Only the newest lookup of an edge may commit, so an older one that settles
+			// later cannot overwrite its hops or flag it as failed.
+			const ticket = (hopLookupTicketsRef.current.get(edgeId) ?? 0) + 1;
+			hopLookupTicketsRef.current.set(edgeId, ticket);
+			setFailedHopEdgeIds((previous) => {
+				if (!previous.has(edgeId)) return previous;
+				const next = new Set(previous);
+				next.delete(edgeId);
+				return next;
 			});
-
-			if (isExpansionStale(originId, activeController)) return;
-
-			activeController.addExpansion(originId, expansionNodes, expansionEdges);
-			mergeExpandedNodes(newEntities);
+			const response = await explorationApi.getSemanticLinkPath(sourceTermId, targetTermId);
+			if (hopLookupTicketsRef.current.get(edgeId) !== ticket) return;
+			if (response.error) {
+				setFailedHopEdgeIds((previous) => new Set(previous).add(edgeId));
+				return;
+			}
+			const hops = response.data?.hops ?? [];
 			setConnectionHopsByEdgeId((previous) => {
 				const next = new Map(previous);
 				next.set(edgeId, hops);
 				return next;
 			});
-			// Only touches the shared `highlightedPath` when this edge is
-			// still the one actually selected — the user may have already
-			// clicked away (or onto a different connection) by the time this
-			// resolves, and unlike the graft above (which always completes,
-			// so a connection expanded this way reliably stays expanded),
-			// the *highlight* is a single shared "whichever connection's
-			// card is open" spotlight that a stale response must never
-			// clobber out from under a newer selection.
-			//
-			// No explicit `controllerRef.current?.refresh()` here: it would
-			// fire before this `setHighlightedPath` commits and `GraphCanvas`'s
-			// own `highlightedPath` prop-sync effect updates the ref its
-			// reducers actually read — see that effect's own comment, and
-			// `handleSelectNode`'s, for why that stale-ref race is a bug
-			// rather than a harmless extra repaint.
-			if (selectedSemanticEdgeIdRef.current === edgeId) {
-				setHighlightedPath({
-					nodeIds: Array.from(pathNodeIds),
-					edgeKeys: Array.from(pathEdgeKeys),
-				});
-			}
 		},
-		[isExpansionStale, mergeExpandedNodes],
+		[],
 	);
 
-	// Reverses `expandSemanticConnection` — see `collapseExpansion`'s
-	// shared shape (here, `edgeId` is what `expandedConnectionIdsRef`
-	// tracks, but `linkPathOriginId(edgeId)` is what the controller's own
-	// graft is keyed by — see `expandSemanticConnection`). Also drops this
-	// connection's own cached hops (the next expand re-fetches them fresh).
-	const collapseSemanticConnection = useCallback(
-		(edgeId: string) => {
-			const resolved = collapseExpansion(
-				expandedConnectionIdsRef,
-				edgeId,
-				linkPathOriginId(edgeId),
-			);
-			if (!resolved) return;
-			setConnectionHopsByEdgeId((previous) => {
-				if (!previous.has(edgeId)) return previous;
-				const next = new Map(previous);
-				next.delete(edgeId);
-				return next;
-			});
-		},
-		[collapseExpansion],
-	);
-
-	// Only ever fires for a Semantic-layer (Term↔Term) edge — a Data-layer
-	// (Table↔Table) one is drawn with the click-inert `structural` kind
-	// instead (see `buildGraphologyGraph` in `GraphCanvas.tsx`), since that
-	// edge's own SQL query/foreign key details are no longer surfaced here.
-	// Clicking a connection toggles its own expansion exactly like
-	// double-clicking a node does (see `handleDoubleClickNode`): clicking an
-	// already-expanded connection collapses it back down, and clicking a
-	// not-yet-expanded one expands it — without collapsing any *other*
-	// connection (or node) that's already expanded, same guarantee every
-	// other expansion on this graph gives.
+	// Only ever fires for a Semantic-layer (Term↔Term) edge. Clicking one opens its
+	// Relationship pop-up; clicking the same line again closes it.
 	const handleSelectEdge = useCallback(
 		(edgeId: string) => {
 			setActiveNodeId(null);
-			if (expandedConnectionIdsRef.current.has(edgeId)) {
-				collapseSemanticConnection(edgeId);
-				if (selectedSemanticEdgeIdRef.current === edgeId) {
-					setSelectedSemanticEdgeId(null);
-					setHighlightedPath(null);
-				}
+			if (selectedSemanticEdgeIdRef.current === edgeId) {
+				setSelectedSemanticEdgeId(null);
+				setHighlightedPath(null);
 				return;
 			}
 
@@ -1905,14 +1942,10 @@ export const ExplorationView = () => {
 				setHighlightedPath(null);
 				return;
 			}
-			// Highlights just the two terms/edge immediately, then widens to
-			// the full hop chain once `expandSemanticConnection` resolves —
-			// so there's no flash of a fully-undimmed graph while that
-			// request is in flight.
 			setHighlightedPath({ nodeIds: [link.source, link.target], edgeKeys: [edgeId] });
-			void expandSemanticConnection(link.source, link.target, edgeId);
+			void loadSemanticLinkPath(link.source, link.target, edgeId);
 		},
-		[semanticGraph.links, expandSemanticConnection, collapseSemanticConnection],
+		[semanticGraph.links, loadSemanticLinkPath],
 	);
 
 	// `GraphCanvas`'s own effect tears down and rebuilds its `graphology`/
@@ -1949,6 +1982,9 @@ export const ExplorationView = () => {
 
 	const handleToggleLayer = useCallback(() => {
 		setSearch('');
+		setPickedSearchNodeId(null);
+		setHiddenKinds(new Set());
+		setHiddenSchemaIds(new Set());
 		clearGraphInteraction();
 		router.replace(
 			layer === ExplorationLayer.Semantic ? '/exploration?view=data' : '/exploration',
@@ -1968,6 +2004,12 @@ export const ExplorationView = () => {
 		[clearGraphInteraction, layer, router],
 	);
 
+	// Reset also clears the database filter, through the same cleanup as picking one.
+	const handleReset = useCallback(() => {
+		handleResetSettings();
+		if (selectedDatabaseId != null) handleDatabaseFilterChange(null);
+	}, [handleResetSettings, handleDatabaseFilterChange, selectedDatabaseId]);
+
 	const handleControllerChange = useCallback((nextController: GraphController | null) => {
 		controllerRef.current = nextController;
 		setController(nextController);
@@ -1975,18 +2017,72 @@ export const ExplorationView = () => {
 	const handleHoverNode = useCallback((hoveredNode: HoveredNode | null) => {
 		setHoveredNodePosition(hoveredNode);
 	}, []);
+	// Data layer: the connection under the cursor ("View Connection" tooltip) and the one
+	// whose query details are open.
+	const [hoveredEdgePosition, setHoveredEdgePosition] = useState<HoveredNode | null>(null);
+	const [connectionEdgeId, setConnectionEdgeId] = useState<string | null>(null);
 
 	const graph = layer === ExplorationLayer.Semantic ? semanticGraph : dataGraph;
+	const connectionLink = useMemo(
+		() =>
+			connectionEdgeId == null
+				? null
+				: (dataGraph.links.find(
+						(link) => `${link.source}:${link.target}` === connectionEdgeId,
+					) ?? null),
+		[connectionEdgeId, dataGraph.links],
+	);
+	const connectionTables = useMemo(
+		() =>
+			connectionLink == null
+				? []
+				: dataGraph.nodes.filter(
+						(node): node is ExplorationDataNode =>
+							node.layer === ExplorationLayer.Data &&
+							(node.id === connectionLink.source ||
+								node.id === connectionLink.target),
+					),
+		[connectionLink, dataGraph.nodes],
+	);
+	const hasMaterializedViews = useMemo(
+		() =>
+			dataGraph.nodes.some(
+				(node) =>
+					node.layer === ExplorationLayer.Data &&
+					node.nodeType === TableType.MATERIALIZED_VIEW,
+			),
+		[dataGraph.nodes],
+	);
+	// Data layer: the objects carrying every Tag chosen in Settings, from the tag ids each
+	// table arrives with, plus the tables a schema expansion added (which can lie beyond the
+	// base graph's cap); null while none is set.
+	const matchingDataIds = useMemo(() => {
+		if (layer !== ExplorationLayer.Data || selectedTagIds.length === 0) return null;
+		const hasEveryTag = (tagIds: string[] | undefined) =>
+			selectedTagIds.every((tagId) => tagIds?.includes(tagId));
+		const ids = new Set<string>();
+		graph.nodes.forEach((node) => {
+			if (node.layer === ExplorationLayer.Data && hasEveryTag(node.tagIds)) ids.add(node.id);
+		});
+		expandedNodesById.forEach((entity) => {
+			if (entity.kind === 'table' && hasEveryTag(entity.tagIds)) ids.add(entity.id);
+		});
+		return ids;
+	}, [layer, selectedTagIds, graph.nodes, expandedNodesById]);
+	// Kinds currently on the canvas (base nodes plus expansions), for the legend.
+	const [kindCountsState, setVisibleKindCounts] = useState<Partial<Record<NodeType, number>>>({});
+	useEffect(() => controller?.subscribeNodeKinds(setVisibleKindCounts), [controller]);
+	const visibleKindCounts = controller == null ? {} : kindCountsState;
 	const dataIsLoading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
-	// Keep the loader animation up for a few seconds even when data arrives faster.
+	// Keep the loader up for one full animation cycle even when data arrives faster.
 	const loading = useMinimumDuration(dataIsLoading, MIN_LOADER_MS);
 	const error = layer === ExplorationLayer.Semantic ? semanticError : dataError;
 
 	const filteredNodes = useMemo(() => {
 		const query = search.trim().toLowerCase();
-		if (query === '') return [];
+		if (query === '' || pickedSearchNodeId != null) return [];
 		return graph.nodes.filter((node) => node.name.toLowerCase().includes(query));
-	}, [graph.nodes, search]);
+	}, [graph.nodes, search, pickedSearchNodeId]);
 
 	const activeNode = useMemo(
 		() => graph.nodes.find((node) => node.id === activeNodeId) ?? null,
@@ -2133,10 +2229,22 @@ export const ExplorationView = () => {
 		return counts;
 	}, [graph.nodes, layer]);
 
+	const settingsSchemas = useMemo<SettingsSchema[]>(() => {
+		if (layer !== ExplorationLayer.Data) return [];
+		const byId = new Map<string, SettingsSchema>();
+		graph.nodes.forEach((node) => {
+			if (node.layer === ExplorationLayer.Data && !byId.has(node.schemaId)) {
+				byId.set(node.schemaId, { id: node.schemaId, name: node.schemaName });
+			}
+		});
+		return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+	}, [graph.nodes, layer]);
+
 	// Dot Grid (design system): 2px dots on a 6px pitch, first dot centred at (1,1),
 	// hence the -2px offset from the tile's own centre.
-	const graphBackground =
-		'bg-zinc-50 bg-[radial-gradient(circle,#e9eaea_1px,transparent_1px)] bg-[size:6px_6px] bg-[position:-2px_-2px] dark:bg-[#0b0b0d] dark:bg-[radial-gradient(circle,#1b1b1d_1px,transparent_1px)]';
+	const graphBackground = !showGrid
+		? 'bg-surface-header dark:bg-surface-system'
+		: 'bg-surface-header bg-[radial-gradient(circle,#e9eaea_1px,transparent_1px)] bg-[size:6px_6px] bg-[position:-2px_-2px] dark:bg-surface-system dark:bg-[radial-gradient(circle,#1b1b1d_1px,transparent_1px)]';
 
 	return (
 		<main className={`relative h-full min-h-0 w-full overflow-hidden ${graphBackground}`}>
@@ -2147,10 +2255,17 @@ export const ExplorationView = () => {
 			any node whose top edge falls under this strip becomes undraggable. */}
 			<div className="pointer-events-none absolute left-4 right-4 top-4 z-20 flex items-start justify-between gap-4">
 				<div className="pointer-events-auto flex items-start gap-2">
-					<div className="relative w-72">
+					<div className="relative w-[262px]">
 						<InputsSearch
+							className="h-10! shadow-menu"
 							value={search}
-							onChange={setSearch}
+							onChange={(next) => {
+								const wasPicked = pickedSearchNodeId != null;
+								setSearch(next);
+								setPickedSearchNodeId(null);
+								// The X on a picked name also drops that node's selection.
+								if (wasPicked && next === '') handleSelectNode(null);
+							}}
 							placeholder={
 								layer === ExplorationLayer.Semantic
 									? 'Search terms…'
@@ -2161,16 +2276,18 @@ export const ExplorationView = () => {
 									? 'Search terms in exploration'
 									: 'Search data objects in exploration'
 							}
-							className="shadow-menu"
 						/>
 						{filteredNodes.length > 0 && (
-							<ul className="absolute top-12 max-h-[calc(100dvh-8.5rem)] w-full overflow-y-auto rounded-lg border border-zinc-200 bg-surface-default py-1 shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
+							<ul className="absolute top-12 max-h-[calc(100dvh-8.5rem)] w-full overflow-y-auto rounded-lg bg-[var(--color-menu-surface)] py-1.5 shadow-menu">
 								{filteredNodes.map((node) => (
 									<li key={node.id}>
-										<SelectButton
-											theme={SelectButtonTheme.ListItem}
+										{/* AO "Dropdown Menus" / "Menu Items" (Icon), as in `PopoverMenu`. */}
+										<button
+											type="button"
+											className="flex w-full cursor-pointer items-center gap-1 px-3 py-1 text-left text-sm text-body hover:bg-action-light-hover hover:text-action-text"
 											onClick={() => {
-												setSearch('');
+												setSearch(node.name);
+												setPickedSearchNodeId(node.id);
 												handleSelectNode(node.id);
 											}}
 										>
@@ -2180,14 +2297,12 @@ export const ExplorationView = () => {
 														? IconName.Terms
 														: catalogNodeInfo[node.nodeType].icon
 												}
-												className={`h-6 w-6 shrink-0 ${
-													node.layer === ExplorationLayer.Semantic
-														? 'text-action'
-														: 'text-obj-table'
-												}`}
+												className="h-6 w-6 shrink-0"
 											/>
-											<Text text={node.name} />
-										</SelectButton>
+											<span className="min-w-0 truncate">
+												<HighlightedMatch text={node.name} query={search} />
+											</span>
+										</button>
 									</li>
 								))}
 							</ul>
@@ -2196,11 +2311,29 @@ export const ExplorationView = () => {
 					<ViewToggle layer={layer} onToggle={handleToggleLayer} />
 				</div>
 				<div className="pointer-events-auto flex items-start gap-2">
-					<DatabaseFilter
-						selected={selectedDatabaseId}
-						onChange={handleDatabaseFilterChange}
-					/>
 					<ZoomControls controller={controller} />
+					<ExplorationSettings
+						isDataLayer={layer === ExplorationLayer.Data}
+						selectedDatabaseId={selectedDatabaseId}
+						onSelectedDatabaseIdChange={handleDatabaseFilterChange}
+						selectedCertifications={selectedCertifications}
+						onSelectedCertificationsChange={setSelectedCertifications}
+						selectedTagIds={selectedTagIds}
+						onSelectedTagIdsChange={setSelectedTagIds}
+						schemas={settingsSchemas}
+						hiddenSchemaIds={hiddenSchemaIds}
+						onHiddenSchemaIdsChange={setHiddenSchemaIds}
+						hiddenKinds={hiddenKinds}
+						hasMaterializedViews={hasMaterializedViews}
+						onToggleKind={toggleKind}
+						showDetails={showDetails}
+						onShowDetailsChange={setShowDetails}
+						showGrid={showGrid}
+						onShowGridChange={setShowGrid}
+						showEdges={showEdges}
+						onShowEdgesChange={setShowEdges}
+						onReset={handleReset}
+					/>
 				</div>
 			</div>
 
@@ -2208,7 +2341,7 @@ export const ExplorationView = () => {
 
 			{!loading && error != null && (
 				<div className="flex h-full items-center justify-center px-6 text-center">
-					<div className="rounded-xl border border-error-bg bg-surface-default px-8 py-6 text-sm text-error-text shadow-lg dark:border-error-bg dark:bg-zinc-900">
+					<div className="rounded-xl border border-error-bg bg-surface-default px-8 py-6 text-sm text-error-text shadow-lg dark:border-error-bg">
 						Couldn&apos;t load exploration: {error}
 					</div>
 				</div>
@@ -2235,14 +2368,43 @@ export const ExplorationView = () => {
 					graph={graph}
 					activeNodeId={activeNodeId}
 					highlightedPath={highlightedPath}
+					hiddenKinds={hiddenKinds}
+					hiddenSchemaIds={hiddenSchemaIds}
+					visibleTermIds={layer === ExplorationLayer.Semantic ? matchingTermIds : null}
+					visibleDataIds={matchingDataIds}
+					showDetails={showDetails}
+					showEdges={showEdges}
 					onSelectNode={handleSelectNode}
 					onSelectEdge={handleSelectEdge}
 					onClickNode={handleSelectNode}
 					onDoubleClickNode={handleDoubleClickNode}
 					onHoverNode={handleHoverNode}
+					onHoverEdge={setHoveredEdgePosition}
+					onOpenConnection={setConnectionEdgeId}
 					onControllerChange={handleControllerChange}
 				/>
 			)}
+
+			{hoveredEdgePosition != null && (
+				<div
+					style={{ left: hoveredEdgePosition.x, top: hoveredEdgePosition.y }}
+					className="pointer-events-none absolute z-30 rounded-lg border border-divider bg-surface-default px-2 py-1 text-xs whitespace-nowrap text-body shadow-menu"
+				>
+					View Connection
+				</div>
+			)}
+
+			<Toast
+				open={termFilterError !== null}
+				message={termFilterError ?? ''}
+				variant={ToastVariant.Error}
+				onClose={() => setTermFilterError(null)}
+			/>
+			<ConnectionQueryModal
+				link={connectionLink}
+				tables={connectionTables}
+				onClose={() => setConnectionEdgeId(null)}
+			/>
 
 			{hoveredNode != null && hoveredNodePosition != null && (
 				<HoverNodeCard
@@ -2252,25 +2414,25 @@ export const ExplorationView = () => {
 				/>
 			)}
 
-			{activeNode?.layer === ExplorationLayer.Semantic && (
+			{!loading && activeNode?.layer === ExplorationLayer.Semantic && (
 				<ActiveTermCard
 					key={activeNode.id}
 					node={activeNode}
-					onClose={() => handleSelectNode(null)}
-					onView={() => router.push(`/terms?focus=${encodeURIComponent(activeNode.id)}`)}
+					onView={() => openInNewTab(`/terms?focus=${encodeURIComponent(activeNode.id)}`)}
 					onShowRelationships={() => setRelationshipsNodeId(activeNode.id)}
 					onShowColumnAttributes={() => setColumnAttributesNodeId(activeNode.id)}
 					onShowSqlAttributes={() => setSqlAttributesNodeId(activeNode.id)}
+					onShowTag={(tagId) => router.push(`/terms?tag=${encodeURIComponent(tagId)}`)}
+					onShowTags={() => router.push('/settings/tags')}
 				/>
 			)}
 
-			{activeNode?.layer === ExplorationLayer.Data && (
+			{!loading && activeNode?.layer === ExplorationLayer.Data && (
 				<ActiveDataCard
 					key={activeNode.id}
 					node={activeNode}
-					onClose={() => handleSelectNode(null)}
 					onView={() =>
-						router.push(
+						openInNewTab(
 							`/data?focus=${encodeURIComponent(
 								`${activeNode.databaseId}|${activeNode.schemaId}|${activeNode.id}`,
 							)}`,
@@ -2280,16 +2442,16 @@ export const ExplorationView = () => {
 					onShowColumns={() => setDataDetailsType('columns')}
 					onShowQueries={() => setDataDetailsType('queries')}
 					onShowTerms={() => setDataDetailsType('terms')}
+					onShowTags={() => router.push('/settings/tags')}
 				/>
 			)}
 
-			{activeNode == null && activeExpansionTermNode != null && (
+			{!loading && activeNode == null && activeExpansionTermNode != null && (
 				<ActiveTermCard
 					key={activeExpansionTermNode.id}
 					node={activeExpansionTermNode}
-					onClose={() => handleSelectNode(null)}
 					onView={() =>
-						router.push(
+						openInNewTab(
 							`/terms?focus=${encodeURIComponent(activeExpansionTermNode.id)}`,
 						)
 					}
@@ -2298,133 +2460,106 @@ export const ExplorationView = () => {
 						setColumnAttributesNodeId(activeExpansionTermNode.id)
 					}
 					onShowSqlAttributes={() => setSqlAttributesNodeId(activeExpansionTermNode.id)}
+					onShowTag={(tagId) => router.push(`/terms?tag=${encodeURIComponent(tagId)}`)}
+					onShowTags={() => router.push('/settings/tags')}
 				/>
 			)}
 
-			{activeNode == null &&
+			{!loading &&
+				activeNode == null &&
 				activeExpansionTermNode == null &&
 				activeExpansionEntity != null && (
 					<ActiveExpansionCard
 						key={activeExpansionEntity.id}
 						node={activeExpansionEntity}
 						onClose={() => handleSelectNode(null)}
-						onView={() => router.push(activeExpansionEntity.viewHref)}
+						onView={() => openInNewTab(activeExpansionEntity.viewHref)}
 					/>
 				)}
 
-			<div className="absolute bottom-4 right-4 z-20 rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
-				<p className="text-xs text-secondary">
-					Viewing:{' '}
-					{layer === ExplorationLayer.Semantic ? 'Semantic Objects' : 'Data Objects'}
-				</p>
-				{layer === ExplorationLayer.Semantic ? (
-					<div className="mt-2 flex flex-col gap-1.5">
-						<LegendItem
-							kind="term"
-							icon={IconName.Terms}
-							label="Terms"
-							count={graph.nodes.length}
-						/>
-						<div className="flex items-center gap-3">
-							<LegendItem
-								kind="columnAttribute"
-								icon={IconName.Key}
-								label="Column Attribute"
-							/>
-							<LegendItem
-								kind="sqlAttribute"
-								icon={IconName.ChartLine}
-								label="SQL Attribute"
-							/>
-						</div>
-						{/* A Term's own expansion (see `expandTermNode`) grafts on Data
-						objects too — its Tables directly, and (via a Table/
-						ColumnAttribute in turn) their Schema/Columns and any Sql query
-						behind a SqlAttribute (which can, in turn, graft the
-						CustomAnalysis sharing that exact Sql node — see
-						`expandSqlNode`) — so this legend covers those same five
-						Data-layer kinds here as well, same as the Data-layer section
-						below. */}
-						<div className="flex items-center gap-3">
-							<LegendItem kind="table" icon={IconName.Table} label="Table" />
-							<LegendItem kind="schema" icon={IconName.Schema} label="Schema" />
-							<LegendItem kind="column" icon={IconName.Column} label="Column" />
-						</div>
-						<div className="flex items-center gap-3">
-							<LegendItem kind="sql" icon={IconName.CodeBracket} label="SQL" />
-							<LegendItem
-								kind="customAnalysis"
-								icon={IconName.ChartBar}
-								label="Custom Analysis"
-							/>
-						</div>
-					</div>
-				) : (
-					<div className="mt-2 flex flex-col gap-1.5">
-						<div className="flex items-center gap-3">
+			{!loading && (
+				<div className="absolute bottom-4 right-4 z-20 flex max-w-[calc(100%-2rem)] flex-wrap items-center justify-end gap-2 rounded-lg border border-divider bg-surface-default px-3 py-2 shadow-menu">
+					<span className="text-sm text-secondary">Viewing:</span>
+					{layer === ExplorationLayer.Semantic ? (
+						<>
+							{legendKinds.map((item) => {
+								const count = visibleKindCounts[item.kind];
+								return count == null ? null : (
+									<LegendItem
+										key={item.kind}
+										kind={item.kind}
+										icon={item.icon}
+										label={item.label}
+										count={count}
+										hidden={hiddenKinds.has(item.kind)}
+										onToggle={() => toggleKind(item.kind)}
+									/>
+								);
+							})}
+						</>
+					) : (
+						<>
 							{[
 								{ type: TableType.BASE_TABLE, label: 'Tables' },
 								{ type: TableType.VIEW, label: 'Views' },
 								{ type: TableType.MATERIALIZED_VIEW, label: 'Materialized' },
-							].map((item) => (
-								<LegendItem
-									key={item.type}
-									kind="table"
-									icon={catalogNodeInfo[item.type].icon}
-									label={item.label}
-									count={dataLayerTableTypeCounts?.[item.type] ?? 0}
-								/>
-							))}
-						</div>
-						<div className="flex items-center gap-3">
-							<LegendItem kind="schema" icon={IconName.Schema} label="Schema" />
-							<LegendItem kind="column" icon={IconName.Column} label="Column" />
-							<LegendItem kind="sql" icon={IconName.CodeBracket} label="SQL" />
-							<LegendItem
-								kind="customAnalysis"
-								icon={IconName.ChartBar}
-								label="Custom Analysis"
-							/>
-						</div>
-						{/* A Table's own expansion (see `expandTableNode`) grafts on
-						Semantic objects too — its linked Terms directly, and (via a
-						Term in turn) their Column/SQL Attributes — so this legend
-						covers those same three Semantic-layer kinds here as well,
-						same as the Semantic-layer section above. */}
-						<div className="flex items-center gap-3">
-							<LegendItem kind="term" icon={IconName.Terms} label="Term" />
-							<LegendItem
-								kind="columnAttribute"
-								icon={IconName.Key}
-								label="Column Attribute"
-							/>
-							<LegendItem
-								kind="sqlAttribute"
-								icon={IconName.ChartLine}
-								label="SQL Attribute"
-							/>
-						</div>
-					</div>
-				)}
-			</div>
-
-			{activeSemanticConnectionEntity != null && (
-				<ActiveExpansionCard
-					key={selectedSemanticEdgeId}
-					node={activeSemanticConnectionEntity}
-					onClose={() => {
-						// Closing the card only deselects/un-highlights this
-						// connection — same as closing a node's own card
-						// (`handleSelectNode(null)`) never collapses that
-						// node's expansion. Collapsing a connection is only
-						// ever the explicit toggle in `handleSelectEdge`
-						// (clicking the same edge again).
-						setSelectedSemanticEdgeId(null);
-						setHighlightedPath(null);
-					}}
-					onView={() => {}}
-				/>
+							].map((item) =>
+								(dataLayerTableTypeCounts?.[item.type] ?? 0) > 0 ? (
+									<LegendItem
+										key={item.type}
+										kind={dataNodeKind(item.type)}
+										icon={catalogNodeInfo[item.type].icon}
+										label={item.label}
+										count={dataLayerTableTypeCounts?.[item.type] ?? 0}
+										hidden={hiddenKinds.has(dataNodeKind(item.type))}
+										onToggle={() => toggleKind(dataNodeKind(item.type))}
+									/>
+								) : null,
+							)}
+							{legendKinds
+								.filter((item) => !isSquareKind(item.kind))
+								.map((item) => {
+									const count = visibleKindCounts[item.kind];
+									return count == null ? null : (
+										<LegendItem
+											key={item.kind}
+											kind={item.kind}
+											icon={item.icon}
+											label={item.label}
+											count={count}
+											hidden={hiddenKinds.has(item.kind)}
+											onToggle={() => toggleKind(item.kind)}
+										/>
+									);
+								})}
+						</>
+					)}
+				</div>
 			)}
+
+			<RelationshipModal
+				entity={activeSemanticConnectionEntity}
+				failed={
+					selectedSemanticEdgeId != null && failedHopEdgeIds.has(selectedSemanticEdgeId)
+				}
+				onRetry={() => {
+					const entity = activeSemanticConnectionEntity;
+					if (entity?.connectionSource == null || entity.connectionTarget == null) return;
+					void loadSemanticLinkPath(
+						entity.connectionSource.id,
+						entity.connectionTarget.id,
+						entity.id,
+					);
+				}}
+				onClose={() => {
+					// Closing the pop-up only deselects/un-highlights this connection,
+					// same as closing a node's own card never collapses that node's
+					// expansion. Collapsing a connection is only ever the explicit
+					// toggle in `handleSelectEdge` (clicking the same edge again).
+					setSelectedSemanticEdgeId(null);
+					setHighlightedPath(null);
+				}}
+			/>
 			<RelationshipsModal
 				node={relationshipsNode}
 				onClose={() => setRelationshipsNodeId(null)}

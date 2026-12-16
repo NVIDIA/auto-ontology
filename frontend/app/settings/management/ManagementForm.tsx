@@ -4,10 +4,13 @@
 
 'use client';
 
+import { SettingsSection } from '@/components/settings/SettingsSection';
+import { StickyPageHeader } from '@/common/StickyPageHeader';
+import { Text, TOOLTIP_CLASS } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Tooltip } from '@nvidia/foundations-react-core';
-import { SectionTitleWithInfo } from '@/common/SectionTitleWithInfo';
 import { featureFlagsApi } from '@/api/settings';
 import { Icon, IconName } from '@/common/icons';
 import { Toast } from '@/common/Toast';
@@ -30,6 +33,7 @@ const AGENT_FLAGS: FeatureFlagKey[] = [
 	'visualization_enabled',
 	'kumo_prediction_enabled',
 	'conversation_verify_enabled',
+	'conversation_briefing_enabled',
 ];
 
 // Groups in the order their first flag appears in the registry. Semantic
@@ -119,7 +123,7 @@ export const ManagementForm = ({
 		return (
 			<div
 				key={key}
-				className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3"
+				className="flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3"
 			>
 				<div className="flex flex-col pr-4">
 					<span className="text-sm font-semibold text-heading">{name}</span>
@@ -136,42 +140,40 @@ export const ManagementForm = ({
 	};
 
 	const renderFlagGroup = (group: { name: string; keys: FeatureFlagKey[] }) => (
-		<section key={group.name}>
-			<h2 className="mb-2 text-base font-semibold text-heading">{group.name}</h2>
-			<div className="flex flex-col gap-3">{group.keys.map(renderFlagCard)}</div>
-		</section>
+		<SettingsSection key={group.name} title={group.name} bodyClassName="flex flex-col gap-3">
+			{group.keys.map(renderFlagCard)}
+		</SettingsSection>
 	);
 
 	return (
 		<div className="h-full overflow-auto p-10">
-			<div className="mx-auto max-w-[900px]">
-				<div className="mb-5 flex items-center gap-2">
+			<StickyPageHeader contentClassName="max-w-[900px]">
+				<div className="flex items-center gap-2">
 					<Icon name={IconName.Settings} className="h-6 w-6 shrink-0 text-body" />
-					<h1 className="text-xl font-semibold text-heading">Configuration</h1>
+					<Text as="h1" variant={TextVariant.PageTitle}>
+						Configurations
+					</Text>
 					<Tooltip
 						slotContent={PAGE_HINT}
 						side="bottom"
 						align="start"
-						className="z-[1000] max-w-[min(360px,90vw)] rounded-lg border border-zinc-200 bg-white p-2 text-xs leading-5 text-body shadow-xl dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+						className={TOOLTIP_CLASS}
 					>
 						<button
 							type="button"
 							aria-label={PAGE_HINT}
-							className="flex cursor-pointer items-center text-secondary transition-colors hover:text-heading dark:hover:text-zinc-100"
+							className="flex cursor-pointer items-center text-secondary transition-colors hover:text-heading"
 						>
 							<Icon name={IconName.Info} className="h-6 w-6" />
 						</button>
 					</Tooltip>
 				</div>
-
-				<div className="flex flex-col gap-12">
+			</StickyPageHeader>
+			<div className="mx-auto max-w-[900px]">
+				<div className="flex flex-col gap-5">
 					{GROUPS_BEFORE_COMPILATION.map(renderFlagGroup)}
 
-					<section>
-						<SectionTitleWithInfo
-							title="Semantic Compilation"
-							hint={COMPILATION_HINT}
-						/>
+					<SettingsSection title="Semantic Compilation" hint={COMPILATION_HINT}>
 						<SemanticCompilationPanel
 							enabled={flags[SEMANTIC_COMPILATION_KEY]}
 							statusNonce={compilationStatusNonce}
@@ -179,7 +181,7 @@ export const ManagementForm = ({
 							onMessage={showMessage}
 							onError={showError}
 						>
-							<div className="flex items-center justify-between rounded-lg border border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b] px-4 py-3">
+							<div className="flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
 								<div className="flex flex-col pr-4">
 									<span className="text-sm font-semibold text-heading">
 										Enable Semantic Compilation
@@ -198,20 +200,20 @@ export const ManagementForm = ({
 								/>
 							</div>
 						</SemanticCompilationPanel>
-					</section>
+					</SettingsSection>
 
 					{GROUPS_AFTER_COMPILATION.map(renderFlagGroup)}
 
-					<section>
-						<h2 className="mb-2 text-base font-semibold text-heading">Agent</h2>
-						<div className="flex flex-col gap-3">
-							{AGENT_FLAGS.map(renderFlagCard)}
-							<SqlQueryTimeoutCard
-								initialSeconds={initialTimeoutSeconds}
-								onError={showError}
-							/>
-						</div>
-					</section>
+					<SettingsSection title="Agent" bodyClassName="flex flex-col gap-3">
+						{AGENT_FLAGS.map(renderFlagCard)}
+						<SqlQueryTimeoutCard
+							initialSeconds={initialTimeoutSeconds}
+							onError={showError}
+							onSaved={(seconds) =>
+								showMessage(`SQL Query Timeout set to ${seconds} seconds.`)
+							}
+						/>
+					</SettingsSection>
 				</div>
 			</div>
 

@@ -19,6 +19,7 @@ export const usersApi = {
 			name: user.name,
 			email: user.email,
 			role: (user.role as Role) ?? Role.Viewer,
+			image: user.image ?? null,
 		}));
 		return { users, error: null };
 	},

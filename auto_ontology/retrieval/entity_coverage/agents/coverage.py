@@ -151,7 +151,8 @@ def _enrich_sql_attributes(
     enriched: list[dict[str, Any]] = []
     for hit in hits:
         aid = str(hit.get("id") or "")
-        detail = details.get(aid) or {}
+        if not (detail := details.get(aid)):
+            continue
         enriched.append(
             {
                 "id": aid,

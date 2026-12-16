@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 import logging
 import time
 
+import pandas as pd
+
 from auto_ontology.catalog.store.db import (
     db_exists,
     update_node_property,
@@ -23,6 +25,7 @@ from auto_ontology.catalog.store.schemas import (
     add_fks,
     add_pks,
     delete_old_fks,
+    replace_partition_columns,
     reset_pks,
 )
 from auto_ontology.catalog.services.schema import add_schema
@@ -54,6 +57,9 @@ def populate_tabular_data(data, num_workers, dialect):
     if "pks" in data:
         populate_pks(pks=data["pks"], database_name=database)
 
+    if "partitions" in data:
+        populate_partition_columns(data["partitions"], database_name=database)
+
     if "queries" in data:
         populate_queries(all_schemas, data["queries"], num_workers, [dialect])
 
@@ -84,7 +90,7 @@ def populate_db(tables_df, columns_df, database, num_workers):
 
     before_adding_schema = time.time()
     existing_schemas = get_schemas_ids_and_names(existing_db_id)
-    existing_schema_names = [s["schema_name"].lower() for s in existing_schemas]
+    existing_schema_names = [s["schema_name"] for s in existing_schemas]
     new_schemas = schemas.keys()
     schemas_to_add = [
         schema[1]
@@ -119,19 +125,19 @@ def populate_db(tables_df, columns_df, database, num_workers):
 
     # delete existing - new
     schemas_to_delete = [
-        schema_name.lower()
+        schema_name
         for schema_name in existing_schema_names
-        if schema_name.lower() in (set(existing_schema_names) - set(new_schemas))
+        if schema_name in (set(existing_schema_names) - set(new_schemas))
     ]
     schemas_ids_to_delete = [
         s["schema_id"]
         for s in existing_schemas
-        if s["schema_name"].lower() in schemas_to_delete
+        if s["schema_name"] in schemas_to_delete
     ]
     schemas_props_to_delete = [
         {"id": s["schema_id"], "name": s["schema_name"]}
         for s in existing_schemas
-        if s["schema_name"].lower() in schemas_to_delete
+        if s["schema_name"] in schemas_to_delete
     ]
     logger.info(f"Deleting schemas: {[s['name'] for s in schemas_props_to_delete]}")
     for schema_id in schemas_ids_to_delete:
@@ -165,6 +171,24 @@ def populate_pks(pks, database_name: str):
     with write_transaction():
         reset_pks(database_name)
         add_pks(pks, database_name)
+
+
+def populate_partition_columns(
+    partitions: pd.DataFrame | None, database_name: str
+) -> None:
+    logger.info("Adding partition columns.")
+    # replace_partition_columns writes as one unit (a SAVEPOINT under an outer
+    # write_transaction), so a failure rolls back only its own statements and
+    # what an earlier ingest stored stays. Unlike the pk, a failure is logged
+    # and the ingest goes on.
+    try:
+        replace_partition_columns(partitions, database_name)
+    except Exception:  # noqa: BLE001 - a hint must not fail the ingest
+        logger.warning(
+            "Partition columns not stored for %s — keeping what is stored",
+            database_name,
+            exc_info=True,
+        )
 
 
 def _update_schema(schema, latest_timestamp):

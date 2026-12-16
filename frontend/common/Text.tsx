@@ -53,19 +53,27 @@ const CLAMP_CLASS = {
 
 const VARIANT_CLASS: Record<TextVariant, string> = {
 	[TextVariant.Inherit]: '',
-	[TextVariant.PageTitle]: 'text-xl font-semibold text-heading',
-	[TextVariant.CardTitle]: 'text-base font-semibold text-body',
+	// The design's 20px title sits on a 20px line, so the truncating box would clip the
+	// descender of a g or y; the padding gives it room, and the margin takes it back.
+	[TextVariant.PageTitle]: 'text-xl leading-7 font-semibold text-heading -mb-1 pb-1',
+	[TextVariant.CardTitle]: 'text-sm font-semibold text-body',
 	[TextVariant.Heading]: 'text-sm font-semibold text-heading',
 	[TextVariant.Subheading]: 'text-sm font-semibold text-heading',
 	[TextVariant.Body]: 'text-sm text-body',
 	[TextVariant.Strong]: 'font-semibold',
 	[TextVariant.Caption]: 'text-xs text-secondary',
 	[TextVariant.Detail]: 'text-xs text-secondary',
+	[TextVariant.Note]: 'text-xs text-body',
+	[TextVariant.NoteStrong]: 'text-xs font-semibold text-body',
 	[TextVariant.Label]: 'text-xs font-semibold text-secondary',
 	[TextVariant.Overline]: 'text-xs font-semibold uppercase text-secondary',
 };
+/** Marks a clipped line that already has a tooltip of its own, so the app-wide one skips it. */
+export const ELLIPSIS_HANDLED_ATTR = 'data-ellipsis-handled';
+
 export const TOOLTIP_CLASS =
-	'z-[1000] block max-h-[60vh] max-w-[min(500px,90vw)] overflow-y-auto whitespace-pre-wrap wrap-anywhere rounded-lg border border-zinc-200 bg-surface-default p-2 text-xs text-body shadow-xl dark:border-zinc-700 dark:bg-zinc-800';
+	// The design system's "AO-IL Tooltip": Background/Default, no border, 8px padding and corners, Body 14 (14/20 regular) text, the menu shadow.
+	'z-[1000] block max-h-[60vh] max-w-[min(500px,90vw)] overflow-y-auto whitespace-pre-wrap wrap-anywhere rounded-lg border-0 bg-surface-default p-2 text-sm leading-5 font-normal text-body shadow-menu';
 
 const cx = (...classes: (string | false | undefined)[]) => classes.filter(Boolean).join(' ');
 export const Text = ({
@@ -103,7 +111,15 @@ export const Text = ({
 	const attach = useCallback(
 		(el: HTMLSpanElement | null) => {
 			elementRef.current = el;
-			if (el != null) measure();
+			if (el == null) return;
+			measure();
+			// A pop-up or table cell can still be settling (width, webfont) when the node
+			// attaches, so a value that ends up clipped is read again once it has painted.
+			// Without it the tooltip would only mount on the first hover, which that very
+			// hover cannot open.
+			requestAnimationFrame(() => {
+				if (elementRef.current === el) measure();
+			});
 		},
 		[measure],
 	);
@@ -111,6 +127,7 @@ export const Text = ({
 	const line = (
 		<Element
 			ref={attach}
+			{...{ [ELLIPSIS_HANDLED_ATTR]: '' }}
 			onPointerEnter={measure}
 			onFocus={measure}
 			// An intact line has nothing to reveal, so it stays out of the tab

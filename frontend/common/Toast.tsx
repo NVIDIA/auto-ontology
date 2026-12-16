@@ -4,7 +4,8 @@
 
 'use client';
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import Link from 'next/link';
 import { createPortal } from 'react-dom';
 import { Button } from '@/common/Button';
 import { Spinner } from '@/common/Spinner';
@@ -18,6 +19,8 @@ type ToastProps = {
 	title?: string;
 	variant?: ToastVariant;
 	onClose: () => void;
+	/** A link shown after the message, e.g. "View Rule". */
+	action?: { label: string; href: string };
 };
 
 // Mirror the Omnichat AlertInline visual language: round coloured icon,
@@ -29,7 +32,7 @@ const iconColorClass: Record<ToastVariant, string> = {
 	[ToastVariant.Error]: 'text-error-text',
 	[ToastVariant.Success]: 'text-success dark:text-success',
 	[ToastVariant.Info]: 'text-link dark:text-link',
-	[ToastVariant.Loading]: 'text-action',
+	[ToastVariant.Loading]: 'text-action-text',
 };
 
 const VariantIcon = ({ variant }: { variant: ToastVariant }) => {
@@ -56,6 +59,12 @@ const defaultTitle: Record<ToastVariant, string | undefined> = {
 const capitalizeFirst = (value: string): string =>
 	value.length === 0 ? value : value.charAt(0).toUpperCase() + value.slice(1);
 
+/** A toast closes itself after this long. A loading, error or long toast stays until closed. */
+const AUTO_DISMISS_MS = 4000;
+
+/** A toast with more text than this stays until it is closed, so there is time to read it. */
+const LONG_MESSAGE_CHARS = 80;
+
 // Track hydration via useSyncExternalStore so the snapshot differs between
 // server (false) and client (true) without a setState-in-effect.
 const subscribeHydration = () => () => {};
@@ -68,12 +77,29 @@ export const Toast = ({
 	title,
 	variant = ToastVariant.Error,
 	onClose,
+	action,
 }: ToastProps) => {
 	const mounted = useSyncExternalStore(
 		subscribeHydration,
 		getHydratedSnapshot,
 		getHydratedServerSnapshot,
 	);
+
+	// The latest `onClose`, so a parent re-rendering with a new callback does not restart the timer.
+	const onCloseRef = useRef(onClose);
+	useEffect(() => {
+		onCloseRef.current = onClose;
+	}, [onClose]);
+
+	const isLong = (title ?? '').length + message.length > LONG_MESSAGE_CHARS;
+
+	// Restarts when a new message replaces the one shown.
+	useEffect(() => {
+		if (!open || variant === ToastVariant.Loading || variant === ToastVariant.Error || isLong)
+			return;
+		const timer = window.setTimeout(() => onCloseRef.current(), AUTO_DISMISS_MS);
+		return () => window.clearTimeout(timer);
+	}, [open, message, isLong, variant]);
 
 	if (!mounted || !open) return null;
 
@@ -85,14 +111,25 @@ export const Toast = ({
 			aria-live="polite"
 			className="pointer-events-none fixed inset-x-0 bottom-[3%] z-[100] flex justify-center px-4"
 		>
-			<div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-800">
-				<VariantIcon variant={variant} />
-				{resolvedTitle ? (
-					<span className="text-sm font-semibold text-heading">{resolvedTitle}</span>
-				) : null}
-				<span className="text-sm text-heading">{capitalizeFirst(message)}</span>
+			<div className="pointer-events-auto flex w-max max-w-full items-center gap-5 rounded-lg bg-surface-default px-2 py-1.5 shadow-[0_6px_12px_0_var(--color-shadow-key),0_8px_24px_0_var(--color-shadow-ambient)]">
+				<div className="flex items-center gap-1">
+					<VariantIcon variant={variant} />
+					{resolvedTitle ? (
+						<span className="text-sm font-semibold text-heading">{resolvedTitle}</span>
+					) : null}
+					<span className="text-sm text-body">{capitalizeFirst(message)}</span>
+					{action ? (
+						<Link
+							href={action.href}
+							onClick={onClose}
+							className="text-sm text-link no-underline transition-colors hover:text-link-hover"
+						>
+							{action.label}
+						</Link>
+					) : null}
+				</div>
 				<Button
-					theme={ButtonTheme.IconNeutral}
+					theme={ButtonTheme.Icon}
 					size={Size.SMALL}
 					iconOnly
 					type="button"

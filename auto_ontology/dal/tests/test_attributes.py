@@ -126,12 +126,14 @@ class World:
         attribute: str,
         *,
         use_in_join_paths: bool = True,
+        **evidence: Any,
     ) -> None:
         _link(
             s.column__semantic_fk,
             column_id=self.columns[column],
             attribute_id=self.attributes[attribute],
             use_in_join_paths=use_in_join_paths,
+            **evidence,
         )
 
 
@@ -206,6 +208,35 @@ def test_finds_one_hop_junctions_over_declared_and_semantic_fks(world) -> None:
     }
 
 
+def test_direct_join_edges_list_each_selected_key(world) -> None:
+    world.table("customers", pk=["id"])
+    world.column("customers", "id")
+    world.attribute("customer-id", owner="customers.id")
+    world.table("orders", pk=["id"])
+    world.column("orders", "billing_customer_id", 1)
+    world.column("orders", "shipping_customer_id", 2)
+    world.column("orders", "agent_id", 3)
+    _link(
+        s.column__foreign_key,
+        source_column_id=world.columns["orders.billing_customer_id"],
+        target_column_id=world.columns["customers.id"],
+    )
+    # Declared and inferred: still one join.
+    world.references("orders.billing_customer_id", "customer-id")
+    world.references("orders.shipping_customer_id", "customer-id")
+    world.references("orders.agent_id", "customer-id", use_in_join_paths=False)
+    tables = [world.tables["orders"], world.tables["customers"]]
+
+    def keys(edges):
+        return [(e["kind"], e["source_column"], e["target_column"]) for e in edges]
+
+    assert keys(a.fetch_direct_join_edges(tables)) == [
+        ("declared", "billing_customer_id", "id"),
+        ("semantic", "shipping_customer_id", "id"),
+    ]
+    assert a.fetch_direct_join_edges(tables[:1]) == []
+
+
 def test_connected_junctions_require_at_least_one_table() -> None:
     assert a.find_connected_junction_tables([]) == ([], [])
 
@@ -259,6 +290,7 @@ def test_a_two_column_join_is_one_hop(joined) -> None:
             "target_column": "id",
             "target_type": "",
             "trim": False,
+            "method": None,
         }
     ]
 
@@ -621,6 +653,7 @@ def test_endpoints_are_tables_to_connect_not_required_join_columns(world) -> Non
             "target_column": "id",
             "target_type": "",
             "trim": False,
+            "method": None,
         }
     ]
 
@@ -664,7 +697,7 @@ def test_react_join_uses_the_selected_schema_for_same_named_tables(
     world.table("devices", pk=["id"])
     world.column("devices", "id")
     world.column("devices", "location_id", 2)
-    world.references("devices.location_id", "location-id")
+    world.references("devices.location_id", "location-id", method="llm_pick")
 
     archive_schema = _add(
         s.catalog_schema, database_id=world.databases["shopdb"], name="archive"
@@ -690,7 +723,7 @@ def test_react_join_uses_the_selected_schema_for_same_named_tables(
         else:
             assert [route.line for route in routes] == [
                 "JOIN public.devices ↔ public.locations: "
-                "public.devices.location_id = public.locations.id"
+                "public.devices.location_id = public.locations.id /* unverified */"
             ]
 
 
@@ -768,6 +801,96 @@ def test_the_depth_bound_is_enforced(world, monkeypatch) -> None:
 
     monkeypatch.setattr(a, "MAX_PATH_DEPTH", 2)
     assert a.find_join_path(anchor, dest) == []
+
+
+@pytest.mark.parametrize("declared", ["billing_id", "customer_id"])
+def test_of_parallel_edges_the_better_supported_one_joins(world, declared) -> None:
+    world.table("customers", pk=["id"])
+    world.column("customers", "id")
+    world.attribute("customer-id", owner="customers.id")
+    world.table("orders")
+    world.column("orders", "billing_id", 1)
+    world.column("orders", "customer_id", 2)
+    guessed = "customer_id" if declared == "billing_id" else "billing_id"
+    world.references(f"orders.{declared}", "customer-id", method="declared")
+    world.references(f"orders.{guessed}", "customer-id", method="llm_pick")
+
+    hops = a.find_join_path(
+        world.columns["orders.customer_id"], world.columns["customers.id"]
+    )
+
+    assert [(hop["source_column"], hop["method"]) for hop in hops] == [
+        (declared, "declared")
+    ]
+
+
+@pytest.mark.parametrize("confirmed", ["left", "right"])
+def test_of_equally_short_routes_the_better_supported_one_wins(
+    world, confirmed
+) -> None:
+    """``orders`` reaches ``regions`` through ``left`` or ``right``, one hop each way."""
+    world.table("regions", pk=["id"])
+    world.column("regions", "id")
+    world.attribute("region-id", owner="regions.id")
+    world.table("orders")
+    for via in ("left", "right"):
+        world.table(via, pk=["id"])
+        world.column(via, "id", 1)
+        world.column(via, "region_id", 2)
+        world.attribute(f"{via}-id", owner=f"{via}.id")
+        world.column("orders", f"{via}_id")
+        world.references(f"orders.{via}_id", f"{via}-id", method="declared")
+    guessed = "right" if confirmed == "left" else "left"
+    world.references(
+        f"{confirmed}.region_id",
+        "region-id",
+        method="value_confirmed",
+        containment=1.0,
+        join_verified=True,
+    )
+    world.references(f"{guessed}.region_id", "region-id", method="llm_pick")
+
+    hops = a.find_join_path(
+        world.columns[f"orders.{confirmed}_id"], world.columns["regions.id"]
+    )
+
+    assert [(hop["target_table"], hop["method"]) for hop in hops] == [
+        (confirmed, "declared"),
+        ("regions", "value_confirmed"),
+    ]
+
+
+@pytest.mark.parametrize("confirmed", ["left", "right"])
+def test_routes_sharing_their_weakest_edge_keep_the_better_supported_start(
+    world, confirmed
+) -> None:
+    """``orders`` reaches ``hub`` through ``left`` or ``right``, then ``regions``
+    through the same guessed edge; the confirmed side wins in either id order."""
+    world.table("regions", pk=["id"])
+    world.column("regions", "id")
+    world.attribute("region-id", owner="regions.id")
+    world.table("hub", pk=["id"])
+    world.column("hub", "id", 1)
+    world.column("hub", "region_id", 2)
+    world.attribute("hub-id", owner="hub.id")
+    world.references("hub.region_id", "region-id", method="llm_pick")
+    world.table("orders")
+    for via in ("left", "right"):
+        world.table(via, pk=["id"])
+        world.column(via, "id", 1)
+        world.column(via, "hub_id", 2)
+        world.attribute(f"{via}-id", owner=f"{via}.id")
+        world.column("orders", f"{via}_id")
+        world.references(f"orders.{via}_id", f"{via}-id", method="declared")
+    matched = "right" if confirmed == "left" else "left"
+    world.references(f"{confirmed}.hub_id", "hub-id", method="value_confirmed")
+    world.references(f"{matched}.hub_id", "hub-id", method="value_match")
+
+    hops = a.find_join_path(
+        world.columns[f"orders.{confirmed}_id"], world.columns["regions.id"]
+    )
+
+    assert [hop["target_table"] for hop in hops] == [confirmed, "hub", "regions"]
 
 
 def test_find_table_join_hops_queries_once_regardless_of_fan_out(world) -> None:
@@ -1460,11 +1583,27 @@ def test_demoting_an_extension_key_points_it_at_the_parent(world) -> None:
     parent = world.attributes["customers-id"]
 
     assert a.demote_extension_key(
-        world.columns["dim_customer.id"], [child], parent
+        world.columns["dim_customer.id"], [child], parent, rationale="same entity"
     ) == [child]
 
     assert not _attribute_exists(child)
     assert _semantic_fk_targets(world.columns["dim_customer.id"]) == {parent}
+    edge = store().query_read(
+        select(
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.rationale,
+            s.column__semantic_fk.c.containment,
+            s.column__semantic_fk.c.join_verified,
+        ).where(s.column__semantic_fk.c.column_id == world.columns["dim_customer.id"])
+    )
+    assert [dict(row) for row in edge] == [
+        {
+            "method": "extension_key",
+            "rationale": "same entity",
+            "containment": None,
+            "join_verified": None,
+        }
+    ]
 
 
 def test_demoting_writes_no_edge_when_nothing_is_deleted(world) -> None:
@@ -1490,7 +1629,7 @@ def test_a_refused_edge_rolls_the_demotion_back(world, monkeypatch) -> None:
     _keyed_table(world, "customers")
     _keyed_table(world, "dim_customer")
     child = world.attributes["dim_customer-id"]
-    monkeypatch.setattr(a, "merge_semantic_fk", lambda column_id, attr_id: False)
+    monkeypatch.setattr(a, "merge_semantic_fk", lambda *args: False)
 
     with pytest.raises(ValueError):
         a.demote_extension_key(
@@ -1650,6 +1789,64 @@ def test_merge_semantic_fk_is_idempotent(world) -> None:
         )
     )
     assert len(rows) == 1
+
+
+def test_merge_semantic_fk_stores_evidence_with_a_new_edge_only(world) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+    column = world.columns["orders.customer_id"]
+
+    a.merge_semantic_fk(
+        column,
+        attr,
+        a.SemanticFkEvidence(
+            method="value_confirmed",
+            containment=0.95,
+            vector_distance=0.3,
+            join_verified=True,
+            rationale="named after the key",
+        ),
+    )
+    a.merge_semantic_fk(column, attr, a.SemanticFkEvidence(method="llm_pick"))
+
+    rows = store().query_read(
+        select(
+            s.column__semantic_fk.c.method,
+            s.column__semantic_fk.c.containment,
+            s.column__semantic_fk.c.vector_distance,
+            s.column__semantic_fk.c.join_verified,
+            s.column__semantic_fk.c.rationale,
+        ).where(s.column__semantic_fk.c.attribute_id == attr)
+    )
+    assert rows == [
+        {
+            "method": "value_confirmed",
+            "containment": 0.95,
+            "vector_distance": 0.3,
+            "join_verified": True,
+            "rationale": "named after the key",
+        }
+    ]
+
+
+def test_merge_semantic_fk_without_evidence_leaves_it_null(world) -> None:
+    world.table("customers")
+    world.column("customers", "id")
+    world.table("orders")
+    world.column("orders", "customer_id")
+    attr = world.attribute("customer-id", owner="customers.id")
+
+    a.merge_semantic_fk(world.columns["orders.customer_id"], attr)
+
+    rows = store().query_read(
+        select(s.column__semantic_fk.c.method, s.column__semantic_fk.c.rationale).where(
+            s.column__semantic_fk.c.attribute_id == attr
+        )
+    )
+    assert rows == [{"method": None, "rationale": None}]
 
 
 def test_merge_semantic_fk_refuses_a_cross_database_edge(world) -> None:

@@ -9,9 +9,9 @@ import pytest
 
 from auto_ontology.connectors.registry import (
     PostgresDatabase,
-    _redact,
     create_connector,
     parse_connection_strings,
+    redact_connection_string,
 )
 
 
@@ -36,7 +36,32 @@ from auto_ontology.connectors.registry import (
 def test_redact_masks_the_password_segment(
     connection_string: str, expected: str
 ) -> None:
-    assert _redact(connection_string) == expected
+    assert redact_connection_string(connection_string) == expected
+
+
+@pytest.mark.parametrize(
+    "connection_string, secret",
+    [
+        ("snowflake://u@acct?private_key=PEMBODY&warehouse=WH", "PEMBODY"),
+        ("snowflake://u@acct?private_key_passphrase=PHRASE", "PHRASE"),
+        ("kyuubi://u@h:10000/db?truststore_password=TSPW", "TSPW"),
+        ("trino://u@h/hive?access_token=TOK", "TOK"),
+        ("postgresql://u@h/db?password=PW", "PW"),
+    ],
+)
+def test_redact_masks_secrets_in_the_query_string(
+    connection_string: str, secret: str
+) -> None:
+    redacted = redact_connection_string(connection_string)
+    assert secret not in redacted
+    assert "***" in redacted
+
+
+def test_redact_keeps_non_secret_query_params() -> None:
+    redacted = redact_connection_string(
+        "snowflake://u:pw@acct?warehouse=WH&database=DB&private_key=K"
+    )
+    assert redacted == "snowflake://u:***@acct?warehouse=WH&database=DB&private_key=***"
 
 
 def test_connector_failure_logs_the_redacted_password(

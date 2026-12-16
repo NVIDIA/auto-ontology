@@ -30,6 +30,12 @@ pytest.importorskip("sqlalchemy")
 from auto_ontology.dal import exploration as e  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.tags import (  # noqa: E402
+    TARGET_TABLE,
+    attach_tag,
+    create_tag,
+    delete_tag,
+)
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
@@ -191,6 +197,22 @@ def test_graph_degree_equals_the_related_page_total(graph) -> None:
             f"{name}: graph says {node['relationship_count']}, "
             f"page says {page['total']}"
         )
+
+
+def test_graph_nodes_carry_the_ids_of_their_tags(graph) -> None:
+    """A table's tag ids ride on the graph node, so the client filters without the tag API."""
+    tag = create_tag(name=f"graph-tag-{uuid.uuid4().hex[:8]}")
+    try:
+        tagged = graph.tables["orders"]
+        attach_tag(tag_id=tag["id"], kind=TARGET_TABLE, item_id=tagged)
+
+        by_id = {node["id"]: node for node in e.fetch_data_exploration_graph()["nodes"]}
+
+        assert by_id[tagged]["tag_ids"] == [tag["id"]]
+        assert by_id[graph.tables["customers"]]["tag_ids"] == []
+    finally:
+        # create_tag commits, so the fixture's teardown would leave the tag behind.
+        delete_tag(tag["id"])
 
 
 def test_the_expected_degrees(graph) -> None:
@@ -430,7 +452,104 @@ def test_an_out_of_zone_table_has_no_details(world) -> None:
     zone_id = world.zone("Sales", "orders")
     assert e.fetch_table_exploration_details(
         world.tables["secrets"], zone_ids=[zone_id]
-    ) == {"queries": [], "terms": [], "terms_total": 0}
+    ) == {"queries": [], "terms": [], "terms_total": 0, "semantic_fks": []}
+
+
+def _customer_reference(world) -> str:
+    """``orders.customer_id`` -> ``customers.id``, inferred with evidence."""
+    world.table("customers", columns=("id",))
+    world.table("orders", columns=("id", "customer_id"))
+    attribute = _add(
+        s.column_attribute,
+        name=f"{world.prefix}-customer-id",
+        source_column="id",
+        term_name=f"{world.prefix}-Customer",
+        table_id=world.tables["customers"],
+    )
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["customers.id"],
+        attribute_id=attribute,
+    )
+    _link(
+        s.column__semantic_fk,
+        column_id=world.columns["orders.customer_id"],
+        attribute_id=attribute,
+        method="value_confirmed",
+        containment=0.98,
+        vector_distance=0.2,
+        join_verified=True,
+        rationale="named after the customer key",
+    )
+    return attribute
+
+
+def _drop_attribute(attribute: str) -> None:
+    store().query_write(
+        s.column_attribute.delete().where(s.column_attribute.c.id == attribute)
+    )
+
+
+def test_table_details_lists_semantic_fks_both_ways_with_evidence(world) -> None:
+    attribute = _customer_reference(world)
+    try:
+        outgoing = e.fetch_table_exploration_details(world.tables["orders"])
+        incoming = e.fetch_table_exploration_details(world.tables["customers"])
+    finally:
+        _drop_attribute(attribute)
+
+    expected = {
+        "source_table_id": world.tables["orders"],
+        "source_table_name": f"{world.prefix}_orders",
+        "source_schema_name": "public",
+        "source_column_id": world.columns["orders.customer_id"],
+        "source_column_name": "customer_id",
+        "target_table_id": world.tables["customers"],
+        "target_table_name": f"{world.prefix}_customers",
+        "target_schema_name": "public",
+        "target_column_id": world.columns["customers.id"],
+        "target_column_name": "id",
+        "column_attribute_id": attribute,
+        "use_in_join_paths": True,
+        "method": "value_confirmed",
+        "containment": 0.98,
+        "vector_distance": 0.2,
+        "join_verified": True,
+        "rationale": "named after the customer key",
+        "data_backed": True,
+    }
+    assert outgoing["semantic_fks"] == [expected]
+    assert incoming["semantic_fks"] == [expected]
+
+
+def test_a_model_pick_whose_join_returned_a_row_is_not_data_backed(world) -> None:
+    attribute = _customer_reference(world)
+    store().query_write(
+        s.column__semantic_fk.update()
+        .where(s.column__semantic_fk.c.attribute_id == attribute)
+        .values(method="llm_pick", join_verified=True)
+    )
+    try:
+        details = e.fetch_table_exploration_details(world.tables["orders"])
+    finally:
+        _drop_attribute(attribute)
+
+    assert [
+        (fk["join_verified"], fk["data_backed"]) for fk in details["semantic_fks"]
+    ] == [(True, False)]
+
+
+def test_table_details_hide_a_semantic_fk_into_an_out_of_zone_table(world) -> None:
+    attribute = _customer_reference(world)
+    zone_id = world.zone("Sales", "orders")
+    try:
+        details = e.fetch_table_exploration_details(
+            world.tables["orders"], zone_ids=[zone_id]
+        )
+    finally:
+        _drop_attribute(attribute)
+
+    assert details["semantic_fks"] == []
 
 
 # --------------------------------------------------------------------------

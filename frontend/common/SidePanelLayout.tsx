@@ -13,67 +13,50 @@ import {
 	type PointerEvent,
 } from 'react';
 import type { SidePanelLayoutProps } from '@/types/sidePanelLayout';
+import { Icon, IconName } from '@/common/icons';
 
 // The design system's side panel colors: page background and the divider the
 // panel draws against the page and under its header.
-const PANEL_BG = 'bg-white dark:bg-[#202026]';
-const DIVIDER_BORDER = 'border-[#e9eaea] dark:border-[#3a3a43]';
+const PANEL_BG = 'bg-surface-default';
+const DIVIDER_BORDER = 'border-divider';
 
 // The drag bar's two states. Hovered — and held while dragging, so it does not
 // flicker when the pointer outruns the bar — it takes the system background and
 // its grips darken to the secondary text color.
 const DRAG_BAR_BG =
-	'bg-white hover:bg-[#f5f7f9] data-dragging:bg-[#f5f7f9] dark:bg-[#202026] dark:hover:bg-[#121214] dark:data-dragging:bg-[#121214]';
-const GRIP =
-	'bg-[#d3d4d6] group-hover:bg-[#5a5e64] group-data-dragging:bg-[#5a5e64] dark:bg-[#3f3f46] dark:group-hover:bg-[#b8b8c1] dark:group-data-dragging:bg-[#b8b8c1]';
+	'bg-surface-default hover:bg-surface-system data-dragging:bg-surface-system dark:hover:bg-surface-system dark:data-dragging:bg-surface-system';
+const GRIP = 'bg-divider-strong group-hover:bg-secondary group-data-dragging:bg-secondary';
 
 const RESIZE_STEP = 16;
 
-// Collapse Left ships with no background, so it is painted through a mask in
-// the text color like the rest of the design icons.
+// The design system's Collapse Left / Right. Both draw in the current text
+// color, and the hover state turns the icon green on the light-green fill.
+const TOGGLE_CLASS =
+	'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-body transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-2 focus-visible:outline-action';
+
 const CollapseButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel: string }) => (
 	<button
 		type="button"
 		onClick={onClick}
 		aria-label={ariaLabel}
 		data-side-panel-toggle
-		className="flex size-6 shrink-0 items-center justify-center rounded text-[#2b3036] focus-visible:outline-2 focus-visible:outline-action dark:text-[#f0f0f3]"
+		className={TOGGLE_CLASS}
 	>
-		<span
-			aria-hidden
-			className="block size-6 bg-current [mask-image:url(/side-panel/collapse-left.svg)] [mask-position:center] [mask-repeat:no-repeat]"
-		/>
+		<Icon name={IconName.CollapseLeft} className="size-6" aria-hidden />
 	</button>
 );
 
-// Collapse Right ships with the panel background baked in, one file per color
-// scheme, so both are drawn and CSS shows the one that matches.
-/* eslint-disable @next/next/no-img-element -- static 24px design icons that need no optimization */
 const ExpandButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel: string }) => (
 	<button
 		type="button"
 		onClick={onClick}
 		aria-label={ariaLabel}
 		data-side-panel-toggle
-		className="flex size-6 shrink-0 items-center justify-center rounded focus-visible:outline-2 focus-visible:outline-action"
+		className={TOGGLE_CLASS}
 	>
-		<img
-			src="/side-panel/collapse-right-light.svg"
-			alt=""
-			width={24}
-			height={24}
-			className="block size-6 dark:hidden"
-		/>
-		<img
-			src="/side-panel/collapse-right-dark.svg"
-			alt=""
-			width={24}
-			height={24}
-			className="hidden size-6 dark:block"
-		/>
+		<Icon name={IconName.CollapseRight} className="size-6" aria-hidden />
 	</button>
 );
-/* eslint-enable @next/next/no-img-element */
 
 /** The design system's drag bar: a 12px strip with two grip lines at its middle. */
 const DragBar = ({
@@ -194,12 +177,14 @@ export const SidePanelLayout = ({
 
 	return (
 		// The page behind the panel takes the design's System background.
-		<div className={`flex h-full w-full bg-white dark:bg-[#0b0b0d] ${className}`}>
+		<div
+			className={`flex h-full w-full bg-surface-default dark:bg-surface-system ${className}`}
+		>
 			<aside
 				ref={asideRef}
 				// The dragged width is a runtime value, so it cannot be a class.
 				style={!collapsed && width != null ? { width } : undefined}
-				className={`flex h-full shrink-0 border-r font-sf ${DIVIDER_BORDER} ${PANEL_BG} ${collapsed ? collapsedWidthClass : expandedWidth}`}
+				className={`flex h-full shrink-0 border-r ${DIVIDER_BORDER} ${PANEL_BG} ${collapsed ? collapsedWidthClass : expandedWidth}`}
 			>
 				{collapsed ? (
 					<div className="flex h-full w-8 min-w-8 flex-col items-center py-1">

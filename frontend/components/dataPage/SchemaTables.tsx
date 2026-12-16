@@ -4,6 +4,9 @@
 
 'use client';
 
+import { Table as DataTable } from '@/common/Table';
+import type { TableColumn } from '@/types/table';
+import { Textarea } from '@/common/Input';
 import { Button } from '@/common/Button';
 import { ButtonTheme } from '@/enums/button';
 import {
@@ -24,7 +27,6 @@ import { NoResults } from '@/common/EmptyState';
 import { TagOverflow } from '@/common/TagOverflow';
 import { Icon, IconName } from '@/common/icons';
 import { OwnerLabel } from '@/common/OwnerLabel';
-import { SkeletonCard } from '@/common/Skeleton';
 import { TagPicker } from '@/common/TagPicker';
 import { addTagToVocabulary, tagQueries } from '@/lib/queries/tags';
 import { CertificationStatus } from '@/enums/certification';
@@ -32,6 +34,7 @@ import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { useCatalogView } from '@/lib/data/use-catalog-view';
 import { searchTables } from '@/lib/data/table-list';
+import type { SortMenuOption } from '@/types/sortMenu';
 import { mergeSaved, partialTableEdit, shownTables } from '@/lib/data/table-save';
 import { findOwner, ownerChoices } from '@/lib/owners';
 import { OwnersSelect } from '@/common/OwnersSelect';
@@ -48,13 +51,11 @@ import type { Table } from '@/types/datasources';
 import type { TagChip } from '@/types/tags';
 import { OwnerPermission } from '@/types/owners';
 import {
+	CatalogCardsSkeleton,
 	CatalogToolbar,
+	useCatalogSort,
 	RangeFooter,
 	StatBox,
-	TABLE_CELL,
-	TABLE_FRAME,
-	TABLE_HEADER_CELL,
-	LinkRow,
 	CARD_SURFACE,
 	TagsRow,
 } from './CatalogListParts';
@@ -134,6 +135,12 @@ const TableTagsEditor = ({ tableId, tags, onChange, disabled }: TableTagsEditorP
 	);
 };
 
+const TABLE_SORT_OPTIONS: SortMenuOption<'name' | 'columns' | 'terms'>[] = [
+	{ key: 'name', label: 'Name' },
+	{ key: 'columns', label: 'Columns' },
+	{ key: 'terms', label: 'Terms' },
+];
+
 /** One table as a card: name, certification, tags and owner, then its columns and terms. */
 const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardProps) => (
 	<Link
@@ -145,11 +152,8 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 	>
 		<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
 			<div className="flex min-w-40 flex-1 items-center gap-1">
-				<Icon
-					name={IconName.Table}
-					className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
-				/>
-				<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+				<Icon name={IconName.Table} className="h-6 w-6 shrink-0 text-heading" />
+				<span className="truncate text-xl leading-7 font-semibold text-heading">
 					{table.name}
 				</span>
 				<CertificationBadge status={certificationOf(table)} iconOnly focusable={false} />
@@ -159,13 +163,15 @@ const TableCard = ({ href, table, owners, blockNavigation = false }: TableCardPr
 			</div>
 			<div className="flex flex-wrap items-center gap-3">
 				<TagsRow tags={table.tags ?? []} />
-				<span className="text-sm text-[#2b3036] dark:text-[#f0f0f3]">
+				<span className="text-sm text-body">
 					<OwnerLabel owner={findOwner(owners, table.owner_id)} inheritColor />
 				</span>
 			</div>
 		</div>
 		{table.description ? (
-			<p className="py-1 text-sm text-[#2b3036] dark:text-[#f0f0f3]">{table.description}</p>
+			<p className="py-1 text-sm whitespace-pre-wrap wrap-anywhere text-body">
+				{table.description}
+			</p>
 		) : null}
 		<div className="flex items-center gap-2">
 			<StatBox icon={IconName.Column} label="Columns">
@@ -185,16 +191,13 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 	const tags = draft.tags ?? table.tags ?? [];
 	return (
 		<div
-			className="flex flex-col gap-2 rounded-lg border border-[#e9eaea] bg-white p-5 dark:border-[#2e2e33] dark:bg-[#18181b]"
+			className="flex flex-col gap-2 rounded-lg border border-divider bg-surface-default p-5  "
 			data-testid={`table-edit-card-${table.name}`}
 		>
 			<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
 				<div className="flex min-w-40 flex-1 items-center gap-1">
-					<Icon
-						name={IconName.Table}
-						className="h-6 w-6 shrink-0 text-[#171b20] dark:text-white"
-					/>
-					<span className="truncate text-xl leading-5 font-semibold text-[#171b20] dark:text-white">
+					<Icon name={IconName.Table} className="h-6 w-6 shrink-0 text-heading" />
+					<span className="truncate text-xl leading-7 font-semibold text-heading">
 						{table.name}
 					</span>
 					<CertificationBadge status={certificationOf(table)} iconOnly decorative />
@@ -224,16 +227,17 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 					</div>
 				</div>
 			</div>
-			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design. */}
-			<div className="rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2 py-1">
-				<textarea
+			{/* "Background/Text Edit" with a dashed "Text/Text Edit" border, as in the design; the field inside draws no box of its own. */}
+			<div className="flex min-h-[38px] items-center rounded-lg border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] px-2">
+				<Textarea
+					fieldClassName="block resize-none overflow-hidden border-transparent! bg-transparent! px-0! py-px! leading-5 focus:border-transparent! focus:ring-0!"
+					autoGrow
 					value={description}
 					readOnly={disabled}
 					onChange={(event) => onChange({ description: event.target.value })}
 					rows={Math.max(1, description.split('\n').length)}
 					placeholder="Add a description"
 					aria-label={`Description of ${table.name}`}
-					className="block w-full resize-none bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1]"
 				/>
 			</div>
 			<div className="flex items-center gap-2">
@@ -249,101 +253,133 @@ const TableEditCard = ({ table, owners, draft, onChange, disabled }: TableEditCa
 };
 
 /** The list layout: one row per table. */
-const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProps) => (
-	<div className={TABLE_FRAME}>
-		<table className="w-full border-collapse text-sm">
-			<thead>
-				<tr>
-					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Type</th>
-					{/* Tags take what the other columns leave, and give way with "…"; Name is always in full. */}
-					<th className={`${TABLE_HEADER_CELL} w-px`}>Name</th>
-					<th className={`${TABLE_HEADER_CELL} w-full`}>Tags</th>
-					<th className={`${TABLE_HEADER_CELL} w-px`}>Owner</th>
-					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Certification</th>
-					<th className={`${TABLE_HEADER_CELL} w-px text-center`}>Columns</th>
-				</tr>
-			</thead>
-			<tbody>
-				{tables.map((table) => (
-					<LinkRow
-						key={table.id}
-						href={tablePath(databaseId, schemaId, table)}
-						disabled={edit != null}
-					>
-						<td className={TABLE_CELL}>
-							<Icon name={IconName.Table} className="mx-auto h-6 w-6" aria-hidden />
-							<span className="sr-only">Table</span>
-						</td>
-						{/* The name is always shown in full. */}
-						<td className={`${TABLE_CELL} whitespace-nowrap`}>
-							{edit != null ? (
-								<span>{table.name}</span>
-							) : (
-								<Link href={tablePath(databaseId, schemaId, table)}>
-									{table.name}
-								</Link>
-							)}
-						</td>
-						<td className={`${TABLE_CELL} max-w-0 whitespace-nowrap`}>
-							<TagOverflow tags={(table.tags ?? []).map((tag) => tag.name)} />
-						</td>
-						<td className={`${TABLE_CELL} whitespace-nowrap`}>
-							{edit?.canEdit(table) ? (
-								<OwnersSelect
-									owners={ownerChoices(
-										owners,
-										OwnerPermission.catalog,
-										table.owner_id,
-									)}
-									value={
-										(edit.drafts[table.id]?.owner_id !== undefined
-											? edit.drafts[table.id]?.owner_id
-											: table.owner_id) ?? ''
-									}
-									onChange={(next) =>
-										edit.onChange(table, {
-											owner_id: next === '' ? null : next,
-										})
-									}
-									disabled={edit.disabled}
-									variant="cell"
-								/>
-							) : (
-								<OwnerLabel
-									owner={findOwner(owners, table.owner_id)}
-									inheritColor
-								/>
-							)}
-						</td>
-						<td className={TABLE_CELL}>
-							<div className="flex items-center justify-center">
-								<CertificationBadge
-									status={certificationOf(table)}
-									iconOnly
-									decorative
-								/>
-								<span className="sr-only">
-									{table.description_certified === true
-										? 'Certified'
-										: 'Not certified'}
-								</span>
-							</div>
-						</td>
-						<td className={`${TABLE_CELL} text-center`}>{table.columns_count ?? 0}</td>
-					</LinkRow>
-				))}
-			</tbody>
-		</table>
-	</div>
-);
+const TableList = ({ databaseId, schemaId, tables, owners, edit }: TableListProps) => {
+	const columns: TableColumn<Table>[] = [
+		{
+			key: 'type',
+			header: 'Type',
+			width: 'w-px',
+			cell: () => (
+				<>
+					<Icon name={IconName.Table} className="h-6 w-6" aria-hidden />
+					<span className="sr-only">Table</span>
+				</>
+			),
+		},
+		{
+			// The name is always shown in full.
+			key: 'name',
+			header: 'Name',
+			width: 'w-px',
+			nowrap: true,
+			cell: (table) =>
+				edit != null ? (
+					<span>{table.name}</span>
+				) : (
+					<Link href={tablePath(databaseId, schemaId, table)}>{table.name}</Link>
+				),
+		},
+		{
+			// Tags take what the other columns leave, and give way with "…".
+			key: 'tags',
+			header: 'Tags',
+			width: 'w-full',
+			className: 'max-w-0 whitespace-nowrap',
+			cell: (table) => <TagOverflow tags={(table.tags ?? []).map((tag) => tag.name)} />,
+		},
+		{
+			key: 'owner',
+			header: 'Owner',
+			width: 'w-px',
+			nowrap: true,
+			cell: (table) =>
+				edit?.canEdit(table) ? (
+					<OwnersSelect
+						owners={ownerChoices(owners, OwnerPermission.catalog, table.owner_id)}
+						value={
+							(edit.drafts[table.id]?.owner_id !== undefined
+								? edit.drafts[table.id]?.owner_id
+								: table.owner_id) ?? ''
+						}
+						onChange={(next) =>
+							edit.onChange(table, { owner_id: next === '' ? null : next })
+						}
+						disabled={edit.disabled}
+						variant="cell"
+					/>
+				) : (
+					<OwnerLabel owner={findOwner(owners, table.owner_id)} inheritColor />
+				),
+		},
+		{
+			key: 'certification',
+			header: 'Certification',
+			width: 'w-px',
+			cell: (table) => (
+				<>
+					<CertificationBadge status={certificationOf(table)} iconOnly decorative />
+					<span className="sr-only">
+						{table.description_certified === true ? 'Certified' : 'Not certified'}
+					</span>
+				</>
+			),
+		},
+		{
+			key: 'columns',
+			header: 'Columns',
+			width: 'w-px',
+			cell: (table) => table.columns_count ?? 0,
+		},
+	];
+	return (
+		<DataTable
+			layout="auto"
+			columns={columns}
+			rows={tables}
+			rowKey={(table) => table.id}
+			rowHref={(table) => (edit != null ? undefined : tablePath(databaseId, schemaId, table))}
+		/>
+	);
+};
 
 /** A schema's page: its tables as cards or a list, with a toolbar. */
+/** The schema's own tags, under the toolbar: read-only until edit mode, then the picker opens. */
+const SchemaTagsRow = ({
+	tags,
+	schemaId,
+	editable,
+	onChange,
+	disabled,
+}: {
+	tags: TagChip[];
+	schemaId: string;
+	editable: boolean;
+	onChange: (next: TagChip[]) => void;
+	disabled: boolean;
+}) => (
+	<TagsRow
+		tags={tags}
+		editor={
+			editable ? (
+				<TableTagsEditor
+					tableId={schemaId}
+					tags={tags}
+					onChange={onChange}
+					disabled={disabled}
+				/>
+			) : undefined
+		}
+	/>
+);
+
 export const SchemaTables = ({
 	database,
 	schema,
 	owners,
 	onSaveTable,
 	canEditTable,
+	onSaveSchemaTags,
+	canEditSchemaTags = false,
 }: SchemaTablesProps) => {
 	const [query, setQuery] = useState('');
 	const [view, setView] = useCatalogView();
@@ -363,6 +399,12 @@ export const SchemaTables = ({
 	const [saved, setSaved] = useState<Record<string, TableEdit>>({});
 	const [saving, setSaving] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
+	// The schema's own tags as staged in edit mode, until Save writes them; null when untouched.
+	const [schemaTagsDraft, setSchemaTagsDraft] = useState<TagChip[] | null>(null);
+	const schemaTagsRef = useRef<TagChip[]>(schema.tags ?? []);
+	useEffect(() => {
+		schemaTagsRef.current = schema.tags ?? [];
+	}, [schema.tags]);
 	// Changes each time edit mode starts or ends, for work that outlives the session it began in.
 	const [sessionState, setSessionState] = useState({ editing, id: 0 });
 	if (sessionState.editing !== editing) setSessionState({ editing, id: sessionState.id + 1 });
@@ -383,16 +425,28 @@ export const SchemaTables = ({
 	}, []);
 	// The tables as last rendered, for a draft update that runs after they have changed.
 	const tablesRef = useRef<Table[]>([]);
-	const addTag = useCallback((tableId: string, tag: TagChip) => {
-		setDrafts((current) => {
-			const held =
-				current[tableId]?.tags ??
-				tablesRef.current.find((t) => t.id === tableId)?.tags ??
-				[];
-			if (held.some((item) => item.id === tag.id)) return current;
-			return { ...current, [tableId]: { ...current[tableId], tags: [...held, tag] } };
-		});
-	}, []);
+	const schemaId = schema.id;
+	const addTag = useCallback(
+		(tableId: string, tag: TagChip) => {
+			if (tableId === schemaId) {
+				// The schema's own tags editor shares this context; its draft lives apart from the tables'.
+				setSchemaTagsDraft((current) => {
+					const held = current ?? schemaTagsRef.current;
+					return held.some((item) => item.id === tag.id) ? current : [...held, tag];
+				});
+				return;
+			}
+			setDrafts((current) => {
+				const held =
+					current[tableId]?.tags ??
+					tablesRef.current.find((t) => t.id === tableId)?.tags ??
+					[];
+				if (held.some((item) => item.id === tag.id)) return current;
+				return { ...current, [tableId]: { ...current[tableId], tags: [...held, tag] } };
+			});
+		},
+		[schemaId],
+	);
 	const tagCreation = useMemo(
 		() => ({ track: trackCreation, session: () => editSession.current, addTag }),
 		[trackCreation, addTag],
@@ -436,7 +490,17 @@ export const SchemaTables = ({
 		setFetched(null);
 		setAttempt((n) => n + 1);
 	};
-	const visible = useMemo(() => searchTables(tables, query), [tables, query]);
+	const matching = useMemo(() => searchTables(tables, query), [tables, query]);
+	const { sorted: visible, sortControl } = useCatalogSort(
+		matching,
+		TABLE_SORT_OPTIONS,
+		{
+			name: (table) => table.name,
+			columns: (table) => table.columns_count,
+			terms: (table) => table.terms_count,
+		},
+		'name',
+	);
 
 	const canEdit = (table: Table): boolean => canEditTable?.(table) ?? false;
 	const dirtyIds = Object.keys(drafts).filter((id) => Object.keys(drafts[id]).length > 0);
@@ -446,19 +510,29 @@ export const SchemaTables = ({
 	const discard = () => {
 		setEditing(false);
 		setDrafts({});
+		setSchemaTagsDraft(null);
 		setSaveError(null);
 	};
 	const save = async () => {
-		if (onSaveTable == null) return;
+		// Either save can stand alone: a page may edit the schema's tags without editing tables.
+		if (onSaveTable == null && onSaveSchemaTags == null) return;
 		setSaving(true);
 		setSaveError(null);
 		const done: Record<string, TableEdit> = {};
 		// What a failed save left on a table, for one the tree does not hold.
 		const partial: Record<string, TableEdit> = {};
 		let failure: string | null = null;
-		for (const id of dirtyIds) {
+		if (schemaTagsDraft != null && onSaveSchemaTags != null) {
+			const result = await onSaveSchemaTags(schema, schemaTagsDraft);
+			if (result.error) {
+				failure = result.message ?? 'Failed to save changes';
+			} else {
+				setSchemaTagsDraft(null);
+			}
+		}
+		for (const id of failure == null && onSaveTable != null ? dirtyIds : []) {
 			const table = tables.find((candidate) => candidate.id === id);
-			if (table == null) continue;
+			if (table == null || onSaveTable == null) continue;
 			const result = await onSaveTable(table, drafts[id]);
 			if (result.error) {
 				failure = result.message ?? 'Failed to save changes';
@@ -485,38 +559,63 @@ export const SchemaTables = ({
 
 	return (
 		<TagCreationContext.Provider value={tagCreation}>
-			<div className="flex min-h-full flex-col gap-5 bg-[#f5f7f9] px-10 pt-8 pb-10 dark:bg-[#0b0b0d]">
+			<div className="flex min-h-full shrink-0 flex-col gap-5 bg-surface-system px-10 pt-8 pb-10">
 				<CatalogToolbar
+					title={{
+						icon: IconName.Schema,
+						label: schema.schema_name,
+						back: { href: catalogPathFromFocusId(database.id), label: database.name },
+					}}
 					query={query}
 					onQueryChange={setQuery}
+					searchPlaceholder="Search Tables…"
 					searchLabel={`Search tables in ${schema.schema_name}`}
 					view={view}
 					onViewChange={setView}
-					onEdit={onSaveTable != null && tables.some(canEdit) ? startEditing : undefined}
+					sortControl={sortControl}
+					onEdit={
+						(onSaveTable != null && tables.some(canEdit)) ||
+						(onSaveSchemaTags != null && canEditSchemaTags)
+							? startEditing
+							: undefined
+					}
 					editing={
 						editing
 							? {
 									onDiscard: discard,
 									onSave: () => void save(),
 									saving,
-									canSave: dirtyIds.length > 0 && creatingTags === 0,
+									canSave:
+										(dirtyIds.length > 0 || schemaTagsDraft != null) &&
+										creatingTags === 0,
 								}
 							: undefined
 					}
 				/>
 				{saveError != null ? (
-					<p role="alert" className="text-sm text-[#d92b48] dark:text-[#f12c2c]">
+					<p role="alert" className="text-sm text-error-text">
 						{saveError}
 					</p>
 				) : null}
+				{(editing && onSaveSchemaTags != null) || (schema.tags ?? []).length > 0 ? (
+					<SchemaTagsRow
+						tags={
+							editing ? (schemaTagsDraft ?? schema.tags ?? []) : (schema.tags ?? [])
+						}
+						schemaId={schema.id}
+						editable={editing && canEditSchemaTags && onSaveSchemaTags != null}
+						onChange={setSchemaTagsDraft}
+						disabled={saving}
+					/>
+				) : null}
 				{loading ? (
 					<div role="status" aria-label="Loading tables">
-						<SkeletonCard rows={3} />
+						<CatalogCardsSkeleton count={4} />
 					</div>
 				) : failed ? (
 					<div
 						role="alert"
-						className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-[#2b3036] dark:text-[#f0f0f3]"
+						className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-body"
 					>
 						<p>Couldn&apos;t load tables.</p>
 						<Button theme={ButtonTheme.Outline} onClick={retry}>
@@ -575,13 +674,21 @@ export const SchemaTables = ({
 											table={table}
 											owners={owners}
 											// Leaving the page would lose the edits that have not been saved.
-											blockNavigation={editing && dirtyIds.length > 0}
+											blockNavigation={
+												editing &&
+												(dirtyIds.length > 0 ||
+													schemaTagsDraft != null ||
+													creatingTags > 0 ||
+													saving)
+											}
 										/>
 									),
 								)}
 							</div>
 						)}
-						<RangeFooter count={visible.length} />
+						{view === ConnectorView.List ? (
+							<RangeFooter count={visible.length} />
+						) : null}
 					</div>
 				)}
 			</div>

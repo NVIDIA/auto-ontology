@@ -12,15 +12,10 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 from auto_ontology.utils import get_embed_params
-from auto_ontology.utils.embedding import batch_embed_chunks
-from auto_ontology.utils.embedding_rows import (
-    CatalogEmbeddingRowsOp,
-)
+from auto_ontology.utils.catalog_embed_sync import sync_catalog_embeddings
 from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
-from auto_ontology.vdb import get_data_vdb
-from auto_ontology.vdb.records import to_vdb_records
 from auto_ontology.connectors.registry import (
     get_connectors,
     invalidate_connectors_cache,
@@ -89,16 +84,15 @@ def run_ingest(connector: SQLDatabase) -> None:
     close it, since scheduled runs reuse cached connectors from
     :func:`auto_ontology.connectors.registry.get_connectors`.
 
-    Three straight-line steps: the catalog write
-    (:func:`auto_ontology.catalog.ingest_catalog`), the embedding rows
-    (:class:`~auto_ontology.utils.embedding_rows.CatalogEmbeddingRowsOp`), and
-    the embed step (:func:`auto_ontology.utils.embedding.batch_embed_chunks`).
+    Two straight-line steps: the catalog write
+    (:func:`auto_ontology.catalog.ingest_catalog`) and the embedding sync
+    (:func:`auto_ontology.utils.catalog_embed_sync.sync_catalog_embeddings`),
+    which embeds only the tables and columns whose text changed.
 
     Embedding is the long pole — minutes of remote round trips against tens of
-    seconds for everything else — so its chunks are written to pgvector as they
-    arrive rather than buffered into one DataFrame. That keeps peak memory to a
-    chunk, overlaps the write with the next chunk's embed, and means a failure
-    three minutes in has already persisted most of the catalog.
+    seconds for everything else — so the sync writes chunks to pgvector as they
+    arrive, and a failure three minutes in has already persisted most of the
+    changes, with the untouched rows still in place.
     """
     if connector is None:
         raise ValueError("Connector is not set")
@@ -120,33 +114,12 @@ def run_ingest(connector: SQLDatabase) -> None:
             database_name,
         )
 
-    embed_rows = CatalogEmbeddingRowsOp(database_name=database_name)(
-        (tables_df, columns_df)
-    )
-
-    data_vdb = None
-    rows_written = 0
-    for chunk in batch_embed_chunks(embed_rows, embed_params, label=database_name):
-        records = to_vdb_records(chunk)
-        if not records:
-            # Every row in the chunk came back without an embedding. Already
-            # logged as a warning by the embed step; nothing to write.
-            continue
-        if data_vdb is None:
-            # Reset lazily, on the first chunk that actually has something to
-            # write. Resetting up front would delete the live catalog and then
-            # spend minutes embedding, so a failed embed — a bad key, a dead
-            # endpoint — would leave retrieval with nothing instead of with the
-            # previous run's rows.
-            data_vdb = get_data_vdb(database_name=database_name, reset=True)
-        rows_written += data_vdb.run(records)
-
+    # Incremental: only rows whose text changed since the last run are embedded,
+    # built from the stored catalog so curated descriptions are what get embedded.
+    rows_written = sync_catalog_embeddings(database_name, embed_params)
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
     else:
-        # Previously silent, which read exactly like a successful embed. An empty
-        # result is normal for a catalog that has not changed, but it is also what
-        # a broken embed step produces, so it is worth a line either way.
         logger.info(
             "No embedding rows produced for database %s — nothing written to "
             "pgvector (expected when the catalog is unchanged)",

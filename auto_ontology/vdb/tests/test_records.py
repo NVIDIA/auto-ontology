@@ -23,7 +23,7 @@ import pytest
 from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.utils.embedding import EmbedParams
 from auto_ontology.utils.embedding_rows import build_embed_row
-from auto_ontology.vdb.postgres import PostgresVDB
+from auto_ontology.vdb.postgres import PostgresVDB, _COPY_COLUMN_NAMES
 from auto_ontology.vdb.records import to_vdb_records, write_embedded_rows
 
 _DIMENSIONS = 2048
@@ -194,6 +194,38 @@ def _count(vdb: Any) -> int:
         ).fetchone()[0]
 
 
+def _snapshot(vdb: Any) -> list[tuple[str, str, str]]:
+    with psycopg.connect(vdb.connection_string) as conn:
+        return conn.execute(
+            f"SELECT langchain_metadata ->> 'id', content, embedding::text "
+            f"FROM vdb.{vdb.collection_name} "
+            "ORDER BY langchain_metadata ->> 'id'"
+        ).fetchall()
+
+
+@pytest.mark.parametrize("upsert", [False, True])
+def test_a_failed_copy_chunk_rolls_back_the_whole_write(vdb: Any, upsert: bool) -> None:
+    """A later failing chunk must undo earlier chunks in the same write."""
+    vdb.create_index()
+    if upsert:
+        vdb.run(to_vdb_records([_turn("existing", "c1", 0)]), upsert=True)
+    before = _snapshot(vdb)
+
+    good = _turn("existing" if upsert else "new", "c1", 1)
+    bad = _turn("bad", "c1", 0)
+    bad["metadata"]["embedding"] = [1.0]
+
+    # The first chunk is valid. The second fails while COPY is writing it.
+    with pytest.raises(psycopg.Error):
+        vdb.write_to_index(
+            to_vdb_records([good, bad]),
+            batch_size=1,
+            upsert=upsert,
+        )
+
+    assert _snapshot(vdb) == before
+
+
 def test_an_upsert_replaces_the_vector_rather_than_adding_a_copy(vdb: Any) -> None:
     vdb.run(to_vdb_records([_turn("t1", "c1", 0)]), upsert=True)
     vdb.run(to_vdb_records([_turn("t1", "c1", 1)]), upsert=True)
@@ -207,6 +239,105 @@ def test_an_upsert_replaces_the_vector_rather_than_adding_a_copy(vdb: Any) -> No
     assert content == "t1"
     # The second vector, not the first. One row with the right id is also what
     # a write that did nothing on conflict would leave behind.
+    assert [float(value) for value in vector.strip("[]").split(",")] == _unit(1)
+
+
+def test_duplicate_ids_in_one_upsert_batch_keep_the_last_row(vdb: Any) -> None:
+    written = vdb.write_to_index(
+        to_vdb_records(
+            [
+                _turn("t1", "c1", 0),
+                _turn("t1", "c1", 1),
+            ]
+        ),
+        batch_size=1,
+        upsert=True,
+    )
+
+    assert written == 1
+    assert _count(vdb) == 1
+    with psycopg.connect(vdb.connection_string) as conn:
+        node_id, vector = conn.execute(
+            f"SELECT langchain_metadata ->> 'id', embedding::text "
+            f"FROM vdb.{vdb.collection_name}"
+        ).fetchone()
+    assert node_id == "t1"
+    assert [float(value) for value in vector.strip("[]").split(",")] == _unit(1)
+
+
+def test_copy_columns_match_the_real_collection_schema(vdb: Any) -> None:
+    vdb.create_index()
+    with psycopg.connect(vdb.connection_string) as conn:
+        columns = {
+            row[0]
+            for row in conn.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = %s AND table_name = %s",
+                (vdb.schema_name, vdb.collection_name),
+            )
+        }
+    assert columns == set(_COPY_COLUMN_NAMES)
+
+
+def _row_ids(vdb: Any, node_id: str) -> list[str]:
+    with psycopg.connect(vdb.connection_string) as conn:
+        return [
+            row[0]
+            for row in conn.execute(
+                f"SELECT langchain_id::text FROM vdb.{vdb.collection_name} "
+                "WHERE langchain_metadata ->> 'id' = %s",
+                (node_id,),
+            )
+        ]
+
+
+def test_superseding_spares_a_row_another_writer_added_in_the_meantime(
+    vdb: Any,
+) -> None:
+    vdb.run(to_vdb_records([_turn("t1", "c1", 0)]))
+    read = _row_ids(vdb, "t1")
+    # Another writer's own vector for the node, appended after the read.
+    vdb.run(to_vdb_records([_turn("t1", "c1", 2)]))
+    vdb.run(to_vdb_records([_turn("t1", "c1", 1)]), upsert=True)
+
+    vdb.delete_superseded({"t1": read})
+
+    # The old row is gone; the other writer's and the upserted rows are not.
+    assert len(_row_ids(vdb, "t1")) == 2
+    assert not set(read) & set(_row_ids(vdb, "t1"))
+
+
+def test_superseding_keeps_a_row_that_is_both_read_and_the_upserted_one(
+    vdb: Any,
+) -> None:
+    vdb.run(to_vdb_records([_turn("t1", "c1", 0)]), upsert=True)
+    read = _row_ids(vdb, "t1")
+    vdb.run(to_vdb_records([_turn("t1", "c1", 1)]), upsert=True)
+
+    assert vdb.delete_superseded({"t1": read}) == 0
+
+    assert _row_ids(vdb, "t1") == read
+
+
+def test_superseding_deletes_the_rows_that_were_read_and_spares_the_upserted_one(
+    vdb: Any,
+) -> None:
+    # An old row (random id, written before upserts), its replacement, and a
+    # bystander that is not being replaced.
+    vdb.run(to_vdb_records([_turn("t1", "c1", 0), _turn("t2", "c1", 0)]))
+    read = _row_ids(vdb, "t1")
+    vdb.run(to_vdb_records([_turn("t1", "c1", 1)]), upsert=True)
+    assert _count(vdb) == 3
+
+    assert vdb.delete_superseded({"t1": read}) == 1
+
+    assert _count(vdb) == 2
+    with psycopg.connect(vdb.connection_string) as conn:
+        vector = conn.execute(
+            f"SELECT embedding::text FROM vdb.{vdb.collection_name} "
+            "WHERE langchain_metadata ->> 'id' = 't1'"
+        ).fetchone()[0]
+    # The replacement survived, not the old row.
     assert [float(value) for value in vector.strip("[]").split(",")] == _unit(1)
 
 

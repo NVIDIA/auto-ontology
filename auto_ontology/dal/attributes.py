@@ -11,14 +11,17 @@ run BFS over tables while retaining the exact join columns on every edge.
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import defaultdict
+from dataclasses import asdict, dataclass
 import itertools
 import logging
+import math
 from typing import Any
 
 from sqlalchemy import (
     ColumnElement,
     FromClause,
+    Select,
     and_,
     any_,
     bindparam,
@@ -31,11 +34,13 @@ from sqlalchemy import (
     tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, insert
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.column_attribute_reviews import review_status, with_review
 from auto_ontology.dal.datasources import fetch_col_table_contexts
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
+from auto_ontology.dal.sql_attribute_reviews import CERTIFIED_STATUSES
 from auto_ontology.dal.tags import PII_TAG_NAME
 from auto_ontology.dal.term_families import attribute_family_prefix
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE
@@ -232,7 +237,7 @@ def update_column_attribute(
             s.column_attribute.c.description,
             s.column_attribute.c.term_name,
             s.column_attribute.c.source_column,
-            s.column_attribute.c.certified,
+            review_status().label("review_status"),
             s.catalog_column.c.id.label("column_id"),
             s.catalog_column.c.description.label("column_description"),
             s.catalog_column.c.sample_values,
@@ -242,9 +247,11 @@ def update_column_attribute(
             s.catalog_database.c.name.label("database_name"),
         )
         .select_from(
-            s.column_attribute.join(
-                s.column_attribute__term,
-                s.column_attribute__term.c.attribute_id == s.column_attribute.c.id,
+            with_review(
+                s.column_attribute.join(
+                    s.column_attribute__term,
+                    s.column_attribute__term.c.attribute_id == s.column_attribute.c.id,
+                )
             )
             .join(s.term, s.term.c.id == s.column_attribute__term.c.term_id)
             .outerjoin(
@@ -270,7 +277,9 @@ def update_column_attribute(
         .order_by(s.catalog_column.c.id)
         .limit(1)
     )
-    return dict(rows[0]) if rows else None
+    if not rows:
+        return None
+    return {**rows[0], "certified": rows[0]["review_status"] in CERTIFIED_STATUSES}
 
 
 def find_column_attribute_by_column_id(column_id: str) -> str | None:
@@ -521,6 +530,8 @@ def column_participates_in_semantic_fk(col_id: str) -> bool:
 
 def find_unlinked_fk_columns(
     database_name: str | None = None,
+    *,
+    excluded_table_ids: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Columns carrying neither a SEMANTIC_FK nor a HAS_ATTRIBUTE link.
 
@@ -535,6 +546,9 @@ def find_unlinked_fk_columns(
     are returned. Multiple databases can be co-resident in the same store, so
     scoping keeps each compile pass' FK-resolution isolated to a single
     database. When omitted, every unlinked FK column is returned.
+
+    Defer columns on excluded tables and columns with any declared FK into
+    an excluded table until those tables have had another chance to compile.
 
     ``fk_target_col_id`` comes from an outer join, so a column with no declared
     foreign key still appears with ``None`` — those are exactly the ones the
@@ -584,6 +598,25 @@ def find_unlinked_fk_columns(
                     s.catalog_database.c.name == database_name
                 )
             )
+        )
+
+    if excluded_table_ids:
+        excluded = any_(
+            literal(sorted(excluded_table_ids), ARRAY(s.catalog_column.c.table_id.type))
+        )
+        declared_fk = s.column__foreign_key.alias("declared_fk_to_excluded_table")
+        target = s.catalog_column.alias("excluded_fk_target")
+        statement = statement.where(
+            ~(s.catalog_column.c.table_id == excluded),
+            ~select(literal(1))
+            .select_from(
+                declared_fk.join(target, declared_fk.c.target_column_id == target.c.id)
+            )
+            .where(
+                declared_fk.c.source_column_id == s.catalog_column.c.id,
+                target.c.table_id == excluded,
+            )
+            .exists(),
         )
 
     return [dict(r) for r in store().query_read(statement)]
@@ -796,19 +829,25 @@ def delete_column_attributes(column_id: str, attribute_ids: list[str]) -> list[s
 
 
 def demote_extension_key(
-    column_id: str, attribute_ids: list[str], parent_attribute_id: str
+    column_id: str,
+    attribute_ids: list[str],
+    parent_attribute_id: str,
+    *,
+    rationale: str | None = None,
 ) -> list[str]:
     """Make the key *column_id* a foreign key to *parent_attribute_id*.
 
     Deletes the key's *attribute_ids* as :func:`delete_column_attributes`
     does, and in the same transaction points the column at the parent's key
-    attribute with a ``SEMANTIC_FK``. Returns the ids deleted; when none are,
-    no edge is written either. Raises ``ValueError``, deleting nothing, when
-    the edge is refused.
+    attribute with a ``SEMANTIC_FK``, stored as ``extension_key`` with the
+    model's *rationale*. Returns the ids deleted; when none are, no edge is
+    written either. Raises ``ValueError``, deleting nothing, when the edge is
+    refused.
     """
+    evidence = SemanticFkEvidence(method="extension_key", rationale=rationale)
     with write_transaction():
         deleted = delete_column_attributes(column_id, attribute_ids)
-        if deleted and not merge_semantic_fk(column_id, parent_attribute_id):
+        if deleted and not merge_semantic_fk(column_id, parent_attribute_id, evidence):
             raise ValueError(
                 f"{column_id} cannot reference {parent_attribute_id}: "
                 "different databases"
@@ -986,7 +1025,92 @@ def _involves_not_useful_column(src_column_id: str, tgt_attr_id: str) -> bool:
     return bool(store().query_read(statement))
 
 
-def merge_semantic_fk(src_column_id: str, tgt_attr_id: str) -> bool:
+@dataclass(frozen=True)
+class SemanticFkEvidence:
+    """How a SEMANTIC_FK edge was arrived at, stored on the edge.
+
+    ``method`` is one of ``declared`` (a database constraint), ``llm_pick``
+    (the model's pick among vector-search hits, not checked against values),
+    ``value_confirmed`` (a vector-search hit whose key holds the FK's values),
+    ``value_match`` (the model's pick among keys found by values alone),
+    ``meaning_judged`` (the key holds nearly every value in the FK's range, so
+    its values prove nothing, and the model judged names and descriptions
+    alone; ``rationale`` is that judgement's reason) or ``extension_key`` (the
+    model judged the column's table an extension of the target's, and
+    :func:`demote_extension_key` made its key reference the target's).
+    The other fields are whatever that method measured; ``None`` means it
+    measured nothing of that kind. ``join_verified`` is ``True`` when joining
+    the two columns in the warehouse returned a row, and ``None`` when that
+    check did not run; an edge whose join returns nothing is never stored.
+    """
+
+    method: str
+    containment: float | None = None
+    vector_distance: float | None = None
+    join_verified: bool | None = None
+    rationale: str | None = None
+
+
+#: SEMANTIC_FK methods, best supported first. An edge with no recorded method,
+#: written before methods were, ranks after all of them.
+SEMANTIC_FK_METHOD_ORDER = (
+    "declared",
+    "extension_key",
+    "value_confirmed",
+    "value_match",
+    "meaning_judged",
+    "llm_pick",
+)
+
+SemanticFkRank = tuple[int, bool, float, float]
+
+_DATA_BACKED_SEMANTIC_FK_METHODS = frozenset(
+    {"declared", "extension_key", "value_confirmed", "value_match"}
+)
+
+
+def semantic_fk_is_data_backed(method: str | None) -> bool:
+    """Whether the data backs a SEMANTIC_FK edge found by *method*.
+
+    A declared key, a shared primary key, or values the referenced key holds
+    do. A meaning judgement over values that proved nothing does not, nor a
+    model's pick whose values were never compared, even when its join
+    returned a row (``join_verified``): one shared value is not a key
+    relationship. Nor does an edge stored before methods were recorded.
+    """
+    return method in _DATA_BACKED_SEMANTIC_FK_METHODS
+
+
+def semantic_fk_rank(
+    method: str | None,
+    containment: float | None = None,
+    vector_distance: float | None = None,
+    join_verified: bool | None = None,
+) -> SemanticFkRank:
+    """How well a SEMANTIC_FK edge's evidence supports it, as a sort key.
+
+    Lower is better. Edges order by method (:data:`SEMANTIC_FK_METHOD_ORDER`),
+    then a checked join before an unchecked one, then higher containment, then
+    smaller vector distance. A measure an edge lacks sorts after every value of
+    it.
+    """
+    try:
+        tier = SEMANTIC_FK_METHOD_ORDER.index(method or "")
+    except ValueError:
+        tier = len(SEMANTIC_FK_METHOD_ORDER)
+    return (
+        tier,
+        join_verified is not True,
+        -containment if containment is not None else 1.0,
+        vector_distance if vector_distance is not None else math.inf,
+    )
+
+
+def merge_semantic_fk(
+    src_column_id: str,
+    tgt_attr_id: str,
+    evidence: SemanticFkEvidence | None = None,
+) -> bool:
     """Point a column at the attribute it references. Idempotent.
 
     Refuses — writes nothing, returns ``False`` — when the two belong to
@@ -999,6 +1123,9 @@ def merge_semantic_fk(src_column_id: str, tgt_attr_id: str) -> bool:
     to remember to check first.
 
     Refuses as well when either end is a column flagged ``is_not_useful``.
+
+    *evidence* is stored with a new edge only; an existing edge keeps the
+    evidence it was written with.
     """
     if not _same_database(src_column_id, tgt_attr_id):
         logger.warning(
@@ -1016,7 +1143,11 @@ def merge_semantic_fk(src_column_id: str, tgt_attr_id: str) -> bool:
         return False
     store().query_write(
         insert(s.column__semantic_fk)
-        .values(column_id=src_column_id, attribute_id=tgt_attr_id)
+        .values(
+            column_id=src_column_id,
+            attribute_id=tgt_attr_id,
+            **(asdict(evidence) if evidence else {}),
+        )
         .on_conflict_do_nothing()
     )
     return True
@@ -1232,6 +1363,10 @@ _SEMANTIC_TABLE_EDGES = (
         _owner_table.c.id.label("owner_table_id"),
         _owner_column.c.id.label("owner_column_id"),
         _identifies_rows(_owner_column, _owner_table).label("owner_is_key"),
+        s.column__semantic_fk.c.method,
+        s.column__semantic_fk.c.containment,
+        s.column__semantic_fk.c.vector_distance,
+        s.column__semantic_fk.c.join_verified,
     )
     .select_from(
         s.column__semantic_fk.join(
@@ -1265,8 +1400,11 @@ def _find_table_join_hops(
     anchor_table_id: str,
     dest_table_id: str,
     database_id: str,
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, str | None]]:
     """Find table-to-table joins, oriented from anchor table to destination.
+
+    Each hop is ``(source_column_id, target_column_id, method)``, the method
+    being how the crossed edge was found.
 
     Each semantic relationship becomes a table edge whose payload is the
     actual FK/owner column pair, letting input column choice be irrelevant.
@@ -1285,48 +1423,81 @@ def _find_table_join_hops(
     for the one case this still can't reach (both endpoints are FK columns
     *into* the same identity hub, so there's no forward edge on either side
     to start from).
+
+    Of the shortest routes, the one whose weakest edge is best supported
+    (:func:`semantic_fk_rank`) wins. Each table on the way keeps the best
+    supported of its shortest routes, so where two routes meet and then share
+    their weakest edge, the one better supported before they met wins. When
+    every edge ranks alike, the first route found in id order wins, as before
+    edges carried evidence.
     """
     rows = store().query_read(
         _SEMANTIC_TABLE_EDGES,
         {"database_id": database_id},
     )
-    adjacency: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    adjacency: dict[str, list[tuple[str, str, str, SemanticFkRank, str | None]]] = (
+        defaultdict(list)
+    )
     for row in rows:
         fk_table_id = row["fk_table_id"]
         owner_table_id = row["owner_table_id"]
         if fk_table_id == owner_table_id:
             continue
+        rank = semantic_fk_rank(
+            row["method"],
+            row["containment"],
+            row["vector_distance"],
+            row["join_verified"],
+        )
+        method = row["method"]
         adjacency[fk_table_id].append(
-            (owner_table_id, row["fk_column_id"], row["owner_column_id"])
+            (owner_table_id, row["fk_column_id"], row["owner_column_id"], rank, method)
         )
         if row["owner_is_key"]:
             adjacency[owner_table_id].append(
-                (fk_table_id, row["owner_column_id"], row["fk_column_id"])
+                (fk_table_id, row["owner_column_id"], row["fk_column_id"], rank, method)
             )
     for edges in adjacency.values():
-        edges.sort()
+        # The method can be None beside a str, which don't compare.
+        edges.sort(key=lambda edge: edge[:4])
 
-    max_hops = (MAX_PATH_DEPTH + 2) // 4
-    parents: dict[str, tuple[str, str, str] | None] = {anchor_table_id: None}
-    frontier: deque[tuple[str, int]] = deque([(anchor_table_id, 0)])
-    while frontier:
-        table_id, depth = frontier.popleft()
-        if depth >= max_hops:
-            continue
-        for next_table_id, source_col_id, target_col_id in adjacency.get(table_id, []):
-            if next_table_id in parents:
-                continue
-            parents[next_table_id] = (table_id, source_col_id, target_col_id)
-            if next_table_id == dest_table_id:
-                hops: list[tuple[str, str]] = []
-                current = dest_table_id
-                while parents[current] is not None:
-                    previous, source_col_id, target_col_id = parents[current]
-                    hops.append((source_col_id, target_col_id))
-                    current = previous
-                hops.reverse()
-                return hops
-            frontier.append((next_table_id, depth + 1))
+    # Layer by layer, so every shortest route to a table is weighed before the
+    # next layer starts from it. A table's entry is its route's weakest edge
+    # rank and its hops; ``()`` sorts before every rank.
+    Hop = tuple[str, str, str | None]
+    best: dict[str, tuple[SemanticFkRank | tuple[()], list[Hop]]] = {
+        anchor_table_id: ((), [])
+    }
+    layer = [anchor_table_id]
+    for _ in range((MAX_PATH_DEPTH + 2) // 4):
+        reached: dict[str, tuple[SemanticFkRank, list[Hop]]] = {}
+        for table_id in layer:
+            weakest, hops = best[table_id]
+            for (
+                next_table_id,
+                source_col_id,
+                target_col_id,
+                rank,
+                method,
+            ) in adjacency.get(table_id, []):
+                if next_table_id in best:
+                    continue
+                route_weakest = max(weakest, rank)
+                if (
+                    next_table_id not in reached
+                    or route_weakest < reached[next_table_id][0]
+                ):
+                    reached[next_table_id] = (
+                        route_weakest,
+                        [*hops, (source_col_id, target_col_id, method)],
+                    )
+        if dest_table_id in reached:
+            return reached[dest_table_id][1]
+        if not reached:
+            return []
+        best.update(reached)
+        # Insertion order is discovery order, which the tie-break relies on.
+        layer = list(reached)
     return []
 
 
@@ -1545,7 +1716,7 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
 
     The endpoint columns identify the tables to connect; they do not have to be
     the join columns. Returned hops contain the actual columns for each
-    adjacent table crossing.
+    adjacent table crossing, and the ``method`` that found its edge.
 
     ``[]`` when both columns belong to the same table, no semantic route exists,
     either endpoint is missing, or the endpoints belong to different databases.
@@ -1586,12 +1757,12 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
     if not hop_pairs:
         return []
 
-    col_ids = list(dict.fromkeys(col_id for pair in hop_pairs for col_id in pair))
+    col_ids = list(dict.fromkeys(col_id for hop in hop_pairs for col_id in hop[:2]))
     names, types, padded = _join_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
 
     hops: list[dict] = []
-    for source_id, target_id in hop_pairs:
+    for source_id, target_id, method in hop_pairs:
         source_context = contexts.get(source_id, {})
         target_context = contexts.get(target_id, {})
         hops.append(
@@ -1607,9 +1778,90 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
                 "target_column": names.get(target_id, ""),
                 "target_type": types.get(target_id, ""),
                 "trim": source_id in padded or target_id in padded,
+                "method": method,
             }
         )
     return hops
+
+
+def fetch_direct_join_edges(table_ids: list[str]) -> list[dict[str, str]]:
+    """Every one-hop join between two of *table_ids*, declared or semantic.
+
+    One row per column pair, so two tables joined by more than one key (an
+    order's billing and shipping customer) come back as several rows. Only
+    semantic FKs marked ``use_in_join_paths`` count. Returns ``[]`` on failure.
+    """
+    ids = list(dict.fromkeys(table_ids))
+    if len(ids) < 2:
+        return []
+
+    def _edge_select(
+        kind: str,
+        edges: FromClause,
+        fk_col_id: ColumnElement[str],
+        owner_col_id: ColumnElement[str],
+    ) -> Select[Any]:
+        return (
+            select(
+                literal(kind).label("kind"),
+                _fk_table.c.id.label("source_table_id"),
+                _fk_table.c.name.label("source_table"),
+                _fk_column.c.name.label("source_column"),
+                _owner_table.c.id.label("target_table_id"),
+                _owner_table.c.name.label("target_table"),
+                _owner_column.c.name.label("target_column"),
+            )
+            .select_from(
+                edges.join(_fk_column, _fk_column.c.id == fk_col_id)
+                .join(_fk_table, _fk_table.c.id == _fk_column.c.table_id)
+                .join(_owner_column, _owner_column.c.id == owner_col_id)
+                .join(_owner_table, _owner_table.c.id == _owner_column.c.table_id)
+            )
+            .where(
+                _fk_table.c.id.in_(ids),
+                _owner_table.c.id.in_(ids),
+                _fk_table.c.id != _owner_table.c.id,
+            )
+        )
+
+    declared = _edge_select(
+        "declared",
+        s.column__foreign_key,
+        s.column__foreign_key.c.source_column_id,
+        s.column__foreign_key.c.target_column_id,
+    )
+    semantic = _edge_select(
+        "semantic",
+        s.column__semantic_fk.join(
+            s.column__has_attribute,
+            s.column__has_attribute.c.attribute_id
+            == s.column__semantic_fk.c.attribute_id,
+        ),
+        s.column__semantic_fk.c.column_id,
+        s.column__has_attribute.c.column_id,
+    ).where(s.column__semantic_fk.c.use_in_join_paths.is_(True))
+    statement = declared.union(semantic)
+    try:
+        rows = store().query_read(statement)
+    except Exception:
+        logger.warning("fetch_direct_join_edges: query failed", exc_info=True)
+        return []
+    # A key both declared and inferred is one join, not two.
+    edges: dict[tuple[str, str, str, str], dict[str, str]] = {}
+    for row in sorted(
+        (dict(row) for row in rows), key=lambda r: r["kind"] != "declared"
+    ):
+        pair = (
+            row["source_table_id"],
+            row["source_column"],
+            row["target_table_id"],
+            row["target_column"],
+        )
+        edges.setdefault(pair, row)
+    return sorted(
+        edges.values(),
+        key=lambda r: (r["source_table"], r["source_column"], r["target_column"]),
+    )
 
 
 def find_shared_hub_bridge(col_a_id: str, col_b_id: str) -> dict:
@@ -1880,7 +2132,7 @@ def find_table_bridge(
         excludes the two endpoint tables themselves.
       - ``hops``: join hop dicts in the same shape :func:`find_join_path`
         produces (``{source_schema, source_table, source_column,
-        target_schema, target_table, target_column}``), describing the
+        target_schema, target_table, target_column, method}``), describing the
         actual FK columns connecting table_a -> ... -> table_b. Without
         this, callers only learn a bridge table's *name*, not how to join
         it — earlier versions of this function returned table names alone
@@ -1908,7 +2160,7 @@ def find_table_bridge(
         if not hop_pairs:
             continue
 
-        col_ids = list(dict.fromkeys(cid for pair in hop_pairs for cid in pair))
+        col_ids = list(dict.fromkeys(cid for hop in hop_pairs for cid in hop[:2]))
         names, types, padded = _join_columns(col_ids)
         col_ctx = fetch_col_table_contexts(col_ids)
 
@@ -1917,7 +2169,7 @@ def find_table_bridge(
         bridge_ids = list(
             dict.fromkeys(
                 col_ctx.get(target_id, {}).get("table_id")
-                for _, target_id in hop_pairs[:-1]
+                for _, target_id, _ in hop_pairs[:-1]
             )
         )
         bridge_ids = [tid for tid in bridge_ids if tid]
@@ -1935,7 +2187,7 @@ def find_table_bridge(
             continue
 
         hops: list[dict] = []
-        for source_id, target_id in hop_pairs:
+        for source_id, target_id, method in hop_pairs:
             source_context = col_ctx.get(source_id, {})
             target_context = col_ctx.get(target_id, {})
             hops.append(
@@ -1949,6 +2201,7 @@ def find_table_bridge(
                     "target_column": names.get(target_id, ""),
                     "target_type": types.get(target_id, ""),
                     "trim": source_id in padded or target_id in padded,
+                    "method": method,
                 }
             )
         table_names = _name_tables(bridge_ids)

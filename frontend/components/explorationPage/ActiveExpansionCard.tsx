@@ -24,10 +24,10 @@ const TYPE_ICON: Record<ExpansionEntityKind, IconName> = {
 	column: IconName.Column,
 	term: IconName.Terms,
 	table: IconName.Table,
-	columnAttribute: IconName.Key,
+	columnAttribute: IconName.Attributes,
 	sqlAttribute: IconName.ChartLine,
 	sql: IconName.CodeBracket,
-	customAnalysis: IconName.ChartBar,
+	customAnalysis: IconName.Analyses,
 	connection: IconName.Connection,
 };
 
@@ -46,13 +46,13 @@ const TYPE_LABEL: Record<ExpansionEntityKind, string> = {
 const TYPE_ICON_COLOR: Record<ExpansionEntityKind, string> = {
 	schema: 'text-obj-schema',
 	column: 'text-obj-column',
-	term: 'text-action',
+	term: 'text-action-text',
 	table: 'text-obj-table',
 	columnAttribute: 'text-obj-visualization',
 	sqlAttribute: 'text-obj-metric',
 	sql: 'text-obj-project',
 	customAnalysis: 'text-obj-analysis',
-	connection: 'text-action',
+	connection: 'text-action-text',
 };
 
 // The graph id `ExplorationView.tsx` gives most expansion node kinds is
@@ -98,11 +98,11 @@ const PATH_NODE_ICON: Record<string, IconName> = {
 	term: IconName.Terms,
 	table: IconName.Table,
 	column: IconName.Column,
-	columnAttribute: IconName.Key,
+	columnAttribute: IconName.Attributes,
 };
 
 const PATH_NODE_ICON_COLOR: Record<string, string> = {
-	term: 'text-action',
+	term: 'text-action-text',
 	table: 'text-obj-table',
 	column: 'text-obj-column',
 	columnAttribute: 'text-obj-visualization',
@@ -124,12 +124,12 @@ const PathChain = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) => {
 							name={PATH_NODE_ICON[node.type] ?? IconName.Connection}
 							className={`h-6 w-6 shrink-0 ${PATH_NODE_ICON_COLOR[node.type] ?? 'text-secondary'}`}
 						/>
-						<Text as="p" text={node.name ?? node.id} variant={TextVariant.Label} />
+						<Text as="p" text={node.name ?? node.id} variant={TextVariant.Heading} />
 					</div>
 					{index < hops.length && (
 						<div className="ml-2 flex items-center gap-1.5 py-1 pl-[7px]">
-							<div className="h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
-							<span className="rounded bg-zinc-100 px-1.5 py-0.5 text-xs font-semibold text-secondary dark:bg-zinc-800">
+							<div className="h-4 w-px bg-divider" />
+							<span className="rounded bg-surface-header px-1.5 py-0.5 text-sm font-semibold text-secondary">
 								{hops[index].relationship}
 							</span>
 						</div>
@@ -148,11 +148,7 @@ const PathChain = ({ hops }: { hops: ExplorationLinkPathHopDto[] }) => {
  */
 const ConnectionDetails = ({ hops }: { hops: ExplorationLinkPathHopDto[] | null | undefined }) => {
 	if (hops == null) {
-		return (
-			<Text as="p" variant={TextVariant.Caption}>
-				Loading connection…
-			</Text>
-		);
+		return <p className="text-sm text-secondary">Loading connection…</p>;
 	}
 	if (hops.length === 0) {
 		return (
@@ -166,9 +162,7 @@ const ConnectionDetails = ({ hops }: { hops: ExplorationLinkPathHopDto[] | null 
 	}
 	return (
 		<div className="flex flex-col gap-1.5">
-			<Text as="p" variant={TextVariant.Caption}>
-				Details
-			</Text>
+			<p className="text-sm text-secondary">Details</p>
 			<PathChain hops={hops} />
 		</div>
 	);
@@ -199,9 +193,9 @@ type ActiveExpansionCardProps = {
  * button entirely since it doesn't name a single entity to view.
  */
 export const ActiveExpansionCard = ({ node, onClose, onView }: ActiveExpansionCardProps) => (
-	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-surface-default shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
-		<header className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-700">
-			<p className="text-xs font-semibold text-body">
+	<section className="absolute right-4 top-20 bottom-28 z-20 flex w-[380px] flex-col overflow-hidden rounded-lg border border-divider bg-surface-default shadow-xl">
+		<header className="flex shrink-0 items-center justify-between border-b border-divider px-4 py-2.5">
+			<p className="text-sm font-semibold text-body">
 				Showing info on this {TYPE_LABEL[node.kind]}
 			</p>
 			<Button
@@ -223,9 +217,7 @@ export const ActiveExpansionCard = ({ node, onClose, onView }: ActiveExpansionCa
 				/>
 				<div className="min-w-0 flex-1 space-y-1">
 					<Text as="h2" text={node.name} variant={TextVariant.Heading} />
-					<Text as="p" variant={TextVariant.Caption}>
-						{TYPE_LABEL[node.kind]}
-					</Text>
+					<p className="text-sm text-secondary">{TYPE_LABEL[node.kind]}</p>
 				</div>
 			</div>
 			{node.kind !== 'connection' && (
