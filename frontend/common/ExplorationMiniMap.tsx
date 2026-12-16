@@ -63,8 +63,10 @@ export const ExplorationMiniMap = ({
 			r: 10 + random() * 6,
 		};
 	});
+	// The surface of the Data page's clickable cards (`CARD_SURFACE`): the backdrop shadow at rest,
+	// the menu shadow on hover and focus, and a lighter stroke on hover in dark mode.
 	return (
-		<div className="group relative min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default cursor-pointer transition-shadow hover:shadow-menu has-[:focus-visible]:shadow-menu">
+		<div className="group relative min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default cursor-pointer shadow-backdrop transition-shadow hover:shadow-menu has-[:focus-visible]:shadow-menu dark:hover:border-secondary">
 			<div className="flex h-9 items-center justify-between gap-2 border-b border-divider py-0.5 pr-[7px] pl-3 transition-colors group-hover:bg-action-light-hover dark:group-hover:bg-action-selected">
 				<h2 className="text-sm font-semibold text-secondary transition-colors group-hover:text-action-fill dark:group-hover:text-action-fill-hover">
 					View in Exploration
