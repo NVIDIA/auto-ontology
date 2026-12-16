@@ -23,7 +23,10 @@ possible wrong version of it still returns one of the three valid strings.
 from __future__ import annotations
 
 import os
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
 
 import pytest
 
@@ -33,7 +36,7 @@ from sqlalchemy import select  # noqa: E402
 
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal import terms as t  # noqa: E402
-from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 from auto_ontology.semantic.constants import SEMANTIC_SOURCE  # noqa: E402
 
 
@@ -372,7 +375,43 @@ def test_update_returns_the_old_name(world) -> None:
     term = world.term("Order", represents=("orders",))
 
     result = t.update_term(term, name=f"{world.prefix}-Purchase")
+    assert result["old_name"] == f"{world.prefix}-Order"
     assert result["name"] == f"{world.prefix}-Purchase"
+
+
+@pytest.mark.parametrize("rename_again", [False, True], ids=["description", "rename"])
+def test_edit_waiting_on_rename_sees_the_new_name(world, rename_again: bool) -> None:
+    """A queued edit must report the name left by the preceding writer."""
+    term = world.term("Order")
+    renamed = f"{world.prefix}-Purchase"
+    next_name = f"{world.prefix}-Sale" if rename_again else None
+    waiting: Queue[int] = Queue()
+
+    def edit_term() -> tuple[str, str]:
+        # A separate thread gets its own transaction and connection.
+        with write_transaction():
+            waiting.put(store().query_read("SELECT pg_backend_pid() AS pid")[0]["pid"])
+            row = t.update_term(
+                term, name=next_name, description="A completed purchase"
+            )
+            assert row is not None
+            return row["old_name"], row["name"]
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with write_transaction():
+            t.update_term(term, name=renamed)
+            edit = pool.submit(edit_term)
+            pid = waiting.get(timeout=10)
+            # Commit only after PostgreSQL confirms the second writer is waiting.
+            deadline = time.monotonic() + 10
+            while not store().query_read(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid)) AS blocked",
+                {"pid": pid},
+            )[0]["blocked"]:
+                assert not edit.done(), "second edit did not wait for the rename"
+                assert time.monotonic() < deadline, "second edit never blocked"
+                time.sleep(0.01)
+        assert edit.result(timeout=10) == (renamed, next_name or renamed)
 
 
 def test_a_rename_rewrites_term_name_on_every_attribute(world) -> None:
