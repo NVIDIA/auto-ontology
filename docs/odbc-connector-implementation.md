@@ -195,8 +195,9 @@ qualifiers), add one connection per catalog.
   unscoped when the driver has a catalog: unscoped calls may span catalogs, and rows
   from two catalogs with the same `schema.table` would merge.
 - A `catalog=` given in the URL takes the driver's own spelling from its catalog list
-  (`_listed_spelling`): the name is matched ignoring case, but quoted names are
-  case-sensitive on most engines. If the driver refuses to switch to it and does not
+  (`_listed_spelling`): an exact match wins, then a single match ignoring case, since
+  quoted names are case-sensitive on most engines; a name matching several catalogs
+  that differ only by case is refused. If the driver refuses to switch to it and does not
   allow catalog names in DML, the connection is refused: bare names would resolve in the
   bound catalog while the metadata came from the requested one.
 - Every catalog call is scoped to the covered catalog (`_catalog_args`), because an

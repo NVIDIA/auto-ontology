@@ -1908,3 +1908,20 @@ def test_the_unescaped_retry_runs_when_no_row_is_the_covered_catalogs(
     monkeypatch.setattr(FakeCursor, "_catalog", literal)
     db = ODBCDatabase(URL)
     assert list(db.get_tables().table_name) == ["In_Demo_1"]
+
+
+def test_an_exact_catalog_name_wins_over_a_case_insensitive_one(
+    fake: SimpleNamespace,
+) -> None:
+    fake.conn.catalogs = ["Demo", "demo"]  # a case-sensitive engine
+    db = ODBCDatabase(f"{URL}&catalog=demo")
+    assert db._catalog == "demo"
+
+
+def test_a_catalog_matching_several_by_case_only_is_refused(
+    fake: SimpleNamespace,
+) -> None:
+    fake.conn.catalogs = ["Demo", "DEMO"]
+    with pytest.raises(ValueError, match="differ only by case"):
+        ODBCDatabase(f"{URL}&catalog=demo")
+    assert fake.conn.closed

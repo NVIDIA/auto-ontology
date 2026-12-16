@@ -851,13 +851,24 @@ class ODBCDatabase(SQLDatabase):
 
         The name is matched against the list ignoring case, but quoted in SQL as
         given, and quoted names are case-sensitive on most engines: ``demo``
-        must become the listed ``Demo``. Unlisted names are kept as typed;
+        must become the listed ``Demo``. An exact match wins: a driver may list
+        catalogs that differ only by case, and ``demo`` must not land on ``Demo``
+        when ``demo`` exists. Several matches and no exact one are refused
+        (ValueError) rather than guessed. Unlisted names are kept as typed;
         :meth:`get_schemas` reports a catalog that does not exist.
         """
-        for listed in self._catalog_names():
-            if listed.casefold() == catalog.casefold():
-                return listed
-        return catalog
+        listed = list(dict.fromkeys(self._catalog_names()))
+        if catalog in listed:
+            return catalog
+        matches = [name for name in listed if name.casefold() == catalog.casefold()]
+        if len(matches) > 1:
+            raise ValueError(
+                f"ODBC catalog {catalog!r} matches several catalogs that differ only "
+                "by case ("
+                + ", ".join(sorted(matches))
+                + "). Give its exact spelling in catalog="
+            )
+        return matches[0] if matches else catalog
 
     def _default_catalog(self) -> str:
         """The catalog to cover when ``catalog=`` is not given.
