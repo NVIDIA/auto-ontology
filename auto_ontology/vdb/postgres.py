@@ -35,6 +35,7 @@ _LABEL_METADATA_COLUMN = "label"
 _PROMOTED_METADATA_LENGTH = 100
 #: ``PGVectorStore``'s default, which ``_get_store`` does not override.
 _CONTENT_COLUMN = "content"
+_MAX_VECTOR_SIZE = 16000  # pgvector limit for vector and halfvec columns
 
 #: Namespace for row ids derived from a record's own ``id``. Fixed, so the same
 #: record maps to the same row on every run.
@@ -348,7 +349,30 @@ class PostgresVDB:
 
         self._engine: Optional[PGEngine] = None
         self._store: Optional[PGVectorStore] = None
-        self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
+        self._dimension_setting = (
+            "vector_size" if "vector_size" in kwargs else "EMBEDDING_DIMENSIONS"
+        )
+        self._configured_vector_size = kwargs.get(
+            "vector_size", os.environ.get("EMBEDDING_DIMENSIONS", "2048")
+        )
+        self._vector_size: int | None = None
+
+    @property
+    def vector_size(self) -> int:
+        """The validated embedding dimension, resolved only by vector operations."""
+        if self._vector_size is None:
+            error = (
+                f"{self._dimension_setting} must be an integer between "
+                f"1 and {_MAX_VECTOR_SIZE}"
+            )
+            try:
+                vector_size = int(str(self._configured_vector_size))
+            except ValueError as exc:
+                raise ValueError(error) from exc
+            if not 1 <= vector_size <= _MAX_VECTOR_SIZE:
+                raise ValueError(error)
+            self._vector_size = vector_size
+        return self._vector_size
 
     # ------------------------------------------------------------------
     # Engine / store lifecycle
@@ -392,6 +416,43 @@ class PostgresVDB:
                 )
                 return cur.fetchone() is not None
 
+    def validate_collection_dimensions(self) -> bool:
+        """Check the fixed pgvector column size; return false for a missing collection."""
+        vector_size = self.vector_size
+        # pgvector stores the declared dimension directly in atttypmod.
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT t.typname, a.atttypmod
+                    FROM pg_catalog.pg_class AS c
+                    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+                    LEFT JOIN pg_catalog.pg_attribute AS a
+                        ON a.attrelid = c.oid AND a.attname = 'embedding'
+                        AND a.attnum > 0 AND NOT a.attisdropped
+                    LEFT JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
+                    WHERE n.nspname = %s AND c.relname = %s
+                    """,
+                    (self.schema_name, self.collection_name),
+                )
+                column = cur.fetchone()
+        if column is None:
+            return False
+
+        column_type, stored_size = column
+        collection = f"{self.schema_name}.{self.collection_name}"
+        if column_type not in ("vector", "halfvec") or stored_size < 1:
+            raise ValueError(
+                f"Collection {collection} has no fixed-size pgvector embedding column"
+            )
+        if stored_size != vector_size:
+            raise ValueError(
+                f"Embedding dimensions for {collection} differ: stored {stored_size}, "
+                f"configured {self.vector_size}. Use the matching embedding model and "
+                "EMBEDDING_DIMENSIONS, or provision a new collection."
+            )
+        return True
+
     def _ensure_schema(self) -> None:
         """Create the target schema if it doesn't exist.
 
@@ -410,21 +471,21 @@ class PostgresVDB:
                 )
             conn.commit()
 
-    def _get_store(self) -> Optional[PGVectorStore]:
-        """Return the vector store, creating the table on first write.
-
-        If the table doesn't exist and ``vector_size`` is not provided (e.g.
-        on read paths), returns ``None`` so callers can short-circuit.
-        """
+    def _get_store(self, *, create_if_missing: bool = True) -> PGVectorStore | None:
+        """Open a matching vector store, creating it at the configured size if needed."""
         if self._store is not None:
             return self._store
 
+        vector_size = self.vector_size
+        exists = self.validate_collection_dimensions()
+        if not exists and not create_if_missing:
+            return None
         engine = self._get_engine()
-        if not self._table_exists():
+        if not exists:
             self._ensure_schema()
             engine.init_vectorstore_table(
                 table_name=self.collection_name,
-                vector_size=self.vector_size,
+                vector_size=vector_size,
                 schema_name=self.schema_name,
                 metadata_columns=[
                     Column(
@@ -522,6 +583,7 @@ class PostgresVDB:
         batch_size: int = 500,
         *,
         upsert: bool = False,
+        reset_conversation: tuple[str, str] | None = None,
         **kwargs: Any,
     ) -> int:
         """Bulk-write records via COPY, returning the number of rows written.
@@ -542,17 +604,34 @@ class PostgresVDB:
         All COPY chunks in one call share one transaction and commit together.
         A failure rolls back every row written by this call. Callers that need
         partial progress must split their input into separate calls.
+
+        A *reset_conversation* ``(database_name, conversation_id)`` clears that
+        conversation's rows in the same transaction as the write. The collection's
+        dimension is checked against the configuration before anything is
+        touched, and a vector the column rejects (wrong size) aborts the
+        transaction, so a batch that cannot be stored never costs the rows it
+        was to replace.
         """
         if batch_size < 1:
             raise ValueError("batch_size must be a positive integer")
 
         rows, skipped, missing_ids = _build_copy_rows(records, upsert=upsert)
+        store = None
 
         if not rows:
             logger.info(
                 "PostgresVDB.write_to_index: no rows to insert (skipped %d)", skipped
             )
-            return 0
+            if reset_conversation is None:
+                return 0
+            # A reset batch can legitimately have no embeddings after filtering.
+            # Validate an existing collection without creating an empty one, then
+            # run the delete through the same transaction path as a populated batch.
+            if not self._table_exists():
+                return 0
+            store = self._get_store(create_if_missing=False)
+            if store is None:
+                return 0
 
         if upsert:
             rows, duplicate_count = _dedupe_copy_rows(rows)
@@ -570,7 +649,9 @@ class PostgresVDB:
                 )
 
         # Ensure the collection exists (and its index is attempted) first.
-        if self._get_store() is None:
+        if store is None:
+            store = self._get_store()
+        if store is None:
             raise RuntimeError(
                 "PostgresVDB.write_to_index requires vector_size to create "
                 "the collection"
@@ -578,9 +659,9 @@ class PostgresVDB:
 
         started = time.perf_counter()
         if upsert:
-            self._upsert_copy(rows, batch_size)
+            self._upsert_copy(rows, batch_size, reset_conversation)
         else:
-            self._direct_copy(rows, batch_size)
+            self._direct_copy(rows, batch_size, reset_conversation)
 
         elapsed = time.perf_counter() - started
         rate = len(rows) / elapsed if elapsed > 0 else float("inf")
@@ -597,7 +678,31 @@ class PostgresVDB:
         )
         return len(rows)
 
-    def _direct_copy(self, rows: list[_CopyRow], batch_size: int) -> None:
+    def _delete_conversation_rows(
+        self, cur: Any, database_name: str, conversation_id: str
+    ) -> int:
+        """Delete one transcript's rows on *cur*, inside the caller's transaction."""
+        cur.execute(
+            sql.SQL(
+                """
+                DELETE FROM {table}
+                WHERE {database} = %s
+                  AND langchain_metadata ->> 'conversation_id' = %s
+                """
+            ).format(
+                table=sql.Identifier(self.schema_name, self.collection_name),
+                database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+            ),
+            (database_name, conversation_id),
+        )
+        return cur.rowcount
+
+    def _direct_copy(
+        self,
+        rows: list[_CopyRow],
+        batch_size: int,
+        reset_conversation: tuple[str, str] | None = None,
+    ) -> None:
         """COPY rows straight into the target table."""
         target = sql.Identifier(self.schema_name, self.collection_name)
         with psycopg.connect(
@@ -607,10 +712,17 @@ class PostgresVDB:
             ),
         ) as conn:
             with conn.cursor() as cur:
+                if reset_conversation is not None:
+                    self._delete_conversation_rows(cur, *reset_conversation)
                 _copy_rows(cur, target, rows, batch_size)
             conn.commit()
 
-    def _upsert_copy(self, rows: list[_CopyRow], batch_size: int) -> None:
+    def _upsert_copy(
+        self,
+        rows: list[_CopyRow],
+        batch_size: int,
+        reset_conversation: tuple[str, str] | None = None,
+    ) -> None:
         """COPY rows to a temporary table, then upsert them into the target."""
         target = sql.Identifier(self.schema_name, self.collection_name)
         stage = sql.Identifier(f"_vdb_stage_{uuid.uuid4().hex}")
@@ -623,6 +735,8 @@ class PostgresVDB:
             with conn.cursor() as cur:
                 cur.execute(_CREATE_STAGE_SQL.format(stage, target))
                 _copy_rows(cur, stage, rows, batch_size)
+                if reset_conversation is not None:
+                    self._delete_conversation_rows(cur, *reset_conversation)
                 cur.execute(
                     _UPSERT_SQL.format(
                         target, _COPY_COLUMNS, _COPY_SELECT_COLUMNS, stage
@@ -634,10 +748,11 @@ class PostgresVDB:
         """Delete all rows whose ``database_name`` column matches ``database_name``.
 
         Returns the list of deleted row IDs (empty if the table doesn't exist
-        or no rows match).
+        or no rows match). Plain SQL rather than the vector store: erasing rows
+        needs no embedding model, so an invalid or mismatched
+        ``EMBEDDING_DIMENSIONS`` must not block it.
         """
-        store = self._get_store()
-        if store is None:
+        if not self._table_exists():
             logger.info(
                 "PostgresVDB.delete_by_database: collection %s not found, "
                 "nothing to delete",
@@ -645,20 +760,20 @@ class PostgresVDB:
             )
             return []
 
-        filter: dict[str, Any] = {
-            _DATABASE_METADATA_COLUMN: database_name,
-        }
-
-        existing = store.get(
-            where=filter,
-            include=[],
-        )
-        ids = list(existing.get("ids", []) or [])
-        if not ids:
-            return []
-
-        store.delete(filter=filter)
-        return ids
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                # Identifiers are internal config, composed as in delete_by_id.
+                cur.execute(
+                    sql.SQL(
+                        "DELETE FROM {table} WHERE {database} = %s "
+                        "RETURNING langchain_id::text"
+                    ).format(
+                        table=sql.Identifier(self.schema_name, self.collection_name),
+                        database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                    ),
+                    (database_name,),
+                )
+                return [row[0] for row in cur.fetchall()]
 
     def delete_all(self) -> int:
         """Delete every row in the collection.
@@ -751,7 +866,7 @@ class PostgresVDB:
         is what :meth:`delete_superseded` removes. Empty when the collection table
         does not exist yet.
         """
-        if not self._table_exists():
+        if not self.validate_collection_dimensions():
             return {}
 
         with psycopg.connect(self.connection_string) as conn:
@@ -874,20 +989,9 @@ class PostgresVDB:
             return 0
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    sql.SQL(
-                        """
-                        DELETE FROM {table}
-                        WHERE {database} = %s
-                          AND langchain_metadata ->> 'conversation_id' = %s
-                        """
-                    ).format(
-                        table=sql.Identifier(self.schema_name, self.collection_name),
-                        database=sql.Identifier(_DATABASE_METADATA_COLUMN),
-                    ),
-                    (database_name, conversation_id),
+                deleted = self._delete_conversation_rows(
+                    cur, database_name, conversation_id
                 )
-                deleted = cur.rowcount
         logger.info(
             "PostgresVDB.delete_by_conversation: deleted %d rows from %s for %s/%s",
             deleted,
@@ -989,6 +1093,14 @@ class PostgresVDB:
         """Create the collection if needed, then write records to it."""
         self.create_index()
         return self.write_to_index(records, upsert=upsert)
+
+    def replace_conversation(
+        self, records: list, *, database_name: str, conversation_id: str
+    ) -> int:
+        """Check a conversation's first replacement batch before clearing its rows."""
+        return self.write_to_index(
+            records, upsert=True, reset_conversation=(database_name, conversation_id)
+        )
 
     #: Seconds to wait for the pool to dispose before giving up on it.
     #:

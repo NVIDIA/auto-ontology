@@ -44,6 +44,7 @@ from sqlalchemy import select  # noqa: E402
 from auto_ontology.dal import reset as r  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
+from auto_ontology.vdb import get_semantic_vdb  # noqa: E402
 
 
 class _Rollback(Exception):
@@ -372,6 +373,24 @@ def test_the_semantic_reset_leaves_the_catalog_standing(world) -> None:
     assert _exists(s.catalog_database, shop.id)
     assert _exists(s.catalog_table, shop.table)
     assert _exists(s.catalog_column, shop.column)
+
+
+def test_an_invalid_embedding_setting_does_not_block_a_scoped_reset(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Erasing vectors needs no embedding model, so the setting is not consulted.
+
+    Scoped only: the unscoped form would empty the real semantic collection.
+    """
+    _, make = world
+    shop = make("shop")
+    term = shop.term("Order")
+    monkeypatch.setattr(r, "get_semantic_vdb", get_semantic_vdb)
+    monkeypatch.setenv("EMBEDDING_DIMENSIONS", "")
+
+    r.delete_semantic_layer(shop.name)
+
+    assert not _exists(s.term, term)
 
 
 def test_delete_all_data_removes_the_semantic_rows_too(world) -> None:

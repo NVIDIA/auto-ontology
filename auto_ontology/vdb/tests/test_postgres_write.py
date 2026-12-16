@@ -55,10 +55,14 @@ def copy_target(
     copied: list[tuple[Any, ...]] = []
     monkeypatch.setattr(vdb, "_get_store", lambda: object())
     monkeypatch.setattr(
-        vdb, "_direct_copy", lambda rows, batch_size: copied.extend(rows)
+        vdb,
+        "_direct_copy",
+        lambda rows, batch_size, reset_conversation=None: copied.extend(rows),
     )
     monkeypatch.setattr(
-        vdb, "_upsert_copy", lambda rows, batch_size: copied.extend(rows)
+        vdb,
+        "_upsert_copy",
+        lambda rows, batch_size, reset_conversation=None: copied.extend(rows),
     )
     return vdb, copied
 
@@ -131,6 +135,37 @@ def test_empty_input_returns_zero_without_touching_database(
     monkeypatch.setattr(vdb, "_upsert_copy", _unexpected)
 
     assert vdb.write_to_index([], upsert=upsert) == 0
+
+
+@pytest.mark.parametrize("upsert", [False, True])
+def test_all_skipped_replacement_batch_still_resets_conversation(
+    monkeypatch: pytest.MonkeyPatch,
+    upsert: bool,
+) -> None:
+    vdb = PostgresVDB(connection_string="postgresql://unused")
+    monkeypatch.setattr(vdb, "_table_exists", lambda: True)
+    get_store = MagicMock(return_value=object())
+    monkeypatch.setattr(vdb, "_get_store", get_store)
+    direct_copy = MagicMock()
+    upsert_copy = MagicMock()
+    monkeypatch.setattr(vdb, "_direct_copy", direct_copy)
+    monkeypatch.setattr(vdb, "_upsert_copy", upsert_copy)
+    reset_conversation = ("database", "conversation")
+
+    written = vdb.write_to_index(
+        [_record("skipped", embedding=None)],
+        upsert=upsert,
+        reset_conversation=reset_conversation,
+    )
+
+    assert written == 0
+    get_store.assert_called_once_with(create_if_missing=False)
+    if upsert:
+        upsert_copy.assert_called_once_with([], 500, reset_conversation)
+        direct_copy.assert_not_called()
+    else:
+        direct_copy.assert_called_once_with([], 500, reset_conversation)
+        upsert_copy.assert_not_called()
 
 
 @pytest.mark.parametrize("batch_size", [0, -1])
