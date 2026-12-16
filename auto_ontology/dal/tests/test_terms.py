@@ -22,9 +22,9 @@ possible wrong version of it still returns one of the three valid strings.
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -219,7 +219,7 @@ def test_the_list_its_total_and_the_scope_check_agree(world) -> None:
 
 
 def test_term_page_and_total_share_a_snapshot_during_a_rename(
-    world, monkeypatch
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from auto_ontology.server.terms.service import list_terms_page
 
@@ -232,7 +232,7 @@ def test_term_page_and_total_share_a_snapshot_during_a_rename(
     def fetch_then_rename(**kwargs):
         rows = fetch(**kwargs)
         # Commit on a separate connection after the page read, before COUNT.
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             pool.submit(t.update_term, term_id, name=renamed).result(timeout=10)
         return rows
 
