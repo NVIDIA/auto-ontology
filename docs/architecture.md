@@ -151,8 +151,8 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 
 | Step | Kind | Default | Controlled by |
 | --- | --- | --- | --- |
-| Sample up to 1,000 rows; mark a column unique when at least 95% of its sampled values are distinct (`distinct_ratio`); keep the lowest distinct values of suspected key columns | SQL | On | Needs a live connection. The sample runs when any of `data_profiling_enabled` (uniqueness and `distinct_ratio`), `columns_sample_values_enabled` (sample values) or `date_time_format_detection_enabled` is on; each saves only its own part |
-| Distinct values of low-cardinality columns | SQL | On | `distinct_value_probing_enabled` flag (**Settings → Management**); also needs `columns_sample_values_enabled` |
+| Sample up to 1,000 rows; mark a column unique when at least 95% of its sampled values are distinct (`distinct_ratio`); keep the lowest 20 distinct values of suspected FK/PK columns (`SELECT DISTINCT ... ORDER BY ... LIMIT 20`, which sorts the whole column when unindexed) | SQL | On | Needs a live connection. The row sample runs when any of `data_profiling_enabled` (uniqueness and `distinct_ratio`), `columns_sample_values_enabled` (sample values) or `date_time_format_detection_enabled` is on; each saves only its own part. The ascending key probe is gated by `semantic_fk_validation_enabled` |
+| Distinct values of low-cardinality text columns (`SELECT DISTINCT ... LIMIT 26`): runs only on non-unique text columns with fewer than 5 distinct values in the 1,000-row sample, so genuinely low-cardinality columns rarely hit 26 values early and read the whole column to the end | SQL | On | `distinct_value_probing_enabled` flag (**Settings → Management**); also needs `columns_sample_values_enabled` |
 | Find columns that hold no value: a column that is NULL in every sampled row is counted over the whole table, one `COUNT` statement per 500 columns. A column with no value is stored with an empty `sample_values` list, and text-to-SQL says so when it shows the column | SQL | On | Same flags as the distinct values step: `distinct_value_probing_enabled` and `columns_sample_values_enabled` |
 | Infer date formats from samples | Rules (`semantic/date_format.py`) | On | `date_time_format_detection_enabled` flag |
 | Find foreign key candidates; mark junction tables | LLM, merged with declared keys (`semantic/fk_suggester.py`) | On; a table is marked as a junction only when the `junction_tables_enabled` flag is on (on by default; env `JUNCTION_TABLES_ENABLED`) | — |
@@ -168,7 +168,7 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 | Step | Kind | Default | Code |
 | --- | --- | --- | --- |
 | Group tables that are copies of one schema told apart by a name prefix (`OLD_ROOMS`, `NEW_ROOMS`) into term families, so later stages can tell the copies apart | Rules (+ `EMBED` to re-index changed attributes) | On | `semantic/term_families.py` (`resolve_term_families`) |
-| Link each foreign key column to the term attribute it references: declared key first; otherwise embedding search and an LLM pick, confirmed by comparing the two columns' distinct values, then a shortlist of keys whose values hold the column's. An inferred link is stored only if joining the two columns returns a row (retried with both sides cast to text), and never points into another family's copy of a table | `EMBED` + LLM + SQL | On; the value and join checks run only when the `semantic_fk_validation_enabled` flag is on (on by default; env `SEMANTIC_FK_VALIDATION_ENABLED`) | `semantic/semantic_fk.py` (`resolve_semantic_fks`) |
+| Link each foreign key column to the term attribute it references: declared key first; otherwise embedding search and an LLM pick, confirmed by comparing the two columns' stored lowest values and, when needed, a whole-column containment count (`IN (SELECT key FROM target)` over both full columns, retried once over at most 1,000 distinct FK values on timeout for the LLM's pick) plus a shortlist of keys whose values hold the column's. An inferred link is stored only if joining the two columns (`JOIN ... LIMIT 1`) returns a row (retried with both sides cast to text), passes the coincidence guard (which checks integer `MIN`/`MAX` range and target key count when column/table names share no word), and never points into another family's copy of a table | `EMBED` + LLM + SQL | On; the value, containment, range, and join checks run only when the `semantic_fk_validation_enabled` flag is on (on by default; env `SEMANTIC_FK_VALIDATION_ENABLED`) | `semantic/semantic_fk.py` (`resolve_semantic_fks`) |
 | Choose one default join per group of alternative links | LLM, deterministic fallback | On | `select_semantic_fk_join_defaults` |
 | Attach foreign key columns no link was found for to their table's term, or to a new term for a junction table | LLM + `EMBED` | On | `semantic/unmatched_fks.py` (`attach_unmatched_fk_columns`) |
 | Suggest SQL attributes from up to 10 expressions per term in query history. Usage ranking isn't active yet, so these are the first 10 found, not the most used | Parse (rules) + LLM | On | `sql_attributes_from_history_enabled` flag; `semantic/sql_attribute_suggester.py` |
@@ -177,6 +177,65 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 | Replay tagging rules over the catalog and ontology | Rules | On when rules exist | `ingestion_service/semantic_scheduler.py` |
 
 `RERANK` is used only in the bridge-table step. Answering doesn't call it.
+
+### Compilation query limits and large source databases
+
+A `LIMIT` clause bounds the rows a query returns, not the rows the warehouse
+reads. Four compilation steps can scan a whole column or table when candidate
+columns are unindexed:
+
+- **Low-cardinality distinct-value probe** (`_distinct_values_if_low_cardinality`,
+  per-table pass): runs `SELECT DISTINCT <col> ... LIMIT 26` only on non-unique
+  text columns with fewer than 5 distinct values in the 1,000-row sample, so it
+  rarely hits 26 values early and reads the column to the end.
+- **Empty-column count** (`_count_empty_columns`, per-table pass): runs
+  `SELECT COUNT(*), COUNT(<col>), ...` over the whole table (one statement per
+  500 columns that were NULL in every sampled row).
+- **Suspected key probe** (`probe_ascending_distinct_values`, per-table pass):
+  runs `SELECT DISTINCT <col> ... ORDER BY <col> LIMIT 20`, which sorts the
+  whole column when no index covers it.
+- **Semantic FK containment count** (`_containment_sql`, cross-table pass):
+  reads the whole FK column and the whole target key column with
+  `IN (SELECT key FROM target)`. On timeout or connection failure for the LLM's
+  pick, it retries once over at most 1,000 distinct FK values
+  (`_CAPPED_FK_VALUES`). The coincidence guard can also scan integer `MIN`/`MAX`
+  bounds and in-range key counts when names share no word.
+
+These queries are bounded by hard-coded limits in `auto_ontology/semantic/`:
+
+- **Per-query timeout (120 s):** each profiling and semantic-FK query is
+  cancelled after `_PROFILING_QUERY_TIMEOUT_SECONDS = 120` on connectors that
+  support a statement timeout (`supports_statement_timeout = True`). The
+  **Settings → Management** "SQL query timeout" (30 s default,
+  `sql_query_timeout_seconds`) applies only to text-to-SQL answering queries,
+  not compilation.
+- **Per-database sampling circuit breaker (3 consecutive failures):**
+  `_SamplingCircuitBreaker` (keyed by database name, reset at the start of each
+  compilation run) tracks consecutive timeouts and connection failures
+  (`_MAX_CONSECUTIVE_SAMPLE_FAILURES = 3`):
+  - After 3 consecutive failures on row sampling, distinct-value probes, or key
+    probes, those profiling queries (and empty-column counts) stop for the rest
+    of that database's run.
+  - Empty-column `COUNT` statements keep a separate 3-failure streak: 3
+    consecutive count failures stop further empty-column counting for that
+    database without disabling row sampling or key probes.
+  - Cross-table semantic-FK queries (containment counts, range checks, and join
+    probes) do **not** feed the sampling breaker, so each query can cost up to
+    the 120 s timeout — and a containment count eligible for the 1,000-value
+    capped retry (the LLM's pick) can cost it twice.
+
+Before compiling a large or unindexed warehouse, operators can narrow or turn
+off these scans with:
+
+- `distinct_value_probing_enabled` (**Settings → Management**): disables both
+  the low-cardinality `DISTINCT` probe and the full-table empty-column `COUNT`.
+- `semantic_fk_validation_enabled` (**Settings → Management** or
+  `SEMANTIC_FK_VALIDATION_ENABLED=false`): disables key probes, containment
+  counts, range checks, and join probes (inferred FKs are accepted on name and
+  description alone).
+- `table_allow_regex` and `table_deny_regex` on the connection
+  (**Settings → Connections**): restrict which tables enter the catalog before
+  compilation runs.
 
 ### Output and certification
 
@@ -372,7 +431,7 @@ user to clarify.
 | Where | Setting | Affects |
 | --- | --- | --- |
 | **Settings → Connections** or `CONNECTION_STRINGS` | Source databases and connection tests | Ingest, answering |
-| **Settings → Management** | Every feature flag (catalog ingest, PII detection, semantic layer stages, Semantic Compilation, agent features), Reset Semantic Layer, SQL query timeout | Ingest, generate, answering |
+| **Settings → Management** | Every feature flag (catalog ingest, PII detection, semantic layer stages, Semantic Compilation, agent features), Reset Semantic Layer, SQL query timeout (30 s default, text-to-SQL answering only; compilation queries use a hard-coded 120 s cap) | Ingest, generate, answering |
 | **Settings → Tags**, **Rules** | Tagging rules replayed after each pass | Catalog and ontology labels |
 | **Settings → Semantic Input** | Glossary definitions and custom prompts | Answering |
 | **Settings → Import / Export** | Ossie YAML import and export, Regenerate Embeddings | Ontology |
