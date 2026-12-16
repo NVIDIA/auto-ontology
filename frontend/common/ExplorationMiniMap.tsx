@@ -11,6 +11,11 @@ const HEIGHT = 172;
 const CENTER = { x: WIDTH / 2, y: HEIGHT / 2 };
 /** The most neighbours drawn: a busy Term fills the frame, as it does in Exploration. */
 const MAX_NEIGHBOURS = 12;
+/** Lines drawn: one per connection, however many have no node in view. */
+const MAX_CONNECTIONS = 60;
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+/** How far past the centre an unseen node sits, beyond the frame's corner. */
+const OFF_FRAME = 200;
 const MAX_LABEL = 14;
 
 const label = (name: string) =>
@@ -44,13 +49,15 @@ export const ExplorationMiniMap = ({
 }) => {
 	const href = `/exploration?semanticId=${encodeURIComponent(termId)}`;
 	const random = seeded(termId);
-	const neighbours = related.slice(0, MAX_NEIGHBOURS).map((term, index, all) => {
-		// Spread round the Term at uneven distances and sizes, the nearer ones larger; some
-		// land past the frame's edge, which crops them, as the zoomed-in graph does.
-		const angle = (index / all.length) * 2 * Math.PI + random() * 0.6;
-		const distance = 42 + random() * 60;
+	// Every connection gets a line. The first few also get a node, near the Term; the rest sit
+	// past the frame, so only their line shows, running out of view as in the zoomed-in graph.
+	const connections = related.slice(0, MAX_CONNECTIONS).map((term, index) => {
+		const angle = index * GOLDEN_ANGLE + random() * 0.3;
+		const shown = index < MAX_NEIGHBOURS;
+		const distance = shown ? 42 + random() * 60 : OFF_FRAME;
 		return {
 			...term,
+			shown,
 			x: CENTER.x + Math.cos(angle) * distance * 1.3,
 			y: CENTER.y + Math.sin(angle) * distance,
 			r: 10 + random() * 6,
@@ -74,7 +81,7 @@ export const ExplorationMiniMap = ({
 				className="block h-[172px] overflow-hidden bg-surface-system"
 			>
 				<svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="h-full w-full" aria-hidden>
-					{neighbours.map((node) => (
+					{connections.map((node) => (
 						<line
 							key={`edge-${node.id}`}
 							x1={CENTER.x}
@@ -85,9 +92,17 @@ export const ExplorationMiniMap = ({
 							strokeWidth={2.5}
 						/>
 					))}
-					{neighbours.map((node) => (
-						<TermNode key={node.id} x={node.x} y={node.y} r={node.r} name={node.name} />
-					))}
+					{connections
+						.filter((node) => node.shown)
+						.map((node) => (
+							<TermNode
+								key={node.id}
+								x={node.x}
+								y={node.y}
+								r={node.r}
+								name={node.name}
+							/>
+						))}
 					<TermNode x={CENTER.x} y={CENTER.y} r={22} name={termName} active />
 				</svg>
 			</Link>
