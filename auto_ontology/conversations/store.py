@@ -17,29 +17,65 @@ scopes are both ``notes`` -- so a read across memories names each transcript
 :func:`transcript_id` style, ``<memory>/<conversation_id>`` with the memory's
 name escaped, and takes spans in the same form. Everything keyed by ``(conversation_id, turn_index)`` then
 stays unique without learning about memories at all.
+
+**Every read is one owner's.** A transcript belongs to whoever its upload row
+names in ``uploaded_by`` -- the admin who uploaded the file, or the user whose
+app chat it is -- and a read returns only *owner*'s transcripts. ``None`` owns
+nothing, so a read for no one returns nothing rather than everyone's memory;
+:data:`EVERYONE` is for the code that writes memory and reads it back, never
+for a question being answered.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Final
 
-from sqlalchemy import ColumnElement, Select, and_, false, func, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    Table,
+    and_,
+    exists,
+    false,
+    func,
+    or_,
+    select,
+    true,
+)
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
 
 __all__ = [
+    "EVERYONE",
     "MEMORY_SEPARATOR",
+    "Owner",
     "fetch_turns",
     "in_memory",
     "matches_transcript",
+    "owned_by",
+    "owned_transcripts",
     "split_transcript_id",
     "transcript_column",
     "transcript_id",
     "turn_anchors",
     "turn_count",
 ]
+
+
+class _Everyone:
+    def __repr__(self) -> str:
+        return "EVERYONE"
+
+
+#: Reads every owner's transcripts: for a graph build reading back the
+#: transcript it is building, never for a question being answered.
+EVERYONE: Final = _Everyone()
+
+#: Whose transcripts a read returns: a user id, :data:`EVERYONE`, or ``None``
+#: for no one's.
+Owner = str | _Everyone | None
 
 #: Between a memory's name and a transcript id, in a read across memories.
 MEMORY_SEPARATOR = "/"
@@ -106,15 +142,67 @@ def in_memory(query: Select[Any], database_name: str | None) -> Select[Any]:
     return query.where(s.catalog_database.c.name == database_name)
 
 
-def _joined(database_name: str | None, *columns: Any) -> Select[Any]:
-    """*columns* over the turns of one memory, or of every memory."""
+def owned_by(owner: Owner, table: Table) -> ColumnElement[bool]:
+    """Whether a row of *table* is in one of *owner*'s transcripts.
+
+    *table* is any table keyed by ``database_id`` and ``conversation_id``. A
+    transcript with no upload row, such as one ingested outside the app, is
+    no one's.
+    """
+    if isinstance(owner, _Everyone):
+        return true()
+    if not owner:
+        return false()
+    upload = s.conversation_upload
+    return exists(
+        select(upload.c.id).where(
+            upload.c.database_id == table.c.database_id,
+            upload.c.conversation_id == table.c.conversation_id,
+            upload.c.uploaded_by == owner,
+        )
+    )
+
+
+def owned_transcripts(
+    owner: Owner, database_name: str | None
+) -> set[tuple[str, str]] | None:
+    """*owner*'s transcripts as ``(database_name, conversation_id)``; ``None`` for all.
+
+    For filtering what a vector search returned, whose rows carry the two
+    names and nothing about who owns them.
+    """
+    if isinstance(owner, _Everyone):
+        return None
+    if not owner:
+        return set()
+    upload = s.conversation_upload
+    rows = store().query_read(
+        in_memory(
+            select(s.catalog_database.c.name, upload.c.conversation_id)
+            .select_from(
+                upload.join(
+                    s.catalog_database,
+                    s.catalog_database.c.id == upload.c.database_id,
+                )
+            )
+            .where(upload.c.uploaded_by == owner),
+            database_name,
+        )
+    )
+    return {(str(row["name"]), str(row["conversation_id"])) for row in rows}
+
+
+def _joined(database_name: str | None, owner: Owner, *columns: Any) -> Select[Any]:
+    """*columns* over *owner*'s turns in one memory, or in every memory."""
     return in_memory(
-        select(*columns).select_from(
+        select(*columns)
+        .select_from(
             s.conversation.join(
                 s.catalog_database,
                 s.catalog_database.c.id == s.conversation.c.database_id,
             )
-        ),
+        )
+        .where(owned_by(owner, s.conversation)),
         database_name,
     )
 
@@ -122,9 +210,10 @@ def _joined(database_name: str | None, *columns: Any) -> Select[Any]:
 def fetch_turns(
     database_name: str | None,
     *,
+    owner: Owner,
     spans: Sequence[tuple[str, int, int]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Read turns from one memory, or every one, ordered as the conversation ran.
+    """Read *owner*'s turns from one memory, or every one, in conversation order.
 
     *spans* is a sequence of ``(conversation_id, low, high)`` windows, each
     inclusive; omit it to read everything. Windows rather than a list of
@@ -143,6 +232,7 @@ def fetch_turns(
     transcript = transcript_column(database_name, s.conversation.c.conversation_id)
     query = _joined(
         database_name,
+        owner,
         s.conversation.c.id,
         transcript.label("conversation_id"),
         s.conversation.c.turn_index,
@@ -174,8 +264,10 @@ def fetch_turns(
     return store().query_read(query)
 
 
-def turn_anchors(database_name: str | None) -> dict[tuple[str, int], str | None]:
-    """Each turn's ``time_anchor``, keyed by ``(conversation_id, turn_index)``.
+def turn_anchors(
+    database_name: str | None, *, owner: Owner
+) -> dict[tuple[str, int], str | None]:
+    """Each of *owner*'s turns' ``time_anchor``, by ``(conversation_id, turn_index)``.
 
     The whole memory in one read of three columns: a graph node cites turns
     anywhere in its transcript, and fetching their full text to learn their
@@ -184,6 +276,7 @@ def turn_anchors(database_name: str | None) -> dict[tuple[str, int], str | None]
     rows = store().query_read(
         _joined(
             database_name,
+            owner,
             transcript_column(database_name, s.conversation.c.conversation_id).label(
                 "conversation_id"
             ),
@@ -197,7 +290,9 @@ def turn_anchors(database_name: str | None) -> dict[tuple[str, int], str | None]
     }
 
 
-def turn_count(database_name: str | None) -> int:
-    """How many turns this memory, or every memory, holds."""
-    rows = store().query_read(_joined(database_name, func.count().label("turns")))
+def turn_count(database_name: str | None, *, owner: Owner) -> int:
+    """How many of *owner*'s turns this memory, or every memory, holds."""
+    rows = store().query_read(
+        _joined(database_name, owner, func.count().label("turns"))
+    )
     return int(rows[0]["turns"]) if rows else 0

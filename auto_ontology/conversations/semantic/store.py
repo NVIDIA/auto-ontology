@@ -13,8 +13,10 @@ from typing import Any
 from sqlalchemy import and_, delete, insert, or_, select
 
 from auto_ontology.conversations.store import (
+    Owner,
     in_memory,
     matches_transcript,
+    owned_by,
     transcript_column,
 )
 from auto_ontology.dal import schema as s
@@ -60,13 +62,15 @@ def _database_id(database_name: str) -> str | None:
 def fetch_nodes(
     database_name: str | None,
     *,
+    owner: Owner,
     conversation_id: str | None = None,
     ids: Sequence[str] | None = None,
     kinds: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Nodes of one memory, or of every memory when *database_name* is ``None``.
+    """*owner*'s nodes in one memory, or in every memory when *database_name* is ``None``.
 
-    *ids* restricts to specific rows, which is what retrieval uses after a
+    Edges are read by node id (:func:`fetch_edges`), so a graph read through
+    here is *owner*'s alone. *ids* restricts to specific rows, which is what retrieval uses after a
     vector search; *conversation_id* restricts to one transcript, which is what
     the relate pass uses. Both omitted reads every node in the memory. Across
     memories, ``conversation_id`` is named and matched as
@@ -86,12 +90,14 @@ def fetch_nodes(
                 else column
                 for column in _COLUMNS
             )
-        ).select_from(
+        )
+        .select_from(
             s.conversation_node.join(
                 s.catalog_database,
                 s.catalog_database.c.id == s.conversation_node.c.database_id,
             )
-        ),
+        )
+        .where(owned_by(owner, s.conversation_node)),
         database_name,
     )
     if conversation_id is not None:
@@ -109,8 +115,10 @@ def fetch_nodes(
     return store().query_read(query.order_by(s.conversation_node.c.name))
 
 
-def session_index_by_turn(database_name: str | None) -> dict[tuple[str, int], int]:
-    """Which sitting each turn belongs to, as ``(conversation_id, turn_index)``.
+def session_index_by_turn(
+    database_name: str | None, *, owner: Owner
+) -> dict[tuple[str, int], int]:
+    """Which sitting each of *owner*'s turns belongs to, by ``(conversation_id, turn_index)``.
 
     A node records the turns it was drawn from and nothing about sittings, and
     it does not need to: ``conversation.session_index`` already says which
@@ -133,12 +141,14 @@ def session_index_by_turn(database_name: str | None) -> dict[tuple[str, int], in
                 ).label("conversation_id"),
                 s.conversation.c.turn_index,
                 s.conversation.c.session_index,
-            ).select_from(
+            )
+            .select_from(
                 s.conversation.join(
                     s.catalog_database,
                     s.catalog_database.c.id == s.conversation.c.database_id,
                 )
-            ),
+            )
+            .where(owned_by(owner, s.conversation)),
             database_name,
         )
     )

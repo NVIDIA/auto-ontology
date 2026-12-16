@@ -21,6 +21,10 @@ exchanges, and the one that matched is rarely the one holding the conclusion.
 **Reads the text back from the store.** The vector carries the *embedding*
 text, which is a header plus the pair. The rows hold the transcript as it was
 said, and that is what should reach a model.
+
+**Searches one owner's transcripts.** The vector store filters on memory and
+label only, so the rows of other owners' transcripts are dropped from what it
+returns, and the text is read back through the owner's own reads either way.
 """
 
 from __future__ import annotations
@@ -28,11 +32,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from auto_ontology.conversations.store import fetch_turns, transcript_id
+from auto_ontology.conversations.store import (
+    Owner,
+    fetch_turns,
+    owned_transcripts,
+    transcript_id,
+)
 from auto_ontology.utils.retriever import embed_query
 from auto_ontology.vdb import CONVERSATION_VDB_COLLECTION, shared_vdb
 
-__all__ = ["TurnHit", "memory_filter", "search_turns"]
+__all__ = ["OWNED_HEADROOM", "TurnHit", "memory_filter", "owned_hits", "search_turns"]
+
+#: How many times more rows a search for one owner asks the vector store for.
+#: Other owners' rows come back too and are dropped after, so asking for only
+#: what is wanted would leave an owner with fewer hits than a store holding
+#: only theirs would give.
+OWNED_HEADROOM = 4
 
 
 def memory_filter(database_name: str | None) -> dict[str, str]:
@@ -44,6 +59,28 @@ def memory_filter(database_name: str | None) -> dict[str, str]:
     if database_name is None:
         return {"label": "Conversation"}
     return {"database_name": database_name, "label": "Conversation"}
+
+
+def owned_hits(
+    hits: list[dict[str, Any]], owned: set[tuple[str, str]] | None
+) -> list[dict[str, Any]]:
+    """The vector *hits* in one of the *owned* transcripts, in the order found.
+
+    *owned* is :func:`~auto_ontology.conversations.store.owned_transcripts`;
+    ``None`` keeps every hit.
+    """
+    if owned is None:
+        return hits
+    kept = []
+    for hit in hits:
+        metadata = hit.get("metadata") or {}
+        transcript = (
+            str(metadata.get("database_name") or ""),
+            str(metadata.get("conversation_id") or ""),
+        )
+        if transcript in owned:
+            kept.append(hit)
+    return kept
 
 
 @dataclass(frozen=True)
@@ -73,6 +110,7 @@ def search_turns(
     query: str,
     *,
     database_name: str | None,
+    owner: Owner,
     top_k: int = 10,
     widen: int = 0,
     vector: list[float] | None = None,
@@ -90,7 +128,7 @@ def search_turns(
 
     *database_name* of ``None`` searches every memory, and names each hit's
     transcript as :func:`~auto_ontology.conversations.store.transcript_id`
-    writes it.
+    writes it. Only *owner*'s transcripts are searched.
 
     Returns an empty list when the query embeds to nothing or the memory holds
     no turns; neither is an error, and both are what an empty memory looks
@@ -100,21 +138,28 @@ def search_turns(
     if not stripped or top_k <= 0:
         return []
 
+    owned = owned_transcripts(owner, database_name)
+    if owned is not None and not owned:
+        return []
+
     if vector is None:
         vector = embed_query(stripped)
     if vector is None:
         return []
 
     hits = shared_vdb(CONVERSATION_VDB_COLLECTION).retrieval(
-        [vector], top_k=top_k, where=memory_filter(database_name)
+        [vector],
+        top_k=top_k if owned is None else top_k * OWNED_HEADROOM,
+        where=memory_filter(database_name),
     )
     matched = _closest_by_turn(
-        hits[0] if hits else [], across_memories=database_name is None
+        owned_hits(hits[0] if hits else [], owned)[:top_k],
+        across_memories=database_name is None,
     )
     if not matched:
         return []
 
-    rows = fetch_turns(database_name, spans=_windows(matched, widen))
+    rows = fetch_turns(database_name, owner=owner, spans=_windows(matched, widen))
     return [
         TurnHit(
             conversation_id=str(row["conversation_id"]),

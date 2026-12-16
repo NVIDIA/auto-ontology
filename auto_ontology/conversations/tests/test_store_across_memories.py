@@ -2,7 +2,11 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Reads with no memory named span every memory and keep their transcripts apart."""
+"""Reads with no memory named span every memory and keep their transcripts apart.
+
+Every read is one owner's: the transcripts here are uploaded by :data:`OWNER`,
+and a read as anyone else finds none of them.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ from auto_ontology.conversations.semantic.store import (
     session_index_by_turn,
 )
 from auto_ontology.conversations.store import (
+    EVERYONE,
     fetch_turns,
     split_transcript_id,
     transcript_id,
@@ -25,7 +30,23 @@ from auto_ontology.conversations.store import (
     turn_count,
 )
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.schema import ConversationUploadStatus
 from auto_ontology.dal.session import store
+
+OWNER = "u-owner"
+
+
+def _own(database_id: str, conversation_id: str, owner: str | None = OWNER) -> None:
+    store().query_write(
+        s.conversation_upload.insert().values(
+            database_id=database_id,
+            conversation_id=conversation_id,
+            file_name=f"{conversation_id}.json",
+            size_bytes=1,
+            status=ConversationUploadStatus.READY.value,
+            uploaded_by=owner,
+        )
+    )
 
 
 @pytest.fixture
@@ -44,6 +65,7 @@ def memories() -> Iterator[tuple[str, str]]:
         database_id = store().query_read(
             select(s.catalog_database.c.id).where(s.catalog_database.c.name == name)
         )[0]["id"]
+        _own(database_id, "notes")
         store().query_write(
             s.conversation.insert().values(
                 database_id=database_id,
@@ -77,7 +99,7 @@ def test_one_memory_reads_its_own_transcript_by_its_stored_id(
 ) -> None:
     first, _ = memories
 
-    rows = fetch_turns(first, spans=[("notes", 0, 0)])
+    rows = fetch_turns(first, owner=OWNER, spans=[("notes", 0, 0)])
 
     assert [(row["conversation_id"], row["answer"]) for row in rows] == [
         ("notes", f"said in {first}")
@@ -90,17 +112,17 @@ def test_every_memory_names_each_transcript_with_its_memory(
     first, second = memories
     a, b = transcript_id(first, "notes"), transcript_id(second, "notes")
 
-    rows = fetch_turns(None, spans=[(b, 0, 0)])
+    rows = fetch_turns(None, owner=OWNER, spans=[(b, 0, 0)])
 
     assert [(row["conversation_id"], row["answer"]) for row in rows] == [
         (b, f"said in {second}")
     ]
-    anchors = turn_anchors(None)
+    anchors = turn_anchors(None, owner=OWNER)
     assert anchors[(a, 0)] == "2024-01-01"
     assert anchors[(b, 0)] == "2024-02-01"
-    sessions = session_index_by_turn(None)
+    sessions = session_index_by_turn(None, owner=OWNER)
     assert (sessions[(a, 0)], sessions[(b, 0)]) == (1, 2)
-    assert turn_count(None) >= 2
+    assert turn_count(None, owner=OWNER) >= 2
 
 
 def test_nodes_across_memories_carry_their_memory(
@@ -109,14 +131,17 @@ def test_nodes_across_memories_carry_their_memory(
     first, second = memories
     a, b = transcript_id(first, "notes"), transcript_id(second, "notes")
 
-    assert [node["name"] for node in fetch_nodes(None, conversation_id=a)] == [
-        f"cap in {first}"
-    ]
-    scoped = fetch_nodes(second)
+    assert [
+        node["name"] for node in fetch_nodes(None, owner=OWNER, conversation_id=a)
+    ] == [f"cap in {first}"]
+    scoped = fetch_nodes(second, owner=OWNER)
     assert [(node["conversation_id"], node["name"]) for node in scoped] == [
         ("notes", f"cap in {second}")
     ]
-    assert {node["conversation_id"] for node in fetch_nodes(None)} >= {a, b}
+    assert {node["conversation_id"] for node in fetch_nodes(None, owner=OWNER)} >= {
+        a,
+        b,
+    }
 
 
 @pytest.mark.parametrize("name", ["sales", "a/b", "100%", "a%2Fb/%25"])
@@ -139,6 +164,7 @@ def test_a_memory_whose_name_holds_the_separator_stays_apart(
             for name in (first, slashed)
         }
         for name, conversation_id in ((first, "b/c"), (slashed, "c")):
+            _own(ids[name], conversation_id)
             store().query_write(
                 s.conversation.insert().values(
                     database_id=ids[name],
@@ -153,7 +179,7 @@ def test_a_memory_whose_name_holds_the_separator_stays_apart(
 
         assert a != b
         for qualified, answer in ((a, f"b/c in {first}"), (b, f"c in {slashed}")):
-            rows = fetch_turns(None, spans=[(qualified, 0, 0)])
+            rows = fetch_turns(None, owner=OWNER, spans=[(qualified, 0, 0)])
             assert [(row["conversation_id"], row["answer"]) for row in rows] == [
                 (qualified, answer)
             ]
@@ -161,3 +187,47 @@ def test_a_memory_whose_name_holds_the_separator_stays_apart(
         store().query_write(
             delete(s.catalog_database).where(s.catalog_database.c.name == slashed)
         )
+
+
+@pytest.mark.parametrize("scope", ["first", None])
+def test_no_read_finds_another_users_transcripts(
+    memories: tuple[str, str], scope: str | None
+) -> None:
+    """With a memory named or across every memory, a stranger finds nothing."""
+    first, _ = memories
+    database_name = first if scope == "first" else None
+    notes = "notes" if scope == "first" else transcript_id(first, "notes")
+
+    for owner in ("someone-else", None):
+        assert fetch_turns(database_name, owner=owner, spans=[(notes, 0, 0)]) == []
+        assert fetch_nodes(database_name, owner=owner, conversation_id=notes) == []
+        assert (notes, 0) not in turn_anchors(database_name, owner=owner)
+        assert (notes, 0) not in session_index_by_turn(database_name, owner=owner)
+    assert turn_count(first, owner="someone-else") == 0
+    assert turn_count(first, owner=None) == 0
+
+
+def test_a_transcript_with_no_owner_is_no_ones_memory(
+    memories: tuple[str, str],
+) -> None:
+    """Fail closed: an ownerless row is read by the graph builder, not by users."""
+    first, _ = memories
+    store().query_write(
+        s.conversation_upload.update()
+        .where(s.conversation_upload.c.uploaded_by == OWNER)
+        .where(s.conversation_upload.c.file_name == "notes.json")
+        .where(
+            s.conversation_upload.c.database_id.in_(
+                select(s.catalog_database.c.id).where(
+                    s.catalog_database.c.name == first
+                )
+            )
+        )
+        .values(uploaded_by=None)
+    )
+
+    assert fetch_turns(first, owner=OWNER, spans=[("notes", 0, 0)]) == []
+    assert [
+        row["answer"]
+        for row in fetch_turns(first, owner=EVERYONE, spans=[("notes", 0, 0)])
+    ] == [f"said in {first}"]

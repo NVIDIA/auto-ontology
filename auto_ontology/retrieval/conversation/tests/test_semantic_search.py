@@ -109,8 +109,9 @@ def test_a_missing_semantic_layer_falls_through_to_the_turn_route() -> None:
         patch(f"{store}.fetch_edges", return_value=[]),
         patch(f"{store}.fetch_half_edges", return_value=[]),
         patch(f"{module}.search_turns", return_value=[turn]),
+        patch(f"{module}.owned_transcripts", return_value=None),
     ):
-        hits = search_semantic("rate limit", database_name="mem")
+        hits = search_semantic("rate limit", database_name="mem", owner="u1")
 
     assert hits.turns == [turn]
     assert hits.nodes == []
@@ -128,8 +129,9 @@ def test_one_search_embeds_the_query_once() -> None:
         patch(f"{store}.fetch_edges", return_value=[]),
         patch(f"{store}.fetch_half_edges", return_value=[]),
         patch(f"{module}.search_turns", return_value=[]) as turns,
+        patch(f"{module}.owned_transcripts", return_value=None),
     ):
-        search_semantic("rate limit", database_name="mem")
+        search_semantic("rate limit", database_name="mem", owner="u1")
 
     assert embedded.call_count == 1
     assert turns.call_args.kwargs["vector"] == _VECTOR
@@ -141,7 +143,7 @@ def test_the_subject_node_is_not_answered_with() -> None:
     hits = [_hit("subject", "Subject", 0.11), _hit("a", "Metric", 0.22)]
 
     with _stub(hits):
-        assert _matched_ids(_VECTOR, database_name="mem", top_k=2) == ["a"]
+        assert _matched_ids(_VECTOR, database_name="mem", owned=None, top_k=2) == ["a"]
 
 
 def test_the_excluded_subject_does_not_consume_a_slot() -> None:
@@ -157,7 +159,10 @@ def test_the_excluded_subject_does_not_consume_a_slot() -> None:
     ]
 
     with _stub(hits) as vdb:
-        assert _matched_ids(_VECTOR, database_name="mem", top_k=2) == ["a", "b"]
+        assert _matched_ids(_VECTOR, database_name="mem", owned=None, top_k=2) == [
+            "a",
+            "b",
+        ]
     assert vdb.top_k is not None and vdb.top_k > 2
 
 
@@ -166,14 +171,16 @@ def test_no_more_rows_are_returned_than_were_asked_for() -> None:
     hits = [_hit(name, "Metric", 0.1) for name in ("a", "b", "c", "d", "e")]
 
     with _stub(hits):
-        assert len(_matched_ids(_VECTOR, database_name="mem", top_k=2)) == 2
+        assert len(_matched_ids(_VECTOR, database_name="mem", owned=None, top_k=2)) == 2
 
 
 def test_a_matching_path_contributes_both_of_its_endpoints() -> None:
     """A path vector matches a question that names the relation and neither
     end, so the ends have to be pulled in behind it."""
     with _stub([], paths=[_path_hit("project", "flask", 0.12)]):
-        found = _matched_path_endpoints(_VECTOR, database_name="mem", path_k=5)
+        found = _matched_path_endpoints(
+            _VECTOR, database_name="mem", owned=None, path_k=5
+        )
 
     assert found == ["project", "flask"]
 
@@ -182,7 +189,9 @@ def test_path_endpoints_come_source_first() -> None:
     """The source of a supersedes is the current value and of a precedes the
     earlier event -- the half worth keeping when the budget runs out."""
     with _stub([], paths=[_path_hit("current", "stale", 0.1)]):
-        found = _matched_path_endpoints(_VECTOR, database_name="mem", path_k=5)
+        found = _matched_path_endpoints(
+            _VECTOR, database_name="mem", owned=None, path_k=5
+        )
 
     assert found.index("current") < found.index("stale")
 
@@ -191,14 +200,55 @@ def test_an_endpoint_on_two_matching_paths_is_listed_once() -> None:
     paths = [_path_hit("a", "b", 0.1), _path_hit("a", "c", 0.2)]
 
     with _stub([], paths=paths):
-        found = _matched_path_endpoints(_VECTOR, database_name="mem", path_k=5)
+        found = _matched_path_endpoints(
+            _VECTOR, database_name="mem", owned=None, path_k=5
+        )
 
     assert found == ["a", "b", "c"]
 
 
+def _in(hit: dict, conversation_id: str) -> dict:
+    hit["metadata"].update(database_name="mem", conversation_id=conversation_id)
+    return hit
+
+
+def test_another_owners_nodes_and_paths_are_not_matched() -> None:
+    nodes = [
+        _in(_hit("theirs", "Metric", 0.1), "t"),
+        _in(_hit("mine", "Metric", 0.2), "m"),
+    ]
+    paths = [_in(_path_hit("x", "y", 0.1), "t"), _in(_path_hit("a", "b", 0.2), "m")]
+    owned = {("mem", "m")}
+
+    with _stub(nodes, paths=paths):
+        assert _matched_ids(_VECTOR, database_name="mem", owned=owned, top_k=1) == [
+            "mine"
+        ]
+        assert _matched_path_endpoints(
+            _VECTOR, database_name="mem", owned=owned, path_k=1
+        ) == ["a", "b"]
+
+
+def test_an_owner_with_no_transcripts_searches_nothing() -> None:
+    from auto_ontology.retrieval.conversation.semantic_search import search_semantic
+
+    module = "auto_ontology.retrieval.conversation.semantic_search"
+    with (
+        patch(f"{module}.owned_transcripts", return_value=set()),
+        patch(f"{module}.embed_query") as embedded,
+    ):
+        hits = search_semantic("rate limit", database_name=None, owner="u1")
+
+    assert hits.turns == [] and hits.nodes == []
+    embedded.assert_not_called()
+
+
 def test_the_path_route_can_be_switched_off() -> None:
     with _stub([], paths=[_path_hit("a", "b", 0.1)]):
-        assert _matched_path_endpoints(_VECTOR, database_name="mem", path_k=0) == []
+        assert (
+            _matched_path_endpoints(_VECTOR, database_name="mem", owned=None, path_k=0)
+            == []
+        )
 
 
 def _node(conversation_id: str, *turn_indexes: int) -> dict[str, Any]:
@@ -330,7 +380,9 @@ def test_a_dropped_node_still_leads_the_search_to_its_early_turns() -> None:
         "description": "bcrypt, then Argon2 from April 25",
     }
 
-    def turns_in(database_name: str, *, spans: list) -> list[dict[str, Any]]:
+    def turns_in(
+        database_name: str, *, owner: str, spans: list
+    ) -> list[dict[str, Any]]:
         return [
             {
                 "conversation_id": conversation_id,
@@ -354,8 +406,11 @@ def test_a_dropped_node_still_leads_the_search_to_its_early_turns() -> None:
         patch(f"{module}.turn_anchors", return_value=_ANCHORS),
         patch(f"{module}.fetch_turns", side_effect=turns_in),
         patch(f"{module}.search_turns", return_value=[]),
+        patch(f"{module}.owned_transcripts", return_value=None),
     ):
-        hits = search_semantic("hashing", database_name="mem", cutoff=_APRIL_1)
+        hits = search_semantic(
+            "hashing", database_name="mem", owner="u1", cutoff=_APRIL_1
+        )
 
     assert "Argon2" not in hits.note
     assert hits.nodes == []
@@ -643,8 +698,11 @@ def test_a_trimmed_node_reaches_the_note_without_its_late_text() -> None:
         patch(f"{module}.turn_anchors", return_value=_ANCHORS),
         patch(f"{module}.fetch_turns", return_value=[]),
         patch(f"{module}.search_turns", return_value=[]),
+        patch(f"{module}.owned_transcripts", return_value=None),
     ):
-        hits = search_semantic("hashing", database_name="mem", cutoff=_APRIL_1)
+        hits = search_semantic(
+            "hashing", database_name="mem", owner="u1", cutoff=_APRIL_1
+        )
 
     assert "bcrypt" in hits.note
     assert "Argon2" not in hits.note

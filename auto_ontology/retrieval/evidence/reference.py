@@ -20,7 +20,9 @@ submission check, or the citation format.
     from auto_ontology.retrieval.evidence import Reference, resolve
 
     excerpt = resolve(
-        Reference("conversation", "h2h_documents", "3"), scope=database_name
+        Reference("conversation", "h2h_documents", "3"),
+        scope=database_name,
+        owner=user_id,
     )
 """
 
@@ -104,13 +106,15 @@ class Citations:
     noted: tuple[str, ...] = ()
 
 
-#: Reads one reference, within *scope*, or returns ``None``.
+#: Reads one reference, within *scope* and *owner*, or returns ``None``.
 #:
-#: *scope* is the caller's authorization, not a hint: a reader is given it so
-#: that it can refuse a reference outside it, and resolving one is the only
-#: way evidence is reached. For conversations it is the database whose memory
-#: the episode is answering from, or ``None`` when it answers from every one.
-Reader = Callable[["Reference", "str | None"], "Excerpt | None"]
+#: *scope* and *owner* are the caller's authorization, not hints: a reader is
+#: given them so that it can refuse a reference outside them, and resolving
+#: one is the only way evidence is reached. For conversations *scope* is the
+#: database whose memory the episode is answering from, or ``None`` when it
+#: answers from every one, and *owner* is the user it answers for: a reader of
+#: a source with owners returns only theirs, and nothing for ``None``.
+Reader = Callable[["Reference", "str | None", "str | None"], "Excerpt | None"]
 
 #: Reader per source kind, which each source registers as it is imported.
 #:
@@ -122,15 +126,17 @@ Reader = Callable[["Reference", "str | None"], "Excerpt | None"]
 READERS: dict[str, Reader] = {}
 
 
-def resolve(reference: Reference, scope: str | None) -> Excerpt | None:
+def resolve(
+    reference: Reference, scope: str | None, owner: str | None
+) -> Excerpt | None:
     """The evidence *reference* names, or ``None`` when it cannot be read.
 
     One ``None`` for every way of not reading it -- no reader for the kind, no
-    such source, outside *scope*, or a revision the reader cannot produce --
+    such source, outside *scope* or *owner*, or a revision the reader cannot produce --
     because the caller does the same thing in all four cases: it has no
     evidence, and must not cite what it did not receive. Distinguishing them
     would invite the opposite, a caller that treats some of them as nearly
     having read it.
     """
     read = READERS.get(reference.kind)
-    return read(reference, scope) if read is not None else None
+    return read(reference, scope, owner) if read is not None else None

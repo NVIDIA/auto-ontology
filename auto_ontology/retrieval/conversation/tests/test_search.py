@@ -17,7 +17,13 @@ from unittest.mock import patch
 
 import pytest
 
-from auto_ontology.retrieval.conversation.search import _windows, search_turns
+from auto_ontology.retrieval.conversation.search import (
+    OWNED_HEADROOM,
+    _windows,
+    search_turns,
+)
+
+OWNER = "u1"
 
 
 def _hit(turn_index: int, distance: float, conversation_id: str = "1") -> dict:
@@ -48,9 +54,11 @@ class _FakeVdb:
     def __init__(self, hits: list[dict]) -> None:
         self._hits = hits
         self.where: dict | None = None
+        self.top_k: int | None = None
 
     def retrieval(self, vectors: list, top_k: int, **kwargs: Any) -> list[list[dict]]:
         self.where = kwargs.get("where")
+        self.top_k = top_k
         return [self._hits]
 
 
@@ -61,12 +69,17 @@ _DEFAULT_VECTOR = object()
 
 @contextlib.contextmanager
 def _stub(
-    hits: list[dict], rows: list[dict], vector: Any = _DEFAULT_VECTOR
+    hits: list[dict],
+    rows: list[dict],
+    vector: Any = _DEFAULT_VECTOR,
+    owned: set[tuple[str, str]] | None = None,
 ) -> Iterator[tuple[_FakeVdb, list]]:
+    """Stub the embedder and the stores; *owned* is what the owner holds, all by default."""
     vdb = _FakeVdb(hits)
     calls: list = []
 
-    def _fetch(database_name: str, *, spans: Any = None) -> list[dict]:
+    def _fetch(database_name: str, *, owner: Any, spans: Any = None) -> list[dict]:
+        assert owner == OWNER
         calls.append(spans)
         return rows
 
@@ -83,13 +96,17 @@ def _stub(
             "auto_ontology.retrieval.conversation.search.fetch_turns",
             side_effect=_fetch,
         ),
+        patch(
+            "auto_ontology.retrieval.conversation.search.owned_transcripts",
+            return_value=owned,
+        ),
     ):
         yield vdb, calls
 
 
 def test_one_memory_is_searched_by_its_name() -> None:
     with _stub([], []) as (vdb, _):
-        search_turns("cap", database_name="shop")
+        search_turns("cap", database_name="shop", owner=OWNER)
 
     assert vdb.where == {"database_name": "shop", "label": "Conversation"}
 
@@ -103,7 +120,7 @@ def test_every_memory_is_searched_with_transcripts_named_by_memory() -> None:
     rows = [_row(5, "crm/notes"), _row(5, "shop/notes")]
 
     with _stub([shop, crm], rows) as (vdb, calls):
-        result = search_turns("cap", database_name=None)
+        result = search_turns("cap", database_name=None, owner=OWNER)
 
     assert vdb.where == {"label": "Conversation"}
     assert calls == [[("shop/notes", 5, 5), ("crm/notes", 5, 5)]]
@@ -119,7 +136,7 @@ def test_hits_come_back_in_transcript_order_not_distance_order() -> None:
     rows = [_row(3), _row(7), _row(12)]
 
     with _stub(hits, rows):
-        found = search_turns("q", database_name="mem")
+        found = search_turns("q", database_name="mem", owner=OWNER)
 
     assert [t.turn_index for t in found] == [3, 7, 12]
 
@@ -154,8 +171,12 @@ def test_a_timeout_embedding_the_query_is_retried() -> None:
             "auto_ontology.retrieval.conversation.search.fetch_turns",
             return_value=[_row(3)],
         ),
+        patch(
+            "auto_ontology.retrieval.conversation.search.owned_transcripts",
+            return_value=None,
+        ),
     ):
-        found = search_turns("q", database_name="mem")
+        found = search_turns("q", database_name="mem", owner=OWNER)
 
     assert [t.turn_index for t in found] == [3]
 
@@ -163,7 +184,7 @@ def test_a_timeout_embedding_the_query_is_retried() -> None:
 def test_text_comes_from_the_rows_not_the_vectors() -> None:
     """The vector holds embedding text; the row holds what was said."""
     with _stub([_hit(3, 0.2)], [_row(3)]):
-        found = search_turns("q", database_name="mem")
+        found = search_turns("q", database_name="mem", owner=OWNER)
 
     assert found[0].question == "q3"
     assert found[0].answer == "a3"
@@ -172,14 +193,14 @@ def test_text_comes_from_the_rows_not_the_vectors() -> None:
 
 def test_widening_asks_for_the_neighbouring_turns() -> None:
     with _stub([_hit(5, 0.2)], [_row(4), _row(5), _row(6)]) as (_vdb, calls):
-        search_turns("q", database_name="mem", widen=1)
+        search_turns("q", database_name="mem", owner=OWNER, widen=1)
 
     assert calls == [[("1", 4, 6)]]
 
 
 def test_a_widened_neighbour_is_not_reported_as_a_match() -> None:
     with _stub([_hit(5, 0.2)], [_row(4), _row(5), _row(6)]):
-        found = search_turns("q", database_name="mem", widen=1)
+        found = search_turns("q", database_name="mem", owner=OWNER, widen=1)
 
     assert [(t.turn_index, t.matched) for t in found] == [
         (4, False),
@@ -192,25 +213,50 @@ def test_a_widened_neighbour_is_not_reported_as_a_match() -> None:
 def test_the_search_is_scoped_to_one_memory() -> None:
     """Without the filter this would search every transcript in the store."""
     with _stub([_hit(1, 0.2)], [_row(1)]) as (vdb, _calls):
-        search_turns("q", database_name="mem")
+        search_turns("q", database_name="mem", owner=OWNER)
 
     assert vdb.where == {"database_name": "mem", "label": "Conversation"}
 
 
 def test_a_blank_query_searches_nothing() -> None:
     with _stub([_hit(1, 0.2)], [_row(1)]) as (_vdb, calls):
-        assert search_turns("   ", database_name="mem") == []
+        assert search_turns("   ", database_name="mem", owner=OWNER) == []
     assert calls == []
 
 
 def test_a_query_that_does_not_embed_returns_nothing() -> None:
     with _stub([_hit(1, 0.2)], [_row(1)], vector=None):
-        assert search_turns("q", database_name="mem") == []
+        assert search_turns("q", database_name="mem", owner=OWNER) == []
 
 
 def test_an_empty_memory_returns_nothing() -> None:
     with _stub([], []):
-        assert search_turns("q", database_name="mem") == []
+        assert search_turns("q", database_name="mem", owner=OWNER) == []
+
+
+def test_another_owners_turns_are_dropped_from_the_hits() -> None:
+    mine, theirs = _hit(1, 0.3, "mine"), _hit(2, 0.1, "theirs")
+    for hit in (mine, theirs):
+        hit["metadata"]["database_name"] = "mem"
+
+    with _stub([theirs, mine], [_row(1, "mine")], owned={("mem", "mine")}) as (
+        vdb,
+        calls,
+    ):
+        found = search_turns("q", database_name="mem", owner=OWNER, top_k=1)
+
+    assert calls == [[("mine", 1, 1)]]
+    assert [t.conversation_id for t in found] == ["mine"]
+    # Asked for more than wanted, so the owner's hits are not crowded out.
+    assert vdb.top_k == OWNED_HEADROOM
+
+
+def test_an_owner_with_no_transcripts_searches_nothing() -> None:
+    with _stub([_hit(1, 0.2)], [_row(1)], owned=set()) as (vdb, calls):
+        assert search_turns("q", database_name="mem", owner=OWNER) == []
+
+    assert vdb.where is None
+    assert calls == []
 
 
 # ── window merging ───────────────────────────────────────────────────────────

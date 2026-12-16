@@ -46,12 +46,19 @@ from auto_ontology.conversations.semantic import store as semantic_store
 from auto_ontology.conversations.semantic.extract import STATEMENT_KINDS
 from auto_ontology.conversations.semantic.note import note_text
 from auto_ontology.conversations.semantic.paths import graph_text
-from auto_ontology.conversations.store import fetch_turns, turn_anchors
+from auto_ontology.conversations.store import (
+    Owner,
+    fetch_turns,
+    owned_transcripts,
+    turn_anchors,
+)
 from auto_ontology.dal.schema import CONVERSATION_NODE_SUBJECT
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff, recorded_by
 from auto_ontology.retrieval.conversation.search import (
+    OWNED_HEADROOM,
     TurnHit,
     memory_filter,
+    owned_hits,
     search_turns,
 )
 from auto_ontology.utils.retriever import embed_query
@@ -127,7 +134,11 @@ def _query_vector(query: str) -> list[float] | None:
 
 
 def _matched_ids(
-    vector: list[float] | None, *, database_name: str | None, top_k: int
+    vector: list[float] | None,
+    *,
+    database_name: str | None,
+    owned: set[tuple[str, str]] | None,
+    top_k: int,
 ) -> list[str]:
     """Node ids matching *query*, nearest first, the subject excluded.
 
@@ -150,13 +161,14 @@ def _matched_ids(
     if top_k <= 0 or vector is None:
         return []
 
+    wanted = top_k + _SUBJECT_HEADROOM
     hits = shared_vdb(CONVERSATION_SEMANTIC_VDB_COLLECTION).retrieval(
         [vector],
-        top_k=top_k + _SUBJECT_HEADROOM,
+        top_k=wanted if owned is None else wanted * OWNED_HEADROOM,
         where=memory_filter(database_name),
     )
     found: list[str] = []
-    for hit in hits[0] if hits else []:
+    for hit in owned_hits(hits[0] if hits else [], owned)[:wanted]:
         metadata = hit.get("metadata") or {}
         row_id = metadata.get("id")
         if not row_id or metadata.get("type") == CONVERSATION_NODE_SUBJECT:
@@ -166,7 +178,11 @@ def _matched_ids(
 
 
 def _matched_path_endpoints(
-    vector: list[float] | None, *, database_name: str | None, path_k: int
+    vector: list[float] | None,
+    *,
+    database_name: str | None,
+    owned: set[tuple[str, str]] | None,
+    path_k: int,
 ) -> list[str]:
     """Node ids sitting on the paths that match *query*, nearest path first.
 
@@ -201,16 +217,17 @@ def _matched_path_endpoints(
     if path_k <= 0 or vector is None:
         return []
 
+    scan = path_k * _PATH_SCAN
     hits = shared_vdb(ONE_HOP_PATH_VDB_COLLECTION).retrieval(
         [vector],
-        top_k=path_k * _PATH_SCAN,
+        top_k=scan if owned is None else scan * OWNED_HEADROOM,
         where=memory_filter(database_name),
     )
     # Insertion-ordered, so iterating the groups is still nearest-relation
     # first. Endpoints are collected per group rather than globally to keep a
     # group's own source ahead of its targets.
     groups: dict[tuple[str, str], list[str]] = {}
-    for hit in hits[0] if hits else []:
+    for hit in owned_hits(hits[0] if hits else [], owned)[:scan]:
         metadata = hit.get("metadata") or {}
         source = metadata.get("source_id")
         target = metadata.get("target_id")
@@ -236,6 +253,7 @@ def search_semantic(
     query: str,
     *,
     database_name: str | None,
+    owner: Owner,
     top_k: int = 5,
     widen: int = 0,
     node_k: int = 8,
@@ -284,12 +302,18 @@ def search_semantic(
     them, on the turns, the nodes and every key built from them, so turn 5 of
     two memories' ``notes`` stays two turns.
 
+    Only *owner*'s transcripts are searched, on every route.
+
     Returns empty hits when the memory has no semantic layer, rather than
     raising: a transcript that was ingested but never had the semantic pass run
     is a normal state, and with *hybrid* on the vector route still answers.
     """
     stripped = query.strip()
     if not stripped:
+        return SemanticHits()
+
+    owned = owned_transcripts(owner, database_name)
+    if owned is not None and not owned:
         return SemanticHits()
 
     # Embedded once for all three routes, and not at all when every one is off.
@@ -299,7 +323,9 @@ def search_semantic(
     # A missing collection is a memory without a semantic layer, not a failed
     # search: logged and treated as no match, so the turn route still answers.
     try:
-        matched = _matched_ids(vector, database_name=database_name, top_k=node_k)
+        matched = _matched_ids(
+            vector, database_name=database_name, owned=owned, top_k=node_k
+        )
     except Exception:
         logger.warning(
             "Node search failed in %s -- continuing without it.",
@@ -309,7 +335,7 @@ def search_semantic(
         matched = []
     try:
         from_paths = _matched_path_endpoints(
-            vector, database_name=database_name, path_k=path_k
+            vector, database_name=database_name, owned=owned, path_k=path_k
         )
     except Exception:
         logger.warning(
@@ -323,7 +349,7 @@ def search_semantic(
     # should be read before one that arrived because something it sits on was
     # named.
     ordered_ids = list(dict.fromkeys([*matched, *from_paths]))
-    nodes = semantic_store.fetch_nodes(database_name, ids=ordered_ids)
+    nodes = semantic_store.fetch_nodes(database_name, owner=owner, ids=ordered_ids)
     if not nodes:
         logger.debug(
             "No nodes matched %r in %s -- falling back to turn search.",
@@ -356,7 +382,7 @@ def search_semantic(
     withheld_entries = 0
     if cutoff is not None and nodes:
         if bounds is None:
-            bounds = recorded_by(turn_anchors(database_name))
+            bounds = recorded_by(turn_anchors(database_name, owner=owner))
         to_read = _admitted_turns(nodes, bounds, cutoff)
         withheld_turns = _excluded_turns(nodes, edges, bounds, cutoff)
         entries = len(nodes) + len(edges)
@@ -372,7 +398,7 @@ def search_semantic(
         (conversation_id, max(0, index - widen), index + widen)
         for conversation_id, index in picked
     ]
-    rows = fetch_turns(database_name, spans=spans) if spans else []
+    rows = fetch_turns(database_name, owner=owner, spans=spans) if spans else []
 
     turns: dict[tuple[str, int], TurnHit] = {
         (str(row["conversation_id"]), int(row["turn_index"])): TurnHit(
@@ -391,6 +417,7 @@ def search_semantic(
         for hit in search_turns(
             stripped,
             database_name=database_name,
+            owner=owner,
             top_k=top_k,
             widen=widen,
             vector=vector,
@@ -413,7 +440,7 @@ def search_semantic(
             nodes,
             edges,
             half_edges=half_edges,
-            session_index_by_turn=_sessions(database_name) if nodes else None,
+            session_index_by_turn=_sessions(database_name, owner) if nodes else None,
         ),
         graph=graph_text(nodes, edges),
         nodes=nodes,
@@ -453,7 +480,9 @@ def _by_relevance(
     return order
 
 
-def _sessions(database_name: str | None) -> dict[tuple[str, int], int] | None:
+def _sessions(
+    database_name: str | None, owner: Owner
+) -> dict[tuple[str, int], int] | None:
     """The turn-to-sitting map the note renders from, or nothing on failure.
 
     One small query per retrieval, which is the price of not denormalising the
@@ -462,7 +491,7 @@ def _sessions(database_name: str | None) -> dict[tuple[str, int], int] | None:
     would be the wrong trade.
     """
     try:
-        return semantic_store.session_index_by_turn(database_name)
+        return semantic_store.session_index_by_turn(database_name, owner=owner)
     except Exception:
         logger.exception(
             "Could not read the session layout of %s -- the note will not say "
