@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import logging
+import base64
+import binascii
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -39,6 +41,20 @@ from auto_ontology.dal.connections import (
 from auto_ontology.dal.scope_lock import hold_scope
 
 logger = logging.getLogger(__name__)
+
+
+def _private_key_is_encrypted(value: object) -> bool:
+    """Recognize PEM encryption markers in pasted or URL-safe base64 keys."""
+    text = str(value or "").strip()
+    if "ENCRYPTED PRIVATE KEY" in text or "Proc-Type: 4,ENCRYPTED" in text:
+        return True
+    try:
+        decoded = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode(
+            "utf-8", errors="ignore"
+        )
+    except (binascii.Error, ValueError):
+        return False
+    return "ENCRYPTED PRIVATE KEY" in decoded or "Proc-Type: 4,ENCRYPTED" in decoded
 
 
 def is_env_source() -> bool:
@@ -192,14 +208,19 @@ def _with_stored_secrets(
                 stored.get("private_key")
                 and not str(connection.get("password") or "").strip()
             ):
-                required_fields = {"private_key", "private_key_passphrase"}
+                required_fields = {"private_key"}
+                if _private_key_is_encrypted(connection.get("private_key")):
+                    required_fields.add("private_key_passphrase")
             else:
                 required_fields = {"password"}
         elif connection_type == "bigquery":
             required_fields = {"credentials_json"}
         else:
             required_fields = {"password"}
-            if connection_type == "kyuubi" and connection.get("truststore"):
+            if connection_type == "kyuubi" and (
+                str(connection.get("truststore") or "").strip()
+                or str(connection.get("truststore_file") or "").strip()
+            ):
                 required_fields.add("truststore_password")
 
         if required_fields.intersection(missing):
