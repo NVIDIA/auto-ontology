@@ -1055,9 +1055,11 @@ column_attribute = Table(
     # expression rewrite that leaves every tagged column) clears this so a
     # later tag can still propagate.
     Column("pii_processed", Boolean, nullable=False, server_default=text("false")),
-    # A scoped replacement removed this attribute's in-scope owner links
-    # while an outside owner kept it live, so its search vectors still
-    # describe the old ownership. Set in the import transaction and cleared
+    # This attribute's search vectors may describe stale ownership: a
+    # scoped replacement removed its in-scope owner links while an outside
+    # owner kept it live, or its anchor moved onto a surviving owner and
+    # the replacement rows are not written yet. Set in the import
+    # transaction and cleared
     # only after a semantic embedding flush writes the replacement rows.
     # The marker is the only bound on repair: every replacing import that
     # embeds queues every pending attribute that still has an owner,

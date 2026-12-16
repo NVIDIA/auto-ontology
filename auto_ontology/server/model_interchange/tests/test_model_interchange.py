@@ -905,7 +905,8 @@ def test_resolve_sql_column_ids_returns_parser_column_ids(
 def test_flush_embeds_then_replaces_vectors(monkeypatch: pytest.MonkeyPatch) -> None:
     """#525: embed first, then delete the replaced rows' old vectors, then
     write: the store appends, so the old vector must go, but only once its
-    replacement exists."""
+    replacement exists. No repair marker clears here: marked ids publish
+    through the pending protocol, never this path."""
     from auto_ontology.server.model_interchange import embed
 
     calls: list[tuple[str, object]] = []
@@ -947,7 +948,6 @@ def test_flush_embeds_then_replaces_vectors(monkeypatch: pytest.MonkeyPatch) -> 
         ("embed", 1),
         ("delete", "t1"),
         ("write", 1),
-        ("clear-repair", {"t1"}),
     ]
 
 
@@ -955,11 +955,10 @@ def test_flush_keeps_repair_state_for_rows_that_did_not_embed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An empty embedding drops its row without failing the flush. Every
-    replaced id is still deleted and its embedded rows written -- a missing
-    placement heals by backfill or by the pending marker's full rebuild --
-    but the repair marker clears only for an id whose every queued
-    placement came back embedded, so a partly embedded successor stays
-    pending for a repeat import to retry."""
+    unmarked replaced id is still deleted and its embedded rows written --
+    a missing placement heals by backfill on a repeat import. No repair
+    marker clears on this path: a marked id is queued as an own repair
+    and publishes write-before-prune instead."""
     from auto_ontology.server.model_interchange import embed
 
     calls: list[tuple[str, object]] = []
@@ -1016,9 +1015,9 @@ def test_flush_keeps_repair_state_for_rows_that_did_not_embed(
         ("delete", "dropped"),
         ("delete", "partial"),
         ("write", ["done", "partial"]),
-        ("clear-repair", {"done"}),
     ]
     assert result["semantic_rows"] == 2
+    assert result["backfill_failed"] is False
 
 
 def test_a_failed_embed_keeps_the_old_vectors(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1080,6 +1079,11 @@ class _PlacementVDB:
         if not keep_placement_rows:
             self.stored -= set(placements)
         return 0
+
+    def delete_by_id(self, node_id: str) -> int:
+        self.calls.append(("delete", node_id))
+        self.stored = {pair for pair in self.stored if pair[0] != node_id}
+        return 1
 
 
 def _ids(rows: list[dict]) -> list[tuple[str, str]]:
@@ -1332,7 +1336,7 @@ def test_a_failed_repair_does_not_cost_the_import_its_own_rows(
 
     assert deleted == ["new"]
     assert [[row["metadata"]["id"] for row in rows] for rows in written] == [["new"]]
-    assert cleared == [{"new"}]
+    assert cleared == []
     assert result["semantic_rows"] == 1
     assert result["backfilled"] == 0
     assert result["backfill_failed"] is True
@@ -1451,42 +1455,26 @@ def test_a_repair_with_an_unsettled_anchor_is_reported(
 def test_an_own_pending_row_left_unsettled_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A pending id this import itself changed keeps its marker while its
-    anchor is stale; that is still owed repair and must be reported."""
+    """A pending id this import itself changed publishes by placement,
+    never delete-by-id, and keeps its marker while its anchor is stale;
+    that is still owed repair and must be reported. It counts with the
+    import's own semantic rows, not as backfill."""
     from auto_ontology.server.model_interchange import embed
 
-    deleted: list[str] = []
+    vdb = _PlacementVDB("semantic", {("own", "gone")})
     cleared: list[set[str]] = []
-
-    class FakeVDB:
-        def delete_by_id(self, node_id: str) -> int:
-            deleted.append(node_id)
-            return 1
-
-    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
-    monkeypatch.setattr(
-        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
-    )
-    monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
-    monkeypatch.setattr(embed, "embed_rows", _embedded)
-    monkeypatch.setattr(embed, "write_embedded_rows", lambda vdb, rows: len(rows))
-    monkeypatch.setattr(
-        embed, "_clear_embedding_repair_pending", lambda ids: cleared.append(set(ids))
-    )
-    monkeypatch.setattr(
-        embed,
-        "_outstanding_repairs",
-        lambda ids: set(ids) & {"new"},
-    )
     buffer = embed.ImportEmbedBuffer(
-        semantic_rows=[_row("new", "a")],
-        replaced_semantic_ids={"new"},
+        own_repair_rows=[_row("own", "a")],
+        own_repair_semantic_ids={"own"},
     )
 
-    result = embed.flush_import_embeddings(buffer)
+    result = _repair_flush(monkeypatch, vdb, buffer, {"own"}, cleared)
 
-    assert deleted == ["new"]
-    assert cleared == [{"new"}]
+    assert ("delete", "own") not in vdb.calls
+    assert vdb.stored == {("own", "a")}
+    assert cleared == [{"own"}]
+    assert result["semantic_rows"] == 1
+    assert result["backfilled"] == 0
     assert result["backfill_failed"] is True
 
 
@@ -1546,4 +1534,168 @@ def test_a_failed_marker_read_back_reports_repair_owed(
 
     result = embed.flush_import_embeddings(buffer)
 
+    assert result["backfill_failed"] is True
+
+
+def test_a_failed_own_pending_write_keeps_old_placements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pending id this import itself changed must not go through the
+    own-row delete-by-id path: when its publication fails, its old
+    placements stay stored, its marker stays set, and the import's
+    unmarked rows are still written."""
+    from auto_ontology.server.model_interchange import embed
+
+    written: list[list] = []
+    cleared: list[set[str]] = []
+
+    class FailingVDB(_PlacementVDB):
+        def run(self, records: list, *, by_placement: bool = False) -> int:
+            placements = _ids([record for batch in records for record in batch])
+            if any(node_id == "own" for node_id, _ in placements):
+                raise RuntimeError("vector store down")
+            return super().run(records, by_placement=by_placement)
+
+    vdb = FailingVDB("semantic", {("own", "a"), ("new", "a")})
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(embed, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(embed, "embed_rows", _embedded)
+    monkeypatch.setattr(
+        embed, "write_embedded_rows", lambda vdb_, rows: written.append(rows)
+    )
+    monkeypatch.setattr(
+        embed, "_clear_embedding_repair_pending", lambda ids: cleared.append(set(ids))
+    )
+    monkeypatch.setattr(embed, "_outstanding_repairs", lambda ids: set(ids) & {"own"})
+    buffer = embed.ImportEmbedBuffer(
+        semantic_rows=[_row("new", "a")],
+        replaced_semantic_ids={"new"},
+        own_repair_rows=[_row("own", "b")],
+        own_repair_semantic_ids={"own"},
+    )
+
+    result = embed.flush_import_embeddings(buffer)
+
+    assert ("delete", "own") not in vdb.calls
+    assert ("own", "a") in vdb.stored
+    assert cleared == []
+    assert [[row["metadata"]["id"] for row in rows] for rows in written] == [["new"]]
+    assert result["semantic_rows"] == 1
+    assert result["backfilled"] == 0
+    assert result["backfill_failed"] is True
+
+
+def test_a_partly_embedded_own_pending_repair_is_left_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A partly embedded own-pending id keeps its old vectors and its
+    marker, while a complete own-pending id beside it still publishes
+    and counts with the import's semantic rows."""
+    from auto_ontology.server.model_interchange import embed
+
+    vdb = _PlacementVDB(
+        "semantic",
+        {("done", "old"), ("partial", "a"), ("partial", "b")},
+    )
+    cleared: list[set[str]] = []
+
+    def partial_embed(rows: list, params: object, what: str) -> list:
+        embedded = [
+            row
+            for row in rows
+            if (row["metadata"]["id"], row["metadata"]["database_name"])
+            in {("done", "a"), ("partial", "a")}
+        ]
+        for row in embedded:
+            row["metadata"]["embedding"] = [0.1]
+        return embedded
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(embed, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(embed, "embed_rows", partial_embed)
+    monkeypatch.setattr(
+        embed, "_clear_embedding_repair_pending", lambda ids: cleared.append(set(ids))
+    )
+    monkeypatch.setattr(
+        embed, "_outstanding_repairs", lambda ids: set(ids) & {"partial"}
+    )
+    buffer = embed.ImportEmbedBuffer(
+        own_repair_rows=[
+            _row("done", "a"),
+            _row("partial", "a"),
+            _row("partial", "b"),
+        ],
+        own_repair_semantic_ids={"done", "partial"},
+    )
+
+    result = embed.flush_import_embeddings(buffer)
+
+    assert ("done", "a") in vdb.stored
+    assert ("done", "old") not in vdb.stored
+    assert {pair for pair in vdb.stored if pair[0] == "partial"} == {
+        ("partial", "a"),
+        ("partial", "b"),
+    }
+    assert not any(
+        call[0] == "write" and any(node_id == "partial" for node_id, _ in call[1])
+        for call in vdb.calls
+    )
+    assert cleared == [{"done"}]
+    assert result["semantic_rows"] == 1
+    assert result["backfilled"] == 0
+    assert result["backfill_failed"] is True
+
+
+@pytest.mark.parametrize("failing", ["own", "backlog"])
+def test_own_and_backlog_repairs_do_not_share_fate(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Own-pending and backlog repairs publish apart: either group
+    failing leaves the other written and cleared, with the failure
+    reported and the counts kept in their own buckets."""
+    from auto_ontology.server.model_interchange import embed
+
+    vdb = _PlacementVDB("semantic", {("own", "old"), ("backlog", "old")})
+    cleared: list[set[str]] = []
+
+    def embed_or_fail(rows: list, params: object, what: str) -> list:
+        if any(row["metadata"]["id"] == failing for row in rows):
+            raise RuntimeError("embedding endpoint refuses the batch")
+        return _embedded(rows, params, what)
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(embed, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(embed, "embed_rows", embed_or_fail)
+    monkeypatch.setattr(embed, "write_embedded_rows", lambda vdb_, rows: len(rows))
+    monkeypatch.setattr(
+        embed, "_clear_embedding_repair_pending", lambda ids: cleared.append(set(ids))
+    )
+    monkeypatch.setattr(embed, "_outstanding_repairs", lambda ids: set(ids) & {failing})
+    buffer = embed.ImportEmbedBuffer(
+        semantic_rows=[_row("new", "a")],
+        replaced_semantic_ids={"new"},
+        own_repair_rows=[_row("own", "a")],
+        own_repair_semantic_ids={"own"},
+        repair_rows=[_row("backlog", "a")],
+        repair_semantic_ids={"backlog"},
+    )
+
+    result = embed.flush_import_embeddings(buffer)
+
+    surviving = "backlog" if failing == "own" else "own"
+    assert (surviving, "a") in vdb.stored
+    assert (failing, "old") in vdb.stored
+    assert cleared == [{surviving}]
+    assert result["semantic_rows"] == (1 if failing == "own" else 2)
+    assert result["backfilled"] == (1 if failing == "own" else 0)
     assert result["backfill_failed"] is True

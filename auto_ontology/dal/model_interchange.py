@@ -1601,6 +1601,7 @@ def apply_import_model(
         summary["pending_embed"] = {
             "data_rows": len(embed_buffer.data_rows),
             "semantic_rows": len(embed_buffer.semantic_rows)
+            + len(embed_buffer.own_repair_rows)
             + len(embed_buffer.repair_rows),
         }
     return summary
@@ -1917,9 +1918,9 @@ def _scoped_semantic_deletions(
     A Term is only deleted when **every** table representing it is inside the
     imported databases — the same all-or-nothing rule the reads use. A term
     shared with a database outside this import is that database's too. The
-    same holds for a column attribute: one anchored in scope but linked from
-    a column outside it (as that column's attribute, or as the target of its
-    semantic FK) is shared, and deleting it would cascade to the outside
+    same holds for a column attribute linked from a column outside the
+    scope (as that column's attribute, or as the target of its semantic
+    FK): it is shared, and deleting it would cascade to the outside
     database's links, including a reviewed edge. The attribute itself
     survives, as a shared Term does. Its semantic FKs from in-scope columns
     that this document does not declare are removed, as are its owner links
@@ -1933,17 +1934,27 @@ def _scoped_semantic_deletions(
     Deletion only reaches what this scope's export could have contained.
     The exporter emits an attribute only under a Term represented in
     scope and only for an owner column in scope, and drops every FK
-    whose attribute it did not emit; an attribute anchored in scope
-    whose Term is represented only outside it, or whose owners are all
-    outside, is therefore absent from an unchanged export without being
-    dropped by anyone. Treating that absence as a deletion would remove
-    its in-scope FKs (reviewed attribution included), its owner links
-    and possibly the attribute itself on a round trip. Attributes with
-    no Term link or no owner at all are the exception: no export in any
-    scope carries them, so they keep the cleanup behaviour below. An
+    whose attribute it did not emit; it never looks at the anchor
+    (``table_id``/``source_column``), so neither does the planner: an
+    attribute the export carries is removable wherever its anchor sits.
+    An attribute whose Term is represented only outside the scope, or
+    whose owners are all outside, is absent from an unchanged export
+    without being dropped by anyone; treating that absence as a
+    deletion would remove its in-scope FKs (reviewed attribution
+    included), its owner links and possibly the attribute itself on a
+    round trip. Attributes with no Term link or no owner at all are
+    the exception: no export in any scope carries them, so when
+    anchored in scope they keep the cleanup behaviour below. An
     attribute linked only to a non-semantic Term is likewise never
     exported, but it is kept: another pipeline owns that Term, and a
     model import is not its cleanup path.
+
+    A visible attribute anchored outside the scope with no outside use
+    is deleted whole. Without outside use that anchor cannot name a
+    live owner -- it is a stale leftover from a handoff, not ownership,
+    even though other readers still treat the anchor as ownership --
+    and keeping the row would let the next export of this scope emit
+    it again, so the round trip would never converge.
     """
     deletions: list[tuple[Table, Any]] = []
 
@@ -2002,12 +2013,6 @@ def _scoped_semantic_deletions(
             )
         )
 
-    attribute_in_scope = (
-        select(s.column_attribute.c.id)
-        .where(s.column_attribute.c.table_id.in_(scoped_tables))
-        .distinct()
-    )
-
     def attribute_used_outside(link_table: Table) -> Any:
         return (
             select(link_table.c.attribute_id)
@@ -2038,10 +2043,11 @@ def _scoped_semantic_deletions(
     declared_fk_attrs = [
         fk.column_attribute_id for fk in document.semantic_layer.semantic_fks
     ]
-    # The in-scope attributes this scope's export could contain, mirroring
-    # _export_terms and assemble_export_document. A subquery, evaluated by
-    # each planned delete: the only delete that changes owner_in_scope is
-    # the owner-link delete, which requires an outside owner, and the
+    # The attributes this scope's export could contain, mirroring
+    # _export_terms and assemble_export_document, plus the anchored
+    # orphans no export carries. A subquery, evaluated by each planned
+    # delete: the only delete that changes owner_in_scope is the
+    # owner-link delete, which requires an outside owner, and the
     # attribute delete after it already excludes those attributes.
     attribute_term = s.column_attribute__term
     term_represented_in_scope = exists(
@@ -2078,30 +2084,34 @@ def _scoped_semantic_deletions(
             s.column__has_attribute.c.attribute_id == s.column_attribute.c.id
         )
     )
-    representable = (
-        select(s.column_attribute.c.id)
-        .where(
-            s.column_attribute.c.id.in_(attribute_in_scope),
-            (term_represented_in_scope | ~has_term) & (owner_in_scope | ~has_owner),
-        )
-        .distinct()
+    anchored = s.column_attribute.c.table_id.in_(scoped_tables)
+    # Exactly what the exporter emits; the anchor plays no part.
+    visible = term_represented_in_scope & owner_in_scope
+    # Never exported in any scope: the anchor is the only thing
+    # locating it, so only an in-scope anchor makes it this import's
+    # to clean up.
+    orphan = (
+        anchored
+        & ~(has_term & has_owner)
+        & (term_represented_in_scope | ~has_term)
+        & (owner_in_scope | ~has_owner)
     )
-    omitted_in_scope = s.column_attribute.c.id.in_(representable) & _identity_not_in(
+    removable = select(s.column_attribute.c.id).where(visible | orphan).distinct()
+    omitted = s.column_attribute.c.id.in_(removable) & _identity_not_in(
         s.column_attribute, keep_attrs + declared_fk_attrs
     )
 
-    def omitted_attributes(condition: Any) -> Any:
-        return (
-            select(s.column_attribute.c.id)
-            .where(omitted_in_scope & condition)
-            .distinct()
-        )
+    def omitted_attributes(condition: Any = None) -> Any:
+        predicate = omitted if condition is None else omitted & condition
+        return select(s.column_attribute.c.id).where(predicate).distinct()
 
-    # An omitted attribute kept alive by outside use loses its in-scope
-    # semantic FKs: the document dropped it, so a reviewed in-scope edge
-    # must not keep ranking as reviewed. Its in-scope owner links go only
-    # when an outside owner remains to anchor it; otherwise the owner link
-    # is what the outside edge resolves its target column through.
+    # An omitted attribute loses its in-scope semantic FKs whether or
+    # not outside use keeps it alive: the document dropped it, so a
+    # reviewed in-scope edge must not keep ranking as reviewed (for an
+    # attribute deleted whole below, the cascade would take them
+    # anyway). Its in-scope owner links go only when an outside owner
+    # remains to anchor it; otherwise the owner link is what the
+    # outside edge resolves its target column through.
     scoped_columns = select(s.catalog_column.c.id).where(
         s.catalog_column.c.table_id.in_(scoped_tables)
     )
@@ -2109,9 +2119,7 @@ def _scoped_semantic_deletions(
         (
             s.column__semantic_fk,
             s.column__semantic_fk.c.column_id.in_(scoped_columns)
-            & s.column__semantic_fk.c.attribute_id.in_(
-                omitted_attributes(used_outside)
-            ),
+            & s.column__semantic_fk.c.attribute_id.in_(omitted_attributes()),
         )
     )
     # Protection for a declared FK's omitted target is row-level, not
@@ -2158,7 +2166,7 @@ def _scoped_semantic_deletions(
         live_attrs = live_ids(
             s.column_attribute,
             [fk.column_attribute_id for fk in protected_fks],
-            s.column_attribute.c.id.in_(attribute_in_scope),
+            s.column_attribute.c.id.in_(removable),
         )
         # Deduplicated: one live row can match a declared identity by both
         # its id and its imported_id, and a pair can be declared twice. A
@@ -2189,7 +2197,7 @@ def _scoped_semantic_deletions(
                     # is this import's to replace FKs against; a target it
                     # could not carry keeps its pairs whether or not one
                     # of them is declared by hand.
-                    & s.column__semantic_fk.c.attribute_id.in_(representable)
+                    & s.column__semantic_fk.c.attribute_id.in_(removable)
                     & _id_in(s.column__semantic_fk.c.attribute_id, protected_attr_ids)
                     & _semantic_fk_pair_not_in(declared_pairs),
                 )
@@ -2204,7 +2212,7 @@ def _scoped_semantic_deletions(
         )
     )
 
-    deletions.append((s.column_attribute, omitted_in_scope & ~used_outside))
+    deletions.append((s.column_attribute, omitted & ~used_outside))
 
     # Only terms whose every representing table is inside this import.
     outside = (
@@ -2321,9 +2329,12 @@ def _settle_anchors(
     document wins over a stale retry, and a destination another matched
     row vacated later in the same import settles here with no conflict.
     Owners are re-read now, so they are exactly the links the import
-    keeps, with the document's declared live columns first. A move whose
-    every destination is occupied keeps the stale anchor, gains or keeps
-    the repair marker so a later replacing import reattempts, and a
+    keeps, with the document's declared live columns first. A move that
+    lands gains or keeps the repair marker too: it settles the anchor
+    but writes no vectors, and the marker means the handoff is not
+    settled until they publish. A move whose every destination is
+    occupied keeps the stale anchor, gains or keeps the repair marker
+    so a later replacing import reattempts, and a
     deferred document move is reported as a conflict. Candidates are
     settled one at a time in this transaction, so retries also resolve
     against each other's moves, and the stored row is re-read here so a
@@ -2429,6 +2440,11 @@ def _settle_anchors(
                     .values(
                         source_column=owner["name"],
                         table_id=owner["table_id"],
+                        # The move settles the anchor but writes no
+                        # vectors; the handoff is not settled until
+                        # they publish, so the marker stays (or
+                        # becomes) set.
+                        embedding_repair_pending=True,
                     )
                 )
                 moved.append(attribute_id)
@@ -2699,6 +2715,7 @@ def _update_matched_attributes(
         # differs, but the vector still embeds the old name.
         term_renamed = context[yaml_id]["live_term_id"] in (renamed_terms or set())
         deferred = False
+        mark_repair = False
         if "source_column" in changes or "table_id" in changes:
             # A document anchor move onto a taken merge key must not abort
             # the import on the unique constraint -- an unchanged export
@@ -2754,6 +2771,15 @@ def _update_matched_attributes(
                 deferred = True
                 if deferred_anchors is not None:
                     deferred_anchors[live_id] = yaml_id
+            elif row["embedding_repair_pending"] or anchor_stale:
+                # The move lands now and settles the anchor, but no
+                # vectors are written yet: the handoff is not settled
+                # until they publish, so the marker gains or keeps
+                # being set. Not part of ``changes``, which other
+                # code reads as the document's updates. A fresh move
+                # from a settled anchor is not marked; that is the
+                # general presence-not-freshness limit, not a handoff.
+                mark_repair = True
         if (
             not changes
             and not deferred
@@ -2763,10 +2789,15 @@ def _update_matched_attributes(
         ):
             continue
         if changes:
+            values = (
+                {**changes, "embedding_repair_pending": True}
+                if mark_repair
+                else changes
+            )
             store().query_write(
                 update(s.column_attribute)
                 .where(s.column_attribute.c.id == live_id)
-                .values(**changes)
+                .values(**values)
             )
         # A moved attribute keeps only its declared links: the import links
         # those afterwards, and inserting alone would leave the old ones standing.
@@ -2793,31 +2824,31 @@ def _queue_pending_repairs(embed_buffer: ImportEmbedBuffer) -> None:
     """Queue every pending handoff that still has an owner for repair.
 
     The one place pending repairs are queued, called by every replacing
-    import that embeds, after its writes. The marker is the only bound: whether the
-    document declares the attribute, names it in a semantic FK, or omits
-    it, and whichever database owns it -- including an attribute whose
-    document anchor move was refused for a taken merge key -- the import
-    rebuilds its vectors
-    from committed state, so backfill alone never keeps stale-but-present
-    vectors or obsolete placements. Repairs queue apart from the
-    import's own replaced rows, so a backlog batch the embedding
-    endpoint refuses cannot discard this import's publication; an id
-    this import itself changed or created stays in its own bucket,
-    whose rows come from the same committed state and whose successful
-    write clears the marker. The plain boolean marker relies on
-    the import advisory lock covering the transaction and the flush; if
-    publishing ever moves outside that lock, the marker needs a
-    generation so a superseded publisher cannot clear a newer handoff.
+    import that embeds, after its writes -- the settle step and Term
+    dependents included, so every write that can set the marker has
+    happened. The marker is the only bound: whether the document
+    declares the attribute, names it in a semantic FK, or omits it,
+    and whichever database owns it -- including an attribute whose
+    document anchor move was refused for a taken merge key -- the
+    import rebuilds its vectors from committed state, so backfill
+    alone never keeps stale-but-present vectors or obsolete
+    placements. The marker also chooses the publication protocol: a
+    marked id this import itself changed moves out of the replaced
+    set into the own-repair bucket, so it publishes write-before-prune
+    like the backlog instead of delete-by-id, but apart from the
+    backlog so neither group can sink the other. A marked id this
+    import created stays with its created rows, which are already
+    current. The plain boolean marker relies on the import advisory
+    lock covering the transaction and the flush; if publishing ever
+    moves outside that lock, the marker needs a generation so a
+    superseded publisher cannot clear a newer handoff.
     """
     owned = exists(
         select(1).where(
             s.column__has_attribute.c.attribute_id == s.column_attribute.c.id
         )
     )
-    own_ids = embed_buffer.replaced_semantic_ids | {
-        row["metadata"].get("id") for row in embed_buffer.semantic_rows
-    }
-    embed_buffer.repair_semantic_ids.update(
+    pending = {
         row["id"]
         for row in store().query_read(
             select(s.column_attribute.c.id).where(
@@ -2825,8 +2856,12 @@ def _queue_pending_repairs(embed_buffer: ImportEmbedBuffer) -> None:
                 owned,
             )
         )
-        if row["id"] not in own_ids
-    )
+    }
+    created = {row["metadata"].get("id") for row in embed_buffer.semantic_rows}
+    own = pending & embed_buffer.replaced_semantic_ids
+    embed_buffer.replaced_semantic_ids -= own
+    embed_buffer.own_repair_semantic_ids.update(own)
+    embed_buffer.repair_semantic_ids.update(pending - own - created)
 
 
 def _mark_term_dependents(
@@ -2854,23 +2889,28 @@ def _mark_term_dependents(
 
 
 def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
-    """Build the replaced entities' vectors from what the import committed.
+    """Build the replaced and pending entities' vectors from committed state.
 
-    The flush deletes a replaced id's vectors in every database, so each entity
-    gets a row for every database it belongs to now (see
-    :func:`_committed_semantic_rows`). An id nothing could be built for keeps
-    its vectors.
+    The flush deletes a replaced id's vectors in every database and
+    prunes a pending id's superseded placements, so each entity gets a
+    row for every database it belongs to now (see
+    :func:`_committed_semantic_rows`). An id nothing could be built
+    for keeps its vectors and drops out of its set.
     """
     ids = sorted(embed_buffer.replaced_semantic_ids)
     if ids:
         rows, built = _committed_semantic_rows(ids)
         embed_buffer.semantic_rows.extend(rows)
         embed_buffer.replaced_semantic_ids.intersection_update(built)
-    repair_ids = sorted(embed_buffer.repair_semantic_ids)
-    if repair_ids:
-        rows, built = _committed_semantic_rows(repair_ids)
-        embed_buffer.repair_rows.extend(rows)
-        embed_buffer.repair_semantic_ids.intersection_update(built)
+    for id_set, row_list in (
+        (embed_buffer.own_repair_semantic_ids, embed_buffer.own_repair_rows),
+        (embed_buffer.repair_semantic_ids, embed_buffer.repair_rows),
+    ):
+        repair_ids = sorted(id_set)
+        if repair_ids:
+            rows, built = _committed_semantic_rows(repair_ids)
+            row_list.extend(rows)
+            id_set.intersection_update(built)
 
 
 def _queue_backfill_ids(
@@ -2896,9 +2936,10 @@ def _queue_backfill_ids(
     - Rows come from committed state, so a document scoped to database A also
       repairs the same entity's missing placement in database B. Matched
       tables are recorded for the data collection the same way.
-    - Replaced ids are left out because they need nothing from here: the flush
-      deletes their vectors everywhere and :func:`_queue_replacement_rows` has
-      built them a row for every database they belong to.
+    - Replaced and pending ids are left out because they need nothing
+      from here: :func:`_queue_replacement_rows` has built them a row
+      for every database they belong to, and the flush publishes them
+      whole.
     """
     yaml_ids = [
         *(term.id for term in document.semantic_layer.terms),
@@ -2918,6 +2959,7 @@ def _queue_backfill_ids(
         {id_map[yaml_id] for yaml_id in yaml_ids if yaml_id in id_map}
         - queued
         - embed_buffer.replaced_semantic_ids
+        - embed_buffer.own_repair_semantic_ids
         - embed_buffer.repair_semantic_ids
     )
     embed_buffer.backfill_semantic_ids = ids

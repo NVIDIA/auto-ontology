@@ -1941,7 +1941,7 @@ def _other_database_column(world: World) -> tuple[str, str]:
 
 
 def _queued(buffer, live_id: str) -> list[dict]:
-    rows = buffer.semantic_rows + buffer.repair_rows
+    rows = buffer.semantic_rows + buffer.own_repair_rows + buffer.repair_rows
     return [r for r in rows if r["metadata"].get("id") == live_id]
 
 
@@ -2658,9 +2658,12 @@ def test_pending_repair_changed_by_the_import_stays_in_its_own_bucket(
     world: World,
 ) -> None:
     """A pending attribute this import itself changes -- here through a
-    Term rename rewriting its term_name -- publishes with the import's
-    own rows, not again as a repair: the id sets stay disjoint, so
-    neither flush step can delete the other's fresh vectors."""
+    Term rename rewriting its term_name -- is still published by the
+    repair protocol (write before prune, marker cleared only on a
+    complete write), in its own bucket apart from both the import's
+    unmarked rows and the backlog, so no flush step can delete another
+    step's fresh vectors or lose this one's placements to an
+    interruption. Its rows come from committed state."""
     from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
 
     _make_pending(world)
@@ -2668,14 +2671,23 @@ def test_pending_repair_changed_by_the_import_stays_in_its_own_bucket(
     document.semantic_layer.terms[0].name = f"{world.prefix}-Purchase"
     buffer = ImportEmbedBuffer()
 
-    mi.apply_import_model(document, replace=True, embed_buffer=buffer)
+    summary = mi.apply_import_model(document, replace=True, embed_buffer=buffer)
 
-    assert world.attribute in buffer.replaced_semantic_ids
+    assert world.attribute in buffer.own_repair_semantic_ids
+    assert world.attribute not in buffer.replaced_semantic_ids
     assert world.attribute not in buffer.repair_semantic_ids
+    assert world.attribute not in buffer.backfill_semantic_ids
     assert buffer.repair_rows == []
-    assert {
-        r["metadata"]["database_name"] for r in _queued(buffer, world.attribute)
-    } == {f"{world.prefix}-other"}
+    assert [
+        r for r in buffer.semantic_rows if r["metadata"].get("id") == world.attribute
+    ] == []
+    assert {r["metadata"]["database_name"] for r in buffer.own_repair_rows} == {
+        f"{world.prefix}-other"
+    }
+    assert all(f"{world.prefix}-Purchase" in r["text"] for r in buffer.own_repair_rows)
+    assert summary["pending_embed"]["semantic_rows"] == len(buffer.semantic_rows) + len(
+        buffer.own_repair_rows
+    )
 
 
 def test_repeat_replace_requeues_a_successor_when_the_term_is_omitted(
@@ -2735,8 +2747,9 @@ def test_repeat_replace_requeues_a_successor_when_the_term_is_omitted(
 
 
 @pytest.mark.parametrize("outside_owner", [True, False])
+@pytest.mark.parametrize("anchor_outside", [True, False])
 def test_replace_keeps_links_a_scoped_export_cannot_carry(
-    world: World, outside_owner: bool
+    world: World, outside_owner: bool, anchor_outside: bool
 ) -> None:
     """Re-importing an unchanged scoped export must not delete what the
     export could not contain: the attribute's Term is represented only in
@@ -2754,6 +2767,12 @@ def test_replace_keeps_links_a_scoped_export_cannot_carry(
             s.column__has_attribute,
             column_id=other_column,
             attribute_id=world.attribute,
+        )
+    if anchor_outside:
+        store().query_write(
+            s.column_attribute.update()
+            .where(s.column_attribute.c.id == world.attribute)
+            .values(source_column="order_id", table_id=other_table)
         )
     reviewed_at = datetime(2026, 12, 15, tzinfo=timezone.utc)
     store().query_write(
@@ -2794,9 +2813,202 @@ def test_replace_keeps_links_a_scoped_export_cannot_carry(
     )
     assert stored == [
         {
+            "source_column": "order_id" if anchor_outside else "id",
+            "table_id": other_table if anchor_outside else world.orders,
+            "embedding_repair_pending": False,
+        }
+    ]
+
+
+@pytest.mark.parametrize("outside_owner", [False, True])
+def test_scoped_replace_removes_a_visible_attribute_anchored_outside(
+    world: World, outside_owner: bool
+) -> None:
+    """The exporter carries an attribute by its represented Term and its
+    in-scope owner, ignoring the anchor, so a scoped replacement that
+    drops it must remove it even when the anchor sits in another
+    database. With no outside use the stale-anchored attribute goes
+    whole, or the next export would emit it again; with an outside
+    owner, only the in-scope owner link and FK go and the handoff is
+    marked pending."""
+    other_table, other_column = _other_database_column(world)
+    if outside_owner:
+        _link(
+            s.column__has_attribute,
+            column_id=other_column,
+            attribute_id=world.attribute,
+        )
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attribute)
+        .values(source_column="order_id", table_id=other_table)
+    )
+    store().query_write(
+        s.column__semantic_fk.update()
+        .where(s.column__semantic_fk.c.attribute_id == world.attribute)
+        .values(
+            method="reviewed",
+            reviewed_by="reviewer-1",
+            reviewed_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
+        )
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    assert any(d.id == world.attribute for d in declarations)
+    assert any(
+        fk.column_attribute_id == world.attribute
+        for fk in document.semantic_layer.semantic_fks
+    )
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    document.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+
+    mi.apply_import_model(document, replace=True)
+
+    edges = store().query_read(
+        select(s.column__semantic_fk.c.column_id).where(
+            s.column__semantic_fk.c.attribute_id == world.attribute
+        )
+    )
+    assert edges == []
+    stored = store().query_read(
+        select(s.column_attribute.c.embedding_repair_pending).where(
+            s.column_attribute.c.id == world.attribute
+        )
+    )
+    if outside_owner:
+        assert _attribute_columns(world.attribute) == {other_column}
+        assert stored == [{"embedding_repair_pending": True}]
+    else:
+        assert stored == []
+        assert _attribute_columns(world.attribute) == set()
+
+
+def test_scoped_replace_keeps_only_the_declared_pair_for_an_outside_anchored_target(
+    world: World,
+) -> None:
+    """A partial document declaring one FK against an omitted attribute
+    anchored outside the scope protects only that pair: every other
+    in-scope FK to the attribute is replaced away, reviewed or not."""
+    other_table, _ = _other_database_column(world)
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attribute)
+        .values(source_column="order_id", table_id=other_table)
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    assert any(
+        fk.column_attribute_id == world.attribute
+        for fk in document.semantic_layer.semantic_fks
+    )
+    # Linked after the export, so the document does not declare this pair.
+    _link(
+        s.column__semantic_fk,
+        column_id=world.customer_id,
+        attribute_id=world.attribute,
+        method="reviewed",
+        reviewed_by="reviewer-1",
+        reviewed_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
+    )
+
+    mi.apply_import_model(document, replace=True)
+
+    edges = store().query_read(
+        select(s.column__semantic_fk.c.column_id).where(
+            s.column__semantic_fk.c.attribute_id == world.attribute
+        )
+    )
+    assert edges == [{"column_id": world.customer_ref}]
+    assert _attribute_columns(world.attribute) == {world.order_id}
+
+
+def test_scoped_replace_removes_in_scope_fk_when_only_outside_fk_keeps_attribute(
+    world: World,
+) -> None:
+    """An attribute anchored outside the scope, owned only inside it and
+    targeted by an FK from outside: the dropped in-scope FK goes, but
+    the attribute and its only owner link stay, because the outside
+    edge resolves its target column through that link."""
+    other_table, other_column = _other_database_column(world)
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attribute)
+        .values(source_column="order_id", table_id=other_table)
+    )
+    _link(
+        s.column__semantic_fk,
+        column_id=other_column,
+        attribute_id=world.attribute,
+        method="reviewed",
+        reviewed_by="reviewer-1",
+        reviewed_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    assert any(d.id == world.attribute for d in declarations)
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    document.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+
+    mi.apply_import_model(document, replace=True)
+
+    edges = store().query_read(
+        select(s.column__semantic_fk.c.column_id).where(
+            s.column__semantic_fk.c.attribute_id == world.attribute
+        )
+    )
+    assert edges == [{"column_id": other_column}]
+    assert _attribute_columns(world.attribute) == {world.order_id}
+
+
+def test_unchanged_round_trip_keeps_a_visible_attribute_anchored_outside(
+    world: World,
+) -> None:
+    """Guard: re-importing the unchanged export of a scope whose visible
+    attribute is anchored outside it deletes nothing. The stale anchor
+    settles onto the declared owner, which marks the repair pending
+    until its vectors publish."""
+    other_table, _ = _other_database_column(world)
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attribute)
+        .values(source_column="order_id", table_id=other_table)
+    )
+    document = _document(world)
+    assert any(
+        d.id == world.attribute
+        for d in document.semantic_layer.terms[0].columns_attributes
+    )
+
+    mi.apply_import_model(document, replace=True)
+
+    assert _attribute_columns(world.attribute) == {world.order_id}
+    edges = store().query_read(
+        select(s.column__semantic_fk.c.column_id).where(
+            s.column__semantic_fk.c.attribute_id == world.attribute
+        )
+    )
+    assert edges == [{"column_id": world.customer_ref}]
+    stored = store().query_read(
+        select(
+            s.column_attribute.c.source_column,
+            s.column_attribute.c.table_id,
+            s.column_attribute.c.embedding_repair_pending,
+        ).where(s.column_attribute.c.id == world.attribute)
+    )
+    assert stored == [
+        {
             "source_column": "id",
             "table_id": world.orders,
-            "embedding_repair_pending": False,
+            "embedding_repair_pending": True,
         }
     ]
 
@@ -2856,11 +3068,11 @@ def test_anchor_retry_does_not_take_a_key_the_import_creates(world: World) -> No
         .where(s.catalog_table.c.id == other_table)
     )[0]["database_id"]
 
+    # X stays declared: omitting a visible attribute from a replacing
+    # import deletes it, anchor outside the scope or not, so the
+    # collision is built by declaring the replacement beside it.
     survivor = _export_database(world, other_db)
     term = next(t for t in survivor.semantic_layer.terms if t.id == world.term)
-    term.columns_attributes[:] = [
-        d for d in term.columns_attributes if d.id != world.attribute
-    ]
     survivor.semantic_layer.semantic_fks[:] = [
         fk
         for fk in survivor.semantic_layer.semantic_fks
@@ -2908,12 +3120,11 @@ def test_anchor_retry_does_not_take_a_key_the_import_creates(world: World) -> No
     assert marker == [{"embedding_repair_pending": True}]
 
     # Once the document no longer needs the key, the retry settles.
+    # X stays declared, for the same reason as above.
     settled_document = _export_database(world, other_db)
     for settled_term in settled_document.semantic_layer.terms:
         settled_term.columns_attributes[:] = [
-            d
-            for d in settled_term.columns_attributes
-            if d.id not in {world.attribute, created[0]["id"]}
+            d for d in settled_term.columns_attributes if d.id != created[0]["id"]
         ]
     mi.apply_import_model(settled_document, replace=True)
     settled = store().query_read(
@@ -2985,11 +3196,11 @@ def _pending_declared_collision(world: World) -> tuple[str, str, str, str, dict]
         .where(s.catalog_table.c.id == other_table)
     )[0]["database_id"]
 
+    # X stays declared beside the replacement: omitting a visible
+    # attribute from a replacing import deletes it, anchor outside
+    # the scope or not.
     survivor = _export_database(world, other_db)
     term = next(t for t in survivor.semantic_layer.terms if t.id == world.term)
-    term.columns_attributes[:] = [
-        d for d in term.columns_attributes if d.id != world.attribute
-    ]
     survivor.semantic_layer.semantic_fks[:] = [
         fk
         for fk in survivor.semantic_layer.semantic_fks
@@ -3070,6 +3281,106 @@ def test_a_declared_pending_anchor_waits_for_an_occupied_key(world: World) -> No
         ).where(s.column_attribute.c.id == world.attribute)
     )
     assert settled == [{"source_column": "order_id", "table_id": other_table}]
+
+
+def test_a_deferred_anchor_settle_marks_the_repair_pending(world: World) -> None:
+    """A settle move fixes the anchor but writes no vectors, so the
+    marker must be set afterwards even when it was not set before:
+    otherwise a failed embed leaves stale vectors that presence
+    backfill accepts as current. Here the destination key is occupied
+    when the matched writer runs and vacated later in the same import,
+    so the move happens in the settle step."""
+    from auto_ontology.server.model_interchange.schemas import ModelColumn
+
+    other_db, other_table, other_column, created_id, _stored = (
+        _pending_declared_collision(world)
+    )
+    del other_column
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attribute)
+        .values(embedding_repair_pending=False)
+    )
+    document = _export_database(world, other_db)
+    # The pending attribute is matched first, while the occupant still
+    # holds its destination key; the occupant then moves to a new
+    # column the same document adds, freeing the key for the settle.
+    new_column_id = f"{world.prefix}-return-id-column"
+    for database in document.data_layer.databases:
+        for schema in database.schemas:
+            for table in schema.tables:
+                if table.id == other_table:
+                    table.columns.append(
+                        ModelColumn(id=new_column_id, name="return_id")
+                    )
+    for term in document.semantic_layer.terms:
+        term.columns_attributes.sort(key=lambda d: d.id != world.attribute)
+        for declaration in term.columns_attributes:
+            if declaration.id == created_id:
+                declaration.column_id = new_column_id
+
+    mi.apply_import_model(document, replace=True)
+
+    settled = store().query_read(
+        select(
+            s.column_attribute.c.source_column,
+            s.column_attribute.c.table_id,
+            s.column_attribute.c.embedding_repair_pending,
+        ).where(s.column_attribute.c.id == world.attribute)
+    )
+    assert settled == [
+        {
+            "source_column": "order_id",
+            "table_id": other_table,
+            "embedding_repair_pending": True,
+        }
+    ]
+
+
+def test_a_direct_stale_anchor_move_marks_the_repair_pending(world: World) -> None:
+    """The same marker gap on the direct path: a document move of a
+    stale, unmarked anchor onto a free key settles the anchor but
+    writes no vectors, so the repair stays owed until publication."""
+    other_table, _other_column = _make_pending(world)
+    # The handoff settled the anchor; stale it again, unmarked, so the
+    # document move below is the one that settles it.
+    store().query_write(
+        s.column_attribute.update()
+        .where(s.column_attribute.c.id == world.attribute)
+        .values(
+            embedding_repair_pending=False,
+            source_column="id",
+            table_id=world.orders,
+        )
+    )
+    other_db = store().query_read(
+        select(s.catalog_database.c.id).where(
+            s.catalog_database.c.name == f"{world.prefix}-other"
+        )
+    )[0]["id"]
+    document = _export_database(world, other_db)
+    assert any(
+        d.id == world.attribute
+        for term in document.semantic_layer.terms
+        for d in term.columns_attributes
+    )
+
+    mi.apply_import_model(document, replace=True)
+
+    settled = store().query_read(
+        select(
+            s.column_attribute.c.source_column,
+            s.column_attribute.c.table_id,
+            s.column_attribute.c.embedding_repair_pending,
+        ).where(s.column_attribute.c.id == world.attribute)
+    )
+    assert settled == [
+        {
+            "source_column": "order_id",
+            "table_id": other_table,
+            "embedding_repair_pending": True,
+        }
+    ]
 
 
 def test_a_fresh_anchor_move_onto_a_taken_key_is_rejected(world: World) -> None:

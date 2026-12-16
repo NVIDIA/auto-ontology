@@ -31,17 +31,27 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class ImportEmbedBuffer:
-    """Pre-embed rows accumulated during import; flushed once per VDB collection."""
+    """Pre-embed rows accumulated during import; flushed once per VDB collection.
+
+    The repair marker, not the bucket an id landed in, chooses how its
+    vectors publish. Unmarked replaced ids go through ``semantic_rows``
+    (delete by id, then write). Marked ids publish write-before-prune
+    and clear their marker only on a complete write, in two groups that
+    do not share fate: ``own_repair_*`` for marked ids this import
+    itself changed, counted with its semantic rows, and ``repair_*``
+    for the backlog from an earlier handoff, counted as backfill, so a
+    backlog batch the embedding endpoint refuses cannot cost this
+    import its own rows.
+    """
 
     data_rows: list[dict[str, Any]] = field(default_factory=list)
     semantic_rows: list[dict[str, Any]] = field(default_factory=list)
-    # Live ids whose semantic rows the import changed: their stored vectors
-    # are deleted before the fresh rows are written, since the store appends.
+    # Live ids whose semantic rows the import changed and that carry no
+    # repair marker: their stored vectors are deleted before the fresh
+    # rows are written, since the store appends.
     replaced_semantic_ids: set[str] = field(default_factory=set)
-    # Pending embedding repairs from an earlier handoff, queued by a
-    # replacing import but published on their own: a backlog batch the
-    # embedding endpoint refuses must not cost this import its own rows,
-    # and their marker clears only when every placement is written.
+    own_repair_rows: list[dict[str, Any]] = field(default_factory=list)
+    own_repair_semantic_ids: set[str] = field(default_factory=set)
     repair_rows: list[dict[str, Any]] = field(default_factory=list)
     repair_semantic_ids: set[str] = field(default_factory=set)
     # The matched entities the import left alone, and the matched tables. The
@@ -379,16 +389,58 @@ def embeddings_configured() -> bool:
     return bool(resolve("EMBED", "API_KEY"))
 
 
+def _publish_pending(
+    rows: list[dict[str, Any]], attribute_ids: set[str], what: str
+) -> int:
+    """Publish one group of marked ids write-before-prune; placements written.
+
+    The one publication protocol for a marked id, whether this import
+    changed it or an earlier handoff left it: an id is replaced only
+    when every queued placement embedded, so a partly embedded
+    successor keeps its old vectors, and the marker clears (anchor
+    permitting) only for ids written complete. Deleting by id before
+    writing here would lose every placement to an interruption between
+    the delete and the write.
+    """
+    if not rows or not attribute_ids:
+        return 0
+    params = get_embed_params()
+    # Stamped like a backfill row: an unstamped repair counts as
+    # current and would hide a later model switch.
+    stamp_embed_model(rows, params)
+    embedded = embed_rows(rows, params, what=what)
+    records = to_vdb_records(embedded)
+    written_placements = {_placement(record) for batch in records for record in batch}
+    queued_placements: dict[str, set[tuple[str, str]]] = {}
+    for row in rows:
+        node_id = _placement(row)[0]
+        if node_id in attribute_ids:
+            queued_placements.setdefault(node_id, set()).add(_placement(row))
+    complete = {
+        node_id
+        for node_id, placements in queued_placements.items()
+        if placements and placements <= written_placements
+    }
+    if not complete:
+        return 0
+    rows_to_write = [row for row in embedded if _placement(row)[0] in complete]
+    written = _replace_placements(get_semantic_vdb(), rows_to_write, complete)
+    _clear_embedding_repair_pending(complete)
+    return len(written)
+
+
 def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     """Embed and ingest accumulated rows into both VDB collections (no reset).
 
     ``data_rows`` and ``semantic_rows`` count the import's own rows written to
-    each collection. ``backfilled`` counts the vectors written, on top of
-    those, repairing an earlier import's work -- pending handoffs and
-    matched rows that had no vector -- and ``backfill_failed`` says whether
-    any of that repair is still owed. Repair never shares fate with the
-    import's own rows: a backlog the endpoint refuses leaves its markers
-    set for a later import instead of discarding this one's publication.
+    each collection, marked ids it changed included. ``backfilled`` counts
+    the vectors written, on top of those, repairing an earlier import's
+    work -- backlog handoffs and matched rows that had no vector -- and
+    ``backfill_failed`` says whether any repair is still owed, a marked
+    id this import changed included. The two marked groups publish apart
+    from each other: a group the endpoint refuses leaves its markers set
+    for a later import instead of discarding the other group's publication.
+    The unmarked rows publish first and unguarded, as before.
     """
     if not embeddings_configured():
         logger.warning(
@@ -424,67 +476,28 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
         # A row whose embedding came back empty is dropped without failing
         # the flush. The delete and the write still run for every replaced
         # id, as before: a missing placement of an id the document declares
-        # is backfilled by the next replacing import, and a successor
-        # outside the document is rebuilt whole by its pending marker. But the
-        # marker clears only for an id whose every queued placement is
-        # among the rows about to be written -- clearing it for a partly
-        # embedded successor would lose the missing placement with no
-        # pending repair left to retry it.
-        records = to_vdb_records(embedded)
-        written_placements = {
-            _placement(record) for batch in records for record in batch
-        }
-        queued_placements: dict[str, set[tuple[str, str]]] = {}
-        for row in buffer.semantic_rows:
-            node_id = _placement(row)[0]
-            if node_id in buffer.replaced_semantic_ids:
-                queued_placements.setdefault(node_id, set()).add(_placement(row))
-        repaired = {
-            node_id
-            for node_id, placements in queued_placements.items()
-            if placements <= written_placements
-        }
+        # is backfilled by the next replacing import. No repair marker
+        # clears here -- clearing happens only in _publish_pending, so a
+        # marked id that somehow lands in this bucket stays marked for
+        # a later import rather than losing a placement silently.
         for live_id in sorted(buffer.replaced_semantic_ids):
             semantic_vdb.delete_by_id(live_id)
         write_embedded_rows(semantic_vdb, embedded)
-        _clear_embedding_repair_pending(repaired)
         result["semantic_rows"] = len(embedded)
 
-    if buffer.repair_semantic_ids:
-        # Pending handoffs publish after, and apart from, the import's own
-        # rows. The id sets are disjoint, so neither step's delete can
-        # remove the other's fresh vectors. An id is replaced only when
-        # every queued placement embedded; a partly embedded successor
-        # keeps its old vectors and its marker, as does every repair when
-        # the endpoint refuses the batch.
+    # Marked ids publish after the unmarked rows, own group first, each
+    # group in its own try: the id sets are disjoint, so no step can
+    # remove another's fresh vectors, and a refused group cannot sink
+    # the other. Own repairs are this import's changes, counted with
+    # its semantic rows; the backlog counts as backfill.
+    for rows, ids, count_key in (
+        (buffer.own_repair_rows, buffer.own_repair_semantic_ids, "semantic_rows"),
+        (buffer.repair_rows, buffer.repair_semantic_ids, "backfilled"),
+    ):
+        if not ids:
+            continue
         try:
-            params = get_embed_params()
-            # Stamped like a backfill row: an unstamped repair counts as
-            # current and would hide a later model switch.
-            stamp_embed_model(buffer.repair_rows, params)
-            embedded = embed_rows(buffer.repair_rows, params, what="pending repair")
-            records = to_vdb_records(embedded)
-            written_placements = {
-                _placement(record) for batch in records for record in batch
-            }
-            queued_placements = {}
-            for row in buffer.repair_rows:
-                node_id = _placement(row)[0]
-                if node_id in buffer.repair_semantic_ids:
-                    queued_placements.setdefault(node_id, set()).add(_placement(row))
-            complete = {
-                node_id
-                for node_id, placements in queued_placements.items()
-                if placements and placements <= written_placements
-            }
-            rows_to_write = [row for row in embedded if _placement(row)[0] in complete]
-            written: set[tuple[str, str]] = set()
-            if complete:
-                written = _replace_placements(
-                    get_semantic_vdb(), rows_to_write, complete
-                )
-                _clear_embedding_repair_pending(complete)
-            result["backfilled"] += len(written)
+            result[count_key] += _publish_pending(rows, ids, "pending repair")
         except Exception:  # noqa: BLE001 -- the import itself already succeeded
             result["backfill_failed"] = True
             logger.warning(
@@ -520,9 +533,9 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
 
     # Repair still owed is read from the marker after the flush, never
     # inferred from what embedded: a fully embedded repair whose anchor
-    # is still stale, a partly embedded one, and a pending id this import
-    # itself changed all keep their marker, and all must report.
-    queued_repairs = buffer.repair_semantic_ids | buffer.replaced_semantic_ids
+    # is still stale and a partly embedded one both keep their marker,
+    # in either marked group, and both must report.
+    queued_repairs = buffer.own_repair_semantic_ids | buffer.repair_semantic_ids
     if queued_repairs:
         try:
             owed = _outstanding_repairs(queued_repairs)
