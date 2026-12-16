@@ -74,3 +74,63 @@ To install the latest published release:
    default 30000) and set `appUrl` to that origin. Upgrading from a chart
    version that defaulted to NodePort? Set `frontend.service.type=NodePort`
    (and `pgadmin.service.type=NodePort`) to keep your existing access.
+
+## Rolling back
+
+Rolling the Helm release back does not roll the catalog schema back. The
+migration Job only upgrades, and each release's backend and ingestion pods
+wait for the exact Alembic revision that release ships
+(`backend.alembicRevision`). Once a newer migration has committed, rolling
+the chart back alone leaves the previous release's migrate Job failing on a
+revision its image does not know and its pods waiting. Prefer rolling
+forward with a fixed release. To return to the exact pre-upgrade state,
+restore a database backup taken before the upgrade.
+
+An explicit Alembic downgrade is the other route, and a database backup
+before it is mandatory, not advisory. Downgrade to the
+`backend.alembicRevision` of the release you are rolling back to
+(`helm get values <release> --revision <N> --all | grep alembicRevision`),
+not necessarily the revision before the current one. Every revision between
+the two values runs its `downgrade()`, and several of them drop tables or
+columns, so a multi-release downgrade can lose far more than the one
+revision worked through here: `56c2f2a8e15e` (semantic FK review). Before
+downgrading, check what that revision would lose:
+
+```sql
+SELECT count(*) FROM column__semantic_fk WHERE method = 'reviewed';
+SELECT id FROM column_attribute WHERE embedding_repair_pending;
+```
+
+If either is non-zero, finish the pending imports first if you can, export
+the model to retain review attribution outside the database, and note the
+pending attribute ids: their repair intent does not survive the downgrade,
+and a later upgrade plus repeat import does not rediscover it, so those
+attributes need a manual re-embed. If both are zero, downgrading that
+revision loses none of that data.
+
+Then scale the backend and ingestion Deployments to 0 so nothing writes
+against the schema mid-downgrade, back up the database, and run the
+downgrade from the newer backend image (the older image does not contain
+the newer migration files). The image entrypoint only accepts its service
+modes, so override it, loading the release Secret for the database
+environment:
+
+```bash
+kubectl run alembic-downgrade -n <namespace> --rm -i --restart=Never \
+  --image=<newer-backend-image> \
+  --overrides='{"spec":{"containers":[{"name":"alembic-downgrade","image":"<newer-backend-image>","command":["alembic","downgrade","<target-revision>"],"envFrom":[{"secretRef":{"name":"<fullname>-secrets"}}]}]}}'
+```
+
+`<fullname>` is the release name unless `fullnameOverride` is set; add
+`imagePullSecrets` to the override if the newer image is in a private
+registry. Only then roll the Helm release back, which also scales the
+Deployments back up.
+
+Downgrading revision `56c2f2a8e15e` drops `reviewed_by`, `reviewed_at`, and
+`embedding_repair_pending`, and rewrites every `reviewed` semantic FK method
+to `NULL`; the method it replaced was overwritten when the review was
+recorded, so restarting the old release cannot recover it. The FK edges
+survive, but an edge created by the review alone is left with a `NULL`
+method and no measured evidence. The downgrade does not repair pgvector:
+an attribute whose embedding repair was pending can stay unindexed or stale
+in search until it is manually re-embedded.
