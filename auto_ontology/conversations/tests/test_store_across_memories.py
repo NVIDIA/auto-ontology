@@ -254,6 +254,63 @@ def test_the_overview_tools_list_only_the_owners_transcripts(
         assert conversation_outline(first, owner=owner) == ()
 
 
+def test_the_overview_tools_list_every_memory_with_none_named(
+    memories: tuple[str, str],
+) -> None:
+    """Each memory's transcript named apart, as search names it, and only the owner's."""
+    first, second = memories
+    for name in memories:
+        database_id = store().query_read(
+            select(s.catalog_database.c.id).where(s.catalog_database.c.name == name)
+        )[0]["id"]
+        store().query_write(
+            s.conversation_digest.insert().values(
+                database_id=database_id,
+                conversation_id="notes",
+                first_turn=0,
+                last_turn=0,
+                note=f"[0] note in {name}",
+            )
+        )
+        store().query_write(
+            s.conversation_node.insert().values(
+                database_id=database_id,
+                conversation_id="notes",
+                name=f"hub in {name}",
+                normalized_name="hub",
+                type="Place",
+                kinds=["object"],
+                turn_indexes=[0],
+            )
+        )
+
+    ours = set(memories)
+    digests = [
+        d
+        for d in fetch_digests(None, owner=OWNER)
+        if split_transcript_id(d.conversation_id)[0] in ours
+    ]
+    assert sorted((d.conversation_id, d.note) for d in digests) == [
+        (transcript_id(first, "notes"), f"[0] note in {first}"),
+        (transcript_id(second, "notes"), f"[0] note in {second}"),
+    ]
+    subjects = set(conversation_inventory(None, owner=OWNER))
+    assert {f"hub in {first}", f"hub in {second}"} <= subjects
+    outline = {
+        (e.conversation_id, e.name, e.session_index)
+        for e in conversation_outline(None, owner=OWNER)
+    }
+    assert {
+        (transcript_id(first, "notes"), f"cap in {first}", 1),
+        (transcript_id(second, "notes"), f"cap in {second}", 2),
+    } <= outline
+
+    for owner in (f"u-stranger-{uuid.uuid4().hex[:8]}", None):
+        assert fetch_digests(None, owner=owner) == []
+        assert conversation_inventory(None, owner=owner) == ()
+        assert conversation_outline(None, owner=owner) == ()
+
+
 def test_a_transcript_with_no_owner_is_no_ones_memory(
     memories: tuple[str, str],
 ) -> None:

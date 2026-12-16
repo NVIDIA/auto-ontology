@@ -37,7 +37,14 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import and_, delete, insert, select
 
 from auto_ontology.conversations.embedding_rows import parse_anchor
-from auto_ontology.conversations.store import EVERYONE, Owner, fetch_turns, owned_by
+from auto_ontology.conversations.store import (
+    EVERYONE,
+    Owner,
+    fetch_turns,
+    in_memory,
+    owned_by,
+    transcript_column,
+)
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 
@@ -524,28 +531,34 @@ def _store(
     return True
 
 
-def fetch_digests(database_name: str, *, owner: Owner) -> list[Digest]:
+def fetch_digests(database_name: str | None, *, owner: Owner) -> list[Digest]:
     """*owner*'s notes in *database_name*, level by level, each in transcript order.
 
     A note is written from one transcript, so it is that transcript's owner's.
+    *database_name* of ``None`` reads every memory, naming each transcript as
+    :func:`~auto_ontology.conversations.store.transcript_id` writes it.
     """
     d = s.conversation_digest
+    conversation = transcript_column(database_name, d.c.conversation_id)
     rows = store().query_read(
-        select(
-            d.c.conversation_id,
-            d.c.session_index,
-            d.c.first_turn,
-            d.c.last_turn,
-            d.c.time_anchor,
-            d.c.until_anchor,
-            d.c.level,
-            d.c.note,
+        in_memory(
+            select(
+                conversation.label("conversation_id"),
+                d.c.session_index,
+                d.c.first_turn,
+                d.c.last_turn,
+                d.c.time_anchor,
+                d.c.until_anchor,
+                d.c.level,
+                d.c.note,
+            )
+            .select_from(
+                d.join(s.catalog_database, s.catalog_database.c.id == d.c.database_id)
+            )
+            .where(owned_by(owner, d))
+            .order_by(d.c.level, conversation, d.c.first_turn),
+            database_name,
         )
-        .select_from(
-            d.join(s.catalog_database, s.catalog_database.c.id == d.c.database_id)
-        )
-        .where(s.catalog_database.c.name == database_name, owned_by(owner, d))
-        .order_by(d.c.level, d.c.conversation_id, d.c.first_turn)
     )
     return [
         Digest(
@@ -708,7 +721,7 @@ def _out_of_range(digests: Sequence[Digest], start: str, end: str) -> str:
 
 
 def digest_listing(
-    database_name: str,
+    database_name: str | None,
     limit: int,
     *,
     owner: Owner,
@@ -717,7 +730,8 @@ def digest_listing(
 ) -> str:
     """:func:`fetch_digests` as one tool observation; empty on a failed read.
 
-    *start* and *end* are the days the model asked for, either may be blank;
+    *database_name* of ``None`` lists every memory, as :func:`fetch_digests`
+    reads it. *start* and *end* are the days the model asked for, either may be blank;
     an unreadable one comes back as an error to restate rather than as every
     note, which would read as an answer to the range. Of the notes in range,
     the listing holds the most detailed level that fits it: :func:`deepest_fitting`.

@@ -28,7 +28,12 @@ from dataclasses import dataclass
 
 from sqlalchemy import any_, literal, not_, select
 
-from auto_ontology.conversations.store import Owner, owned_by
+from auto_ontology.conversations.store import (
+    Owner,
+    in_memory,
+    owned_by,
+    transcript_column,
+)
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
 
@@ -53,11 +58,12 @@ class OutlineEntry:
 
 
 def conversation_outline(
-    database_name: str, *, owner: Owner
+    database_name: str | None, *, owner: Owner
 ) -> tuple[OutlineEntry, ...]:
     """Every statement *owner*'s transcripts in *database_name* hold, in order.
 
-    Empty when there is no conversation graph, and on a failure to read: this
+    *database_name* of ``None`` reads every memory, naming each transcript as
+    :func:`~auto_ontology.conversations.store.transcript_id` writes it. Empty when there is no conversation graph, and on a failure to read: this
     answers one optional tool call, and an episode that can still search must
     not die because the outline behind it could not be built.
 
@@ -65,24 +71,40 @@ def conversation_outline(
     names, and a thing is not something that was said at a point in time.
     """
     n, c, db = s.conversation_node, s.conversation, s.catalog_database
-    in_database = db.c.name == database_name
     try:
         nodes = store().query_read(
-            select(n.c.conversation_id, n.c.name, n.c.kinds, n.c.turn_indexes)
-            .select_from(n.join(db, db.c.id == n.c.database_id))
-            .where(
-                in_database,
-                owned_by(owner, n),
-                not_(literal("object") == any_(n.c.kinds)),
-                n.c.turn_indexes.is_not(None),
+            in_memory(
+                select(
+                    transcript_column(database_name, n.c.conversation_id).label(
+                        "conversation_id"
+                    ),
+                    n.c.name,
+                    n.c.kinds,
+                    n.c.turn_indexes,
+                )
+                .select_from(n.join(db, db.c.id == n.c.database_id))
+                .where(
+                    owned_by(owner, n),
+                    not_(literal("object") == any_(n.c.kinds)),
+                    n.c.turn_indexes.is_not(None),
+                ),
+                database_name,
             )
         )
         turns = store().query_read(
-            select(
-                c.c.conversation_id, c.c.turn_index, c.c.session_index, c.c.time_anchor
+            in_memory(
+                select(
+                    transcript_column(database_name, c.c.conversation_id).label(
+                        "conversation_id"
+                    ),
+                    c.c.turn_index,
+                    c.c.session_index,
+                    c.c.time_anchor,
+                )
+                .select_from(c.join(db, db.c.id == c.c.database_id))
+                .where(owned_by(owner, c)),
+                database_name,
             )
-            .select_from(c.join(db, db.c.id == c.c.database_id))
-            .where(in_database, owned_by(owner, c))
         )
     except Exception:  # noqa: BLE001 - an outline is never worth an episode
         logger.exception("Could not read the outline for %s", database_name)
@@ -181,6 +203,6 @@ def _session_heading(entry: OutlineEntry, several: bool) -> str:
     return heading + ":"
 
 
-def outline_listing(database_name: str, limit: int, *, owner: Owner) -> str:
+def outline_listing(database_name: str | None, limit: int, *, owner: Owner) -> str:
     """:func:`conversation_outline` as one tool observation."""
     return format_outline(conversation_outline(database_name, owner=owner), limit)

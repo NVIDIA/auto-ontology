@@ -2088,6 +2088,46 @@ def test_the_dates_asked_for_reach_the_notes(
     assert asked == {"owner": "u1", "start": "2026-11-04", "end": "2026-11-04"}
 
 
+@pytest.mark.parametrize(
+    ("database_name", "chosen", "scope"),
+    [("beam", True, "beam"), ("beam", False, None), ("", False, None)],
+)
+def test_the_overview_tools_read_the_memory_search_reads(
+    conversation_ctx: ToolContext,
+    monkeypatch: pytest.MonkeyPatch,
+    database_name: str,
+    chosen: bool,
+    scope: str | None,
+) -> None:
+    # Unchosen, the episode's database is only the SQL default: a listing of
+    # it alone would leave out memories the same episode's search reads.
+    conversation_ctx.database_name = database_name
+    conversation_ctx.database_chosen = chosen
+    read: list[str | None] = []
+    for listing in ("inventory_listing", "outline_listing", "digest_listing"):
+        monkeypatch.setattr(
+            loop, listing, lambda memory, *_, **__: read.append(memory) or "listed"
+        )
+
+    loop._subjects(conversation_ctx)
+    loop._outline(conversation_ctx)
+    loop._notes(conversation_ctx)
+
+    assert read == [scope] * 3
+
+
+def test_a_chosen_database_that_came_out_empty_lists_nothing(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation_ctx.database_name = ""
+    conversation_ctx.database_chosen = True
+    for listing in ("inventory_listing", "outline_listing", "digest_listing"):
+        monkeypatch.setattr(loop, listing, lambda *_, **__: pytest.fail("listed"))
+
+    for tool in (loop._subjects, loop._outline, loop._notes):
+        assert tool(conversation_ctx).startswith("No database selected")
+
+
 def test_an_answer_in_words_is_not_capped_at_the_query_summary() -> None:
     words = prompts.SUBMIT_WITH_OPTIONAL_SQL_TOOL["function"]["parameters"][
         "properties"
