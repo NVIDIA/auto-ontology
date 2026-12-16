@@ -223,9 +223,12 @@ class _Store:
         in_progress: bool = False,
         discard_fails: bool = False,
         owners: dict[str, str | None] | None = None,
+        uploaded: set[tuple[str, str, str]] = frozenset(),
     ) -> None:
         self.exists = exists
         self.owners = owners or {}
+        #: ``(owner, scope, conversation_id)`` of files already uploaded.
+        self.uploaded = uploaded
         self.in_progress = in_progress
         self.discard_fails = discard_fails
         self.calls: list[tuple[str, Any]] = []
@@ -235,6 +238,7 @@ class _Store:
         monkeypatch.setattr(dal, "find_database_name", lambda _name: None)
         monkeypatch.setattr(dal, "start_upload", self.start)
         monkeypatch.setattr(dal, "transcript_owners", self.owners_of)
+        monkeypatch.setattr(dal, "uploader_scopes", self.scopes_of)
         monkeypatch.setattr(dal, "finish_ingest", self.finish)
         monkeypatch.setattr(dal, "fail_upload", self.fail)
         monkeypatch.setattr(dal, "delete_conversation_graph", self.drop_graph)
@@ -271,6 +275,13 @@ class _Store:
         self, database_name: str, conversation_ids: list[str]
     ) -> dict[str, str | None]:
         return {i: self.owners[i] for i in conversation_ids if i in self.owners}
+
+    def scopes_of(self, owner: str, conversation_ids: list[str]) -> set[str]:
+        return {
+            scope
+            for who, scope, conversation_id in self.uploaded
+            if who == owner and conversation_id in conversation_ids
+        }
 
     def finish(self, upload: dict[str, Any], *, turns: int) -> dict[str, Any]:
         self.calls.append(("finish", turns))
@@ -343,6 +354,69 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
 
 
 @pytest.mark.parametrize(
+    ("uploaded", "overrides", "expected"),
+    [
+        # First uploaded into a scope picked then, which its name doesn't give.
+        ({("admin-1", "sales", "launch_plan")}, {}, ("sales", "launch_plan")),
+        # Only the uploader's own file leads back to its scope.
+        ({("admin-2", "sales", "launch_plan")}, {}, ("launch_plan", "launch_plan")),
+        # In two scopes, the file's name decides, as before.
+        (
+            {("admin-1", "sales", "launch_plan"), ("admin-1", "ops", "launch_plan")},
+            {},
+            ("launch_plan", "launch_plan"),
+        ),
+        # A scope asked for is the scope used.
+        (
+            {("admin-1", "sales", "launch_plan")},
+            {"database_name": "ops"},
+            ("ops", "launch_plan"),
+        ),
+        # A conversation id asked for is looked up as given.
+        (
+            {("admin-1", "sales", "notes")},
+            {"conversation_id": "notes"},
+            ("sales", "notes"),
+        ),
+    ],
+)
+def test_a_file_sent_again_without_a_scope_goes_back_to_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+    uploaded: set[tuple[str, str, str]],
+    overrides: dict[str, Any],
+    expected: tuple[str, str],
+) -> None:
+    """Replacing must reach the stored copy, not write a second one elsewhere."""
+    store = _Store(uploaded=uploaded)
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda c, **_: len(c.turns))
+
+    _upload(**overrides)
+
+    start = store.calls[0][1]
+    assert (start["database_name"], start["conversation_id"]) == expected
+
+
+def test_a_file_sent_again_finds_its_scope_under_a_name_moved_past_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store(
+        uploaded={("admin-1", "sales", "launch_plan_2")},
+        owners={"launch_plan": "admin-2", "launch_plan_2": "admin-1"},
+    )
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda c, **_: len(c.turns))
+
+    _upload()
+
+    start = store.calls[0][1]
+    assert (start["database_name"], start["conversation_id"]) == (
+        "sales",
+        "launch_plan_2",
+    )
+
+
+@pytest.mark.parametrize(
     ("owners", "expected"),
     [
         ({"launch_plan": "admin-2"}, "launch_plan_2"),
@@ -350,6 +424,9 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
         ({"launch_plan": "admin-2", "launch_plan_2": "admin-1"}, "launch_plan_2"),
         ({"launch_plan": "admin-1"}, "launch_plan"),
         ({"launch_plan": None}, "launch_plan"),
+        # The name before theirs was deleted since: still their own.
+        ({"launch_plan_2": "admin-1"}, "launch_plan_2"),
+        ({"launch_plan": None, "launch_plan_3": "admin-1"}, "launch_plan_3"),
     ],
 )
 def test_a_file_named_like_another_users_transcript_gets_its_own(

@@ -359,6 +359,31 @@ def transcript_owners(
     return {str(row["conversation_id"]): row["uploaded_by"] for row in rows}
 
 
+def uploader_scopes(owner: str, conversation_ids: Sequence[str]) -> set[str]:
+    """The scopes holding a file *owner* uploaded under one of *conversation_ids*.
+
+    Uploaded files only: an app chat is not a file anyone re-uploads.
+    """
+    if not conversation_ids:
+        return set()
+    upload = s.conversation_upload
+    rows = store().query_read(
+        select(s.catalog_database.c.name)
+        .select_from(
+            upload.join(
+                s.catalog_database,
+                s.catalog_database.c.id == upload.c.database_id,
+            )
+        )
+        .where(
+            upload.c.uploaded_by == owner,
+            upload.c.origin == ConversationOrigin.UPLOAD.value,
+            upload.c.conversation_id.in_(list(conversation_ids)),
+        )
+    )
+    return {str(row["name"]) for row in rows}
+
+
 def _has_turns(database_id: str, conversation_id: str) -> bool:
     rows = store().query_read(
         select(

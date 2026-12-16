@@ -90,6 +90,7 @@ def _started(
         size_bytes=values.get("size_bytes", 10),
         uploaded_by=values.get("uploaded_by", "admin-1"),
         replace=replace,
+        origin=values.get("origin", "upload"),
     )
 
 
@@ -271,6 +272,16 @@ def test_transcript_owners_names_who_holds_each_id(scope: str) -> None:
     }
     assert dal.transcript_owners(f"{scope}-other", ["mine"]) == {}
     assert dal.transcript_owners(scope, []) == {}
+
+
+def test_uploader_scopes_names_where_the_uploaders_files_are(scope: str) -> None:
+    _start(scope, "mine")
+    _start(scope, "theirs", uploaded_by="admin-2")
+    _start(scope, "app:chat", origin="app")
+
+    assert dal.uploader_scopes("admin-1", ["mine", "theirs"]) == {scope}
+    assert dal.uploader_scopes("admin-1", ["theirs", "app:chat"]) == set()
+    assert dal.uploader_scopes("admin-1", []) == set()
 
 
 def test_a_new_transcript_is_not_a_replacement(scope: str) -> None:

@@ -283,24 +283,46 @@ def resolve_conversation_id(requested: str | None, file_name: str) -> str:
     return name
 
 
+def _candidates(name: str) -> list[str]:
+    """*name*, then ``name_2``, ``name_3``... as :func:`_own_transcript` tries them."""
+    return [name] + [
+        f"{name[: _MAX_NAME_CHARS - len(suffix)].rstrip('_')}{suffix}"
+        for suffix in (f"_{n}" for n in range(2, _MAX_NAME_SUFFIX + 1))
+    ]
+
+
 def _own_transcript(scope: str, name: str, owner: str) -> str:
     """*name*, or ``name_2``, ``name_3``... -- the first another user does not own.
 
     Two users' files of one name become two transcripts, and each user's next
-    upload of that name lands on their own again, so replacing still works.
+    upload of that name lands on their own again, so replacing still works --
+    even when a name before theirs has since been freed.
     """
-    candidates = [name] + [
-        f"{name[: _MAX_NAME_CHARS - len(suffix)].rstrip('_')}{suffix}"
-        for suffix in (f"_{n}" for n in range(2, _MAX_NAME_SUFFIX + 1))
-    ]
+    candidates = _candidates(name)
     owners = uploads_dal.transcript_owners(scope, candidates)
     for candidate in candidates:
-        if owners.get(candidate, owner) in (None, owner):
+        if owners.get(candidate) == owner:
+            return candidate
+    for candidate in candidates:
+        if owners.get(candidate) is None:
             return candidate
     raise InvalidUploadError(
         f"Too many other users' transcripts are named {name!r} in {scope!r}; "
         "give a conversation_id."
     )
+
+
+def _own_upload_scope(owner: str, names: list[str]) -> str | None:
+    """The one scope holding a file *owner* uploaded under one of *names*.
+
+    For an upload that names no scope: the file the uploader is sending again
+    may be in one picked when it was first uploaded, which the file's name
+    would not lead back to, and replacing it must reach that copy rather than
+    write a second. ``None`` when there is no such scope, or several -- the
+    file's name has to decide between them.
+    """
+    scopes = uploads_dal.uploader_scopes(owner, names)
+    return next(iter(scopes)) if len(scopes) == 1 else None
 
 
 def upload_conversation(
@@ -318,7 +340,8 @@ def upload_conversation(
     and only they may replace it. An id taken from the file's name moves past
     other users' transcripts of that name (:func:`_own_transcript`); one asked
     for by name is refused with :class:`ConversationOwnedError` instead, since
-    the caller chose it.
+    the caller chose it. With no *database_name*, a file the uploader already
+    has in one scope goes back to it (:func:`_own_upload_scope`).
 
     Everything that can be refused is refused before anything is written, so a
     rejected file leaves no row and no scope behind. A failed ingest is undone
@@ -334,9 +357,14 @@ def upload_conversation(
     reset cannot clear it while the turns and their vectors are written.
     """
     turns = parse_transcript(raw)
-    scope = resolve_scope(database_name, file_name)
     transcript = resolve_conversation_id(conversation_id, file_name)
-    if not (conversation_id or "").strip():
+    named = bool((conversation_id or "").strip())
+    scope = (database_name or "").strip() and resolve_scope(database_name, file_name)
+    if not scope:
+        scope = _own_upload_scope(
+            uploaded_by, [transcript] if named else _candidates(transcript)
+        ) or resolve_scope(None, file_name)
+    if not named:
         transcript = _own_transcript(scope, transcript, uploaded_by)
     with share_scope(scope):
         upload = _ingest(
