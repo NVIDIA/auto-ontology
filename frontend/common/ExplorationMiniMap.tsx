@@ -82,7 +82,7 @@ export const ExplorationMiniMap = ({
 							x2={node.x}
 							y2={node.y}
 							className="stroke-obj-term/60"
-							strokeWidth={1.25}
+							strokeWidth={2.5}
 						/>
 					))}
 					{neighbours.map((node) => (
