@@ -87,6 +87,8 @@ _LABEL = (
 _NEXT = rf"[;,&]\s*(?:{_LABEL})\b\s*(?:\b(?:is|are)\b|=|:)"
 _SECRET = re.compile(
     rf"(?P<label>{_LABEL})"
+    # A quoted key, as in pasted JSON: {"token": "..."}.
+    r"(?P<quote>[\"']?)"
     # A few words may sit between the label and the separator: "password for
     # reminder is ...". Over-redacting a word that was never a secret costs
     # nothing; missing one that was costs a rotation. Lazy, so the first
@@ -199,7 +201,7 @@ def redact(text: str) -> str:
             return match.group(0)
         after = _CHAIN.match(match.string, match.end())
         chained = after.end() if after else -1
-        return f"{match.group('label')}{match.group('gap')}{_REDACTED}"
+        return f"{match.group('label')}{match.group('quote')}{match.group('gap')}{_REDACTED}"
 
     def swap_line(match: re.Match[str]) -> str:
         if not secret(match.group("value")):
@@ -229,8 +231,10 @@ class Message:
         cannot be asked who said it.
         """
         prefix = "Reply " if self.is_reply else ""
+        # The author too: a recovered one is text from the body.
+        author = redact(self.author)
         body = redact(self.body)
-        return f"{prefix}{self.stamp} {self.author}: {body}".rstrip()
+        return f"{prefix}{self.stamp} {author}: {body}".rstrip()
 
 
 def parse_messages(text: str) -> list[Message]:
@@ -293,10 +297,7 @@ def resolve_author(messages: list[Message]) -> list[Message] | None:
     if not messages:
         return None
     root = messages[0]
-    if root.author.strip().lower() != _UNKNOWN:
-        return messages
-
-    if _REMINDER in root.body.lower():
+    if root.author.strip().lower() == _UNKNOWN and _REMINDER in root.body.lower():
         # Replying to the reminder in its thread is a natural way to post a
         # standup, so only the reminder goes: the first reply opens the thread,
         # and is resolved in turn in case the app posted it too.
@@ -305,26 +306,32 @@ def resolve_author(messages: list[Message]) -> list[Message] | None:
             return None
         return resolve_author([replace(replies[0], is_reply=False), *replies[1:]])
 
-    first_line = root.body.split("\n", 1)[0].strip()
+    # Every message, not just the root: the app posts an update as a reply as
+    # readily as it opens a thread with one.
+    return [_named(message) for message in messages]
+
+
+def _named(message: Message) -> Message:
+    """*message* with the workflow form's author moved out of its body."""
+    if message.author.strip().lower() != _UNKNOWN:
+        return message
+    first_line = message.body.split("\n", 1)[0].strip()
     found = _UPDATE_AUTHOR.match(first_line)
     if found is None:
         # Authorless and not a form we recognise. Kept, because the text is
         # still something that was said in the channel, but no name is
         # invented for it.
-        return messages
+        return message
 
     # The form's first line is the name itself, so dropping it loses nothing
     # and leaving it in would have the turn open by repeating its own author.
-    remainder = root.body.split("\n", 1)[1] if "\n" in root.body else ""
-    return [
-        Message(
-            root.is_reply,
-            root.stamp,
-            found.group("name").strip(),
-            remainder.lstrip("\n"),
-        ),
-        *messages[1:],
-    ]
+    remainder = message.body.split("\n", 1)[1] if "\n" in message.body else ""
+    return Message(
+        message.is_reply,
+        message.stamp,
+        found.group("name").strip(),
+        remainder.lstrip("\n"),
+    )
 
 
 def thread_day(messages: list[Message]) -> str:

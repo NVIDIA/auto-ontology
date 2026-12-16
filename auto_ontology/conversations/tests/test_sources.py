@@ -303,6 +303,48 @@ def test_slack_recovers_a_workflow_author_and_drops_the_reminder(
     assert ":update:" not in turns[0].question
 
 
+def test_slack_recovers_a_workflow_author_in_a_reply(tmp_path: Path) -> None:
+    _channel(
+        tmp_path,
+        "standup",
+        [
+            _record(
+                1.0,
+                "2025-09-02 09:00:00 Unknown User: :update: Alice Smith\nshipped it\n"
+                "Reply 2025-09-02 09:05:00 Unknown User: :update: Bob Jones\nreviewing",
+            ),
+            _record(
+                2.0,
+                "2025-09-03 09:00:00 Chris Workman: status?\n"
+                "Reply 2025-09-03 09:05:00 Unknown User: :update: Bob Jones\ndone",
+            ),
+        ],
+    )
+
+    turns = create_source("slack", tmp_path).get_turns("standup")
+
+    assert turns[0].question == "2025-09-02 09:00:00 Alice Smith: shipped it"
+    assert turns[0].answer == "Reply 2025-09-02 09:05:00 Bob Jones: reviewing"
+    assert turns[1].answer == "Reply 2025-09-03 09:05:00 Bob Jones: done"
+
+
+def test_slack_redacts_a_credential_in_a_recovered_author(tmp_path: Path) -> None:
+    _channel(
+        tmp_path,
+        "standup",
+        [
+            _record(
+                1.0,
+                "2025-09-02 09:00:00 Unknown User: :update: Alice token=ci123456\nhi",
+            )
+        ],
+    )
+
+    turns = create_source("slack", tmp_path).get_turns("standup")
+
+    assert turns[0].question == "2025-09-02 09:00:00 Alice token=[REDACTED]: hi"
+
+
 def test_slack_keeps_the_replies_to_a_reminder(tmp_path: Path) -> None:
     _channel(
         tmp_path,
@@ -429,6 +471,9 @@ def test_slack_leaves_an_emoji_shortcode_alone(tmp_path: Path) -> None:
         ("password: abc,tokens", "password: [REDACTED]"),
         ("password: ;token:required", "password: ;token:[REDACTED]"),
         ("password: ;token: 123456", "password: ;token: [REDACTED]"),
+        ('{"token": "abc123def456"}', '{"token": [REDACTED]'),
+        ("{'password': 'hunter22'}", "{'password': [REDACTED]"),
+        ('{"api_key":"sk-12345678", "x": 1}', '{"api_key":[REDACTED] "x": 1}'),
         ("password: abc123;token:required", "password: [REDACTED];token:[REDACTED]"),
     ],
 )
@@ -441,6 +486,7 @@ def test_slack_redacts_a_short_credential(text: str, expected: str) -> None:
     [
         "the password is here",
         "the password is here, ok",
+        'the "password" is required.',
         "password is required.",
         "new token :+1: thanks",
         "token count issues",
