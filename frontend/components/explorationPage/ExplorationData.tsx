@@ -63,7 +63,7 @@ export const buildDataGraph = (graph: DataExplorationGraph): ExplorationGraph =>
 	// `links`: the graph is capped at a fixed number of nodes, so a table can
 	// have neighbours that were never drawn — counting the drawn ones would
 	// disagree with the related-entities modal the card opens.
-	return { nodes, links };
+	return { nodes, links, hasMoreNodes: graph.has_more_nodes };
 };
 
 type ActiveDataCardProps = {

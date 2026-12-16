@@ -252,6 +252,11 @@ export const ConnectionModal = ({
 		setSelectedSchemas(initialSchemas);
 	}, [initialSchemas]);
 
+	const handleSchemaSelectionChange = useCallback((schemas: string[]): void => {
+		setSelectedSchemas(schemas);
+		setAlert(null);
+	}, []);
+
 	const handleSelectType = (type: ConnectionType): void => {
 		testRevisionRef.current += 1;
 		setConnectionType(type);
@@ -359,7 +364,7 @@ export const ConnectionModal = ({
 						<ConnectionSelectDataStep
 							availableDatabases={availableSchemas}
 							selectedDatabases={selectedSchemas}
-							onSelectionChange={setSelectedSchemas}
+							onSelectionChange={handleSchemaSelectionChange}
 						/>
 					</div>
 				);
