@@ -688,3 +688,12 @@ def test_a_blank_description_is_omitted_not_rendered_empty(world) -> None:
 def test_docs_are_empty_without_a_statement(world) -> None:
     world.term("Revenue")
     assert sa.fetch_sql_attribute_docs(world.attribute("orphan", "Revenue")) == []
+
+
+def test_no_ids_reads_no_docs(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_query(*_args: object) -> None:
+        raise AssertionError("queried with no ids")
+
+    monkeypatch.setattr(sa, "store", no_query)
+
+    assert sa.fetch_sql_attribute_docs_by_id([]) == {}

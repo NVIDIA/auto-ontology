@@ -4,7 +4,9 @@
 
 import type { TableType } from '@/enums/datasources';
 import type { ExplorationLayer } from '@/enums/exploration';
-import type { Term, TermZone } from '@/types/terms';
+import type { GraphController } from '@/components/explorationPage/graph/GraphCanvas';
+import type { NodeType } from '@/components/explorationPage/graph/nodeTypeColors';
+import type { ColumnAttribute, SqlAttribute, Term, TermZone } from '@/types/terms';
 
 // The exploration graph does not surface certification, so those Term fields
 // are intentionally omitted from the graph node shape.
@@ -67,6 +69,7 @@ export type ExplorationLink = {
 export type ExplorationGraph = {
 	nodes: ExplorationNode[];
 	links: ExplorationLink[];
+	hasMoreNodes?: boolean;
 };
 
 /** Maps a Table or Term id to the Zones it belongs to. */
@@ -119,6 +122,7 @@ export type ExplorationRelationshipsPageDto = {
 export type SemanticExplorationGraph = {
 	nodes: SemanticGraphNodeDto[];
 	links: Array<{ source: string; target: string; relationship_types: string[] }>;
+	has_more_nodes?: boolean;
 };
 
 /** One Term/Table/Column/ColumnAttribute node along an `ExplorationLinkPathHop` chain. */
@@ -186,6 +190,7 @@ export type DataGraphEdgeDto = {
 export type DataExplorationGraph = {
 	nodes: DataGraphNodeDto[];
 	links: DataGraphEdgeDto[];
+	has_more_nodes?: boolean;
 };
 
 export type TableExplorationDetails = {
@@ -247,6 +252,7 @@ export type ColumnExplorationDetails = {
 		id: string;
 		name: string | null;
 		description: string | null;
+		term_id: string | null;
 		/** The relationship kind — `HAS_ATTRIBUTE` or `SEMANTIC_FK`. */
 		relationship_type: string | null;
 	} | null;
@@ -414,6 +420,9 @@ export type ExpansionEntityKind =
 export type ExpansionEntity = {
 	id: string;
 	kind: ExpansionEntityKind;
+	/** The Term a `columnAttribute`/`sqlAttribute` was revealed from, with the full record its info window reads. */
+	termId?: string;
+	attributeRecord?: ColumnAttribute | SqlAttribute;
 	name: string;
 	description: string | null;
 	/** Ids of a table's tags, when the expansion that added it knows them (for the Tags filter). */
@@ -506,4 +515,66 @@ export type ExpansionEntity = {
 	 * genuinely share no path). `undefined` for every other kind.
 	 */
 	connectionHops?: ExplorationLinkPathHopDto[] | null;
+};
+
+export type TermAttributeKind = 'columnAttribute' | 'sqlAttribute';
+
+/**
+ * What the Exploration page was showing when it was left: the layer and the settings the user
+ * had chosen. Kept in the module, not the component, so that going to another page and coming
+ * back finds the view as it was, while a browser refresh starts fresh.
+ */
+export type SavedExploration = {
+	layer: ExplorationLayer;
+	hiddenKinds: ReadonlySet<string>;
+	autoRevealAttributeKinds: ReadonlySet<TermAttributeKind>;
+	hiddenSchemaIds: ReadonlySet<string>;
+	selectedCertifications: string[];
+	selectedTagIds: string[];
+	selectedDatabaseId: string | null;
+	showDetails: boolean;
+	showGrid: boolean;
+	showEdges: boolean;
+};
+
+/** One node to graft onto the live graph. */
+export type ExpansionNodeInput = {
+	id: string;
+	kind: NodeType;
+	label: string;
+	/** Owning schema, so the Schemas filter (`hiddenSchemaIds`) can hide a grafted node with its schema's other nodes. */
+	schemaId?: string;
+	/** Owning term for an attribute, so filters hide it together with its term. */
+	ownerTermId?: string;
+	/** The line under the caption while Settings > Details is on. */
+	detail?: string;
+};
+
+/** One edge to graft onto the live graph. */
+export type ExpansionEdgeInput = {
+	source: string;
+	target: string;
+};
+
+/** A single origin's contribution to a batch of graph updates. */
+export type GraphExpansionInput = {
+	originNodeId: string;
+	nodes: ExpansionNodeInput[];
+	edges: ExpansionEdgeInput[];
+	/** Real node new nodes are placed around, when `originNodeId` is only a key. */
+	parentId?: string;
+	/** `false` leaves the camera alone (background grafts). Default `true`. */
+	fit?: boolean;
+};
+
+export type RevealKind = TermAttributeKind | 'column';
+export type PendingReveal = {
+	controller: GraphController;
+	key: string;
+	request: object;
+	parentId: string;
+	kind: RevealKind;
+	nodes: ExpansionNodeInput[];
+	edges: ExpansionEdgeInput[];
+	entities: Map<string, ExpansionEntity>;
 };

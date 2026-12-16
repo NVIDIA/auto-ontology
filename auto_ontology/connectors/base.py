@@ -258,6 +258,23 @@ class SQLDatabase(ABC):
         ``referenced_column``.
         """
 
+    def get_partition_columns(self) -> pd.DataFrame | None:
+        """Return the partition columns of the tables the extraction read.
+
+        Concrete, like :meth:`qualify`, so that a connector with nothing to
+        say needs no code: ``None`` reports nothing, and the catalog then
+        records nothing. Called by catalog extraction after the other
+        ``get_*`` methods, so an override may answer from what they read.
+
+        Expected columns: ``table_schema``, ``table_name`` and
+        ``partition_columns``, a list of column names in partition order, empty
+        for a table that is not partitioned. A table the connector cannot
+        settle has no row, and the catalog keeps what an earlier ingest
+        stored for it. A frame with no rows settles no table, so every stored
+        table list stays; only the lists of views are cleared.
+        """
+        return None
+
     @property
     @abstractmethod
     def dialect(self) -> str:

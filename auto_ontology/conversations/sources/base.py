@@ -97,4 +97,5 @@ class ConversationSource(ABC):
         return Conversation(
             conversation_id=conversation_id,
             turns=tuple(self.get_turns(conversation_id)),
+            source=self.source,
         )

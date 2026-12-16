@@ -16,9 +16,10 @@ import { ButtonTheme, Size } from '@/enums/button';
 export type NodeInfoStat = {
 	icon: IconName;
 	label: string;
-	value: number;
-	/** Opens the full list; the go-to arrow is only drawn when there is something to open. */
-	onOpen: () => void;
+	/** A count, or text such as a column's name. */
+	value: number | string;
+	/** Opens the full list; the go-to arrow is only drawn when there is something to open. Without it nothing is drawn. */
+	onOpen?: () => void;
 };
 
 type NodeInfoCardProps = {
@@ -45,9 +46,9 @@ const StatBox = ({ icon, label, value, onOpen }: NodeInfoStat) => (
 		<span className="flex min-w-0 items-center gap-0.5">
 			<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
 			<span className="truncate">{label}:</span>
-			<span className="ml-0.5 shrink-0">{value}</span>
+			<span className="ml-0.5 truncate">{value}</span>
 		</span>
-		{value > 0 ? (
+		{onOpen == null ? null : typeof value === 'string' || value > 0 ? (
 			<Tooltip
 				slotContent={`View ${label}`}
 				side="bottom"
@@ -99,7 +100,7 @@ export const NodeInfoCard = ({
 }: NodeInfoCardProps) => {
 	const [collapsed, setCollapsed] = useState(false);
 	return (
-		<section className="absolute bottom-4 left-4 z-20 flex w-[720px] max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-lg bg-surface-default shadow-menu">
+		<section className="absolute bottom-4 left-4 z-20 flex w-[720px] max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-lg bg-surface-default dark:bg-surface-system shadow-menu">
 			<header className="flex items-center justify-between bg-surface-header py-1 pl-3 pr-2">
 				<p className="text-xs font-semibold text-body">Showing info on this {heading}</p>
 				<Button

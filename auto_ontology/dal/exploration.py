@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from typing import Any
+from typing import Any, TypedDict
 
 from sqlalchemy import and_, case, func, literal, or_, select
 
@@ -678,7 +678,8 @@ def fetch_column_exploration_details(
     ``column_attribute``
         The attribute this column carries, by HAS_ATTRIBUTE *or* SEMANTIC_FK —
         ``relationship_type`` names which, since a foreign-key-shaped column is
-        linked the second way. ``None`` for the majority of columns.
+        linked the second way. ``term_id`` names its owning Term when in scope.
+        ``None`` for the majority of columns.
     ``foreign_key_column``
         The column its own physical foreign key points at, with that column's
         full catalog path so the client can graft it on as an expandable node
@@ -710,12 +711,14 @@ def fetch_column_exploration_details(
     )
 
     link = _attribute_link()
+    term_link = s.column_attribute__term
     attr_rows = store().query_read(
         select(
             s.column_attribute.c.id,
             s.column_attribute.c.name,
             s.column_attribute.c.description,
             link.c.rel_type.label("relationship_type"),
+            term_link.c.term_id,
         )
         .select_from(
             link.join(
@@ -724,11 +727,15 @@ def fetch_column_exploration_details(
                     s.column_attribute.c.id == link.c.attribute_id,
                     s.column_attribute.c.source == SEMANTIC_SOURCE,
                 ),
-            )
+            ).outerjoin(term_link, term_link.c.attribute_id == s.column_attribute.c.id)
         )
         .where(link.c.column_id == column_id, owned)
         .limit(1)
     )
+    attribute = dict(attr_rows[0]) if attr_rows else None
+    if attribute is not None and attribute["term_id"] is not None:
+        if not term_is_in_scope(attribute["term_id"], zone_ids, resolved):
+            attribute["term_id"] = None
 
     fk_rows = store().query_read(
         select(*_COLUMN_REF_COLUMNS)
@@ -782,7 +789,7 @@ def fetch_column_exploration_details(
     )
 
     return {
-        "column_attribute": dict(attr_rows[0]) if attr_rows else None,
+        "column_attribute": attribute,
         "foreign_key_column": dict(fk_rows[0]) if fk_rows else None,
         "referencing_columns": [dict(row) for row in referencing_rows if row["id"]],
         "sql_queries": [dict(row) for row in sql_rows if row["id"] and row["sql"]],
@@ -1233,11 +1240,17 @@ def fetch_exploration_related_nodes(
 # ---------------------------------------------------------------------------
 
 
+class _ExplorationGraphPayload(TypedDict):
+    nodes: list[dict[str, Any]]
+    links: list[dict[str, Any]]
+    has_more_nodes: bool
+
+
 def fetch_data_exploration_graph(
     zone_ids: list[str] | None = None,
     limit: int = MAX_EXPLORATION_GRAPH_NODES,
     database_id: str | None = None,
-) -> dict[str, list[dict[str, Any]]]:
+) -> _ExplorationGraphPayload:
     """The whole data-layer graph in one payload.
 
     Built server-side so the client renders it from one request instead of
@@ -1292,9 +1305,13 @@ def fetch_data_exploration_graph(
         )
     if database_id is None:
         limit = max(1, min(limit, MAX_EXPLORATION_GRAPH_NODES))
-        statement = statement.limit(limit)
+        # Read one extra row to distinguish a full page from a truncated graph.
+        statement = statement.limit(limit + 1)
 
     nodes = [dict(r) for r in store().query_read(statement)]
+    has_more_nodes = database_id is None and len(nodes) > limit
+    if has_more_nodes:
+        nodes = nodes[:limit]
     node_ids = {row["id"] for row in nodes}
     zones_by_table = fetch_table_zones_map(zone_ids, data_ids_by_zone=resolved)
     # Only the tables drawn, so the client can filter by tag without reading a tag's
@@ -1308,6 +1325,7 @@ def fetch_data_exploration_graph(
         degree[edge["target"]] += 1
 
     return {
+        "has_more_nodes": has_more_nodes,
         "nodes": [
             {
                 **row,
@@ -1344,7 +1362,7 @@ def fetch_semantic_exploration_graph(
     zone_ids: list[str] | None = None,
     limit: int = MAX_EXPLORATION_GRAPH_NODES,
     database_id: str | None = None,
-) -> dict[str, list[dict[str, Any]]]:
+) -> _ExplorationGraphPayload:
     """The whole semantic-layer graph in one payload.
 
     Built server-side so the client renders it from one request instead of
@@ -1439,11 +1457,14 @@ def fetch_semantic_exploration_graph(
         ),
         key=lambda node: node["name"],
     )
+    has_more_nodes = False
     if database_id is None:
         limit = max(1, min(limit, MAX_EXPLORATION_GRAPH_NODES))
+        has_more_nodes = len(nodes) > limit
         nodes = nodes[:limit]
     kept = {node["id"] for node in nodes}
     return {
+        "has_more_nodes": has_more_nodes,
         "nodes": nodes,
         "links": [
             {
