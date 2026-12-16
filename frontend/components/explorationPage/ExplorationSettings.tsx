@@ -21,7 +21,9 @@ import { CertificationStatus } from '@/enums/certification';
 import { ConnectionType } from '@/enums/connection';
 import { tagQueries } from '@/lib/queries/tags';
 import { PopoverAlign } from '@/enums/popover';
+import type { TermAttributeKind } from '@/types/exploration';
 
+import { isTermAttributeKind } from './graph/attributeReveal';
 import type { NodeType } from './graph/nodeTypeColors';
 
 export type SettingsSchema = { id: string; name: string };
@@ -42,6 +44,8 @@ type ExplorationSettingsProps = {
 	hiddenSchemaIds: ReadonlySet<string>;
 	onHiddenSchemaIdsChange: (next: ReadonlySet<string>) => void;
 	hiddenKinds: ReadonlySet<NodeType>;
+	autoRevealAttributeKinds: ReadonlySet<TermAttributeKind>;
+	allowBulkReveal: boolean;
 	/** Whether the loaded data graph has any materialized view; false switches that row off. */
 	hasMaterializedViews: boolean;
 	onToggleKind: (kind: NodeType) => void;
@@ -98,7 +102,8 @@ const Row = ({
 
 const SEMANTIC_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'term', icon: IconName.Terms, label: 'Terms' },
-	{ kind: 'customAnalysis', icon: IconName.Analyses, label: 'Analyses' },
+	{ kind: 'columnAttribute', icon: IconName.Attributes, label: 'Column Attributes' },
+	{ kind: 'sqlAttribute', icon: IconName.SystemMetric, label: 'SQL Attributes' },
 ];
 
 /** A filter row: label on the left, the app's "All / Filtered" pill on the right, its options in a dropdown below. */
@@ -169,6 +174,7 @@ const DATA_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'table', icon: IconName.Table, label: 'Tables' },
 	{ kind: 'view', icon: IconName.View, label: 'Views' },
 	{ kind: 'materializedView', icon: IconName.MaterializedView, label: 'Materialized Views' },
+	{ kind: 'column', icon: IconName.Column, label: 'Columns' },
 ];
 
 /**
@@ -188,6 +194,8 @@ export const ExplorationSettings = ({
 	hiddenSchemaIds,
 	onHiddenSchemaIdsChange,
 	hiddenKinds,
+	autoRevealAttributeKinds,
+	allowBulkReveal,
 	hasMaterializedViews,
 	onToggleKind,
 	showDetails,
@@ -353,6 +361,12 @@ export const ExplorationSettings = ({
 					<Divider />
 					<SectionLabel>Data to View</SectionLabel>
 					{(isDataLayer ? DATA_KIND_ROWS : SEMANTIC_KIND_ROWS).map((row) => {
+						const { kind } = row;
+						const isTermAttribute = isTermAttributeKind(kind);
+						if (!allowBulkReveal && (kind === 'column' || isTermAttribute)) return null;
+						const checked = isTermAttribute
+							? autoRevealAttributeKinds.has(kind)
+							: !hiddenKinds.has(kind);
 						const unavailable =
 							(row.kind === 'customAnalysis' && hasAnalyses === false) ||
 							(row.kind === 'materializedView' && !hasMaterializedViews);
@@ -366,11 +380,13 @@ export const ExplorationSettings = ({
 										? row.kind === 'materializedView'
 											? 'There are no materialized views'
 											: 'There are no analyses'
-										: undefined
+										: isTermAttribute
+											? 'Automatically show attributes for every visible term'
+											: undefined
 								}
 							>
 								<Toggle
-									checked={!unavailable && !hiddenKinds.has(row.kind)}
+									checked={!unavailable && checked}
 									disabled={unavailable}
 									onChange={() => onToggleKind(row.kind)}
 									aria-label={row.label}

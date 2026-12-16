@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import os
+import asyncio
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -48,6 +49,7 @@ from auto_ontology.ingestion_service.data_scheduler import DataScheduler  # noqa
 from auto_ontology.ingestion_service.router import router  # noqa: E402
 from auto_ontology.ingestion_service.semantic_scheduler import SemanticScheduler  # noqa: E402
 from auto_ontology.version import get_app_version  # noqa: E402
+from auto_ontology.vdb.postgres import dispose_engine  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +99,7 @@ async def lifespan(app: FastAPI):
         await data_scheduler.stop()
         await semantic_scheduler.stop()
         await conversation_graph_scheduler.stop()
+        await asyncio.to_thread(dispose_engine)
         logger.info("ingestion_service: shutting down")
 
 

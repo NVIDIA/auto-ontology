@@ -871,10 +871,11 @@ class DataGraphNode(ApiModel):
 
 
 class DataExplorationGraph(ApiModel):
-    """``{nodes, links}`` for the data layer, in one response."""
+    """Nodes and links for the data layer, with truncation metadata."""
 
     nodes: list[DataGraphNode] = Field(default_factory=list)
     links: list[ExplorationEdge] = Field(default_factory=list)
+    has_more_nodes: bool = False
 
 
 class GraphLink(ApiModel):
@@ -904,10 +905,11 @@ class SemanticGraphNode(ApiModel):
 
 
 class SemanticExplorationGraph(ApiModel):
-    """``{nodes, links}`` for the semantic layer, in one response."""
+    """Nodes and links for the semantic layer, with truncation metadata."""
 
     nodes: list[SemanticGraphNode] = Field(default_factory=list)
     links: list[GraphLink] = Field(default_factory=list)
+    has_more_nodes: bool = False
 
 
 class TableSqlQuery(ApiModel):
@@ -1034,6 +1036,7 @@ class ColumnExplorationAttribute(ApiModel):
     name: str | None = None
     description: str | None = None
     relationship_type: str | None = None
+    term_id: str | None = None
 
 
 class ColumnExplorationForeignKeyColumn(ApiModel):
