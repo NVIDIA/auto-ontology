@@ -225,6 +225,16 @@ def _described_partitions(described: pd.DataFrame) -> list[str] | None:
             raise _DescribeLayoutError(
                 f"the heading {names[index]!r} is not interpreted"
             )
+    # Between the column rows and the first heading only blank rows stand; a
+    # row there belongs to no section read here, and could be a partition
+    # specification that this reading would miss.
+    for name in names[len(columns) :]:
+        if name.startswith("#"):
+            break
+        if name:
+            raise _DescribeLayoutError(
+                f"the row {name!r} after the column rows belongs to no section"
+            )
 
     def start_of(title: str) -> int | None:
         starts = [index for index, heading in headings if heading == title]

@@ -1365,6 +1365,67 @@ def test_blank_rows_alone_may_close_the_partition_section() -> None:
     assert _described_partitions(described) == ["day"]
 
 
+#: A ``day`` column, a blank, then a partition row with no heading over it.
+_UNHEADED_PARTITION_ROW = _rows(
+    [
+        ("day", "date", None),
+        ("", "", ""),
+        ("Partition Columns", "[day]", ""),
+        ("", "", ""),
+        ("# Detailed Table Information", "", ""),
+        *[(name, value, "") for name, value in _TABLE_DETAILS],
+    ]
+)
+
+
+def test_a_row_outside_any_section_before_the_details_is_refused() -> None:
+    """Read as unpartitioned, it could replace a stored ``["day"]`` with ``[]``."""
+    with pytest.raises(
+        _DescribeLayoutError,
+        match="'Partition Columns' after the column rows belongs to no section",
+    ):
+        _described_partitions(_UNHEADED_PARTITION_ROW)
+
+
+def test_blank_rows_alone_may_stand_before_the_details() -> None:
+    described = _rows(
+        [
+            ("order_id", "bigint", None),
+            ("", "", ""),
+            ("", "", ""),
+            ("# Detailed Table Information", "", ""),
+            *[(name, value, "") for name, value in _TABLE_DETAILS],
+        ]
+    )
+
+    assert _described_partitions(described) == []
+
+
+def test_a_row_outside_any_section_leaves_the_table_without_a_row() -> None:
+    """No row for the table, so the store keeps what it holds for it."""
+    db, _issued = _describing_schema(
+        {
+            "events": _UNHEADED_PARTITION_ROW,
+            "orders": _extended(["order_id", "order_day"], partitions=["order_day"]),
+            "customers": _extended(["customer_id"]),
+        }
+    )
+
+    columns = db.get_columns()
+    partitions = db.get_partition_columns()
+
+    assert "day" in set(columns[columns["table_name"] == "events"]["column_name"])
+    assert partitions is not None
+    assert partitions.to_dict("records") == [
+        {
+            "table_schema": "shop",
+            "table_name": "orders",
+            "partition_columns": ["order_day"],
+        },
+        {"table_schema": "shop", "table_name": "customers", "partition_columns": []},
+    ]
+
+
 def _describing_schema(
     described: dict[str, pd.DataFrame],
 ) -> tuple[DatabricksDatabase, list[str]]:
