@@ -24,6 +24,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	visualization_enabled: true,
 	kumo_prediction_enabled: false,
 	conversation_verify_enabled: false,
+	conversation_briefing_enabled: true,
 };
 
 export type FeatureFlagKey = keyof typeof FEATURE_FLAG_DEFAULTS;
@@ -137,5 +138,11 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		group: "Retrieval",
 		category: "Conversations - population",
 		description: "Double-checks memory built from past conversations against the original turns. Slower builds.",
+	},
+	conversation_briefing_enabled: {
+		name: "Conversation Overview",
+		group: "Retrieval",
+		category: "Conversations - retrieval",
+		description: "Writes dated notes on each past conversation when its memory is built, and lets the agent list its subjects, outline and notes before searching it.",
 	},
 };
