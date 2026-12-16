@@ -160,6 +160,73 @@ def test_validation_retry_note_reaches_claude_ahead_of_the_conversation() -> Non
     assert roles == ["system", "system", "human"]
 
 
+class _NoneSchema(BaseModel):
+    answer: str
+
+
+def test_all_none_attempts_are_logged_as_an_error(
+    monkeypatch: Any, caplog: Any
+) -> None:
+    class _AlwaysNone:
+        model_name = "nvidia/some-model"
+
+        def with_structured_output(self, _schema: Any, **_kwargs: Any) -> Any:
+            class _Runnable:
+                def invoke(self, _messages: Any) -> None:
+                    return None
+
+            return _Runnable()
+
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _seconds: None)
+    caplog.set_level("WARNING", logger=llm_invoke.logger.name)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        _AlwaysNone(), [HumanMessage(content="q")], _NoneSchema
+    )
+
+    assert result is None
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(warnings) == llm_invoke.RETRY_MAX_ATTEMPTS - 1
+    assert all("retrying" in r.getMessage() for r in warnings)
+    assert len(errors) == 1
+    assert "_NoneSchema" in errors[0].getMessage()
+
+
+def test_a_none_after_a_retried_error_reports_only_the_last_attempt(
+    monkeypatch: Any, caplog: Any
+) -> None:
+    # A rate limit, then None twice: the error names the attempt that gave up,
+    # not "all attempts", since the first one never parsed anything.
+    outcomes: list[Any] = [RuntimeError("[429] Too Many Requests"), None, None]
+
+    class _Flaky:
+        model_name = "nvidia/some-model"
+
+        def with_structured_output(self, _schema: Any, **_kwargs: Any) -> Any:
+            class _Runnable:
+                def invoke(self, _messages: Any) -> None:
+                    outcome = outcomes.pop(0)
+                    if isinstance(outcome, Exception):
+                        raise outcome
+                    return outcome
+
+            return _Runnable()
+
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _seconds: None)
+    caplog.set_level("ERROR", logger=llm_invoke.logger.name)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        _Flaky(), [HumanMessage(content="q")], _NoneSchema
+    )
+
+    assert result is None
+    assert outcomes == []
+    [error] = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert f"attempt {llm_invoke.RETRY_MAX_ATTEMPTS}/" in error
+    assert "on all" not in error
+
+
 def _bound() -> int | None:
     """Capacity of the bound currently in force, or None when unbounded."""
     guard = llm_invoke._INFLIGHT
@@ -643,6 +710,23 @@ def test_chat_nvidia_empty_answer_is_retried(monkeypatch: pytest.MonkeyPatch) ->
 
     assert result == _GuidedAnswer(name="x")
     assert len(payloads) == 2
+
+
+def test_chat_nvidia_all_empty_answers_are_logged_as_an_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    client, payloads = _hosted_chat_nvidia(monkeypatch, ["", "", ""])
+    caplog.set_level("WARNING", logger=llm_invoke.logger.name)
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result is None
+    assert len(payloads) == llm_invoke.RETRY_MAX_ATTEMPTS
+    [error] = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert "_GuidedAnswer" in error
+    assert "empty reply" in error
 
 
 def test_other_clients_keep_with_structured_output() -> None:
