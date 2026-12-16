@@ -262,7 +262,7 @@ export function buildTreeFocusPageFormat(
 			};
 		}
 		case DataModels.TABLE: {
-			const { table } = resolvedFocus;
+			const { database, table } = resolvedFocus;
 			const tableInfo = catalogNodeInfo[getTableType(table.table_type)];
 			const tableTypeLabel = tableInfo.title;
 			sections.push(
@@ -330,11 +330,16 @@ export function buildTreeFocusPageFormat(
 						'Table Owner',
 					),
 					tags: entityTagsSection(table.tags, tagOptions),
+					exploration: {
+						tableId: table.id,
+						databaseId: database.id,
+						tableName: table.name,
+					},
 				}),
 			};
 		}
 		case DataModels.COLUMN: {
-			const { column, table } = resolvedFocus;
+			const { column, database, table } = resolvedFocus;
 			const samplesEditable = sampleValuesEditable(column.data_type);
 			sections.push(
 				{
@@ -395,6 +400,12 @@ export function buildTreeFocusPageFormat(
 						'Table Owner',
 					),
 					tags: entityTagsSection(column.tags, tagOptions),
+					// Exploration draws a column through its table, so the card opens that table.
+					exploration: {
+						tableId: table.id,
+						databaseId: database.id,
+						tableName: table.name,
+					},
 				}),
 			};
 		}

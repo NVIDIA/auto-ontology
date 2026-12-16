@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import Link from 'next/link';
+import { useQuery } from '@tanstack/react-query';
+
+import { explorationApi } from '@/api/exploration';
 
 import { Icon, IconName } from '@/common/icons';
 
@@ -39,16 +42,16 @@ type Neighbour = { id: string; name: string };
  * Discovery uses), where its connections show.
  */
 export const ExplorationMiniMap = ({
-	termId,
-	termName,
+	href,
+	name: termName,
 	related,
 }: {
-	termId: string;
-	termName: string;
+	/** Where the Exploration graph opens on this object. */
+	href: string;
+	name: string;
 	related: Neighbour[];
 }) => {
-	const href = `/exploration?semanticId=${encodeURIComponent(termId)}`;
-	const random = seeded(termId);
+	const random = seeded(href);
 	// Every connection gets a line. The first few also get a node, near the Term; the rest sit
 	// past the frame, so only their line shows, running out of view as in the zoomed-in graph.
 	const connections = related.slice(0, MAX_CONNECTIONS).map((term, index) => {
@@ -153,3 +156,49 @@ const TermNode = ({
 		)}
 	</g>
 );
+
+/** Where Exploration's Semantic layer opens on a Term. */
+export const termExplorationHref = (termId: string) =>
+	`/exploration?semanticId=${encodeURIComponent(termId)}`;
+
+/** Where Exploration's Data layer opens on a table or view. */
+export const dataExplorationHref = (tableId: string) =>
+	`/exploration?view=data&dataId=${encodeURIComponent(tableId)}`;
+
+/**
+ * The same card for a table or view: its connections are the tables the Data layer's graph
+ * joins it to, read from that graph (the same read Exploration makes) for its database.
+ */
+export const DataExplorationMiniMap = ({
+	databaseId,
+	tableId,
+	name,
+}: {
+	databaseId: string;
+	tableId: string;
+	name: string;
+}) => {
+	const { data } = useQuery({
+		queryKey: ['exploration', 'data-graph', databaseId],
+		queryFn: () => explorationApi.getDataExplorationGraph(databaseId),
+		staleTime: 5 * 60 * 1000,
+	});
+	const graph = data?.data;
+	const related: Neighbour[] = [];
+	if (graph != null) {
+		const names = new Map(graph.nodes.map((node) => [node.id, node.name]));
+		const seen = new Set<string>();
+		for (const link of graph.links) {
+			const other =
+				link.source === tableId
+					? link.target
+					: link.target === tableId
+						? link.source
+						: null;
+			if (other == null || seen.has(other)) continue;
+			seen.add(other);
+			related.push({ id: other, name: names.get(other) ?? '' });
+		}
+	}
+	return <ExplorationMiniMap href={dataExplorationHref(tableId)} name={name} related={related} />;
+};

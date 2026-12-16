@@ -4,7 +4,11 @@
 
 'use client';
 
-import { ExplorationMiniMap } from '@/common/ExplorationMiniMap';
+import {
+	DataExplorationMiniMap,
+	ExplorationMiniMap,
+	termExplorationHref,
+} from '@/common/ExplorationMiniMap';
 import { UserAvatar } from '@/common/UserAvatar';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
@@ -47,12 +51,13 @@ export type SidePanelActivity = {
 	date: string | null;
 };
 
-export type SidePanelExploration = {
-	kind: 'exploration';
-	termId: string;
-	termName: string;
-	related: { id: string; name: string }[];
-};
+/** The "View in Exploration" card: a Term with its related Terms, or a table or view. */
+export type SidePanelExploration = { kind: 'exploration' } & (
+	| { termId: string; termName: string; related: { id: string; name: string }[] }
+	| { tableId: string; databaseId: string; tableName: string }
+);
+
+type DistributiveOmit<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never;
 
 export type SidePanelBulk =
 	| SidePanelExploration
@@ -87,8 +92,8 @@ export const entitySidePanel = ({
 	tags: ComposerEntityTagsSection;
 	activity?: GlossaryActivity;
 	showCreatedBy?: boolean;
-	/** A Term's "View in Exploration" map, under the owner. */
-	exploration?: Omit<SidePanelExploration, 'kind'>;
+	/** The "View in Exploration" map, under the owner. */
+	exploration?: DistributiveOmit<SidePanelExploration, 'kind'>;
 }): { bulks: SidePanelBulk[]; width: string } => ({
 	width: SIDE_PANEL_WIDTH,
 	bulks: [
@@ -553,12 +558,19 @@ export const SidePanel = ({
 					);
 				}
 				if (bulk.kind === 'exploration') {
-					return (
+					return 'termId' in bulk ? (
 						<ExplorationMiniMap
 							key="exploration"
-							termId={bulk.termId}
-							termName={bulk.termName}
+							href={termExplorationHref(bulk.termId)}
+							name={bulk.termName}
 							related={bulk.related}
+						/>
+					) : (
+						<DataExplorationMiniMap
+							key="exploration"
+							databaseId={bulk.databaseId}
+							tableId={bulk.tableId}
+							name={bulk.tableName}
 						/>
 					);
 				}
