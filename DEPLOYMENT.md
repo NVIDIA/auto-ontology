@@ -107,12 +107,36 @@ SELECT count(*) FROM column__semantic_fk WHERE method = 'reviewed';
 SELECT id FROM column_attribute WHERE embedding_repair_pending;
 ```
 
-If either is non-zero, export the model to retain review attribution
-outside the database, and note the pending attribute ids: their repair
-intent does not survive the downgrade, and a later upgrade plus repeat
-import does not rediscover it, so those attributes need a manual
-re-embed. If both are zero, downgrading that revision loses none of that
-data.
+If either is non-zero, export the model, and also save the reviewed rows
+to a file outside the cluster, running psql from your workstation (for
+example over `kubectl port-forward`) so the file lands there:
+
+```sql
+\copy (SELECT column_id, attribute_id, reviewed_by, reviewed_at FROM column__semantic_fk WHERE method = 'reviewed') TO 'reviewed_semantic_fks.csv' CSV HEADER
+```
+
+The export alone does not retain every review: it carries a semantic FK
+only when the target attribute is linked to a term in the exported scope,
+and a reviewed edge can target an attribute with an owning column but no
+term link. The edge row itself survives the downgrade with its method
+cleared, so straight after a later upgrade, before reopening curation,
+restore each saved review (writing any empty saved field as `NULL`):
+
+```sql
+UPDATE column__semantic_fk
+SET method = 'reviewed', reviewed_by = '<saved>', reviewed_at = '<saved>'
+WHERE column_id = '<saved>' AND attribute_id = '<saved>';
+```
+
+Check that each update reports one row. An edge the older release deleted,
+for example through a semantic reset or a re-ingest that dropped its
+column or attribute, cannot be restored this way; re-confirm it in
+curation if the link still holds, which records a new reviewer and time
+rather than the saved ones, or restore from the pre-downgrade backup.
+Note the pending attribute ids too: their repair intent does not survive
+the downgrade, and a later upgrade plus repeat import does not rediscover
+it, so those attributes need a manual re-embed. If both are zero,
+downgrading that revision loses none of that data.
 
 Then scale the backend and ingestion Deployments to 0 so nothing writes
 against the schema mid-downgrade, and wait for their pods to terminate
