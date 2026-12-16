@@ -22,6 +22,7 @@ at a laptop's stack or at a production instance differs only in that value.
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,7 +78,7 @@ def _positive_float(name: str, default: float) -> float:
         value = float(raw)
     except ValueError as exc:
         raise ConfigError(f"{name} must be a number, got {raw!r}") from exc
-    if value <= 0:
+    if not math.isfinite(value) or value <= 0:
         raise ConfigError(f"{name} must be greater than zero, got {value}")
     return value
 
@@ -104,6 +105,8 @@ def _public_url(host: str, port: int) -> str:
     # 0.0.0.0 means "every interface", which is a fine thing to bind to and a
     # useless thing to send a browser to.
     hostname = "localhost" if host in {"", "0.0.0.0", "::"} else host
+    if ":" in hostname and not hostname.startswith("["):
+        hostname = f"[{hostname}]"
     return f"http://{hostname}:{port}"
 
 
@@ -126,8 +129,8 @@ def load_settings() -> Settings:
             "use the copy shipped with auto-ontology-mcp, or reinstall the package."
         )
 
-    api_url = (os.environ.get("AUTO_ONTOLOGY_API_URL") or DEFAULT_API_URL).strip()
-    host = (os.environ.get("AUTO_ONTOLOGY_MCP_HOST") or DEFAULT_HOST).strip()
+    api_url = (os.environ.get("AUTO_ONTOLOGY_API_URL") or "").strip() or DEFAULT_API_URL
+    host = (os.environ.get("AUTO_ONTOLOGY_MCP_HOST") or "").strip() or DEFAULT_HOST
     port = _port("AUTO_ONTOLOGY_MCP_PORT", DEFAULT_PORT)
 
     return Settings(
