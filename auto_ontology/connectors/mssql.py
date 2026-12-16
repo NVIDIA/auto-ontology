@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import struct
+import threading
 import time
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import unquote, urlparse
@@ -19,9 +22,59 @@ from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors._odbc import DEFAULT_DRIVER, odbc_value, sqlstate
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
+logger = logging.getLogger(__name__)
+
 _PING_TIMEOUT_S = 30
 _MAX_LOGIN_TIMEOUT_S = 15
 _ODBC_TIMEOUT_STATES = frozenset({"HYT00", "HYT01"})
+_MAX_SQL_IN_PARAMS = 1000
+
+_TABLE_COLUMNS = ["table_schema", "table_name", "table_type"]
+_COLUMN_COLUMNS = [
+    "table_schema",
+    "table_name",
+    "column_name",
+    "data_type",
+    "is_nullable",
+    "ordinal_position",
+]
+_VIEW_COLUMNS = ["table_schema", "table_name", "view_definition"]
+_PK_COLUMNS = ["table_schema", "table_name", "column_name", "ordinal_position"]
+_FK_COLUMNS = [
+    "table_schema",
+    "table_name",
+    "column_name",
+    "referenced_schema",
+    "referenced_table",
+    "referenced_column",
+]
+
+
+def _resolve_schema_allowlist(
+    requested: Iterable[str], available: Iterable[str]
+) -> frozenset[str]:
+    """Map allowlist entries onto visible database schema names, original case kept.
+
+    SQL Server databases may use case-sensitive or case-insensitive collations.
+    An exact match selects that schema alone; only an entry with no exact match
+    falls back to case-folded matches so hand-typed casing still works.
+    """
+    available_list = list(available)
+    exact = set(available_list)
+    resolved: set[str] = set()
+    for name in requested:
+        if name in exact:
+            resolved.add(name)
+            continue
+        folded = name.casefold()
+        matches = {schema for schema in available_list if schema.casefold() == folded}
+        if not matches:
+            logger.warning(
+                "SQL Server schema allowlist entry %r matches no schema", name
+            )
+        resolved |= matches
+    return frozenset(resolved)
+
 
 # SQL Server ODBC SQL type codes that pyodbc does not decode natively.
 # pyodbc 5.5+ decodes sql_variant (-150) natively through its underlying type.
@@ -142,10 +195,24 @@ class MSSQLDatabase(SQLDatabase):
     supports_statement_timeout = True
     requires_bound_catalog = True
 
-    def __init__(self, connection_string: str) -> None:
+    def __init__(
+        self,
+        connection_string: str,
+        schemas: list[str] | None = None,
+    ) -> None:
         self._connect_kwargs = _parse_connection_string(connection_string)
         self._database_name = str(self._connect_kwargs["database"])
         self._bound_catalog = self._database_name
+        self._schema_allowlist: tuple[str, ...] = tuple(
+            dict.fromkeys(s.strip() for s in (schemas or []) if s and s.strip())
+        )
+        if self._schema_allowlist:
+            logger.info(
+                "SQL Server ingestion restricted to schemas: %s",
+                list(self._schema_allowlist),
+            )
+        self._schema_lock = threading.Lock()
+        self._resolved_schemas: frozenset[str] | None = None
         # Fail early on unreachable hosts and make sure the named database is
         # actually selected, without including credentials in the exception.
         self.ping()
@@ -240,11 +307,64 @@ class MSSQLDatabase(SQLDatabase):
             if connection is not None:
                 connection.close()
 
+    def _list_user_schemas(self) -> list[str]:
+        """Return visible non-system schema names from ``sys.schemas``."""
+        frame = self.execute(
+            """
+            SELECT name
+            FROM sys.schemas
+            WHERE name NOT IN ('INFORMATION_SCHEMA', 'sys')
+            ORDER BY name
+            """
+        )
+        if frame.empty:
+            return []
+        return [str(name) for name in frame.iloc[:, 0].tolist()]
+
+    def _allowed_schemas(self) -> list[str] | None:
+        """Resolved allowlist schema names, or ``None`` when unrestricted."""
+        if not self._schema_allowlist:
+            return None
+        with self._schema_lock:
+            if self._resolved_schemas is None:
+                self._resolved_schemas = _resolve_schema_allowlist(
+                    self._schema_allowlist, self._list_user_schemas()
+                )
+            return sorted(self._resolved_schemas)
+
+    @staticmethod
+    def _filter_schema_frame(
+        frame: pd.DataFrame,
+        columns: list[str],
+        allowed: list[str],
+        *,
+        schema_columns: tuple[str, ...] = ("table_schema",),
+    ) -> pd.DataFrame:
+        if frame.empty:
+            return pd.DataFrame(columns=columns)
+        allowed_set = frozenset(allowed)
+        mask = pd.Series(True, index=frame.index)
+        for col in schema_columns:
+            mask &= frame[col].astype(str).isin(allowed_set)
+        filtered = frame.loc[mask].reset_index(drop=True)
+        if filtered.empty:
+            return pd.DataFrame(columns=columns)
+        return filtered[columns]
+
     def get_tables(self) -> pd.DataFrame:
         """Return visible base tables and views."""
         view_type = TableTypes.VIEW
         base_table_type = TableTypes.BASE_TABLE
-        return self.execute(
+        allowed = self._allowed_schemas()
+        if allowed is not None and not allowed:
+            return pd.DataFrame(columns=_TABLE_COLUMNS)
+        schema_clause = ""
+        params: list[Any] | None = None
+        if allowed is not None and len(allowed) <= _MAX_SQL_IN_PARAMS:
+            placeholders = ", ".join("?" for _ in allowed)
+            schema_clause = f" AND TABLE_SCHEMA IN ({placeholders})"
+            params = list(allowed)
+        frame = self.execute(
             f"""
             SELECT
                 TABLE_SCHEMA AS table_schema,
@@ -255,14 +375,28 @@ class MSSQLDatabase(SQLDatabase):
                 END AS table_type
             FROM INFORMATION_SCHEMA.TABLES
             WHERE TABLE_TYPE IN ('BASE TABLE', 'VIEW')
+              AND TABLE_SCHEMA NOT IN ('INFORMATION_SCHEMA', 'sys'){schema_clause}
             ORDER BY TABLE_SCHEMA, TABLE_NAME
-            """
+            """,
+            params,
         )
+        if allowed is not None:
+            return self._filter_schema_frame(frame, _TABLE_COLUMNS, allowed)
+        return frame
 
     def get_columns(self) -> pd.DataFrame:
         """Return visible columns with boolean nullability and ordinal order."""
-        return self.execute(
-            """
+        allowed = self._allowed_schemas()
+        if allowed is not None and not allowed:
+            return pd.DataFrame(columns=_COLUMN_COLUMNS)
+        schema_clause = ""
+        params: list[Any] | None = None
+        if allowed is not None and len(allowed) <= _MAX_SQL_IN_PARAMS:
+            placeholders = ", ".join("?" for _ in allowed)
+            schema_clause = f" AND TABLE_SCHEMA IN ({placeholders})"
+            params = list(allowed)
+        frame = self.execute(
+            f"""
             SELECT
                 TABLE_SCHEMA AS table_schema,
                 TABLE_NAME AS table_name,
@@ -272,9 +406,14 @@ class MSSQLDatabase(SQLDatabase):
                     AS is_nullable,
                 ORDINAL_POSITION AS ordinal_position
             FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_SCHEMA NOT IN ('INFORMATION_SCHEMA', 'sys'){schema_clause}
             ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
-            """
+            """,
+            params,
         )
+        if allowed is not None:
+            return self._filter_schema_frame(frame, _COLUMN_COLUMNS, allowed)
+        return frame
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """SQL Server query history requires elevated permissions; omit it."""
@@ -282,8 +421,17 @@ class MSSQLDatabase(SQLDatabase):
 
     def get_views(self) -> pd.DataFrame:
         """Read full view definitions from the catalog, subject to login visibility."""
-        return self.execute(
-            """
+        allowed = self._allowed_schemas()
+        if allowed is not None and not allowed:
+            return pd.DataFrame(columns=_VIEW_COLUMNS)
+        schema_clause = ""
+        params: list[Any] | None = None
+        if allowed is not None and len(allowed) <= _MAX_SQL_IN_PARAMS:
+            placeholders = ", ".join("?" for _ in allowed)
+            schema_clause = f" AND s.name IN ({placeholders})"
+            params = list(allowed)
+        frame = self.execute(
+            f"""
             SELECT
                 s.name AS table_schema,
                 v.name AS table_name,
@@ -292,15 +440,28 @@ class MSSQLDatabase(SQLDatabase):
             JOIN sys.schemas AS s ON s.schema_id = v.schema_id
             LEFT JOIN sys.sql_modules AS m ON m.object_id = v.object_id
             WHERE s.name NOT IN ('INFORMATION_SCHEMA', 'sys')
-              AND v.is_ms_shipped = 0
+              AND v.is_ms_shipped = 0{schema_clause}
             ORDER BY s.name, v.name
-            """
+            """,
+            params,
         )
+        if allowed is not None:
+            return self._filter_schema_frame(frame, _VIEW_COLUMNS, allowed)
+        return frame
 
     def get_pks(self) -> pd.DataFrame:
         """Return primary-key columns in key order."""
-        return self.execute(
-            """
+        allowed = self._allowed_schemas()
+        if allowed is not None and not allowed:
+            return pd.DataFrame(columns=_PK_COLUMNS)
+        schema_clause = ""
+        params: list[Any] | None = None
+        if allowed is not None and len(allowed) <= _MAX_SQL_IN_PARAMS:
+            placeholders = ", ".join("?" for _ in allowed)
+            schema_clause = f" AND kcu.TABLE_SCHEMA IN ({placeholders})"
+            params = list(allowed)
+        frame = self.execute(
+            f"""
             SELECT
                 kcu.TABLE_SCHEMA AS table_schema,
                 kcu.TABLE_NAME AS table_name,
@@ -314,14 +475,31 @@ class MSSQLDatabase(SQLDatabase):
              AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
              AND tc.TABLE_NAME = kcu.TABLE_NAME
             WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
+              AND kcu.TABLE_SCHEMA NOT IN ('INFORMATION_SCHEMA', 'sys'){schema_clause}
             ORDER BY kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.ORDINAL_POSITION
-            """
+            """,
+            params,
         )
+        if allowed is not None:
+            return self._filter_schema_frame(frame, _PK_COLUMNS, allowed)
+        return frame
 
     def get_fks(self) -> pd.DataFrame:
         """Return foreign-key columns, including references to unique indexes."""
-        return self.execute(
-            """
+        allowed = self._allowed_schemas()
+        if allowed is not None and not allowed:
+            return pd.DataFrame(columns=_FK_COLUMNS)
+        schema_clause = ""
+        params: list[Any] | None = None
+        if allowed is not None and len(allowed) <= _MAX_SQL_IN_PARAMS:
+            placeholders = ", ".join("?" for _ in allowed)
+            schema_clause = (
+                f" AND source_schema.name IN ({placeholders})"
+                f" AND target_schema.name IN ({placeholders})"
+            )
+            params = list(allowed) + list(allowed)
+        frame = self.execute(
+            f"""
             SELECT
                 source_schema.name AS table_schema,
                 source_table.name AS table_name,
@@ -344,10 +522,21 @@ class MSSQLDatabase(SQLDatabase):
             JOIN sys.columns AS target_column
               ON fk.referenced_object_id = target_column.object_id
              AND fk.referenced_column_id = target_column.column_id
+            WHERE source_schema.name NOT IN ('INFORMATION_SCHEMA', 'sys')
+              AND target_schema.name NOT IN ('INFORMATION_SCHEMA', 'sys'){schema_clause}
             ORDER BY source_schema.name, source_table.name,
                      fk.constraint_object_id, fk.constraint_column_id
-            """
+            """,
+            params,
         )
+        if allowed is not None:
+            return self._filter_schema_frame(
+                frame,
+                _FK_COLUMNS,
+                allowed,
+                schema_columns=("table_schema", "referenced_schema"),
+            )
+        return frame
 
     def ping(self) -> None:
         """Verify the connection and selected database."""

@@ -124,6 +124,50 @@ _SQL_SERVER_COLUMN_METHODS = frozenset(
         "reduce",
         "reorientobject",
         "shortestlineto",
+        "starea",
+        "stasbinary",
+        "stastext",
+        "stboundary",
+        "stbuffer",
+        "stcentroid",
+        "stcontains",
+        "stconvexhull",
+        "stcrosses",
+        "stdifference",
+        "stdimension",
+        "stdisjoint",
+        "stdistance",
+        "stendpoint",
+        "stenvelope",
+        "stequals",
+        "stexteriorring",
+        "stgeometryn",
+        "stgeometrytype",
+        "stinteriorringn",
+        "stintersection",
+        "stintersects",
+        "stisclosed",
+        "stisempty",
+        "stisring",
+        "stissimple",
+        "stisvalid",
+        "stlength",
+        "stnumcurves",
+        "stnumgeometries",
+        "stnuminteriorring",
+        "stnumpoints",
+        "stoverlaps",
+        "stpointn",
+        "stpointonsurface",
+        "strelate",
+        "stsrid",
+        "ststartpoint",
+        "stsymdifference",
+        "sttouches",
+        "stunion",
+        "stwithin",
+        "stx",
+        "sty",
         "tostring",
         "z",
     }
@@ -421,7 +465,7 @@ def _dot_chain(dot: exp.Dot) -> list[exp.Expression]:
 
 
 def _is_sql_server_column_method(name: str) -> bool:
-    return name in _SQL_SERVER_COLUMN_METHODS or name.startswith("st")
+    return name in _SQL_SERVER_COLUMN_METHODS
 
 
 def _declared_column_aliases(
@@ -489,6 +533,89 @@ def _visible_sources_for_dot(
     return sources
 
 
+def _source_columns(
+    node: exp.Expression | None,
+    src: exp.Table | Scope,
+    scopes_by_expr: dict[int, Scope],
+    schema_catalog: CatalogNames | None,
+    seen: frozenset[int],
+) -> set[str]:
+    """Return lower-cased column names proven to exist on *src* (empty if unknown)."""
+    if isinstance(src, Scope):
+        return _scope_output_columns(node, src, scopes_by_expr, schema_catalog, seen)
+    if isinstance(src, exp.Table) and schema_catalog is not None:
+        resolved = catalog_table(src.name, src.db or None, schema_catalog)
+        columns = schema_catalog.columns(resolved, src.db or None)
+        if columns is not None:
+            return {c.lower() for c in columns}
+    return set()
+
+
+def _scope_output_columns(
+    node: exp.Expression | None,
+    src: Scope,
+    scopes_by_expr: dict[int, Scope],
+    schema_catalog: CatalogNames | None,
+    seen: frozenset[int] = frozenset(),
+) -> set[str]:
+    """Return lower-cased column names proven to be exposed by a derived/CTE/APPLY scope."""
+    scope_id = id(src)
+    if scope_id in seen:
+        return set()
+    next_seen = seen | {scope_id}
+
+    declared = _declared_column_aliases(node, src)
+    if declared is not None:
+        return declared
+
+    output_expr = src.expression
+    inner_scope: Scope | None = src
+    if isinstance(output_expr, exp.Lateral) and isinstance(
+        output_expr.this, (exp.Subquery, exp.Query)
+    ):
+        output_expr = output_expr.this
+        query_node: exp.Expression = output_expr
+        while isinstance(query_node, exp.Subquery) and query_node.this is not None:
+            query_node = query_node.this
+        inner_scope = scopes_by_expr.get(id(query_node))
+
+    columns = {
+        name.lower() for name in output_expr.named_selects if name and name != "*"
+    }
+    if inner_scope is not None:
+        branch_scope = (
+            inner_scope.union_scopes[0]
+            if getattr(inner_scope, "union_scopes", None)
+            else inner_scope
+        )
+        for select_expr in getattr(output_expr, "selects", ()):
+            if isinstance(select_expr, exp.Star):
+                for _name, (
+                    child_node,
+                    child_src,
+                ) in branch_scope.selected_sources.items():
+                    columns |= _source_columns(
+                        child_node, child_src, scopes_by_expr, schema_catalog, next_seen
+                    )
+            elif isinstance(select_expr, exp.Column) and isinstance(
+                select_expr.this, exp.Star
+            ):
+                qualifier = (select_expr.table or "").lower()
+                for name, (
+                    child_node,
+                    child_src,
+                ) in branch_scope.selected_sources.items():
+                    if name.lower() == qualifier:
+                        columns |= _source_columns(
+                            child_node,
+                            child_src,
+                            scopes_by_expr,
+                            schema_catalog,
+                            next_seen,
+                        )
+    return columns
+
+
 def _is_scoped_column_method(
     dot: exp.Dot,
     receiver_name: str,
@@ -503,28 +630,8 @@ def _is_scoped_column_method(
         return False
     node, src = entry
     if isinstance(src, Scope):
-        declared = _declared_column_aliases(node, src)
-        if declared is not None:
-            return column_name.lower() in declared
-        output_expr = src.expression
-        if isinstance(output_expr, exp.Lateral) and isinstance(
-            output_expr.this, (exp.Subquery, exp.Query)
-        ):
-            output_expr = output_expr.this
-        named = {
-            name.lower() for name in output_expr.named_selects if name and name != "*"
-        }
-        if column_name.lower() in named:
-            return True
-        has_star = any(
-            isinstance(select_expr, exp.Star)
-            or (
-                isinstance(select_expr, exp.Column)
-                and isinstance(select_expr.this, exp.Star)
-            )
-            for select_expr in getattr(output_expr, "selects", ())
-        )
-        return has_star and _is_sql_server_column_method(func_name)
+        exposed = _scope_output_columns(node, src, scopes_by_expr, schema_catalog)
+        return column_name.lower() in exposed
     if isinstance(src, exp.Table):
         if schema_catalog is not None:
             resolved = catalog_table(src.name, src.db or None, schema_catalog)

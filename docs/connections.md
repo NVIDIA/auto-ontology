@@ -93,8 +93,9 @@ login read access only to the allowed objects in the configured database.
 An existing UI-managed SQL Server connection is bound to its saved host and
 port. You can rotate credentials in place. An update that omits a saved
 `schemas` field preserves it; an API update can clear the stored value with
-`"schemas": []`. The SQL Server connector currently does not apply that
-allowlist during extraction.
+`"schemas": []`. The SQL Server connector applies a non-empty `schemas`
+allowlist during catalog extraction (tables, views, columns, primary keys, and
+foreign keys); an absent or empty list ingests all visible non-system schemas.
 
 #### Replacing a SQL Server endpoint
 

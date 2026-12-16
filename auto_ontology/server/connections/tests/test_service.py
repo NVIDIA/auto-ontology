@@ -1445,3 +1445,23 @@ def test_sql_server_endpoint_guard_trims_stored_and_incoming_type(
 
     create_connector.assert_not_called()
     insert_connection.assert_not_called()
+
+
+def test_admission_rejects_casefold_colliding_database_name() -> None:
+    """Names indistinguishable under casefold must not both be admitted."""
+    with (
+        patch.object(
+            service,
+            "list_connections",
+            return_value=[_mssql_connection(database="straße")],
+        ),
+        patch.object(service, "create_connector") as create_connector,
+        patch.object(service, "insert_connection") as insert_connection,
+    ):
+        with pytest.raises(ValueError, match="already exists"):
+            service.test_connection(_mssql_connection(database="STRASSE"))
+        with pytest.raises(ValueError, match="already exists"):
+            service.create_connection(connection=_mssql_connection(database="STRASSE"))
+
+    create_connector.assert_not_called()
+    insert_connection.assert_not_called()

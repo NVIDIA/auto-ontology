@@ -260,6 +260,30 @@ def test_trigger_ingest_re_applies_the_rules(
     assert pii_runs == [True]
 
 
+def test_trigger_ingest_prefers_exact_name_before_casefold_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.ingestion_service.ingest as mod
+
+    ingested: list[str] = []
+    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
+    monkeypatch.setattr(
+        mod,
+        "get_connectors",
+        lambda: [_Connector("straße"), _Connector("STRASSE"), _Connector("pagila")],
+    )
+    monkeypatch.setattr(mod, "run_ingest", lambda c: ingested.append(c.database_name))
+    _stub_rules(monkeypatch)
+
+    for target in ("STRASSE", "PAGILA"):
+        mod.trigger_ingest({"database": target})
+        for thread in threading.enumerate():
+            if thread.name == f"ingest-{target}":
+                thread.join(timeout=10)
+
+    assert ingested == ["STRASSE", "pagila"]
+
+
 # --------------------------------------------------------------------------
 # DataScheduler
 # --------------------------------------------------------------------------

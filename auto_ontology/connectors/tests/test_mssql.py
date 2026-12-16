@@ -487,6 +487,187 @@ def test_execute_registers_output_converters_for_special_sql_server_types(
     assert converters[_SQL_SS_UDT](b"\x01\xab") == "0x01ab"
 
 
+def test_schema_allowlist_restricts_all_catalog_reads(monkeypatch: MonkeyPatch) -> None:
+    executed: list[tuple[str, tuple[Any, ...] | None]] = []
+
+    class _SchemaAwareCursor(FakeCursor):
+        def execute(
+            self, statement: str, parameters: tuple[Any, ...] | None = None
+        ) -> None:
+            self.executed = (statement, parameters)
+            executed.append((statement, parameters))
+            if statement == "SELECT DB_NAME()":
+                self.description = [("",)]
+                self.rows = [("sales",)]
+            elif "FROM sys.schemas" in statement:
+                self.description = [("name",)]
+                self.rows = [("Sales",), ("sales",), ("finance",), ("hr",)]
+            elif "FROM INFORMATION_SCHEMA.TABLES" in statement:
+                self.description = [
+                    ("table_schema",),
+                    ("table_name",),
+                    ("table_type",),
+                ]
+                self.rows = [
+                    ("Sales", "orders", "base table"),
+                    ("sales", "shadow_orders", "base table"),
+                    ("finance", "invoices", "base table"),
+                    ("hr", "employees", "base table"),
+                ]
+            elif "FROM INFORMATION_SCHEMA.COLUMNS" in statement:
+                self.description = [
+                    ("table_schema",),
+                    ("table_name",),
+                    ("column_name",),
+                    ("data_type",),
+                    ("is_nullable",),
+                    ("ordinal_position",),
+                ]
+                self.rows = [
+                    ("Sales", "orders", "id", "int", 0, 1),
+                    ("finance", "invoices", "id", "int", 0, 1),
+                    ("hr", "employees", "id", "int", 0, 1),
+                ]
+            elif "FROM sys.views" in statement:
+                self.description = [
+                    ("table_schema",),
+                    ("table_name",),
+                    ("view_definition",),
+                ]
+                self.rows = [
+                    ("finance", "v_invoices", "CREATE VIEW finance.v_invoices AS ..."),
+                    ("hr", "v_employees", "CREATE VIEW hr.v_employees AS ..."),
+                ]
+            elif "PRIMARY KEY" in statement:
+                self.description = [
+                    ("table_schema",),
+                    ("table_name",),
+                    ("column_name",),
+                    ("ordinal_position",),
+                ]
+                self.rows = [
+                    ("finance", "invoices", "id", 1),
+                    ("hr", "employees", "id", 1),
+                ]
+            elif "FROM sys.foreign_key_columns" in statement:
+                self.description = [
+                    ("table_schema",),
+                    ("table_name",),
+                    ("column_name",),
+                    ("referenced_schema",),
+                    ("referenced_table",),
+                    ("referenced_column",),
+                ]
+                self.rows = [
+                    ("finance", "invoices", "order_id", "Sales", "orders", "id"),
+                    ("finance", "invoices", "emp_id", "hr", "employees", "id"),
+                    ("hr", "employees", "mgr_id", "hr", "employees", "id"),
+                ]
+
+    _mock_pyodbc(
+        monkeypatch,
+        lambda _cs, **_kwargs: FakeConnection(cursor=_SchemaAwareCursor()),
+    )
+    database = create_connector(
+        "mssql://analyst:secret@db.example.com/sales",
+        schemas=["Sales", "FINANCE"],
+    )
+    assert isinstance(database, MSSQLDatabase)
+    executed.clear()
+
+    tables = database.get_tables()
+    columns = database.get_columns()
+    views = database.get_views()
+    pks = database.get_pks()
+    fks = database.get_fks()
+
+    # Exact match keeps only "Sales" (not "sales"), casefold fallback resolves "FINANCE" -> "finance".
+    assert tables["table_schema"].tolist() == ["Sales", "finance"]
+    assert columns["table_schema"].tolist() == ["Sales", "finance"]
+    assert views["table_schema"].tolist() == ["finance"]
+    assert pks["table_schema"].tolist() == ["finance"]
+    assert fks.to_dict(orient="records") == [
+        {
+            "table_schema": "finance",
+            "table_name": "invoices",
+            "column_name": "order_id",
+            "referenced_schema": "Sales",
+            "referenced_table": "orders",
+            "referenced_column": "id",
+        }
+    ]
+    # sys.schemas was queried once; every metadata query pushed parameterized IN (?, ?).
+    assert sum("FROM sys.schemas" in sql for sql, _ in executed) == 1
+    meta_params = [params for sql, params in executed if "FROM sys.schemas" not in sql]
+    assert meta_params == [
+        ("Sales", "finance"),
+        ("Sales", "finance"),
+        ("Sales", "finance"),
+        ("Sales", "finance"),
+        ("Sales", "finance", "Sales", "finance"),
+    ]
+
+
+def test_unmatched_schema_allowlist_returns_empty_frames(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    executed: list[str] = []
+
+    class _SchemasCursor(FakeCursor):
+        def execute(
+            self, statement: str, parameters: tuple[Any, ...] | None = None
+        ) -> None:
+            executed.append(statement)
+            if statement == "SELECT DB_NAME()":
+                self.description = [("",)]
+                self.rows = [("sales",)]
+            elif "FROM sys.schemas" in statement:
+                self.description = [("name",)]
+                self.rows = [("dbo",)]
+
+    _mock_pyodbc(
+        monkeypatch,
+        lambda _cs, **_kwargs: FakeConnection(cursor=_SchemasCursor()),
+    )
+    database = MSSQLDatabase(
+        "mssql://analyst:secret@db.example.com/sales", schemas=["nonexistent"]
+    )
+    executed.clear()
+
+    assert database.get_tables().empty
+    assert list(database.get_tables().columns) == [
+        "table_schema",
+        "table_name",
+        "table_type",
+    ]
+    assert database.get_columns().empty
+    assert database.get_views().empty
+    assert database.get_pks().empty
+    assert database.get_fks().empty
+    # Only the single sys.schemas lookup ran; no metadata queries were needed.
+    assert len(executed) == 1
+    assert "FROM sys.schemas" in executed[0]
+
+
+@pytest.mark.parametrize("schemas", [None, [], ["  "]])
+def test_empty_schema_allowlist_keeps_all_non_system_schemas(
+    monkeypatch: MonkeyPatch, schemas: list[str] | None
+) -> None:
+    statements: list[str] = []
+    _mock_pyodbc(
+        monkeypatch, lambda _cs, **_kwargs: FakeConnection(statements=statements)
+    )
+    database = MSSQLDatabase(
+        "mssql://analyst:secret@db.example.com/sales", schemas=schemas
+    )
+    statements.clear()
+
+    database.get_tables()
+    assert len(statements) == 1
+    assert "FROM sys.schemas" not in statements[0]
+    assert "TABLE_SCHEMA IN" not in statements[0]
+
+
 class FakeODBCError(Exception):
     pass
 

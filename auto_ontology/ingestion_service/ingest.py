@@ -150,12 +150,21 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
             # pick it up, then ingest via the same connectors the scheduler uses
             # (schema filter included).
             invalidate_connectors_cache()
-            key = database_name.strip().casefold()
+            exact = database_name.strip()
+            key = exact.casefold()
+            connectors = get_connectors()
             connector = next(
                 (
                     c
-                    for c in get_connectors()
-                    if str(getattr(c, "database_name", "")).casefold() == key
+                    for c in connectors
+                    if str(getattr(c, "database_name", "")).strip() == exact
+                ),
+                None,
+            ) or next(
+                (
+                    c
+                    for c in connectors
+                    if str(getattr(c, "database_name", "")).strip().casefold() == key
                 ),
                 None,
             )

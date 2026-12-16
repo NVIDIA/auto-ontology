@@ -237,6 +237,11 @@ def test_resolve_indices_runs_entity_sql_read_only_and_capped() -> None:
             "CROSS APPLY (SELECT 1 AS payload) AS a(z)",
             None,
         ),
+        (
+            "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM (SELECT 1 AS x) AS t "
+            "CROSS APPLY (SELECT * FROM (SELECT 1 AS payload) AS inner_t) AS a",
+            None,
+        ),
     ],
 )
 def test_sql_server_entity_sql_allows_local_and_bound_catalogs(
@@ -294,6 +299,17 @@ def test_sql_server_entity_sql_allows_local_and_bound_catalogs(
             "CROSS APPLY (SELECT 1 AS dbo) AS OtherDb",
             None,
         ),
+        (
+            "SELECT OtherDb.dbo.STLeak() FROM dbo.orders AS o "
+            "CROSS APPLY (SELECT * FROM dbo.orders) AS OtherDb",
+            None,
+        ),
+        (
+            "SELECT OtherDb.dbo.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o "
+            "CROSS APPLY (SELECT * FROM dbo.orders) AS OtherDb",
+            None,
+        ),
+        ("SELECT OtherDb.dbo.STLeak() FROM dbo.orders AS OtherDb", None),
     ],
 )
 def test_sql_server_entity_sql_rejects_foreign_catalogs_before_execution(
