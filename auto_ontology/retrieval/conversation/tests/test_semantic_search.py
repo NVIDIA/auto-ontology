@@ -19,7 +19,7 @@ from unittest.mock import patch
 from auto_ontology.conversations.semantic.paths import graph_text
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff, recorded_by
 from auto_ontology.retrieval.conversation.search import TurnHit
-from auto_ontology.retrieval.conversation.tests.vdb_where import owner_filtered
+from auto_ontology.retrieval.conversation.tests.fake_vdb import FakeVdb as _FakeVdb
 from auto_ontology.retrieval.conversation.semantic_search import (
     _by_relevance,
     _matched_ids,
@@ -52,14 +52,8 @@ def _path_hit(source_id: str, target_id: str, distance: float) -> dict:
     }
 
 
-class _FakeVdb:
-    def __init__(self, hits: list[dict]) -> None:
-        self._hits = hits
-        self.top_k: int | None = None
-
-    def retrieval(self, vectors: list, top_k: int, **kwargs: Any) -> list[list[dict]]:
-        self.top_k = top_k
-        return [owner_filtered(self._hits, kwargs.get("where"))[:top_k]]
+# Where the searches reach the store, through search.nearest_in_memory.
+_SHARED_VDB = "auto_ontology.retrieval.conversation.search.shared_vdb"
 
 
 def _stores(nodes: _FakeVdb, paths: _FakeVdb) -> Any:
@@ -80,7 +74,7 @@ def _stub(hits: list[dict], paths: list[dict] | None = None) -> Iterator[_FakeVd
     module = "auto_ontology.retrieval.conversation.semantic_search"
     with (
         patch(f"{module}.embed_query", return_value=[0.1, 0.2]),
-        patch(f"{module}.shared_vdb", side_effect=_stores(vdb, _FakeVdb(paths or []))),
+        patch(_SHARED_VDB, side_effect=_stores(vdb, _FakeVdb(paths or []))),
     ):
         yield vdb
 
@@ -105,7 +99,7 @@ def test_a_missing_semantic_layer_falls_through_to_the_turn_route() -> None:
     store = f"{module}.semantic_store"
     with (
         patch(f"{module}.embed_query", return_value=[0.1, 0.2]),
-        patch(f"{module}.shared_vdb", side_effect=missing),
+        patch(_SHARED_VDB, side_effect=missing),
         patch(f"{store}.fetch_nodes", return_value=[]),
         patch(f"{store}.fetch_edges", return_value=[]),
         patch(f"{store}.fetch_half_edges", return_value=[]),
@@ -125,7 +119,7 @@ def test_one_search_embeds_the_query_once() -> None:
     store = f"{module}.semantic_store"
     with (
         patch(f"{module}.embed_query", return_value=_VECTOR) as embedded,
-        patch(f"{module}.shared_vdb", return_value=_FakeVdb([])),
+        patch(_SHARED_VDB, return_value=_FakeVdb([])),
         patch(f"{store}.fetch_nodes", return_value=[]),
         patch(f"{store}.fetch_edges", return_value=[]),
         patch(f"{store}.fetch_half_edges", return_value=[]),

@@ -1211,6 +1211,86 @@ class PostgresVDB:
         )
         return results
 
+    def retrieval_within(
+        self,
+        query: list[float],
+        within: set[tuple[str, str]],
+        *,
+        field: str,
+        label: str,
+        top_k: int,
+    ) -> list[dict]:
+        """The *top_k* rows nearest *query* among *within*, measured exactly.
+
+        *within* is ``(database_name, value)`` pairs, a row matching one when
+        its ``database_name`` and its metadata *field* equal the pair. Hits are
+        shaped as :meth:`retrieval` shapes them.
+
+        **The HNSW index is turned off for the query**, which is the point of
+        this method. The index hands at most ``hnsw.ef_search`` candidates to
+        the ``WHERE``, so when *within* is a small slice of the collection every
+        candidate can fall outside it and a search that has matches returns
+        none. Without the index Postgres measures every row in *within* and
+        returns the true nearest; the cost is that slice's size, not the
+        collection's.
+        """
+        if not within or top_k <= 0 or not self._table_exists():
+            return []
+
+        databases, values = zip(*sorted(within))
+        try:
+            with psycopg.connect(self.connection_string) as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SET LOCAL enable_indexscan = off")
+                    # Identifiers are internal config, composed as in delete_by_id.
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            SELECT t.content, t.langchain_metadata,
+                                   t.{database}, t.{label},
+                                   t.embedding <=> %s AS distance
+                            FROM {table} t
+                            JOIN unnest(%s::text[], %s::text[]) AS w(db, value)
+                              ON t.{database} = w.db
+                             AND t.langchain_metadata ->> %s = w.value
+                            WHERE t.{label} = %s
+                            ORDER BY distance
+                            LIMIT %s
+                            """
+                        ).format(
+                            table=sql.Identifier(
+                                self.schema_name, self.collection_name
+                            ),
+                            database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                            label=sql.Identifier(_LABEL_METADATA_COLUMN),
+                        ),
+                        (
+                            "[" + ",".join(str(float(x)) for x in query) + "]",
+                            list(databases),
+                            list(values),
+                            field,
+                            label,
+                            top_k,
+                        ),
+                    )
+                    rows = cur.fetchall()
+        except Exception as e:
+            logger.error(f"Error in retrieval_within: {e}")
+            return []
+
+        return [
+            {
+                "text": content,
+                "metadata": {
+                    **(metadata or {}),
+                    _DATABASE_METADATA_COLUMN: database,
+                    _LABEL_METADATA_COLUMN: row_label,
+                },
+                "_distance": float(distance),
+            }
+            for content, metadata, database, row_label, distance in rows
+        ]
+
     def stored_placements(
         self, node_ids: list[str], batch_size: int = 5000
     ) -> set[tuple[str, str]]:

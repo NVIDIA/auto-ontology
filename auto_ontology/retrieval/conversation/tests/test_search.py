@@ -21,7 +21,7 @@ from auto_ontology.retrieval.conversation.search import (
     _windows,
     search_turns,
 )
-from auto_ontology.retrieval.conversation.tests.vdb_where import owner_filtered
+from auto_ontology.retrieval.conversation.tests.fake_vdb import FakeVdb as _FakeVdb
 
 OWNER = "u1"
 
@@ -48,18 +48,6 @@ def _row(turn_index: int, conversation_id: str = "1") -> dict[str, Any]:
         "answer": f"a{turn_index}",
         "time_anchor": "March-15-2024",
     }
-
-
-class _FakeVdb:
-    def __init__(self, hits: list[dict]) -> None:
-        self._hits = hits
-        self.where: dict | None = None
-        self.top_k: int | None = None
-
-    def retrieval(self, vectors: list, top_k: int, **kwargs: Any) -> list[list[dict]]:
-        self.where = kwargs.get("where")
-        self.top_k = top_k
-        return [owner_filtered(self._hits, self.where)[:top_k]]
 
 
 # Distinguishes "the test did not say" from "the test said None", which is
@@ -251,40 +239,21 @@ def test_closer_turns_of_another_owner_do_not_crowd_out_the_owners() -> None:
     assert vdb.top_k == 1
 
 
-def test_the_owners_transcripts_are_filtered_in_the_query() -> None:
+def test_an_owners_search_measures_only_their_transcripts() -> None:
     owned = {("mem", "b"), ("mem", "a"), ("other", "c")}
 
     with _stub([], [], owned=owned) as (vdb, _calls):
         search_turns("q", database_name=None, owner=OWNER)
 
-    assert vdb.where == {
-        "$and": [
-            {"label": "Conversation"},
-            {
-                "$or": [
-                    {
-                        "$and": [
-                            {"database_name": "mem"},
-                            {"conversation_id": {"$in": ["a", "b"]}},
-                        ]
-                    },
-                    {
-                        "$and": [
-                            {"database_name": "other"},
-                            {"conversation_id": {"$in": ["c"]}},
-                        ]
-                    },
-                ]
-            },
-        ]
-    }
+    assert vdb.within == owned
+    assert vdb.where is None
 
 
 def test_an_owner_with_no_transcripts_searches_nothing() -> None:
     with _stub([_hit(1, 0.2)], [_row(1)], owned=set()) as (vdb, calls):
         assert search_turns("q", database_name="mem", owner=OWNER) == []
 
-    assert vdb.where is None
+    assert vdb.where is None and vdb.within is None
     assert calls == []
 
 

@@ -56,7 +56,7 @@ from auto_ontology.dal.schema import CONVERSATION_NODE_SUBJECT
 from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff, recorded_by
 from auto_ontology.retrieval.conversation.search import (
     TurnHit,
-    memory_filter,
+    nearest_in_memory,
     owned_hits,
     search_turns,
 )
@@ -64,7 +64,6 @@ from auto_ontology.utils.retriever import embed_query
 from auto_ontology.vdb import (
     CONVERSATION_SEMANTIC_VDB_COLLECTION,
     ONE_HOP_PATH_VDB_COLLECTION,
-    shared_vdb,
 )
 
 logger = logging.getLogger(__name__)
@@ -161,13 +160,15 @@ def _matched_ids(
         return []
 
     wanted = top_k + _SUBJECT_HEADROOM
-    hits = shared_vdb(CONVERSATION_SEMANTIC_VDB_COLLECTION).retrieval(
-        [vector],
+    hits = nearest_in_memory(
+        CONVERSATION_SEMANTIC_VDB_COLLECTION,
+        vector,
+        database_name=database_name,
+        owned=owned,
         top_k=wanted,
-        where=memory_filter(database_name, owned),
     )
     found: list[str] = []
-    for hit in owned_hits(hits[0] if hits else [], owned)[:wanted]:
+    for hit in owned_hits(hits, owned)[:wanted]:
         metadata = hit.get("metadata") or {}
         row_id = metadata.get("id")
         if not row_id or metadata.get("type") == CONVERSATION_NODE_SUBJECT:
@@ -217,16 +218,18 @@ def _matched_path_endpoints(
         return []
 
     scan = path_k * _PATH_SCAN
-    hits = shared_vdb(ONE_HOP_PATH_VDB_COLLECTION).retrieval(
-        [vector],
+    hits = nearest_in_memory(
+        ONE_HOP_PATH_VDB_COLLECTION,
+        vector,
+        database_name=database_name,
+        owned=owned,
         top_k=scan,
-        where=memory_filter(database_name, owned),
     )
     # Insertion-ordered, so iterating the groups is still nearest-relation
     # first. Endpoints are collected per group rather than globally to keep a
     # group's own source ahead of its targets.
     groups: dict[tuple[str, str], list[str]] = {}
-    for hit in owned_hits(hits[0] if hits else [], owned)[:scan]:
+    for hit in owned_hits(hits, owned)[:scan]:
         metadata = hit.get("metadata") or {}
         source = metadata.get("source_id")
         target = metadata.get("target_id")
