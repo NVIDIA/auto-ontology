@@ -38,9 +38,12 @@ from auto_ontology.dal.connections import (
     insert_connection,
     list_connections,
 )
+from auto_ontology.dal.conversation_uploads import find_database_name
 from auto_ontology.dal.scope_lock import hold_scope
 
 logger = logging.getLogger(__name__)
+
+_SQL_SERVER_TYPES = frozenset({"mssql", "sqlserver"})
 
 
 def _private_key_is_encrypted(value: object) -> bool:
@@ -160,11 +163,25 @@ def _same_credential_destination(
         return False
 
 
+def _ensure_sql_server_catalog_absent(
+    connection: dict[str, Any], database_name: str
+) -> None:
+    """Refuse creating a SQL Server connection over an existing catalog row."""
+    if str(connection.get("type") or "").strip().lower() not in _SQL_SERVER_TYPES:
+        return
+    existing = find_database_name(database_name)
+    if existing is not None:
+        raise ValueError(
+            f"A catalog database named {existing!r} already exists; "
+            "remove or reset it before creating a SQL Server connection."
+        )
+
+
 def _validate_sql_server_endpoint(
     connection: dict[str, Any], stored: dict[str, Any]
 ) -> None:
     connection_type = str(connection["type"]).lower()
-    if connection_type not in ("mssql", "sqlserver"):
+    if connection_type not in _SQL_SERVER_TYPES:
         return
     # Let missing or malformed destination fields surface their own ValueError
     # rather than masking them behind the endpoint-change message.
@@ -326,6 +343,7 @@ def test_connection(
             raise ValueError(
                 f"A connection for database {database_name!r} already exists"
             )
+        _ensure_sql_server_catalog_absent(connection, database_name)
     else:
         stored = _stored_connection(replacing)
         if stored is None:
@@ -406,6 +424,7 @@ def create_connection(
             raise ValueError(
                 f"A connection for database {database_name!r} already exists"
             )
+        _ensure_sql_server_catalog_absent(connection, database_name)
 
         # With Vault configured, store credentials in Vault and keep them off the
         # catalog row; otherwise fall back to persisting the JSON on the row.
@@ -465,7 +484,7 @@ def update_connection(
             require_all_credentials=True,
         )
         if (
-            connection_type.lower() in ("mssql", "sqlserver")
+            connection_type.lower() in _SQL_SERVER_TYPES
             and "schemas" not in connection
             and "schemas" in stored
         ):

@@ -93,7 +93,8 @@ def test_connection(body: ConnectionTestBody) -> dict:
     about to overwrite. SQL Server edits must keep the saved host and port.
     Blank credentials reuse stored credentials only when the connector and
     destination match the saved connection. Without ``replacing``, the test
-    rejects an existing database name.
+    rejects an existing database name, and for SQL Server also rejects an
+    existing catalog database row (ignoring case) even without a connection.
     """
     try:
         schemas = service.test_connection(body.connection, replacing=body.replacing)
@@ -114,9 +115,10 @@ def create_connection(body: ConnectionBody) -> dict:
     """Register a database connection and return it credential-free.
 
     The connection is validated on the way in; anything the driver rejects comes
-    back as 422 with the failure message rather than a 500. Call
-    ``POST /connections/test`` first to check credentials and list the schemas
-    available for the picker.
+    back as 422 with the failure message rather than a 500. For SQL Server,
+    returns 422 if a catalog database row with the same name (ignoring case)
+    already exists. Call ``POST /connections/test`` first to check credentials
+    and list the schemas available for the picker.
     """
     try:
         row = service.create_connection(connection=body.connection)

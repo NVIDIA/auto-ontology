@@ -212,6 +212,16 @@ def test_resolve_indices_runs_entity_sql_read_only_and_capped() -> None:
         ("SELECT order_id FROM Shop.dbo.orders", None),
         ("SELECT order_id FROM orders", {"orders": "[dbo].[orders]"}),
         ("SELECT o.payload.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o", None),
+        (
+            "WITH c(payload) AS (SELECT 1) "
+            "SELECT c.payload.value('(/r/@id)[1]', 'int') FROM c",
+            None,
+        ),
+        (
+            "SELECT d.payload.value('(/r/@id)[1]', 'int') "
+            "FROM (SELECT 1) AS d(payload)",
+            None,
+        ),
     ],
 )
 def test_sql_server_entity_sql_allows_local_and_bound_catalogs(
@@ -241,6 +251,13 @@ def test_sql_server_entity_sql_allows_local_and_bound_catalogs(
             None,
         ),
         ("SELECT Other.dbo.fn_x(1) FROM dbo.orders AS Other", None),
+        (
+            "SELECT (SELECT OtherDb.dbo.fn_x(1)) "
+            "UNION ALL "
+            "SELECT (SELECT OtherDb.dbo.fn_x(1)) FROM (SELECT 1 AS dbo) AS OtherDb",
+            None,
+        ),
+        ("WITH c(a) AS (SELECT 1 AS dbo) SELECT c.dbo.fn_x(1) FROM c", None),
     ],
 )
 def test_sql_server_entity_sql_rejects_foreign_catalogs_before_execution(

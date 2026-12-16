@@ -100,16 +100,33 @@ allowlist during extraction.
 
 The catalog is keyed by database name, and an ingest already running against
 the old endpoint can write after cleanup. Reusing the name requires a
-maintenance window and deletes the old catalog, associated semantic data, and
-their embeddings. Keep the database absent from `CONNECTION_STRINGS` and leave
-any separately launched ingestion jobs for that database stopped until the
-replacement is in place.
+maintenance window and a full per-database reset.
+
+> [!WARNING]
+> Deleting the connection and running `POST /ingest/delete` removes the
+> `catalog_database` row itself. In addition to the old catalog, scoped
+> semantic data, and their embeddings, the reset permanently deletes all
+> uploaded conversations under that database name (upload records, stored
+> turns, conversation graphs, and conversation embeddings, including any turns
+> ingested outside the API), along with database-scoped zone targets and
+> curated database metadata. Auto-Ontology does not keep the original uploaded
+> transcript files, and re-ingesting the replacement SQL Server cannot restore
+> them.
+
+Before starting, inspect `GET /api/conversation-uploads` (and the Postgres
+`conversation` table if transcripts were ingested via CLI or scripts) and make
+sure you have external copies of any transcripts you need to re-upload
+afterward. Keep the database absent from `CONNECTION_STRINGS`, leave any
+separately launched ingestion jobs for that database stopped, wait for any
+in-flight conversation uploads for that name to finish, and pause or block
+conversation uploads (`POST /api/conversation-uploads`) and model imports for
+that name until the replacement connection is created.
 
 1. Stop every ingestion-service instance and wait for all to exit. Keep the
-   API service available and delete the old connection with
-   `DELETE /api/connections/{database_name}`. A `200` confirms removal of the
-   connection record. The automatic cleanup request cannot run while the
-   ingestion service is stopped.
+   API service available only for the administrative calls below and delete
+   the old connection with `DELETE /api/connections/{database_name}`. A `200`
+   confirms removal of the connection record. The automatic cleanup request
+   cannot run while the ingestion service is stopped.
 2. Start the ingestion service with the old connection still deleted. When
    its `/health` endpoint reports ready, submit one
    `POST /ingest/delete?database_name={database_name}` directly to the ingestion
@@ -117,8 +134,16 @@ replacement is in place.
    the request.
 3. Confirm a fresh `delete_all_data: removed ... for database {database_name}`
    entry in the ingestion-service logs for that attempt. Check that the name
-   is also absent from the visible catalog in `GET /api/datasources/dbs`, then
-   create the replacement connection.
+   is absent from both `GET /api/datasources/dbs` and
+   `GET /api/conversation-uploads` (`GET /api/datasources/dbs` lists only
+   databases with at least one schema, so a scope recreated by a conversation
+   upload does not appear there). Then create the replacement connection with
+   `POST /api/connections`. Creating a SQL Server connection returns `422` if
+   a `catalog_database` row with the same name (ignoring case) still exists or
+   was recreated in between, preventing the replacement from attaching to a
+   stale or newly populated scope; delete any intervening upload (or repeat
+   cleanup) before retrying. Re-upload any saved transcripts only after the
+   replacement connection is created.
 4. If the service is unavailable, cleanup fails, or its outcome is unknown,
    leave the connection deleted. Once the service can run again, stop all
    ingestion-service instances and wait for them to exit before repeating step

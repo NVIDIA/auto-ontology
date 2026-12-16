@@ -310,6 +310,41 @@ def test_check_query_allows_tsql_connector_without_mandatory_bound_catalog(
             "SELECT Other.dbo.fn_x(1) FROM sales.orders AS Other",
             "Not allowed: catalog 'Other'",
         ),
+        (
+            "SELECT (SELECT OtherDb.dbo.fn_x(1)) "
+            "UNION ALL "
+            "SELECT (SELECT OtherDb.dbo.fn_x(1)) FROM (SELECT 1 AS dbo) AS OtherDb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "SELECT (SELECT OtherDb.dbo.fn_x(1)) FROM (SELECT 1 AS dbo) AS OtherDb "
+            "UNION ALL "
+            "SELECT (SELECT OtherDb.dbo.fn_x(1))",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "WITH c(a) AS (SELECT 1 AS dbo) SELECT c.dbo.fn_x(1) FROM c",
+            "Not allowed: catalog 'c'",
+        ),
+        (
+            "SELECT d.dbo.fn_x(1) FROM (SELECT 1 AS dbo) AS d(payload)",
+            "Not allowed: catalog 'd'",
+        ),
+        (
+            "WITH c(dbo) AS (SELECT 1) SELECT c2.dbo.fn_x(1) FROM c AS c2(payload)",
+            "Not allowed: catalog 'c2'",
+        ),
+        (
+            "WITH c(payload) AS (SELECT * FROM sales.orders) "
+            "SELECT c.dbo.value('(/r/@id)[1]', 'int') FROM c",
+            "Not allowed: catalog 'c'",
+        ),
+        (
+            "SELECT a.v FROM (SELECT 1 AS x) AS t "
+            "CROSS APPLY (SELECT OtherDb.dbo.fn_x(1) AS v) AS a "
+            "CROSS APPLY (SELECT 1 AS dbo) AS OtherDb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
     ],
 )
 def test_check_query_rejects_cross_database_and_server_function_calls(
@@ -330,6 +365,28 @@ def test_check_query_rejects_cross_database_and_server_function_calls(
         "SELECT dbo.fn_x(1)",
         "SELECT Shop.dbo.fn_x(1)",
         "SELECT o.order_id.value('(/r/@id)[1]', 'int') FROM sales.orders AS o",
+        "SELECT (SELECT OtherDb.dbo.fn_x(1)) FROM (SELECT 1 AS dbo) AS OtherDb",
+        "WITH c(payload) AS (SELECT order_id FROM sales.orders) "
+        "SELECT c.payload.value('(/r/@id)[1]', 'int') FROM c",
+        "WITH c(payload) AS (SELECT order_id FROM sales.orders) "
+        "SELECT c2.payload.value('(/r/@id)[1]', 'int') FROM c AS c2",
+        "WITH c AS (SELECT order_id FROM sales.orders) "
+        "SELECT c2.payload.value('(/r/@id)[1]', 'int') FROM c AS c2(payload)",
+        "WITH c(x) AS (SELECT order_id FROM sales.orders) "
+        "SELECT c2.payload.value('(/r/@id)[1]', 'int') FROM c AS c2(payload)",
+        "SELECT d.payload.value('(/r/@id)[1]', 'int') "
+        "FROM (SELECT order_id FROM sales.orders) AS d(payload)",
+        "SELECT d.payload.value('(/r/@id)[1]', 'int') "
+        "FROM ((SELECT order_id FROM sales.orders)) AS d(payload)",
+        "WITH c(payload) AS ("
+        "SELECT order_id FROM sales.orders "
+        "UNION ALL "
+        "SELECT order_id FROM sales.orders"
+        ") SELECT c.payload.value('(/r/@id)[1]', 'int') FROM c",
+        "WITH c(payload) AS (SELECT * FROM sales.orders) "
+        "SELECT c.payload.value('(/r/@id)[1]', 'int') FROM c",
+        "WITH c(x) AS (SELECT 1) SELECT a.v FROM c AS c2(payload) "
+        "CROSS APPLY (SELECT c2.payload.value('(/r/@id)[1]', 'int') AS v) AS a",
     ],
 )
 def test_check_query_allows_local_and_bound_catalog_function_calls(
