@@ -270,7 +270,8 @@ class SQLDatabase(ABC):
         ``partition_columns``, a list of column names in partition order, empty
         for a table that is not partitioned. A table the connector cannot
         settle has no row, and the catalog keeps what an earlier ingest
-        stored for it. A frame with no rows, like ``None``, reports nothing.
+        stored for it. A frame with no rows settles no table, so every stored
+        table list stays; only the lists of views are cleared.
         """
         return None
 

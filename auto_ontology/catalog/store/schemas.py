@@ -586,20 +586,21 @@ def replace_partition_columns(
     "settled, not partitioned". Every other table keeps what is stored: one in
     a schema this ingest did not read, and one the connector read but left
     unsettled (a format it does not interpret, or a DESCRIBE that failed or
-    was refused). A frame that is ``None`` or has no rows therefore changes
-    nothing. The cost is accepted knowingly: a table whose partitions the
+    was refused). The cost is accepted knowingly: a table whose partitions the
     source stops reporting keeps its last list, which is a hint, until a read
     settles it again.
 
-    A view never holds a list: nothing here settles a view, and when a read
-    settles any table, every view of the database is set to NULL, so that a
-    table re-created as a view does not keep the table's answer.
+    A view never holds a list: nothing here settles a view, and every view of
+    the database is set to NULL, so that a table re-created as a view does not
+    keep the table's answer. This holds for a frame with no rows too, a read
+    that settled no table; only ``None``, a connector that reports nothing,
+    changes nothing at all.
 
     The writes run as one unit under :func:`savepoint`: inside an open
     :func:`write_transaction` as a SAVEPOINT, otherwise in a transaction of
     their own, so a failed batch leaves every stored list as it was.
     """
-    if partitions_df is None or partitions_df.empty:
+    if partitions_df is None:
         return
     with savepoint():
         store().query_write(
@@ -607,9 +608,12 @@ def replace_partition_columns(
             .where(
                 _tables_of(database_name),
                 s.catalog_table.c.table_type.in_(_UNPARTITIONED_TYPES),
+                s.catalog_table.c.partition_columns.is_not(None),
             )
             .values(partition_columns=None)
         )
+        if partitions_df.empty:
+            return
 
         ids = _table_ids_by_name(database_name)
         settled: dict[str, list[str]] = {}

@@ -140,9 +140,8 @@ def test_an_ingest_of_one_schema_keeps_the_lists_of_the_others(
 def test_views_are_reset_and_never_settled(db_names: list[str]) -> None:
     """Ingestion does not settle a view, whatever the connector reports for it.
 
-    A view's earlier list is cleared, reported or not, once a read settles any
-    table: it may be the answer for a table that has since been re-created as
-    a view under the same name.
+    A view's earlier list is cleared, reported or not: it may be the answer
+    for a table that has since been re-created as a view under the same name.
     """
     name = _database()
     db_names.append(name)
@@ -168,6 +167,25 @@ def test_views_are_reset_and_never_settled(db_names: list[str]) -> None:
     assert _stored(ids["orders_view"]) is None
     assert _stored(ids["daily"]) is None
     assert _stored(elsewhere["invoices_view"]) is None
+
+
+def test_a_read_that_settles_no_table_still_resets_the_views(
+    db_names: list[str],
+) -> None:
+    """A table re-created as a view loses its list even when no table settles.
+
+    The tables keep their lists: a frame with no rows settles none of them.
+    """
+    name = _database()
+    db_names.append(name)
+    ids = _tables(name, "shop", orders=TableTypes.VIEW, customers=TableTypes.BASE_TABLE)
+    _set(ids["orders"], ["order_day"])
+    _set(ids["customers"], ["signup_day"])
+
+    populate_partition_columns(pd.DataFrame(columns=_FIELDS), name)
+
+    assert _stored(ids["orders"]) is None
+    assert _stored(ids["customers"]) == ["signup_day"]
 
 
 def test_an_ingest_leaves_other_databases_alone(db_names: list[str]) -> None:
