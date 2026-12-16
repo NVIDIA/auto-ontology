@@ -235,18 +235,75 @@ def test_a_known_table_is_not_checked_again(
         assert _store(collection)._table_exists()
 
 
-def test_a_forked_child_drops_the_parent_s_engine(
+def test_the_fork_reset_clears_what_the_child_cannot_use(
     probe: tuple[psycopg.Connection, str],
 ) -> None:
+    """The engine, both locks, and the event loop PGEngine keeps on its class."""
     _, collection = probe
     _store(collection).create_index()
     parent = pg._engine
-    assert parent is not None
+    saved = (pg.PGEngine._default_loop, pg.PGEngine._default_thread)
+    cond, table_lock = pg._engine_cond, pg._table_creation_lock
+    assert parent is not None and saved[0] is not None
 
     pg._forget_engine_after_fork()
     try:
         assert pg._engine is None
         assert not pg._known_tables
+        assert pg._engine_cond is not cond
+        assert pg._table_creation_lock is not table_lock
+        assert pg.PGEngine._default_loop is None
+        assert pg.PGEngine._default_thread is None
     finally:
-        # Hand the parent's engine back so the fixture disposes it.
+        # Hand the parent's engine and loop back so the fixture disposes them.
         pg._engine = parent
+        pg.PGEngine._default_loop, pg.PGEngine._default_thread = saved
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_forked_child_can_search(probe: tuple[psycopg.Connection, str]) -> None:
+    """A child forked after the parent's first search runs one of its own.
+
+    Without the reset, the child's engine submits to the parent's event loop,
+    whose thread the child does not have, and the search never returns.
+    """
+    _, collection = probe
+    parent_store = _store(collection)
+    write_embedded_rows(
+        parent_store,
+        [
+            {
+                "text": "fork probe",
+                "metadata": {
+                    "id": "fork-probe",
+                    "database_name": "engine_probe",
+                    "embedding": [0.001] * _DIMENSIONS,
+                },
+            }
+        ],
+    )
+    assert parent_store.retrieval([[0.001] * _DIMENSIONS], top_k=1)[0]
+
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - runs in the child
+        code = 1
+        try:
+            hits = _store(collection).retrieval([[0.001] * _DIMENSIONS], top_k=1)
+            code = 0 if hits and hits[0] else 3
+        except BaseException:
+            code = 2
+        finally:
+            os._exit(code)
+
+    deadline = time.monotonic() + 30
+    status = None
+    while time.monotonic() < deadline:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
+        pytest.fail("the forked child's search hung")
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0

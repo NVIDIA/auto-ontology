@@ -421,14 +421,25 @@ def dispose_engine(timeout: float = _DISPOSE_TIMEOUT) -> None:
 def _forget_engine_after_fork() -> None:
     """In a forked child: drop the parent's engine without touching its pool.
 
-    The pool's connections and loop thread belong to the parent, and the lock
-    may have been held at the fork.
+    The pool's connections and loop thread belong to the parent, and either
+    lock may have been held by another thread at the fork, which the child
+    does not have.
+
+    ``PGEngine`` also keeps its event loop on the *class*, shared by every
+    engine it builds. The child inherits that loop but not the thread running
+    it, so an engine built in the child would submit to a loop nobody runs and
+    wait forever. Clearing it makes the child's first engine start its own.
+    These are private attributes of langchain-postgres;
+    ``test_a_forked_child_can_search`` fails if they stop meaning this.
     """
-    global _engine, _engine_users, _engine_cond
+    global _engine, _engine_users, _engine_cond, _table_creation_lock
     _engine = None
     _engine_users = 0
     _engine_cond = threading.Condition(threading.RLock())
+    _table_creation_lock = threading.Lock()
     _known_tables.clear()
+    PGEngine._default_loop = None
+    PGEngine._default_thread = None
 
 
 if hasattr(os, "register_at_fork"):
@@ -472,7 +483,9 @@ def _dispose(engine: PGEngine, timeout: float) -> None:
             try:
                 asyncio.run_coroutine_threadsafe(engine._pool.dispose(), loop)
             except Exception:
-                pass
+                logger.debug(
+                    "dispose_engine: could not schedule pool dispose", exc_info=True
+                )
         return
 
     # Nobody is left to run the coroutine: submitting it would wait on a
