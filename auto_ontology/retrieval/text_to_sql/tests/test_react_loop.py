@@ -2048,6 +2048,11 @@ def test_notes_found_are_evidence_and_none_found_are_not(
     loop._notes(conversation_ctx, end="soon")
     assert conversation_ctx.conversation_retrieved is False
 
+    headings = f"Notes on...\n\nTurns 0-9:\n\n{loop.HEADINGS_ONLY} to fit.]"
+    monkeypatch.setattr(loop, "digest_listing", lambda *_, **__: headings)
+    loop._notes(conversation_ctx)
+    assert conversation_ctx.conversation_retrieved is False
+
     monkeypatch.setattr(
         loop, "digest_listing", lambda *_, **__: "[2] User chose Flask."
     )

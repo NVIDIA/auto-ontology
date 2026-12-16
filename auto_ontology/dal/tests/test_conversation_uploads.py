@@ -617,6 +617,76 @@ def test_dropping_a_graph_leaves_other_transcripts_and_the_turns(scope: str) -> 
     assert _count(s.conversation_digest, scope, "c2") == 1
 
 
+# -- notes --------------------------------------------------------------------
+
+
+def _note(conversation_id: str, first: int = 0, level: int = 0) -> Any:
+    from auto_ontology.conversations.semantic.digest import Digest
+
+    return Digest(conversation_id, 0, first, first, None, "[0] new", level=level)
+
+
+def test_writing_one_conversations_notes_leaves_the_others(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "c1")
+    _add_note(scope, "c2")
+
+    digest._store(_database_id(scope), scope, [_note("c1", 5), _note("c1", 9, 1)])
+
+    assert _count(s.conversation_digest, scope, "c1") == 2
+    assert _count(s.conversation_digest, scope, "c2") == 1
+
+
+def test_levels_from_one_up_keep_the_notes_on_turns(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "c1")
+    database_id = _database_id(scope)
+    digest._store(database_id, scope, [_note("c1", 0, 1)], from_level=1)
+    digest._store(database_id, scope, [], from_level=1, everything=True)
+
+    assert _count(s.conversation_digest, scope, "c1") == 1
+
+
+def test_a_full_rebuild_clears_conversations_it_has_no_notes_for(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "gone")
+
+    digest._store(_database_id(scope), scope, [_note("c1")], everything=True)
+
+    assert _count(s.conversation_digest, scope, "gone") == 0
+    assert _count(s.conversation_digest, scope, "c1") == 1
+
+
+def test_a_superseded_build_writes_no_notes(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "c1")
+
+    wrote = digest._store(
+        _database_id(scope), scope, [_note("c1", 5)], still_ours=lambda: False
+    )
+
+    assert wrote is False
+    assert _count(s.conversation_digest, scope, "c1") == 1
+
+
+def test_notes_are_not_written_to_a_database_renamed_meanwhile(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    database_id = _database_id(scope)
+
+    with pytest.raises(ValueError, match="renamed or replaced"):
+        digest._store(database_id, f"{scope}_other", [_note("c1")])
+
+
 # -- delete -------------------------------------------------------------------
 
 

@@ -44,6 +44,7 @@ from auto_ontology.dal.session import store, write_transaction
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "HEADINGS_ONLY",
     "Digest",
     "Span",
     "build_digests",
@@ -379,11 +380,12 @@ def build_digests(
     is skipped, returning 0, once it answers ``False``.
     """
     database_id = _database_id(database_name)
-    turns = fetch_turns(database_name)
-    if conversation_ids is not None:
-        wanted = {str(c) for c in conversation_ids}
-        turns = [t for t in turns if str(t["conversation_id"]) in wanted]
-    spans = spans_of(turns)
+    windows = (
+        None
+        if conversation_ids is None
+        else [(str(c), -(2**31), 2**31 - 1) for c in conversation_ids]
+    )
+    spans = spans_of(fetch_turns(database_name, spans=windows))
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         digests = list(pool.map(_write_note, spans))
     digests += levels_above(digests, workers=workers)
@@ -539,6 +541,9 @@ _HEADING = (
 
 _CUT = "\n[...]"
 
+#: Opens the line a listing ends with when it holds headings and no note text.
+HEADINGS_ONLY = "[Left out the text of every note"
+
 _CONDENSED = (
     "Each of these notes condenses many shorter ones. Pass a note's dates as "
     "start and end to read the notes under it."
@@ -588,7 +593,8 @@ def _headings_only(heading: str, headings: Sequence[str], limit: int) -> str:
     """As many of *headings* as fit *limit* with a line saying the rest are out."""
 
     def omitted(left: int) -> str:
-        return f"[{left} more notes left out; ask for a range of dates to see them.]"
+        more = f" and {left} more notes" if left else ""
+        return f"{HEADINGS_ONLY}{more} to fit; ask for a range of dates to read them.]"
 
     reserve = 2 + len(omitted(len(headings)))
     size, count = len(heading), 0

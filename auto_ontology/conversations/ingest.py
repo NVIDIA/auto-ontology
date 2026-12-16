@@ -94,6 +94,7 @@ def ingest_conversation(
         database_id = upsert_row(
             Labels.DB, {"name": database_name}, {"name": database_name}
         )
+        before = _stored_turns(database_id, conversation.conversation_id)
         for turn in conversation.turns:
             match = {
                 "conversation_id": conversation.conversation_id,
@@ -126,12 +127,55 @@ def ingest_conversation(
             conversation_id=conversation.conversation_id,
             keep=[turn.index for turn in conversation.turns],
         )
+        # The notes cite turns by index and quote what they said, so notes on
+        # a transcript that changed would describe turns it no longer has.
+        if before and before != _as_stored(rows):
+            _delete_notes(database_id, conversation.conversation_id)
 
     # After the commit: a rolled-back write still has these turns, and their
     # vectors with them.
     if removed:
         _forget_turn_vectors(database_name=database_name, turn_ids=removed)
     return pd.DataFrame(rows, columns=TURN_COLUMNS)
+
+
+_COMPARED = ("turn_index", "session_index", "question", "answer", "time_anchor")
+
+
+def _as_stored(rows: list[dict[str, object]]) -> dict[object, tuple[object, ...]]:
+    return {row["turn_index"]: tuple(row[c] for c in _COMPARED) for row in rows}
+
+
+def _stored_turns(
+    database_id: str, conversation_id: str
+) -> dict[object, tuple[object, ...]]:
+    """The conversation's turns as stored, keyed by index, to tell an edit."""
+    from sqlalchemy import select
+
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.session import store
+
+    c = s.conversation
+    rows = store().query_read(
+        select(*(c.c[name] for name in _COMPARED)).where(
+            c.c.database_id == database_id, c.c.conversation_id == conversation_id
+        )
+    )
+    return _as_stored([dict(row) for row in rows])
+
+
+def _delete_notes(database_id: str, conversation_id: str) -> None:
+    from sqlalchemy import delete
+
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.session import store
+
+    d = s.conversation_digest
+    store().query_write(
+        delete(d).where(
+            d.c.database_id == database_id, d.c.conversation_id == conversation_id
+        )
+    )
 
 
 def _delete_turns_not_in(

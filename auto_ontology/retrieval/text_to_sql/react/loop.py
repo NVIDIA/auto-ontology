@@ -30,7 +30,7 @@ from langchain_core.messages import (
 )
 
 from auto_ontology.connectors.base import SQLDatabase
-from auto_ontology.conversations.semantic.digest import digest_listing
+from auto_ontology.conversations.semantic.digest import HEADINGS_ONLY, digest_listing
 from auto_ontology.conversations.store import turn_anchors
 from auto_ontology.infra.feature_flags import is_conversation_briefing_enabled
 from auto_ontology.retrieval.conversation.cutoff import (
@@ -465,7 +465,7 @@ def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
         start=start,
         end=end,
     )
-    if not listing.startswith(("No notes", "Error:")):
+    if not listing.startswith(("No notes", "Error:")) and HEADINGS_ONLY not in listing:
         ctx.conversation_retrieved = True
     return listing
 

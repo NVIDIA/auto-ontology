@@ -271,7 +271,8 @@ def test_headings_over_the_limit_say_how_many_notes_are_left_out() -> None:
     text = format_digests(digests, 1_000)
 
     assert len(text) <= 1_000
-    assert "more notes left out" in text and text.startswith("Notes on what")
+    assert digest.HEADINGS_ONLY in text and "more notes to fit" in text
+    assert text.startswith("Notes on what")
 
 
 def _of(conversation: str, first: int, level: int = 0, size: int = 900) -> Digest:
@@ -337,7 +338,7 @@ def test_a_full_rebuild_replaces_every_note_of_the_database(
 ) -> None:
     stored = {}
     monkeypatch.setattr(digest, "_database_id", lambda _: "db-1")
-    monkeypatch.setattr(digest, "fetch_turns", lambda _: [])
+    monkeypatch.setattr(digest, "fetch_turns", lambda _, spans: [])
     monkeypatch.setattr(
         digest, "_store", lambda *args, **kwargs: stored.update(kwargs) or True
     )
@@ -350,14 +351,15 @@ def test_a_full_rebuild_replaces_every_note_of_the_database(
 def test_a_rebuild_of_one_conversation_replaces_only_its_notes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stored = {}
+    stored, asked = {}, []
     monkeypatch.setattr(digest, "_database_id", lambda _: "db-1")
     monkeypatch.setattr(
-        digest, "fetch_turns", lambda _: [_turn(0, 0, conversation="c2")]
+        digest, "fetch_turns", lambda _, spans: asked.extend(spans) or []
     )
     monkeypatch.setattr(digest, "_store", lambda *a, **k: stored.update(k) or True)
 
     assert digest.build_digests("db", conversation_ids=["c1"]) == 0
+    assert [c for c, _, _ in asked] == ["c1"]
     assert stored["everything"] is False and list(stored["conversation_ids"]) == ["c1"]
 
 
