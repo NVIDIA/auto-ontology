@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react import information as info_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.information import information
@@ -268,3 +269,70 @@ def test_a_long_list_is_cut_and_counted(
 
     assert len(out) <= 200
     assert out.endswith("more tables not shown; search with words to narrow them.")
+
+
+def _text(length: int) -> str:
+    """Words of *length* characters once whitespace is collapsed."""
+    text = ("word " * length)[:length]
+    return text[:-1] + "s" if text.endswith(" ") else text
+
+
+def test_a_term_description_is_clipped_at_200_characters_by_default() -> None:
+    assert config.max_information_description_chars() == 200
+    whole = info_module._term_line({"name": "Order", "description": _text(200)})
+    cut = info_module._term_line({"name": "Order", "description": _text(201)})
+
+    assert whole == f"TERM Order — {_text(200)}"
+    assert cut == f"TERM Order — {_text(201)[:199]}…"
+
+
+def test_a_term_description_follows_the_clip_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", "2000")
+    whole = info_module._term_line({"name": "Order", "description": _text(2000)})
+    cut = info_module._term_line({"name": "Order", "description": _text(2001)})
+
+    assert whole == f"TERM Order — {_text(2000)}"
+    assert cut == f"TERM Order — {_text(2001)[:1999]}…"
+
+
+def test_a_raised_clip_leaves_sample_values_at_200_characters(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", "2000")
+    hit = {
+        "name": "status",
+        "relevant_tables": [
+            {
+                "schema_name": "shop",
+                "name": "customers",
+                "database_name": "shop",
+                "columns": [
+                    {
+                        "name": "status",
+                        "data_type": "TEXT",
+                        "description": _text(2000),
+                        "sample_values": "v" * 500,
+                    }
+                ],
+            }
+        ],
+    }
+
+    line = info_module._column_line(ctx, hit)
+
+    assert line == (
+        f"COLUMN shop.customers.status (TEXT) — {_text(2000)}; values: {'v' * 199}…"
+    )
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "-1", "100001"])
+def test_an_unusable_information_clip_keeps_the_default(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", value)
+
+    assert config.max_information_description_chars() == 200
+    cut = info_module._term_line({"name": "Order", "description": _text(201)})
+    assert cut == f"TERM Order — {_text(201)[:199]}…"
