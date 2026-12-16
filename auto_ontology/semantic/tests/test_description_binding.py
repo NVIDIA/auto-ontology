@@ -66,7 +66,10 @@ from auto_ontology.semantic.models import ColumnDescriptionResult
     ],
 )
 def test_generated_descriptions_bind_both_writers(
-    monkeypatch: pytest.MonkeyPatch, extra, reply, expected
+    monkeypatch: pytest.MonkeyPatch,
+    extra: dict[str, str],
+    reply: list[tuple[str, str]],
+    expected: dict[str, str],
 ) -> None:
     types = {"amount": "DECIMAL(8,2)", **extra}
     ids = {name: i for i, name in enumerate(types)}
@@ -78,15 +81,15 @@ def test_generated_descriptions_bind_both_writers(
             ]
         }
     )
-    catalog_writes = {}
-    attribute_writes = {}
+    catalog_writes: dict[str, str] = {}
+    attribute_writes: dict[str, str] = {}
 
-    def catalog_store(table_id, descriptions):
+    def catalog_store(table_id: str, descriptions: dict[str, str]) -> list[str]:
         assert table_id == "billing-table"
         catalog_writes.update(descriptions)
         return [f"column-{ids[name]}" for name in descriptions]
 
-    def attr_store(descriptions):
+    def attr_store(descriptions: dict[str, str]) -> int:
         attribute_writes.update(descriptions)
         return len(descriptions)
 
