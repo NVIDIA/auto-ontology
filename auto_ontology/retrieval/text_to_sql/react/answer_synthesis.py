@@ -21,6 +21,7 @@ from auto_ontology.retrieval.text_to_sql.react.answer_numbers import (
 from auto_ontology.utils.llm_invoke import (
     StrictLLMOutputModel,
     invoke_with_structured_output,
+    llm_stage,
 )
 
 logger = logging.getLogger(__name__)
@@ -226,7 +227,8 @@ def _semantic_context(metadata: Any, sql: str) -> Any:
 
 
 def _write(llm: Any, messages: list[BaseMessage]) -> str | None:
-    answer = invoke_with_structured_output(llm, messages, GroundedAnswer)
+    with llm_stage("answer_synthesis", "Synthesizing grounded answer"):
+        answer = invoke_with_structured_output(llm, messages, GroundedAnswer)
     if answer is None:
         return None
     return answer.response.strip() or None

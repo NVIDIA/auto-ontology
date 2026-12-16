@@ -86,6 +86,7 @@ def _worker_loop(
         from auto_ontology.utils.llm_invoke import (
             get_llm_client,
             get_non_reasoning_llm_client,
+            observe_llm_calls,
         )
         from auto_ontology.utils import (
             get_data_objects_retriever,
@@ -172,11 +173,18 @@ def _worker_loop(
             else:
                 ask_connectors = connectors
 
-            is_follow_up, processing_question = resolve_follow_up(
-                question=question,
-                history=conversation_history,
-                llm=follow_up_llm,
-            )
+            # Every model call of the run reports an ``llm_log`` event straight
+            # to the parent as it happens, from this thread: the agent's steps
+            # run here, so a call made mid-step is streamed live.
+            def _forward_llm_log(event: dict[str, Any]) -> None:
+                out_q.put((_TAG_EVENT, event))
+
+            with observe_llm_calls(_forward_llm_log):
+                is_follow_up, processing_question = resolve_follow_up(
+                    question=question,
+                    history=conversation_history,
+                    llm=follow_up_llm,
+                )
             logger.info(
                 "Conversation context resolution: follow_up=%s processing_question=%s",
                 is_follow_up,
@@ -197,8 +205,9 @@ def _worker_loop(
             }
             if target_db:
                 agent_payload["target_db"] = target_db
-            for event in stream_agent_response(agent_payload):
-                out_q.put((_TAG_EVENT, event))
+            with observe_llm_calls(_forward_llm_log):
+                for event in stream_agent_response(agent_payload):
+                    out_q.put((_TAG_EVENT, event))
         except BaseException as exc:  # noqa: BLE001 — surface to parent
             logger.exception("Agent run failed")
             try:

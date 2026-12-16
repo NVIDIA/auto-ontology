@@ -94,6 +94,27 @@ def test_chatnvidia_client_gets_the_configured_timeout(monkeypatch: Any) -> None
     assert client._client.timeout == 321
 
 
+def test_llm_client_openai_routes_unprefixed_models_through_chatopenai(
+    monkeypatch: Any,
+) -> None:
+    from langchain_openai import ChatOpenAI
+
+    monkeypatch.setenv("LLM_CLIENT", "openai")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "none")
+
+    client = llm_invoke._build_client(
+        model="Qwen/Qwen3-32B",
+        api_key="test",
+        base_url="http://localhost:9/v1",
+        temperature=0.0,
+        max_tokens=16,
+    )
+
+    assert isinstance(client, ChatOpenAI)
+    assert client.reasoning_effort == "none"
+    assert client.temperature == 0.0
+
+
 def _interleaved() -> list[BaseMessage]:
     """An interleaved shape: system, user, system, system, user."""
     return [
@@ -659,3 +680,61 @@ def test_other_clients_keep_with_structured_output() -> None:
     assert result == _GuidedAnswer(name="x")
     llm.with_structured_output.assert_called_once()
     assert not llm.bind.called
+
+
+def test_observe_llm_calls_emits_stage_action_and_tool_detail() -> None:
+    events: list[dict] = []
+    llm = MagicMock()
+    llm.model_name = "test-model"
+    reply = MagicMock()
+    reply.tool_calls = [{"name": "retrieve"}, {"name": "run_sql"}]
+    llm.invoke.return_value = reply
+
+    with llm_invoke.observe_llm_calls(events.append):
+        with llm_invoke.llm_stage("react_loop", "Turn 1: Reasoning & tool selection"):
+            llm_invoke.invoke_with_retry(llm, [HumanMessage(content="hi")])
+
+    assert [e["phase"] for e in events] == ["start", "end"]
+    assert events[0]["stage"] == "react_loop"
+    assert events[0]["action"] == "Turn 1: Reasoning & tool selection"
+    assert events[0]["model"] == "test-model"
+    assert events[1]["detail"] == "-> retrieve, run_sql"
+    assert isinstance(events[1]["duration_ms"], int)
+
+
+def test_a_cancelled_call_sends_no_request() -> None:
+    llm = MagicMock()
+    cancelled = threading.Event()
+    cancelled.set()
+
+    with pytest.raises(llm_invoke.LLMCallCancelled):
+        llm_invoke.invoke_with_retry(
+            llm, [HumanMessage(content="hi")], cancelled=cancelled
+        )
+
+    llm.invoke.assert_not_called()
+
+
+def test_cancelling_during_backoff_sends_no_retry() -> None:
+    cancelled = threading.Event()
+    llm = MagicMock()
+
+    def _busy(_messages: Any) -> Any:
+        # The user stops the run while the first attempt is failing.
+        cancelled.set()
+        raise RuntimeError("503 Service Unavailable")
+
+    llm.invoke.side_effect = _busy
+    started = time.perf_counter()
+
+    with pytest.raises(llm_invoke.LLMCallCancelled):
+        llm_invoke.invoke_with_retry(
+            llm,
+            [HumanMessage(content="hi")],
+            max_attempts=3,
+            base_wait=30.0,
+            cancelled=cancelled,
+        )
+
+    assert llm.invoke.call_count == 1
+    assert time.perf_counter() - started < 5  # the 30 s backoff was cut short

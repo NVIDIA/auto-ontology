@@ -22,6 +22,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	custom_analysis_enabled: true,
 	semantic_compilation_enabled: false,
 	visualization_enabled: true,
+	result_explanation_enabled: false,
 	kumo_prediction_enabled: false,
 	conversation_verify_enabled: false,
 };
@@ -125,6 +126,12 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		group: "Retrieval",
 		category: "Structured - Retrieval",
 		description: "Graph, indicator and table views of the sql result.",
+	},
+	result_explanation_enabled: {
+		name: "Explain Query Results",
+		group: "Retrieval",
+		category: "Structured - Retrieval",
+		description: "A short model-written explanation below the result. Sends result rows to the model.",
 	},
 	kumo_prediction_enabled: {
 		name: "Kumo Prediction",

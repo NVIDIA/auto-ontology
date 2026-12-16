@@ -121,6 +121,14 @@
       "description": "Graph, indicator and table views of the sql result."
     },
     {
+      "key": "result_explanation_enabled",
+      "name": "Explain Query Results",
+      "group": "Retrieval",
+      "category": "Structured - Retrieval",
+      "default": false,
+      "description": "A short model-written explanation below the result. Sends result rows to the model."
+    },
+    {
       "key": "kumo_prediction_enabled",
       "name": "Kumo Prediction",
       "group": "Retrieval",

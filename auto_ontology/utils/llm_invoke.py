@@ -5,13 +5,15 @@
 """LLM client construction and structured-output invocation wrappers."""
 
 import contextlib
+import contextvars
 import logging
 import os
 import random
 import threading
 import time
+import uuid
 import weakref
-from typing import Iterator, Type, TypeVar
+from typing import Any, Callable, Iterator, Type, TypeVar
 
 import requests as _requests
 from langchain_core.language_models import BaseChatModel
@@ -197,6 +199,99 @@ class _TimeoutSession(_requests.Session):
 
 T = TypeVar("T", bound=BaseModel)
 
+_LLM_OBSERVER: contextvars.ContextVar[Callable[[dict[str, Any]], None] | None] = (
+    contextvars.ContextVar("_LLM_OBSERVER", default=None)
+)
+_LLM_STAGE: contextvars.ContextVar[tuple[str, str | None]] = contextvars.ContextVar(
+    "_LLM_STAGE", default=("llm", None)
+)
+
+
+@contextlib.contextmanager
+def observe_llm_calls(
+    callback: Callable[[dict[str, Any]], None] | None,
+) -> Iterator[None]:
+    """Subscribe to ``llm_log`` start/end/error events on the current context."""
+    token = _LLM_OBSERVER.set(callback)
+    try:
+        yield
+    finally:
+        _LLM_OBSERVER.reset(token)
+
+
+@contextlib.contextmanager
+def llm_stage(stage: str, action: str | None = None) -> Iterator[None]:
+    """Label LLM calls inside this block with a logical *stage* and *action*."""
+    token = _LLM_STAGE.set((stage, action))
+    try:
+        yield
+    finally:
+        _LLM_STAGE.reset(token)
+
+
+def _llm_model_label(llm: object) -> str | None:
+    """Best-effort model name across ``BaseChatModel`` and ``.bind()`` wrappers."""
+    current = llm
+    for _ in range(_MAX_BINDING_DEPTH):
+        for attr in ("model_name", "model"):
+            val = getattr(current, attr, None)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        bound = getattr(current, "bound", None)
+        if bound is None or isinstance(bound, (str, bytes, int, float, bool)):
+            break
+        current = bound
+    return None
+
+
+def _current_stage_action(default_action: str) -> tuple[str, str]:
+    stage, action = _LLM_STAGE.get()
+    return stage or "llm", action or default_action
+
+
+def _client_error_detail(exc: BaseException) -> str:
+    """Return a client-safe label for a failed LLM call.
+
+    ``llm_log`` events reach the chat UI, so they carry only the exception
+    type: provider messages can include gateway hosts, request IDs or key
+    fragments. The full exception is raised to the caller and logged there.
+    """
+    return f"{type(exc).__name__}: LLM call failed"
+
+
+def _emit_llm_event(
+    *,
+    call_id: str,
+    phase: str,
+    stage: str,
+    action: str,
+    model: str | None = None,
+    schema_name: str | None = None,
+    detail: str | None = None,
+    duration_ms: int | None = None,
+) -> None:
+    observer = _LLM_OBSERVER.get()
+    if observer is None:
+        return
+    try:
+        observer(
+            {
+                "type": "llm_log",
+                "id": call_id,
+                "phase": phase,
+                "stage": stage,
+                "action": action,
+                "model": model,
+                "schema": schema_name,
+                "detail": detail,
+                "duration_ms": duration_ms,
+                "timestamp": time.time(),
+            }
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never abort LLM execution
+        logger.debug("LLM observer callback failed", exc_info=True)
+
+
 # Main (reasoning) model triplet. Each field falls back to DEFAULT_MODELS_<field>
 # (and the API key additionally to the legacy NVIDIA_API_KEY) when unset.
 _BASE_URL = resolve("REASONING", "ENDPOINT")
@@ -211,6 +306,11 @@ _NON_REASONING_MODEL_NAME = resolve("NON_REASONING", "MODEL")
 _NON_REASONING_API_KEY = resolve("NON_REASONING", "API_KEY")
 
 
+def _llm_client_override() -> str:
+    """The ``LLM_CLIENT`` setting, lower-cased; empty when unset."""
+    return os.environ.get("LLM_CLIENT", "").strip().lower()
+
+
 def _build_client(
     *,
     model: str,
@@ -223,23 +323,33 @@ def _build_client(
 
     OpenAI-family models (``openai/``, ``azure/``, ``aws/`` prefixes) go through
     ``ChatOpenAI``, which supports structured output. Everything else uses
-    ``ChatNVIDIA``.
+    ``ChatNVIDIA``, unless ``LLM_CLIENT=openai`` routes every model through
+    ``ChatOpenAI``: for OpenAI-compatible servers such as vLLM, whose model
+    names carry no such prefix. ``LLM_REASONING_EFFORT`` (e.g. ``none``) is
+    passed to ``ChatOpenAI`` when set, to turn off reasoning tokens on hybrid
+    reasoning models.
     """
-    if model.startswith(("openai/", "azure/", "aws/")):
+    openai_family = model.startswith(("openai/", "azure/", "aws/"))
+    use_nvidia = not openai_family and _llm_client_override() != "openai"
+    if not use_nvidia:
         from langchain_openai import ChatOpenAI
 
-        return ChatOpenAI(
-            model=model,
-            api_key=api_key,
-            base_url=base_url,
-            # temperature omitted: gpt-5.x/o-series reject any explicit value and
-            # only allow the server default (1). Unset => langchain sends no
-            # temperature field, so the provider default applies.
-            # temperature=temperature,
-            max_tokens=max_tokens,
-            timeout=LLM_INVOKE_TIMEOUT_S,
-            max_retries=0,
-        )
+        kwargs: dict = {
+            "model": model,
+            "api_key": api_key,
+            "base_url": base_url,
+            "max_tokens": max_tokens,
+            "timeout": LLM_INVOKE_TIMEOUT_S,
+            "max_retries": 0,
+        }
+        if not openai_family:
+            # gpt-5.x/o-series reject an explicit temperature; other
+            # OpenAI-compatible servers honour it.
+            kwargs["temperature"] = temperature
+        reasoning_effort = os.environ.get("LLM_REASONING_EFFORT", "").strip()
+        if reasoning_effort:
+            kwargs["reasoning_effort"] = reasoning_effort
+        return ChatOpenAI(**kwargs)
 
     from langchain_nvidia_ai_endpoints import ChatNVIDIA
 
@@ -550,7 +660,44 @@ def _invoke_guided_json(
 
 
 def _invoke_text_once(llm: BaseChatModel, prompt: str) -> str:
-    response = llm.invoke([HumanMessage(content=prompt)])
+    observer = _LLM_OBSERVER.get()
+    if observer is None:
+        response = llm.invoke([HumanMessage(content=prompt)])
+        content = getattr(response, "content", response)
+        return content if isinstance(content, str) else str(content)
+
+    stage, action = _current_stage_action("Generating text")
+    model_label = _llm_model_label(llm)
+    call_id = uuid.uuid4().hex[:12]
+    started = time.perf_counter()
+    _emit_llm_event(
+        call_id=call_id,
+        phase="start",
+        stage=stage,
+        action=action,
+        model=model_label,
+    )
+    try:
+        response = llm.invoke([HumanMessage(content=prompt)])
+    except Exception as exc:
+        _emit_llm_event(
+            call_id=call_id,
+            phase="error",
+            stage=stage,
+            action=action,
+            model=model_label,
+            detail=_client_error_detail(exc),
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
+        raise
+    _emit_llm_event(
+        call_id=call_id,
+        phase="end",
+        stage=stage,
+        action=action,
+        model=model_label,
+        duration_ms=int((time.perf_counter() - started) * 1000),
+    )
     content = getattr(response, "content", response)
     return content if isinstance(content, str) else str(content)
 
@@ -579,38 +726,73 @@ def invoke_text(llm: BaseChatModel, prompt: str) -> str:
 def _safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
     """invoke_text with retry/backoff for 503/429 and the inflight semaphore."""
     messages = [HumanMessage(content=prompt)]
-    for attempt in range(RETRY_MAX_ATTEMPTS):
-        try:
-            with _inflight_guard():
-                response = llm.invoke(messages)
-            content = getattr(response, "content", response)
-            return content if isinstance(content, str) else str(content)
-        except _requests.exceptions.ReadTimeout:
-            logger.error(
-                "LLM invoke timed out after %ds on attempt %d/%d",
-                LLM_INVOKE_TIMEOUT_S,
-                attempt + 1,
-                RETRY_MAX_ATTEMPTS,
-            )
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                time.sleep(2 ** (attempt + 1) + random.uniform(0, 1))
-                continue
-            raise
-        except Exception as e:
-            is_retryable = _is_retryable(e)
-            if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
-                logger.warning(
-                    "Retryable LLM error on attempt %d/%d — retrying in %.1fs: %s",
+    stage, action = _current_stage_action("Generating text")
+    model_label = _llm_model_label(llm)
+    call_id = uuid.uuid4().hex[:12]
+    started = time.perf_counter()
+    _emit_llm_event(
+        call_id=call_id,
+        phase="start",
+        stage=stage,
+        action=action,
+        model=model_label,
+    )
+    try:
+        for attempt in range(RETRY_MAX_ATTEMPTS):
+            try:
+                with _inflight_guard():
+                    response = llm.invoke(messages)
+                content = getattr(response, "content", response)
+                _emit_llm_event(
+                    call_id=call_id,
+                    phase="end",
+                    stage=stage,
+                    action=action,
+                    model=model_label,
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                )
+                return content if isinstance(content, str) else str(content)
+            except _requests.exceptions.ReadTimeout:
+                logger.error(
+                    "LLM invoke timed out after %ds on attempt %d/%d",
+                    LLM_INVOKE_TIMEOUT_S,
                     attempt + 1,
                     RETRY_MAX_ATTEMPTS,
-                    wait,
-                    str(e)[:120],
                 )
-                time.sleep(wait)
-                continue
-            raise
-    raise RuntimeError("safe_invoke_text exhausted retries")
+                if attempt < RETRY_MAX_ATTEMPTS - 1:
+                    time.sleep(2 ** (attempt + 1) + random.uniform(0, 1))
+                    continue
+                raise
+            except Exception as e:
+                is_retryable = _is_retryable(e)
+                if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
+                    wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+                    logger.warning(
+                        "Retryable LLM error on attempt %d/%d — retrying in %.1fs: %s",
+                        attempt + 1,
+                        RETRY_MAX_ATTEMPTS,
+                        wait,
+                        str(e)[:120],
+                    )
+                    time.sleep(wait)
+                    continue
+                raise
+        raise RuntimeError("safe_invoke_text exhausted retries")
+    except Exception as exc:
+        _emit_llm_event(
+            call_id=call_id,
+            phase="error",
+            stage=stage,
+            action=action,
+            model=model_label,
+            detail=_client_error_detail(exc),
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
+        raise
+
+
+class LLMCallCancelled(Exception):
+    """Raised by :func:`invoke_with_retry` when its ``cancelled`` event is set."""
 
 
 def invoke_with_retry(
@@ -620,6 +802,7 @@ def invoke_with_retry(
     max_attempts: int = RETRY_MAX_ATTEMPTS,
     base_wait: float = 2.0,
     max_wait: float = 60.0,
+    cancelled: threading.Event | None = None,
 ):
     """``llm.invoke(messages)``, retried with exponential backoff on transient errors.
 
@@ -629,24 +812,76 @@ def invoke_with_retry(
     rate-limited endpoint needs; the shorter waits of the other helpers here
     do not outlast it. An error that is not transient is raised at once, and
     so is the last one once the attempts run out.
+
+    With *cancelled*, no request is sent once the event is set: it is checked
+    before every attempt, after waiting for an in-flight slot, and it cuts a
+    backoff wait short. :class:`LLMCallCancelled` is raised instead. A request
+    already sent is not recalled.
     """
-    for attempt in range(max(max_attempts, 1)):
-        try:
-            with _inflight_guard():
-                return llm.invoke(messages)
-        except Exception as e:
-            if not _is_retryable(e) or attempt >= max_attempts - 1:
+    stage, action = _current_stage_action("Calling LLM")
+    model_label = _llm_model_label(llm)
+    call_id = uuid.uuid4().hex[:12]
+    started = time.perf_counter()
+    _emit_llm_event(
+        call_id=call_id,
+        phase="start",
+        stage=stage,
+        action=action,
+        model=model_label,
+    )
+    try:
+        for attempt in range(max(max_attempts, 1)):
+            try:
+                with _inflight_guard():
+                    if cancelled is not None and cancelled.is_set():
+                        raise LLMCallCancelled()
+                    response = llm.invoke(messages)
+                tool_calls = getattr(response, "tool_calls", None) or []
+                tool_names = [
+                    str(c.get("name"))
+                    for c in tool_calls
+                    if isinstance(c, dict) and c.get("name")
+                ]
+                detail = f"-> {', '.join(tool_names)}" if tool_names else None
+                _emit_llm_event(
+                    call_id=call_id,
+                    phase="end",
+                    stage=stage,
+                    action=action,
+                    model=model_label,
+                    detail=detail,
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                )
+                return response
+            except LLMCallCancelled:
                 raise
-            wait = min(max_wait, base_wait * 2**attempt) + random.uniform(0, 1)
-            logger.warning(
-                "Retryable LLM error on attempt %d/%d — retrying in %.1fs: %s",
-                attempt + 1,
-                max_attempts,
-                wait,
-                str(e)[:120],
-            )
-            time.sleep(wait)
-    raise RuntimeError("invoke_with_retry exhausted its attempts")
+            except Exception as e:
+                if not _is_retryable(e) or attempt >= max_attempts - 1:
+                    raise
+                wait = min(max_wait, base_wait * 2**attempt) + random.uniform(0, 1)
+                logger.warning(
+                    "Retryable LLM error on attempt %d/%d — retrying in %.1fs: %s",
+                    attempt + 1,
+                    max_attempts,
+                    wait,
+                    str(e)[:120],
+                )
+                if cancelled is None:
+                    time.sleep(wait)
+                elif cancelled.wait(wait):
+                    raise LLMCallCancelled() from e
+        raise RuntimeError("invoke_with_retry exhausted its attempts")
+    except Exception as exc:
+        _emit_llm_event(
+            call_id=call_id,
+            phase="error",
+            stage=stage,
+            action=action,
+            model=model_label,
+            detail=_client_error_detail(exc),
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
+        raise
 
 
 def safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
@@ -671,96 +906,141 @@ def safe_invoke_with_structured_output(
     schema_name = getattr(schema, "__name__", str(schema))
     structured_kwargs = _structured_output_kwargs(llm)
     guided_json = _is_hosted_chat_nvidia(llm)
+    stage, action = _current_stage_action(f"Structured output ({schema_name})")
+    model_label = _llm_model_label(llm)
+    call_id = uuid.uuid4().hex[:12]
+    started = time.perf_counter()
+    _emit_llm_event(
+        call_id=call_id,
+        phase="start",
+        stage=stage,
+        action=action,
+        model=model_label,
+        schema_name=schema_name,
+    )
 
-    for attempt in range(RETRY_MAX_ATTEMPTS):
-        try:
-            ordered = _system_messages_first(llm, current_messages)
-            if guided_json:
-                with _inflight_guard():
-                    result = _invoke_guided_json(llm, ordered, schema)
-            else:
-                model_llm = llm.with_structured_output(schema, **structured_kwargs)
-                with _inflight_guard():
-                    result = model_llm.invoke(ordered)
-        except _requests.exceptions.ReadTimeout:
-            logger.error(
-                "LLM invoke timed out after %ds on attempt %d/%d for %s",
-                LLM_INVOKE_TIMEOUT_S,
-                attempt + 1,
-                RETRY_MAX_ATTEMPTS,
-                schema_name,
-            )
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
-                time.sleep(wait)
-                continue
-            raise
-        except ValidationError as e:
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                if attempt == 0:
-                    # First retry: append the error so the model can self-correct.
-                    current_messages.append(
-                        SystemMessage(
-                            content=(
-                                "Your previous output did not validate. "
-                                f"Validation errors:\n{str(e)}\n"
-                                "Please return a **fully valid** object that satisfies the schema. "
-                                "Do not omit required fields. Do not include extra keys."
-                            )
-                        )
-                    )
+    try:
+        for attempt in range(RETRY_MAX_ATTEMPTS):
+            try:
+                ordered = _system_messages_first(llm, current_messages)
+                if guided_json:
+                    with _inflight_guard():
+                        result = _invoke_guided_json(llm, ordered, schema)
                 else:
-                    # Subsequent retries: the accumulated error context didn't help —
-                    # reset to fresh messages to avoid compounding the confusion.
-                    logger.warning(
-                        "Structured output still failing after error-context retry "
-                        "(attempt %d/%d) for %s — resetting to fresh messages",
-                        attempt + 1,
-                        RETRY_MAX_ATTEMPTS,
-                        schema_name,
-                    )
-                    current_messages = _ensure_non_system_message(messages.copy())
-                continue
-            else:
+                    model_llm = llm.with_structured_output(schema, **structured_kwargs)
+                    with _inflight_guard():
+                        result = model_llm.invoke(ordered)
+            except _requests.exceptions.ReadTimeout:
                 logger.error(
-                    f"Validation failed after {RETRY_MAX_ATTEMPTS} attempts for {schema_name}"
-                )
-                raise
-        except Exception as e:
-            is_retryable = _is_retryable(e)
-            if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
-                logger.warning(
-                    "Retryable LLM error (endpoint saturated/rate-limited) on attempt "
-                    "%d/%d for %s — retrying in %.1fs",
+                    "LLM invoke timed out after %ds on attempt %d/%d for %s",
+                    LLM_INVOKE_TIMEOUT_S,
                     attempt + 1,
                     RETRY_MAX_ATTEMPTS,
                     schema_name,
-                    wait,
                 )
-                time.sleep(wait)
-                continue
-            logger.error(
-                f"Unexpected error on attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS} for {schema_name}: "
-                f"{type(e).__name__}: {e}",
-                exc_info=True,
-            )
-            raise
+                if attempt < RETRY_MAX_ATTEMPTS - 1:
+                    time.sleep(2 ** (attempt + 1) + random.uniform(0, 1))
+                    continue
+                raise
+            except ValidationError as e:
+                if attempt < RETRY_MAX_ATTEMPTS - 1:
+                    if attempt == 0:
+                        # First retry: append the error so the model can self-correct.
+                        current_messages.append(
+                            SystemMessage(
+                                content=(
+                                    "Your previous output did not validate. "
+                                    f"Validation errors:\n{str(e)}\n"
+                                    "Please return a **fully valid** object that satisfies the schema. "
+                                    "Do not omit required fields. Do not include extra keys."
+                                )
+                            )
+                        )
+                    else:
+                        # Subsequent retries: the accumulated error context didn't help —
+                        # reset to fresh messages to avoid compounding the confusion.
+                        logger.warning(
+                            "Structured output still failing after error-context retry "
+                            "(attempt %d/%d) for %s — resetting to fresh messages",
+                            attempt + 1,
+                            RETRY_MAX_ATTEMPTS,
+                            schema_name,
+                        )
+                        current_messages = _ensure_non_system_message(messages.copy())
+                    continue
+                else:
+                    logger.error(
+                        f"Validation failed after {RETRY_MAX_ATTEMPTS} attempts for {schema_name}"
+                    )
+                    raise
+            except Exception as e:
+                is_retryable = _is_retryable(e)
+                if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
+                    wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+                    logger.warning(
+                        "Retryable LLM error (endpoint saturated/rate-limited) on attempt "
+                        "%d/%d for %s — retrying in %.1fs",
+                        attempt + 1,
+                        RETRY_MAX_ATTEMPTS,
+                        schema_name,
+                        wait,
+                    )
+                    time.sleep(wait)
+                    continue
+                logger.error(
+                    f"Unexpected error on attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS} for {schema_name}: "
+                    f"{type(e).__name__}: {e}",
+                    exc_info=True,
+                )
+                raise
 
-        if result is None:
-            logger.warning(
-                "LLM returned None for %s on attempt %d/%d — retrying.",
-                schema_name,
-                attempt + 1,
-                RETRY_MAX_ATTEMPTS,
+            if result is None:
+                logger.warning(
+                    "LLM returned None for %s on attempt %d/%d — retrying.",
+                    schema_name,
+                    attempt + 1,
+                    RETRY_MAX_ATTEMPTS,
+                )
+                if attempt < RETRY_MAX_ATTEMPTS - 1:
+                    wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+                    time.sleep(wait)
+                continue
+            validated = (
+                result if isinstance(result, schema) else schema.model_validate(result)
             )
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
-                time.sleep(wait)
-            continue
-        if isinstance(result, schema):
-            return result
-        return schema.model_validate(result)
+            _emit_llm_event(
+                call_id=call_id,
+                phase="end",
+                stage=stage,
+                action=action,
+                model=model_label,
+                schema_name=schema_name,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+            return validated
+        _emit_llm_event(
+            call_id=call_id,
+            phase="error",
+            stage=stage,
+            action=action,
+            model=model_label,
+            schema_name=schema_name,
+            detail="Empty structured response (None) after retries",
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
+        return None  # type: ignore[return-value]
+    except Exception as exc:
+        _emit_llm_event(
+            call_id=call_id,
+            phase="error",
+            stage=stage,
+            action=action,
+            model=model_label,
+            schema_name=schema_name,
+            detail=_client_error_detail(exc),
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
+        raise
 
 
 def invoke_with_structured_output(

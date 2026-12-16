@@ -87,3 +87,21 @@ def test_one_large_turn_is_bounded() -> None:
 
     turn = history[0]
     assert len(turn.question) + len(turn.response) + len(turn.sql_code or "") <= 12_000
+
+
+def test_history_does_not_duplicate_turn_with_explanation_bubble() -> None:
+    rows = [
+        _row("user", "Top revenue regions?"),
+        _row(
+            "assistant", "Top 2 are North and South.", sql_code="SELECT region FROM t"
+        ),
+        _row("assistant", "", sql_response='[{"region": "North"}]'),
+        _row("assistant", "**Result explanation:**\n- North leads."),
+        _row("user", "How about South?"),
+    ]
+
+    history = _rows_to_history(rows)
+
+    assert len(history) == 1
+    assert history[0].question == "Top revenue regions?"
+    assert history[0].response == "Top 2 are North and South."

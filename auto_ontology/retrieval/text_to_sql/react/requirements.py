@@ -51,6 +51,7 @@ from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.utils.llm_invoke import (
     StrictLLMOutputModel,
     invoke_with_structured_output,
+    llm_stage,
 )
 
 logger = logging.getLogger(__name__)
@@ -197,14 +198,15 @@ def extract_requirements(llm: Any, question: str) -> list[Requirement]:
         return []
     if not callable(getattr(llm, "with_structured_output", None)):
         return []
-    result = invoke_with_structured_output(
-        llm,
-        [
-            SystemMessage(content=_SYSTEM_PROMPT),
-            HumanMessage(content=json.dumps({"question": question})),
-        ],
-        QuestionRequirements,
-    )
+    with llm_stage("requirements", "Extracting question constraints"):
+        result = invoke_with_structured_output(
+            llm,
+            [
+                SystemMessage(content=_SYSTEM_PROMPT),
+                HumanMessage(content=json.dumps({"question": question})),
+            ],
+            QuestionRequirements,
+        )
     if result is None:
         logger.warning("Question requirements could not be read; none checked")
         return []

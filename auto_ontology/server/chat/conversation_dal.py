@@ -43,6 +43,9 @@ class PreparedConversation:
 
     history: list[ConversationTurn]
     analytics_id: str
+    # The row this turn's question was stored as: later writes for the turn
+    # check it is still the latest question before adding to the transcript.
+    question_message_id: str | None = None
 
 
 def _is_context_assistant(row: dict) -> bool:
@@ -101,6 +104,7 @@ def prepare_conversation(
 
     conversation_str = str(conversation_id)
     analytics_id = str(uuid.uuid4())
+    question_message_id = str(uuid.uuid4())
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
@@ -133,13 +137,17 @@ def prepare_conversation(
             )
             history = _rows_to_history([dict(row) for row in cur.fetchall()])
 
+            # clock_timestamp(), not NOW(): the question is ordered by when the
+            # conversation lock was held, not when this transaction began. A
+            # late explanation from the previous turn can commit while this
+            # transaction waits for the lock, and must still sort before it.
             cur.execute(
                 f"""
                 INSERT INTO {FRONTEND_SCHEMA}.messages
                     (id, conversation_id, role, content, created_at)
-                VALUES (%s, %s, 'user', %s, NOW())
+                VALUES (%s, %s, 'user', %s, clock_timestamp())
                 """,
-                (str(uuid.uuid4()), conversation_str, question),
+                (question_message_id, conversation_str, question),
             )
             cur.execute(
                 f"""
@@ -154,7 +162,11 @@ def prepare_conversation(
                 (conversation_str,),
             )
 
-    return PreparedConversation(history=history, analytics_id=analytics_id)
+    return PreparedConversation(
+        history=history,
+        analytics_id=analytics_id,
+        question_message_id=question_message_id,
+    )
 
 
 def persist_assistant_result(
@@ -204,20 +216,14 @@ def persist_assistant_result(
             )
 
 
-def persist_result_message(
+def _persist_followup_assistant_message(
     *,
     conversation_id: uuid.UUID,
     user_id: str,
     content: str,
-    sql_response: str | None,
+    sql_response: str | None = None,
 ) -> None:
-    """Persist the chart/table bubble ("Message 2") for a completed turn.
-
-    Called unconditionally from ``_pump`` so this bubble is guaranteed to
-    exist — same guarantee ``persist_assistant_result`` already gives the
-    SQL answer — instead of depending on a browser tab staying around to
-    ask for it.
-    """
+    """Persist a follow-up assistant message (Message 2) to the messages table."""
 
     conversation_str = str(conversation_id)
     with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
@@ -242,6 +248,108 @@ def persist_result_message(
                 "SET updated_at = NOW() WHERE id = %s",
                 (conversation_str,),
             )
+
+
+def persist_result_message(
+    *,
+    conversation_id: uuid.UUID,
+    user_id: str,
+    content: str,
+    sql_response: str | None,
+) -> None:
+    """Persist the chart/table bubble ("Message 2") for a completed turn.
+
+    Called unconditionally from ``_pump`` so this bubble is guaranteed to
+    exist — same guarantee ``persist_assistant_result`` already gives the
+    SQL answer — instead of depending on a browser tab staying around to
+    ask for it.
+    """
+
+    _persist_followup_assistant_message(
+        conversation_id=conversation_id,
+        user_id=user_id,
+        content=content,
+        sql_response=sql_response,
+    )
+
+
+def persist_explanation_message(
+    *,
+    conversation_id: uuid.UUID,
+    user_id: str,
+    question_message_id: str,
+    content: str,
+) -> bool:
+    """Persist the post-result explanation ("Message 3") for a completed turn.
+
+    The run's slot can be released (Stop, or a replacing run) before this write
+    starts, so a successor may already have recorded its question, and even
+    its answer. The row is written only while *question_message_id* is still
+    the conversation's latest question and that turn's answer is stored:
+    otherwise the explanation would read as an answer, its own turn's or
+    another's.
+    The conversation row is locked first, which serializes this check with
+    ``prepare_conversation``'s question insert. Returns whether the row was
+    written.
+    """
+
+    conversation_str = str(conversation_id)
+    with psycopg.connect(get_postgres_connection_string(), connect_timeout=3) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT 1 FROM {FRONTEND_SCHEMA}.conversations "
+                "WHERE id = %s AND user_id = %s FOR UPDATE",
+                (conversation_str, user_id),
+            )
+            if cur.fetchone() is None:
+                raise ConversationAccessError(conversation_str)
+            cur.execute(
+                f"""
+                SELECT id FROM {FRONTEND_SCHEMA}.messages
+                WHERE conversation_id = %s AND role = 'user'
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (conversation_str,),
+            )
+            latest_question = cur.fetchone()
+            if (
+                latest_question is None
+                or str(latest_question[0]) != question_message_id
+            ):
+                return False
+            # The turn's own answer (Message 1) must be stored: without it, a
+            # later turn's history would take the explanation for the answer.
+            # The chart/table row alone is not enough, since history skips it.
+            cur.execute(
+                f"""
+                SELECT 1 FROM {FRONTEND_SCHEMA}.messages answer
+                JOIN {FRONTEND_SCHEMA}.messages question
+                  ON question.id = %s
+                WHERE answer.conversation_id = %s
+                  AND answer.role = 'assistant'
+                  AND answer.sql_response IS NULL
+                  AND (answer.created_at, answer.id) > (question.created_at, question.id)
+                LIMIT 1
+                """,
+                (question_message_id, conversation_str),
+            )
+            if cur.fetchone() is None:
+                return False
+            cur.execute(
+                f"""
+                INSERT INTO {FRONTEND_SCHEMA}.messages
+                    (id, conversation_id, role, content, sql_response, created_at)
+                VALUES (%s, %s, 'assistant', %s, NULL, clock_timestamp())
+                """,
+                (str(uuid.uuid4()), conversation_str, content),
+            )
+            cur.execute(
+                f"UPDATE {FRONTEND_SCHEMA}.conversations "
+                "SET updated_at = NOW() WHERE id = %s",
+                (conversation_str,),
+            )
+    return True
 
 
 def create_stateless_analytics(*, user_id: str, question: str, source: str) -> str:
