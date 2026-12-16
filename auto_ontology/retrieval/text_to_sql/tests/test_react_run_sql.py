@@ -296,6 +296,20 @@ def test_check_query_allows_tsql_connector_without_mandatory_bound_catalog(
     [
         ("SELECT otherdb.dbo.fn_x(1)", "Not allowed: catalog 'otherdb'"),
         ("SELECT linked.Shop.dbo.fn_x(1)", "must omit the server name"),
+        (
+            "SELECT Other.dbo.fn_x(1) FROM sales.orders AS o "
+            "WHERE EXISTS (SELECT 1 FROM sales.orders AS Other)",
+            "Not allowed: catalog 'Other'",
+        ),
+        (
+            "WITH Other AS (SELECT 1 AS x) "
+            "SELECT Other.dbo.fn_x(1) FROM sales.orders AS o",
+            "Not allowed: catalog 'Other'",
+        ),
+        (
+            "SELECT Other.dbo.fn_x(1) FROM sales.orders AS Other",
+            "Not allowed: catalog 'Other'",
+        ),
     ],
 )
 def test_check_query_rejects_cross_database_and_server_function_calls(
@@ -304,6 +318,7 @@ def test_check_query_rejects_cross_database_and_server_function_calls(
     connector = _SQLServerConnector(SHOP_SCRIPT)
     monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
     ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "orders")
 
     problems = tool.check_query(ctx, connector, query).problems
     assert any(expected_fragment in p for p in problems), problems

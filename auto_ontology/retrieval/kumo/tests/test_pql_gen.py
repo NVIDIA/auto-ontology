@@ -235,6 +235,12 @@ def test_sql_server_entity_sql_allows_local_and_bound_catalogs(
         ("SELECT order_id FROM Other.dbo.orders", None),
         ("SELECT order_id FROM LinkedServer.Shop.dbo.orders", None),
         ("SELECT order_id FROM orders", {"orders": "[Other].[dbo].[orders]"}),
+        (
+            "SELECT Other.dbo.fn_x(1) FROM dbo.orders AS o "
+            "WHERE EXISTS (SELECT 1 FROM dbo.orders AS Other)",
+            None,
+        ),
+        ("SELECT Other.dbo.fn_x(1) FROM dbo.orders AS Other", None),
     ],
 )
 def test_sql_server_entity_sql_rejects_foreign_catalogs_before_execution(

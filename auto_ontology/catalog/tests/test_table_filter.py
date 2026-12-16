@@ -262,6 +262,18 @@ def test_cold_connector_load_waits_for_concurrent_readers_without_blocking_inval
         "auto_ontology.dal.connections.list_connections",
         lambda: [{"database": "db", "type": "sqlite"}],
     )
+    reader_entered_wait = threading.Event()
+
+    class _SignalingCondition(threading.Condition):
+        def wait(self, timeout: float | None = None) -> bool:
+            reader_entered_wait.set()
+            return super().wait(timeout)
+
+    monkeypatch.setattr(
+        registry,
+        "_connectors_condition",
+        _SignalingCondition(registry._connectors_lock),
+    )
     monkeypatch.setattr(registry, "_connectors", None)
     monkeypatch.setattr(registry, "_pending", [])
     monkeypatch.setattr(registry, "_retry_after", 0.0)
@@ -283,8 +295,9 @@ def test_cold_connector_load_waits_for_concurrent_readers_without_blocking_inval
         initial_load.start()
         assert creation_started.wait(1)
         concurrent_read.start()
-        # The concurrent reader must wait rather than return [] immediately.
-        concurrent_read.join(0.05)
+        # Synchronize deterministically on the reader entering wait() before
+        # allowing the cold load to finish and publish.
+        assert reader_entered_wait.wait(1)
         assert concurrent_read.is_alive()
     finally:
         allow_creation_to_finish.set()
@@ -389,6 +402,42 @@ def test_retry_connectors_warns_when_recovered_name_duplicates_cached(
             time.sleep(0.001)
 
     assert "Duplicate connector database_name 'shared_db'" in caplog.text
+
+
+def test_retry_thread_start_failure_preserves_cached_connectors_and_clears_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+
+    healthy = SimpleNamespace(database_name="ok", close=lambda: None)
+    pending_calls: list[str] = []
+
+    def pending_source() -> tuple[str, None, object]:
+        pending_calls.append("called")
+        return ("sqlite:///flaky", None, registry.TableFilter())
+
+    monkeypatch.setattr(registry, "_connectors", [healthy])
+    monkeypatch.setattr(registry, "_pending", [pending_source])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    monkeypatch.setattr(registry, "_retrying_generation", None)
+    monkeypatch.setattr(registry, "_loading_token", None)
+    monkeypatch.setattr(registry, "_cache_generation", 0)
+
+    class _FailingThread:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(registry.threading, "Thread", _FailingThread)
+
+    result = registry.get_connectors()
+
+    assert result == [healthy]
+    assert registry._retrying_generation is None
+    assert registry._retry_after > time.monotonic() - 1.0
+    assert pending_calls == []
 
 
 def test_malformed_connection_string_does_not_stop_healthy_sources(

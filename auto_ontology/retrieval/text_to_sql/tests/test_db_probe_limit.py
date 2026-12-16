@@ -206,6 +206,22 @@ def test_only_oracle_falls_back_when_sqlglot_cannot_parse(dialect: str) -> None:
             "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
             "OFFSET 10 ROWS FETCH NEXT 6 ROWS ONLY",
         ),
+        (
+            "SELECT 1 AS a UNION SELECT 2 AS a ORDER BY a OPTION(RECOMPILE)",
+            "SELECT 1 AS a UNION SELECT 2 AS a ORDER BY a "
+            "OFFSET 0 ROWS FETCH NEXT 6 ROWS ONLY OPTION(RECOMPILE)",
+        ),
+        (
+            "SELECT 1 AS a UNION SELECT 2 AS a OPTION(RECOMPILE, MAXDOP 1)",
+            "SELECT TOP 6 * FROM (SELECT 1 AS a UNION SELECT 2 AS a) AS _probe "
+            "OPTION(RECOMPILE, MAXDOP 1)",
+        ),
+        (
+            "SELECT 1 AS a UNION SELECT 2 AS a ORDER BY a "
+            "OFFSET 5 ROWS FETCH NEXT 3 ROWS ONLY OPTION(RECOMPILE)",
+            "SELECT 1 AS a UNION SELECT 2 AS a ORDER BY a "
+            "OFFSET 5 ROWS FETCH NEXT 3 ROWS ONLY OPTION(RECOMPILE)",
+        ),
     ],
 )
 def test_tsql_set_operations_get_valid_row_caps(sql: str, expected: str) -> None:

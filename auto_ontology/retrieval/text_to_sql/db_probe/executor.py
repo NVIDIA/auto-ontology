@@ -90,6 +90,17 @@ def _has_trailing_order(tree: exp.Query) -> bool:
     return isinstance(current, exp.Query) and current.args.get("order") is not None
 
 
+def _detach_tsql_options(
+    body: exp.Query, terminal: exp.Query | None
+) -> list[exp.Expression]:
+    """Pop statement-level T-SQL ``OPTION(...)`` hints off a set operation."""
+    options: list[exp.Expression] = []
+    for node in (body, terminal):
+        if node is not None and node.args.get("options"):
+            options.extend(node.args.pop("options"))
+    return options
+
+
 def _apply_tsql_limit(tree: exp.Expression, max_rows: int) -> str:
     """Apply a native T-SQL row cap (TOP or OFFSET/FETCH) to a parsed query."""
     if not isinstance(tree, exp.Query):
@@ -100,10 +111,12 @@ def _apply_tsql_limit(tree: exp.Expression, max_rows: int) -> str:
     elif _has_trailing_order(tree):
         # T-SQL forbids ORDER BY inside a derived table without TOP/OFFSET,
         # so cap ordered set operations (UNION/INTERSECT/EXCEPT) with OFFSET/FETCH.
-        # sqlglot attaches OFFSET to the set-operation root and FETCH to the
-        # terminal SELECT; read and clear both before emitting one clause.
+        # sqlglot attaches OFFSET to the set-operation root and FETCH/OPTION to
+        # the terminal SELECT; detach options and clear both pagination clauses
+        # before emitting one OFFSET/FETCH followed by OPTION(...).
         body = tree.copy()
         terminal = _terminal_select(body)
+        query_options = _detach_tsql_options(body, terminal)
         offset_node = body.args.get("offset") or (
             terminal.args.get("offset") if terminal is not None else None
         )
@@ -134,16 +147,25 @@ def _apply_tsql_limit(tree: exp.Expression, max_rows: int) -> str:
         body.set("offset", None)
         if terminal is not None:
             terminal.set("offset", None)
+        option_sql = (
+            f" OPTION({', '.join(opt.sql(dialect='tsql') for opt in query_options)})"
+            if query_options
+            else ""
+        )
         bounded = (
             f"{body.sql(dialect='tsql')} OFFSET {offset_sql} ROWS "
-            f"FETCH NEXT {effective_limit} ROWS ONLY"
+            f"FETCH NEXT {effective_limit} ROWS ONLY{option_sql}"
         )
     else:
         body = tree.copy()
+        terminal = _terminal_select(body)
+        query_options = _detach_tsql_options(body, terminal)
         with_clause = body.args.pop("with_", None)
         wrapped = exp.select("*").from_(body.subquery("_probe")).limit(limit)
         if with_clause is not None:
             wrapped.set("with_", with_clause)
+        if query_options:
+            wrapped.set("options", query_options)
         bounded = wrapped.sql(dialect="tsql")
     if not re.search(r"\b(top|fetch)\b", bounded, re.IGNORECASE):
         raise ValueError("Rendered T-SQL probe is missing a TOP or FETCH row cap")
