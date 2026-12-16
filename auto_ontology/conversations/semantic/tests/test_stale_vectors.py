@@ -127,6 +127,7 @@ class _Down:
 class _WriteDown:
     def __init__(self) -> None:
         self.deleted = False
+        self.replaced = False
 
     def delete_by_conversation(self, *_: object) -> int:
         self.deleted = True
@@ -134,6 +135,24 @@ class _WriteDown:
 
     def run(self, *_: object, **__: object) -> int:
         raise RuntimeError("vector store down")
+
+    def replace_conversation(self, *_: object, **__: object) -> int:
+        self.replaced = True
+        raise RuntimeError("vector store down")
+
+
+class _ConcurrentWrite:
+    """A failed incremental write must preserve another writer's committed row."""
+
+    def __init__(self) -> None:
+        self.vectors = ["unchanged-knowledge-path-vector", "concurrent-build-vector"]
+
+    def delete_by_conversation(self, *_: object) -> int:
+        self.vectors.clear()
+        return 1
+
+    def run(self, *_: object, **__: object) -> int:
+        raise RuntimeError("incremental vector write failed")
 
 
 def test_a_vector_write_that_fails_is_reported_rather_than_counted(
@@ -161,8 +180,31 @@ def test_a_vector_write_that_fails_is_reported_rather_than_counted(
         pipeline._embed_paths(database_name="beam", conversation_id="2", reset=True)
         is None
     )
-    # Past the delete, so it was the write that failed.
+    assert nodes.replaced and paths.replaced
     assert nodes.deleted and paths.deleted
+
+
+def test_a_failed_incremental_path_write_keeps_other_vectors(
+    monkeypatch: pytest.MonkeyPatch, stored: None
+) -> None:
+    import auto_ontology.utils as utils
+    from auto_ontology.utils import embedding
+
+    paths = _ConcurrentWrite()
+    monkeypatch.setattr(vdb, "get_one_hop_path_vdb", lambda **_: paths)
+    monkeypatch.setattr(utils, "get_embed_params", lambda: None)
+    monkeypatch.setattr(
+        embedding, "embed_texts", lambda texts, *_, **__: [[0.1] * 4 for _ in texts]
+    )
+
+    assert (
+        pipeline._embed_paths(database_name="beam", conversation_id="2", reset=False)
+        is None
+    )
+    assert paths.vectors == [
+        "unchanged-knowledge-path-vector",
+        "concurrent-build-vector",
+    ]
 
 
 class _Claim:
@@ -206,6 +248,14 @@ class _Watched:
 
     def run(self, *_: object, **__: object) -> int:
         self._call("run")
+        return 0
+
+    def replace_conversation(
+        self, records: list, *, database_name: str, conversation_id: str
+    ) -> int:
+        assert records
+        assert (database_name, conversation_id) == ("beam", "2")
+        self._call("replace")
         return 0
 
 
@@ -338,7 +388,13 @@ def test_every_vector_write_runs_while_the_claim_is_held(
 
     pipeline._embed(stored=rows, reset=True, **ours)
     pipeline._embed_paths(reset=True, **ours)
-    assert nodes.calls == paths.calls == ["delete (held)", "run (held)"]
+    assert nodes.calls == paths.calls == ["replace (held)"]
+
+    nodes.calls.clear()
+    paths.calls.clear()
+    pipeline._embed(stored=rows, reset=False, **ours)
+    pipeline._embed_paths(reset=False, **ours)
+    assert nodes.calls == paths.calls == ["run (held)"]
 
     nodes.calls.clear()
     pipeline._embed(stored=[], reset=True, **ours)

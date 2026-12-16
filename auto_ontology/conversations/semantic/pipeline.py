@@ -1116,6 +1116,35 @@ def _clear_vectors(
         return None
 
 
+def _discard_failed_vectors(
+    get_vdb: Callable[[], Any],
+    what: str,
+    *,
+    database_name: str,
+    conversation_id: str,
+    still_ours: StillOurs | None,
+) -> None:
+    """Retire a conversation's vectors after its committed graph changed.
+
+    A replacement write is atomic, so a failed replacement leaves no new
+    vectors to keep. Any vectors still present describe the graph generation
+    that the committed graph replaced and must not remain searchable.
+    """
+    try:
+        vdb = get_vdb()
+        with _held(still_ours, conversation_id):
+            vdb.delete_by_conversation(database_name, conversation_id)
+    except BuildSupersededError:
+        raise
+    except Exception:
+        logger.exception(
+            "Could not retire the old %s vectors of conversation %s after the "
+            "replacement failed.",
+            what,
+            conversation_id,
+        )
+
+
 def _embed(
     *,
     database_name: str,
@@ -1201,11 +1230,24 @@ def _embed(
         vdb = get_conversation_semantic_vdb()
         with _held(still_ours, conversation_id):
             if reset:
-                vdb.delete_by_conversation(database_name, conversation_id)
+                return vdb.replace_conversation(
+                    records,
+                    database_name=database_name,
+                    conversation_id=conversation_id,
+                )
             return int(vdb.run(records, upsert=True))
     except BuildSupersededError:
         raise
     except Exception:
+        # Non-reset graph rebuilds already retire the superseded node ids.
+        if reset:
+            _discard_failed_vectors(
+                get_conversation_semantic_vdb,
+                "node",
+                database_name=database_name,
+                conversation_id=conversation_id,
+                still_ours=still_ours,
+            )
         logger.exception(
             "Could not index %d node(s) of conversation %s for search -- the "
             "graph itself is unaffected.",
@@ -1294,13 +1336,27 @@ def _embed_paths(
         vdb = get_one_hop_path_vdb()
         with _held(still_ours, conversation_id):
             if reset:
-                vdb.delete_by_conversation(database_name, conversation_id)
+                return vdb.replace_conversation(
+                    prepared,
+                    database_name=database_name,
+                    conversation_id=conversation_id,
+                )
             # Under each path's own id, so re-embedding after re-adjudication
             # replaces the paths it kept instead of adding a copy of each.
             return int(vdb.run(prepared, upsert=True))
     except BuildSupersededError:
         raise
     except Exception:
+        # Incremental callers already retire only stale path ids. A
+        # conversation-wide delete could remove valid or concurrently written paths.
+        if reset:
+            _discard_failed_vectors(
+                get_one_hop_path_vdb,
+                "path",
+                database_name=database_name,
+                conversation_id=conversation_id,
+                still_ours=still_ours,
+            )
         logger.exception(
             "Could not index the paths of conversation %s -- the graph itself "
             "is unaffected.",
