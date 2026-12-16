@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from typing import Any
 
 from auto_ontology.catalog.constants import Labels
@@ -23,7 +24,7 @@ from auto_ontology.utils import get_embed_params
 from auto_ontology.utils.embedding import embed_rows, stamp_embed_model
 from auto_ontology.utils.model_config import resolve
 from auto_ontology.vdb import get_data_vdb, get_semantic_vdb
-from auto_ontology.vdb.records import write_embedded_rows
+from auto_ontology.vdb.records import to_vdb_records, write_embedded_rows
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,12 @@ class ImportEmbedBuffer:
     # Live ids whose semantic rows the import changed: their stored vectors
     # are deleted before the fresh rows are written, since the store appends.
     replaced_semantic_ids: set[str] = field(default_factory=set)
+    # The matched entities the import left alone, and the matched tables. The
+    # flush embeds only their (id, database) placements that have no vector,
+    # so a retry repairs an import whose embed failed after it committed (#970).
+    backfill_semantic_ids: list[str] = field(default_factory=list)
+    matched_table_ids: list[str] = field(default_factory=list)
+    backfill_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -283,9 +290,20 @@ def _clear_embedding_repair_pending(attribute_ids: set[str]) -> None:
         )
 
 
+def embeddings_configured() -> bool:
+    """Whether an embed key is set, without which the flush writes nothing."""
+    return bool(resolve("EMBED", "API_KEY"))
+
+
 def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
-    """Embed and ingest accumulated rows into both VDB collections (no reset)."""
-    if not resolve("EMBED", "API_KEY"):
+    """Embed and ingest accumulated rows into both VDB collections (no reset).
+
+    ``data_rows`` and ``semantic_rows`` count the import's own rows written to
+    each collection. ``backfilled`` counts the vectors written, on top of
+    those, for matched rows that had none, and ``backfill_failed`` says whether
+    that repair failed.
+    """
+    if not embeddings_configured():
         logger.warning(
             "EMBED API key not set — skipping VDB flush after model import",
         )
@@ -294,6 +312,8 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
             "reason": "embed_api_key_missing",
             "data_rows": 0,
             "semantic_rows": 0,
+            "backfilled": 0,
+            "backfill_failed": False,
         }
 
     result: dict[str, Any] = {"skipped": False}
@@ -305,6 +325,9 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     else:
         result["data_rows"] = 0
 
+    result["semantic_rows"] = 0
+    result["backfilled"] = 0
+    result["backfill_failed"] = buffer.backfill_failed
     if buffer.semantic_rows:
         semantic_vdb = get_semantic_vdb()
         # Embed first: if the endpoint fails, the replaced rows keep their old
@@ -316,7 +339,106 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
         write_embedded_rows(semantic_vdb, embedded)
         _clear_embedding_repair_pending(buffer.replaced_semantic_ids)
         result["semantic_rows"] = len(embedded)
-    else:
-        result["semantic_rows"] = 0
+
+    # After this import's own rows, and on their own: a repair of rows an
+    # earlier import left without vectors must not cost this one its writes.
+    for ids, vdb_factory, placements_of, rows_for in (
+        (
+            buffer.backfill_semantic_ids,
+            get_semantic_vdb,
+            _semantic_placements,
+            _semantic_rows,
+        ),
+        (buffer.matched_table_ids, get_data_vdb, _catalog_placements, _catalog_rows),
+    ):
+        if not ids:
+            continue
+        try:
+            result["backfilled"] += _backfill(
+                vdb_factory(), list(dict.fromkeys(ids)), placements_of, rows_for
+            )
+        except Exception:  # noqa: BLE001 -- the import itself already succeeded
+            result["backfill_failed"] = True
+            logger.warning(
+                "Embedding matched rows with no vector failed; a later import "
+                "retries them",
+                exc_info=True,
+            )
 
     return result
+
+
+def _backfill(
+    vdb: Any,
+    ids: list[str],
+    placements_of: Callable[[list[str]], dict[tuple[str, str], str]],
+    rows_for: Callable[[list[str]], list[dict[str, Any]]],
+) -> int:
+    """Embed and write the placements of *ids* that have no vector; the count.
+
+    Cheapest first: the placements the rows would have, then which of them the
+    store holds, and only then the rows, for the missing ones alone. A re-import
+    with every vector in place stops after the second step.
+
+    Each row is written under an id derived from its placement, then any other
+    row of that placement is deleted. A failed write leaves the store as it
+    was, and an overlapping writer's copy is removed rather than kept beside
+    this one.
+    """
+    expected = placements_of(ids)
+    stored = vdb.stored_placements(sorted({node_id for node_id, _ in expected}))
+    missing = set(expected) - stored
+    if not missing:
+        return 0
+    built: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows_for(sorted({expected[placement] for placement in missing})):
+        placement = _placement(row)
+        if placement in missing:
+            built.setdefault(placement, row)
+    if not built:
+        return 0
+    rows = list(built.values())
+    params = get_embed_params()
+    # A row without the stamp counts as current, so an unstamped repair would
+    # hide a later model switch from catalog sync.
+    stamp_embed_model(rows, params)
+    records = to_vdb_records(embed_rows(rows, params, what="backfilled"))
+    if not records:
+        return 0
+    written = vdb.run(records, by_placement=True)
+    # Only the placements written: a row the endpoint refused has no copy of
+    # ours to keep, so clearing its placement could delete another writer's.
+    vdb.delete_placements(
+        sorted({_placement(record) for record in records[0]}),
+        keep_placement_rows=True,
+    )
+    return written
+
+
+def _semantic_placements(ids: list[str]) -> dict[tuple[str, str], str]:
+    from auto_ontology.dal.model_interchange import fetch_semantic_placements
+
+    return {placement: placement[0] for placement in fetch_semantic_placements(ids)}
+
+
+def _semantic_rows(ids: list[str]) -> list[dict[str, Any]]:
+    from auto_ontology.dal.model_interchange import build_semantic_rows
+
+    return build_semantic_rows(ids)
+
+
+def _catalog_placements(table_ids: list[str]) -> dict[tuple[str, str], str]:
+    from auto_ontology.dal.model_interchange import fetch_catalog_placements
+
+    return fetch_catalog_placements(table_ids)
+
+
+def _catalog_rows(table_ids: list[str]) -> list[dict[str, Any]]:
+    from auto_ontology.dal.model_interchange import build_catalog_rows
+
+    return build_catalog_rows(table_ids)
+
+
+def _placement(row: dict[str, Any]) -> tuple[str, str]:
+    metadata = row.get("metadata") or {}
+    return str(metadata.get("id") or ""), metadata.get("database_name") or ""

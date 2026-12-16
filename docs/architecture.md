@@ -331,7 +331,9 @@ The ReAct agent doesn't ask clarifying questions.
 | `TEXT_TO_SQL_REACT_MAX_SIBLING_COUNTS` | 4 | Row counts one `retrieve` runs for near-copy tables |
 | `TEXT_TO_SQL_REACT_SIBLING_COUNT_TIMEOUT_S` | 5 | Seconds one of those row counts may run |
 | `TEXT_TO_SQL_REACT_SIBLINGS` | on | `false` stops `retrieve` from showing near-copy tables and their row counts |
-| `TEXT_TO_SQL_REACT_CLIP_CATALOG` | on | `retrieve` clips descriptions to 160 characters, definition SQL to 500 and sample values to 5; `false` shows them whole |
+| `TEXT_TO_SQL_REACT_CLIP_CATALOG` | on | `retrieve` clips descriptions to `TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS` characters (160 by default), definition SQL to 500 and sample values to 5; `false` shows them whole |
+| `TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS` | 160 | Characters of one description in `retrieve` |
+| `TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS` | 200 | Characters of one description in `retrieve(purpose="information")`; sample values there stay at 200 |
 | `TEXT_TO_SQL_REACT_MAX_PAGE_ROWS` | 100000 | Rows `grep` saves from one result |
 
 A repeated identical tool call isn't run again; the model is pointed to the

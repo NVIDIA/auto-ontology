@@ -119,7 +119,6 @@ _PHYSICAL_KEEP: dict[str, int] = {Labels.TABLE: 3, Labels.COLUMN: 5}
 _NAME_SEARCH_LIMIT = 10
 _TERM_TABLE_LIMIT = 3
 _JOIN_PAIRS_PER_CALL = 10
-_MAX_DESCRIPTION_CHARS = 160
 _MAX_DEFINITION_CHARS = 500
 _MAX_SAMPLE_VALUES = 5
 # A word the model most likely copied from a schema rather than wrote in
@@ -509,7 +508,7 @@ _CERTIFIED_MARK = "[certified]"
 
 def _described(text: Any, certified: Any) -> str:
     """*text* clipped for display, marked when it is certified."""
-    clipped = _clip(text, _MAX_DESCRIPTION_CHARS)
+    clipped = _clip(text, config.max_description_chars())
     return f"{_CERTIFIED_MARK} {clipped}" if certified else clipped
 
 
@@ -570,7 +569,7 @@ def _column_line(
         str(column.get("name") or ""),
         column.get("data_type"),
         json_keys,
-        lambda text: _clip(text, _MAX_DESCRIPTION_CHARS),
+        lambda text: _clip(text, config.max_description_chars()),
     )
     return "\n".join([line, *keys])
 
@@ -696,7 +695,7 @@ def _definition_block(hit: dict) -> str | None:
     """A line for a hit that carries meaning beyond a table: a definition."""
     label = hit.get("label")
     name = hit.get("name") or hit.get("text") or ""
-    description = _clip(hit.get("description"), _MAX_DESCRIPTION_CHARS)
+    description = _clip(hit.get("description"), config.max_description_chars())
     if label == LABEL_SQL_ATTRIBUTE:
         line = f"ATTRIBUTE {name}"
         if hit.get("term_name"):

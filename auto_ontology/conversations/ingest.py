@@ -83,6 +83,11 @@ def ingest_conversation(
     """
     if not conversation.turns:
         return pd.DataFrame(columns=TURN_COLUMNS)
+    if not conversation.source:
+        raise ValueError(
+            f"Conversation {conversation.conversation_id!r} has no source; say "
+            "which format it was read from (e.g. 'chat', 'slack')."
+        )
 
     rows: list[dict[str, object]] = []
     with write_transaction():
@@ -96,6 +101,7 @@ def ingest_conversation(
             }
             values = {
                 **match,
+                "source": conversation.source,
                 "session_index": turn.session_index,
                 "question": turn.question,
                 "answer": turn.answer,

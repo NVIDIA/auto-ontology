@@ -56,6 +56,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "MAX_UPLOAD_BYTES",
+    "UPLOAD_SOURCE",
     "ConversationExistsError",
     "IngestFailedError",
     "InvalidUploadError",
@@ -75,6 +76,10 @@ __all__ = [
 #: A 100K-token BEAM conversation is about 560 KB, so this admits transcripts
 #: well past a million tokens while refusing a file that is not one.
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+#: Every shape :func:`parse_transcript` reads is role-tagged messages, the
+#: format the ``chat`` source reads from disk, so an upload is stored as one.
+UPLOAD_SOURCE = "chat"
 
 #: Postgres truncates identifiers at 63 bytes, and a scope name is used as one
 #: in places; keeping to that avoids two long names colliding after the cut.
@@ -324,7 +329,9 @@ def _ingest(
         if started.replacing:
             _forget_graph(scope, transcript)
         embedded = run_conversation_ingest(
-            Conversation(conversation_id=transcript, turns=tuple(turns)),
+            Conversation(
+                conversation_id=transcript, turns=tuple(turns), source=UPLOAD_SOURCE
+            ),
             database_name=scope,
         )
         if embedded < expected:

@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from auto_ontology.retrieval.text_to_sql.react import catalog as tool
+from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react import siblings
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 
@@ -439,6 +440,75 @@ def test_a_long_description_is_clipped() -> None:
 
     clipped = " ".join(long.split())[:159] + "…"
     assert text.count(clipped) == 2
+
+
+def _text(length: int) -> str:
+    """Words of *length* characters once whitespace is collapsed, stored with
+    extra spaces and line breaks, as a hand-written description often is."""
+    text = ("word " * length)[:length]
+    if text.endswith(" "):
+        text = text[:-1] + "s"
+    return text.replace(" ", "  \n ")
+
+
+def _collapsed(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_the_description_clip_is_160_characters_by_default() -> None:
+    assert config.max_description_chars() == 160
+    whole = tool._definition_block({**REVENUE, "description": _text(160)})
+    cut = tool._definition_block({**REVENUE, "description": _text(161)})
+
+    assert _collapsed(_text(160)) in whole
+    assert "…" not in whole
+    assert _collapsed(_text(161))[:159] + "…" in cut
+
+
+def test_the_description_clip_follows_its_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "2000")
+
+    def block(length: int) -> str:
+        table = {
+            **CUSTOMERS,
+            "description": _text(length),
+            "columns": [
+                {"name": "status", "data_type": "TEXT", "description": _text(length)}
+            ],
+        }
+        return tool._table_block(table, set(), seen_before=False)
+
+    whole, cut = block(2000), block(2001)
+
+    assert whole.count(_collapsed(_text(2000))) == 2
+    assert "…" not in whole
+    assert cut.count(_collapsed(_text(2001))[:1999] + "…") == 2
+    assert _collapsed(_text(2001)) not in cut
+
+
+def test_a_definition_description_follows_the_clip_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "2000")
+    whole = tool._definition_block({**REVENUE, "description": _text(2000)})
+    cut = tool._definition_block({**REVENUE, "description": _text(2001)})
+
+    assert _collapsed(_text(2000)) in whole
+    assert "…" not in whole
+    assert _collapsed(_text(2001))[:1999] + "…" in cut
+
+
+def test_a_long_description_is_shown_whole_when_the_clip_is_raised_and_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "2000")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_CLIP_CATALOG", "false")
+    whole = tool._definition_block({**REVENUE, "description": _text(3000)})
+
+    assert _collapsed(_text(3000)) in whole
+    assert "…" not in whole
 
 
 def test_a_long_description_is_shown_whole_when_clipping_is_off(
