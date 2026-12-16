@@ -619,14 +619,17 @@ def within(
     return kept
 
 
-def deepest_fitting(digests: Sequence[Digest], limit: int) -> list[Digest]:
+def deepest_fitting(
+    digests: Sequence[Digest], limit: int, *, highest: int | None = None
+) -> list[Digest]:
     """One level of each conversation's notes, together shortened by a listing
     of *limit* by no more than :data:`STRETCH` where the levels allow.
 
     Every conversation starts at its notes on turns, and the one taking the
     most room moves up a level until the whole fits or none can move, so a
     long conversation is condensed before a short one loses its detail and
-    every conversation stays in the listing.
+    every conversation stays in the listing. No conversation moves above
+    *highest*; the listing trims what that leaves over the limit.
     """
     levels: dict[str, dict[int, list[Digest]]] = {}
     for d in digests:
@@ -637,11 +640,21 @@ def deepest_fitting(digests: Sequence[Digest], limit: int) -> list[Digest]:
         return _listing_size(levels[c][chosen[c]])
 
     while sum(map(size, levels)) > limit * STRETCH:
-        movable = [c for c in levels if any(x > chosen[c] for x in levels[c])]
+        movable = [
+            c
+            for c in levels
+            if any(
+                chosen[c] < x and (highest is None or x <= highest) for x in levels[c]
+            )
+        ]
         if not movable:
             break
         largest = max(movable, key=size)
-        chosen[largest] = min(x for x in levels[largest] if x > chosen[largest])
+        chosen[largest] = min(
+            x
+            for x in levels[largest]
+            if chosen[largest] < x and (highest is None or x <= highest)
+        )
     return [d for c in levels for d in levels[c][chosen[c]]]
 
 
@@ -687,6 +700,10 @@ def digest_listing(
         if not chosen:
             return _out_of_range(digests, start, end)
         digests = chosen
+        # Asked for a note's dates, the model is opening it: give the level
+        # under it, trimmed, rather than the note it already has.
+        highest = max(0, max(d.level for d in chosen) - 1)
+        return format_digests(deepest_fitting(digests, limit, highest=highest), limit)
     return format_digests(deepest_fitting(digests, limit), limit)
 
 

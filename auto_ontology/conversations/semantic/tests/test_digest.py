@@ -177,6 +177,19 @@ def test_a_range_on_a_condensed_note_lists_the_notes_under_it(
     assert "level 1" not in one_day and one_day.count("level 0") == 4
 
 
+def test_opening_a_condensed_note_too_long_to_fit_gives_the_notes_under_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    under = [_long(i, 1 + i // 30) for i in range(60)]
+    above = [_long(0, 1, level=1, until=2)]
+    monkeypatch.setattr(digest, "fetch_digests", lambda _: under + above)
+
+    text = digest_listing("db", 5_000, start="2026-11-01", end="2026-11-02")
+
+    assert len(text) <= 5_000
+    assert "level 1" not in text and "level 0" in text
+
+
 def test_a_condensed_note_overlapping_a_range_is_in_it() -> None:
     kept = within(TREE[-2:], date(2026, 11, 2), date(2026, 11, 2))
 
