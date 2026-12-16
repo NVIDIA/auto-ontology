@@ -100,7 +100,17 @@ finish, and make sure no one reviews semantic FKs meanwhile, but leave the
 backend running, because the export below goes through it. An import or a
 review that lands after the check can add reviewed edges or pending
 repairs the check and the export never saw, so keep both stopped until
-the rollback is done. Then check:
+the rollback is done. Also turn semantic compilation off (Settings >
+Management > Semantic Compilation) and let any pass already running
+finish, noting whether it was on so you can restore that state later.
+Compilation normally never deletes an attribute a `reviewed` edge names,
+but the downgrade clears that method, so the protection is gone until
+the saved reviews are restored after a later upgrade, and while
+compilation is on the ingestion service compiles once at startup. Keep compilation off through the
+downgrade, the rollback, the whole time the older release runs, and that
+later upgrade, until the restore below has completed, and do not run a
+semantic reset or a manual compile in that window either: a reset deletes
+the attributes themselves, and the saved ids never come back. Then check:
 
 ```sql
 SELECT count(*) FROM column__semantic_fk WHERE method = 'reviewed';
@@ -112,27 +122,37 @@ to a file outside the cluster, running psql from your workstation (for
 example over `kubectl port-forward`) so the file lands there:
 
 ```sql
-\copy (SELECT column_id, attribute_id, reviewed_by, reviewed_at FROM column__semantic_fk WHERE method = 'reviewed') TO 'reviewed_semantic_fks.csv' CSV HEADER
+\copy (SELECT column_id, attribute_id, use_in_join_paths, reviewed_by, reviewed_at FROM column__semantic_fk WHERE method = 'reviewed') TO 'reviewed_semantic_fks.csv' CSV HEADER
 ```
 
 The export alone does not retain every review: it carries a semantic FK
 only when the target attribute is linked to a term in the exported scope,
 and a reviewed edge can target an attribute with an owning column but no
-term link. The edge row itself survives the downgrade with its method
-cleared, so straight after a later upgrade, before reopening curation,
-restore each saved review (writing any empty saved field as `NULL`):
+term link. Straight after a later upgrade, before reopening curation and
+with semantic compilation still off, restore each saved review (writing
+any empty saved field as `NULL`):
 
 ```sql
-UPDATE column__semantic_fk
-SET method = 'reviewed', reviewed_by = '<saved>', reviewed_at = '<saved>'
-WHERE column_id = '<saved>' AND attribute_id = '<saved>';
+INSERT INTO column__semantic_fk
+  (column_id, attribute_id, use_in_join_paths, method, reviewed_by, reviewed_at)
+VALUES ('<saved>', '<saved>', '<saved>', 'reviewed', '<saved>', '<saved>')
+ON CONFLICT (column_id, attribute_id) DO UPDATE
+SET use_in_join_paths = EXCLUDED.use_in_join_paths,
+    method = 'reviewed',
+    reviewed_by = EXCLUDED.reviewed_by,
+    reviewed_at = EXCLUDED.reviewed_at;
 ```
 
-Check that each update reports one row. An edge the older release deleted,
-for example through a semantic reset or a re-ingest that dropped its
-column or attribute, cannot be restored this way; re-confirm it in
-curation if the link still holds, which records a new reviewer and time
-rather than the saved ones, or restore from the pre-downgrade backup.
+Check that each statement reports one row; the saved
+`use_in_join_paths` is never empty, and its saved `t`/`f` form is valid
+quoted as shown. The insert form also restores an edge the older release
+deleted while leaving both ends, for example through a replacing import;
+there is no curation or API path that re-adds a deleted reviewed edge
+yet, so do not rely on re-confirming it there. If the column or attribute
+itself is gone, as a semantic reset or a re-ingest that dropped it would
+leave things, the insert fails on its foreign key and only the
+pre-downgrade backup holds that review. Once every saved review is
+restored, turn semantic compilation back on if it was on before; turning it on starts a pass.
 Note the pending attribute ids too: their repair intent does not survive
 the downgrade, and a later upgrade plus repeat import does not rediscover
 it, so those attributes need a manual re-embed. If both are zero,
