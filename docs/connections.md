@@ -474,7 +474,11 @@ skipped, and CI does not install the extra.
   such as `D\x00B\x00`), which breaks catalog and schema discovery. This is a DSN
   choice, not something the connector can correct.
 - **Statement timeouts** use `SQL_ATTR_QUERY_TIMEOUT` in whole seconds, rounded up,
-  and depend on the driver honouring it.
+  and depend on the driver honouring it. A driver that refuses the attribute (the
+  OpenLink UDA PostgreSQL agent answers `IM001`) has the statement cancelled with
+  `SQLCancel` when the time is up instead, which stops it only where the driver honours
+  the cancel: that agent does while results are fetched, but lets a statement that is
+  still executing (`pg_sleep(20)` with a 5 s limit) run to the end.
 - **Decimals are read as text.** pyodbc 5.4 reads DECIMAL and NUMERIC into a
   `SQL_NUMERIC_STRUCT`, and 5.5 keeps that as its default (`decimal_mode = 'binary'`). The Virtuoso ODBC
   driver 08.03.3321 fills that struct with its own internal numeric format, so every
@@ -492,7 +496,9 @@ skipped, and CI does not install the extra.
 - **No query history.** ODBC has no such call, so `get_queries()` is always empty.
 - **View text needs `information_schema.views`.** Without one, views are ingested
   with no definition. Where the engine has several catalogs, the catalog-qualified
-  `information_schema` is read first.
+  `information_schema` is read first. The lookup is given 30 seconds; past that, views
+  are ingested without text (through the UDA PostgreSQL agent it ran for minutes). On
+  SQL Server the definitions are empty unless the login has `VIEW DEFINITION`.
 - **Foreign keys can depend on the current catalog.** Virtuoso's `SQLForeignKeys`
   finds nothing for a table outside the session's current catalog, so the connector
   sets `SQL_ATTR_CURRENT_CATALOG` when `catalog` differs from the driver's default.

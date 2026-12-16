@@ -112,7 +112,9 @@ same server but different catalogs get different names.
 ## 5. SQL dialect and the text-cast type
 
 `_dialect_for` maps the engine name onto a sqlglot dialect and defaults to `postgres`.
-Engines sqlglot has no dialect for are mapped onto the nearest one. Virtuoso is `tsql`
+Engines sqlglot has no dialect for are mapped onto the nearest one. SQL Server is matched
+both as `Microsoft SQL Server` and as `MS SQL Server`, the OpenLink UDA agent's name for it.
+Virtuoso is `tsql`
 (`TOP n`, no `LIMIT`). For the default dialect, and for names in `_APPROXIMATE_DIALECT_DBMS`
 (`virtuoso`), the connector does not assume the cast type is `TEXT`: `_varchar_type_name`
 asks the driver (`SQLGetTypeInfo`) for its own VARCHAR type name and uses that as
@@ -175,6 +177,9 @@ name on most drivers. It is correct and bounded, not fast.
 **Views.** ODBC has no call for view definitions. The connector selects from
 `information_schema.views`, catalog-qualified (`"CAT".information_schema.views`) where the
 engine has several catalogs. Without such a view, views are ingested with no definition.
+The lookup runs with `timeout_s=_VIEW_TEXT_TIMEOUT_S` (30 s): view text is optional, so a
+`StatementTimeout` leaves the views without text instead of holding up ingestion. Lost
+connections (SQLSTATE class 08, `HYT01`) are still raised.
 
 `unsampled_column_types` lists long-object types (`LONG VARCHAR`, `CLOB`, `BLOB`, …) that
 profiling must not read in full.
@@ -284,7 +289,13 @@ The recipe for building a pyodbc linked against iODBC is in `docs/connections.md
 - **Timeouts.** `execute(..., timeout_s=)` sets `Connection.timeout`, which pyodbc applies as
   `SQL_ATTR_QUERY_TIMEOUT`. It takes whole seconds, rounded up (`max(1, ceil(timeout_s))`),
   and the previous value is restored in a `finally`. A SQLSTATE in `_TIMEOUT_SQLSTATES`
-  becomes `StatementTimeout`. This depends on the driver honouring the attribute.
+  becomes `StatementTimeout`. This depends on the driver honouring the attribute. A driver
+  that refuses it is remembered (`_query_timeout_attr`) and its statements are cancelled
+  from a `threading.Timer` with `SQLCancel` (`_cancel`); whatever SQLSTATE the cancelled
+  call reports (`HY008`, or `HY010` from the UDA PostgreSQL agent), it becomes
+  `StatementTimeout`. The cancel works only where the driver honours it: the UDA
+  PostgreSQL agent stops a statement while its rows are fetched (which bounds the view
+  lookup) but not while it executes, so a long `pg_sleep` overruns and returns normally.
 - **Read-only is advisory.** `readonly=true` sets `SQL_ATTR_ACCESS_MODE`, which drivers may
   ignore. The class therefore leaves `supports_read_only = False` rather than promise an
   engine-enforced refusal of writes.
@@ -340,8 +351,8 @@ one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`), as described i
 - Verified on macOS (arm64) with unixODBC 2.3.14, iODBC 3.52.16 and pyodbc 5.5.0: the live
   tests against OpenLink Virtuoso 8.3 on both managers, with identical results across 38
   catalogs, and connection, catalog and qualified-name checks against SQLite (OpenLink
-  SQLite driver), Informix 11 and Oracle 18 (OpenLink UDA Multi-Tier) on iODBC. Other
-  drivers are untested.
+  SQLite driver) and, through OpenLink UDA Multi-Tier, Informix 11, Oracle 18, SQL Server
+  2017, PostgreSQL 12 and MySQL 8.0 on iODBC. Other drivers are untested.
 - The full ingestion into Postgres, with embeddings, was never run with this connector. The
   connector-level extraction (`extract_tabular_db_data`) was.
 - A System DSN lost the Virtuoso Unicode driver's `WideAsUTF16` option in the tests made;

@@ -112,6 +112,8 @@ _DEFAULT_DIALECT = "postgres"
 # onto the nearest one, the way HeavyDBDatabase reports "postgres".
 _DBMS_DIALECTS: tuple[tuple[str, str], ...] = (
     ("microsoft sql server", "tsql"),
+    # How the OpenLink UDA SQL Server agent names it (SQL_DBMS_NAME).
+    ("ms sql server", "tsql"),
     ("adaptive server", "tsql"),
     ("azure synapse", "tsql"),
     ("postgres", "postgres"),
@@ -186,6 +188,10 @@ _SQL_CATALOG_USAGE = 92
 _SQL_CATALOG_LOCATION = 114
 # How long one SQLTables listing is reused; see ODBCDatabase._tables_listing.
 _TABLES_LISTING_TTL_S = 60.0
+# The longest the optional view-text lookup may run; past it, views have no
+# text. On some engines information_schema.views is very slow (minutes, through
+# the UDA PostgreSQL agent), and it must not hold up ingestion.
+_VIEW_TEXT_TIMEOUT_S = 30.0
 _SQL_CL_END = 2  # the catalog follows the name, as in Oracle's table@dblink
 
 # ODBC's standard connection attribute for the session's current catalog.
@@ -722,6 +728,9 @@ class ODBCDatabase(SQLDatabase):
     def _setup(self, settings: dict[str, Any], schemas: list[str] | None) -> None:
         """Read what the driver reports and fix this connection's scope."""
         self._set_decimal_mode(settings["decimal_mode"])
+        # Whether the driver takes SQL_ATTR_QUERY_TIMEOUT; found out on the
+        # first timed statement (see execute).
+        self._query_timeout_attr = True
         self._dbms_name = str(self._getinfo(_SQL_DBMS_NAME) or "")
         self._dbms_version = str(self._getinfo(_SQL_DBMS_VER) or "")
         # None: the lookup failed, so the standard double quote. A blank is the
@@ -1070,20 +1079,40 @@ class ODBCDatabase(SQLDatabase):
         timeout_s:
             Stop the statement after this many seconds and raise
             :class:`StatementTimeout`. Applied as ``SQL_ATTR_QUERY_TIMEOUT``,
-            whole seconds, rounded up.
+            whole seconds, rounded up. A driver that refuses that attribute
+            (the OpenLink UDA PostgreSQL agent answers ``IM001``) gets the
+            statement cancelled (``SQLCancel``) from a timer instead.
         """
         logger.debug("ODBC executing (→ DataFrame): %s", sql[:200])
         with self._lock:
             started = time.monotonic()
             previous = self.conn.timeout
             cursor = None
+            attr_set = False
+            timer: threading.Timer | None = None
+            cancelled = threading.Event()
             try:
                 # Inside the try: pyodbc applies the timeout when it creates
                 # the cursor, and a driver that rejects it makes cursor()
                 # raise; the finally must still restore the previous value.
-                if timeout_s is not None:
-                    self.conn.timeout = max(1, math.ceil(timeout_s))
+                if timeout_s is not None and self._query_timeout_attr:
+                    try:
+                        self.conn.timeout = max(1, math.ceil(timeout_s))
+                        attr_set = True
+                    except self._pyodbc.Error as exc:
+                        self._query_timeout_attr = False
+                        logger.debug(
+                            "ODBC driver refused SQL_ATTR_QUERY_TIMEOUT (%s); "
+                            "timing statements out with SQLCancel instead",
+                            _sqlstate(exc),
+                        )
                 cursor = self.conn.cursor()
+                if timeout_s is not None and not attr_set:
+                    timer = threading.Timer(
+                        timeout_s, self._cancel, args=(cursor, cancelled)
+                    )
+                    timer.daemon = True
+                    timer.start()
                 if parameters:
                     cursor.execute(sql, parameters)
                 else:
@@ -1093,18 +1122,33 @@ class ODBCDatabase(SQLDatabase):
                 return _frame(cursor.description, cursor.fetchall())
             except self._pyodbc.Error as exc:
                 self._end_failed_transaction()
-                if timeout_s is not None and _sqlstate(exc) in _TIMEOUT_SQLSTATES:
+                # A cancelled statement fails with whatever the driver reports
+                # for it (HY008, or HY010 from the UDA agent), so the timer's
+                # own record decides, not only the SQLSTATE.
+                if timeout_s is not None and (
+                    cancelled.is_set() or _sqlstate(exc) in _TIMEOUT_SQLSTATES
+                ):
                     raise StatementTimeout.since(timeout_s, started) from exc
                 raise
             finally:
+                if timer is not None:
+                    timer.cancel()
                 # Restored first: if close() raised, later statements on this
                 # shared connection would otherwise inherit the short limit.
                 try:
-                    if timeout_s is not None:
+                    if attr_set:
                         self.conn.timeout = previous
                 finally:
                     if cursor is not None:
                         cursor.close()
+
+    def _cancel(self, cursor: Any, cancelled: threading.Event) -> None:
+        """The timer's end of a statement timeout: ``SQLCancel`` on *cursor*."""
+        cancelled.set()
+        try:
+            cursor.cancel()
+        except self._pyodbc.Error as exc:  # finished meanwhile, or no SQLCancel
+            logger.debug("ODBC SQLCancel failed (%s)", _sqlstate(exc))
 
     # ------------------------------------------------------------------
     # Schema introspection, through the ODBC catalog functions
@@ -1439,7 +1483,15 @@ class ODBCDatabase(SQLDatabase):
         )
         for query in queries:
             try:
-                found = self.execute(query)
+                found = self.execute(query, timeout_s=_VIEW_TEXT_TIMEOUT_S)
+            except StatementTimeout:
+                # View text is optional, and a slower form will not be faster:
+                # the views are kept, without text.
+                logger.info(
+                    "ODBC view text lookup took over %ss; views have no text",
+                    _VIEW_TEXT_TIMEOUT_S,
+                )
+                break
             except self._pyodbc.Error as exc:
                 # A lost connection or a timeout is not "no view text here".
                 if _is_connection_failure(exc):

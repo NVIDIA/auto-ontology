@@ -340,6 +340,7 @@ def test_registered_and_class_level_dialect_is_known_to_sqlglot() -> None:
     ("dbms", "dialect"),
     [
         ("Microsoft SQL Server", "tsql"),
+        ("MS SQL Server ", "tsql"),  # the OpenLink UDA agent's name, padded
         ("PostgreSQL", "postgres"),
         ("OpenLink Virtuoso", "tsql"),  # TOP n, not LIMIT
         ("Some Unknown DBMS", "postgres"),
@@ -1273,7 +1274,7 @@ def test_view_text_falls_back_and_logs_when_the_qualified_form_fails(
     assert "42S02" in caplog.text
 
 
-@pytest.mark.parametrize("state", ["08S01", "08003", "HYT00", "S1T00"])
+@pytest.mark.parametrize("state", ["08S01", "08003", "HYT01"])
 def test_a_lost_connection_during_view_text_is_raised(
     fake: SimpleNamespace, monkeypatch: MonkeyPatch, state: str
 ) -> None:
@@ -2003,3 +2004,103 @@ def test_a_table_listed_with_and_without_a_like_named_schema_is_refused(
     assert db.get_schemas() == ["Demo"]  # the schema picker still works
     # The allowlist resolves it by skipping both: they share the shown schema.
     assert list(ODBCDatabase(URL, schemas=["Other"]).get_tables().table_name) == []
+
+
+# ----------------------------------------------------------------------
+# Drivers without SQL_ATTR_QUERY_TIMEOUT; the bounded view-text lookup
+# ----------------------------------------------------------------------
+
+
+def _without_query_timeout(monkeypatch: MonkeyPatch) -> list[int]:
+    """Make FakeConnection refuse SQL_ATTR_QUERY_TIMEOUT, as the UDA agent does."""
+    attempts: list[int] = []
+
+    def refuse(self: FakeConnection, value: int) -> None:
+        attempts.append(value)
+        raise FakeError("IM001", "Driver does not support this function")
+
+    monkeypatch.setattr(
+        FakeConnection, "timeout", property(lambda self: 0, refuse), raising=False
+    )
+    return attempts
+
+
+def test_a_driver_without_query_timeouts_is_timed_out_with_sqlcancel(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    import threading as _threading
+
+    attempts = _without_query_timeout(monkeypatch)
+    cancelled = _threading.Event()
+
+    def slow(self: FakeCursor, sql: str, *params: Any) -> FakeCursor:
+        if not cancelled.wait(5):  # a statement that runs until cancelled
+            raise AssertionError("never cancelled")
+        raise FakeError("HY010", "Function sequence error")  # what the agent says
+
+    monkeypatch.setattr(FakeCursor, "execute", slow)
+    monkeypatch.setattr(
+        FakeCursor, "cancel", lambda self: cancelled.set(), raising=False
+    )
+    db = ODBCDatabase(URL)
+    with pytest.raises(StatementTimeout):
+        db.execute("SELECT slow", timeout_s=0.2)
+    cancelled.clear()
+    with pytest.raises(StatementTimeout):
+        db.execute("SELECT slow", timeout_s=0.2)
+    assert attempts == [1]  # the attribute is tried once, then not again
+
+
+def test_a_quick_statement_is_not_cancelled_by_the_fallback_timer(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    _without_query_timeout(monkeypatch)
+    calls: list[str] = []
+    monkeypatch.setattr(
+        FakeCursor, "cancel", lambda self: calls.append("cancel"), raising=False
+    )
+    fake.conn.responses["SELECT 1"] = (["x"], [(1,)])
+    db = ODBCDatabase(URL)
+    assert db.execute("SELECT 1", timeout_s=0.2).iloc[0, 0] == 1
+    import time as _time
+
+    _time.sleep(0.4)  # past the limit: the timer was stopped, nothing cancelled
+    assert calls == []
+
+
+def test_view_text_that_takes_too_long_leaves_views_without_text(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL)
+    limits: list[Any] = []
+
+    def slow(sql: str, parameters: Any = None, *, timeout_s: Any = None) -> Any:
+        limits.append(timeout_s)
+        raise StatementTimeout.since(timeout_s, 0.0)
+
+    monkeypatch.setattr(db, "execute", slow)
+    views = db.get_views()
+    assert list(views.table_name) == ["OrderView"]
+    assert views.view_definition.isna().all()
+    assert limits == [30.0]  # bounded, and the next form is not tried
+
+
+@pytest.mark.parametrize("state", ["HYT00", "S1T00"])
+def test_a_view_text_query_timeout_leaves_views_without_text(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, state: str
+) -> None:
+    # A query timeout here is the connector's own bound on an optional lookup.
+    _populate(fake.conn)
+    db = ODBCDatabase(URL)
+    original = FakeCursor.execute
+
+    def timed_out(self: FakeCursor, sql: str, *params: Any) -> FakeCursor:
+        if "information_schema.views" in sql:
+            raise FakeError(state, "query timeout expired")
+        return original(self, sql, *params)
+
+    monkeypatch.setattr(FakeCursor, "execute", timed_out)
+    views = db.get_views()
+    assert list(views.table_name) == ["OrderView"]
+    assert views.view_definition.isna().all()
