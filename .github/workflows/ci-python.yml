@@ -154,6 +154,16 @@ jobs:
       - name: Migrate the Auto Ontology schema
         run: uv run --no-sync alembic upgrade head
 
+      # The newest migration must really downgrade and re-upgrade, not
+      # carry a stub downgrade that only fails an operator mid-rollback.
+      # `-x acknowledge_data_loss=1` is for revisions whose downgrade
+      # refuses silent data loss; this database is still empty here.
+      - name: Round-trip the newest migration
+        run: |
+          uv run --no-sync alembic -x acknowledge_data_loss=1 downgrade -1
+          uv run --no-sync alembic upgrade head
+          uv run --no-sync alembic check
+
       - name: Seed the deterministic graph fixture
         env:
           CONNECTION_STRINGS: >-
