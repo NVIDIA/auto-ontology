@@ -2392,7 +2392,7 @@
                 }
               }
             },
-            "description": "The conversation exists and replace was not set, it is still being ingested, built or deleted, or it was replaced, deleted or reset while this upload ingested; ``code`` says which"
+            "description": "The conversation exists and replace was not set, it is another user's, it is still being ingested, built or deleted, or it was replaced, deleted or reset while this upload ingested; ``code`` says which"
           },
           "413": {
             "description": "The file is larger than the upload limit"
@@ -9122,7 +9122,7 @@
                 "type": "null"
               }
             ],
-            "description": "The transcript's id in its scope. Defaults to the file's name.",
+            "description": "The transcript's id in its scope. Defaults to the file's name, suffixed past any other user's transcript of that name.",
             "title": "Conversation Id"
           },
           "database_name": {
@@ -10114,10 +10114,10 @@
       },
       "ConversationUploadConflict": {
         "additionalProperties": true,
-        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested.",
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested. ``owned`` means the requested\n``conversation_id`` is another user's transcript, which no one else may\nreplace; another id gets past it.",
         "properties": {
           "code": {
-            "enum": ["exists", "in_progress", "lost"],
+            "enum": ["exists", "in_progress", "lost", "owned"],
             "title": "Code",
             "type": "string"
           },
