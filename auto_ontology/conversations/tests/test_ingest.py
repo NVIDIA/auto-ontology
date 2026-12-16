@@ -94,6 +94,19 @@ def test_an_edited_transcript_loses_its_notes(upserts: list) -> None:
     delete.assert_called_once_with("db-1", "42")
 
 
+def test_turns_only_appended_keep_the_notes(upserts: list) -> None:
+    with (
+        patch(
+            "auto_ontology.conversations.ingest._stored_turns",
+            return_value=_stored(_conversation(2)),
+        ),
+        patch("auto_ontology.conversations.ingest._delete_notes") as delete,
+    ):
+        ingest_conversation(_conversation(4), database_name="slack")
+
+    delete.assert_not_called()
+
+
 def test_the_same_transcript_again_keeps_its_notes(upserts: list) -> None:
     same = _conversation(2)
     with (

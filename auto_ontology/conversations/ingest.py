@@ -128,8 +128,10 @@ def ingest_conversation(
             keep=[turn.index for turn in conversation.turns],
         )
         # The notes cite turns by index and quote what they said, so notes on
-        # a transcript that changed would describe turns it no longer has.
-        if before and before != _as_stored(rows):
+        # a transcript whose stored turns changed would describe turns it no
+        # longer has. Turns only appended leave every note true.
+        after = _as_stored(rows)
+        if any(after.get(index) != turn for index, turn in before.items()):
             _delete_notes(database_id, conversation.conversation_id)
 
     # After the commit: a rolled-back write still has these turns, and their
