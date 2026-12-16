@@ -64,7 +64,7 @@ export const ExplorationMiniMap = ({
 		};
 	});
 	return (
-		<div className="group relative min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default">
+		<div className="group relative min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default transition-shadow hover:shadow-menu">
 			<div className="flex h-9 items-center justify-between gap-2 border-b border-divider py-0.5 pr-[7px] pl-3 transition-colors group-hover:bg-action-light-hover dark:group-hover:bg-action-selected">
 				<h2 className="text-sm font-semibold text-secondary transition-colors group-hover:text-action-fill dark:group-hover:text-action-fill-hover">
 					View in Exploration
