@@ -506,10 +506,13 @@ def _is_scoped_column_method(
         declared = _declared_column_aliases(node, src)
         if declared is not None:
             return column_name.lower() in declared
+        output_expr = src.expression
+        if isinstance(output_expr, exp.Lateral) and isinstance(
+            output_expr.this, (exp.Subquery, exp.Query)
+        ):
+            output_expr = output_expr.this
         named = {
-            name.lower()
-            for name in src.expression.named_selects
-            if name and name != "*"
+            name.lower() for name in output_expr.named_selects if name and name != "*"
         }
         if column_name.lower() in named:
             return True
@@ -519,7 +522,7 @@ def _is_scoped_column_method(
                 isinstance(select_expr, exp.Column)
                 and isinstance(select_expr.this, exp.Star)
             )
-            for select_expr in getattr(src.expression, "selects", ())
+            for select_expr in getattr(output_expr, "selects", ())
         )
         return has_star and _is_sql_server_column_method(func_name)
     if isinstance(src, exp.Table):

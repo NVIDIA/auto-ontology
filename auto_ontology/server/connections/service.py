@@ -102,8 +102,9 @@ SECRET_FIELDS = frozenset(
 
 def _database_already_connected(database_name: str) -> bool:
     """True if a UI-managed connection already exists for this database."""
+    target = database_name.strip().lower()
     return any(
-        str(conn.get("database") or "").strip().lower() == database_name.lower()
+        str(conn.get("database") or "").strip().lower() == target
         for conn in list_connections()
     )
 
@@ -163,11 +164,15 @@ def _same_credential_destination(
         return False
 
 
+def _is_sql_server(connection: dict[str, Any]) -> bool:
+    return str(connection.get("type") or "").strip().lower() in _SQL_SERVER_TYPES
+
+
 def _ensure_sql_server_catalog_absent(
     connection: dict[str, Any], database_name: str
 ) -> None:
     """Refuse creating a SQL Server connection over an existing catalog row."""
-    if str(connection.get("type") or "").strip().lower() not in _SQL_SERVER_TYPES:
+    if not _is_sql_server(connection):
         return
     existing = find_database_name(database_name)
     if existing is not None:
@@ -180,8 +185,7 @@ def _ensure_sql_server_catalog_absent(
 def _validate_sql_server_endpoint(
     connection: dict[str, Any], stored: dict[str, Any]
 ) -> None:
-    connection_type = str(connection["type"]).lower()
-    if connection_type not in _SQL_SERVER_TYPES:
+    if not (_is_sql_server(connection) or _is_sql_server(stored)):
         return
     # Let missing or malformed destination fields surface their own ValueError
     # rather than masking them behind the endpoint-change message.
@@ -410,9 +414,12 @@ def create_connection(
     # truth for what gets ingested, so drop it.
     connection = {key: value for key, value in connection.items() if key != "schema"}
 
-    database_name = str(connection.get("database"))
+    database_name = str(connection.get("database") or "").strip()
     if not database_name:
         raise ValueError("Database name is required")
+    connection["database"] = database_name
+    if connection.get("type") is not None:
+        connection["type"] = str(connection["type"]).strip()
 
     # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
     # a pattern that can never be honoured.
@@ -484,7 +491,7 @@ def update_connection(
             require_all_credentials=True,
         )
         if (
-            connection_type.lower() in _SQL_SERVER_TYPES
+            _is_sql_server(connection)
             and "schemas" not in connection
             and "schemas" in stored
         ):
