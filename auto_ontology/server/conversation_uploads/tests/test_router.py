@@ -97,6 +97,23 @@ def test_a_viewer_cannot_upload(
     upload.assert_not_called()
 
 
+def test_an_upload_with_no_user_is_refused(
+    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The uploader owns the transcript, so an upload must say who that is."""
+    upload = MagicMock()
+    monkeypatch.setattr(service, "upload_conversation", upload)
+    monkeypatch.setattr(uploads_router, "enforce_edit", lambda *_: None)
+
+    response = client.post(
+        "/api/conversation-uploads",
+        files={"file": ("Launch Plan.json", b'{"chat": []}', "application/json")},
+    )
+
+    assert response.status_code == 401
+    upload.assert_not_called()
+
+
 def test_a_file_over_the_limit_is_refused_before_parsing(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -138,6 +155,7 @@ def test_service_outcomes_map_to_statuses(
         (service.ConversationExistsError("scope", "c1"), "exists"),
         (service.UploadInProgressError("scope", "c1"), "in_progress"),
         (service.UploadLostError("scope", "c1"), "lost"),
+        (service.ConversationOwnedError("scope", "c1"), "owned"),
     ],
 )
 def test_a_conflict_says_whether_replacing_would_get_past_it(

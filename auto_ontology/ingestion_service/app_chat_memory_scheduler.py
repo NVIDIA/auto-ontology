@@ -122,10 +122,14 @@ def sync_app_chat_memory(
         if chat.last_answer_at > now - idle:
             continue
         row = rows.get(_key(chat.database_name, chat.conversation_id))
+        # A row under anyone but the chat's user -- one written before chats
+        # had owners -- is recalled for no one, so it is written again however
+        # recent it is.
         if (
             row is not None
             and _holds_the_turns(row)
             and row["uploaded_at"] >= chat.last_answer_at
+            and row.get("uploaded_by") == chat.owner_id
         ):
             continue
         # Only a database the catalog still has: the memory is not a reason to
@@ -143,6 +147,7 @@ def sync_app_chat_memory(
                 transcript=chat.conversation_id,
                 label=_upload_name(chat.conversation_id),
                 origin=_APP,
+                owner=chat.owner_id,
             )
             remembered += 1
         except uploads_service.UploadInProgressError:

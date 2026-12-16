@@ -17,7 +17,8 @@ export const conversationUploadsApi = {
 	 * Uploads one conversation file and waits for its turns to be ingested; the
 	 * graph is built after this returns. A 409 means the scope already has the
 	 * conversation (`code` is `exists`, and `replace` gets past it), or it is
-	 * still being processed or changed meanwhile (`in_progress`, `lost`).
+	 * still being processed or changed meanwhile (`in_progress`, `lost`), or a
+	 * requested conversation id is another user's (`owned`).
 	 */
 	upload: ({ file, databaseName, replace = false }: ConversationUploadInput) => {
 		const formData = new FormData();

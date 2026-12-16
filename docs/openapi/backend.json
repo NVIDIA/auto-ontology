@@ -30,7 +30,7 @@
                 "type": "null"
               }
             ],
-            "description": "The transcript's id in its scope. Defaults to the file's name.",
+            "description": "The transcript's id in its scope. Defaults to the file's name, suffixed past any other user's transcript of that name.",
             "title": "Conversation Id"
           },
           "database_name": {
@@ -1105,13 +1105,14 @@
       },
       "ConversationUploadConflict": {
         "additionalProperties": true,
-        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested.",
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested. ``owned`` means the requested\n``conversation_id`` is another user's transcript, which no one else may\nreplace; another id gets past it.",
         "properties": {
           "code": {
             "enum": [
               "exists",
               "in_progress",
-              "lost"
+              "lost",
+              "owned"
             ],
             "title": "Code",
             "type": "string"
@@ -7472,7 +7473,7 @@
         ]
       },
       "post": {
-        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once every turn is written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.\nIts graph is then built in the background, through ``building`` to\n``ready``, or ``failed`` with the error.",
+        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once every turn is written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.\nIts graph is then built in the background, through ``building`` to\n``ready``, or ``failed`` with the error.\n\nThe uploader owns the transcript: chat recalls it for them alone, and only\nthey may replace it.",
         "operationId": "upload_conversation_api_conversation_uploads_post",
         "parameters": [
           {
@@ -7517,7 +7518,7 @@
                 }
               }
             },
-            "description": "The conversation exists and replace was not set, it is still being ingested, built or deleted, or it was replaced, deleted or reset while this upload ingested; ``code`` says which"
+            "description": "The conversation exists and replace was not set, it is another user's, it is still being ingested, built or deleted, or it was replaced, deleted or reset while this upload ingested; ``code`` says which"
           },
           "413": {
             "description": "The file is larger than the upload limit"

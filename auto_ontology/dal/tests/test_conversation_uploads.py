@@ -214,19 +214,50 @@ def test_a_replace_takes_over_the_row_and_describes_the_new_file(
     first = _start(scope, file_name="old.json", size_bytes=10)
     dal.fail_upload(first, error="embedding failed")
 
-    started = _started(
-        scope, file_name="new.json", size_bytes=99, uploaded_by="admin-2", replace=True
-    )
+    started = _started(scope, file_name="new.json", size_bytes=99, replace=True)
     second = started.upload
 
     assert started.replacing
     assert second["id"] == first["id"]
     assert second["file_name"] == "new.json"
     assert second["size_bytes"] == 99
-    assert second["uploaded_by"] == "admin-2"
+    assert second["uploaded_by"] == "admin-1"
     assert second["status"] == "ingesting"
     assert second["error"] is None
     assert second["uploaded_at"] > first["uploaded_at"]
+
+
+def test_another_users_transcript_is_refused_even_with_replace(scope: str) -> None:
+    """Taking the row over would hand the new uploader the owner's memory."""
+    first = _ingested(scope)
+
+    with pytest.raises(dal.UploadConflictError) as caught:
+        _started(scope, file_name="new.json", uploaded_by="admin-2", replace=True)
+
+    assert caught.value.owned_by_another
+    assert dal.get_upload(first["id"]) == first
+
+
+def test_a_transcript_with_no_owner_is_claimed_by_a_replace(scope: str) -> None:
+    first = dal.finish_ingest(_start(scope, uploaded_by=None), turns=1)
+    assert first is not None
+
+    started = _started(scope, uploaded_by="admin-2", replace=True)
+
+    assert started.upload["id"] == first["id"]
+    assert started.upload["uploaded_by"] == "admin-2"
+
+
+def test_transcript_owners_names_who_holds_each_id(scope: str) -> None:
+    _start(scope, "mine")
+    _start(scope, "nobodys", uploaded_by=None)
+
+    assert dal.transcript_owners(scope, ["mine", "nobodys", "free"]) == {
+        "mine": "admin-1",
+        "nobodys": None,
+    }
+    assert dal.transcript_owners(f"{scope}-other", ["mine"]) == {}
+    assert dal.transcript_owners(scope, []) == {}
 
 
 def test_a_new_transcript_is_not_a_replacement(scope: str) -> None:

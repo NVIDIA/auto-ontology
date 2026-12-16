@@ -144,12 +144,12 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		name: "Conversation Memory",
 		group: "Retrieval",
 		category: "Conversations - Retrieval",
-		description: "Lets the chat agent answer from conversation memory, including what other users said in remembered app chats.",
+		description: "Lets the chat agent answer from conversation memory: the asking user's own remembered app chats and the transcripts they uploaded, never another user's.",
 	},
 	app_conversation_enabled: {
 		name: "Learn from App Chats",
 		group: "Retrieval",
 		category: "Conversations - population",
-		description: "Turns app chats into conversation memory for their database once a chat has had no new answers for 30 minutes. Memory is shared across users: one user's questions, answers and SQL can be recalled for anyone who searches that database. Deleting a chat removes its memory.",
+		description: "Turns app chats into conversation memory for their database once a chat has had no new answers for 30 minutes. Each chat is recalled only for the user who had it: one user's questions, answers and SQL are never shown to another. Deleting a chat removes its memory.",
 	},
 };

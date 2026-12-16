@@ -72,7 +72,8 @@
     "in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "list_uploads": "() -> 'list[dict[str, Any]]'",
     "request_rebuild": "(upload_id: 'str') -> 'dict[str, Any] | None'",
-    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool', origin: 'str' = 'upload') -> 'StartedUpload'"
+    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool', origin: 'str' = 'upload') -> 'StartedUpload'",
+    "transcript_owners": "(database_name: 'str', conversation_ids: 'Sequence[str]') -> 'dict[str, str | None]'"
   },
   "custom_analyses": {
     "CustomAnalysisNameConflict": "class(Exception)",

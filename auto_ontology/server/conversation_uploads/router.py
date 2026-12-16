@@ -41,6 +41,7 @@ _CONFLICT_CODES: dict[type[Exception], str] = {
     service.ConversationExistsError: "exists",
     service.UploadInProgressError: "in_progress",
     service.UploadLostError: "lost",
+    service.ConversationOwnedError: "owned",
 }
 
 
@@ -65,9 +66,10 @@ def _conflict_code(exc: Exception) -> str:
         409: {
             "model": ConversationUploadConflict,
             "description": (
-                "The conversation exists and replace was not set, it is still "
-                "being ingested, built or deleted, or it was replaced, deleted or "
-                "reset while this upload ingested; ``code`` says which"
+                "The conversation exists and replace was not set, it is another "
+                "user's, it is still being ingested, built or deleted, or it was "
+                "replaced, deleted or reset while this upload ingested; ``code`` "
+                "says which"
             ),
         },
         413: {"description": "The file is larger than the upload limit"},
@@ -92,7 +94,10 @@ def upload_conversation(
     ),
     conversation_id: str | None = Form(
         default=None,
-        description="The transcript's id in its scope. Defaults to the file's name.",
+        description=(
+            "The transcript's id in its scope. Defaults to the file's name, "
+            "suffixed past any other user's transcript of that name."
+        ),
     ),
     replace: bool = Query(
         default=False,
@@ -107,6 +112,9 @@ def upload_conversation(
     upload in status ``ingested``; turn search answers from it from then on.
     Its graph is then built in the background, through ``building`` to
     ``ready``, or ``failed`` with the error.
+
+    The uploader owns the transcript: chat recalls it for them alone, and only
+    they may replace it.
     """
     enforce_edit(request, _MANAGE)
     raw = file.file.read(service.MAX_UPLOAD_BYTES + 1)
@@ -122,12 +130,13 @@ def upload_conversation(
             database_name=database_name,
             conversation_id=conversation_id,
             replace=replace,
-            uploaded_by=resolve_internal_user(request, required=False),
+            uploaded_by=resolve_internal_user(request, required=True),
         )
     except service.InvalidUploadError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (
         service.ConversationExistsError,
+        service.ConversationOwnedError,
         service.UploadInProgressError,
         service.UploadLostError,
     ) as exc:

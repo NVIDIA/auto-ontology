@@ -222,8 +222,10 @@ class _Store:
         exists: bool = False,
         in_progress: bool = False,
         discard_fails: bool = False,
+        owners: dict[str, str | None] | None = None,
     ) -> None:
         self.exists = exists
+        self.owners = owners or {}
         self.in_progress = in_progress
         self.discard_fails = discard_fails
         self.calls: list[tuple[str, Any]] = []
@@ -232,6 +234,7 @@ class _Store:
         dal = service.uploads_dal
         monkeypatch.setattr(dal, "find_database_name", lambda _name: None)
         monkeypatch.setattr(dal, "start_upload", self.start)
+        monkeypatch.setattr(dal, "transcript_owners", self.owners_of)
         monkeypatch.setattr(dal, "finish_ingest", self.finish)
         monkeypatch.setattr(dal, "fail_upload", self.fail)
         monkeypatch.setattr(dal, "delete_conversation_graph", self.drop_graph)
@@ -247,6 +250,13 @@ class _Store:
         self, *, replace: bool, **values: Any
     ) -> service.uploads_dal.StartedUpload:
         scope, transcript = values["database_name"], values["conversation_id"]
+        if self.owners.get(transcript, values["uploaded_by"]) not in (
+            None,
+            values["uploaded_by"],
+        ):
+            raise service.UploadConflictError(
+                scope, transcript, in_progress=False, owned_by_another=True
+            )
         if self.in_progress:
             raise service.UploadConflictError(scope, transcript, in_progress=True)
         if self.exists and not replace:
@@ -256,6 +266,11 @@ class _Store:
             upload={"id": "u1", "status": "ingesting", **values},
             replacing=self.exists,
         )
+
+    def owners_of(
+        self, database_name: str, conversation_ids: list[str]
+    ) -> dict[str, str | None]:
+        return {i: self.owners[i] for i in conversation_ids if i in self.owners}
 
     def finish(self, upload: dict[str, Any], *, turns: int) -> dict[str, Any]:
         self.calls.append(("finish", turns))
@@ -324,6 +339,44 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
     assert scope == "launch_plan"
     assert conversation.conversation_id == "launch_plan"
     assert len(conversation.turns) == 2
+
+
+@pytest.mark.parametrize(
+    ("owners", "expected"),
+    [
+        ({"launch_plan": "admin-2"}, "launch_plan_2"),
+        ({"launch_plan": "admin-2", "launch_plan_2": "admin-3"}, "launch_plan_3"),
+        ({"launch_plan": "admin-2", "launch_plan_2": "admin-1"}, "launch_plan_2"),
+        ({"launch_plan": "admin-1"}, "launch_plan"),
+        ({"launch_plan": None}, "launch_plan"),
+    ],
+)
+def test_a_file_named_like_another_users_transcript_gets_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+    owners: dict[str, str | None],
+    expected: str,
+) -> None:
+    """Two users' ``launch_plan.json`` are two transcripts, and each user's next
+    upload of the file lands on their own again."""
+    store = _Store(owners=owners)
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda c, **_: len(c.turns))
+
+    _upload()
+
+    assert store.calls[0][1]["conversation_id"] == expected
+
+
+def test_a_requested_id_another_user_owns_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store(owners={"plan": "admin-2"})
+    store.install(monkeypatch)
+
+    with pytest.raises(service.ConversationOwnedError):
+        _upload(conversation_id="plan", replace=True)
+
+    assert store.calls == []
 
 
 def test_an_unreadable_file_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -654,7 +707,12 @@ def test_an_app_chat_is_remembered_over_its_last_copy(
     ]
 
     row = service.remember_conversation(
-        turns, scope="sales", transcript="app:c1", label="Orders", origin="app"
+        turns,
+        scope="sales",
+        transcript="app:c1",
+        label="Orders",
+        origin="app",
+        owner="user-7",
     )
 
     assert row["status"] == "ingested"
@@ -662,7 +720,7 @@ def test_an_app_chat_is_remembered_over_its_last_copy(
     assert (start["file_name"], start["origin"], start["uploaded_by"]) == (
         "Orders",
         "app",
-        None,
+        "user-7",
     )
     assert "trigger_build" not in store.names()
     assert shared == ["sales", "/sales"]

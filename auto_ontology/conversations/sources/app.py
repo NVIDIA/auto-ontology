@@ -21,9 +21,9 @@ all three without inspecting their text. A question whose run failed has no
 answer to remember, and recalling the error would present a failure as
 something the conversation established.
 
-Turns carry no user identity. The memory of a database is pooled across
-everyone who asks it questions, and what is recalled is what was said, not who
-said it.
+**A chat is its user's memory.** Each one is remembered under the user who
+had it (:attr:`AnsweredChat.owner_id`), and recalled into that user's chats
+alone: another user asking the same database never sees it.
 """
 
 from __future__ import annotations
@@ -145,6 +145,7 @@ class AnsweredChat:
     conversation_id: str
     database_name: str
     last_answer_at: datetime
+    owner_id: str
 
 
 def list_answered_chats() -> list[AnsweredChat]:
@@ -158,10 +159,11 @@ def list_answered_chats() -> list[AnsweredChat]:
     rows = _read(
         f"""
         SELECT m.conversation_id, MIN(m.target_db) AS target_db,
-               MAX(m.created_at) AS last_answer_at
+               MAX(m.created_at) AS last_answer_at, c.user_id
         FROM {FRONTEND_SCHEMA}.messages m
+        JOIN {FRONTEND_SCHEMA}.conversations c ON c.id = m.conversation_id
         WHERE m.role = 'assistant' AND m.target_db IS NOT NULL
-        GROUP BY m.conversation_id, LOWER(m.target_db)
+        GROUP BY m.conversation_id, LOWER(m.target_db), c.user_id
         """,
         (),
     )
@@ -171,6 +173,7 @@ def list_answered_chats() -> list[AnsweredChat]:
                 conversation_id=f"{APP_PREFIX}{row['conversation_id']}",
                 database_name=str(row["target_db"]),
                 last_answer_at=row["last_answer_at"],
+                owner_id=str(row["user_id"]),
             )
             for row in rows
         ),

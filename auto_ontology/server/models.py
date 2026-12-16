@@ -592,11 +592,13 @@ class ConversationUploadConflict(ApiModel):
     ``code`` is for a caller deciding what to offer: only ``exists`` is one that
     uploading again with ``replace=true`` gets past. ``in_progress`` passes once
     the ingest, build or delete ends, and ``lost`` means the upload was replaced,
-    deleted or reset while it ingested.
+    deleted or reset while it ingested. ``owned`` means the requested
+    ``conversation_id`` is another user's transcript, which no one else may
+    replace; another id gets past it.
     """
 
     detail: str
-    code: Literal["exists", "in_progress", "lost"]
+    code: Literal["exists", "in_progress", "lost", "owned"]
 
 
 # ---------------------------------------------------------------------------

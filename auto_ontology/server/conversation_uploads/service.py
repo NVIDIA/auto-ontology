@@ -22,6 +22,11 @@ what chat searches them from. A name that matches an existing database,
 ignoring case, attaches to it; anything else becomes a new scope named by the
 same rule a conversation id is. With no name given, the file's name is used.
 
+**The owner** is the user who uploaded the transcript, or who had the app
+chat. Chat recalls a transcript for its owner alone, whatever scope it is in,
+and only the owner may replace it; admins list and delete every upload but
+never read one back.
+
 **The graph** is built after the upload returns, by the ingestion service: an
 ``ingested`` upload is waiting for it, and the service is nudged to start.
 """
@@ -57,6 +62,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "MAX_UPLOAD_BYTES",
     "ConversationExistsError",
+    "ConversationOwnedError",
     "IngestFailedError",
     "InvalidUploadError",
     "NotBuildableError",
@@ -80,6 +86,9 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 #: in places; keeping to that avoids two long names colliding after the cut.
 _MAX_NAME_CHARS = 63
 
+#: How far :func:`_own_transcript` counts past a name other users hold.
+_MAX_NAME_SUFFIX = 50
+
 _NOT_A_NAME_CHAR = re.compile(r"[^a-z0-9]+")
 
 #: Stored with a failed upload. An embedding endpoint can answer with a whole
@@ -100,6 +109,18 @@ class ConversationExistsError(Exception):
         super().__init__(
             f"Conversation {conversation_id!r} already exists in {database_name!r}. "
             "Upload again with replace=true to replace it."
+        )
+
+
+class ConversationOwnedError(Exception):
+    """The transcript is another user's, so this one cannot replace it."""
+
+    def __init__(self, database_name: str, conversation_id: str) -> None:
+        self.database_name = database_name
+        self.conversation_id = conversation_id
+        super().__init__(
+            f"Conversation {conversation_id!r} in {database_name!r} belongs to "
+            "another user. Upload it under a different conversation_id."
         )
 
 
@@ -142,6 +163,8 @@ class VectorCleanupError(Exception):
 
 
 def _conflict(exc: UploadConflictError) -> Exception:
+    if exc.owned_by_another:
+        return ConversationOwnedError(exc.database_name, exc.conversation_id)
     if exc.in_progress:
         return UploadInProgressError(exc.database_name, exc.conversation_id)
     return ConversationExistsError(exc.database_name, exc.conversation_id)
@@ -255,6 +278,26 @@ def resolve_conversation_id(requested: str | None, file_name: str) -> str:
     return name
 
 
+def _own_transcript(scope: str, name: str, owner: str) -> str:
+    """*name*, or ``name_2``, ``name_3``... -- the first another user does not own.
+
+    Two users' files of one name become two transcripts, and each user's next
+    upload of that name lands on their own again, so replacing still works.
+    """
+    candidates = [name] + [
+        f"{name[: _MAX_NAME_CHARS - len(suffix)].rstrip('_')}{suffix}"
+        for suffix in (f"_{n}" for n in range(2, _MAX_NAME_SUFFIX + 1))
+    ]
+    owners = uploads_dal.transcript_owners(scope, candidates)
+    for candidate in candidates:
+        if owners.get(candidate, owner) in (None, owner):
+            return candidate
+    raise InvalidUploadError(
+        f"Too many other users' transcripts are named {name!r} in {scope!r}; "
+        "give a conversation_id."
+    )
+
+
 def upload_conversation(
     *,
     raw: bytes,
@@ -262,9 +305,15 @@ def upload_conversation(
     database_name: str | None,
     conversation_id: str | None,
     replace: bool,
-    uploaded_by: str | None,
+    uploaded_by: str,
 ) -> dict[str, Any]:
     """Parse, record, and ingest one transcript. Returns the upload row.
+
+    *uploaded_by* owns the transcript: it is recalled into their chats alone,
+    and only they may replace it. An id taken from the file's name moves past
+    other users' transcripts of that name (:func:`_own_transcript`); one asked
+    for by name is refused with :class:`ConversationOwnedError` instead, since
+    the caller chose it.
 
     Everything that can be refused is refused before anything is written, so a
     rejected file leaves no row and no scope behind. A failed ingest is undone
@@ -282,6 +331,8 @@ def upload_conversation(
     turns = parse_transcript(raw)
     scope = resolve_scope(database_name, file_name)
     transcript = resolve_conversation_id(conversation_id, file_name)
+    if not (conversation_id or "").strip():
+        transcript = _own_transcript(scope, transcript, uploaded_by)
     with share_scope(scope):
         upload = _ingest(
             turns,
@@ -303,6 +354,7 @@ def remember_conversation(
     transcript: str,
     label: str,
     origin: str,
+    owner: str,
 ) -> dict[str, Any]:
     """Write a transcript the app produced itself, replacing the copy it had.
 
@@ -310,7 +362,8 @@ def remember_conversation(
     transcript again, and the graph is queued as an upload's is. Starting its
     build is the caller's, which may be remembering several at once. Refused
     as an upload would be while the transcript is being ingested, built or
-    deleted.
+    deleted. *owner* is the user who had the chat, the only one it is
+    recalled for.
     """
     with share_scope(scope):
         return _ingest(
@@ -319,7 +372,7 @@ def remember_conversation(
             transcript=transcript,
             file_name=label,
             size_bytes=sum(len(turn.question) + len(turn.answer) for turn in turns),
-            uploaded_by=None,
+            uploaded_by=owner,
             replace=True,
             origin=origin,
         )

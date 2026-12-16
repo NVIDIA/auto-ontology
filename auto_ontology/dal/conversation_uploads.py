@@ -36,7 +36,7 @@ lives only in memory.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -78,6 +78,7 @@ __all__ = [
     "list_uploads",
     "request_rebuild",
     "start_upload",
+    "transcript_owners",
 ]
 
 #: How long an ``ingesting`` row holds its transcript. Ingest runs inside the
@@ -140,21 +141,28 @@ class StartedUpload:
 
 
 class UploadConflictError(Exception):
-    """The transcript is taken: it exists unasked-for, or is being worked on."""
+    """The transcript is taken: it exists unasked-for, is busy, or is another user's."""
 
     def __init__(
-        self, database_name: str, conversation_id: str, *, in_progress: bool
+        self,
+        database_name: str,
+        conversation_id: str,
+        *,
+        in_progress: bool,
+        owned_by_another: bool = False,
     ) -> None:
         self.database_name = database_name
         self.conversation_id = conversation_id
         self.in_progress = in_progress
+        self.owned_by_another = owned_by_another
+        if owned_by_another:
+            state = "belongs to another user."
+        elif in_progress:
+            state = "is still being ingested, built or deleted."
+        else:
+            state = "already exists."
         super().__init__(
-            f"Conversation {conversation_id!r} in {database_name!r} "
-            + (
-                "is still being ingested, built or deleted."
-                if in_progress
-                else "already exists."
-            )
+            f"Conversation {conversation_id!r} in {database_name!r} {state}"
         )
 
 
@@ -237,6 +245,11 @@ def start_upload(
     the second waits there for the first to commit; it then finds the row and
     is refused, so exactly one of them ingests. A deliberate replace takes the
     row over, and the row then describes the file now being ingested.
+
+    *uploaded_by* owns the transcript, and only they may replace it: a
+    transcript another user owns is refused even with *replace*, since taking
+    the row over would hand them its memory. One with no owner is anyone's to
+    claim.
     """
     values = {
         "file_name": file_name,
@@ -297,6 +310,13 @@ def _reserve(
             return None
         upload_id = str(existing["id"])
         replacing = True
+        if existing["uploaded_by"] not in (None, values["uploaded_by"]):
+            raise UploadConflictError(
+                database_name,
+                conversation_id,
+                in_progress=False,
+                owned_by_another=True,
+            )
         if in_progress(existing):
             raise UploadConflictError(database_name, conversation_id, in_progress=True)
         store().query_write(
@@ -310,6 +330,33 @@ def _reserve(
     if row is None:
         raise RuntimeError(f"upload {upload_id} was written and cannot be read back")
     return StartedUpload(upload=row, replacing=replacing)
+
+
+def transcript_owners(
+    database_name: str, conversation_ids: Sequence[str]
+) -> dict[str, str | None]:
+    """Who owns each of *conversation_ids* that has an upload row in the scope.
+
+    An id with no row is absent; one whose row has no owner maps to ``None``.
+    """
+    if not conversation_ids:
+        return {}
+    rows = store().query_read(
+        select(
+            s.conversation_upload.c.conversation_id, s.conversation_upload.c.uploaded_by
+        )
+        .select_from(
+            s.conversation_upload.join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.conversation_upload.c.database_id,
+            )
+        )
+        .where(
+            s.catalog_database.c.name == database_name,
+            s.conversation_upload.c.conversation_id.in_(list(conversation_ids)),
+        )
+    )
+    return {str(row["conversation_id"]): row["uploaded_by"] for row in rows}
 
 
 def _has_turns(database_id: str, conversation_id: str) -> bool:
@@ -333,6 +380,7 @@ _ATTEMPT = (
     s.conversation_upload.c.uploaded_at,
     s.conversation_upload.c.build_heartbeat_at,
     s.conversation_upload.c.error,
+    s.conversation_upload.c.uploaded_by,
 )
 
 

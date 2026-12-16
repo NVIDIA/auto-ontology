@@ -25,7 +25,7 @@ _QUIET = _NOW - mod.IDLE - timedelta(minutes=1)
 
 
 def _chat(cid: str, *, at: datetime = _QUIET, db: str = "sales") -> AnsweredChat:
-    return AnsweredChat(f"app:{cid}", db, at)
+    return AnsweredChat(f"app:{cid}", db, at, owner_id=f"user-{cid}")
 
 
 def _row(
@@ -35,8 +35,10 @@ def _row(
     db: str = "sales",
     status: str = "ready",
     turns: int = 1,
+    owner: str | None = "",
 ) -> dict[str, Any]:
     return {
+        "uploaded_by": f"user-{cid}" if owner == "" else owner,
         "id": f"row-{cid}",
         "database_name": db,
         "conversation_id": f"app:{cid}",
@@ -66,6 +68,7 @@ class _World:
         self.busy_rows = busy_rows
         self.chats_read = 0
         self.remembered: list[tuple[str, str, str, int]] = []
+        self.owners: dict[str, str] = {}
         self.forgotten: list[str] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,6 +99,7 @@ class _World:
         if kw["transcript"] in self.busy:
             raise mod.uploads_service.UploadInProgressError("Sales", kw["transcript"])
         assert kw["origin"] == "app"
+        self.owners[kw["transcript"]] = kw["owner"]
         self.remembered.append((kw["scope"], kw["transcript"], kw["label"], len(turns)))
         return {}
 
@@ -118,6 +122,8 @@ def test_a_quiet_chat_is_remembered_under_the_catalog_name(
     assert _sync() == mod.SyncResult(remembered=1)
     # Named by its id, never its title: the title is usually the first question.
     assert world.remembered == [("Sales", "app:c1", "App chat c1", 1)]
+    # Remembered as the memory of the user who had the chat, and no one else.
+    assert world.owners == {"app:c1": "user-c1"}
 
 
 def test_a_chat_whose_memory_is_busy_waits_without_failing(
@@ -127,6 +133,18 @@ def test_a_chat_whose_memory_is_busy_waits_without_failing(
     world.install(monkeypatch)
 
     assert _sync() == mod.SyncResult()
+
+
+def test_a_row_saved_without_the_chats_owner_is_written_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recalled for no one as it is, however recent: the owner could never see it."""
+    after = _QUIET + timedelta(minutes=1)
+    world = _World([_chat("c1")], [_row("c1", at=after, owner=None)])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult(remembered=1)
+    assert world.owners == {"app:c1": "user-c1"}
 
 
 def test_a_chat_still_going_is_left_until_it_is_quiet(

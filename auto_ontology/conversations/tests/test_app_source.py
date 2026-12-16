@@ -203,15 +203,25 @@ def test_answered_chats_are_listed_per_database_with_the_prefix(
     def read(sql: str, _params: tuple[Any, ...]) -> list[dict[str, Any]]:
         seen.append(sql)
         return [
-            {"conversation_id": chat, "target_db": "sales", "last_answer_at": _DAY},
-            {"conversation_id": chat, "target_db": "hr", "last_answer_at": _DAY},
+            {
+                "conversation_id": chat,
+                "target_db": "sales",
+                "last_answer_at": _DAY,
+                "user_id": "u1",
+            },
+            {
+                "conversation_id": chat,
+                "target_db": "hr",
+                "last_answer_at": _DAY,
+                "user_id": "u1",
+            },
         ]
 
     monkeypatch.setattr(app, "_read", read)
 
     assert list_answered_chats() == [
-        AnsweredChat(f"{APP_PREFIX}{chat}", "hr", _DAY),
-        AnsweredChat(f"{APP_PREFIX}{chat}", "sales", _DAY),
+        AnsweredChat(f"{APP_PREFIX}{chat}", "hr", _DAY, "u1"),
+        AnsweredChat(f"{APP_PREFIX}{chat}", "sales", _DAY, "u1"),
     ]
     # The title is usually the user's first question, and an upload's name is
     # shown to anyone who may read uploads.
@@ -219,6 +229,8 @@ def test_answered_chats_are_listed_per_database_with_the_prefix(
     assert "target_db IS NOT NULL" in seen[0]
     # "Sales" and "sales" are one memory; two rows would overwrite each other.
     assert "GROUP BY m.conversation_id, LOWER(m.target_db)" in seen[0]
+    # Each chat is remembered as the memory of the user who had it.
+    assert "c.id = m.conversation_id" in seen[0]
 
 
 def test_an_answer_under_another_spelling_of_the_database_is_its_turn() -> None:
