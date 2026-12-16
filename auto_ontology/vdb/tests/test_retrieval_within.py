@@ -87,17 +87,23 @@ def _store(name: str) -> PostgresVDB:
 
 
 def test_a_filtered_index_search_misses_the_slice(collection) -> None:
+    # One candidate, and no scanning on for more: whichever row the graph
+    # walk lands on, it is one of theirs, so the filter leaves nothing.
+    query = (
+        f"SELECT content FROM vdb.{collection} "
+        "WHERE database_name = 'mem' "
+        "AND langchain_metadata ->> 'conversation_id' = 'm' "
+        "ORDER BY embedding <=> '[1,0,0]' LIMIT 2"
+    )
     with psycopg.connect(get_postgres_connection_string()) as conn:
         with conn.cursor() as cur:
             cur.execute("SET enable_seqscan = off")
-            cur.execute("SET hnsw.ef_search = 40")
-            cur.execute(
-                f"SELECT content FROM vdb.{collection} "
-                "WHERE database_name = 'mem' "
-                "AND langchain_metadata ->> 'conversation_id' = 'm' "
-                "ORDER BY embedding <=> '[1,0,0]' LIMIT 2"
-            )
-            assert cur.fetchall() == []
+            cur.execute("SET hnsw.ef_search = 1")
+            cur.execute("SET hnsw.iterative_scan = off")
+            cur.execute(f"EXPLAIN {query}")
+            plan = "\n".join(row[0] for row in cur.fetchall())
+            cur.execute(query)
+            assert cur.fetchall() == [], plan
 
 
 def test_the_slice_is_searched_exactly(collection) -> None:
