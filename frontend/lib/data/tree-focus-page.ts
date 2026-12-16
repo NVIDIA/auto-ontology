@@ -249,6 +249,16 @@ export function buildTreeFocusPageFormat(
 						entityId: schema.id,
 					},
 				},
+				rightPanel: entitySidePanel({
+					owner: entityOwnerSection(
+						schema.owner_id,
+						owners,
+						OwnerPermission.catalog,
+						undefined,
+						'Schema Owner',
+					),
+					tags: entityTagsSection(schema.tags, tagOptions),
+				}),
 			};
 		}
 		case DataModels.TABLE: {

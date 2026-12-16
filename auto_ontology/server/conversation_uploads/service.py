@@ -61,6 +61,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "MAX_UPLOAD_BYTES",
+    "UPLOAD_SOURCE",
     "ConversationExistsError",
     "ConversationOwnedError",
     "IngestFailedError",
@@ -81,6 +82,10 @@ __all__ = [
 #: A 100K-token BEAM conversation is about 560 KB, so this admits transcripts
 #: well past a million tokens while refusing a file that is not one.
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+#: Every shape :func:`parse_transcript` reads is role-tagged messages, the
+#: format the ``chat`` source reads from disk, so an upload is stored as one.
+UPLOAD_SOURCE = "chat"
 
 #: Postgres truncates identifiers at 63 bytes, and a scope name is used as one
 #: in places; keeping to that avoids two long names colliding after the cut.
@@ -408,7 +413,9 @@ def _ingest(
         if started.replacing:
             _forget_graph(scope, transcript)
         embedded = run_conversation_ingest(
-            Conversation(conversation_id=transcript, turns=tuple(turns)),
+            Conversation(
+                conversation_id=transcript, turns=tuple(turns), source=UPLOAD_SOURCE
+            ),
             database_name=scope,
         )
         if embedded < expected:
@@ -465,11 +472,10 @@ def rebuild_conversation_graph(upload_id: str) -> dict[str, Any] | None:
 
 
 def _forget_graph(database_name: str, conversation_id: str) -> None:
-    """Drop the graph of a transcript about to be re-ingested.
+    """Drop the graph and notes of a transcript about to be re-ingested.
 
-    Its nodes cite turns by index and a re-ingest renumbers them, so until a
-    rebuild the old graph would send retrieval to the wrong turns. No graph is
-    better than that one.
+    Both cite turns by index and a re-ingest renumbers them, so until a
+    rebuild they would send retrieval to the wrong turns. None is better.
     """
     removed = uploads_dal.delete_conversation_graph(database_name, conversation_id)
     _forget_vectors(database_name, conversation_id, include_turns=False)

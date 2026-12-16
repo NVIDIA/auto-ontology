@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { UndirectedGraph } from 'graphology';
 import Sigma from 'sigma';
@@ -27,7 +27,12 @@ import {
 	NODE_TYPE_TAG_TEXT_COLOR,
 	NODE_TYPE_TAG_TEXT_COLOR_DARK,
 } from './nodeTypeColors';
-import { NodeSquareProgram, SQUARE_CORNER_RATIO } from './NodeSquareProgram';
+import {
+	NODE_BAND_PX,
+	NODE_OUTLINE_PX,
+	NodeSquareProgram,
+	SQUARE_CORNER_RATIO,
+} from './NodeSquareProgram';
 import { dataNodeKind, isSquareKind, type NodeType } from './nodeTypeColors';
 
 export type HoveredNode = {
@@ -49,15 +54,15 @@ const NODE_TYPE_BORDER_COLOR = NODE_TYPE_ACCENT_COLOR;
 // A fixed screen-pixel width (via the border program's `mode: 'pixels'`
 // below) rather than a fraction of the node's radius, so the ring reads the
 // same crisp thickness on a small Column node and a large hub Table alike.
-// 1 CSS px: the border program's pixel mode counts device pixels.
-const NODE_BORDER_WIDTH = typeof window === 'undefined' ? 1 : Math.max(1, window.devicePixelRatio);
+// 4 CSS px. Sigma's border program already scales its pixel sizes by the device pixel
+// ratio, so these are plain CSS px values (no devicePixelRatio factor).
+const NODE_BORDER_WIDTH = NODE_OUTLINE_PX;
 const NODE_HOVER_RING_WIDTH = 12;
 
-// Figma Exploration nodes: a 1px accent outline, then a white band, then the
+// Figma Exploration nodes: a 4px accent outline, then an 8px white band, then the
 // tinted disc (the node's own `color`). `bandColor` is white in light mode and
 // follows the canvas in dark mode.
-const NODE_BAND_WIDTH =
-	typeof window === 'undefined' ? 2 : Math.max(2, window.devicePixelRatio * 2);
+const NODE_BAND_WIDTH = NODE_BAND_PX;
 const NodeCircleBorderProgram = createNodeBorderProgram({
 	borders: [
 		{ size: { value: NODE_BORDER_WIDTH, mode: 'pixels' }, color: { attribute: 'borderColor' } },
@@ -110,8 +115,8 @@ class NoopNodeProgram {
 // tints of the same hues (rather than that same near-white pastel) so nodes
 // read as colored shapes instead of glowing white blobs against a black
 // canvas.
-const LABEL_COLOR_LIGHT = '#4c5054'; // Figma Exploration nodes: Texts/Primary Body
-const LABEL_COLOR_DARK = '#f0f0f3';
+const LABEL_COLOR_LIGHT = '#171b20'; // AO text heading (--color-heading)
+const LABEL_COLOR_DARK = '#ffffff'; // AO text heading, dark
 const LABEL_DETAIL_COLOR_LIGHT = '#85878a'; // Texts/Secondary
 const LABEL_DETAIL_COLOR_DARK = '#a0a3a8';
 
@@ -159,20 +164,9 @@ const getNodeIconImage = (kind: NodeType, color: string): HTMLImageElement | nul
 const prefersDarkMode = () =>
 	typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
 
-// Edges connected to the selected node: the action hover colour (`--color-action-dark-hover`).
-const DEFAULT_PRIMARY_EDGE_COLOR = '#56a700';
-const primaryEdgeColor = () => {
-	if (typeof document === 'undefined') return DEFAULT_PRIMARY_EDGE_COLOR;
-	const value = getComputedStyle(document.documentElement)
-		.getPropertyValue('--color-action-dark-hover')
-		.trim();
-	return /^#[0-9a-f]{6}$/i.test(value) ? value : DEFAULT_PRIMARY_EDGE_COLOR;
-};
-
 // The accent colour (`--color-action`, Settings > Themes): Term nodes and the exploration
-// lines follow it. Lines are the action at 50% over white in light mode (Figma
-// "Action (Exploration Lines)" #99C9CC for the teal action #339399) and at 40% over the
-// canvas in dark mode.
+// lines follow it. Lines are the action at 40% over white in light mode and over the
+// canvas in dark mode; the lines of the selected node are the action colour itself.
 const actionColor = () => {
 	if (typeof document === 'undefined') return DEFAULT_ACTION_COLOR;
 	const value = getComputedStyle(document.documentElement)
@@ -185,7 +179,7 @@ const DEFAULT_ACTION_COLOR = '#76b900';
 const edgeColor = (isDark: boolean) =>
 	isDark
 		? mixTowardColor(actionColor(), CANVAS_BACKGROUND_DARK, 0.4)
-		: mixTowardColor(actionColor(), '#ffffff', 0.5);
+		: mixTowardColor(actionColor(), '#ffffff', 0.4);
 
 const hexToRgb = (hex: string) => {
 	const value = hex.replace('#', '');
@@ -239,7 +233,7 @@ const NODE_TYPE_COLOR_DARK = objectFills(NODE_TYPE_ACCENT_COLOR_DARK, CANVAS_BAC
 // reads as the exact same node, just faded. Kept low so active/connected
 // nodes (drawn at full color) stand out clearly against the dimmed ones
 // rather than reading as a similar, only-slightly-lighter hue.
-const NODE_DIMMED_OPACITY = 0.5;
+const NODE_DIMMED_OPACITY = 0.3;
 
 // Flat, opaque fade of every colour in `colors` toward `canvas`.
 const fadeToward = (colors: Record<NodeType, string>, canvas: string) =>
@@ -278,23 +272,27 @@ const NODE_TYPE_BORDER_COLOR_DIMMED_DARK: Record<NodeType, string> = fadeToward(
 const EDGE_DIMMED_OPACITY_LIGHT = 0.8;
 const EDGE_DIMMED_OPACITY_DARK = 0.7;
 // How much of a dimmed node's icon and caption stays visible.
-const NODE_DIMMED_CONTENT_ALPHA = 0.7;
+const NODE_DIMMED_CONTENT_ALPHA = 0.4;
 
 const getEdgeColors = (isDark: boolean) => {
 	const canvasBackground = isDark ? CANVAS_BACKGROUND_DARK : CANVAS_BACKGROUND_LIGHT;
 	const dimmedOpacity = isDark ? EDGE_DIMMED_OPACITY_DARK : EDGE_DIMMED_OPACITY_LIGHT;
 	return {
 		base: edgeColor(isDark),
-		active: primaryEdgeColor(),
+		active: actionColor(),
 		dimmed: mixTowardColor(edgeColor(isDark), canvasBackground, dimmedOpacity),
 	};
 };
 
-// How much closer than the "whole graph" fit the camera starts by default —
-// applied once, right after the initial fit/center, so the first thing a
-// user sees is already legibly zoomed in rather than the entire (often
-// sparse-looking) graph shrunk to fit the container.
-const INITIAL_ZOOM_IN_FACTOR = 1.5;
+// How close (screen px) the pointer must be to a line to hover or click it.
+const EDGE_HIT_RADIUS_PX = 6;
+
+// Width of the lines touching the selected node (or lying on a highlighted path).
+const SELECTED_EDGE_SIZE = 2.5;
+
+// Below this zoom (the percentage `ZoomControls` shows, as a fraction) a caption is too small to read,
+// and a name drawn that small only clutters: it shows as three dots instead.
+const LABEL_MIN_ZOOM = 0.35;
 
 // How close the camera is ever allowed to zoom in — the `minCameraRatio`
 // Sigma setting below.
@@ -507,7 +505,7 @@ const buildGraphologyGraph = (
 		const isDataLayerEdge = isSquareKind(graphology.getNodeAttribute(link.source, 'kind'));
 		graphology.addEdgeWithKey(`${link.source}:${link.target}`, link.source, link.target, {
 			color: edgeColor,
-			size: 1.5,
+			size: 2,
 			kind: isDataLayerEdge ? 'connection' : 'relationship',
 		});
 	});
@@ -599,15 +597,78 @@ export const GraphCanvas = ({
 	visibleDataIds,
 	showDetails,
 	showEdges,
-	onSelectNode,
-	onSelectEdge,
-	onClickNode,
-	onDoubleClickNode,
-	onHoverNode,
-	onHoverEdge,
-	onOpenConnection,
-	onControllerChange,
+	onSelectNode: onSelectNodeProp,
+	onSelectEdge: onSelectEdgeProp,
+	onClickNode: onClickNodeProp,
+	onDoubleClickNode: onDoubleClickNodeProp,
+	onHoverNode: onHoverNodeProp,
+	onHoverEdge: onHoverEdgeProp,
+	onOpenConnection: onOpenConnectionProp,
+	onControllerChange: onControllerChangeProp,
 }: GraphCanvasProps) => {
+	// The mount effect below rebuilds the renderer, which throws away the camera: the zoom and
+	// the spot the user was looking at. The parent hands these over as fresh closures whenever
+	// its own state moves (coming back to the tab refreshes some of it), so they are called
+	// through a ref instead of being dependencies, and only a new `graph` rebuilds the view.
+	const callbacksRef = useRef({
+		onSelectNode: onSelectNodeProp,
+		onSelectEdge: onSelectEdgeProp,
+		onClickNode: onClickNodeProp,
+		onDoubleClickNode: onDoubleClickNodeProp,
+		onHoverNode: onHoverNodeProp,
+		onHoverEdge: onHoverEdgeProp,
+		onOpenConnection: onOpenConnectionProp,
+		onControllerChange: onControllerChangeProp,
+	});
+	useEffect(() => {
+		callbacksRef.current = {
+			onSelectNode: onSelectNodeProp,
+			onSelectEdge: onSelectEdgeProp,
+			onClickNode: onClickNodeProp,
+			onDoubleClickNode: onDoubleClickNodeProp,
+			onHoverNode: onHoverNodeProp,
+			onHoverEdge: onHoverEdgeProp,
+			onOpenConnection: onOpenConnectionProp,
+			onControllerChange: onControllerChangeProp,
+		};
+	});
+	const stable = useMemo(
+		() => ({
+			onSelectNode: ((...args) =>
+				callbacksRef.current.onSelectNode(...args)) as GraphCanvasProps['onSelectNode'],
+			onSelectEdge: ((...args) =>
+				callbacksRef.current.onSelectEdge(...args)) as GraphCanvasProps['onSelectEdge'],
+			onClickNode: ((...args) =>
+				callbacksRef.current.onClickNode(...args)) as GraphCanvasProps['onClickNode'],
+			onDoubleClickNode: ((...args) =>
+				callbacksRef.current.onDoubleClickNode(
+					...args,
+				)) as GraphCanvasProps['onDoubleClickNode'],
+			onHoverNode: ((...args) =>
+				callbacksRef.current.onHoverNode(...args)) as GraphCanvasProps['onHoverNode'],
+			onHoverEdge: ((...args) =>
+				callbacksRef.current.onHoverEdge(...args)) as GraphCanvasProps['onHoverEdge'],
+			onOpenConnection: ((...args) =>
+				callbacksRef.current.onOpenConnection(
+					...args,
+				)) as GraphCanvasProps['onOpenConnection'],
+			onControllerChange: ((...args) =>
+				callbacksRef.current.onControllerChange(
+					...args,
+				)) as GraphCanvasProps['onControllerChange'],
+		}),
+		[],
+	);
+	const {
+		onSelectNode,
+		onSelectEdge,
+		onClickNode,
+		onDoubleClickNode,
+		onHoverNode,
+		onHoverEdge,
+		onOpenConnection,
+		onControllerChange,
+	} = stable;
 	const containerRef = useRef<HTMLDivElement>(null);
 	const activeNodeIdRef = useRef<string | null>(activeNodeId);
 	const highlightedPathRef = useRef<{ nodeIds: Set<string>; edgeKeys: Set<string> } | null>(null);
@@ -760,8 +821,13 @@ export const GraphCanvas = ({
 			context.textBaseline = 'top';
 
 			const maxWidth = Math.max(72, data.size * 2.6);
+			// Zoom is the inverse of the camera ratio, the same number ZoomControls shows.
+			const camera = rendererRef.current?.getCamera();
+			const zoomedOut = camera != null && 1 / camera.ratio < LABEL_MIN_ZOOM;
 			let { label } = data;
-			if (context.measureText(label).width > maxWidth) {
+			if (zoomedOut) {
+				label = '...';
+			} else if (context.measureText(label).width > maxWidth) {
 				while (label.length > 1 && context.measureText(`${label}…`).width > maxWidth) {
 					label = label.slice(0, -1);
 				}
@@ -773,7 +839,7 @@ export const GraphCanvas = ({
 			context.fillText(label, data.x, labelY);
 
 			const { detail } = data as typeof data & Pick<GraphNodeAttributes, 'detail'>;
-			if (displaySettingsRef.current.showDetails && detail != null) {
+			if (!zoomedOut && displaySettingsRef.current.showDetails && detail != null) {
 				context.fillStyle = isDark ? LABEL_DETAIL_COLOR_DARK : LABEL_DETAIL_COLOR_LIGHT;
 				context.fillText(detail, data.x, labelY + fontSize + 2);
 			}
@@ -888,13 +954,13 @@ export const GraphCanvas = ({
 				return { ...data, hidden: true };
 			}
 
-			// Edges connected to the selected node switch to the primary colour at
-			// the same width; only a hovered edge is drawn wider.
-			let size = data.size;
-			if (isHovered) size = isStructural || data.kind === 'connection' ? 2.5 : 3.5;
+			// Edges connected to the selected node switch to the primary colour and a
+			// 2.5px line, whatever kind they are; a hovered edge is 2.5px.
+			let size = isConnected ? SELECTED_EDGE_SIZE : data.size;
+			if (isHovered) size = 2.5;
 
 			const color =
-				isConnected || (isHovered && data.kind === 'connection')
+				isConnected || (isHovered && !isStructural)
 					? edgeColors.active
 					: isDimmed
 						? edgeColors.dimmed
@@ -917,6 +983,12 @@ export const GraphCanvas = ({
 				itemSizesReference: 'screen',
 				minCameraRatio: MIN_CAMERA_RATIO,
 				maxCameraRatio: 5,
+				// Sigma zooms by a fixed step per wheel tick, and only skips ticks closer than a
+				// fifth of `zoomDuration`. Its defaults (1.7x, 250ms) jump a long way on one flick
+				// of the wheel or a trackpad swipe: a smaller step, spread over a longer glide,
+				// makes the scroll gentle and spaces the steps further apart.
+				zoomingRatio: 1.17,
+				zoomDuration: 400,
 				// The container can briefly report a zero size during layer
 				// switches/route transitions before the surrounding flex layout
 				// settles; falling back to a 1px size for that one frame avoids a
@@ -1368,7 +1440,7 @@ export const GraphCanvas = ({
 			// expansion first grafted this node would rip it out from under
 			// its own still-live children, orphaning them even though the
 			// node they're rooted on is still very much in active use. Never
-			// applies to a virtual origin like `LINK_PATH_ORIGIN_ID` (no real
+			// applies to a virtual origin (no real
 			// node exists for it) or a base-graph origin (already exempt from
 			// `nodeRefCount` entirely). Released in `removeExpansion` below.
 			if (origin != null && !baseNodeIds.has(originNodeId)) {
@@ -1444,7 +1516,7 @@ export const GraphCanvas = ({
 				const edgeKey = structuralEdgeKey(edge.source, edge.target);
 				graphology.addEdgeWithKey(edgeKey, edge.source, edge.target, {
 					color: edgeColors.base,
-					size: 1,
+					size: 2,
 					kind: 'structural',
 				});
 				simLinks.push({ source: edge.source, target: edge.target });
@@ -1601,7 +1673,9 @@ export const GraphCanvas = ({
 			syncCanvasCursor();
 			const displayData = renderer.getNodeDisplayData(node);
 			const radius = displayData ? renderer.scaleSize(displayData.size) : 0;
-			onHoverNode({ id: node, x: event.x + radius + 8, y: event.y + radius + 8 });
+			// Figma (Exploration, Count of relationship): the card opens just under the node's caption,
+			// its left edge on the cursor, so neighbouring nodes to the side stay clickable.
+			onHoverNode({ id: node, x: event.x + 2, y: event.y + radius + 28 });
 		};
 		const handleLeaveNode = () => {
 			hoveredNodeIdRef.current = null;
@@ -1611,14 +1685,18 @@ export const GraphCanvas = ({
 		const handleEnterEdge = ({ edge, event }: { edge: string; event: MouseCoords }) => {
 			hoveredEdgeIdRef.current = edge;
 			syncCanvasCursor();
+			// Only Data-layer connections get a tooltip; a Term-Term line just takes the hover colour.
 			if (graphology.getEdgeAttribute(edge, 'kind') === 'connection') {
 				onHoverEdge({ id: edge, x: event.x + 12, y: event.y + 16 });
 			}
+			// Repaint now: once the layout has settled nothing else would apply the hover colour.
+			renderer.refresh();
 		};
 		const handleLeaveEdge = () => {
 			hoveredEdgeIdRef.current = null;
 			onHoverEdge(null);
 			syncCanvasCursor();
+			renderer.refresh();
 		};
 		const handleCameraUpdated = () => {
 			onHoverNode(null);
@@ -1651,6 +1729,53 @@ export const GraphCanvas = ({
 				syncCanvasCursor();
 				renderer.refresh();
 			}
+		};
+
+		// Sigma picks an edge only on the pixels it draws, so a 2px line is hard to hit. Fall back
+		// to the nearest visible line within a few pixels of the pointer (Sigma only asks while no
+		// node is under it).
+		// `getEdgeAtPoint` is private in Sigma's typings but is the one hook its edge events use.
+		const edgePicker = renderer as unknown as {
+			getEdgeAtPoint: (x: number, y: number) => string | null;
+		};
+		const pickEdgeExactly = edgePicker.getEdgeAtPoint.bind(renderer);
+		edgePicker.getEdgeAtPoint = (x: number, y: number) => {
+			const exact = pickEdgeExactly(x, y);
+			if (exact != null) return exact;
+			let nearest: string | null = null;
+			let nearestDistance = EDGE_HIT_RADIUS_PX;
+			graphology.forEachEdge((edge, _attributes, source, target) => {
+				if (renderer.getEdgeDisplayData(edge)?.hidden) return;
+				// Structural lines (an expansion's own grafts) are never clickable.
+				if (graphology.getEdgeAttribute(edge, 'kind') === 'structural') return;
+				if (
+					renderer.getNodeDisplayData(source)?.hidden ||
+					renderer.getNodeDisplayData(target)?.hidden
+				) {
+					return;
+				}
+				const from = renderer.graphToViewport(graphology.getNodeAttributes(source));
+				const to = renderer.graphToViewport(graphology.getNodeAttributes(target));
+				const dx = to.x - from.x;
+				const dy = to.y - from.y;
+				const lengthSquared = dx * dx + dy * dy;
+				const t =
+					lengthSquared === 0
+						? 0
+						: Math.max(
+								0,
+								Math.min(
+									1,
+									((x - from.x) * dx + (y - from.y) * dy) / lengthSquared,
+								),
+							);
+				const distance = Math.hypot(x - (from.x + t * dx), y - (from.y + t * dy));
+				if (distance < nearestDistance) {
+					nearestDistance = distance;
+					nearest = edge;
+				}
+			});
+			return nearest;
 		};
 
 		renderer.on('downNode', handleDownNode);
@@ -1721,16 +1846,27 @@ export const GraphCanvas = ({
 			// (pan/zoom to see it) instead of dragging the whole graph's scale
 			// along with it.
 			renderer.setCustomBBox(renderer.getBBox());
+			// Always opens at 100%, centred on the whole graph: the reset is the default
+			// view, so nothing is zoomed in further.
 			void renderer
 				.getCamera()
 				.animatedReset()
 				.then(() => {
-					// Zoom in a bit further as the actual default starting view,
-					// rather than leaving the user at the (often zoomed-far-out)
-					// whole-graph fit.
+					// Opened on a node (a `?semanticId=`/`?dataId=` deep link, such as
+					// Discovery's Quick View): put it in the middle of the view rather than
+					// wherever the whole-graph fit left it.
+					const focusId = activeNodeIdRef.current;
+					if (focusId == null || !graphology.hasNode(focusId)) return;
+					const { x, y } = graphology.getNodeAttributes(focusId);
+					const centered = renderer.viewportToFramedGraph(
+						renderer.graphToViewport({ x, y }),
+					);
 					void renderer
 						.getCamera()
-						.animatedZoom({ duration: 300, factor: INITIAL_ZOOM_IN_FACTOR });
+						.animate(
+							{ x: centered.x, y: centered.y },
+							{ duration: FIT_ANIMATION_DURATION_MS },
+						);
 				});
 			if (containerRef.current) {
 				containerRef.current.style.transition = 'opacity 300ms ease-out';

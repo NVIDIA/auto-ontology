@@ -19,6 +19,7 @@ from typing import Any
 from auto_ontology.conversations.sources.app import AppChatSource
 from auto_ontology.conversations.sources.base import ConversationSource
 from auto_ontology.conversations.sources.chat import ChatSource
+from auto_ontology.conversations.sources.slack import SlackSource
 
 __all__ = ["SOURCE_REGISTRY", "create_source"]
 
@@ -26,6 +27,7 @@ __all__ = ["SOURCE_REGISTRY", "create_source"]
 SOURCE_REGISTRY: dict[str, type[ConversationSource]] = {
     "app": AppChatSource,
     "chat": ChatSource,
+    "slack": SlackSource,
 }
 
 

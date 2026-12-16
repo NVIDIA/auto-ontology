@@ -17,6 +17,7 @@ from collections.abc import Iterator
 import pytest
 from sqlalchemy import delete, select
 
+from auto_ontology.conversations.semantic.digest import fetch_digests
 from auto_ontology.conversations.semantic.store import (
     fetch_nodes,
     session_index_by_turn,
@@ -32,6 +33,8 @@ from auto_ontology.conversations.store import (
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.schema import ConversationUploadStatus
 from auto_ontology.dal.session import store
+from auto_ontology.retrieval.conversation.inventory import conversation_inventory
+from auto_ontology.retrieval.conversation.outline import conversation_outline
 
 OWNER = "u-owner"
 
@@ -70,6 +73,7 @@ def memories() -> Iterator[tuple[str, str]]:
             s.conversation.insert().values(
                 database_id=database_id,
                 conversation_id="notes",
+                source="chat",
                 turn_index=0,
                 session_index=session,
                 question="q",
@@ -169,6 +173,7 @@ def test_a_memory_whose_name_holds_the_separator_stays_apart(
                 s.conversation.insert().values(
                     database_id=ids[name],
                     conversation_id=conversation_id,
+                    source="chat",
                     turn_index=0,
                     session_index=1,
                     question="q",
@@ -205,6 +210,48 @@ def test_no_read_finds_another_users_transcripts(
         assert (notes, 0) not in session_index_by_turn(database_name, owner=owner)
     assert turn_count(first, owner="someone-else") == 0
     assert turn_count(first, owner=None) == 0
+
+
+def test_the_overview_tools_list_only_the_owners_transcripts(
+    memories: tuple[str, str],
+) -> None:
+    """Notes, subjects and the outline name a transcript only to its owner."""
+    first, _ = memories
+    database_id = store().query_read(
+        select(s.catalog_database.c.id).where(s.catalog_database.c.name == first)
+    )[0]["id"]
+    store().query_write(
+        s.conversation_digest.insert().values(
+            database_id=database_id,
+            conversation_id="notes",
+            first_turn=0,
+            last_turn=0,
+            note=f"[0] note in {first}",
+        )
+    )
+    store().query_write(
+        s.conversation_node.insert().values(
+            database_id=database_id,
+            conversation_id="notes",
+            name=f"hub in {first}",
+            normalized_name="hub",
+            type="Place",
+            kinds=["object"],
+            turn_indexes=[0],
+        )
+    )
+
+    assert [d.note for d in fetch_digests(first, owner=OWNER)] == [
+        f"[0] note in {first}"
+    ]
+    assert conversation_inventory(first, owner=OWNER) == (f"hub in {first}",)
+    assert [e.name for e in conversation_outline(first, owner=OWNER)] == [
+        f"cap in {first}"
+    ]
+    for owner in ("someone-else", None):
+        assert fetch_digests(first, owner=owner) == []
+        assert conversation_inventory(first, owner=owner) == ()
+        assert conversation_outline(first, owner=owner) == ()
 
 
 def test_a_transcript_with_no_owner_is_no_ones_memory(

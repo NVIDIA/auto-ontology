@@ -117,7 +117,11 @@ pgadmin:
     repository: dpage/pgadmin4
     tag: latest
   service:
+    # ClusterIP (default), NodePort or LoadBalancer. Reach it with
+    # `kubectl port-forward svc/pgadmin 5050:80`, or set NodePort.
+    type: ClusterIP
     port: 80
+    # Only used when type is NodePort/LoadBalancer.
     nodePort: 30050
   resources:
     requests:
@@ -134,7 +138,7 @@ backend:
   # wait-for-catalog-schema init container blocks until public.alembic_version
   # matches it, so new Pods never serve against a schema the migration Job has
   # not finished applying. Bump this with the migration, in the same commit.
-  alembicRevision: 562c6f1781fa
+  alembicRevision: 41aa0422bf32
   # The images' published paths, not where the release pushes them. Releases
   # are staged in nvcr.io/nvstaging/gsf and NGC Catalog publishing copies this
   # chart to nvidia unmodified, so it has to name the registry customers
@@ -179,7 +183,12 @@ frontend:
     tag: "1.4.0"
     # digest: ""  # e.g. sha256:...; overrides tag when set (immutable pin)
   service:
+    # ClusterIP (default), NodePort or LoadBalancer. With ClusterIP, reach the
+    # UI via `kubectl port-forward svc/frontend 3000:3000` or an Ingress. For
+    # NodePort set `type: NodePort` and set `appUrl` to the node origin.
+    type: ClusterIP
     port: 3000
+    # Only used when type is NodePort/LoadBalancer.
     nodePort: 30000
   replicas: 1
   resources:

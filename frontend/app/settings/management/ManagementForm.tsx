@@ -35,6 +35,7 @@ const AGENT_FLAGS: FeatureFlagKey[] = [
 	'conversation_verify_enabled',
 	'conversation_enabled',
 	'app_conversation_enabled',
+	'conversation_briefing_enabled',
 ];
 
 // Groups in the order their first flag appears in the registry. Semantic

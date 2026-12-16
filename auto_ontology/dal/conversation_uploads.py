@@ -663,14 +663,20 @@ def list_uploads() -> list[dict[str, Any]]:
 
 
 def delete_conversation_graph(database_name: str, conversation_id: str) -> int:
-    """Delete one transcript's graph nodes; their edges cascade. Returns the nodes.
+    """Delete one transcript's graph nodes and notes; edges cascade. Returns the nodes.
 
-    For a transcript whose turns are about to be rewritten: the graph cites
-    turns by index, a re-ingest renumbers them, and a graph left in place would
-    point retrieval at the wrong turns until it is rebuilt.
+    For a transcript whose turns are about to be rewritten: the graph and the
+    notes cite turns by index, a re-ingest renumbers them, and either left in
+    place would point retrieval at the wrong turns until it is rebuilt.
     """
     database_ids = select(s.catalog_database.c.id).where(
         s.catalog_database.c.name == database_name
+    )
+    store().query_write(
+        delete(s.conversation_digest).where(
+            s.conversation_digest.c.database_id.in_(database_ids),
+            s.conversation_digest.c.conversation_id == conversation_id,
+        )
     )
     rows = store().query_write(
         delete(s.conversation_node)
@@ -765,7 +771,7 @@ def delete_upload(held: Mapping[str, Any]) -> DeletedUpload | None:
         )
         if not locked:
             return None
-        for table in (s.conversation, s.conversation_node):
+        for table in (s.conversation, s.conversation_node, s.conversation_digest):
             store().query_write(
                 delete(table).where(
                     table.c.database_id == database_id,

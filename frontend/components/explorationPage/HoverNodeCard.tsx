@@ -118,7 +118,7 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 							<Tag key={zone.id} label={zone.name} />
 						))}
 						{tags.map((tag) => (
-							<Tag key={tag.id} label={tag.name} />
+							<Tag key={tag.id} label={tag.name} tagId={tag.id} />
 						))}
 					</div>
 				</div>

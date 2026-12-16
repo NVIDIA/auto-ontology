@@ -338,6 +338,7 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
     conversation, scope = ingested[0]
     assert scope == "launch_plan"
     assert conversation.conversation_id == "launch_plan"
+    assert conversation.source == "chat"
     assert len(conversation.turns) == 2
 
 

@@ -20,6 +20,7 @@ cannot return each other's hits.
     conversation = Conversation(
         conversation_id="42",
         turns=tuple(turns_from_sessions(sessions)),
+        source="chat",
     )
     run_conversation_ingest(conversation, database_name="beam_100K_42")
 

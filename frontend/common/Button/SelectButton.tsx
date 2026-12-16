@@ -47,7 +47,7 @@ const themeClasses: Record<SelectButtonTheme, ThemeClasses> = {
 		unselected: 'text-body hover:bg-action-light-hover',
 	},
 	[SelectButtonTheme.SelectField]: {
-		base: 'flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-divider bg-surface-default px-3 py-2 text-left text-sm text-body outline-none hover:text-secondary focus:border-divider-strong focus:ring-1 focus:ring-divider-strong',
+		base: 'group flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-divider bg-surface-default px-3 py-2 text-left text-sm text-body outline-none transition-colors focus-visible:border-divider-strong focus-visible:ring-1 focus-visible:ring-divider-strong hover:border-transparent hover:bg-action-light-hover hover:text-action-dark-hover',
 	},
 	[SelectButtonTheme.Switcher]: {
 		base: 'cursor-pointer rounded-md px-3 py-1.5 text-sm font-semibold transition-colors',

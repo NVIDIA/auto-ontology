@@ -149,6 +149,7 @@ PII_DETECTION_ENABLED_KEY = "pii_detection_enabled"
 # every build, and an instance that has never chosen pays for nothing it did
 # not ask for.
 CONVERSATION_VERIFY_ENABLED_KEY = "conversation_verify_enabled"
+CONVERSATION_BRIEFING_ENABLED_KEY = "conversation_briefing_enabled"
 
 # Whether the chat agent searches conversation memory.
 CONVERSATION_ENABLED_KEY = "conversation_enabled"
@@ -213,6 +214,21 @@ def _read_stored_flag(key: str) -> bool | None:
         "Configuration %s holds unrecognised value %r; ignoring it", key, row[0]
     )
     return None
+
+
+def is_conversation_briefing_enabled() -> bool:
+    """Whether an episode that searches conversations is briefed on them first.
+
+    The briefing is derived from the transcripts and never from the question:
+    how to read a transcript in which work arrives as a paste rather than as
+    a claim, and the tools that list the subjects the graph holds, outline
+    it, and read the dated notes written when the graph is built.
+
+    On by its registry default, unlike the opt-in flags above: an episode
+    that does not search conversations never sees any of it. Turned off, the
+    graph build also stops writing the notes, which saves their model calls.
+    """
+    return is_flag_enabled(CONVERSATION_BRIEFING_ENABLED_KEY)
 
 
 def read_configuration_int(

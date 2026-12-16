@@ -5,7 +5,7 @@
 import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { AnalysisView } from '@/components/analysisPage';
-import { SkeletonCard } from '@/common/Skeleton';
+import { AnalysisPageSkeleton } from '@/components/analysisPage/AnalysisLoadingSkeleton';
 import { getAnalysisFlags } from '@/lib/server/analysisFlags';
 
 export default async function AnalysisPage() {
@@ -14,15 +14,7 @@ export default async function AnalysisPage() {
 	// Neither kind is on: there is no Analysis page.
 	if (!customAnalysisEnabled && !pqlAnalysisEnabled) notFound();
 	return (
-		<Suspense
-			fallback={
-				<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
-					<div className="flex-1 px-6 py-6">
-						<SkeletonCard rows={4} />
-					</div>
-				</div>
-			}
-		>
+		<Suspense fallback={<AnalysisPageSkeleton />}>
 			<AnalysisView
 				customAnalysisEnabled={customAnalysisEnabled}
 				pqlAnalysisEnabled={pqlAnalysisEnabled}

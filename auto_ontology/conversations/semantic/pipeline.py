@@ -346,6 +346,7 @@ def populate_conversation_graph(
         found=f"{vectors} node vector(s), {paths} path vector(s)"
         + (f"; {' and '.join(index_failed)} not written" if index_failed else ""),
     )
+    _write_notes(database_name, conversation_id, ledger, still_ours)
     ledger.summarise()
 
     elapsed = time.monotonic() - started
@@ -377,6 +378,38 @@ def populate_conversation_graph(
         seconds=elapsed,
         index_failed=index_failed,
     )
+
+
+def _write_notes(
+    database_name: str,
+    conversation_id: str,
+    ledger: _Ledger,
+    still_ours: StillOurs | None,
+) -> None:
+    """Write the transcript's dated notes, read by the agent's ``notes`` tool.
+
+    Only while that tool is offered. A failure is logged rather than raised:
+    the graph is committed, and the notes can be built again on their own
+    with ``python -m auto_ontology.conversations.semantic.digest``.
+    """
+    from auto_ontology.conversations.semantic.digest import build_digests
+    from auto_ontology.infra.feature_flags import is_conversation_briefing_enabled
+
+    if not is_conversation_briefing_enabled():
+        return
+    try:
+        written = build_digests(
+            database_name, conversation_ids=[conversation_id], still_ours=still_ours
+        )
+    except Exception:
+        logger.exception(
+            "Could not write the notes of conversation %s -- the graph itself "
+            "is unaffected.",
+            conversation_id,
+        )
+        ledger.record("notes", found="not written")
+        return
+    ledger.record("notes", found=f"{written} note(s)")
 
 
 def _verify_extraction(

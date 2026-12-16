@@ -83,12 +83,18 @@ def ingest_conversation(
     """
     if not conversation.turns:
         return pd.DataFrame(columns=TURN_COLUMNS)
+    if not conversation.source:
+        raise ValueError(
+            f"Conversation {conversation.conversation_id!r} has no source; say "
+            "which format it was read from (e.g. 'chat', 'slack')."
+        )
 
     rows: list[dict[str, object]] = []
     with write_transaction():
         database_id = upsert_row(
             Labels.DB, {"name": database_name}, {"name": database_name}
         )
+        before = _stored_turns(database_id, conversation.conversation_id)
         for turn in conversation.turns:
             match = {
                 "conversation_id": conversation.conversation_id,
@@ -96,6 +102,7 @@ def ingest_conversation(
             }
             values = {
                 **match,
+                "source": conversation.source,
                 "session_index": turn.session_index,
                 "question": turn.question,
                 "answer": turn.answer,
@@ -120,12 +127,57 @@ def ingest_conversation(
             conversation_id=conversation.conversation_id,
             keep=[turn.index for turn in conversation.turns],
         )
+        # The notes cite turns by index and quote what they said, so notes on
+        # a transcript whose stored turns changed would describe turns it no
+        # longer has. Turns only appended leave every note true.
+        after = _as_stored(rows)
+        if any(after.get(index) != turn for index, turn in before.items()):
+            _delete_notes(database_id, conversation.conversation_id)
 
     # After the commit: a rolled-back write still has these turns, and their
     # vectors with them.
     if removed:
         _forget_turn_vectors(database_name=database_name, turn_ids=removed)
     return pd.DataFrame(rows, columns=TURN_COLUMNS)
+
+
+_COMPARED = ("turn_index", "session_index", "question", "answer", "time_anchor")
+
+
+def _as_stored(rows: list[dict[str, object]]) -> dict[object, tuple[object, ...]]:
+    return {row["turn_index"]: tuple(row[c] for c in _COMPARED) for row in rows}
+
+
+def _stored_turns(
+    database_id: str, conversation_id: str
+) -> dict[object, tuple[object, ...]]:
+    """The conversation's turns as stored, keyed by index, to tell an edit."""
+    from sqlalchemy import select
+
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.session import store
+
+    c = s.conversation
+    rows = store().query_read(
+        select(*(c.c[name] for name in _COMPARED)).where(
+            c.c.database_id == database_id, c.c.conversation_id == conversation_id
+        )
+    )
+    return _as_stored([dict(row) for row in rows])
+
+
+def _delete_notes(database_id: str, conversation_id: str) -> None:
+    from sqlalchemy import delete
+
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.session import store
+
+    d = s.conversation_digest
+    store().query_write(
+        delete(d).where(
+            d.c.database_id == database_id, d.c.conversation_id == conversation_id
+        )
+    )
 
 
 def _delete_turns_not_in(

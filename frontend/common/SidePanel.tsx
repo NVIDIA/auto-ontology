@@ -118,7 +118,6 @@ const AO_TAG_PILL =
 	'inline-flex h-6 max-w-full items-center rounded-lg border bg-[var(--color-action-selected)] px-2 text-sm text-action-text';
 /** A tag that opens something has the outline; one that does not has no line at all. */
 const AO_TAG_PILL_LINK = `${AO_TAG_PILL} border-action`;
-const AO_TAG_PILL_STATIC = `${AO_TAG_PILL} border-transparent`;
 
 /** Set by a page drawn in the design's catalog style, so its side cards match its main cards. */
 export const CatalogPanelContext = createContext(false);
@@ -154,7 +153,10 @@ const PanelBlock = ({
 	const catalog = useContext(CatalogPanelContext);
 	if (catalog) {
 		return (
-			<section className="min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default  ">
+			<section
+				data-panel-block
+				className="min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default  "
+			>
 				<div className="flex h-9 items-center justify-between gap-2 border-b border-divider px-3 py-1">
 					<h2 className="text-sm font-semibold text-secondary">{title}</h2>
 					{action}
@@ -309,6 +311,7 @@ const TagEditor = ({
 						<li key={tag.id} className="flex max-w-full min-w-0">
 							<Tag
 								label={tag.name}
+								tagId={tag.id}
 								onRemove={() => apply(tags.filter((item) => item.id !== tag.id))}
 							/>
 						</li>
@@ -338,7 +341,7 @@ const TagList = ({ tags }: { tags: ComposerTagChip[] }) => {
 							<Text text={tag.name} />
 						</Link>
 					) : (
-						<Tag label={tag.name} />
+						<Tag label={tag.name} tagId={tag.id} />
 					)}
 				</li>
 			))}
@@ -423,6 +426,7 @@ const CatalogTagsEditor = ({
 			action={
 				<TagPicker
 					triggerRef={plusRef}
+					side
 					ignorePress={(target) => fieldRef.current?.contains(target) ?? false}
 					selected={tags}
 					options={options}
@@ -449,7 +453,7 @@ const CatalogTagsEditor = ({
 						plusRef.current?.click();
 					}
 				}}
-				className="cursor-pointer rounded-b-[7px] border border-dashed border-link bg-[var(--color-surface-text-edit)] p-5"
+				className="cursor-pointer rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-5"
 			>
 				{tags.length === 0 ? (
 					<p className="text-sm text-secondary">Add Tags</p>
@@ -457,11 +461,26 @@ const CatalogTagsEditor = ({
 					<ul className="flex w-full min-w-0 flex-wrap gap-2">
 						{tags.map((tag) => (
 							<li key={tag.id} className="flex max-w-full min-w-0">
-								<span
-									className={`${AO_TAG_PILL_STATIC} ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
+								{/* "AO-IL Tags" with the "Close X small" icon on the right: the whole pill takes the
+									tag off, outlined like any clickable tag and filled on hover. It must not also
+									open the picker. */}
+								<button
+									type="button"
+									aria-label={`Remove ${tag.name}`}
+									disabled={saving}
+									onClick={(event) => {
+										event.stopPropagation();
+										apply(tags.filter((item) => item.id !== tag.id));
+									}}
+									onKeyDown={(event) => event.stopPropagation()}
+									className={`${AO_TAG_PILL_LINK} cursor-pointer gap-0 pr-0 transition-colors hover:bg-action-button hover:text-on-button disabled:cursor-default ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
 								>
 									<Text text={tag.name} />
-								</span>
+									<Icon
+										name={IconName.CloseXSmall}
+										className="h-6 w-6 shrink-0"
+									/>
+								</button>
 							</li>
 						))}
 					</ul>
