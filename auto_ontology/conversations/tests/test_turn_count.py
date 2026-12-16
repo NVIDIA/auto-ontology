@@ -44,6 +44,7 @@ def test_counts_only_this_memorys_turns(database_name: str) -> None:
             s.conversation.insert().values(
                 database_id=database_id,
                 conversation_id="1",
+                source="chat",
                 turn_index=index,
                 question="q",
                 answer="a",

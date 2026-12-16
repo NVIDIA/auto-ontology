@@ -32,6 +32,8 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -61,14 +63,43 @@ from auto_ontology.conversations.semantic.windows import (
     build_windows,
 )
 from auto_ontology.conversations.store import fetch_turns
+from auto_ontology.dal.conversation_uploads import BuildSupersededError
+from auto_ontology.dal.session import write_transaction
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "BuildSupersededError",
     "GraphResult",
     "populate_conversation_graph",
     "relate_conversation",
 ]
+
+
+#: Asked before each write: ``False`` once the build is no longer the caller's.
+StillOurs = Callable[[], bool]
+
+
+@contextmanager
+def _held(still_ours: StillOurs | None, conversation_id: str) -> Iterator[None]:
+    """A transaction that asks *still_ours* before the writes inside it.
+
+    The answer holds until the block ends: the transaction keeps the claim
+    locked, so it cannot move while the writes run -- the vector store's
+    included, though they are on connections of their own.
+
+    No transaction without anyone to ask: the writes are as they were.
+    """
+    if still_ours is None:
+        yield
+        return
+    with write_transaction():
+        if not still_ours():
+            raise BuildSupersededError(
+                f"The build of conversation {conversation_id!r} was taken over, "
+                "deleted or reset while it ran; it stopped before writing more."
+            )
+        yield
 
 
 @dataclass(frozen=True)
@@ -85,6 +116,9 @@ class GraphResult:
     vectors: int
     paths: int
     seconds: float
+    #: The vector writes that failed -- ``"node vectors"``, ``"path vectors"``.
+    #: The graph is committed either way; what is missing is a search route.
+    index_failed: tuple[str, ...] = ()
 
 
 class _Ledger:
@@ -166,6 +200,7 @@ def populate_conversation_graph(
     window_chars: int = WINDOW_CHARS,
     check_against_turns: bool | None = None,
     subject_agent: bool = False,
+    still_ours: StillOurs | None = None,
 ) -> GraphResult:
     """Extract, relate, store and embed one transcript's graph.
 
@@ -209,6 +244,15 @@ def populate_conversation_graph(
     arrives as a description rather than as the turns that state it. Off by
     default: it is several calls a batch against one, and the common case does
     not need them.
+
+    *still_ours* is asked before every write, and raises
+    :class:`BuildSupersededError` once it answers ``False``. A worker whose
+    claim on the build lapsed cannot stop the thread running it, and without
+    this the thread would write a graph and vectors over the ones of the build
+    that replaced it. The graph's own writes ask inside their transaction, so
+    the answer holds for those writes (see
+    :func:`~auto_ontology.dal.conversation_uploads.holds_build`); the vector
+    store is not transactional, and is asked just before.
     """
     started = time.monotonic()
     if check_against_turns is None:
@@ -260,11 +304,19 @@ def populate_conversation_graph(
         database_name=database_name,
         conversation_id=conversation_id,
         reset_vectors=reset_vectors,
+        still_ours=still_ours,
     )
     statements = [row for row in stored if row["kinds"] != ["object"]]
     _attach_subjects(stored, statements)
     derived, semantic = _write_semantic_edges(
-        statements, stored, texts, ledger, check=check_against_turns, relate=relate
+        statements,
+        stored,
+        texts,
+        ledger,
+        check=check_against_turns,
+        relate=relate,
+        still_ours=still_ours,
+        conversation_id=conversation_id,
     )
 
     vectors = _embed(
@@ -272,14 +324,27 @@ def populate_conversation_graph(
         conversation_id=conversation_id,
         stored=stored,
         reset=reset_vectors,
+        still_ours=still_ours,
     )
     paths = _embed_paths(
         database_name=database_name,
         conversation_id=conversation_id,
         reset=reset_vectors,
+        still_ours=still_ours,
     )
 
-    ledger.record("embed", found=f"{vectors} node vector(s), {paths} path vector(s)")
+    index_failed = tuple(
+        name
+        for name, written in (("node vectors", vectors), ("path vectors", paths))
+        if written is None
+    )
+    vectors, paths = vectors or 0, paths or 0
+    ledger.record(
+        "embed",
+        found=f"{vectors} node vector(s), {paths} path vector(s)"
+        + (f"; {' and '.join(index_failed)} not written" if index_failed else ""),
+    )
+    _write_notes(database_name, conversation_id, ledger, still_ours)
     ledger.summarise()
 
     elapsed = time.monotonic() - started
@@ -309,7 +374,40 @@ def populate_conversation_graph(
         vectors=vectors,
         paths=paths,
         seconds=elapsed,
+        index_failed=index_failed,
     )
+
+
+def _write_notes(
+    database_name: str,
+    conversation_id: str,
+    ledger: _Ledger,
+    still_ours: StillOurs | None,
+) -> None:
+    """Write the transcript's dated notes, read by the agent's ``notes`` tool.
+
+    Only while that tool is offered. A failure is logged rather than raised:
+    the graph is committed, and the notes can be built again on their own
+    with ``python -m auto_ontology.conversations.semantic.digest``.
+    """
+    from auto_ontology.conversations.semantic.digest import build_digests
+    from auto_ontology.infra.feature_flags import is_conversation_briefing_enabled
+
+    if not is_conversation_briefing_enabled():
+        return
+    try:
+        written = build_digests(
+            database_name, conversation_ids=[conversation_id], still_ours=still_ours
+        )
+    except Exception:
+        logger.exception(
+            "Could not write the notes of conversation %s -- the graph itself "
+            "is unaffected.",
+            conversation_id,
+        )
+        ledger.record("notes", found="not written")
+        return
+    ledger.record("notes", found=f"{written} note(s)")
 
 
 def _verify_extraction(
@@ -444,6 +542,7 @@ def _write_graph(
     database_name: str,
     conversation_id: str,
     reset_vectors: bool,
+    still_ours: StillOurs | None = None,
 ) -> list[dict[str, Any]]:
     """Replace the stored graph, and return the nodes that landed with their ids."""
     _check_writable(graph.nodes)
@@ -458,7 +557,44 @@ def _write_graph(
             database_name=database_name, conversation_id=conversation_id
         )
     )
-    node_ids = semantic_store.replace_graph(
+    with _held(still_ours, conversation_id):
+        node_ids = _replace_graph(graph, name_of, database_name, conversation_id)
+    # After the write rather than before it: a failed write rolls back to the
+    # old graph, which still needs its vectors.
+    if stale_nodes or stale_paths:
+        with _held(still_ours, conversation_id):
+            _forget_vectors(
+                database_name=database_name,
+                node_ids=stale_nodes,
+                path_ids=stale_paths,
+            )
+
+    # The ids that landed, paired back with the fields derivation reads.
+    return [
+        {
+            "id": node_id,
+            "name": node.name,
+            "kinds": node.kinds,
+            "description": node.description,
+            "attribute_key": node.key,
+            "value": node.value,
+            "turn_indexes": sorted(node.turn_indexes),
+            "time_anchor": node.time_anchor,
+            "occurred_on": node.occurred_on,
+            "vector": node.vector,
+        }
+        for node in graph.nodes
+        if (node_id := node_ids.get(normalise_name(node.name)))
+    ]
+
+
+def _replace_graph(
+    graph: GraphDraft,
+    name_of: dict[str, Any],
+    database_name: str,
+    conversation_id: str,
+) -> dict[str, str]:
+    return semantic_store.replace_graph(
         database_name=database_name,
         conversation_id=conversation_id,
         nodes=[
@@ -501,30 +637,6 @@ def _write_graph(
             for edge in graph.edges
         ],
     )
-    # After the write rather than before it: a failed write rolls back to the
-    # old graph, which still needs its vectors.
-    if stale_nodes or stale_paths:
-        _forget_vectors(
-            database_name=database_name, node_ids=stale_nodes, path_ids=stale_paths
-        )
-
-    # The ids that landed, paired back with the fields derivation reads.
-    return [
-        {
-            "id": node_id,
-            "name": node.name,
-            "kinds": node.kinds,
-            "description": node.description,
-            "attribute_key": node.key,
-            "value": node.value,
-            "turn_indexes": sorted(node.turn_indexes),
-            "time_anchor": node.time_anchor,
-            "occurred_on": node.occurred_on,
-            "vector": node.vector,
-        }
-        for node in graph.nodes
-        if (node_id := node_ids.get(normalise_name(node.name)))
-    ]
 
 
 def _write_semantic_edges(
@@ -535,6 +647,8 @@ def _write_semantic_edges(
     *,
     check: bool,
     relate: bool,
+    still_ours: StillOurs | None = None,
+    conversation_id: str = "",
 ) -> tuple[list[Any], int]:
     """Derive, check and adjudicate the semantic edges, and write them.
 
@@ -561,11 +675,13 @@ def _write_semantic_edges(
             edges=-dropped,
             found=f"{fixed} turned round, {dropped} dropped before the write",
         )
-    semantic = semantic_store.write_edges(derived)
+    with _held(still_ours, conversation_id):
+        semantic = semantic_store.write_edges(derived)
     if relate and len(statements) > 1:
         _embed_for_relate(statements)
         ruled = relate_nodes(statements, skip=decided)
-        semantic_store.write_edges(ruled)
+        with _held(still_ours, conversation_id):
+            semantic_store.write_edges(ruled)
         # ``unrelated`` is a verdict, not a relation. The rows are kept so a
         # later pass does not buy the same answer twice, but counting them in
         # a column headed "edges" overstated this stage four to one -- 202
@@ -1001,13 +1117,46 @@ def relate_conversation(*, database_name: str, conversation_id: str) -> int:
     return written
 
 
+def _clear_vectors(
+    get_vdb: Callable[[], Any],
+    what: str,
+    *,
+    database_name: str,
+    conversation_id: str,
+    reset: bool,
+    still_ours: StillOurs | None,
+) -> int | None:
+    """Clear a collection this build has nothing to write to. ``None`` for a failure.
+
+    The reset's delete otherwise rides on the write, so with nothing to write
+    the previous graph's vectors would stay, pointing at rows that are gone.
+    """
+    if not reset:
+        return 0
+    try:
+        vdb = get_vdb()
+        with _held(still_ours, conversation_id):
+            vdb.delete_by_conversation(database_name, conversation_id)
+        return 0
+    except BuildSupersededError:
+        raise
+    except Exception:
+        logger.exception(
+            "Could not clear the old %s vectors of conversation %s.",
+            what,
+            conversation_id,
+        )
+        return None
+
+
 def _embed(
     *,
     database_name: str,
     conversation_id: str,
     stored: list[dict],
     reset: bool,
-) -> int:
+    still_ours: StillOurs | None = None,
+) -> int | None:
     """Write the nodes' vectors to ``vdb.conversation_semantic``.
 
     Things and statements share one collection. A question names a *thing* as
@@ -1019,17 +1168,25 @@ def _embed(
     Failure is logged rather than raised. The graph, its turn links and its
     edges are the expensive part and are already committed; a missing vector
     costs this transcript its concept route until a backfill, which is
-    recoverable from the stored rows.
+    recoverable from the stored rows. Returns ``None`` for a failure, so a
+    caller that records the build can say the route is missing.
     """
-    if not stored:
-        return 0
-
     from auto_ontology.catalog.constants import Labels
     from auto_ontology.utils import get_embed_params
     from auto_ontology.utils.embedding import embed_texts
     from auto_ontology.utils.embedding_rows import build_embed_row
     from auto_ontology.vdb import get_conversation_semantic_vdb
     from auto_ontology.vdb.records import to_vdb_records
+
+    if not stored:
+        return _clear_vectors(
+            get_conversation_semantic_vdb,
+            "node",
+            database_name=database_name,
+            conversation_id=conversation_id,
+            reset=reset,
+            still_ours=still_ours,
+        )
 
     texts = [node_text(row["name"], row["description"]) for row in stored]
     try:
@@ -1073,11 +1230,14 @@ def _embed(
                 "Conversation %s: no node vector survived embedding.",
                 conversation_id,
             )
-            return 0
+            return None
         vdb = get_conversation_semantic_vdb()
-        if reset:
-            vdb.delete_by_conversation(database_name, conversation_id)
-        return int(vdb.run(records, upsert=True))
+        with _held(still_ours, conversation_id):
+            if reset:
+                vdb.delete_by_conversation(database_name, conversation_id)
+            return int(vdb.run(records, upsert=True))
+    except BuildSupersededError:
+        raise
     except Exception:
         logger.exception(
             "Could not index %d node(s) of conversation %s for search -- the "
@@ -1085,10 +1245,16 @@ def _embed(
             len(stored),
             conversation_id,
         )
-        return 0
+        return None
 
 
-def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> int:
+def _embed_paths(
+    *,
+    database_name: str,
+    conversation_id: str,
+    reset: bool,
+    still_ours: StillOurs | None = None,
+) -> int | None:
     """Embed every edge as a path into ``vdb.1hop_pathes``.
 
     Read back from the store rather than assembled from the drafts, because by
@@ -1098,7 +1264,7 @@ def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> in
 
     Failure is logged rather than raised, for the same reason the node embed's
     is: the graph is committed, and a missing path vector costs this transcript
-    its path route until a backfill.
+    its path route until a backfill. ``None`` for a failure, as there.
     """
     from auto_ontology.catalog.constants import Labels
     from auto_ontology.conversations.semantic.paths import path_rows
@@ -1116,7 +1282,14 @@ def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> in
         rows = path_rows(nodes, edges)
         if not rows:
             logger.info("Conversation %s has no paths to embed.", conversation_id)
-            return 0
+            return _clear_vectors(
+                get_one_hop_path_vdb,
+                "path",
+                database_name=database_name,
+                conversation_id=conversation_id,
+                reset=reset,
+                still_ours=still_ours,
+            )
 
         vectors = embed_texts(
             [row["text"] for row in rows], get_embed_params(), "passage"
@@ -1150,17 +1323,20 @@ def _embed_paths(*, database_name: str, conversation_id: str, reset: bool) -> in
                 "Conversation %s: no path vector survived embedding.",
                 conversation_id,
             )
-            return 0
+            return None
         vdb = get_one_hop_path_vdb()
-        if reset:
-            vdb.delete_by_conversation(database_name, conversation_id)
-        # Under each path's own id, so re-embedding after re-adjudication
-        # replaces the paths it kept instead of adding a copy of each.
-        return int(vdb.run(prepared, upsert=True))
+        with _held(still_ours, conversation_id):
+            if reset:
+                vdb.delete_by_conversation(database_name, conversation_id)
+            # Under each path's own id, so re-embedding after re-adjudication
+            # replaces the paths it kept instead of adding a copy of each.
+            return int(vdb.run(prepared, upsert=True))
+    except BuildSupersededError:
+        raise
     except Exception:
         logger.exception(
             "Could not index the paths of conversation %s -- the graph itself "
             "is unaffected.",
             conversation_id,
         )
-        return 0
+        return None
