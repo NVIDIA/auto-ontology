@@ -1525,6 +1525,13 @@ export const GraphCanvas = ({
 					) {
 						graphology.setNodeAttribute(node.id, 'schemaId', node.schemaId);
 					}
+					// Likewise a detail line supplied later (a column's "table • type").
+					if (
+						node.detail != null &&
+						graphology.getNodeAttribute(node.id, 'detail') == null
+					) {
+						graphology.setNodeAttribute(node.id, 'detail', node.detail);
+					}
 					return;
 				}
 				nodeRefCount.set(node.id, 1);

@@ -193,7 +193,9 @@ const DiagramNode = ({
 	return href == null ? (
 		// No page to open, but the name is cut to the node's width: show it in full on hover.
 		<Hint text={name}>
-			<div className={className}>{content}</div>
+			<div className={className} tabIndex={0}>
+				{content}
+			</div>
 		</Hint>
 	) : (
 		<Hint text={`Go to ${name}`}>
