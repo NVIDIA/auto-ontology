@@ -441,7 +441,8 @@ def get_term_record_for_table(table_id: str) -> dict[str, str] | None:
     Returns ``None`` when the table has no representing Term. Unlike
     ``get_term_for_table``, which returns only the name, this also carries
     ``id``/``description`` — needed to rerank candidate owner Terms (e.g.
-    for bridge-table SqlAttribute synthesis).
+    for bridge-table SqlAttribute synthesis). Business-rule Terms are not
+    the Term a table represents and are skipped.
     """
     rows = store().query_read(
         select(
@@ -453,6 +454,7 @@ def get_term_record_for_table(table_id: str) -> dict[str, str] | None:
         .where(
             s.table__term.c.table_id == table_id,
             s.term.c.source == SEMANTIC_SOURCE,
+            s.term.c.rule_key.is_(None),
         )
         .order_by(s.term.c.id)
         .limit(1)
@@ -627,7 +629,7 @@ def upsert_table_term(
 
         for candidate_name in candidate_names:
             existing = store().query_read(
-                select(s.term.c.id, s.table__term.c.table_id)
+                select(s.term.c.id, s.term.c.rule_key, s.table__term.c.table_id)
                 .select_from(
                     s.term.outerjoin(
                         s.table__term, s.table__term.c.term_id == s.term.c.id
@@ -641,7 +643,12 @@ def upsert_table_term(
             represented_tables = {
                 row["table_id"] for row in existing if row.get("table_id")
             }
-            if existing and represented_tables == {table_id}:
+            # A business-rule Term on this table alone is still not the table's.
+            if (
+                existing
+                and represented_tables == {table_id}
+                and existing[0]["rule_key"] is None
+            ):
                 term_id = existing[0]["id"]
                 store().query_write(
                     update(s.term)
@@ -1316,7 +1323,11 @@ def _embedding_attrs_for_table(table_id: str):
 def fetch_terms_and_attributes_for_table(
     table_id: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """``(terms, attrs)`` written for one table — the inline embedding input."""
+    """``(terms, attrs)`` written for one table — the inline embedding input.
+
+    Business-rule Terms linked to the table are left out: the table's compile
+    did not write them, and they own none of its attributes.
+    """
     terms = store().query_read(
         select(
             s.term.c.name,
@@ -1337,6 +1348,7 @@ def fetch_terms_and_attributes_for_table(
         .where(
             s.table__term.c.table_id == table_id,
             s.term.c.source == SEMANTIC_SOURCE,
+            s.term.c.rule_key.is_(None),
         )
         .group_by(s.term.c.id)
     )
@@ -1679,7 +1691,11 @@ def find_column_attribute_by_column_id(column_id: str) -> str | None:
 def fetch_semantic_coverage(
     column_ids: list[str], table_ids: list[str]
 ) -> tuple[set[str], set[str]]:
-    """``(column ids with a ColumnAttribute, table ids a semantic Term represents)``."""
+    """``(column ids with a ColumnAttribute, table ids a semantic Term represents)``.
+
+    A table linked only to business-rule Terms has no Term standing for it, so
+    it is not covered.
+    """
     columns: set[str] = set()
     tables: set[str] = set()
     if column_ids:
@@ -1696,6 +1712,7 @@ def fetch_semantic_coverage(
             .where(
                 s.table__term.c.table_id.in_(table_ids),
                 s.term.c.source == SEMANTIC_SOURCE,
+                s.term.c.rule_key.is_(None),
             )
             .distinct()
         )

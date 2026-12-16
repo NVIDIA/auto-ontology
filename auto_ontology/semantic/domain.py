@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 logger = logging.getLogger(__name__)
 
@@ -17,12 +18,42 @@ _SUMMARY_DIR = Path(".semantic_summaries")
 _PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 
 
+class BusinessRule(BaseModel):
+    """One business rule, compiled into a Term of its own.
+
+    ``tables`` are ``table`` or ``schema.table``; ``columns`` are
+    ``table.column`` or ``schema.table.column``. When both are empty the
+    compile asks the model which tables and columns the rule is about.
+    """
+
+    id: str | None = None
+    name: str | None = None
+    rule: str
+    tables: list[str] = Field(default_factory=list)
+    columns: list[str] = Field(default_factory=list)
+
+    @property
+    def rule_id(self) -> str:
+        """The stated id, else one derived from the rule text."""
+        if self.id and self.id.strip():
+            return self.id.strip()
+        return hashlib.sha256(self.rule.strip().encode()).hexdigest()[:12]
+
+
 class DomainSummary(BaseModel):
     """Compact domain context for seed and Term extraction."""
 
     domains: list[str] = Field(default_factory=list)
     core_entities: list[str] = Field(default_factory=list)
-    business_rules: list[str] = Field(default_factory=list)
+    business_rules: list[BusinessRule] = Field(default_factory=list)
+
+    @field_validator("business_rules", mode="before")
+    @classmethod
+    def _rule_from_text(cls, value: object) -> object:
+        """Accept a bare string for a rule, as summaries before rule Terms wrote."""
+        if isinstance(value, list):
+            return [{"rule": v} if isinstance(v, str) else v for v in value]
+        return value
 
 
 def load_domain_summary(database_name: str) -> DomainSummary | None:

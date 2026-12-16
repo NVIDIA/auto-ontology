@@ -86,6 +86,12 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No business rule is linked to any table unless a test says so."""
+    monkeypatch.setattr(tool, "fetch_rule_terms_for_tables", lambda _ids: [])
+
+
+@pytest.fixture(autouse=True)
 def attribute_descriptions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Render the ``description`` the fake tables carry.
 
@@ -204,6 +210,64 @@ def test_definition_comes_back_with_its_sql_and_its_table(calls: dict) -> None:
         "cust_ref INT — Who placed the order; references crm.customers.customer_id"
         in text
     )
+
+
+REFUND_RULE = {
+    "id": "term-rule-refund",
+    "name": "Refunds are negative orders",
+    "description": "A refund is stored as an order with a negative amount.",
+    "description_certified": False,
+    "table_ids": ["t-orders"],
+    "columns": ["sales.orders.amount"],
+}
+
+
+def test_a_rule_on_a_shown_table_is_printed_with_its_columns(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[list[str]] = []
+
+    def rules(ids: list[str]) -> list[dict]:
+        asked.append(ids)
+        return [REFUND_RULE] if "t-orders" in ids else []
+
+    monkeypatch.setattr(tool, "fetch_rule_terms_for_tables", rules)
+    ctx = _ctx()
+    text = tool.retrieve(ctx, "how is revenue calculated")
+
+    assert asked == [["t-orders"]]
+    assert (
+        "RULE Refunds are negative orders — "
+        "A refund is stored as an order with a negative amount.\n"
+        "  applies to: sales.orders.amount"
+    ) in text
+    assert ctx.shown_rules == {"term-rule-refund"}
+
+
+def test_a_rule_already_shown_is_not_printed_again(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tool, "fetch_rule_terms_for_tables", lambda _ids: [REFUND_RULE])
+    ctx = _ctx()
+    ctx.shown_rules.add("term-rule-refund")
+
+    assert "RULE " not in tool.retrieve(ctx, "how is revenue calculated")
+
+
+def test_a_rule_description_is_clipped_like_any_description(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", "20")
+    monkeypatch.setattr(
+        tool,
+        "fetch_rule_terms_for_tables",
+        lambda _ids: [{**REFUND_RULE, "columns": [], "description": "x" * 50}],
+    )
+    text = tool.retrieve(_ctx(), "how is revenue calculated")
+
+    rule_line = next(line for line in text.splitlines() if line.startswith("RULE "))
+    assert len(rule_line.split(" — ", 1)[1]) <= 21
+    assert "applies to" not in text
 
 
 def test_a_shown_analysis_is_recorded_but_an_attribute_is_not(

@@ -29,6 +29,7 @@ _STAGES = (
     "resolve_semantic_fks",
     "attach_unmatched_fk_columns",
     "build_bridge_tables_sql_attributes",
+    "compile_business_rule_terms",
     "describe_column_attributes",
 )
 

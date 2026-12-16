@@ -14,6 +14,7 @@ from auto_ontology.dal.terms import fetch_fallback_term_names_for_database
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.attribute_descriptions import describe_column_attributes
 from auto_ontology.semantic.bridge_tables import build_bridge_tables_sql_attributes
+from auto_ontology.semantic.business_rules import compile_business_rule_terms
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
 from auto_ontology.semantic.embed import build_semantic_embedder
@@ -121,8 +122,8 @@ def _run_semantic_compilation(
         _report_fallback_terms(database_name)
         logger.info(
             "Semantic compilation cancelled (database=%r) — skipping the term "
-            "family, extension-table, FK, unmatched-FK, SqlAttribute, bridge-table and "
-            "attribute-description stages; "
+            "family, extension-table, FK, unmatched-FK, SqlAttribute, bridge-table, "
+            "business-rule and attribute-description stages; "
             "%d table(s) "
             "compiled in %.1fs",
             database_name,
@@ -204,6 +205,15 @@ def _run_semantic_compilation(
         else:
             logger.info("Skipping bridge tables — bridge_tables_enabled is off")
 
+        later_stage = "business-rule Term compilation"
+        # After every stage that writes ColumnAttributes, so a rule can link to
+        # the attributes FK attachment added.
+        logger.info("=" * 60)
+        logger.info("Compiling business-rule Terms…")
+        logger.info("=" * 60)
+        rule_count = compile_business_rule_terms(database_name, summary, embedder)
+        logger.info("Business-rule Terms written: %d", rule_count)
+
         later_stage = "ColumnAttribute description"
         described_count = 0
         if is_flag_enabled("description_generation_enabled"):
@@ -251,7 +261,7 @@ def _run_semantic_compilation(
         "Semantic calculation finished %s (database=%r) — "
         "%d table(s), %d term family(ies), %d extension table(s), "
         "%d semantic FK edge(s), %d unmatched FK column(s) attached, "
-        "%d SqlAttribute(s), %d bridge table(s), "
+        "%d SqlAttribute(s), %d bridge table(s), %d business-rule Term(s), "
         "%d ColumnAttribute(s) described in %.1fs",
         verdict,
         database_name,
@@ -262,6 +272,7 @@ def _run_semantic_compilation(
         unmatched_count,
         attr_count,
         bridge_table_count,
+        rule_count,
         described_count,
         time.monotonic() - started,
     )

@@ -40,7 +40,9 @@ One call does three things, all through existing data-access functions:
    (:func:`find_join_path`), and the near-copies of every new table
    (:mod:`.siblings`).
 
-The model sees only tables and columns, with their descriptions.
+The model sees only tables and columns, with their descriptions, and the
+business rules linked to the tables it is shown (:func:`fetch_rule_terms_for_tables`),
+each once an episode.
 
 The result is rendered as text and capped in size. The same query against the
 same catalog returns the same text.
@@ -66,6 +68,7 @@ from auto_ontology.dal.datasources import (
     fetch_schema_ids_for_database,
     fetch_tables_by_ids,
 )
+from auto_ontology.dal.rule_terms import fetch_rule_terms_for_tables
 from auto_ontology.dal.search import fetch_global_search, search_tokens
 from auto_ontology.dal.terms import fetch_semantic_coverage, fetch_term_table_pairs
 from auto_ontology.infra.feature_flags import is_flag_enabled
@@ -719,6 +722,24 @@ def _definition_block(hit: dict) -> str | None:
     return None
 
 
+def _rule_block(rule: dict) -> str:
+    """A business rule linked to a shown table, with the columns it applies to."""
+    line = f"RULE {rule.get('name') or ''}"
+    detail = " ".join(
+        part
+        for part in (
+            _CERTIFIED_MARK if rule.get("description_certified") else "",
+            _clip(rule.get("description"), config.max_description_chars()),
+        )
+        if part
+    )
+    if detail:
+        line += f" — {detail}"
+    if rule.get("columns"):
+        line += f"\n  applies to: {', '.join(rule['columns'])}"
+    return line
+
+
 def _anchor_column_id(table: dict) -> str | None:
     """Use a catalog column ID from this exact table as its join anchor."""
     columns = table.get("columns") or []
@@ -1024,6 +1045,12 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
     join_routes = _join_lines(ctx, new_tables, table_ids)
     named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
+    rule_blocks = {
+        _rule_block(rule): rule
+        for rule in fetch_rule_terms_for_tables([str(t["id"]) for t in new_tables])
+        if str(rule["id"]) not in ctx.shown_rules
+    }
+    named += [(block, set()) for block in rule_blocks]
     sibling_warnings = (
         sibling_lines(
             ctx,
@@ -1051,6 +1078,7 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     block_names = {
         **{new_blocks[str(t["id"])]: _qualified(t) for t in new_tables},
         **{block: block.split("\n")[0].split(" — ")[0] for block, _ in definitions},
+        **{block: block.split("\n")[0].split(" — ")[0] for block in rule_blocks},
     }
     if not named:
         return (
@@ -1090,6 +1118,9 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
             )
     ctx.sibling_pairs.update(
         warning.pair for warning in sibling_warnings if warning.line in kept
+    )
+    ctx.shown_rules.update(
+        str(rule["id"]) for block, rule in rule_blocks.items() if block in kept
     )
     for block, hit in analysis_by_block.items():
         if kept.get(block) == block:

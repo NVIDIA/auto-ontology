@@ -99,6 +99,9 @@ class ToolContext:
     ``sql``) a ``retrieve`` result showed the model, keyed by id; it is what the
     response's ``custom_analyses_used`` provenance is built from.
 
+    ``shown_rules`` holds the ids of the business-rule Terms a ``retrieve``
+    result printed, so each rule is shown once an episode.
+
     ``information_answers`` lets ``submit`` take an information question's answer
     with no SQL; it stays off wherever a grader scores the SQL.
     ``information_retrieved`` records that ``retrieve`` showed the information
@@ -241,6 +244,7 @@ class ToolContext:
     pages: list[Any] = field(default_factory=list)
     shown_tables: set[tuple[str, str]] = field(default_factory=set)
     shown_analyses: dict[str, dict[str, str]] = field(default_factory=dict)
+    shown_rules: set[str] = field(default_factory=set)
     cost_status: Callable[[], str | None] | None = None
     can_run_queries: Callable[[], bool] | None = None
     incompatible_reviewed_sql: Callable[[str, str], list[str]] | None = None

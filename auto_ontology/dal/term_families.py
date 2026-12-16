@@ -65,6 +65,7 @@ def fetch_family_candidates(database_name: str) -> list[dict[str, Any]]:
     Rows carry ``table_id``, ``schema_id``, ``table_name``, ``term_id`` and
     ``columns`` — the column names in ordinal order. A table without a Term is
     absent: a family links Terms, so such a table could never be a member.
+    Business-rule Terms are not members either and are left out.
     """
     columns = (
         select(
@@ -86,7 +87,11 @@ def fetch_family_candidates(database_name: str) -> list[dict[str, Any]]:
             func.coalesce(columns, literal([])).label("columns"),
         )
         .join(s.table__term, s.table__term.c.table_id == s.catalog_table.c.id)
-        .where(s.catalog_table.c.schema_id.in_(_database_schema_ids(database_name)))
+        .join(s.term, s.term.c.id == s.table__term.c.term_id)
+        .where(
+            s.catalog_table.c.schema_id.in_(_database_schema_ids(database_name)),
+            s.term.c.rule_key.is_(None),
+        )
         .order_by(s.catalog_table.c.name, s.table__term.c.term_id)
     )
     return [dict(row) for row in store().query_read(statement)]
