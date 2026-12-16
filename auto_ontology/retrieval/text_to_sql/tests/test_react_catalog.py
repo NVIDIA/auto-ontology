@@ -500,29 +500,6 @@ def test_a_definition_description_follows_the_clip_setting(
     assert _collapsed(_text(2001))[:1999] + "…" in cut
 
 
-@pytest.mark.parametrize("value", ["1", "100000"])
-def test_the_description_clip_accepts_its_bounds(
-    monkeypatch: pytest.MonkeyPatch, value: str
-) -> None:
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", value)
-
-    assert config.max_description_chars() == int(value)
-
-
-@pytest.mark.parametrize("value", ["", "  ", "abc", "1.5", "0", "-5", "100001"])
-def test_an_unusable_description_clip_keeps_the_default(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, value: str
-) -> None:
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", value)
-
-    with caplog.at_level("WARNING", logger=config.__name__):
-        assert config.max_description_chars() == 160
-    cut = tool._definition_block({**REVENUE, "description": _text(161)})
-
-    assert _collapsed(_text(161))[:159] + "…" in cut
-    assert bool(caplog.records) == bool(value.strip())
-
-
 def test_a_long_description_is_shown_whole_when_the_clip_is_raised_and_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

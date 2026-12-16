@@ -12,10 +12,7 @@ environment-driven.
 
 from __future__ import annotations
 
-import logging
 import os
-
-logger = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
@@ -25,33 +22,6 @@ def _int_env(name: str, default: int) -> int:
         return int(os.environ.get(name, "").strip() or default)
     except (TypeError, ValueError):
         return default
-
-
-def _bounded_int_env(name: str, default: int, minimum: int, maximum: int) -> int:
-    """The integer in *name*, or *default* when it is unset or unusable.
-
-    A value that is not an integer, or that falls outside ``[minimum, maximum]``,
-    falls back to *default* with a warning, as the numeric settings stored in
-    the ``configurations`` table do.
-    """
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    try:
-        value = int(raw)
-    except ValueError:
-        value = None
-    if value is not None and minimum <= value <= maximum:
-        return value
-    logger.warning(
-        "%s holds unusable value %r (allowed %s to %s); using default %s",
-        name,
-        raw,
-        minimum,
-        maximum,
-        default,
-    )
-    return default
 
 
 def _bool_env(name: str, default: bool) -> bool:
@@ -162,46 +132,23 @@ def catalog_clipping_enabled() -> bool:
     return _bool_env("TEXT_TO_SQL_REACT_CLIP_CATALOG", True)
 
 
-#: Bounds for the two description clips below. The upper one keeps a single
-#: description from filling a context window; the observation ceiling still
-#: bounds each tool result as a whole.
-MIN_DESCRIPTION_CHARS = 1
-MAX_DESCRIPTION_CHARS = 100_000
-
-
 def max_description_chars() -> int:
     """Characters ``retrieve`` shows of one description before it clips it.
 
     Applies to table, column, attribute and definition descriptions, and to a
     Term description shown as its table's description. 160 by default;
-    ``TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS`` sets another limit from
-    :data:`MIN_DESCRIPTION_CHARS` to :data:`MAX_DESCRIPTION_CHARS`. Any other
-    value keeps the default. ``TEXT_TO_SQL_REACT_CLIP_CATALOG=false`` still
-    turns the clip off.
+    ``TEXT_TO_SQL_REACT_CLIP_CATALOG=false`` still turns the clip off.
     """
-    return _bounded_int_env(
-        "TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS",
-        160,
-        MIN_DESCRIPTION_CHARS,
-        MAX_DESCRIPTION_CHARS,
-    )
+    return _int_env("TEXT_TO_SQL_REACT_MAX_DESCRIPTION_CHARS", 160)
 
 
 def max_information_description_chars() -> int:
     """Characters ``retrieve(purpose="information")`` shows of one description.
 
     Applies to Term, table, column, attribute and definition descriptions in
-    that view. 200 by default;
-    ``TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS`` sets another limit
-    in the same bounds as :func:`max_description_chars`. Sample values
-    keep their own 200-character clip.
+    that view. 200 by default. Sample values keep their own 200-character clip.
     """
-    return _bounded_int_env(
-        "TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS",
-        200,
-        MIN_DESCRIPTION_CHARS,
-        MAX_DESCRIPTION_CHARS,
-    )
+    return _int_env("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", 200)
 
 
 def max_sibling_counts() -> int:

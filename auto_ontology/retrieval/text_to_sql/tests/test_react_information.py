@@ -325,14 +325,3 @@ def test_a_raised_clip_leaves_sample_values_at_200_characters(
     assert line == (
         f"COLUMN shop.customers.status (TEXT) — {_text(2000)}; values: {'v' * 199}…"
     )
-
-
-@pytest.mark.parametrize("value", ["abc", "0", "-1", "100001"])
-def test_an_unusable_information_clip_keeps_the_default(
-    monkeypatch: pytest.MonkeyPatch, value: str
-) -> None:
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_INFORMATION_DESCRIPTION_CHARS", value)
-
-    assert config.max_information_description_chars() == 200
-    cut = info_module._term_line({"name": "Order", "description": _text(201)})
-    assert cut == f"TERM Order — {_text(201)[:199]}…"
