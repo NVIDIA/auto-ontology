@@ -403,6 +403,12 @@ def catalog_scope_problems(
                 f"{table.name}. This database's catalog is {catalog!r}; leave the catalog "
                 "out or use it."
             )
+    local_receivers = _derived_names(statement)
+    for table in statement.find_all(exp.Table):
+        if table.alias:
+            local_receivers.add(table.alias.lower())
+        if table.name:
+            local_receivers.add(table.name.lower())
     for dot in statement.find_all(exp.Dot):
         if not isinstance(dot.expression, exp.Func):
             continue
@@ -414,6 +420,10 @@ def catalog_scope_problems(
             continue
         if len(parts) == 3:
             cat_raw = parts[0].name
+            if cat_raw.lower() in local_receivers:
+                # Column method call on a local table or alias (e.g. o.payload.value(...)),
+                # not a catalog.schema.function() reference.
+                continue
             cat_name = cat_raw if is_sql_server else cat_raw.lower()
             if cat_name and cat_name != bound_name:
                 schema_raw = parts[1].name

@@ -82,7 +82,7 @@ _connectors_lock = threading.Lock()
 _connectors_condition = threading.Condition(_connectors_lock)
 _cache_generation = 0
 _retrying_generation: int | None = None
-_loading_generation: int | None = None
+_loading_token: object | None = None
 
 
 def parse_connection_strings(raw: str) -> list[str]:
@@ -183,7 +183,7 @@ def _table_filter(connection: dict) -> TableFilter:
 def invalidate_connectors_cache() -> None:
     """Drop cached connectors so the next :func:`get_connectors` reloads."""
     global _connectors, _pending, _retry_after, _cache_generation
-    global _retrying_generation, _loading_generation
+    global _retrying_generation, _loading_token
     with _connectors_condition:
         connectors = _connectors or []
         _connectors = None
@@ -191,7 +191,7 @@ def invalidate_connectors_cache() -> None:
         _retry_after = 0.0
         _cache_generation += 1
         _retrying_generation = None
-        _loading_generation = None
+        _loading_token = None
         _connectors_condition.notify_all()
     for connector in connectors:
         try:
@@ -416,100 +416,102 @@ def get_connectors() -> list[SQLDatabase]:
     ``_RETRY_INTERVAL_S`` seconds and join the cache once they load.
     """
     global _connectors, _pending, _retry_after, _retrying_generation
-    global _loading_generation
-    with _connectors_condition:
-        while _connectors is None and _loading_generation == _cache_generation:
-            _connectors_condition.wait()
-
-        if _connectors is None:
-            generation = _cache_generation
-            _loading_generation = generation
-        else:
-            if (
-                _pending
-                and time.monotonic() >= _retry_after
-                and _retrying_generation != _cache_generation
-            ):
-                _retrying_generation = _cache_generation
-                existing_names = {c.database_name for c in _connectors}
-                threading.Thread(
-                    target=_retry_connectors,
-                    args=(list(_pending), _cache_generation, existing_names),
-                    name="connector-retry",
-                    daemon=True,
-                ).start()
-            return list(_connectors)
-
+    global _loading_token
     from auto_ontology.dal.connections import list_connections
 
-    # Each source yields (connection string, schema allowlist, and table filter).
-    # Build connector instances after releasing the cache lock so invalidation
-    # and concurrent readers can proceed while a driver waits for a connection.
-    loaded: list[SQLDatabase] = []
-    stale_connectors: list[SQLDatabase] = []
-    try:
-        sources: list[Callable[[], _Spec]] = []
+    while True:
+        with _connectors_condition:
+            while _connectors is None and _loading_token is not None:
+                _connectors_condition.wait()
+
+            if _connectors is None:
+                generation = _cache_generation
+                token = object()
+                _loading_token = token
+            else:
+                if (
+                    _pending
+                    and time.monotonic() >= _retry_after
+                    and _retrying_generation != _cache_generation
+                ):
+                    _retrying_generation = _cache_generation
+                    existing_names = {c.database_name for c in _connectors}
+                    threading.Thread(
+                        target=_retry_connectors,
+                        args=(list(_pending), _cache_generation, existing_names),
+                        name="connector-retry",
+                        daemon=True,
+                    ).start()
+                return list(_connectors)
+
+        # Each source yields (connection string, schema allowlist, and table filter).
+        # Build connector instances after releasing the cache lock so invalidation
+        # and concurrent readers can proceed while a driver waits for a connection.
+        loaded: list[SQLDatabase] = []
+        stale_connectors: list[SQLDatabase] = []
+        stale_load = False
         try:
-            sources = [
-                lambda conn=conn: (
-                    build_connection_string(conn),
-                    schema_filter(conn),
-                    _table_filter(conn),
+            sources: list[Callable[[], _Spec]] = []
+            try:
+                sources = [
+                    lambda conn=conn: (
+                        build_connection_string(conn),
+                        schema_filter(conn),
+                        _table_filter(conn),
+                    )
+                    for conn in list_connections()
+                ]
+            except Exception:
+                logger.exception("Failed to load connection strings from the catalog")
+            # The environment is a fallback for an empty or unreadable catalog only.
+            # When the catalog has connections and every one fails to load, mixing in
+            # the environment would answer for connections nobody configured here.
+            if not sources:
+                # CONNECTION_STRINGS carries no connection dict, so an env-configured
+                # connection cannot express a table filter.
+                raw = os.environ.get("CONNECTION_STRINGS", "")
+                sources = [
+                    lambda cs=cs: (cs, None, TableFilter())
+                    for cs in parse_connection_strings(raw)
+                ]
+
+            pending = [
+                source for source in sources if not _load_connector(source, loaded)
+            ]
+            if not sources:
+                logger.warning(
+                    "No connections configured. Add CONNECTION_STRINGS to your .env "
+                    "or create a connection in Settings → Connections."
                 )
-                for conn in list_connections()
-            ]
+
+            with _connectors_condition:
+                if generation != _cache_generation or _loading_token is not token:
+                    stale_connectors = loaded
+                    stale_load = True
+                elif sources:
+                    _connectors = loaded
+                    _pending = pending
+                    _retry_after = time.monotonic() + _RETRY_INTERVAL_S
+                connectors = list(_connectors or [])
         except Exception:
-            logger.exception("Failed to load connection strings from the catalog")
-        # The environment is a fallback for an empty or unreadable catalog only.
-        # When the catalog has connections and every one fails to load, mixing in
-        # the environment would answer for connections nobody configured here.
-        if not sources:
-            # CONNECTION_STRINGS carries no connection dict, so an env-configured
-            # connection cannot express a table filter.
-            raw = os.environ.get("CONNECTION_STRINGS", "")
-            sources = [
-                lambda cs=cs: (cs, None, TableFilter())
-                for cs in parse_connection_strings(raw)
-            ]
-
-        pending = [source for source in sources if not _load_connector(source, loaded)]
-        if not sources:
-            logger.warning(
-                "No connections configured. Add CONNECTION_STRINGS to your .env "
-                "or create a connection in Settings → Connections."
-            )
-
-        with _connectors_condition:
-            if generation != _cache_generation or _loading_generation != generation:
+            logger.exception("Failed to load configured connectors")
+            with _connectors_condition:
+                connectors = list(_connectors or [])
                 stale_connectors = loaded
-            elif sources:
-                _connectors = loaded
-                _pending = pending
-                _retry_after = time.monotonic() + _RETRY_INTERVAL_S
-            if _loading_generation == generation:
-                _loading_generation = None
-            _connectors_condition.notify_all()
-            connectors = list(_connectors or [])
-    except Exception:
-        logger.exception("Failed to load configured connectors")
-        with _connectors_condition:
-            if _loading_generation == generation:
-                _loading_generation = None
-            _connectors_condition.notify_all()
-            connectors = list(_connectors or [])
-            stale_connectors = loaded
-    finally:
-        with _connectors_condition:
-            if _loading_generation == generation:
-                _loading_generation = None
-                _connectors_condition.notify_all()
+        finally:
+            with _connectors_condition:
+                if _loading_token is token:
+                    _loading_token = None
+                    _connectors_condition.notify_all()
 
-    for connector in stale_connectors:
-        try:
-            connector.close()
-        except Exception:
-            logger.exception(
-                "Failed to close a stale connector after cache invalidation"
-            )
+        for connector in stale_connectors:
+            try:
+                connector.close()
+            except Exception:
+                logger.exception(
+                    "Failed to close a stale connector after cache invalidation"
+                )
 
-    return connectors
+        if stale_load:
+            continue
+        return connectors

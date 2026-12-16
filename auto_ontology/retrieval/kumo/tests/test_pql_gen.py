@@ -211,6 +211,7 @@ def test_resolve_indices_runs_entity_sql_read_only_and_capped() -> None:
         ("SELECT order_id FROM orders", None),
         ("SELECT order_id FROM Shop.dbo.orders", None),
         ("SELECT order_id FROM orders", {"orders": "[dbo].[orders]"}),
+        ("SELECT o.payload.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o", None),
     ],
 )
 def test_sql_server_entity_sql_allows_local_and_bound_catalogs(

@@ -19,12 +19,12 @@ from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors._odbc import DEFAULT_DRIVER, odbc_value, sqlstate
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
-_DEFAULT_OPERATION_TIMEOUT_S = 30
+_PING_TIMEOUT_S = 30
 _MAX_LOGIN_TIMEOUT_S = 15
 _ODBC_TIMEOUT_STATES = frozenset({"HYT00", "HYT01"})
 
 # SQL Server ODBC SQL type codes that pyodbc does not decode natively.
-_SQL_SS_VARIANT = -150
+# pyodbc 5.5+ decodes sql_variant (-150) natively through its underlying type.
 _SQL_SS_UDT = -151  # geography, geometry, hierarchyid
 _SQL_SS_TIMESTAMPOFFSET = -155
 
@@ -49,7 +49,7 @@ def _decode_datetimeoffset(raw: bytes) -> datetime | str:
 
 
 def _decode_opaque_odbc_bytes(raw: bytes) -> str:
-    """Render opaque SQL Server binary types (UDT / sql_variant) as hex."""
+    """Render opaque SQL Server binary types (UDT) as hex."""
     return f"0x{raw.hex()}"
 
 
@@ -57,7 +57,6 @@ def _register_output_converters(connection: Any) -> None:
     """Register converters for SQL Server types pyodbc cannot read natively."""
     connection.add_output_converter(_SQL_SS_TIMESTAMPOFFSET, _decode_datetimeoffset)
     connection.add_output_converter(_SQL_SS_UDT, _decode_opaque_odbc_bytes)
-    connection.add_output_converter(_SQL_SS_VARIANT, _decode_opaque_odbc_bytes)
 
 
 def _import_pyodbc() -> Any:
@@ -165,18 +164,29 @@ class MSSQLDatabase(SQLDatabase):
         *,
         timeout_s: float | None = None,
     ) -> pd.DataFrame:
-        """Run a statement with a per-connection timeout and ``?`` parameters."""
+        """Run a statement with an optional timeout and ``?`` parameters.
+
+        When *timeout_s* is ``None`` (catalog introspection during ingestion),
+        login stays capped at ``_MAX_LOGIN_TIMEOUT_S`` while the statement runs
+        without a per-query timeout so large or slow catalogs do not fail.
+        """
         pyodbc = _import_pyodbc()
-        budget_s = _DEFAULT_OPERATION_TIMEOUT_S if timeout_s is None else timeout_s
         started = time.monotonic()
-        if budget_s <= 0:
-            raise StatementTimeout.since(budget_s, started)
+        if timeout_s is not None and timeout_s <= 0:
+            raise StatementTimeout.since(timeout_s, started)
 
         def remaining_seconds() -> int:
-            remaining_s = budget_s - (time.monotonic() - started)
+            assert timeout_s is not None
+            remaining_s = timeout_s - (time.monotonic() - started)
             if remaining_s <= 0:
-                raise StatementTimeout.since(budget_s, started)
+                raise StatementTimeout.since(timeout_s, started)
             return math.ceil(remaining_s)
+
+        login_timeout = (
+            _MAX_LOGIN_TIMEOUT_S
+            if timeout_s is None
+            else min(_MAX_LOGIN_TIMEOUT_S, remaining_seconds())
+        )
 
         connection = None
         try:
@@ -184,21 +194,21 @@ class MSSQLDatabase(SQLDatabase):
                 connection = pyodbc.connect(
                     _odbc_connection_string(self._connect_kwargs),
                     autocommit=True,
-                    timeout=min(_MAX_LOGIN_TIMEOUT_S, remaining_seconds()),
+                    timeout=login_timeout,
                 )
                 _register_output_converters(connection)
             except pyodbc.Error as exc:
                 if sqlstate(exc) in _ODBC_TIMEOUT_STATES:
                     raise StatementTimeout(
-                        budget_s,
+                        _MAX_LOGIN_TIMEOUT_S if timeout_s is None else timeout_s,
                         "Timed out opening the SQL Server connection.",
                         elapsed_s=time.monotonic() - started,
                     ) from exc
                 raise
 
             try:
-                # pyodbc applies this setting to each new statement handle.
-                connection.timeout = remaining_seconds()
+                # pyodbc applies this setting to each new statement handle; 0 disables it.
+                connection.timeout = 0 if timeout_s is None else remaining_seconds()
                 cursor = connection.cursor()
                 try:
                     if parameters:
@@ -216,7 +226,9 @@ class MSSQLDatabase(SQLDatabase):
                     cursor.close()
             except pyodbc.Error as exc:
                 if sqlstate(exc) in _ODBC_TIMEOUT_STATES:
-                    raise StatementTimeout.since(budget_s, started) from exc
+                    raise StatementTimeout.since(
+                        0.0 if timeout_s is None else timeout_s, started
+                    ) from exc
                 raise
         finally:
             if connection is not None:
@@ -333,7 +345,7 @@ class MSSQLDatabase(SQLDatabase):
 
     def ping(self) -> None:
         """Verify the connection and selected database."""
-        result = self.execute("SELECT DB_NAME()")
+        result = self.execute("SELECT DB_NAME()", timeout_s=_PING_TIMEOUT_S)
         if (
             result.empty
             or str(result.iloc[0, 0]).casefold() != self._database_name.casefold()

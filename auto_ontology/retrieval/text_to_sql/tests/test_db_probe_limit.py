@@ -179,6 +179,33 @@ def test_only_oracle_falls_back_when_sqlglot_cannot_parse(dialect: str) -> None:
             "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
             "OFFSET 0 ROWS FETCH NEXT 6 ROWS ONLY",
         ),
+        (
+            "SELECT a FROM t1 INTERSECT SELECT a FROM t2 ORDER BY a",
+            "SELECT a FROM t1 INTERSECT SELECT a FROM t2 ORDER BY a "
+            "OFFSET 0 ROWS FETCH NEXT 6 ROWS ONLY",
+        ),
+        (
+            "SELECT a FROM t1 EXCEPT SELECT a FROM t2 ORDER BY a",
+            "SELECT a FROM t1 EXCEPT SELECT a FROM t2 ORDER BY a "
+            "OFFSET 0 ROWS FETCH NEXT 6 ROWS ONLY",
+        ),
+        (
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a OFFSET 10 ROWS",
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
+            "OFFSET 10 ROWS FETCH NEXT 6 ROWS ONLY",
+        ),
+        (
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
+            "OFFSET 10 ROWS FETCH NEXT 3 ROWS ONLY",
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
+            "OFFSET 10 ROWS FETCH NEXT 3 ROWS ONLY",
+        ),
+        (
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
+            "OFFSET 10 ROWS FETCH NEXT 50 ROWS ONLY",
+            "SELECT a FROM t1 UNION SELECT a FROM t2 ORDER BY a "
+            "OFFSET 10 ROWS FETCH NEXT 6 ROWS ONLY",
+        ),
     ],
 )
 def test_tsql_set_operations_get_valid_row_caps(sql: str, expected: str) -> None:
