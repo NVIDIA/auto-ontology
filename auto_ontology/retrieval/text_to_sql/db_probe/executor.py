@@ -109,7 +109,13 @@ def is_read_only_select(sql: str, dialect: object = None) -> bool:
     try:
         resolved, classes = _tokenizers(name)
         readings = [tokenizer(dialect=resolved).tokenize(sql) for tokenizer in classes]
-        trees = [tree for tree in sqlglot.parse(sql, read=name) if tree is not None]
+        # Probe diagnostics must not carry source SQL text. Keep parsing and
+        # all statement checks unchanged, but omit SQL from parser context.
+        trees = [
+            tree
+            for tree in sqlglot.parse(sql, read=name, error_message_context=0)
+            if tree is not None
+        ]
     except (SqlglotError, ValueError):
         return False
     without, with_ = (

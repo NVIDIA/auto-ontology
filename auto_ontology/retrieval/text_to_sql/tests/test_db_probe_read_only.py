@@ -17,6 +17,23 @@ from auto_ontology.retrieval.text_to_sql.db_probe import (
 _DIALECTS = ["postgres", "mysql", "sqlite", "oracle", "tsql", "bigquery"]
 
 
+def test_probe_parser_uses_value_free_diagnostics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.db_probe import executor
+
+    parse = executor.sqlglot.parse
+    seen: list[int | None] = []
+
+    def observe(*args, **kwargs):
+        seen.append(kwargs.get("error_message_context"))
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(executor.sqlglot, "parse", observe)
+    assert is_read_only_select("SELECT 1", "postgres")
+    assert seen == [0]
+
+
 @pytest.mark.parametrize("dialect", _DIALECTS)
 @pytest.mark.parametrize(
     "sql",
