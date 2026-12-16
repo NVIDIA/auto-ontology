@@ -315,32 +315,6 @@ export const ExplorationView = () => {
 		setAutoRevealAttributeKinds(NO_AUTO_REVEAL_ATTRIBUTES);
 		setPendingRestoredKinds(null);
 	}
-	const toggleKind = useCallback((kind: NodeType) => {
-		setHiddenKinds((current) => {
-			const next = new Set(current);
-			if (!next.delete(kind)) next.add(kind);
-			return next;
-		});
-	}, []);
-	const toggleSettingsKind = (kind: NodeType) => {
-		if (!isTermAttributeKind(kind)) {
-			toggleKind(kind);
-			return;
-		}
-		const enable = !autoRevealAttributeKinds.has(kind);
-		setAutoRevealAttributeKinds((current) => {
-			const next = new Set(current);
-			if (enable) next.add(kind);
-			else next.delete(kind);
-			return next;
-		});
-		setHiddenKinds((current) => {
-			const next = new Set(current);
-			if (enable) next.delete(kind);
-			else next.add(kind);
-			return next;
-		});
-	};
 	// Settings (data layer): schemas switched off, the details line, grid dots and lines.
 	const [hiddenSchemaIds, setHiddenSchemaIds] = useState<ReadonlySet<string>>(
 		restored?.hiddenSchemaIds ?? new Set(),
@@ -828,6 +802,40 @@ export const ExplorationView = () => {
 		[layer, router],
 	);
 
+	const clearSelectedColumn = useCallback(() => {
+		const id = activeNodeIdLiveRef.current;
+		if (id != null && expandedNodesById.get(id)?.kind === 'column') selectNode(null);
+	}, [expandedNodesById, selectNode]);
+
+	const toggleKind = (kind: NodeType) => {
+		// Hiding columns keeps the expansion cached, but not its selection or URL.
+		if (kind === 'column' && !hiddenKinds.has(kind)) clearSelectedColumn();
+		setHiddenKinds((current) => {
+			const next = new Set(current);
+			if (!next.delete(kind)) next.add(kind);
+			return next;
+		});
+	};
+	const toggleSettingsKind = (kind: NodeType) => {
+		if (!isTermAttributeKind(kind)) {
+			toggleKind(kind);
+			return;
+		}
+		const enable = !autoRevealAttributeKinds.has(kind);
+		setAutoRevealAttributeKinds((current) => {
+			const next = new Set(current);
+			if (enable) next.add(kind);
+			else next.delete(kind);
+			return next;
+		});
+		setHiddenKinds((current) => {
+			const next = new Set(current);
+			if (enable) next.delete(kind);
+			else next.add(kind);
+			return next;
+		});
+	};
+
 	// Undo/redo history of the selected node (null = nothing selected). A click or a search pick
 	// records where the selection was; undo and redo step through those without recording.
 	const undoStackRef = useRef<(string | null)[]>([]);
@@ -1035,7 +1043,14 @@ export const ExplorationView = () => {
 	const handleReset = useCallback(() => {
 		handleResetSettings();
 		if (selectedDatabaseId != null) handleDatabaseFilterChange(null);
-	}, [handleResetSettings, handleDatabaseFilterChange, selectedDatabaseId]);
+		else if (layer === ExplorationLayer.Data) clearSelectedColumn();
+	}, [
+		handleResetSettings,
+		handleDatabaseFilterChange,
+		selectedDatabaseId,
+		layer,
+		clearSelectedColumn,
+	]);
 
 	const handleControllerChange = useCallback((nextController: GraphController | null) => {
 		controllerRef.current = nextController;
@@ -1266,11 +1281,12 @@ export const ExplorationView = () => {
 	);
 	// History may only land on a node the canvas shows: visible base nodes plus revealed ones.
 	useEffect(() => {
-		graphNodeIdsLiveRef.current = new Set([
-			...visibleBaseNodes.map((node) => node.id),
-			...expandedNodesById.keys(),
-		]);
-	}, [visibleBaseNodes, expandedNodesById]);
+		const visibleIds = new Set(visibleBaseNodeIds);
+		for (const [id, { kind }] of expandedNodesById) {
+			if (kind !== 'connection' && !hiddenKinds.has(kind)) visibleIds.add(id);
+		}
+		graphNodeIdsLiveRef.current = visibleIds;
+	}, [visibleBaseNodeIds, expandedNodesById, hiddenKinds]);
 	// Attribute Columns/SQL Attributes only ever belong to a Term, so these
 	// two look themselves up directly in `semanticGraph` — unlike
 	// `relationshipsNode` above, there's no Data-layer counterpart to also

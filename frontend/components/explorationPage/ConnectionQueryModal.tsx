@@ -27,7 +27,7 @@ import { RelationshipDiagram } from './RelationshipModal';
 type ConnectionQueryModalProps = {
 	/** The clicked Data-layer link; null keeps the dialog closed. */
 	link: ExplorationLink | null;
-	/** The two tables the link joins (source first). */
+	/** The two tables the link joins, in graph order. */
 	tables: ExplorationDataNode[];
 	onClose: () => void;
 };
@@ -116,6 +116,8 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 	const index = state.linkKey === linkKey ? state.index : 0;
 	const queries = link?.queries ?? [];
 	const sql = queries[index];
+	const sourceTable = tables.find(({ id }) => id === link?.source);
+	const targetTable = tables.find(({ id }) => id === link?.target);
 
 	return (
 		<Modal
@@ -178,8 +180,9 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 			</header>
 			<div className="flex max-h-[70dvh] flex-col gap-3 overflow-y-auto bg-surface-system p-4">
 				{link != null &&
-					tables.length === 2 &&
-					connectionChains(link, tables[0], tables[1]).map((hops, chainIndex) => (
+					sourceTable != null &&
+					targetTable != null &&
+					connectionChains(link, sourceTable, targetTable).map((hops, chainIndex) => (
 						<RelationshipDiagram key={chainIndex} hops={hops} />
 					))}
 				{sql != null && (
