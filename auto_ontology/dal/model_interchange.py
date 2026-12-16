@@ -2166,11 +2166,14 @@ def _delete_scoped_semantics_not_in_payload(
     successors and marks them again, so a skipped or interrupted embedding
     flush, or an anchor transfer a merge-key collision blocked last time,
     is repaired by re-running the same document instead of being lost with
-    the already-removed links. The marker is the bound on that rediscovery,
-    not a Term the document declares: the repeat document may omit the
-    shared Term itself, and the marker is only ever set here, on an
-    attribute an import has just taken an in-scope owner from, so a pending
-    attribute is owed this repair whichever scoped import retries it. An
+    the already-removed links. The surviving owner's unchanged replacement
+    repairs it too: ``_update_matched_attributes`` queues a declared pending
+    attribute for replacement even when nothing else changed. The marker is
+    the bound on that rediscovery, not a Term the document declares: the
+    repeat document may omit the shared Term itself, and the marker is only
+    ever set here, on an attribute an import has just taken an in-scope
+    owner from, so a pending attribute is owed this repair whichever scoped
+    replacing import retries it. An
     outside-only attribute with no pending marker never had an owner in
     this scope and is left alone. The marker clears only after a semantic
     embedding flush writes replacement rows.
@@ -2466,7 +2469,11 @@ def _update_matched_attributes(
     Of the columns the document describes (*scope_columns*), it loses the links
     the document no longer declares; links to other columns stay. A removed or restored
     link counts as a change and re-embeds, so each database's vector follows
-    the links. Returns the live ids changed.
+    the links. A matched attribute with ``embedding_repair_pending`` also
+    re-embeds even when the document changes nothing: the surviving owner's
+    unchanged replacement is a supported repair path, and backfill alone
+    would keep stale-but-present vectors and obsolete placements. Returns
+    the live ids changed.
     """
     if not matched:
         return set()
@@ -2478,6 +2485,7 @@ def _update_matched_attributes(
                 s.column_attribute.c.name,
                 s.column_attribute.c.description,
                 s.column_attribute.c.certified,
+                s.column_attribute.c.embedding_repair_pending,
                 *(s.column_attribute.c[f] for f in _ATTRIBUTE_STRUCTURE),
             ).where(s.column_attribute.c.id.in_([live for live, _ in matched.values()]))
         )
@@ -2550,7 +2558,14 @@ def _update_matched_attributes(
         # Renaming the Term already rewrote term_name here, so nothing above
         # differs, but the vector still embeds the old name.
         term_renamed = context[yaml_id]["live_term_id"] in (renamed_terms or set())
-        if not changes and not term_renamed and not obsolete and not restored:
+        repair_pending = bool(row["embedding_repair_pending"])
+        if (
+            not changes
+            and not term_renamed
+            and not obsolete
+            and not restored
+            and not repair_pending
+        ):
             continue
         if changes:
             store().query_write(
@@ -2573,9 +2588,10 @@ def _update_matched_attributes(
                     s.column_attribute__term.c.attribute_id == live_id
                 )
             )
-        changed.add(live_id)
+        if changes or term_renamed or obsolete or restored:
+            changed.add(live_id)
         if embed_buffer is not None and (
-            changes or term_renamed or obsolete or restored
+            changes or term_renamed or obsolete or restored or repair_pending
         ):
             embed_buffer.replaced_semantic_ids.add(live_id)
     return changed

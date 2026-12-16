@@ -2460,6 +2460,70 @@ def test_repeat_replace_requeues_a_successors_vectors(world: World) -> None:
     } == {f"{world.prefix}-other"}
 
 
+def test_surviving_owners_unchanged_replace_requeues_pending_repair(
+    world: World,
+) -> None:
+    """A pending handoff is also repaired by the surviving owner's own
+    unchanged replacing import, not only by repeating the omitting import.
+    Backfill alone would keep stale-but-present vectors and the former
+    owner's obsolete placement, so the attribute must be replaced."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    other_table, other_column = _other_database_column(world)
+    _link(s.table__term, table_id=other_table, term_id=world.term)
+    _link(
+        s.column__has_attribute,
+        column_id=other_column,
+        attribute_id=world.attribute,
+    )
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    document.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+
+    mi.apply_import_model(document, replace=True)
+    pending = store().query_read(
+        select(s.column_attribute.c.embedding_repair_pending).where(
+            s.column_attribute.c.id == world.attribute
+        )
+    )
+    assert pending == [{"embedding_repair_pending": True}]
+
+    other_db = store().query_read(
+        select(s.catalog_schema.c.database_id)
+        .select_from(
+            s.catalog_table.join(
+                s.catalog_schema,
+                s.catalog_schema.c.id == s.catalog_table.c.schema_id,
+            )
+        )
+        .where(s.catalog_table.c.id == other_table)
+    )[0]["database_id"]
+    survivor = mi.assemble_export_document(
+        mi.fetch_export_rows([other_db]),
+        dialect_by_db_name={f"{world.prefix}-other": "postgres"},
+        sql_column_resolver=lambda sql, database_name: [],
+    )
+    assert world.attribute in {
+        attr.id
+        for term in survivor.semantic_layer.terms
+        for attr in term.columns_attributes
+    }
+    buffer = ImportEmbedBuffer()
+    summary = mi.apply_import_model(survivor, replace=True, embed_buffer=buffer)
+
+    assert summary["updated"]["column_attributes"] == 0
+    assert world.attribute in buffer.replaced_semantic_ids
+    assert world.attribute not in buffer.backfill_semantic_ids
+    assert {
+        r["metadata"]["database_name"] for r in _queued(buffer, world.attribute)
+    } == {f"{world.prefix}-other"}
+
+
 def test_repeat_replace_requeues_a_successor_when_the_term_is_omitted(
     world: World,
 ) -> None:
