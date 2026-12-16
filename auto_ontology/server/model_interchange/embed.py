@@ -421,6 +421,54 @@ def _publish_pending(
     return len(written)
 
 
+def _publish_unmarked(buffer: ImportEmbedBuffer) -> int:
+    """Publish the import's unmarked semantic rows; rows written.
+
+    Embed first: if the endpoint fails, the replaced rows keep their old
+    vectors, still searchable, instead of none. Deletes run after the
+    import committed, so a rolled-back import never loses a vector. A
+    row whose embedding came back empty is dropped without failing the
+    flush; the delete and the write still run for every replaced id, as
+    before, and a missing placement of an id the document declares is
+    backfilled by the next replacing import. No repair marker clears
+    here -- clearing happens only in _publish_pending, so a marked id
+    that somehow lands in this bucket stays marked for a later import
+    rather than losing a placement silently.
+    """
+    if not buffer.semantic_rows:
+        return 0
+    semantic_vdb = get_semantic_vdb()
+    embedded = embed_rows(buffer.semantic_rows, get_embed_params(), what="imported")
+    for live_id in sorted(buffer.replaced_semantic_ids):
+        semantic_vdb.delete_by_id(live_id)
+    write_embedded_rows(semantic_vdb, embedded)
+    return len(embedded)
+
+
+def _attempt(
+    name: str,
+    publish: Callable[[], int],
+    failures: list[tuple[str, Exception]],
+) -> int | None:
+    """Attempt one independent publication group; ``None`` on failure.
+
+    The catalog has already committed when the flush runs, and the
+    groups' id sets are disjoint, so one group the endpoint refuses
+    must not exit before the others publish or before repair debt is
+    read back from the marker.
+    """
+    try:
+        return publish()
+    except Exception as exc:  # noqa: BLE001 -- isolated per group, see above
+        failures.append((name, exc))
+        logger.warning(
+            "Publishing %s failed; a later import retries it",
+            name,
+            exc_info=True,
+        )
+        return None
+
+
 def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     """Embed and ingest accumulated rows into both VDB collections (no reset).
 
@@ -429,10 +477,22 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     the vectors written, on top of those, repairing an earlier import's
     work -- backlog handoffs and matched rows that had no vector -- and
     ``backfill_failed`` says whether any repair is still owed, a marked
-    id this import changed included. The two marked groups publish apart
-    from each other: a group the endpoint refuses leaves its markers set
-    for a later import instead of discarding the other group's publication.
-    The unmarked rows publish first and unguarded, as before.
+    id this import changed included. ``failed`` names every publication
+    group that failed.
+
+    Every independent group is attempted, in the order data rows,
+    unmarked semantic rows, own repairs, backlog repairs, backfills,
+    and the marker read-back always runs: a failure in the import's
+    ordinary rows cannot strand a handoff the other groups could have
+    published. A repair or backfill failure is reported in the result;
+    an ordinary failure re-raises, but only after every other group
+    has run, so the import is not reported search-ready on stale
+    vectors and no repair is silently skipped.
+
+    Document scope limits what an import writes or deletes, not what
+    it embeds: repair debt is catalog-wide, bound by the marker, and
+    rows go only to the deployment's configured embedding endpoint,
+    which the semantic embedding already sends the same text.
     """
     if not embeddings_configured():
         logger.warning(
@@ -445,89 +505,108 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
             "semantic_rows": 0,
             "backfilled": 0,
             "backfill_failed": False,
+            "failed": [],
         }
 
-    result: dict[str, Any] = {"skipped": False}
-    if buffer.data_rows:
-        result["data_rows"] = _embed_and_ingest_rows(
-            buffer.data_rows,
-            get_data_vdb(),
-        )
-    else:
-        result["data_rows"] = 0
+    result: dict[str, Any] = {
+        "skipped": False,
+        "data_rows": 0,
+        "semantic_rows": 0,
+        "backfilled": 0,
+        "backfill_failed": buffer.backfill_failed,
+        "failed": [],
+    }
+    ordinary_failures: list[tuple[str, Exception]] = []
+    repair_failures: list[tuple[str, Exception]] = []
 
-    result["semantic_rows"] = 0
-    result["backfilled"] = 0
-    result["backfill_failed"] = buffer.backfill_failed
-    if buffer.semantic_rows:
-        semantic_vdb = get_semantic_vdb()
-        # Embed first: if the endpoint fails, the replaced rows keep their old
-        # vectors, still searchable, instead of none. Deletes run after the
-        # import committed, so a rolled-back import never loses a vector.
-        embedded = embed_rows(buffer.semantic_rows, get_embed_params(), what="imported")
-        # A row whose embedding came back empty is dropped without failing
-        # the flush. The delete and the write still run for every replaced
-        # id, as before: a missing placement of an id the document declares
-        # is backfilled by the next replacing import. No repair marker
-        # clears here -- clearing happens only in _publish_pending, so a
-        # marked id that somehow lands in this bucket stays marked for
-        # a later import rather than losing a placement silently.
-        for live_id in sorted(buffer.replaced_semantic_ids):
-            semantic_vdb.delete_by_id(live_id)
-        write_embedded_rows(semantic_vdb, embedded)
-        result["semantic_rows"] = len(embedded)
+    published = _attempt(
+        "data rows",
+        lambda: (
+            _embed_and_ingest_rows(buffer.data_rows, get_data_vdb())
+            if buffer.data_rows
+            else 0
+        ),
+        ordinary_failures,
+    )
+    result["data_rows"] = published or 0
+    published = _attempt(
+        "semantic rows",
+        lambda: _publish_unmarked(buffer),
+        ordinary_failures,
+    )
+    result["semantic_rows"] = published or 0
 
-    # Marked ids publish after the unmarked rows, own group first, each
-    # group in its own try: the id sets are disjoint, so no step can
-    # remove another's fresh vectors, and a refused group cannot sink
-    # the other. Own repairs are this import's changes, counted with
-    # its semantic rows; the backlog counts as backfill.
-    for rows, ids, count_key in (
-        (buffer.own_repair_rows, buffer.own_repair_semantic_ids, "semantic_rows"),
-        (buffer.repair_rows, buffer.repair_semantic_ids, "backfilled"),
+    # Marked ids publish after the unmarked rows, own group first: the
+    # id sets are disjoint, so no step can remove another's fresh
+    # vectors, and a refused group cannot sink the other. Own repairs
+    # are this import's changes, counted with its semantic rows; the
+    # backlog counts as backfill.
+    for name, rows, ids, count_key in (
+        (
+            "own pending repairs",
+            buffer.own_repair_rows,
+            buffer.own_repair_semantic_ids,
+            "semantic_rows",
+        ),
+        (
+            "backlog pending repairs",
+            buffer.repair_rows,
+            buffer.repair_semantic_ids,
+            "backfilled",
+        ),
     ):
         if not ids:
             continue
-        try:
-            result[count_key] += _publish_pending(rows, ids, "pending repair")
-        except Exception:  # noqa: BLE001 -- the import itself already succeeded
+        published = _attempt(
+            name,
+            lambda rows=rows, ids=ids: _publish_pending(rows, ids, "pending repair"),
+            repair_failures,
+        )
+        if published is None:
             result["backfill_failed"] = True
-            logger.warning(
-                "Publishing pending embedding repairs failed; a later import "
-                "retries them",
-                exc_info=True,
-            )
+        else:
+            result[count_key] += published
 
     # After this import's own rows, and on their own: a repair of rows an
     # earlier import left without vectors must not cost this one its writes.
-    for ids, vdb_factory, placements_of, rows_for in (
+    for name, ids, vdb_factory, placements_of, rows_for in (
         (
+            "semantic backfill",
             buffer.backfill_semantic_ids,
             get_semantic_vdb,
             _semantic_placements,
             _semantic_rows,
         ),
-        (buffer.matched_table_ids, get_data_vdb, _catalog_placements, _catalog_rows),
+        (
+            "catalog backfill",
+            buffer.matched_table_ids,
+            get_data_vdb,
+            _catalog_placements,
+            _catalog_rows,
+        ),
     ):
         if not ids:
             continue
-        try:
-            result["backfilled"] += _backfill(
-                vdb_factory(), list(dict.fromkeys(ids)), placements_of, rows_for
-            )
-        except Exception:  # noqa: BLE001 -- the import itself already succeeded
+        published = _attempt(
+            name,
+            lambda ids=ids, vdb_factory=vdb_factory, placements_of=placements_of, rows_for=rows_for: (
+                _backfill(
+                    vdb_factory(), list(dict.fromkeys(ids)), placements_of, rows_for
+                )
+            ),
+            repair_failures,
+        )
+        if published is None:
             result["backfill_failed"] = True
-            logger.warning(
-                "Embedding matched rows with no vector failed; a later import "
-                "retries them",
-                exc_info=True,
-            )
+        else:
+            result["backfilled"] += published
 
     # Repair still owed is read from the marker after the flush, never
     # inferred from what embedded: a fully embedded repair whose anchor
     # is still stale and a partly embedded one both keep their marker,
     # in either marked group, and both must report.
     queued_repairs = buffer.own_repair_semantic_ids | buffer.repair_semantic_ids
+    owed: set[str] = set()
     if queued_repairs:
         try:
             owed = _outstanding_repairs(queued_repairs)
@@ -545,6 +624,22 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
                 len(owed),
             )
 
+    failures = ordinary_failures + repair_failures
+    result["failed"] = [name for name, _ in failures]
+    if failures:
+        logger.warning(
+            "Import embedding flush finished with failures: %s; "
+            "pending repairs still owed for %d attribute(s)",
+            result,
+            len(owed),
+        )
+    if ordinary_failures:
+        first = ordinary_failures[0][1]
+        others = [name for name, _ in failures[1:]]
+        if others:
+            first.add_note(f"also failed: {', '.join(others)}")
+        first.add_note(f"embedding flush result before re-raising: {result}")
+        raise first
     return result
 
 

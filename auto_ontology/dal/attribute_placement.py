@@ -17,8 +17,11 @@ repair marker:
 * no live owner: the anchor, the only placement left.
 
 Every reader that scopes or reports a ColumnAttribute by table goes
-through here, so the list, its counts, certification and reset cannot
-disagree about where an attribute lives.
+through here, so the list, its counts and certification cannot
+disagree about where an attribute lives. Placement is one
+representative table; destructive scope is different and uses
+:func:`_contained_in`, because deleting through a representative
+would cascade owner links in other databases.
 """
 
 from __future__ import annotations
@@ -116,4 +119,44 @@ def _effective_table_in(tables: Any) -> Any:
                 s.column_attribute.c.table_id,
             ).in_(tables)
         )
+    )
+
+
+def _owner_table_in(tables: Any, *, inside: bool) -> Any:
+    """A live owner column's table is inside (or outside) *tables*."""
+    table = s.catalog_column.c.table_id
+    return exists(
+        select(1)
+        .select_from(
+            s.column__has_attribute.join(
+                s.catalog_column,
+                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+            )
+        )
+        .where(
+            s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
+            table.in_(tables) if inside else table.notin_(tables),
+        )
+        .correlate(s.column_attribute)
+    )
+
+
+def _contained_in(tables: Any) -> Any:
+    """Every live owner is in *tables*, and at least one is.
+
+    The destructive-scope predicate: a shared attribute is another
+    database's data too, so one representative placement must never
+    select it for deletion. With no live owner there is no membership
+    to contain, and the stored anchor decides, as it did before
+    effective placement.
+    """
+    owner_inside = _owner_table_in(tables, inside=True)
+    owner_outside = _owner_table_in(tables, inside=False)
+    has_owner = exists(
+        select(1)
+        .where(s.column__has_attribute.c.attribute_id == s.column_attribute.c.id)
+        .correlate(s.column_attribute)
+    )
+    return (owner_inside & ~owner_outside) | (
+        ~has_owner & s.column_attribute.c.table_id.in_(tables)
     )

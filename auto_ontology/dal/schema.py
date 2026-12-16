@@ -1064,6 +1064,8 @@ column_attribute = Table(
     # The marker is the only bound on repair: every replacing import that
     # embeds queues every pending attribute that still has an owner,
     # however the document references it and whichever database owns it.
+    # Document scope limits writes and deletes, not embedding inputs;
+    # the egress boundary is the deployment's configured endpoint.
     Column(
         "embedding_repair_pending",
         Boolean,

@@ -1285,6 +1285,7 @@ def test_a_failed_backfill_does_not_cost_the_import_its_own_rows(
     assert result["semantic_rows"] == 1
     assert result["backfilled"] == 0
     assert result["backfill_failed"] is True
+    assert result["failed"] == ["semantic backfill"]
 
 
 def test_a_failed_repair_does_not_cost_the_import_its_own_rows(
@@ -1699,3 +1700,124 @@ def test_own_and_backlog_repairs_do_not_share_fate(
     assert result["semantic_rows"] == (1 if failing == "own" else 2)
     assert result["backfilled"] == (1 if failing == "own" else 0)
     assert result["backfill_failed"] is True
+
+
+def test_an_ordinary_flush_failure_does_not_strand_repairs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The catalog has committed before the flush, so a failure in the
+    import's ordinary data rows must not exit before its semantic rows,
+    either repair group, either backfill, or the marker read-back. The
+    ordinary failure still raises, after the independent groups run."""
+    from auto_ontology.server.model_interchange import embed
+
+    semantic = _PlacementVDB("semantic", {("own", "old"), ("backlog", "old")})
+    data = _PlacementVDB("data", set())
+    cleared: list[set[str]] = []
+    read_back: list[set[str]] = []
+    written: list[list] = []
+
+    def embed_or_fail(rows: list, params: object, what: str) -> list:
+        if any(row["metadata"]["id"] == "data" for row in rows):
+            raise RuntimeError("embedding endpoint refuses the data rows")
+        return _embedded(rows, params, what)
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(embed, "get_data_vdb", lambda: data)
+    monkeypatch.setattr(embed, "get_semantic_vdb", lambda: semantic)
+    monkeypatch.setattr(embed, "embed_rows", embed_or_fail)
+    monkeypatch.setattr(
+        embed, "write_embedded_rows", lambda vdb_, rows: written.append(rows)
+    )
+    monkeypatch.setattr(
+        embed, "_clear_embedding_repair_pending", lambda ids: cleared.append(set(ids))
+    )
+    monkeypatch.setattr(
+        embed,
+        "_outstanding_repairs",
+        lambda ids: read_back.append(set(ids)) or set(),
+    )
+    monkeypatch.setattr(
+        embed, "_semantic_placements", lambda ids: {("missing", "a"): "missing"}
+    )
+    monkeypatch.setattr(embed, "_semantic_rows", lambda ids: [_row("missing", "a")])
+    monkeypatch.setattr(
+        embed, "_catalog_placements", lambda ids: {("table", "a"): "table"}
+    )
+    monkeypatch.setattr(embed, "_catalog_rows", lambda ids: [_row("table", "a")])
+    buffer = embed.ImportEmbedBuffer(
+        data_rows=[_row("data", "a")],
+        semantic_rows=[_row("new", "a")],
+        replaced_semantic_ids={"new"},
+        own_repair_rows=[_row("own", "a")],
+        own_repair_semantic_ids={"own"},
+        repair_rows=[_row("backlog", "a")],
+        repair_semantic_ids={"backlog"},
+        backfill_semantic_ids=["missing"],
+        matched_table_ids=["table"],
+    )
+
+    with pytest.raises(RuntimeError, match="refuses the data rows") as raised:
+        embed.flush_import_embeddings(buffer)
+
+    assert any(
+        "embedding flush result before re-raising" in note
+        and "'failed': ['data rows']" in note
+        for note in raised.value.__notes__
+    )
+
+    assert [[row["metadata"]["id"] for row in rows] for rows in written] == [["new"]]
+    assert {("own", "a"), ("backlog", "a"), ("missing", "a")} <= semantic.stored
+    assert ("table", "a") in data.stored
+    assert cleared == [{"own"}, {"backlog"}]
+    assert read_back == [{"own", "backlog"}]
+
+
+def test_a_failed_unmarked_embed_still_publishes_repairs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused unmarked semantic batch keeps its old vectors (no
+    delete-by-id) and still raises, but only after the marked repair
+    groups have published and cleared."""
+    from auto_ontology.server.model_interchange import embed
+
+    vdb = _PlacementVDB(
+        "semantic", {("new", "old"), ("own", "old"), ("backlog", "old")}
+    )
+    cleared: list[set[str]] = []
+
+    def embed_or_fail(rows: list, params: object, what: str) -> list:
+        if any(row["metadata"]["id"] == "new" for row in rows):
+            raise RuntimeError("embedding endpoint refuses the import")
+        return _embedded(rows, params, what)
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(embed, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(embed, "embed_rows", embed_or_fail)
+    monkeypatch.setattr(embed, "write_embedded_rows", lambda vdb_, rows: len(rows))
+    monkeypatch.setattr(
+        embed, "_clear_embedding_repair_pending", lambda ids: cleared.append(set(ids))
+    )
+    monkeypatch.setattr(embed, "_outstanding_repairs", lambda ids: set())
+    buffer = embed.ImportEmbedBuffer(
+        semantic_rows=[_row("new", "a")],
+        replaced_semantic_ids={"new"},
+        own_repair_rows=[_row("own", "a")],
+        own_repair_semantic_ids={"own"},
+        repair_rows=[_row("backlog", "a")],
+        repair_semantic_ids={"backlog"},
+    )
+
+    with pytest.raises(RuntimeError, match="refuses the import"):
+        embed.flush_import_embeddings(buffer)
+
+    assert ("delete", "new") not in vdb.calls
+    assert ("new", "old") in vdb.stored
+    assert {("own", "a"), ("backlog", "a")} <= vdb.stored
+    assert cleared == [{"own"}, {"backlog"}]
