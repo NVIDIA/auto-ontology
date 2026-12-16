@@ -12,7 +12,7 @@ const CENTER = { x: WIDTH / 2, y: HEIGHT / 2 };
 /** The most neighbours drawn: past this the map would only be clutter at this size. */
 const MAX_NEIGHBOURS = 6;
 const RADIUS_X = 78;
-const RADIUS_Y = 52;
+const RADIUS_Y = 48;
 const MAX_LABEL = 14;
 
 const label = (name: string) =>
@@ -44,26 +44,23 @@ export const ExplorationMiniMap = ({
 		};
 	});
 	return (
-		<Link
-			href={href}
-			aria-label={`View ${termName} in Exploration`}
-			className="group block min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default"
-		>
-			<span className="flex h-9 items-center justify-between gap-2 border-b border-divider py-0.5 pr-[7px] pl-3">
-				<span className="text-sm font-semibold text-secondary">View in Exploration</span>
-				<Icon
-					name={IconName.GoToLink}
-					className="h-6 w-6 shrink-0 text-secondary transition-colors group-hover:text-action-text"
-					aria-hidden
-				/>
-			</span>
-			<span className="block h-[172px] bg-surface-system bg-[radial-gradient(var(--color-divider-strong)_1px,transparent_1px)] bg-[length:12px_12px]">
-				<svg
-					viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-					className="h-full w-full"
-					role="img"
-					aria-hidden
+		<div className="min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default">
+			<div className="flex h-9 items-center justify-between gap-2 border-b border-divider py-0.5 pr-[7px] pl-3">
+				<h2 className="text-sm font-semibold text-secondary">View in Exploration</h2>
+				<Link
+					href={href}
+					aria-label={`View ${termName} in Exploration`}
+					className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-lg border border-transparent text-secondary transition-colors hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover"
 				>
+					<Icon name={IconName.GoToLink} className="h-6 w-6" aria-hidden />
+				</Link>
+			</div>
+			<Link
+				href={href}
+				aria-label={`Open ${termName} in Exploration`}
+				className="block h-[172px] bg-surface-system"
+			>
+				<svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="h-full w-full" aria-hidden>
 					{neighbours.map((node) => (
 						<line
 							key={`edge-${node.id}`}
@@ -71,45 +68,53 @@ export const ExplorationMiniMap = ({
 							y1={CENTER.y}
 							x2={node.x}
 							y2={node.y}
-							className="stroke-divider-strong"
+							className="stroke-obj-term/50"
 							strokeWidth={1}
 						/>
 					))}
 					{neighbours.map((node) => (
-						<g key={node.id}>
-							<circle
-								cx={node.x}
-								cy={node.y}
-								r={8}
-								className="fill-surface-default stroke-divider-strong"
-							/>
-							<text
-								x={node.x}
-								y={node.y + 18}
-								textAnchor="middle"
-								className="fill-secondary text-[7px]"
-							>
-								{label(node.name)}
-							</text>
-						</g>
+						<TermNode key={node.id} x={node.x} y={node.y} r={11} name={node.name} />
 					))}
-					<circle
-						cx={CENTER.x}
-						cy={CENTER.y}
-						r={14}
-						className="fill-surface-default stroke-action"
-						strokeWidth={1.5}
-					/>
-					<text
-						x={CENTER.x}
-						y={CENTER.y + 26}
-						textAnchor="middle"
-						className="fill-secondary text-[7px] font-semibold"
-					>
-						{label(termName)}
-					</text>
+					<TermNode x={CENTER.x} y={CENTER.y} r={16} name={termName} active />
 				</svg>
-			</span>
-		</Link>
+			</Link>
+		</div>
 	);
 };
+
+/** A Term as Exploration draws it: a soft green disc with the Term mark, its name below. */
+const TermNode = ({
+	x,
+	y,
+	r,
+	name,
+	active = false,
+}: {
+	x: number;
+	y: number;
+	r: number;
+	name: string;
+	active?: boolean;
+}) => (
+	<g>
+		<circle
+			cx={x}
+			cy={y}
+			r={r}
+			className={`fill-surface-default stroke-obj-term ${active ? '' : 'opacity-80'}`}
+			strokeWidth={active ? 2 : 1.5}
+		/>
+		<circle cx={x} cy={y} r={r} className="fill-obj-term/15" />
+		<foreignObject x={x - r / 2} y={y - r / 2} width={r} height={r}>
+			<Icon name={IconName.Terms} className="h-full w-full text-obj-term" aria-hidden />
+		</foreignObject>
+		<text
+			x={x}
+			y={y + r + 9}
+			textAnchor="middle"
+			className={`text-[7px] ${active ? 'fill-heading font-semibold' : 'fill-secondary'}`}
+		>
+			{label(name)}
+		</text>
+	</g>
+);
