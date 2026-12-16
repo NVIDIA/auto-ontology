@@ -8,6 +8,8 @@ import { useQuery } from '@tanstack/react-query';
 import { explorationApi } from '@/api/exploration';
 
 import { Icon, IconName } from '@/common/icons';
+import { getTableType } from '@/components/dataPage/get-table-type';
+import { dataNodeKind, type NodeType } from '@/components/explorationPage/graph/nodeTypeColors';
 
 const WIDTH = 220;
 const HEIGHT = 172;
@@ -34,7 +36,42 @@ const seeded = (seed: string) => {
 	};
 };
 
-type Neighbour = { id: string; name: string };
+/** `kind` is what a Data-layer node is (table, view, materialized view); Terms have none. */
+type Neighbour = { id: string; name: string; kind?: NodeType };
+
+type DataKind = Extract<NodeType, 'table' | 'view' | 'materializedView'>;
+
+// Each Data-layer kind in its AO object colour and icon, as Exploration draws it. Every class
+// is spelled out in full so Tailwind finds it.
+const DATA_STYLE: Record<
+	DataKind,
+	{ icon: IconName; halo: string; fill: string; stroke: string; text: string }
+> = {
+	table: {
+		icon: IconName.Table,
+		halo: 'fill-obj-table/20',
+		fill: 'fill-obj-table/15',
+		stroke: 'stroke-obj-table',
+		text: 'text-obj-table',
+	},
+	view: {
+		icon: IconName.View,
+		halo: 'fill-obj-published-ds/20',
+		fill: 'fill-obj-published-ds/15',
+		stroke: 'stroke-obj-published-ds',
+		text: 'text-obj-published-ds',
+	},
+	materializedView: {
+		icon: IconName.MaterializedView,
+		halo: 'fill-obj-database/20',
+		fill: 'fill-obj-database/15',
+		stroke: 'stroke-obj-database',
+		text: 'text-obj-database',
+	},
+};
+
+const dataStyle = (kind: NodeType | undefined) =>
+	DATA_STYLE[kind === 'view' || kind === 'materializedView' ? kind : 'table'];
 
 /**
  * The "View in Exploration" card of a Term's page: a small map of the Term and the Terms it is
@@ -46,6 +83,7 @@ export const ExplorationMiniMap = ({
 	name: termName,
 	related,
 	layer = 'semantic',
+	kind,
 }: {
 	/** Where the Exploration graph opens on this object. */
 	href: string;
@@ -53,6 +91,8 @@ export const ExplorationMiniMap = ({
 	related: Neighbour[];
 	/** Which Exploration layer it opens on: Terms as discs, or the Data layer's tables as squares. */
 	layer?: 'semantic' | 'data';
+	/** The focused object's Data-layer kind. */
+	kind?: NodeType;
 }) => {
 	const random = seeded(href);
 	// Every connection gets a line. The first few also get a node, near the Term; the rest sit
@@ -104,6 +144,7 @@ export const ExplorationMiniMap = ({
 							<MapNode
 								key={node.id}
 								layer={layer}
+								kind={node.kind}
 								x={node.x}
 								y={node.y}
 								r={node.r}
@@ -112,6 +153,7 @@ export const ExplorationMiniMap = ({
 						))}
 					<MapNode
 						layer={layer}
+						kind={kind}
 						x={CENTER.x}
 						y={CENTER.y}
 						r={22}
@@ -130,6 +172,7 @@ export const ExplorationMiniMap = ({
  */
 const MapNode = ({
 	layer,
+	kind,
 	x,
 	y,
 	r,
@@ -137,6 +180,7 @@ const MapNode = ({
 	active = false,
 }: {
 	layer: 'semantic' | 'data';
+	kind?: NodeType;
 	x: number;
 	y: number;
 	r: number;
@@ -153,7 +197,7 @@ const MapNode = ({
 						width={2 * r + 10}
 						height={2 * r + 10}
 						rx={r * 0.5}
-						className="fill-obj-table/20"
+						className={dataStyle(kind).halo}
 					/>
 				)}
 				<rect
@@ -162,7 +206,7 @@ const MapNode = ({
 					width={2 * r}
 					height={2 * r}
 					rx={r * 0.35}
-					className="fill-surface-default stroke-obj-table"
+					className={`fill-surface-default ${dataStyle(kind).stroke}`}
 					strokeWidth={active ? 2 : 1.5}
 				/>
 				<rect
@@ -171,7 +215,7 @@ const MapNode = ({
 					width={2 * r}
 					height={2 * r}
 					rx={r * 0.35}
-					className="fill-obj-table/15"
+					className={dataStyle(kind).fill}
 				/>
 			</>
 		) : (
@@ -188,8 +232,8 @@ const MapNode = ({
 		)}
 		<foreignObject x={x - r / 2} y={y - r / 2} width={r} height={r}>
 			<Icon
-				name={layer === 'data' ? IconName.Table : IconName.Terms}
-				className={`h-full w-full ${layer === 'data' ? 'text-obj-table' : 'text-obj-term'}`}
+				name={layer === 'data' ? dataStyle(kind).icon : IconName.Terms}
+				className={`h-full w-full ${layer === 'data' ? dataStyle(kind).text : 'text-obj-term'}`}
 				aria-hidden
 			/>
 		</foreignObject>
@@ -227,10 +271,12 @@ export const DataExplorationMiniMap = ({
 	databaseId,
 	tableId,
 	name,
+	tableType,
 }: {
 	databaseId: string;
 	tableId: string;
 	name: string;
+	tableType?: string | null;
 }) => {
 	const { data } = useQuery({
 		queryKey: ['exploration', 'data-graph', databaseId],
@@ -240,7 +286,7 @@ export const DataExplorationMiniMap = ({
 	const graph = data?.data;
 	const related: Neighbour[] = [];
 	if (graph != null) {
-		const names = new Map(graph.nodes.map((node) => [node.id, node.name]));
+		const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
 		const seen = new Set<string>();
 		for (const link of graph.links) {
 			const other =
@@ -251,7 +297,12 @@ export const DataExplorationMiniMap = ({
 						: null;
 			if (other == null || seen.has(other)) continue;
 			seen.add(other);
-			related.push({ id: other, name: names.get(other) ?? '' });
+			const node = nodes.get(other);
+			related.push({
+				id: other,
+				name: node?.name ?? '',
+				kind: dataNodeKind(getTableType(node?.table_type)),
+			});
 		}
 	}
 	return (
@@ -260,6 +311,7 @@ export const DataExplorationMiniMap = ({
 			name={name}
 			related={related}
 			layer="data"
+			kind={dataNodeKind(getTableType(tableType))}
 		/>
 	);
 };

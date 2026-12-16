@@ -334,6 +334,7 @@ export function buildTreeFocusPageFormat(
 						tableId: table.id,
 						databaseId: database.id,
 						tableName: table.name,
+						tableType: table.table_type,
 					},
 				}),
 			};
@@ -405,6 +406,7 @@ export function buildTreeFocusPageFormat(
 						tableId: table.id,
 						databaseId: database.id,
 						tableName: table.name,
+						tableType: table.table_type,
 					},
 				}),
 			};

@@ -54,7 +54,7 @@ export type SidePanelActivity = {
 /** The "View in Exploration" card: a Term with its related Terms, or a table or view. */
 export type SidePanelExploration = { kind: 'exploration' } & (
 	| { termId: string; termName: string; related: { id: string; name: string }[] }
-	| { tableId: string; databaseId: string; tableName: string }
+	| { tableId: string; databaseId: string; tableName: string; tableType?: string | null }
 );
 
 type DistributiveOmit<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never;
@@ -571,6 +571,7 @@ export const SidePanel = ({
 							databaseId={bulk.databaseId}
 							tableId={bulk.tableId}
 							name={bulk.tableName}
+							tableType={bulk.tableType}
 						/>
 					);
 				}
