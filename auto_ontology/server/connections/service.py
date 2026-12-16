@@ -161,6 +161,7 @@ def _with_stored_secrets(
     stored: dict[str, Any],
     *,
     bind_to_destination: bool = False,
+    require_all_credentials: bool = False,
 ) -> dict[str, Any]:
     """Fill blank credentials from the stored connection.
 
@@ -184,8 +185,11 @@ def _with_stored_secrets(
     if not bind_to_destination or _same_credential_destination(connection, stored):
         return {**connection, **missing}
 
-    # A destination-bound test must not silently fall back to anonymous access
-    # when the saved password belongs to another endpoint.
+    if require_all_credentials:
+        raise ValueError(
+            "Re-enter the password or other credentials when changing the "
+            "connection type or destination."
+        )
     if "password" in missing:
         raise ValueError(
             "Re-enter the password when changing the connection type or destination."
@@ -289,7 +293,12 @@ def test_connection(
             raise ValueError("A connection's type cannot be changed")
         connection = {**connection, "type": stored_type or incoming_type}
         _validate_sql_server_endpoint(connection, stored)
-        connection = _with_stored_secrets(connection, stored, bind_to_destination=True)
+        connection = _with_stored_secrets(
+            connection,
+            stored,
+            bind_to_destination=True,
+            require_all_credentials=True,
+        )
 
     requested_schema = str(connection.get("schema") or "").strip()
 

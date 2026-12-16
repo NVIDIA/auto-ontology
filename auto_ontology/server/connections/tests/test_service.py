@@ -489,6 +489,48 @@ def test_update_snowflake_password_does_not_restore_key_for_new_account() -> Non
     assert "private_key_passphrase" not in saved
 
 
+def test_test_connection_requires_stored_service_credentials_for_new_project() -> None:
+    stored = {
+        "type": "bigquery",
+        "database": "old-project",
+        "project": "old-project",
+        "credentials_json": '{"type":"service_account"}',
+    }
+    incoming = {
+        "type": "bigquery",
+        "database": "new-project",
+        "project": "new-project",
+        "credentials_json": "",
+    }
+
+    with pytest.raises(ValueError, match="Re-enter the.*credentials"):
+        service._with_stored_secrets(
+            incoming,
+            stored,
+            bind_to_destination=True,
+            require_all_credentials=True,
+        )
+
+
+def test_test_connection_requires_stored_key_passphrase_for_new_account() -> None:
+    stored = _snowflake_keypair_connection(
+        account="old-account", private_key_passphrase="stored-passphrase"
+    )
+    incoming = _snowflake_keypair_connection(
+        account="new-account",
+        private_key="new-private-key",
+        private_key_passphrase="",
+    )
+
+    with pytest.raises(ValueError, match="Re-enter the.*credentials"):
+        service._with_stored_secrets(
+            incoming,
+            stored,
+            bind_to_destination=True,
+            require_all_credentials=True,
+        )
+
+
 def test_update_connection_keeps_the_stored_secret_when_left_blank() -> None:
     """The UI never receives credentials, so it cannot send them back; a blank
     field means "unchanged" rather than "clear it"."""

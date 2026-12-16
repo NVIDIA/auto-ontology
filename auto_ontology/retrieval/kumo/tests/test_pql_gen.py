@@ -4,7 +4,9 @@
 
 import pandas as pd
 import pytest
+from types import SimpleNamespace
 
+from auto_ontology.retrieval.text_to_sql import chat_sql
 from auto_ontology.retrieval.kumo import pql_gen
 from auto_ontology.retrieval.kumo.pql_gen import (
     _NeighbourhoodMemo,
@@ -20,6 +22,7 @@ from auto_ontology.retrieval.kumo.pql_gen import (
     parse_entity,
 )
 from auto_ontology.retrieval.text_to_sql.react.prompts import custom_prompts_section
+from auto_ontology.retrieval.text_to_sql.react import run_sql
 
 # The SDK's client-side per-table row cap (kumorfm.rfm.payload.validate_payload_table_rows).
 _ROW_LIMIT_ERROR = (
@@ -40,6 +43,27 @@ class _Connector:
 class _UnexpectedConnector:
     def execute(self, _sql: str) -> pd.DataFrame:
         raise AssertionError("source database should not be queried")
+
+
+def test_entity_sql_keeps_non_tsql_execution_when_parser_has_no_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _Connector()
+    connector.dialect = "postgres"
+    monkeypatch.setattr(
+        run_sql,
+        "check_read_query",
+        lambda *_: SimpleNamespace(problems=[], statement=None),
+    )
+    monkeypatch.setattr(
+        chat_sql,
+        "execute_chat_sql",
+        lambda *_args, **_kwargs: pd.DataFrame({"JOB_ID": ["job-1"]}),
+    )
+
+    result = pql_gen._run_entity_sql(connector, "SELECT job_id FROM jobs")
+
+    assert result["JOB_ID"].tolist() == ["job-1"]
 
 
 def test_extract_pql_ignores_predict_in_explanatory_prose() -> None:

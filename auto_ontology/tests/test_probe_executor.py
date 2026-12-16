@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
+from auto_ontology.retrieval.text_to_sql.db_probe import executor as executor_module
 from auto_ontology.retrieval.text_to_sql.db_probe.executor import ProbeExecutor
 
 
@@ -59,6 +60,26 @@ def test_tsql_probe_clamps_fetch_next_to_max_rows() -> None:
 
     assert result["ok"] is True
     assert "FETCH NEXT 7 ROWS ONLY" in connector.execute.call_args.args[0]
+
+
+def test_probe_that_cannot_be_capped_consumes_a_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = MagicMock(dialect="tsql", database_name="db")
+    executor = ProbeExecutor(connector, max_calls=1)
+    monkeypatch.setattr(
+        executor_module,
+        "_ensure_limit",
+        MagicMock(side_effect=ValueError("cannot cap this query")),
+    )
+
+    result = executor.run("SELECT [id] FROM [dbo].[orders]")
+
+    assert result["ok"] is False
+    assert "cannot cap this query" in result["error"]
+    assert executor.calls == 1
+    assert executor.budget_left == 0
+    connector.execute.assert_not_called()
 
 
 @pytest.mark.parametrize(

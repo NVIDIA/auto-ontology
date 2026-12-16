@@ -197,10 +197,11 @@ class ProbeExecutor:
             self.log.append(entry)
             return entry
 
+        self.calls += 1
         dialect = getattr(self.connector, "dialect", None)
         try:
             bounded_sql = _ensure_limit(sql, self.max_rows, dialect)
-        except (ValueError, SqlglotError) as exc:
+        except Exception as exc:
             entry["error"] = (
                 f"could not apply SQL Server row cap: {exc}"
                 if dialect == "tsql"
@@ -212,7 +213,6 @@ class ProbeExecutor:
             self.log.append(entry)
             return entry
         entry["sql"] = bounded_sql
-        self.calls += 1
 
         start = time.perf_counter()
         try:
