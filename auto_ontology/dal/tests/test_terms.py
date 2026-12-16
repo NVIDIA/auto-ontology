@@ -380,7 +380,9 @@ def test_update_returns_the_old_name(world) -> None:
 
 
 @pytest.mark.parametrize("rename_again", [False, True], ids=["description", "rename"])
-def test_edit_waiting_on_rename_sees_the_new_name(world, rename_again: bool) -> None:
+def test_edit_waiting_on_rename_sees_the_new_name(
+    world: World, rename_again: bool
+) -> None:
     """A queued edit must report the name left by the preceding writer."""
     term = world.term("Order")
     renamed = f"{world.prefix}-Purchase"
