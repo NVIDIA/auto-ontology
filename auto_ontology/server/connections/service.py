@@ -10,10 +10,10 @@ together across deletion, cleanup, and recreation of a database name.
 
 from __future__ import annotations
 
-import json
-import logging
 import base64
 import binascii
+import json
+import logging
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -164,9 +164,16 @@ def _validate_sql_server_endpoint(
     connection: dict[str, Any], stored: dict[str, Any]
 ) -> None:
     connection_type = str(connection["type"]).lower()
-    if connection_type in ("mssql", "sqlserver") and not _same_credential_destination(
-        connection, stored
-    ):
+    if connection_type not in ("mssql", "sqlserver"):
+        return
+    # Let missing or malformed destination fields surface their own ValueError
+    # rather than masking them behind the endpoint-change message.
+    incoming_destination = _credential_destination(connection)
+    try:
+        stored_destination = _credential_destination(stored)
+    except ValueError:
+        stored_destination = None
+    if incoming_destination != stored_destination:
         # The catalog is keyed by database name. A different SQL Server
         # endpoint may have an unrelated database with that same name.
         raise ValueError("A SQL Server connection's host or port cannot be changed.")
@@ -454,8 +461,8 @@ def update_connection(
         updated = _with_stored_secrets(
             connection,
             stored,
-            bind_to_destination=connection_type.lower()
-            in ("mssql", "sqlserver", "snowflake"),
+            bind_to_destination=True,
+            require_all_credentials=True,
         )
         if (
             connection_type.lower() in ("mssql", "sqlserver")

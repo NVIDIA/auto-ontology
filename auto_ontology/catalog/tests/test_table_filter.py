@@ -228,7 +228,7 @@ def test_get_connectors_skips_a_connection_it_cannot_build(
     assert len(registry._pending) == 1
 
 
-def test_cold_connector_load_does_not_block_readers_or_invalidation(
+def test_cold_connector_load_waits_for_concurrent_readers_without_blocking_invalidation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from auto_ontology.connectors import registry
@@ -269,22 +269,49 @@ def test_cold_connector_load_does_not_block_readers_or_invalidation(
     monkeypatch.setattr(registry, "_loading_generation", None)
     monkeypatch.setattr(registry, "_cache_generation", 0)
 
+    # First: a concurrent reader waits for the in-flight cold load instead of
+    # getting an empty list.
     initial_result: list[list[SimpleNamespace]] = []
+    concurrent_result: list[list[SimpleNamespace]] = []
     initial_load = threading.Thread(
         target=lambda: initial_result.append(registry.get_connectors())
     )
-    initial_load.start()
-    assert creation_started.wait(1)
-
-    concurrent_result: list[list[SimpleNamespace]] = []
     concurrent_read = threading.Thread(
         target=lambda: concurrent_result.append(registry.get_connectors())
     )
+    try:
+        initial_load.start()
+        assert creation_started.wait(1)
+        concurrent_read.start()
+        # The concurrent reader must wait rather than return [] immediately.
+        concurrent_read.join(0.05)
+        assert concurrent_read.is_alive()
+    finally:
+        allow_creation_to_finish.set()
+        initial_load.join(1)
+        concurrent_read.join(1)
+
+    assert not initial_load.is_alive()
+    assert not concurrent_read.is_alive()
+    assert len(created) == 1
+    assert initial_result == [[created[0]]]
+    assert concurrent_result == [[created[0]]]
+
+    # Second: invalidation proceeds immediately while a cold load is in flight,
+    # and the stale connector is closed instead of published.
+    registry.invalidate_connectors_cache()
+    created.clear()
+    creation_started.clear()
+    allow_creation_to_finish.clear()
+
+    stale_result: list[list[SimpleNamespace]] = []
+    stale_load = threading.Thread(
+        target=lambda: stale_result.append(registry.get_connectors())
+    )
     invalidation: threading.Thread | None = None
     try:
-        concurrent_read.start()
-        concurrent_read.join(1)
-        assert not concurrent_read.is_alive()
+        stale_load.start()
+        assert creation_started.wait(1)
 
         def invalidate() -> None:
             registry.invalidate_connectors_cache()
@@ -295,19 +322,70 @@ def test_cold_connector_load_does_not_block_readers_or_invalidation(
         assert invalidation_finished.wait(1)
     finally:
         allow_creation_to_finish.set()
-        initial_load.join(1)
-        concurrent_read.join(1)
+        stale_load.join(1)
         if invalidation is not None:
             invalidation.join(1)
 
-    assert not initial_load.is_alive()
-    assert concurrent_result == [[]]
-    assert initial_result == [[]]
+    assert not stale_load.is_alive()
+    assert stale_result == [[]]
     assert created[0].closed is True
 
     loaded = registry.get_connectors()
     assert len(loaded) == 1
     assert loaded[0] is created[1]
+
+
+def test_retry_connectors_warns_when_recovered_name_duplicates_cached(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from auto_ontology.connectors import registry
+
+    state = {"ready": False}
+    flaky_loaded = threading.Event()
+
+    def fake_create_connector(
+        connection_string: str,
+        schemas: list[str] | None = None,
+        table_filter: object = None,
+    ) -> SimpleNamespace:
+        if connection_string == "sqlite:///flaky":
+            if not state["ready"]:
+                raise RuntimeError("temporarily unavailable")
+            flaky_loaded.set()
+        return SimpleNamespace(database_name="shared_db", close=lambda: None)
+
+    monkeypatch.setattr(registry, "create_connector", fake_create_connector)
+    monkeypatch.setattr(
+        registry,
+        "build_connection_string",
+        lambda conn: conn["connection_string"],
+    )
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections",
+        lambda: [
+            {"connection_string": "sqlite:///ok", "type": "sqlite"},
+            {"connection_string": "sqlite:///flaky", "type": "sqlite"},
+        ],
+    )
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    monkeypatch.setattr(registry, "_retrying_generation", None)
+    monkeypatch.setattr(registry, "_loading_generation", None)
+
+    first = registry.get_connectors()
+    assert [c.database_name for c in first] == ["shared_db"]
+
+    state["ready"] = True
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    with caplog.at_level("WARNING", logger=registry.__name__):
+        registry.get_connectors()
+        assert flaky_loaded.wait(1)
+        deadline = time.monotonic() + 1
+        while registry._retrying_generation is not None and time.monotonic() < deadline:
+            time.sleep(0.001)
+
+    assert "Duplicate connector database_name 'shared_db'" in caplog.text
 
 
 def test_malformed_connection_string_does_not_stop_healthy_sources(

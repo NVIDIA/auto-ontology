@@ -277,6 +277,8 @@ class SQLDatabase(ABC):
             The database name as reported by the backend (e.g. ``"mydb"``).
         """
 
+    requires_bound_catalog: bool = False
+
     @property
     def bound_catalog(self) -> str | None:
         """Return the explicit catalog or database binding for query validation."""

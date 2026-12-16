@@ -154,10 +154,15 @@ class _ReadOnlyConnector:
 
 class _SqlServerReadOnlyConnector(_ReadOnlyConnector):
     dialect = "tsql"
+    requires_bound_catalog = True
 
     def __init__(self, bound_catalog: str | None = "Shop") -> None:
         super().__init__()
         self.bound_catalog = bound_catalog
+
+
+class _FabricTsqlFallbackReadOnlyConnector(_ReadOnlyConnector):
+    dialect = "tsql"
 
 
 @pytest.mark.parametrize(
@@ -262,6 +267,18 @@ def test_sql_server_entity_sql_requires_a_verified_catalog_binding() -> None:
         )
 
     assert connector.calls == []
+
+
+def test_fabric_tsql_fallback_entity_sql_is_not_blocked_without_bound_catalog() -> None:
+    connector = _FabricTsqlFallbackReadOnlyConnector()
+
+    assert _resolve_indices(
+        "PREDICT orders.status FOR EACH orders.order_id",
+        "SELECT order_id FROM orders",
+        connector,
+        10,
+    ) == ([1], 1)
+    assert len(connector.calls) == 1
 
 
 @pytest.mark.parametrize(

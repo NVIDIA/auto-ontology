@@ -72,6 +72,44 @@ def is_read_only_select(sql: str) -> bool:
     return True
 
 
+def _has_trailing_order(tree: exp.Query) -> bool:
+    """True when a set operation ends with a top-level ORDER BY clause."""
+    current: exp.Expression | None = tree
+    while isinstance(current, exp.Union):
+        if current.args.get("order") is not None:
+            return True
+        current = current.expression
+    return isinstance(current, exp.Query) and current.args.get("order") is not None
+
+
+def _apply_tsql_limit(tree: exp.Expression, max_rows: int) -> str:
+    """Apply a native T-SQL row cap (TOP or OFFSET/FETCH) to a parsed query."""
+    if not isinstance(tree, exp.Query):
+        raise ValueError(f"Unsupported T-SQL probe statement: {type(tree).__name__}")
+    limit = int(max_rows)
+    if isinstance(tree, exp.Select):
+        bounded = tree.limit(limit).sql(dialect="tsql")
+    elif _has_trailing_order(tree):
+        # T-SQL forbids ORDER BY inside a derived table without TOP/OFFSET,
+        # so cap ordered set operations (UNION/INTERSECT/EXCEPT) with OFFSET/FETCH.
+        body = tree.copy()
+        body.set("limit", None)
+        body.set("offset", None)
+        bounded = (
+            f"{body.sql(dialect='tsql')} OFFSET 0 ROWS FETCH NEXT {limit} ROWS ONLY"
+        )
+    else:
+        body = tree.copy()
+        with_clause = body.args.pop("with_", None)
+        wrapped = exp.select("*").from_(body.subquery("_probe")).limit(limit)
+        if with_clause is not None:
+            wrapped.set("with_", with_clause)
+        bounded = wrapped.sql(dialect="tsql")
+    if not re.search(r"\b(top|fetch)\b", bounded, re.IGNORECASE):
+        raise ValueError("Rendered T-SQL probe is missing a TOP or FETCH row cap")
+    return bounded
+
+
 def _ensure_limit(sql: str, max_rows: int, dialect: object = None) -> str:
     """Keep a smaller native row cap, or apply the probe budget in its dialect."""
     stripped = sql.strip().rstrip(";").strip()
@@ -88,7 +126,7 @@ def _ensure_limit(sql: str, max_rows: int, dialect: object = None) -> str:
     cap = tree.args.get("limit")
     if cap is None:
         if name == "tsql":
-            return tree.limit(max_rows).sql(dialect=name)
+            return _apply_tsql_limit(tree, max_rows)
         return with_row_limit(stripped, max_rows, name)
     count_key = "count" if isinstance(cap, exp.Fetch) else "expression"
     count = cap.args.get(count_key)
@@ -104,9 +142,14 @@ def _ensure_limit(sql: str, max_rows: int, dialect: object = None) -> str:
         if name == "tsql":
             # Render native TOP or FETCH even if the input used LIMIT.
             cap.set(count_key, exp.Literal.number(min(int(count.this), max_rows)))
-            return tree.sql(dialect=name)
+            bounded = tree.sql(dialect=name)
+            if not re.search(r"\b(top|fetch)\b", bounded, re.IGNORECASE):
+                return _apply_tsql_limit(tree, max_rows)
+            return bounded
         if int(count.this) <= max_rows:
             return stripped
+    if name == "tsql":
+        return _apply_tsql_limit(tree, max_rows)
     return tree.limit(max_rows).sql(dialect=name)
 
 
