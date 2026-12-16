@@ -124,16 +124,16 @@ const TermNode = ({
 		{active ? (
 			<text
 				x={x}
-				y={y + r + 9}
+				y={y + r + 13}
 				textAnchor="middle"
-				className="fill-heading text-[7px] font-semibold"
+				className="fill-heading text-[11px] font-semibold"
 			>
 				{label(name)}
 			</text>
 		) : (
 			// Too small to read, so a name shows as three dots, as Exploration draws it.
-			[-3, 0, 3].map((dx) => (
-				<circle key={dx} cx={x + dx} cy={y + r + 4} r={0.8} className="fill-secondary" />
+			[-4, 0, 4].map((dx) => (
+				<circle key={dx} cx={x + dx} cy={y + r + 5} r={1.2} className="fill-secondary" />
 			))
 		)}
 	</g>
