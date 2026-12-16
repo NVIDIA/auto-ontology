@@ -5,24 +5,30 @@
 """Postgres + pgvector vector store for the data and semantic layers.
 
 Backed by :class:`langchain_postgres.PGVectorStore` (the v2 vector store API).
-Records are carried as :class:`langchain_core.documents.Document` objects
-throughout. Per-database identification is stored in a real ``database_name``
-column so it can be used as a delete/search filter.
+Writes are converted to COPY rows; reads still go through
+:class:`PGVectorStore`. Per-database identification is stored in a real
+``database_name`` column so it can be used as a delete/search filter.
 """
 
 from __future__ import annotations
 
 import asyncio
+import atexit
+import functools
+import json
 import logging
+import math
 import os
+import re
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Iterable, Optional
 
 import psycopg
 from psycopg import sql
-from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
 
@@ -30,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 _DATABASE_METADATA_COLUMN = "database_name"
 _LABEL_METADATA_COLUMN = "label"
+_PROMOTED_METADATA_LENGTH = 100
 #: ``PGVectorStore``'s default, which ``_get_store`` does not override.
 _CONTENT_COLUMN = "content"
 
@@ -52,12 +59,21 @@ def _row_id(metadata: dict[str, Any]) -> str | None:
     return str(uuid.uuid5(_ROW_ID_NAMESPACE, record_id))
 
 
+def placement_row_id(node_id: str, database_name: str | None) -> str:
+    """The row id for one ``(metadata id, database_name)`` placement.
+
+    Unlike :func:`_row_id`, two databases' rows for one id get two ids, so an
+    upsert by placement replaces only that database's vector.
+    """
+    return str(uuid.uuid5(_ROW_ID_NAMESPACE, f"{node_id}\x1f{database_name or ''}"))
+
+
 class _UnusableEmbeddings(Embeddings):
     """Placeholder used when no query-side embedder is supplied.
 
-    Ingestion via :meth:`PGVectorStore.add_embeddings` does not call this — it
-    only fires if someone tries to run :meth:`PostgresVDB.retrieval` without
-    passing an ``embeddings`` instance to the constructor.
+    The write path uses COPY and does not call this — it only fires if someone
+    tries to run :meth:`PostgresVDB.retrieval` without passing an
+    ``embeddings`` instance to the constructor.
     """
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
@@ -77,6 +93,163 @@ def _flatten(records: Iterable) -> Iterable[dict]:
             yield item
         elif isinstance(item, list):
             yield from _flatten(item)
+
+
+_COPY_COLUMN_NAMES = (
+    "langchain_id",
+    "content",
+    "embedding",
+    "database_name",
+    "label",
+    "langchain_metadata",
+)
+_COPY_COLUMNS = sql.SQL("({})").format(
+    sql.SQL(", ").join(sql.Identifier(name) for name in _COPY_COLUMN_NAMES)
+)
+_COPY_SELECT_COLUMNS = sql.SQL(", ").join(
+    sql.Identifier(name) for name in _COPY_COLUMN_NAMES
+)
+_CREATE_STAGE_SQL = sql.SQL(
+    "CREATE TEMP TABLE {} (LIKE {} INCLUDING DEFAULTS) ON COMMIT DROP"
+)
+_COPY_SQL = sql.SQL("COPY {} {} FROM STDIN")
+_UPSERT_SQL = sql.SQL(
+    "INSERT INTO {} {} SELECT {} FROM {} "
+    "ORDER BY langchain_id "
+    "ON CONFLICT (langchain_id) DO UPDATE SET "
+    "content = EXCLUDED.content, "
+    "embedding = EXCLUDED.embedding, "
+    "database_name = EXCLUDED.database_name, "
+    "label = EXCLUDED.label, "
+    "langchain_metadata = EXCLUDED.langchain_metadata"
+)
+
+_CopyRow = tuple[str, str, Iterable[float], Any, Any, str]
+
+
+def _build_copy_rows(
+    records: Iterable, *, upsert: bool, by_placement: bool = False
+) -> tuple[list[_CopyRow], int, int]:
+    """Convert records to COPY rows; returns (rows, skipped, missing_ids)."""
+    rows: list[_CopyRow] = []
+    skipped = 0
+    missing_ids = 0
+
+    for record in _flatten(records):
+        metadata = record.get("metadata") or {}
+        embedding = metadata.get("embedding")
+        text = record.get("text") or record.get("content") or metadata.get("content")
+        if embedding is None or len(embedding) == 0:
+            skipped += 1
+            continue
+
+        doc_metadata = {
+            "document_type": record.get("document_type"),
+            **{k: v for k, v in metadata.items() if k != "embedding"},
+        }
+        database_name = doc_metadata.pop(_DATABASE_METADATA_COLUMN, None)
+        label = doc_metadata.pop(_LABEL_METADATA_COLUMN, None)
+        record_id_label = doc_metadata.get("id")
+        _reject_nul(str(text or ""), record_id_label, "text")
+        for position, value in enumerate(embedding):
+            try:
+                number = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"record id {record_id_label!r} has a non-numeric embedding "
+                    f"value at position {position}: {value!r}"
+                ) from exc
+            if not math.isfinite(number):
+                raise ValueError(
+                    f"record id {record_id_label!r} has a non-finite embedding "
+                    f"value at position {position}: {value!r}"
+                )
+        for field_name, field_value in (
+            (_DATABASE_METADATA_COLUMN, database_name),
+            (_LABEL_METADATA_COLUMN, label),
+        ):
+            if field_value is not None:
+                value_text = str(field_value)
+                _reject_nul(value_text, record_id_label, field_name)
+                if len(value_text) > _PROMOTED_METADATA_LENGTH:
+                    raise ValueError(
+                        f"record id {record_id_label!r} has {field_name} longer "
+                        f"than {_PROMOTED_METADATA_LENGTH} characters"
+                    )
+
+        if by_placement:
+            record_id = str(doc_metadata.get("id") or "")
+            row_id = (
+                placement_row_id(record_id, database_name)
+                if record_id.strip()
+                else None
+            )
+        else:
+            row_id = _row_id(doc_metadata) if upsert else None
+        if (upsert or by_placement) and row_id is None:
+            missing_ids += 1
+        row_id = row_id or str(uuid.uuid4())
+
+        rows.append(
+            (
+                row_id,
+                str(text or ""),
+                embedding,
+                database_name,
+                label,
+                _metadata_json(doc_metadata, record_id_label),
+            )
+        )
+
+    return rows, skipped, missing_ids
+
+
+def _dedupe_copy_rows(rows: list[_CopyRow]) -> tuple[list[_CopyRow], int]:
+    """Keep the last row per stable id; returns (rows, duplicate_count)."""
+    deduped: dict[str, _CopyRow] = {}
+    for row in rows:
+        deduped[row[0]] = row
+    return list(deduped.values()), len(rows) - len(deduped)
+
+
+def _reject_nul(value: str, record_id: Any, field: str) -> None:
+    if "\x00" in value:
+        raise ValueError(f"record id {record_id!r} has NUL in {field}")
+
+
+def _metadata_json(metadata: dict[str, Any], record_id: Any) -> str:
+    try:
+        payload = json.dumps(metadata, default=str, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"record id {record_id!r} has metadata that is not JSON-safe"
+        ) from exc
+    if _NUL_ESCAPE.search(payload):
+        raise ValueError(f"record id {record_id!r} has NUL in metadata")
+    return payload
+
+
+_NUL_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")
+
+
+def _copy_rows(
+    cur: Any,
+    table: Any,
+    rows: list[_CopyRow],
+    batch_size: int,
+) -> None:
+    """COPY *rows* into *table* in chunks."""
+    for start in range(0, len(rows), batch_size):
+        chunk = rows[start : start + batch_size]
+        with cur.copy(_COPY_SQL.format(table, _COPY_COLUMNS)) as copy:
+            for row in chunk:
+                # pgvector's text input format is ``[v1,v2,...]``. Format one
+                # row at a time so the text does not duplicate every input
+                # vector for the lifetime of the whole write.
+                embedding_text = (
+                    "[" + ",".join(repr(float(value)) for value in row[2]) + "]"
+                )
+                copy.write_row((row[0], row[1], embedding_text, *row[3:]))
 
 
 def _to_async_url(url: str) -> str:
@@ -155,18 +328,215 @@ def _pool_status(engine: PGEngine) -> str:
         return "?"
 
 
+#: Seconds to wait for in-flight users, and then for the pool, at disposal.
+#:
+#: Disposal is a courtesy: the pool's sockets are closed by the OS when the
+#: process exits either way. Waiting longer than this buys nothing and risks
+#: the hang described on :func:`_dispose`.
+_DISPOSE_TIMEOUT = 5.0
+
+# One engine, so one connection pool, for the whole process (#553). Every
+# store points at the same Postgres -- ``get_vdb`` builds them all from
+# ``get_postgres_connection_string()`` -- and differs only in its table, which
+# the engine does not depend on. A pool per store was a pool per call on the
+# paths that build a store per call, and a catalog build exhausted
+# ``max_connections`` with them.
+_engine: Optional[PGEngine] = None
+_engine_users = 0
+_registered_atexit = False
+# Guards the three below. Reentrant, so a store that sets itself up inside a
+# search can count itself in twice.
+_engine_cond = threading.Condition(threading.RLock())
+# (connection string, schema, table) of collections known to exist, so a
+# store built per call skips the existence check after the first.
+_known_tables: set[tuple[str, str, str]] = set()
+# Two stores' first writes on the same collection would both find the table
+# missing and both create it, and one would fail on a duplicate type.
+_table_creation_lock = threading.Lock()
+
+
+def _build_engine(connection_string: str) -> PGEngine:
+    # from_connection_string forwards **kwargs to create_async_engine.
+    #
+    # One pool serves every collection: searches, store setup and
+    # delete_by_database. Writes do not use it -- they COPY over their own
+    # short psycopg connections -- so build workers do not queue here.
+    #
+    # Sized from what used to be two pools: the data and semantic stores each
+    # allowed 10 + 10, and a retrieval searches both, so the retrieval path had
+    # up to 40. At 12 concurrent questions the old default of 5 per store was
+    # occasionally full and 10 was not; 20 + 10 keeps that headroom for both
+    # collections at once. Budget max_connections for this plus the catalog
+    # pool in auto_ontology.dal.session (AUTO_ONTOLOGY_PG_POOL_SIZE).
+    engine = PGEngine.from_connection_string(
+        _to_async_url(connection_string),
+        pool_size=int(os.environ.get("AUTO_ONTOLOGY_VDB_POOL_SIZE", "20")),
+        max_overflow=int(os.environ.get("AUTO_ONTOLOGY_VDB_MAX_OVERFLOW", "10")),
+        pool_pre_ping=True,
+    )
+    _instrument_engine(engine)
+    return engine
+
+
+@contextmanager
+def _engine_in_use(connection_string: str) -> Iterator[PGEngine]:
+    """The process's engine, counted as in use until the block exits.
+
+    :func:`dispose_engine` waits for these to finish before it disposes the
+    pool, so a shutdown does not pull it from under a running query.
+    """
+    global _engine, _engine_users, _registered_atexit
+    with _engine_cond:
+        if _engine is None:
+            _engine = _build_engine(connection_string)
+            if not _registered_atexit:
+                # Processes with no shutdown hook of their own (the rebuild
+                # CLI, scripts) dispose theirs at exit too.
+                atexit.register(dispose_engine)
+                _registered_atexit = True
+        _engine_users += 1
+        engine = _engine
+    try:
+        yield engine
+    finally:
+        with _engine_cond:
+            _engine_users -= 1
+            _engine_cond.notify_all()
+
+
+def _holds_engine(method: Any) -> Any:
+    """Count the store as using the engine for the whole call.
+
+    For methods that query through the store after setting it up, so that
+    :func:`dispose_engine` waits for the query rather than only the setup.
+    """
+
+    @functools.wraps(method)
+    def wrapper(self: "PostgresVDB", *args: Any, **kwargs: Any) -> Any:
+        with _engine_in_use(self.connection_string):
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
+def dispose_engine(timeout: float = _DISPOSE_TIMEOUT) -> None:
+    """Dispose the process's connection pool; for shutdown.
+
+    Waits up to *timeout* for searches and other users of the pool to finish,
+    then disposes it whether or not they have. A later use builds a new engine,
+    and stores built on the old one rebuild themselves on theirs.
+    """
+    global _engine
+    with _engine_cond:
+        _engine_cond.wait_for(lambda: _engine_users == 0, timeout=timeout)
+        engine, _engine = _engine, None
+        _known_tables.clear()
+    if engine is not None:
+        _dispose(engine, timeout)
+
+
+def _forget_engine_after_fork() -> None:
+    """In a forked child: drop the parent's engine without touching its pool.
+
+    The pool's connections and loop thread belong to the parent, and either
+    lock may have been held by another thread at the fork, which the child
+    does not have.
+
+    ``PGEngine`` also keeps its event loop on the *class*, shared by every
+    engine it builds. The child inherits that loop but not the thread running
+    it, so an engine built in the child would submit to a loop nobody runs and
+    wait forever. Clearing it makes the child's first engine start its own.
+    These are private attributes of langchain-postgres;
+    ``test_a_forked_child_can_search`` fails if they stop meaning this.
+    """
+    global _engine, _engine_users, _engine_cond, _table_creation_lock
+    _engine = None
+    _engine_users = 0
+    _engine_cond = threading.Condition(threading.RLock())
+    _table_creation_lock = threading.Lock()
+    _known_tables.clear()
+    PGEngine._default_loop = None
+    PGEngine._default_thread = None
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_engine_after_fork)
+
+
+def _dispose(engine: PGEngine, timeout: float) -> None:
+    """Dispose *engine*'s connection pool, without ever blocking forever.
+
+    Three paths, because disposal has to cross a thread boundary and each
+    way of doing that can wedge:
+
+    * **On the engine's own loop thread** -- scheduled, never waited on, or
+      it would join itself.
+    * **Off it, with the loop alive** -- submitted and waited on with a
+      timeout.
+    * **Off it, with the loop gone** -- skipped entirely.
+
+    That last case is the one that matters, and it is why this does not use
+    ``engine._run_as_sync``: that helper waits on ``future.result()`` with
+    no timeout, and at interpreter shutdown the loop thread is already gone,
+    so the future is never resolved by anyone. It once hung
+    ``python -m auto_ontology.semantic`` for 45+ minutes after the work had
+    finished and committed, and a ``try/except`` around it cannot catch a hang.
+    """
+    loop = getattr(engine, "_loop", None)
+    thread = getattr(engine, "_thread", None)
+
+    on_loop_thread = thread is not None and thread is threading.current_thread()
+    if not on_loop_thread:
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        on_loop_thread = running is not None and running is loop
+
+    if on_loop_thread:
+        # Can't block on the loop from within it; schedule dispose
+        # non-blocking so it runs once the loop is free again.
+        if loop is not None and loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(engine._pool.dispose(), loop)
+            except Exception:
+                logger.debug(
+                    "dispose_engine: could not schedule pool dispose", exc_info=True
+                )
+        return
+
+    # Nobody is left to run the coroutine: submitting it would wait on a
+    # future that can never resolve.
+    if loop is None or not loop.is_running():
+        return
+    if thread is not None and not thread.is_alive():
+        return
+
+    try:
+        future = asyncio.run_coroutine_threadsafe(engine._pool.dispose(), loop)
+        future.result(timeout=timeout)
+    except Exception:
+        # Includes the timeout: the pool outliving the process by a few
+        # seconds is not worth blocking a shutdown over.
+        logger.debug("dispose_engine: pool dispose did not complete")
+
+
 class PostgresVDB:
     """Vector store backed by Postgres + pgvector via LangChain v2.
 
-    Each record becomes a :class:`Document` whose ``page_content`` is
-    the searchable text and whose ``metadata`` carries the original record
-    metadata plus ``document_type``. Embeddings produced upstream by the NIM
-    pipeline are bulk-loaded into PGVectorStore via ``add_embeddings`` so we
-    don't re-run the embedder on the write path.
+    Each record becomes a row whose ``content`` is the searchable text and
+    whose ``langchain_metadata`` carries the original record metadata plus
+    ``document_type``. Embeddings produced upstream by the NIM pipeline are
+    bulk-loaded via COPY; upserts stage those rows in a temporary table and
+    apply ``INSERT ... ON CONFLICT`` so we don't re-run the embedder on the
+    write path.
 
     The metadata field ``database_name`` is promoted to a real column on the
     underlying table so it can be used as a filter for bulk deletes and
     similarity searches.
+
+    COPY writes open a short-lived ``psycopg`` connection for each write call.
+    The connection is closed when the write transaction exits.
     """
 
     # Tells upstream ``search_semantic_index`` to build per-query metadata
@@ -190,8 +560,11 @@ class PostgresVDB:
         self.schema_name: str = kwargs.get("schema_name", "public")
         self.embeddings: Embeddings = kwargs.get("embeddings") or _UnusableEmbeddings()
 
-        self._engine: Optional[PGEngine] = None
         self._store: Optional[PGVectorStore] = None
+        # The engine the store was built on: after dispose_engine() a store
+        # held across it rebuilds on the new one rather than reopening a pool
+        # nothing would dispose.
+        self._store_engine: Optional[PGEngine] = None
         self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
 
     # ------------------------------------------------------------------
@@ -199,31 +572,14 @@ class PostgresVDB:
     # ------------------------------------------------------------------
 
     def _get_engine(self) -> PGEngine:
-        if self._engine is None:
-            # from_connection_string forwards **kwargs to create_async_engine.
-            # Passing none leaves SQLAlchemy's default pool_size=5, the ceiling
-            # every concurrent retrieval shares: at 12 concurrent questions a
-            # small share of retrievals found it full. Raising it did not move
-            # wall clock -- the queries were not what those callers were waiting
-            # on -- so the default is set to clear the ceiling, not for headroom
-            # nothing used.
-            #
-            # Budget connections before raising these. Auto Ontology opens two of these
-            # stores (data and semantic), each able to reach
-            # pool_size + max_overflow, and the catalog pool in auto_ontology.dal.session
-            # is separate and not covered by AUTO_ONTOLOGY_PG_POOL_SIZE.
-            self._engine = PGEngine.from_connection_string(
-                _to_async_url(self.connection_string),
-                pool_size=int(os.environ.get("AUTO_ONTOLOGY_VDB_POOL_SIZE", "10")),
-                max_overflow=int(
-                    os.environ.get("AUTO_ONTOLOGY_VDB_MAX_OVERFLOW", "10")
-                ),
-                pool_pre_ping=True,
-            )
-            _instrument_engine(self._engine)
-        return self._engine
+        """The process's engine (see :func:`dispose_engine`)."""
+        with _engine_in_use(self.connection_string) as engine:
+            return engine
 
     def _table_exists(self) -> bool:
+        key = (self.connection_string, self.schema_name, self.collection_name)
+        if key in _known_tables:
+            return True
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -234,7 +590,13 @@ class PostgresVDB:
                     """,
                     (self.schema_name, self.collection_name),
                 )
-                return cur.fetchone() is not None
+                exists = cur.fetchone() is not None
+        if exists:
+            # Only what exists is remembered: a missing table is created by
+            # the first write, which a cached "missing" would hide.
+            with _engine_cond:
+                _known_tables.add(key)
+        return exists
 
     def _ensure_schema(self) -> None:
         """Create the target schema if it doesn't exist.
@@ -260,23 +622,19 @@ class PostgresVDB:
         If the table doesn't exist and ``vector_size`` is not provided (e.g.
         on read paths), returns ``None`` so callers can short-circuit.
         """
-        if self._store is not None:
-            return self._store
+        with _engine_in_use(self.connection_string) as engine:
+            if self._store is not None and self._store_engine is engine:
+                return self._store
+            return self._build_store(engine)
 
-        engine = self._get_engine()
+    def _build_store(self, engine: PGEngine) -> PGVectorStore:
         if not self._table_exists():
-            self._ensure_schema()
-            engine.init_vectorstore_table(
-                table_name=self.collection_name,
-                vector_size=self.vector_size,
-                schema_name=self.schema_name,
-                metadata_columns=[
-                    Column(_DATABASE_METADATA_COLUMN, "VARCHAR(100)", nullable=True),
-                    Column(_LABEL_METADATA_COLUMN, "VARCHAR(100)", nullable=True),
-                ],
-            )
-            self._create_vector_index()
-
+            with _table_creation_lock:
+                if not self._table_exists():
+                    self._create_table(engine)
+                    _known_tables.add(
+                        (self.connection_string, self.schema_name, self.collection_name)
+                    )
         self._store = PGVectorStore.create_sync(
             engine=engine,
             embedding_service=self.embeddings,
@@ -284,7 +642,30 @@ class PostgresVDB:
             schema_name=self.schema_name,
             metadata_columns=[_DATABASE_METADATA_COLUMN, _LABEL_METADATA_COLUMN],
         )
+        self._store_engine = engine
         return self._store
+
+    def _create_table(self, engine: PGEngine) -> None:
+        """Create the collection's schema, table and vector index."""
+        self._ensure_schema()
+        engine.init_vectorstore_table(
+            table_name=self.collection_name,
+            vector_size=self.vector_size,
+            schema_name=self.schema_name,
+            metadata_columns=[
+                Column(
+                    _DATABASE_METADATA_COLUMN,
+                    f"VARCHAR({_PROMOTED_METADATA_LENGTH})",
+                    nullable=True,
+                ),
+                Column(
+                    _LABEL_METADATA_COLUMN,
+                    f"VARCHAR({_PROMOTED_METADATA_LENGTH})",
+                    nullable=True,
+                ),
+            ],
+        )
+        self._create_vector_index()
 
     def _create_vector_index(self) -> None:
         """Convert the embedding column to ``halfvec`` and index it with HNSW.
@@ -358,64 +739,122 @@ class PostgresVDB:
         batch_size: int = 500,
         *,
         upsert: bool = False,
+        by_placement: bool = False,
         **kwargs: Any,
     ) -> int:
-        """Bulk-insert records, returning the number of rows written.
+        """Bulk-write records via COPY, returning the number of rows written.
+
+        ``upsert=False`` copies directly into the collection. ``upsert=True``
+        copies into a temporary staging table and then applies
+        ``INSERT ... ON CONFLICT``, so COPY's throughput and stable-id upsert
+        semantics stay together.
 
         With *upsert*, each row's id is derived from its metadata ``id``, so
         writing a record again replaces its vector rather than adding a copy
         beside it. Off by default: it relies on that ``id`` naming one row.
+        *by_placement* upserts too, with the id derived from the ``id`` and
+        ``database_name`` instead (:func:`placement_row_id`), for an id stored
+        once per database.
+
+        Duplicate metadata ids in one upsert batch use last-row-wins semantics.
+        The returned count is the number of rows written after deduplication,
+        so it can be smaller than the number of input records.
+
+        All COPY chunks in one call share one transaction and commit together.
+        A failure rolls back every row written by this call. Callers that need
+        partial progress must split their input into separate calls.
         """
-        documents: list[Document] = []
-        embeddings: list[list[float]] = []
-        skipped = 0
+        if batch_size < 1:
+            raise ValueError("batch_size must be a positive integer")
 
-        for record in _flatten(records):
-            metadata = record.get("metadata") or {}
-            embedding = metadata.get("embedding")
-            text = (
-                record.get("text") or record.get("content") or metadata.get("content")
-            )
-            if not embedding:
-                skipped += 1
-                continue
+        rows, skipped, missing_ids = _build_copy_rows(
+            records, upsert=upsert, by_placement=by_placement
+        )
+        upsert = upsert or by_placement
 
-            doc_metadata = {
-                "document_type": record.get("document_type"),
-                **{k: v for k, v in metadata.items() if k != "embedding"},
-            }
-            documents.append(Document(page_content=text, metadata=doc_metadata))
-            embeddings.append([float(v) for v in embedding])
-
-        if not documents:
+        if not rows:
             logger.info(
                 "PostgresVDB.write_to_index: no rows to insert (skipped %d)", skipped
             )
             return 0
 
-        store = self._get_store()
-        assert store is not None  # vector_size was provided
+        if upsert:
+            rows, duplicate_count = _dedupe_copy_rows(rows)
+            if missing_ids:
+                logger.warning(
+                    "PostgresVDB.write_to_index: %d row(s) have no metadata id; "
+                    "using a random id, so they cannot be upserted",
+                    missing_ids,
+                )
+            if duplicate_count:
+                logger.warning(
+                    "PostgresVDB.write_to_index: %d duplicate row id(s) in one "
+                    "upsert batch; keeping the last row for each id",
+                    duplicate_count,
+                )
 
-        inserted = 0
-        for start in range(0, len(documents), batch_size):
-            chunk_docs = documents[start : start + batch_size]
-            chunk_embs = embeddings[start : start + batch_size]
-            store.add_embeddings(
-                texts=[d.page_content for d in chunk_docs],
-                embeddings=chunk_embs,
-                metadatas=[d.metadata for d in chunk_docs],
-                ids=[_row_id(d.metadata) for d in chunk_docs] if upsert else None,
+        # Ensure the collection exists (and its index is attempted) first.
+        if self._get_store() is None:
+            raise RuntimeError(
+                "PostgresVDB.write_to_index requires vector_size to create "
+                "the collection"
             )
-            inserted += len(chunk_docs)
+
+        started = time.perf_counter()
+        if upsert:
+            self._upsert_copy(rows, batch_size)
+        else:
+            self._direct_copy(rows, batch_size)
+
+        elapsed = time.perf_counter() - started
+        rate = len(rows) / elapsed if elapsed > 0 else float("inf")
 
         logger.info(
-            "PostgresVDB.write_to_index: inserted %d rows into %s (skipped %d)",
-            inserted,
+            "PostgresVDB.write_to_index: %s %d rows into %s "
+            "(skipped %d, %.0f rows/s, %.2fs)",
+            "upserted" if upsert else "copied",
+            len(rows),
             self.collection_name,
             skipped,
+            rate,
+            elapsed,
         )
-        return inserted
+        return len(rows)
 
+    def _direct_copy(self, rows: list[_CopyRow], batch_size: int) -> None:
+        """COPY rows straight into the target table."""
+        target = sql.Identifier(self.schema_name, self.collection_name)
+        with psycopg.connect(
+            self.connection_string,
+            connect_timeout=int(
+                os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_CONNECT_TIMEOUT", "3")
+            ),
+        ) as conn:
+            with conn.cursor() as cur:
+                _copy_rows(cur, target, rows, batch_size)
+            conn.commit()
+
+    def _upsert_copy(self, rows: list[_CopyRow], batch_size: int) -> None:
+        """COPY rows to a temporary table, then upsert them into the target."""
+        target = sql.Identifier(self.schema_name, self.collection_name)
+        stage = sql.Identifier(f"_vdb_stage_{uuid.uuid4().hex}")
+        with psycopg.connect(
+            self.connection_string,
+            connect_timeout=int(
+                os.environ.get("AUTO_ONTOLOGY_VDB_WRITE_CONNECT_TIMEOUT", "3")
+            ),
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute(_CREATE_STAGE_SQL.format(stage, target))
+                _copy_rows(cur, stage, rows, batch_size)
+                cur.execute(
+                    _UPSERT_SQL.format(
+                        target, _COPY_COLUMNS, _COPY_SELECT_COLUMNS, stage
+                    )
+                )
+            conn.commit()
+
+    @_holds_engine
     def delete_by_database(self, database_name: str) -> list[str]:
         """Delete all rows whose ``database_name`` column matches ``database_name``.
 
@@ -731,6 +1170,7 @@ class PostgresVDB:
                 )
                 return [row[0] for row in cur.fetchall()]
 
+    @_holds_engine
     def retrieval(
         self,
         queries: list,
@@ -787,82 +1227,109 @@ class PostgresVDB:
         )
         return results
 
-    def run(self, records: list, *, upsert: bool = False) -> int:
+    def stored_placements(
+        self, node_ids: list[str], batch_size: int = 5000
+    ) -> set[tuple[str, str]]:
+        """The ``(metadata id, database_name)`` pairs stored for *node_ids*.
+
+        A ``NULL`` database reads as ``""``, the value rows without one are
+        built with. Matched through ``langchain_metadata ->> 'id'`` for the
+        reason :meth:`delete_by_id` is. Empty when the collection table does
+        not exist yet.
+        """
+        if not node_ids or not self._table_exists():
+            return set()
+
+        found: set[tuple[str, str]] = set()
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(node_ids), batch_size):
+                    # Identifiers are internal config, composed as in delete_by_id.
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            SELECT DISTINCT langchain_metadata ->> 'id',
+                                            COALESCE({database}, '')
+                            FROM {table}
+                            WHERE langchain_metadata ->> 'id' = ANY(%s)
+                            """
+                        ).format(
+                            table=sql.Identifier(
+                                self.schema_name, self.collection_name
+                            ),
+                            database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        ),
+                        (list(node_ids[start : start + batch_size]),),
+                    )
+                    found.update(cur.fetchall())
+        return found
+
+    def delete_placements(
+        self,
+        placements: list[tuple[str, str]],
+        batch_size: int = 5000,
+        *,
+        keep_placement_rows: bool = False,
+    ) -> int:
+        """Delete the rows of each ``(metadata id, database_name)`` in *placements*.
+
+        Narrower than :meth:`delete_by_id`, which takes the id's rows in every
+        database. A ``NULL`` database matches ``""``, as in
+        :meth:`stored_placements`. *keep_placement_rows* spares each
+        placement's own row (:func:`placement_row_id`), so a write by placement
+        followed by this leaves exactly one. Returns the rows deleted.
+        """
+        if not placements or not self._table_exists():
+            return 0
+
+        deleted = 0
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(placements), batch_size):
+                    batch = placements[start : start + batch_size]
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            DELETE FROM {table} t
+                            USING unnest(%s::text[], %s::text[], %s::text[])
+                                AS p(id, db, keep)
+                            WHERE t.langchain_metadata ->> 'id' = p.id
+                              AND COALESCE(t.{database}, '') = p.db
+                              AND t.langchain_id::text IS DISTINCT FROM p.keep
+                            """
+                        ).format(
+                            table=sql.Identifier(
+                                self.schema_name, self.collection_name
+                            ),
+                            database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        ),
+                        (
+                            [i for i, _ in batch],
+                            [d for _, d in batch],
+                            [
+                                placement_row_id(i, d) if keep_placement_rows else None
+                                for i, d in batch
+                            ],
+                        ),
+                    )
+                    deleted += cur.rowcount
+        return deleted
+
+    def run(
+        self, records: list, *, upsert: bool = False, by_placement: bool = False
+    ) -> int:
         """Create the collection if needed, then write records to it."""
         self.create_index()
-        return self.write_to_index(records, upsert=upsert)
-
-    #: Seconds to wait for the pool to dispose before giving up on it.
-    #:
-    #: Disposal is a courtesy: the pool's sockets are closed by the OS when the
-    #: process exits either way. Waiting longer than this buys nothing and risks
-    #: the hang described on :meth:`close`.
-    _DISPOSE_TIMEOUT = 5.0
+        return self.write_to_index(records, upsert=upsert, by_placement=by_placement)
 
     def close(self) -> None:
-        """Dispose the engine's connection pool, without ever blocking forever.
+        """Release this store's handle; the process's pool stays open.
 
-        Three paths, because disposal has to cross a thread boundary and each
-        way of doing that can wedge:
-
-        * **On the engine's own loop thread** -- scheduled, never waited on, or
-          it would join itself.
-        * **Off it, with the loop alive** -- submitted and waited on with a
-          timeout.
-        * **Off it, with the loop gone** -- skipped entirely.
-
-        That last case is the one that matters, and it is why this does not use
-        ``engine._run_as_sync``: that helper waits on ``future.result()`` with
-        no timeout, and at interpreter shutdown the loop thread is already gone,
-        so the future is never resolved by anyone. Reached through
-        :meth:`__del__`, it hung ``python -m auto_ontology.semantic`` for 45+ minutes
-        after the work had finished and committed, and the ``try/except`` around
-        it cannot catch a hang.
+        Stores are cheap handles on one shared engine, so closing one has no
+        pool to give back. :func:`dispose_engine` disposes the pool at shutdown.
         """
         self._store = None
-        engine = self._engine
-        if engine is None:
-            return
-        self._engine = None
-
-        loop = getattr(engine, "_loop", None)
-        thread = getattr(engine, "_thread", None)
-
-        on_loop_thread = thread is not None and thread is threading.current_thread()
-        if not on_loop_thread:
-            try:
-                running = asyncio.get_running_loop()
-            except RuntimeError:
-                running = None
-            on_loop_thread = running is not None and running is loop
-
-        if on_loop_thread:
-            # Can't block on the loop from within it; schedule dispose
-            # non-blocking so it runs once the loop is free again.
-            if loop is not None and loop.is_running():
-                try:
-                    asyncio.run_coroutine_threadsafe(engine._pool.dispose(), loop)
-                except Exception:
-                    pass
-            return
-
-        # Nobody is left to run the coroutine: submitting it would wait on a
-        # future that can never resolve.
-        if loop is None or not loop.is_running():
-            return
-        if thread is not None and not thread.is_alive():
-            return
-
-        try:
-            future = asyncio.run_coroutine_threadsafe(engine._pool.dispose(), loop)
-            future.result(timeout=self._DISPOSE_TIMEOUT)
-        except Exception:
-            # Includes the timeout: the pool outliving the process by a few
-            # seconds is not worth blocking a shutdown over.
-            logger.debug("PostgresVDB.close: pool dispose did not complete")
+        self._store_engine = None
 
     def __del__(self) -> None:
-        try:
-            self.close()
-        except Exception:
-            pass
+        self._store = None

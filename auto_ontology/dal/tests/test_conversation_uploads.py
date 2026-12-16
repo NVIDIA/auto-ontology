@@ -29,8 +29,10 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any
 
@@ -42,7 +44,7 @@ from sqlalchemy import Table, func, select  # noqa: E402
 
 from auto_ontology.dal import conversation_uploads as dal  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
-from auto_ontology.dal.session import store  # noqa: E402
+from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +129,7 @@ def _add_turn(scope: str, conversation_id: str, index: int = 0) -> None:
         s.conversation.insert().values(
             database_id=_database_id(scope),
             conversation_id=conversation_id,
+            source="chat",
             turn_index=index,
             question="q",
             answer="a",
@@ -155,6 +158,18 @@ def _add_graph(scope: str, conversation_id: str) -> None:
     store().query_write(
         s.conversation_edge.insert().values(
             source_id=ids[0], target_id=ids[1], type="knowledge", role="uses"
+        )
+    )
+
+
+def _add_note(scope: str, conversation_id: str) -> None:
+    store().query_write(
+        s.conversation_digest.insert().values(
+            database_id=_database_id(scope),
+            conversation_id=conversation_id,
+            first_turn=0,
+            last_turn=0,
+            note="[0] User said something.",
         )
     )
 
@@ -308,6 +323,266 @@ def test_only_a_live_ingesting_attempt_is_in_progress(scope: str) -> None:
     assert not dal.in_progress(dal.finish_ingest(dal.get_upload(upload["id"]), turns=1))
 
 
+# -- the graph build queue ----------------------------------------------------
+
+#: Far enough back that the test's rows are the oldest waiting, whatever else
+#: the database holds: the queue is global, oldest first.
+_LONG_AGO = timedelta(days=10_000)
+
+
+def _waiting(scope: str, conversation_id: str = "c1", *, age: int = 0) -> dict:
+    """An ingested upload, older than anything else in the queue by *age* days."""
+    return _backdate(_ingested(scope, conversation_id), _LONG_AGO + timedelta(days=age))
+
+
+def _claim() -> dict:
+    claimed = dal.claim_next_build()
+    assert claimed is not None
+    return claimed
+
+
+def _lapse(upload: dict) -> dict:
+    store().query_write(
+        s.conversation_upload.update()
+        .where(s.conversation_upload.c.id == upload["id"])
+        .values(build_heartbeat_at=func.now() - dal.BUILD_LEASE - timedelta(minutes=1))
+    )
+    return dal.get_upload(upload["id"])
+
+
+def test_the_oldest_waiting_upload_is_claimed_first_as_building(scope: str) -> None:
+    newer = _waiting(scope, "c1")
+    older = _waiting(scope, "c2", age=1)
+
+    first = _claim()
+    second = _claim()
+
+    assert [first["id"], second["id"]] == [older["id"], newer["id"]]
+    assert first["status"] == "building"
+    assert first["build_heartbeat_at"] is not None
+    assert dal.in_progress(first)
+
+
+def test_builds_claimed_at_once_are_each_a_different_upload(scope: str) -> None:
+    waiting = {_waiting(scope, f"c{i}", age=i)["id"] for i in range(4)}
+    start = threading.Barrier(4)
+
+    def claim() -> dict:
+        start.wait()
+        return _claim()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claimed = [future.result() for future in [pool.submit(claim) for _ in range(4)]]
+
+    assert {upload["id"] for upload in claimed} == waiting
+
+
+def test_a_build_is_claimed_again_only_once_its_heartbeat_lapses(scope: str) -> None:
+    upload = _waiting(scope, age=1)
+    # The next claim takes this one, never a real upload in the database.
+    other = _waiting(scope, "c2")
+    building = _claim()
+    assert building["id"] == upload["id"]
+
+    assert _claim()["id"] == other["id"]
+
+    assert not dal.in_progress(_lapse(building))
+    assert _claim()["id"] == upload["id"]
+
+
+def test_a_build_taken_over_while_it_ran_writes_nothing_more(scope: str) -> None:
+    _waiting(scope)
+    first = _claim()
+    assert dal.heartbeat_build(first)
+
+    _lapse(first)
+    second = _claim()
+    assert second["id"] == first["id"]
+    assert second["build_claimed_at"] != first["build_claimed_at"]
+
+    assert not dal.heartbeat_build(first)
+    assert dal.finish_build(first) is None
+    assert dal.fail_build(first, error="late") is None
+    assert dal.heartbeat_build(second)
+    assert dal.finish_build(second)["status"] == "ready"
+
+
+def test_only_the_build_holding_the_claim_holds_the_build(scope: str) -> None:
+    _waiting(scope)
+    first = _claim()
+    assert _holds(first)
+
+    second = _claim_after(_lapse(first))
+
+    assert not _holds(first)
+    assert _holds(second)
+    dal.finish_build(second)
+    assert not _holds(second)
+
+
+def _holds(upload: dict[str, Any]) -> bool:
+    with write_transaction():
+        return dal.holds_build(upload)
+
+
+def test_whether_a_build_holds_its_claim_is_asked_inside_a_transaction(
+    scope: str,
+) -> None:
+    _waiting(scope)
+
+    with pytest.raises(RuntimeError, match="write_transaction"):
+        dal.holds_build(_claim())
+
+
+def _claim_after(lapsed: dict) -> dict:
+    claimed = _claim()
+    assert claimed["id"] == lapsed["id"]
+    return claimed
+
+
+def test_a_claim_held_in_a_transaction_cannot_be_taken_until_it_ends(
+    scope: str,
+) -> None:
+    upload = _waiting(scope, age=1)
+    building = _lapse(_claim())
+    assert building["id"] == upload["id"]
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        with write_transaction():
+            assert dal.holds_build(building)
+            taken = other.submit(dal.claim_next_build).result(timeout=10)
+            assert taken is None or taken["id"] != upload["id"]
+        assert other.submit(_claim).result(timeout=10)["id"] == upload["id"]
+
+
+def test_a_build_whose_row_was_held_for_delete_writes_nothing(scope: str) -> None:
+    _waiting(scope)
+    building = _lapse(_claim())
+
+    held = dal.hold_for_delete(building["id"])
+
+    assert held["status"] == "deleting"
+    assert not dal.heartbeat_build(building)
+    assert dal.finish_build(building) is None
+    assert dal.get_upload(building["id"])["status"] == "deleting"
+
+
+def test_a_finished_build_is_ready(scope: str) -> None:
+    _waiting(scope)
+
+    ready = dal.finish_build(_claim())
+
+    assert ready["status"] == "ready"
+    assert ready["graph_built_at"] is not None
+    assert ready["build_heartbeat_at"] is None
+    assert not dal.in_progress(ready)
+
+
+def test_a_build_in_progress_holds_the_transcript(scope: str) -> None:
+    _waiting(scope)
+    building = _claim()
+
+    with pytest.raises(dal.UploadConflictError) as replaced:
+        _started(scope, file_name="new.json", replace=True)
+    with pytest.raises(dal.UploadConflictError) as deleted:
+        dal.hold_for_delete(building["id"])
+
+    assert replaced.value.in_progress and deleted.value.in_progress
+
+
+# -- rebuild ------------------------------------------------------------------
+
+
+def test_a_built_graph_can_be_queued_again(scope: str) -> None:
+    _waiting(scope)
+    ready = dal.finish_build(_claim())
+
+    queued = dal.request_rebuild(ready["id"])
+
+    assert queued["status"] == "ingested"
+    assert queued["graph_built_at"] == ready["graph_built_at"]
+
+
+def test_a_failed_build_is_queued_again_without_its_error(scope: str) -> None:
+    _waiting(scope)
+    failed = dal.fail_build(_claim(), error="429 Too Many Requests")
+
+    queued = dal.request_rebuild(failed["id"])
+
+    assert (queued["status"], queued["error"], queued["turns"]) == ("ingested", None, 1)
+    assert queued["build_claimed_at"] is None
+
+
+def test_a_delete_that_stopped_part_way_is_not_rebuilt(scope: str) -> None:
+    upload = _ingested(scope)
+    held = dal.hold_for_delete(upload["id"])
+    _backdate(held, dal.DELETE_LEASE + timedelta(minutes=1))
+
+    with pytest.raises(dal.NotBuildableError, match="delete it again"):
+        dal.request_rebuild(upload["id"])
+
+    assert dal.get_upload(upload["id"])["status"] == "deleting"
+
+
+def test_a_hold_for_one_attempt_leaves_a_later_one_alone(scope: str) -> None:
+    upload = _ingested(scope)
+    failed = dal.fail_upload(upload, error="embedding down")
+    replaced = _backdate(failed, timedelta(seconds=-1))
+
+    assert dal.hold_for_delete(upload["id"], attempt=failed) is None
+    assert dal.get_upload(upload["id"])["uploaded_at"] == replaced["uploaded_at"]
+    assert dal.hold_for_delete(upload["id"], attempt=replaced)["status"] == "deleting"
+
+
+def test_a_delete_that_failed_is_kept_to_be_deleted_again_at_once(scope: str) -> None:
+    upload = _ingested(scope)
+    held = dal.hold_for_delete(upload["id"])
+
+    stopped = dal.fail_delete(held, error="pgvector down")
+
+    assert (stopped["status"], stopped["error"]) == ("deleting", "pgvector down")
+    assert not dal.in_progress(stopped)
+    with pytest.raises(dal.NotBuildableError, match="delete it again"):
+        dal.request_rebuild(upload["id"])
+    again = dal.hold_for_delete(upload["id"])
+    assert (again["status"], again["error"]) == ("deleting", None)
+    assert dal.in_progress(again)
+
+
+def test_a_build_left_by_a_dead_worker_can_be_queued_again(scope: str) -> None:
+    _waiting(scope)
+    dead = _lapse(_claim())
+
+    assert dal.request_rebuild(dead["id"])["status"] == "ingested"
+
+
+def test_a_failed_ingest_has_nothing_to_rebuild(scope: str) -> None:
+    failed = dal.fail_upload(_start(scope), error="embedding endpoint down")
+
+    with pytest.raises(dal.NotBuildableError, match="upload it again"):
+        dal.request_rebuild(failed["id"])
+
+    assert dal.get_upload(failed["id"])["status"] == "failed"
+
+
+def test_a_live_build_is_not_rebuilt(scope: str) -> None:
+    _waiting(scope)
+    building = _claim()
+
+    with pytest.raises(dal.UploadConflictError):
+        dal.request_rebuild(building["id"])
+
+
+def test_a_waiting_upload_is_left_as_it_is(scope: str) -> None:
+    upload = _ingested(scope)
+
+    assert dal.request_rebuild(upload["id"]) == upload
+
+
+def test_rebuilding_a_missing_upload_returns_none() -> None:
+    assert dal.request_rebuild(str(uuid.uuid4())) is None
+
+
 def test_uploads_are_listed_newest_first(scope: str) -> None:
     first = _start(scope, "c1")
     second = _start(scope, "c2")
@@ -329,6 +604,8 @@ def test_dropping_a_graph_leaves_other_transcripts_and_the_turns(scope: str) -> 
     _add_turn(scope, "c1")
     _add_graph(scope, "c1")
     _add_graph(scope, "c2")
+    _add_note(scope, "c1")
+    _add_note(scope, "c2")
 
     assert dal.delete_conversation_graph(scope, "c1") == 2
 
@@ -336,6 +613,78 @@ def test_dropping_a_graph_leaves_other_transcripts_and_the_turns(scope: str) -> 
     assert _count(s.conversation_node, scope, "c2") == 2
     assert _edges(scope) == 1
     assert _count(s.conversation, scope, "c1") == 1
+    assert _count(s.conversation_digest, scope, "c1") == 0
+    assert _count(s.conversation_digest, scope, "c2") == 1
+
+
+# -- notes --------------------------------------------------------------------
+
+
+def _note(conversation_id: str, first: int = 0, level: int = 0) -> Any:
+    from auto_ontology.conversations.semantic.digest import Digest
+
+    return Digest(conversation_id, 0, first, first, None, "[0] new", level=level)
+
+
+def test_writing_one_conversations_notes_leaves_the_others(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "c1")
+    _add_note(scope, "c2")
+
+    digest._store(_database_id(scope), scope, [_note("c1", 5), _note("c1", 9, 1)])
+
+    assert _count(s.conversation_digest, scope, "c1") == 2
+    assert _count(s.conversation_digest, scope, "c2") == 1
+
+
+def test_levels_from_one_up_keep_the_notes_on_turns(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "c1")
+    database_id = _database_id(scope)
+    digest._store(database_id, scope, [_note("c1", 0, 1)], from_level=1)
+    digest._store(database_id, scope, [], from_level=1, everything=True)
+
+    assert _count(s.conversation_digest, scope, "c1") == 1
+
+
+def test_a_full_rebuild_clears_conversations_it_has_no_notes_for(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "gone")
+
+    digest._store(_database_id(scope), scope, [_note("c1")], everything=True)
+
+    assert _count(s.conversation_digest, scope, "gone") == 0
+    assert _count(s.conversation_digest, scope, "c1") == 1
+
+
+def test_a_superseded_build_writes_no_notes(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "c1")
+
+    wrote = digest._store(
+        _database_id(scope), scope, [_note("c1", 5)], still_ours=lambda: False
+    )
+
+    assert wrote is False
+    assert _count(s.conversation_digest, scope, "c1") == 1
+
+
+def test_notes_are_not_written_to_a_database_renamed_meanwhile(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    database_id = _database_id(scope)
+
+    with pytest.raises(ValueError, match="renamed or replaced"):
+        digest._store(database_id, f"{scope}_other", [_note("c1")])
 
 
 # -- delete -------------------------------------------------------------------
@@ -361,15 +710,19 @@ def test_a_scope_with_another_transcript_is_kept(scope: str) -> None:
     upload = _ingested(scope, "c1")
     _add_turn(scope, "c1")
     _add_graph(scope, "c1")
+    _add_note(scope, "c1")
     _add_turn(scope, "c2")
+    _add_note(scope, "c2")
 
     deleted = _delete(upload["id"])
 
     assert deleted is not None and not deleted.scope_removed
     assert _count(s.conversation, scope, "c1") == 0
     assert _count(s.conversation_node, scope, "c1") == 0
+    assert _count(s.conversation_digest, scope, "c1") == 0
     assert _edges(scope) == 0
     assert _count(s.conversation, scope, "c2") == 1
+    assert _count(s.conversation_digest, scope, "c2") == 1
 
 
 def test_a_database_with_a_schema_is_kept(scope: str) -> None:

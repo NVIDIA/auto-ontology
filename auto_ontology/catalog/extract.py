@@ -11,6 +11,7 @@ is otherwise storage- and library-agnostic.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
@@ -20,6 +21,8 @@ from auto_ontology.catalog.normalize import normalize_columns, normalize_tables
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from auto_ontology.connectors.base import SQLDatabase
+
+logger = logging.getLogger(__name__)
 
 
 class IncompleteCatalogExtractionError(RuntimeError):
@@ -116,15 +119,66 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
         "fks": fks,
         "queries": queries,
     }
+    # After the other reads, which a connector may answer it from. A connector
+    # that reports nothing (None) or fails to, or settles no table (a frame
+    # with no rows), leaves the stored table lists as they are: they are a
+    # hint, and must not stop the ingest. A table with no row keeps its stored
+    # list too. This is
+    # accepted knowingly: a list stored by an earlier ingest stays when the
+    # source stops reporting it, for example a warehouse that no longer has
+    # partition_index, or a database moved to a connector that reports none,
+    # until a later read settles that table again.
+    try:
+        partitions = connector.get_partition_columns()
+    except Exception:  # noqa: BLE001 - a hint must not fail the ingest
+        logger.warning(
+            "Partition columns not read for %s — keeping what is stored",
+            connector.database_name,
+            exc_info=True,
+        )
+        partitions = None
+    if partitions is not None:
+        try:
+            data["partitions"] = _of_listed_relations(partitions, tables)
+        except Exception:  # noqa: BLE001 - a hint must not fail the ingest
+            logger.warning(
+                "Partition columns of %s malformed — keeping what is stored",
+                connector.database_name,
+                exc_info=True,
+            )
     return data
+
+
+def _of_listed_relations(
+    partitions: pd.DataFrame, tables: pd.DataFrame
+) -> pd.DataFrame:
+    """The rows of *partitions* for relations in the (filtered) *tables*.
+
+    A connector may report a table that the table filter then left out of the
+    inventory; its row must not reach the store. A row with an empty list, a
+    listed table that is not partitioned, is kept.
+    """
+    expected = {"table_schema", "table_name", "partition_columns"}
+    if not isinstance(partitions, pd.DataFrame) or not expected <= set(
+        partitions.columns
+    ):
+        raise ValueError("partition frame lacks " + ", ".join(sorted(expected)))
+    if partitions.empty:
+        return partitions
+    listed = _relation_keys(tables)
+    keep = [
+        (str(schema), str(table)) in listed
+        for schema, table in zip(partitions["table_schema"], partitions["table_name"])
+    ]
+    return partitions.loc[keep].reset_index(drop=True)
 
 
 def extract_tabular_db_data(connector: "SQLDatabase | None" = None) -> dict[str, Any]:
     """Step 1 — pull schema entities from the relational DB into a data dict.
 
     Returns a data dict with keys ``database_name``, ``tables``, ``columns``,
-    ``views``, ``pks``, ``fks`` and ``queries``, or ``{}`` when *connector* is
-    ``None``.
+    ``views``, ``pks``, ``fks``, ``queries`` and, when the connector reports
+    them, ``partitions``, or ``{}`` when *connector* is ``None``.
     """
     if connector is None:
         return {}

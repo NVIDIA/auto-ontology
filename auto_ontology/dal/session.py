@@ -11,7 +11,8 @@ Two entry points, used by every read and write in the DAL:
   same split the DAL relies on for single-statement writes.
 * :func:`write_transaction` makes every statement in the block one unit of
   work. Nesting reuses the outermost scope, so a routine that calls another
-  transactional routine still commits once.
+  transactional routine still commits once. :func:`savepoint` is the one
+  exception: a block that may fail without aborting the outer transaction.
 
 **Pooling.** The DAL is called from three places with different concurrency
 shapes: FastAPI request handlers, ingestion ``ThreadPoolExecutor`` threads
@@ -37,7 +38,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from sqlalchemy import Connection, create_engine, text
+from sqlalchemy import Connection, NestedTransaction, create_engine, text
 from sqlalchemy.engine import Engine
 
 from auto_ontology.infra.postgres import get_postgres_connection_string
@@ -200,11 +201,28 @@ class StoreConn:
     ) -> list[dict[str, Any]]:
         return self.query(statement, parameters)
 
+    def begin_nested(self) -> NestedTransaction:
+        """Open a SAVEPOINT on this handle's transaction.
+
+        Raises:
+            RuntimeError: the handle holds no connection, so there is no
+                transaction to nest in. :func:`store` returns such a handle
+                outside :func:`write_transaction`.
+        """
+        if self._connection is None:
+            raise RuntimeError("a SAVEPOINT needs an open write_transaction()")
+        return self._connection.begin_nested()
+
 
 def store() -> StoreConn:
     """Return the active transaction, or an autocommitting handle."""
     active = _active.get()
     return active if active is not None else StoreConn()
+
+
+def in_write_transaction() -> bool:
+    """Whether :func:`store` queries here run inside :func:`write_transaction`."""
+    return _active.get() is not None
 
 
 @contextmanager
@@ -231,3 +249,23 @@ def write_transaction() -> Iterator[None]:
             transaction.commit()
         finally:
             _active.reset(token)
+
+
+@contextmanager
+def savepoint() -> Iterator[None]:
+    """Run the block as a unit that may fail on its own.
+
+    Inside :func:`write_transaction` the block runs under a SAVEPOINT: an
+    exception rolls back only the block's statements and the outer transaction
+    stays usable, where Postgres would otherwise refuse every later statement
+    of the aborted transaction. Outside one, the block is a
+    :func:`write_transaction` of its own. The exception is re-raised either
+    way; a caller that swallows it may carry on writing.
+    """
+    active = _active.get()
+    if active is None:
+        with write_transaction():
+            yield
+        return
+    with active.begin_nested():
+        yield

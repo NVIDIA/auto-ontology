@@ -60,6 +60,12 @@ def _tool_thought(call: dict[str, Any]) -> str:
         return f"Searching for: {args.get('query', '')}"
     if name == ToolName.READ_TURN:
         return f"Reading turn {args.get('turn', '')} of {args.get('conversation', '')}."
+    if name == ToolName.SUBJECTS:
+        return "Listing what the past conversations are about."
+    if name == ToolName.OUTLINE:
+        return "Outlining the past conversations in order."
+    if name == ToolName.NOTES:
+        return "Reading notes on the past conversations."
     if name == ToolName.RUN_SQL and str(args.get("final")).lower() != "true":
         return "Running a query to check the data."
     if name == ToolName.PREDICT:

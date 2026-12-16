@@ -37,6 +37,7 @@ def database_name() -> Iterator[str]:
 def _turns(*texts: tuple[str, str]) -> Conversation:
     return Conversation(
         conversation_id="42",
+        source="chat",
         turns=tuple(
             Turn(question=q, answer=a, index=i, session_index=0)
             for i, (q, a) in enumerate(texts)
