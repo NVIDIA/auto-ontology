@@ -20,7 +20,7 @@ import type {
 
 import { Icon, IconName } from '@/common/icons';
 import { ExplorationLayer } from '@/enums/exploration';
-import type { ExplorationGraph } from '@/types/exploration';
+import type { ExplorationGraph, GraphExpansionInput } from '@/types/exploration';
 import {
 	NODE_TYPE_ACCENT_COLOR,
 	NODE_TYPE_ACCENT_COLOR_DARK,
@@ -383,36 +383,6 @@ const SATELLITE_LINK_DISTANCE = 150;
 const SATELLITE_CHARGE = -250;
 type SimLink = SimulationLinkDatum<SimNode>;
 
-/** One node to graft onto the live graph. */
-export type ExpansionNodeInput = {
-	id: string;
-	kind: NodeType;
-	label: string;
-	/** Owning schema, so the Schemas filter (`hiddenSchemaIds`) can hide a grafted node with its schema's other nodes. */
-	schemaId?: string;
-	/** Owning term for an attribute, so filters hide it together with its term. */
-	ownerTermId?: string;
-	/** The line under the caption while Settings > Details is on. */
-	detail?: string;
-};
-
-/** One edge to graft onto the live graph. */
-export type ExpansionEdgeInput = {
-	source: string;
-	target: string;
-};
-
-/** A single origin's contribution to a batch of graph updates. */
-export type GraphExpansionInput = {
-	originNodeId: string;
-	nodes: ExpansionNodeInput[];
-	edges: ExpansionEdgeInput[];
-	/** Real node new nodes are placed around, when `originNodeId` is only a key. */
-	parentId?: string;
-	/** `false` leaves the camera alone (background grafts). Default `true`. */
-	fit?: boolean;
-};
-
 /**
  * Imperative handle shared with `ZoomControls` and `ExplorationView`.
  * Expansions mutate the live graph without rebuilding it from the `graph` prop.
@@ -666,9 +636,12 @@ export const GraphCanvas = ({
 	// unrelated repaint happens to come along.
 	const rendererRef = useRef<Sigma<GraphNodeAttributes, GraphEdgeAttributes> | null>(null);
 
+	// The caption-density sample; a visibility change invalidates it so the next draw re-measures.
+	const densityRef = useRef({ checkedAt: -Infinity, crowded: false });
 	const hiddenKindsRef = useRef<ReadonlySet<NodeType>>(hiddenKinds);
 	useEffect(() => {
 		hiddenKindsRef.current = hiddenKinds;
+		densityRef.current.checkedAt = -Infinity;
 		rendererRef.current?.refresh();
 	}, [hiddenKinds]);
 
@@ -687,6 +660,7 @@ export const GraphCanvas = ({
 			showDetails,
 			showEdges,
 		};
+		densityRef.current.checkedAt = -Infinity;
 		rendererRef.current?.refresh();
 	}, [hiddenSchemaIds, visibleTermIds, visibleDataIds, showDetails, showEdges]);
 
@@ -769,7 +743,7 @@ export const GraphCanvas = ({
 		// artwork underneath, the same trick used for text labels on maps.
 		// Whether the captions in view would crowd the canvas (see `DENSE_CAPTIONS_ON`). Worked out at
 		// most every `DENSITY_REFRESH_MS`, however many captions are drawn in between.
-		const density = { checkedAt: -Infinity, crowded: false };
+		const density = densityRef.current;
 		const isCrowded = (): boolean => {
 			const now = performance.now();
 			if (now - density.checkedAt < DENSITY_REFRESH_MS) return density.crowded;
@@ -1573,12 +1547,13 @@ export const GraphCanvas = ({
 			return [originNodeId, ...addedNodeIds, ...neighborIds];
 		};
 
-		const finishExpansionBatch = (alpha: number) => {
+		const finishExpansionBatch = (alpha: number, reframe = true) => {
 			// d3-force snapshots `nodes`/`links` when assigned rather than
 			// watching the arrays live. Re-feed them once after all mutations.
 			simulation.nodes(simNodes);
 			linkForce.links(simLinks);
-			bboxFreezeArmed = true;
+			// A background batch keeps the extent so the user's view does not shift under them.
+			if (reframe) bboxFreezeArmed = true;
 			simulation.alphaDecay(DEFAULT_ALPHA_DECAY).alpha(alpha).restart();
 			renderer.refresh();
 		};
@@ -1586,7 +1561,10 @@ export const GraphCanvas = ({
 		const addExpansions: GraphController['addExpansions'] = (expansions) => {
 			if (expansions.length === 0) return;
 			const fitNodeIds = expansions.flatMap(addExpansion);
-			finishExpansionBatch(0.5);
+			finishExpansionBatch(
+				0.5,
+				expansions.some((expansion) => expansion.fit !== false),
+			);
 			if (fitNodeIds.length > 0) focusExpansionIfOffscreen(fitNodeIds);
 		};
 

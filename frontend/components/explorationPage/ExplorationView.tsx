@@ -42,21 +42,19 @@ import {
 import { TableType } from '@/enums/datasources';
 import { ExplorationLayer } from '@/enums/exploration';
 import type {
+	ExpansionEdgeInput,
 	ExpansionEntity,
+	ExpansionNodeInput,
 	ExplorationDataNode,
 	ExplorationGraph,
 	ExplorationLinkPathHopDto,
+	GraphExpansionInput,
+	PendingReveal,
+	RevealKind,
 	SavedExploration,
 	TermAttributeKind,
 } from '@/types/exploration';
-import type {
-	ExpansionEdgeInput,
-	ExpansionNodeInput,
-	GraphController,
-	GraphExpansionInput,
-	HighlightedPath,
-	HoveredNode,
-} from './graph/GraphCanvas';
+import type { GraphController, HighlightedPath, HoveredNode } from './graph/GraphCanvas';
 import {
 	dataNodeKind,
 	isSquareKind,
@@ -245,18 +243,6 @@ const NO_AUTO_REVEAL_ATTRIBUTES: ReadonlySet<TermAttributeKind> = new Set();
 const DATA_DEFAULT_HIDDEN_KINDS: ReadonlySet<NodeType> = new Set<NodeType>(['column']);
 const defaultHiddenKinds = (layer: ExplorationLayer): ReadonlySet<NodeType> =>
 	layer === ExplorationLayer.Data ? DATA_DEFAULT_HIDDEN_KINDS : SEMANTIC_DEFAULT_HIDDEN_KINDS;
-
-type RevealKind = TermAttributeKind | 'column';
-type PendingReveal = {
-	controller: GraphController;
-	key: string;
-	request: object;
-	parentId: string;
-	kind: RevealKind;
-	nodes: ExpansionNodeInput[];
-	edges: ExpansionEdgeInput[];
-	entities: Map<string, ExpansionEntity>;
-};
 
 const legendKinds: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'term', icon: IconName.Terms, label: 'Terms' },
