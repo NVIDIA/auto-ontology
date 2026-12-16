@@ -22,6 +22,10 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
 )
 
 
+#: The user asking, whose memory every read in these tests is.
+OWNER = "u1"
+
+
 @dataclass
 class FakeTurn:
     turn_index: int
@@ -61,7 +65,7 @@ def _turns(count: int, *, size: int = 40) -> list:
 
 @pytest.fixture
 def ctx() -> ToolContext:
-    return ToolContext(connectors=[], database_name="shop")
+    return ToolContext(connectors=[], memory_owner=OWNER, database_name="shop")
 
 
 def _found(
@@ -82,7 +86,7 @@ def _found(
     monkeypatch.setattr(
         conv_module,
         "turn_anchors",
-        lambda database_name: {
+        lambda database_name, owner: {
             (turn.conversation_id, turn.turn_index): turn.time_anchor for turn in stored
         },
     )
@@ -96,7 +100,9 @@ def test_it_searches_the_selected_database(
 
     conversation(ctx, "  rate limit  ")
 
-    assert calls == [{"query": "rate limit", "database_name": "shop", "cutoff": None}]
+    assert calls == [
+        {"query": "rate limit", "database_name": "shop", "cutoff": None, "owner": OWNER}
+    ]
 
 
 def test_the_note_leads_the_turns_it_explains(
@@ -524,8 +530,12 @@ def _stored(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> list[dict]:
     reads: list[dict] = []
 
     def fetch(
-        database_name: str, *, spans: Sequence[tuple[str, int, int]] | None = None
+        database_name: str,
+        *,
+        owner: str | None,
+        spans: Sequence[tuple[str, int, int]] | None = None,
     ) -> list[dict]:
+        assert owner == OWNER
         reads.append({"database_name": database_name, "spans": spans})
         return [
             row
@@ -659,7 +669,7 @@ def test_a_turn_is_reachable_by_an_evidence_reference(
     """
     _stored(monkeypatch, [_row("h2h", 3, "Weekday pickup runs 09:00-15:00.")])
 
-    excerpt = resolve(Reference(TURNS, "h2h", "3"), "shop")
+    excerpt = resolve(Reference(TURNS, "h2h", "3"), "shop", OWNER)
 
     assert excerpt is not None
     assert excerpt.text == read_turn(ctx, "h2h", 3)
@@ -677,7 +687,10 @@ def test_a_reference_to_a_revision_of_a_turn_is_not_answered_with_the_turn(
     """
     _stored(monkeypatch, [_row("h2h", 3, "Weekday pickup runs 09:00-15:00.")])
 
-    assert resolve(Reference(TURNS, "h2h", "3", revision="2025-02-21"), "shop") is None
+    assert (
+        resolve(Reference(TURNS, "h2h", "3", revision="2025-02-21"), "shop", OWNER)
+        is None
+    )
 
 
 def test_an_excerpt_says_when_the_turn_did_not_fit(
@@ -690,7 +703,7 @@ def test_an_excerpt_says_when_the_turn_did_not_fit(
         [_row("h2h", 3, "x" * (config.max_conversation_observation_chars() * 2))],
     )
 
-    excerpt = resolve(Reference(TURNS, "h2h", "3"), "shop")
+    excerpt = resolve(Reference(TURNS, "h2h", "3"), "shop", OWNER)
 
     assert excerpt is not None and excerpt.truncated is True
 
@@ -796,7 +809,7 @@ def test_with_no_database_a_turn_is_read_by_its_memory_qualified_name(
     read takes the name the search showed rather than a database it never had.
     """
     reads = _stored(monkeypatch, [_row("shop/h2h", 3, "Pickup runs 09:00.")])
-    unselected = ToolContext(connectors=[], database_chosen=False)
+    unselected = ToolContext(connectors=[], memory_owner=OWNER, database_chosen=False)
 
     text = read_turn(unselected, "shop/h2h", 3)
 
@@ -848,10 +861,12 @@ def test_no_database_searches_every_memory(
 ) -> None:
     calls = _found(monkeypatch, FakeHits())
 
-    unselected = ToolContext(connectors=[], database_chosen=False)
+    unselected = ToolContext(connectors=[], memory_owner=OWNER, database_chosen=False)
     answer = conversation(unselected, "rate limit")
 
-    assert calls == [{"query": "rate limit", "database_name": None, "cutoff": None}]
+    assert calls == [
+        {"query": "rate limit", "database_name": None, "cutoff": None, "owner": OWNER}
+    ]
     assert "in any past conversation" in answer
     assert unselected.conversation_retrieved is True
 
@@ -861,10 +876,14 @@ def test_a_database_the_episode_defaulted_to_still_searches_every_memory(
 ) -> None:
     calls = _found(monkeypatch, FakeHits())
 
-    defaulted = ToolContext(connectors=[], database_name="shop", database_chosen=False)
+    defaulted = ToolContext(
+        connectors=[], memory_owner=OWNER, database_name="shop", database_chosen=False
+    )
     conversation(defaulted, "rate limit")
 
-    assert calls == [{"query": "rate limit", "database_name": None, "cutoff": None}]
+    assert calls == [
+        {"query": "rate limit", "database_name": None, "cutoff": None, "owner": OWNER}
+    ]
 
 
 def test_a_chosen_database_that_came_out_empty_searches_no_memory(
@@ -872,10 +891,14 @@ def test_a_chosen_database_that_came_out_empty_searches_no_memory(
 ) -> None:
     calls = _found(monkeypatch, FakeHits())
 
-    emptied = ToolContext(connectors=[], database_name=None, database_chosen=True)
+    emptied = ToolContext(
+        connectors=[], memory_owner=OWNER, database_name=None, database_chosen=True
+    )
     answer = conversation(emptied, "rate limit")
 
-    assert calls == [{"query": "rate limit", "database_name": "", "cutoff": None}]
+    assert calls == [
+        {"query": "rate limit", "database_name": "", "cutoff": None, "owner": OWNER}
+    ]
     assert "any past conversation" not in answer
 
 
@@ -889,7 +912,7 @@ def test_a_search_across_memories_shows_and_cites_qualified_transcripts(
             by_relevance=[("shop/notes", 5)],
         ),
     )
-    unselected = ToolContext(connectors=[], database_chosen=False)
+    unselected = ToolContext(connectors=[], memory_owner=OWNER, database_chosen=False)
 
     text = conversation(unselected, "cap")
 
@@ -1068,7 +1091,7 @@ def test_a_citation_opens_to_the_words_it_rests_on(
     read_turn(ctx, "cedar", 3)
 
     reference = conv_module._cited_reference(ctx, "cedar#3")
-    excerpt = resolve(reference, "shop") if reference is not None else None
+    excerpt = resolve(reference, "shop", OWNER) if reference is not None else None
 
     assert citations(ctx, ["cedar#3"]).read == ("cedar#3",)
     assert excerpt is not None and "RAVEN-17" in excerpt.text
@@ -1101,7 +1124,9 @@ _MAY_DATES = {
 @pytest.fixture
 def limited(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> ToolContext:
     ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
-    monkeypatch.setattr(conv_module, "turn_anchors", lambda database_name: _MAY_DATES)
+    monkeypatch.setattr(
+        conv_module, "turn_anchors", lambda database_name, owner: _MAY_DATES
+    )
     _stored(
         monkeypatch,
         [_row("h2h", 1, "Booked."), _row("h2h", 3, "Cancelled."), _row("h2h", 4, "?")],
@@ -1173,7 +1198,7 @@ def test_the_memory_s_dates_are_read_once_under_a_cutoff(
     _found(monkeypatch, FakeHits())
     reads: list[str] = []
 
-    def anchors(database_name: str) -> dict:
+    def anchors(database_name: str, *, owner: str | None) -> dict:
         reads.append(database_name)
         return _MAY_DATES
 
@@ -1194,7 +1219,7 @@ def test_a_memory_with_no_dates_is_read_once_too(
     _found(monkeypatch, FakeHits())
     reads: list[str] = []
 
-    def anchors(database_name: str) -> dict:
+    def anchors(database_name: str, *, owner: str | None) -> dict:
         reads.append(database_name)
         return {}
 

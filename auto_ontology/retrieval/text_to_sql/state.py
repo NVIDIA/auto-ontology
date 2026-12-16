@@ -56,6 +56,9 @@ class AgentRequest(TypedDict):
     calculation: NotRequired[bool]
     information: NotRequired[bool]
     conversation: NotRequired[bool]
+    # Who is asking. *conversation* reads only this user's transcripts, and
+    # none without one.
+    user_id: NotRequired[str]
     # The older spelling of ``calculation=True, information=False,
     # conversation=False``: every answer must be a query, which is what a
     # grader that scores the SQL text needs. Overrides all three rather than
@@ -103,6 +106,8 @@ class AgentState(TypedDict):
     calculation: NotRequired[bool]
     information: NotRequired[bool]
     conversation: NotRequired[bool]
+    # The request's ``user_id``: whose transcripts conversation memory reads.
+    memory_owner: NotRequired[str | None]
     calculation_only: NotRequired[bool]
     # The payload's custom prompts and acronyms as one system-prompt section.
     custom_prompts: NotRequired[str]

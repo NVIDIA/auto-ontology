@@ -1190,7 +1190,7 @@ def may_memory(
     monkeypatch.setattr(
         loop,
         "turn_anchors",
-        lambda _db: {("1", 0): "May-10-2024", ("1", 1): "May-20-2024"},
+        lambda _db, owner: {("1", 0): "May-10-2024", ("1", 1): "May-20-2024"},
     )
     conversation_ctx.database_name = "memory"
     return conversation_ctx

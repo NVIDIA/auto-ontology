@@ -214,14 +214,19 @@ class ToolContext:
     no turn the check could place.
 
     ``database_chosen`` is whether the request named ``database_name``, rather
-    than the episode defaulting to the one connected database. Only a chosen
+    than the episode defaulting to the one connected     database. Only a chosen
     database scopes conversation memory: memories are filed under databases
     that need no connection, and a default would hide every one of them.
+
+    ``memory_owner`` is the user the episode answers for. Conversation memory
+    is read from their transcripts alone, and an episode answering for no one
+    reads none.
     """
 
     connectors: list[SQLDatabase]
     database_name: str | None = None
     database_chosen: bool = True
+    memory_owner: str | None = None
     numeric_type_alignment: bool = False
     calculation_answers: bool = True
     information_answers: bool = False

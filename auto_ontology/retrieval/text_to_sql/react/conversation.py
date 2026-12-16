@@ -190,7 +190,7 @@ def _cutoff_dates(
     was not the one that set it.
     """
     if not ctx.recorded_dates_read and not ctx.recorded_anchors:
-        ctx.recorded_anchors = turn_anchors(ctx.memory_scope)
+        ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
         ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
     ctx.recorded_dates_read = True
     return ctx.recorded_anchors, ctx.recorded_bounds
@@ -273,12 +273,18 @@ def conversation(ctx: ToolContext, query: str) -> str:
         return "Error: say what to look for. A conversation search needs a query."
 
     if ctx.recorded_cutoff is None:
-        hits = search_semantic(query, database_name=ctx.memory_scope, cutoff=None)
+        hits = search_semantic(
+            query,
+            database_name=ctx.memory_scope,
+            owner=ctx.memory_owner,
+            cutoff=None,
+        )
     else:
         anchors, bounds = _cutoff_dates(ctx)
         hits = search_semantic(
             query,
             database_name=ctx.memory_scope,
+            owner=ctx.memory_owner,
             cutoff=ctx.recorded_cutoff,
             bounds=bounds,
         )
@@ -432,7 +438,9 @@ TURNS = "conversation"
 NOTE = "conversation_note"
 
 
-def _stored_turn(reference: Reference, scope: str | None) -> Excerpt | None:
+def _stored_turn(
+    reference: Reference, scope: str | None, owner: str | None
+) -> Excerpt | None:
     """Read one stored turn for the shared evidence path.
 
     Registered under :data:`TURNS`, so that opening a turn and opening a
@@ -456,7 +464,9 @@ def _stored_turn(reference: Reference, scope: str | None) -> Excerpt | None:
     # source id. Turn numbers restart in every transcript, so without the
     # second a number alone would reach into any of them. With no scope the
     # source id carries the memory too, as a search across memories named it.
-    rows = fetch_turns(scope, spans=[(reference.source_id, index, index)])
+    # And to *owner*'s transcripts, so a name another user's search returned
+    # reads nothing.
+    rows = fetch_turns(scope, owner=owner, spans=[(reference.source_id, index, index)])
     if not rows:
         return None
 
@@ -538,7 +548,7 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
             f"{outside}, so it is not evidence here."
         )
     reference = Reference(TURNS, str(conversation), str(index))
-    excerpt = resolve(reference, ctx.memory_scope)
+    excerpt = resolve(reference, ctx.memory_scope, ctx.memory_owner)
     if excerpt is None:
         return (
             f"No turn {index} in {str(conversation)[:_LINE_CHARS]!r}. The "

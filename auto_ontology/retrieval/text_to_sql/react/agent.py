@@ -107,6 +107,7 @@ class ReactSQLAgent(BaseAgent):
             database_chosen=path_state.get(
                 "target_db_chosen", bool(path_state.get("target_db"))
             ),
+            memory_owner=state.get("memory_owner"),
             numeric_type_alignment=bool(state.get("numeric_type_alignment")),
             calculation_answers=sources["calculation"],
             information_answers=sources["information"],
