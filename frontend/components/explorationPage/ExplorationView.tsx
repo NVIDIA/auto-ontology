@@ -2003,17 +2003,36 @@ export const ExplorationView = () => {
 		[selectNode, syncHistorySizes],
 	);
 
+	// The node ids on the canvas right now, so history can skip a node a collapse removed.
+	const graphNodeIdsLiveRef = useRef<ReadonlySet<string>>(new Set());
+	// Pops the nearest entry that can still be selected (nothing selected always can).
+	const popSelectable = (stack: (string | null)[]): { found: boolean; target: string | null } => {
+		while (stack.length > 0) {
+			const candidate = stack.pop() ?? null;
+			if (candidate == null || graphNodeIdsLiveRef.current.has(candidate)) {
+				return { found: true, target: candidate };
+			}
+		}
+		return { found: false, target: null };
+	};
+
 	const handleUndo = useCallback(() => {
-		if (undoStackRef.current.length === 0) return;
-		const target = undoStackRef.current.pop() ?? null;
+		const { found, target } = popSelectable(undoStackRef.current);
+		if (!found) {
+			syncHistorySizes();
+			return;
+		}
 		redoStackRef.current.push(activeNodeIdLiveRef.current);
 		syncHistorySizes();
 		selectNode(target);
 	}, [selectNode, syncHistorySizes]);
 
 	const handleRedo = useCallback(() => {
-		if (redoStackRef.current.length === 0) return;
-		const target = redoStackRef.current.pop() ?? null;
+		const { found, target } = popSelectable(redoStackRef.current);
+		if (!found) {
+			syncHistorySizes();
+			return;
+		}
 		undoStackRef.current.push(activeNodeIdLiveRef.current);
 		syncHistorySizes();
 		selectNode(target);
@@ -2510,6 +2529,9 @@ export const ExplorationView = () => {
 		() => new Set([...graph.nodes.map((node) => node.id), ...expandedNodesById.keys()]),
 		[graph.nodes, expandedNodesById],
 	);
+	useEffect(() => {
+		graphNodeIdsLiveRef.current = graphNodeIds;
+	}, [graphNodeIds]);
 	// Attribute Columns/SQL Attributes only ever belong to a Term, so these
 	// two look themselves up directly in `semanticGraph` — unlike
 	// `relationshipsNode` above, there's no Data-layer counterpart to also

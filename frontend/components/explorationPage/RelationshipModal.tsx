@@ -191,7 +191,10 @@ const DiagramNode = ({
 	);
 	const className = 'group/node flex w-24 flex-col items-center gap-1 rounded-lg';
 	return href == null ? (
-		<div className={className}>{content}</div>
+		// No page to open, but the name is cut to the node's width: show it in full on hover.
+		<Hint text={name}>
+			<div className={className}>{content}</div>
+		</Hint>
 	) : (
 		<Hint text={`Go to ${name}`}>
 			<NextLink

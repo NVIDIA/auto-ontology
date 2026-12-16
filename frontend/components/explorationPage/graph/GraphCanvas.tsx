@@ -1991,12 +1991,23 @@ export const GraphCanvas = ({
 					});
 					listener(counts);
 				};
-				graphology.on('nodeAdded', emit);
-				graphology.on('nodeDropped', emit);
+				// A reveal can add thousands of nodes in a burst: count once per frame, not once
+				// per node.
+				let frame = 0;
+				const emitSoon = () => {
+					if (frame !== 0) return;
+					frame = window.requestAnimationFrame(() => {
+						frame = 0;
+						emit();
+					});
+				};
+				graphology.on('nodeAdded', emitSoon);
+				graphology.on('nodeDropped', emitSoon);
 				emit();
 				return () => {
-					graphology.off('nodeAdded', emit);
-					graphology.off('nodeDropped', emit);
+					window.cancelAnimationFrame(frame);
+					graphology.off('nodeAdded', emitSoon);
+					graphology.off('nodeDropped', emitSoon);
 				};
 			},
 		});
