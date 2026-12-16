@@ -103,9 +103,9 @@ SECRET_FIELDS = frozenset(
 
 def _database_already_connected(database_name: str) -> bool:
     """True if a UI-managed connection already exists for this database."""
-    target = database_name.strip().lower()
+    target = database_name.strip().casefold()
     return any(
-        str(conn.get("database") or "").strip().lower() == target
+        str(conn.get("database") or "").strip().casefold() == target
         for conn in list_connections()
     )
 

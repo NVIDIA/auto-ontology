@@ -366,6 +366,20 @@ def test_check_query_allows_tsql_connector_without_mandatory_bound_catalog(
             "Not allowed: catalog 'a'",
         ),
         (
+            "SELECT OtherDb.dbo.STLeak() FROM sales.orders AS o "
+            "CROSS APPLY (SELECT * FROM sales.orders) AS OtherDb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "SELECT OtherDb.dbo.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+            "CROSS APPLY (SELECT * FROM sales.orders) AS OtherDb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "SELECT OtherDb.dbo.STLeak() FROM sales.orders AS OtherDb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
             "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
             "CROSS APPLY fn(o.order_id) AS a",
             "Not allowed: catalog 'a'",
@@ -416,8 +430,12 @@ def test_check_query_rejects_cross_database_and_server_function_calls(
         "CROSS APPLY (SELECT o.order_id AS payload) AS a",
         "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
         "OUTER APPLY (SELECT o.order_id AS payload) AS a",
-        "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+        "SELECT a.order_id.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
         "CROSS APPLY (SELECT * FROM sales.orders) AS a",
+        "SELECT a.order_id.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+        "CROSS APPLY (SELECT o2.* FROM sales.orders AS o2) AS a",
+        "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM (SELECT 1 AS x) AS t "
+        "CROSS APPLY (SELECT * FROM (SELECT 1 AS payload) AS inner_t) AS a",
         "SELECT a.z.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
         "OUTER APPLY (SELECT o.order_id AS payload) AS a(z)",
         "SELECT b.v FROM sales.orders AS o "
