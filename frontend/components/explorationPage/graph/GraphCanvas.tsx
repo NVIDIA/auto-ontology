@@ -1092,6 +1092,10 @@ export const GraphCanvas = ({
 		// fit; re-freezing the box there would still hop the canvas if the
 		// dragged node had been pulled past the last-frozen extent.
 		let bboxFreezeArmed = true;
+		// Nodes grafted by background reveals (`fit: false`). The frozen extent ignores them, so a
+		// reveal that lands before the layout settles cannot move the user's view; any explicit
+		// expansion or an extent reset brings them back in.
+		const backgroundNodeIds = new Set<string>();
 
 		// Isolated drag pins every existing node (see `handleDownNode`), so
 		// filtering to unpinned nodes would after an expansion fit only the
@@ -1106,7 +1110,7 @@ export const GraphCanvas = ({
 			let minY = Infinity;
 			let maxY = -Infinity;
 			simNodes.forEach((node) => {
-				if (node.x == null || node.y == null) return;
+				if (node.x == null || node.y == null || backgroundNodeIds.has(node.id)) return;
 				minX = Math.min(minX, node.x);
 				maxX = Math.max(maxX, node.x);
 				minY = Math.min(minY, node.y);
@@ -1482,6 +1486,7 @@ export const GraphCanvas = ({
 				const x = originX + Math.cos(angle) * jitterRadius;
 				const y = originY + Math.sin(angle) * jitterRadius;
 				const size = getNodeSize(node.kind, 0);
+				if (fit === false) backgroundNodeIds.add(node.id);
 				graphology.addNode(node.id, {
 					x,
 					y,
@@ -1561,6 +1566,7 @@ export const GraphCanvas = ({
 		const addExpansions: GraphController['addExpansions'] = (expansions) => {
 			if (expansions.length === 0) return;
 			const fitNodeIds = expansions.flatMap(addExpansion);
+			if (expansions.some((expansion) => expansion.fit !== false)) backgroundNodeIds.clear();
 			finishExpansionBatch(
 				0.5,
 				expansions.some((expansion) => expansion.fit !== false),
@@ -1924,6 +1930,7 @@ export const GraphCanvas = ({
 			getCamera: () => renderer.getCamera(),
 			refresh: () => renderer.refresh(),
 			resetExtent: () => {
+				backgroundNodeIds.clear();
 				renderer.setCustomBBox(renderer.getBBox());
 				renderer.refresh();
 			},
