@@ -189,3 +189,14 @@ def test_a_connector_that_fails_to_report_partitions_does_not_stop_the_ingest(
     assert "partitions" not in data
     assert list(data["tables"]["table_name"]) == ["orders"]
     assert any("Partition columns not read" in r.getMessage() for r in caplog.records)
+
+
+def test_malformed_partition_frame_is_rejected_not_stored() -> None:
+    import pandas as pd
+    import pytest
+
+    from auto_ontology.catalog.extract import _of_listed_relations
+
+    tables = pd.DataFrame({"table_schema": ["s"], "table_name": ["t"]})
+    with pytest.raises(ValueError):
+        _of_listed_relations(pd.DataFrame({"table_name": ["t"]}), tables)

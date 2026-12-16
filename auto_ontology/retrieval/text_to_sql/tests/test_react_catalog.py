@@ -1788,7 +1788,8 @@ def test_a_shortened_block_states_and_keeps_the_partition_column() -> None:
     text = tool._short_table_block(EVENTS, set())
 
     assert text.splitlines() == [
-        f"TABLE web.events{NOTE_ONE} — One row per page view (shortened to fit)",
+        "TABLE web.events [partitioned by: event_day] — One row per page view "
+        "(shortened to fit)",
         "  event_id INT PRIMARY KEY",
         "  event_day DATE",
         "  … 3 more columns not shown; retrieve web.events to see all of them",
@@ -1799,7 +1800,7 @@ def test_an_earlier_shown_block_states_the_partition_column() -> None:
     text = tool._table_block(EVENTS, {"event_day", "page"}, True)
 
     assert text.splitlines() == [
-        f"TABLE web.events{NOTE_ONE} — One row per page view "
+        "TABLE web.events [partitioned by: event_day] — One row per page view "
         "(shown earlier; matched columns only)",
         "  page TEXT — Page shown",
         "  event_day DATE — partition column; Day of the view",
@@ -2023,7 +2024,7 @@ def test_retrieve_renders_the_partition_column_of_a_found_table(
     assert f"TABLE sales.orders {note} — One row per order" in first
     assert "  amount REAL — partition column" in first.splitlines()
     assert (
-        f"TABLE sales.orders {note} — One row per order "
+        "TABLE sales.orders [partitioned by: amount] — One row per order "
         "(shown earlier; matched columns only)\n"
         "  amount REAL — partition column"
     ) in again

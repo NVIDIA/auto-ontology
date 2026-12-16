@@ -109,13 +109,28 @@ _MISSING_COLUMN_RE = re.compile(
 #: metastore catalog lacks the column on every one of them. Only a failure
 #: that says the column is missing is kept here; any other failure is tried
 #: again on the next read.
-_MISSING_HINT_COLUMNS: set[tuple[str, str, str]] = set()
+_MISSING_HINT_COLUMNS: dict[tuple[str, str, str], float] = {}
+
+#: How long a missing hint column is remembered, in seconds, so that a catalog
+#: that gains the column is read in full again without a restart.
+_MISSING_HINT_TTL = 3600.0
 
 
 def _says_column_missing(error: BaseException, column: str) -> bool:
-    """Whether *error* says that *column* does not exist."""
+    """Whether *error* says that *column* itself does not exist.
+
+    The column must stand as a quoted (usually backticked) name, alone or as the last part of a
+    qualified one, so an unresolved-column error about another column that
+    merely echoes the text does not count.
+    """
+    # What follows "Did you mean" lists other columns of the table.
     text = str(error)
-    return column in text and _MISSING_COLUMN_RE.search(text) is not None
+    named = re.search(
+        r"[`'\"]" + re.escape(column) + r"[`'\"](?!\.)",
+        re.split(r"did you mean", text, maxsplit=1, flags=re.IGNORECASE)[0],
+        re.IGNORECASE,
+    )
+    return named is not None and _MISSING_COLUMN_RE.search(text) is not None
 
 
 #: ``Type`` values of ``DESCRIBE TABLE EXTENDED``, and ``table_type`` values of
@@ -987,7 +1002,7 @@ class DatabricksDatabase(SQLDatabase):
                 try:
                     partitions = _described_partitions(described)
                 except _DescribeLayoutError as error:
-                    logger.info(
+                    logger.warning(
                         "databricks: partition columns of %s.%s not recorded: %s",
                         row_schema,
                         table_name,
@@ -1174,7 +1189,14 @@ class DatabricksDatabase(SQLDatabase):
 
     def _lacks_hint_column(self, column: str) -> bool:
         """Whether an earlier read found that this catalog has no *column*."""
-        return self._hint_key(column) in _MISSING_HINT_COLUMNS
+        key = self._hint_key(column)
+        noted = _MISSING_HINT_COLUMNS.get(key)
+        if noted is None:
+            return False
+        if time.monotonic() - noted > _MISSING_HINT_TTL:
+            del _MISSING_HINT_COLUMNS[key]
+            return False
+        return True
 
     def _hint_query_failed(
         self, column: str, error: BaseException, message: str
@@ -1189,7 +1211,7 @@ class DatabricksDatabase(SQLDatabase):
         and not remembered.
         """
         if _says_column_missing(error, column):
-            _MISSING_HINT_COLUMNS.add(self._hint_key(column))
+            _MISSING_HINT_COLUMNS[self._hint_key(column)] = time.monotonic()
             logger.info(
                 "databricks: " + message + "; later reads of catalog %s skip "
                 "the column",

@@ -1957,3 +1957,15 @@ def test_a_describe_result_that_cannot_be_read_leaves_only_its_partitions_out(
 
     assert list(columns["column_name"]) == ["order_id", "order_day"]
     assert partitions is not None and partitions.empty
+
+
+def test_a_missing_column_error_about_another_column_is_not_this_column() -> None:
+    from auto_ontology.connectors.databricks import _says_column_missing
+
+    error = Exception(
+        "[UNRESOLVED_COLUMN.WITH_SUGGESTION] A column with name `other` cannot be "
+        "resolved. Did you mean one of: [`partition_index`]. SQLSTATE: 42703"
+    )
+
+    assert not _says_column_missing(error, "partition_index")
+    assert _says_column_missing(error, "other")

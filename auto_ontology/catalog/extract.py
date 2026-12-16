@@ -138,7 +138,14 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
         )
         partitions = None
     if partitions is not None:
-        data["partitions"] = _of_listed_relations(partitions, tables)
+        try:
+            data["partitions"] = _of_listed_relations(partitions, tables)
+        except Exception:  # noqa: BLE001 - a hint must not fail the ingest
+            logger.warning(
+                "Partition columns of %s malformed — keeping what is stored",
+                connector.database_name,
+                exc_info=True,
+            )
     return data
 
 
@@ -151,6 +158,11 @@ def _of_listed_relations(
     inventory; its row must not reach the store. A row with an empty list, a
     listed table that is not partitioned, is kept.
     """
+    expected = {"table_schema", "table_name", "partition_columns"}
+    if not isinstance(partitions, pd.DataFrame) or not expected <= set(
+        partitions.columns
+    ):
+        raise ValueError("partition frame lacks " + ", ".join(sorted(expected)))
     if partitions.empty:
         return partitions
     listed = _relation_keys(tables)

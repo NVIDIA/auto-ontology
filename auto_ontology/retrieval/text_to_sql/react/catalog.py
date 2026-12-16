@@ -500,6 +500,12 @@ def _partition_lowered(table: dict) -> frozenset[str]:
     return frozenset(name.lower() for name in _partition_names(table))
 
 
+def _compact_partition_note(table: dict) -> str:
+    """The short form of :func:`_partition_note`, for a table already explained."""
+    names = _partition_names(table)
+    return f" [partitioned by: {', '.join(names)}]" if names else ""
+
+
 def _partition_note(table: dict) -> str:
     """What the table line says about partitioning; empty when nothing is recorded.
 
@@ -688,7 +694,8 @@ def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
 
 
 def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
-    header = f"TABLE {_qualified(table)}{_partition_note(table)}"
+    note = _compact_partition_note(table) if seen_before else _partition_note(table)
+    header = f"TABLE {_qualified(table)}{note}"
     if table.get("description"):
         header += (
             f" — {_described(table['description'], table.get('description_certified'))}"
@@ -724,7 +731,7 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
     matched ones, the key, the partition columns and the foreign keys -- without
     their descriptions, and says how to see the rest.
     """
-    header = f"TABLE {_qualified(table)}{_partition_note(table)}"
+    header = f"TABLE {_qualified(table)}{_compact_partition_note(table)}"
     if table.get("description"):
         header += (
             f" — {_described(table['description'], table.get('description_certified'))}"
