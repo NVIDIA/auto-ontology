@@ -146,9 +146,10 @@ CREATE TEMP TABLE saved_reviewed_semantic_fks (
   attribute_id text NOT NULL,
   use_in_join_paths boolean NOT NULL,
   reviewed_by text,
-  reviewed_at timestamptz
+  reviewed_at timestamptz,
+  restore_confirmed boolean NOT NULL DEFAULT false
 );
-\copy saved_reviewed_semantic_fks FROM 'reviewed_semantic_fks.csv' CSV HEADER
+\copy saved_reviewed_semantic_fks (column_id, attribute_id, use_in_join_paths, reviewed_by, reviewed_at) FROM 'reviewed_semantic_fks.csv' CSV HEADER
 SELECT count(*) FROM saved_reviewed_semantic_fks;
 ```
 
@@ -189,6 +190,40 @@ WHERE NOT EXISTS (SELECT 1 FROM catalog_column AS c
                   WHERE a.id = saved.attribute_id);
 ```
 
+Also list saved pairs whose column and attribute both still exist but
+whose edge is absent. An import on the older release may have deleted
+such an edge deliberately, so restoring it without asking could undo
+that removal and make a removed join path available again:
+
+```sql
+SELECT saved.column_id, saved.attribute_id
+FROM saved_reviewed_semantic_fks AS saved
+WHERE EXISTS (SELECT 1 FROM catalog_column AS c
+              WHERE c.id = saved.column_id)
+  AND EXISTS (SELECT 1 FROM column_attribute AS a
+              WHERE a.id = saved.attribute_id)
+  AND NOT EXISTS (SELECT 1 FROM column__semantic_fk AS fk
+                  WHERE fk.column_id = saved.column_id
+                    AND fk.attribute_id = saved.attribute_id);
+```
+
+Confirm each listed pair individually before continuing: restore it
+only if its removal was not a deliberate later decision. Mark only the
+confirmed pairs, naming each one:
+
+```sql
+UPDATE saved_reviewed_semantic_fks
+SET restore_confirmed = true
+WHERE (column_id, attribute_id) IN (('<column_id>', '<attribute_id>'));
+```
+
+Add one tuple per confirmed pair, and check that the update reports
+one row per tuple listed; a mistyped id updates nothing and would
+otherwise pass unnoticed. Leave every unconfirmed pair at the
+default `false`; the restore below skips it. Record the unconfirmed
+pairs and keep the saved CSV, as no later step re-adds them. If no
+listed pair is confirmed, run no update.
+
 Then restore the reviews:
 
 ```sql
@@ -201,6 +236,10 @@ WHERE EXISTS (SELECT 1 FROM catalog_column AS c
               WHERE c.id = saved.column_id)
   AND EXISTS (SELECT 1 FROM column_attribute AS a
               WHERE a.id = saved.attribute_id)
+  AND (saved.restore_confirmed
+       OR EXISTS (SELECT 1 FROM column__semantic_fk AS fk
+                  WHERE fk.column_id = saved.column_id
+                    AND fk.attribute_id = saved.attribute_id))
 ON CONFLICT (column_id, attribute_id) DO UPDATE
 SET method = 'reviewed',
     reviewed_by = EXCLUDED.reviewed_by,
@@ -208,8 +247,8 @@ SET method = 'reviewed',
 ```
 
 Check that the insert reports the staging row count minus the orphaned
-rows listed above. The insert form also restores an edge the older release
-deleted while leaving both ends, for example through a replacing import;
+rows and the unconfirmed absent pairs listed above. The insert form
+restores a deleted edge only for a pair the operator confirmed above;
 there is no curation or API path that re-adds a deleted reviewed edge
 yet, so do not rely on re-confirming it there. Once every restorable
 saved review is restored, turn semantic compilation back on if it was on before; turning it on starts a pass.
