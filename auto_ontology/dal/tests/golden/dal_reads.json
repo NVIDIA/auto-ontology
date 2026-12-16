@@ -5314,6 +5314,7 @@
       }
     ],
     "exploration.fetch_data_exploration_graph[admin]": {
+      "has_more_nodes": false,
       "links": [
         {
           "foreign_keys": [],
@@ -6488,10 +6489,12 @@
       ]
     },
     "exploration.fetch_data_exploration_graph[none]": {
+      "has_more_nodes": false,
       "links": [],
       "nodes": []
     },
     "exploration.fetch_data_exploration_graph[scoped]": {
+      "has_more_nodes": false,
       "links": [
         {
           "foreign_keys": [
@@ -6644,6 +6647,7 @@
       "total": 0
     },
     "exploration.fetch_semantic_exploration_graph[admin]": {
+      "has_more_nodes": false,
       "links": [
         {
           "relationship_types": [
@@ -6746,10 +6750,12 @@
       ]
     },
     "exploration.fetch_semantic_exploration_graph[none]": {
+      "has_more_nodes": false,
       "links": [],
       "nodes": []
     },
     "exploration.fetch_semantic_exploration_graph[scoped]": {
+      "has_more_nodes": false,
       "links": [],
       "nodes": [
         {

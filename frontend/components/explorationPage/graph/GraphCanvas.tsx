@@ -20,7 +20,7 @@ import type {
 
 import { Icon, IconName } from '@/common/icons';
 import { ExplorationLayer } from '@/enums/exploration';
-import type { ExplorationGraph } from '@/types/exploration';
+import type { ExplorationGraph, GraphExpansionInput } from '@/types/exploration';
 import {
 	NODE_TYPE_ACCENT_COLOR,
 	NODE_TYPE_ACCENT_COLOR_DARK,
@@ -34,6 +34,7 @@ import {
 	SQUARE_CORNER_RATIO,
 } from './NodeSquareProgram';
 import { dataNodeKind, isSquareKind, type NodeType } from './nodeTypeColors';
+import { isExcludedByTermFilter } from './termVisibility';
 
 export type HoveredNode = {
 	id: string;
@@ -294,6 +295,14 @@ const SELECTED_EDGE_SIZE = 2.5;
 // and a name drawn that small only clutters: it shows as three dots instead.
 const LABEL_MIN_ZOOM = 0.35;
 
+// Captions also fall back to dots when they would crowd the canvas: the share of the visible area
+// the captions of the nodes in view would cover (a node and its caption take about 90 x 40 px). Dots start above
+// the first number and captions come back below the second, so it does not flicker at the edge.
+const CAPTION_AREA_PX = 90 * 40;
+const DENSE_CAPTIONS_ON = 0.35;
+const DENSE_CAPTIONS_OFF = 0.25;
+const DENSITY_REFRESH_MS = 150;
+
 // How close the camera is ever allowed to zoom in — the `minCameraRatio`
 // Sigma setting below.
 const MIN_CAMERA_RATIO = 0.2;
@@ -336,6 +345,8 @@ type GraphNodeAttributes = {
 	kind: NodeType;
 	/** Data objects only: the schema they belong to, and their "database • schema" line. */
 	schemaId?: string;
+	/** Attributes only: the term whose Certification / Tags filters they follow. */
+	ownerTermId?: string;
 	detail?: string;
 	/** Read by `NodeBorderProgram` (see `NodeCircleBorderProgram` above). */
 	borderColor: string;
@@ -364,38 +375,17 @@ type GraphEdgeAttributes = {
 };
 
 /** A d3-force particle mirroring one graphology node, kept in sync by ID. */
-type SimNode = SimulationNodeDatum & { id: string; size: number };
+type SimNode = SimulationNodeDatum & { id: string; size: number; satellite: boolean };
+// Nodes that belong to one owner (a table's columns, a term's attributes): they hug it instead of
+// spreading over the canvas, so the owner stays visible as the hub of its own cluster.
+const SATELLITE_KINDS = new Set<NodeType>(['column', 'columnAttribute', 'sqlAttribute']);
+const SATELLITE_LINK_DISTANCE = 150;
+const SATELLITE_CHARGE = -250;
 type SimLink = SimulationLinkDatum<SimNode>;
 
 /**
- * One node to graft onto the live graph from `GraphController.addExpansion`.
- * `kind` can be any `NodeType` — a Table expansion only ever grafts on
- * `schema`/`column`/`term` nodes, but a Term expansion (see `expandTermNode`
- * in `ExplorationView.tsx`) grafts on the `table`/`term` nodes it links to
- * (some of which may already be permanent nodes on the base graph — see
- * `GraphController`'s own doc comment for how those are told apart) plus
- * its own `columnAttribute`/`sqlAttribute` nodes.
- */
-export type ExpansionNodeInput = {
-	id: string;
-	kind: NodeType;
-	label: string;
-	/** Owning schema, so the Schemas filter (`hiddenSchemaIds`) can hide a grafted node with its schema's other nodes. */
-	schemaId?: string;
-};
-
-/** One edge to graft onto the live graph from `GraphController.addExpansion`. */
-export type ExpansionEdgeInput = {
-	source: string;
-	target: string;
-};
-
-/**
- * Imperative handle shared with `ZoomControls`/`ExplorationView`. `addExpansion`
- * mutates the live graphology graph and d3-force simulation directly instead of
- * going through the `graph` prop, so growing the graph on a node click doesn't
- * replay the full teardown/rebuild (and its fade-out/re-scatter/fade-in intro)
- * that a `graph` prop change triggers below.
+ * Imperative handle shared with `ZoomControls` and `ExplorationView`.
+ * Expansions mutate the live graph without rebuilding it from the `graph` prop.
  */
 export type GraphController = {
 	getCamera: () => ReturnType<Sigma<GraphNodeAttributes, GraphEdgeAttributes>['getCamera']>;
@@ -414,51 +404,26 @@ export type GraphController = {
 	 * Pans/zooms the camera to bring the given node into view when it's
 	 * currently off-screen (a no-op when it's already visible) — the same
 	 * "only move the camera when it actually needs to" behavior
-	 * `addExpansion` gets from `focusExpansionIfOffscreen` below, exposed
+	 * `addExpansions` gets from `focusExpansionIfOffscreen` below, exposed
 	 * standalone for callers that select a node without expanding it (e.g.
 	 * picking a result from the search dropdown or a `?semanticId=`/
 	 * `?dataId=` deep link).
 	 */
 	focusNode: (nodeId: string) => void;
 	/**
-	 * Also pans/zooms the camera to bring the origin and its newly-connected
-	 * nodes into view when any of them land off-screen — see
-	 * `focusExpansionIfOffscreen`'s own comment below for why that matters
-	 * most for a Term's expansion onto Tables elsewhere in the base graph.
-	 * A no-op camera-wise when everything's already visible.
+	 * Adds all origins before refreshing the layout and renderer once.
+	 * Fits the origin and its connected nodes when `fit` is enabled and needed.
 	 */
-	addExpansion: (
-		originNodeId: string,
-		nodes: ExpansionNodeInput[],
-		edges: ExpansionEdgeInput[],
-	) => void;
+	addExpansions: (expansions: readonly GraphExpansionInput[]) => void;
 	/**
-	 * Reverses one origin's `addExpansion` call (a double click collapsing a
-	 * table or term back down). Nodes/edges shared with another still-live
-	 * expansion (e.g. a Schema or Term reachable from two expanded tables, or
-	 * a structural edge two different expansions both grafted) are kept —
-	 * only removed once every origin referencing them has been collapsed.
-	 * That includes the origin node itself: if it has its own still-live
-	 * expansion rooted on it (e.g. a Column grafted by a Table's expansion,
-	 * then separately double-clicked to graft its own children), it stays
-	 * put — collapsing whichever expansion first grafted it on must never
-	 * orphan its own children. A node that was already part of the *base*
-	 * graph when this origin expanded onto it (e.g. a Term expanding onto
-	 * one of its tables that's already on the graph) is never removed at
-	 * all, no matter how many origins referenced it — only nodes an
-	 * expansion itself created are ever dropped. Returns the node ids that
-	 * were actually dropped from the graph (which may include the origin
-	 * itself) so callers can prune their own id → entity lookups, or `null`
-	 * if this origin has no recorded expansion yet (e.g. its `addExpansion`
-	 * fetch is still in flight) — callers use that to know a pending expand
-	 * should be cancelled instead of grafted on once it resolves.
+	 * Drops the requested origins in one batch. Base nodes and nodes or edges
+	 * shared with another live expansion stay in place. Returns the ids of the
+	 * nodes actually removed.
 	 */
-	removeExpansion: (originNodeId: string) => string[] | null;
+	removeExpansions: (originNodeIds: readonly string[]) => ReadonlySet<string>;
 	/**
-	 * Calls `listener` now and after every node add/drop with how many nodes
-	 * of each kind are on the live graph (base nodes plus any expansion), so
-	 * the legend can list only the kinds actually visible. Returns the
-	 * unsubscribe function.
+	 * Reports how many nodes of each kind are on the live graph, initially
+	 * and once per frame with additions or removals. Returns the unsubscribe function.
 	 */
 	subscribeNodeKinds: (
 		listener: (counts: Partial<Record<NodeType, number>>) => void,
@@ -573,11 +538,6 @@ type GraphCanvasProps = {
 	 * node drag (see `draggedEventsTolerance` in its own mouse captor), so
 	 * this doesn't fire while repositioning a node. */
 	onClickNode: (nodeId: string) => void;
-	/** Double-clicking a node — toggles expanding/collapsing a table, or a
-	 * term grafted onto the graph by expanding one, on top of whatever
-	 * `onClickNode` already did for the click that started this double
-	 * click. */
-	onDoubleClickNode: (nodeId: string) => void;
 	onHoverNode: (hoveredNode: HoveredNode | null) => void;
 	/** A Data-layer connection under the cursor (null once it leaves). */
 	onHoverEdge: (hoveredEdge: HoveredNode | null) => void;
@@ -600,7 +560,6 @@ export const GraphCanvas = ({
 	onSelectNode: onSelectNodeProp,
 	onSelectEdge: onSelectEdgeProp,
 	onClickNode: onClickNodeProp,
-	onDoubleClickNode: onDoubleClickNodeProp,
 	onHoverNode: onHoverNodeProp,
 	onHoverEdge: onHoverEdgeProp,
 	onOpenConnection: onOpenConnectionProp,
@@ -614,7 +573,6 @@ export const GraphCanvas = ({
 		onSelectNode: onSelectNodeProp,
 		onSelectEdge: onSelectEdgeProp,
 		onClickNode: onClickNodeProp,
-		onDoubleClickNode: onDoubleClickNodeProp,
 		onHoverNode: onHoverNodeProp,
 		onHoverEdge: onHoverEdgeProp,
 		onOpenConnection: onOpenConnectionProp,
@@ -625,7 +583,6 @@ export const GraphCanvas = ({
 			onSelectNode: onSelectNodeProp,
 			onSelectEdge: onSelectEdgeProp,
 			onClickNode: onClickNodeProp,
-			onDoubleClickNode: onDoubleClickNodeProp,
 			onHoverNode: onHoverNodeProp,
 			onHoverEdge: onHoverEdgeProp,
 			onOpenConnection: onOpenConnectionProp,
@@ -640,10 +597,6 @@ export const GraphCanvas = ({
 				callbacksRef.current.onSelectEdge(...args)) as GraphCanvasProps['onSelectEdge'],
 			onClickNode: ((...args) =>
 				callbacksRef.current.onClickNode(...args)) as GraphCanvasProps['onClickNode'],
-			onDoubleClickNode: ((...args) =>
-				callbacksRef.current.onDoubleClickNode(
-					...args,
-				)) as GraphCanvasProps['onDoubleClickNode'],
 			onHoverNode: ((...args) =>
 				callbacksRef.current.onHoverNode(...args)) as GraphCanvasProps['onHoverNode'],
 			onHoverEdge: ((...args) =>
@@ -663,7 +616,6 @@ export const GraphCanvas = ({
 		onSelectNode,
 		onSelectEdge,
 		onClickNode,
-		onDoubleClickNode,
 		onHoverNode,
 		onHoverEdge,
 		onOpenConnection,
@@ -684,9 +636,12 @@ export const GraphCanvas = ({
 	// unrelated repaint happens to come along.
 	const rendererRef = useRef<Sigma<GraphNodeAttributes, GraphEdgeAttributes> | null>(null);
 
+	// The caption-density sample; a visibility change invalidates it so the next draw re-measures.
+	const densityRef = useRef({ checkedAt: -Infinity, crowded: false });
 	const hiddenKindsRef = useRef<ReadonlySet<NodeType>>(hiddenKinds);
 	useEffect(() => {
 		hiddenKindsRef.current = hiddenKinds;
+		densityRef.current.checkedAt = -Infinity;
 		rendererRef.current?.refresh();
 	}, [hiddenKinds]);
 
@@ -705,6 +660,7 @@ export const GraphCanvas = ({
 			showDetails,
 			showEdges,
 		};
+		densityRef.current.checkedAt = -Infinity;
 		rendererRef.current?.refresh();
 	}, [hiddenSchemaIds, visibleTermIds, visibleDataIds, showDetails, showEdges]);
 
@@ -785,6 +741,31 @@ export const GraphCanvas = ({
 		// the right of it. A stroked halo behind the
 		// fill keeps the caption legible over the node's own color and icon
 		// artwork underneath, the same trick used for text labels on maps.
+		// Whether the captions in view would crowd the canvas (see `DENSE_CAPTIONS_ON`). Worked out at
+		// most every `DENSITY_REFRESH_MS`, however many captions are drawn in between.
+		const density = densityRef.current;
+		const isCrowded = (): boolean => {
+			const now = performance.now();
+			if (now - density.checkedAt < DENSITY_REFRESH_MS) return density.crowded;
+			density.checkedAt = now;
+			const activeRenderer = rendererRef.current;
+			if (activeRenderer == null) return density.crowded;
+			const { width, height } = activeRenderer.getDimensions();
+			if (width === 0 || height === 0) return density.crowded;
+			let inView = 0;
+			graphology.forEachNode((node) => {
+				const display = activeRenderer.getNodeDisplayData(node);
+				if (display == null || display.hidden) return;
+				const { x, y } = activeRenderer.framedGraphToViewport(display);
+				if (x >= 0 && x <= width && y >= 0 && y <= height) inView += 1;
+			});
+			const coverage = (inView * CAPTION_AREA_PX) / (width * height);
+			density.crowded = density.crowded
+				? coverage > DENSE_CAPTIONS_OFF
+				: coverage > DENSE_CAPTIONS_ON;
+			return density.crowded;
+		};
+
 		const drawNodeLabel: NodeLabelDrawingFunction<GraphNodeAttributes, GraphEdgeAttributes> = (
 			context,
 			data,
@@ -823,7 +804,10 @@ export const GraphCanvas = ({
 			const maxWidth = Math.max(72, data.size * 2.6);
 			// Zoom is the inverse of the camera ratio, the same number ZoomControls shows.
 			const camera = rendererRef.current?.getCamera();
-			const zoomedOut = camera != null && 1 / camera.ratio < LABEL_MIN_ZOOM;
+			// Too small to read, or too many to read: the name shows as three dots instead.
+			const zoomedOut =
+				camera != null &&
+				(1 / camera.ratio < LABEL_MIN_ZOOM || (!data.highlighted && isCrowded()));
 			let { label } = data;
 			if (zoomedOut) {
 				label = '...';
@@ -854,11 +838,15 @@ export const GraphCanvas = ({
 		// node data at render time, so the reducer's return type has to be
 		// widened past what `Sigma.Settings['nodeReducer']` declares in
 		// order to swap it per-node below.
-		// Terms the Certification / Tags settings leave out.
-		const isTermFilteredOut = (nodeId: string, kind: NodeType) => {
-			const { visibleTermIds: terms, visibleDataIds: data } = displaySettingsRef.current;
-			if (kind === 'term') return terms != null && !terms.has(nodeId);
-			return isSquareKind(kind) && data != null && !data.has(nodeId);
+		// Edges and nodes use the same visibility rule, including an attribute's owning term.
+		const isNodeHidden = (nodeId: string, data: GraphNodeAttributes) => {
+			const { hiddenSchemaIds, visibleTermIds, visibleDataIds } = displaySettingsRef.current;
+			return (
+				hiddenKindsRef.current.has(data.kind) ||
+				(data.schemaId != null && hiddenSchemaIds.has(data.schemaId)) ||
+				isExcludedByTermFilter(nodeId, data, visibleTermIds) ||
+				(isSquareKind(data.kind) && visibleDataIds != null && !visibleDataIds.has(nodeId))
+			);
 		};
 
 		const nodeReducer = (
@@ -911,11 +899,7 @@ export const GraphCanvas = ({
 				borderColor: isDimmed
 					? nodeTypeBorderColorDimmed[data.kind]
 					: NODE_TYPE_BORDER_COLOR[data.kind],
-				hidden:
-					hiddenKindsRef.current.has(data.kind) ||
-					(data.schemaId != null &&
-						displaySettingsRef.current.hiddenSchemaIds.has(data.schemaId)) ||
-					isTermFilteredOut(node, data.kind),
+				hidden: isNodeHidden(node, data),
 				zIndex: isActive || isHovered ? 1 : 0,
 				highlighted: isActive || isHovered,
 				dimmed: isDimmed,
@@ -937,19 +921,10 @@ export const GraphCanvas = ({
 					: currentActiveNodeId != null && !isConnected;
 			const isStructural = data.kind === 'structural';
 			const [edgeSource, edgeTarget] = graphology.extremities(edge);
-			const endpointHidden = (endpoint: string) => {
-				const schemaId = graphology.getNodeAttribute(endpoint, 'schemaId');
-				return (
-					hiddenKindsRef.current.has(graphology.getNodeAttribute(endpoint, 'kind')) ||
-					(schemaId != null &&
-						displaySettingsRef.current.hiddenSchemaIds.has(schemaId)) ||
-					isTermFilteredOut(endpoint, graphology.getNodeAttribute(endpoint, 'kind'))
-				);
-			};
 			if (
 				!displaySettingsRef.current.showEdges ||
-				endpointHidden(edgeSource) ||
-				endpointHidden(edgeTarget)
+				isNodeHidden(edgeSource, graphology.getNodeAttributes(edgeSource)) ||
+				isNodeHidden(edgeTarget, graphology.getNodeAttributes(edgeTarget))
 			) {
 				return { ...data, hidden: true };
 			}
@@ -1067,6 +1042,7 @@ export const GraphCanvas = ({
 			const simNode: SimNode = {
 				id: node,
 				size: attributes.size,
+				satellite: SATELLITE_KINDS.has(attributes.kind),
 				x: attributes.x,
 				y: attributes.y,
 			};
@@ -1083,7 +1059,11 @@ export const GraphCanvas = ({
 		// without an `as` cast back to `ForceLink`.
 		const linkForce = forceLink<SimNode, SimLink>(simLinks)
 			.id((node) => node.id)
-			.distance(520);
+			.distance((link) =>
+				(link.source as SimNode).satellite || (link.target as SimNode).satellite
+					? SATELLITE_LINK_DISTANCE
+					: 520,
+			);
 
 		// Bookkeeping for `addExpansion`/`removeExpansion`: how many *live*
 		// expanded tables currently depend on a given expansion node (a Schema
@@ -1112,6 +1092,10 @@ export const GraphCanvas = ({
 		// fit; re-freezing the box there would still hop the canvas if the
 		// dragged node had been pulled past the last-frozen extent.
 		let bboxFreezeArmed = true;
+		// Nodes grafted by background reveals (`fit: false`). The frozen extent ignores them, so a
+		// reveal that lands before the layout settles cannot move the user's view; any explicit
+		// expansion or an extent reset brings them back in.
+		const backgroundNodeIds = new Set<string>();
 
 		// Isolated drag pins every existing node (see `handleDownNode`), so
 		// filtering to unpinned nodes would after an expansion fit only the
@@ -1126,7 +1110,7 @@ export const GraphCanvas = ({
 			let minY = Infinity;
 			let maxY = -Infinity;
 			simNodes.forEach((node) => {
-				if (node.x == null || node.y == null) return;
+				if (node.x == null || node.y == null || backgroundNodeIds.has(node.id)) return;
 				minX = Math.min(minX, node.x);
 				maxX = Math.max(maxX, node.x);
 				minY = Math.min(minY, node.y);
@@ -1188,9 +1172,19 @@ export const GraphCanvas = ({
 			// would give, so unconnected/loosely-connected nodes settle with
 			// visible breathing room between them instead of packing in
 			// tight, even in dense clusters.
-			.force('charge', forceManyBody<SimNode>().strength(-4000).distanceMax(1800))
+			.force(
+				'charge',
+				forceManyBody<SimNode>()
+					.strength((node) => (node.satellite ? SATELLITE_CHARGE : -4000))
+					.distanceMax(1800),
+			)
 			.force('link', linkForce)
-			.force('collide', forceCollide<SimNode>((node) => node.size * 2.4 + 110).iterations(3))
+			.force(
+				'collide',
+				forceCollide<SimNode>(
+					(node) => node.size * 2.4 + (node.satellite ? 24 : 110),
+				).iterations(3),
+			)
 			// A very weak pull toward the origin — just enough to stop the
 			// whole graph drifting off-center over time, far too weak to
 			// override the clustering forces above (that imbalance, gravity
@@ -1365,18 +1359,8 @@ export const GraphCanvas = ({
 			coords.preventSigmaDefault();
 		};
 
-		// A Term's own expansion (see `expandTermNode` in `ExplorationView.tsx`)
-		// almost always grafts onto Tables that are *already* permanent nodes
-		// somewhere else in the base graph (`baseNodeIds` below) — often far
-		// outside the current viewport, or already linked by an edge from the
-		// reverse direction — so the only change `addExpansion` makes can be a
-		// single edge stretching off past the container's edge, easy to miss
-		// entirely. Panning/zooming just enough to bring the whole
-		// newly-connected cluster into view (but doing nothing when it's
-		// already fully on screen) makes every expansion visibly register,
-		// without the camera jumping around for the common table expansion
-		// case where the new Schema/Column/Term nodes are already jittered
-		// right next to the origin.
+		// Bring revealed nodes into view without moving the camera when they are
+		// already fully on screen.
 		const FIT_VIEWPORT_PADDING_PX = 72;
 		const FIT_ANIMATION_DURATION_MS = 400;
 		const focusExpansionIfOffscreen = (nodeIds: string[]) => {
@@ -1422,18 +1406,28 @@ export const GraphCanvas = ({
 		// origin's own entry, so a later `removeExpansion` for *this* origin
 		// behaves correctly either way and every origin that shares a node/edge
 		// has to let go before it actually disappears.
-		const addExpansion: GraphController['addExpansion'] = (originNodeId, nodes, edges) => {
+		const addExpansion = ({
+			originNodeId,
+			nodes,
+			edges,
+			parentId,
+			fit,
+		}: GraphExpansionInput): string[] => {
 			const origin = graphology.hasNode(originNodeId)
 				? graphology.getNodeAttributes(originNodeId)
 				: null;
-			const originX = origin?.x ?? 0;
-			const originY = origin?.y ?? 0;
+			const placement =
+				parentId != null && graphology.hasNode(parentId)
+					? graphology.getNodeAttributes(parentId)
+					: origin;
+			const originX = placement?.x ?? 0;
+			const originY = placement?.y ?? 0;
 			const nodeTypeColor = isDark ? NODE_TYPE_COLOR_DARK : NODE_TYPE_COLOR_LIGHT;
 			const addedNodeIds: string[] = [];
 			const addedEdgeKeys: string[] = [];
 
 			// Self-protects a non-base origin (e.g. a Column grafted on by a
-			// Table's own expansion, then itself double-clicked to graft its
+			// Table's own expansion, then used as the origin of
 			// *own* Table/ColumnAttribute/FK-column children) against some
 			// *other* origin's `removeExpansion` dropping it later — without
 			// this, collapsing (or `clearHighlightedPath`-ing) whichever
@@ -1467,6 +1461,19 @@ export const GraphCanvas = ({
 					) {
 						graphology.setNodeAttribute(node.id, 'schemaId', node.schemaId);
 					}
+					if (
+						node.ownerTermId != null &&
+						graphology.getNodeAttribute(node.id, 'ownerTermId') == null
+					) {
+						graphology.setNodeAttribute(node.id, 'ownerTermId', node.ownerTermId);
+					}
+					// Likewise a detail line supplied later (a column's "table • type").
+					if (
+						node.detail != null &&
+						graphology.getNodeAttribute(node.id, 'detail') == null
+					) {
+						graphology.setNodeAttribute(node.id, 'detail', node.detail);
+					}
 					return;
 				}
 				nodeRefCount.set(node.id, 1);
@@ -1479,6 +1486,7 @@ export const GraphCanvas = ({
 				const x = originX + Math.cos(angle) * jitterRadius;
 				const y = originY + Math.sin(angle) * jitterRadius;
 				const size = getNodeSize(node.kind, 0);
+				if (fit === false) backgroundNodeIds.add(node.id);
 				graphology.addNode(node.id, {
 					x,
 					y,
@@ -1488,9 +1496,17 @@ export const GraphCanvas = ({
 					type: isSquareKind(node.kind) ? 'square' : 'circle',
 					kind: node.kind,
 					schemaId: node.schemaId,
+					ownerTermId: node.ownerTermId,
+					detail: node.detail,
 					borderColor: NODE_TYPE_BORDER_COLOR[node.kind],
 				});
-				const simNode: SimNode = { id: node.id, size, x, y };
+				const simNode: SimNode = {
+					id: node.id,
+					size,
+					satellite: SATELLITE_KINDS.has(node.kind),
+					x,
+					y,
+				};
 				simNodesById.set(node.id, simNode);
 				simNodes.push(simNode);
 			});
@@ -1529,26 +1545,33 @@ export const GraphCanvas = ({
 				edgeKeys: addedEdgeKeys,
 			});
 
-			// d3-force snapshots `nodes`/`links` when assigned rather than
-			// watching the arrays live, so the grown arrays have to be re-fed in —
-			// existing nodes keep their current position/velocity either way,
-			// only the newly-pushed ones get initialized.
-			simulation.nodes(simNodes);
-			linkForce.links(simLinks);
-			bboxFreezeArmed = true;
-			simulation.alphaDecay(DEFAULT_ALPHA_DECAY).alpha(0.5).restart();
-			renderer.refresh();
-			// Also frames every *pre-existing* neighbour of the origin (e.g. another
-			// Table already linked to it by a direct SQL/FOREIGN_KEY edge on the base
-			// graph) — not just the nodes/edges this specific expansion just grafted
-			// on. A Table's own expansion never re-states that already-drawn edge in
-			// `nodes`/`edges` above (it's already on the canvas), so without this, a
-			// real, already-visible connection sitting off-screen looks exactly like
-			// a missing one the moment a user expands the table expecting to see it.
+			if (fit === false) return [];
 			const neighborIds = graphology.hasNode(originNodeId)
 				? graphology.neighbors(originNodeId)
 				: [];
-			focusExpansionIfOffscreen([originNodeId, ...addedNodeIds, ...neighborIds]);
+			return [originNodeId, ...addedNodeIds, ...neighborIds];
+		};
+
+		const finishExpansionBatch = (alpha: number, reframe = true) => {
+			// d3-force snapshots `nodes`/`links` when assigned rather than
+			// watching the arrays live. Re-feed them once after all mutations.
+			simulation.nodes(simNodes);
+			linkForce.links(simLinks);
+			// A background batch keeps the extent so the user's view does not shift under them.
+			if (reframe) bboxFreezeArmed = true;
+			simulation.alphaDecay(DEFAULT_ALPHA_DECAY).alpha(alpha).restart();
+			renderer.refresh();
+		};
+
+		const addExpansions: GraphController['addExpansions'] = (expansions) => {
+			if (expansions.length === 0) return;
+			const fitNodeIds = expansions.flatMap(addExpansion);
+			if (expansions.some((expansion) => expansion.fit !== false)) backgroundNodeIds.clear();
+			finishExpansionBatch(
+				0.5,
+				expansions.some((expansion) => expansion.fit !== false),
+			);
+			if (fitNodeIds.length > 0) focusExpansionIfOffscreen(fitNodeIds);
 		};
 
 		// Reverses one origin's `addExpansion` — see the `GraphController` type
@@ -1559,12 +1582,16 @@ export const GraphCanvas = ({
 		// alive by another expansion — including, since `addExpansion` self-
 		// protects a non-base origin, this very node's *own* still-live
 		// expansion rooted on it — in place.
-		const removeExpansion: GraphController['removeExpansion'] = (originNodeId) => {
+		const removeExpansion = (
+			originNodeId: string,
+			removedNodeIds: Set<string>,
+			removedEdgeKeys: Set<string>,
+		) => {
 			const entry = expansionsByOrigin.get(originNodeId);
-			if (entry == null) return null;
+			if (entry == null) return;
 			expansionsByOrigin.delete(originNodeId);
 
-			const removedNodeIds: string[] = [];
+			const originRemovedNodes: string[] = [];
 			entry.nodeIds.forEach((nodeId) => {
 				if (baseNodeIds.has(nodeId)) return;
 				const nextCount = (nodeRefCount.get(nodeId) ?? 1) - 1;
@@ -1573,7 +1600,7 @@ export const GraphCanvas = ({
 					return;
 				}
 				nodeRefCount.delete(nodeId);
-				removedNodeIds.push(nodeId);
+				originRemovedNodes.push(nodeId);
 			});
 
 			// Releases the self-protection `addExpansion` granted this origin
@@ -1589,24 +1616,14 @@ export const GraphCanvas = ({
 					nodeRefCount.set(originNodeId, nextOriginCount);
 				} else {
 					nodeRefCount.delete(originNodeId);
-					removedNodeIds.push(originNodeId);
+					originRemovedNodes.push(originNodeId);
 				}
 			}
 
-			const removedNodeIdSet = new Set(removedNodeIds);
-			// The React-state `activeNodeId` this ref mirrors updates one render
-			// behind (it's set from an effect) — if it currently points at a node
-			// this collapse is about to drop (e.g. a Column/Term whose panel was
-			// open), null it out immediately rather than leaving it dangling
-			// until that effect catches up, since `renderer.refresh()` below
-			// re-runs `nodeReducer` synchronously against the *already*-mutated
-			// graph.
-			if (activeNodeIdRef.current != null && removedNodeIdSet.has(activeNodeIdRef.current)) {
-				activeNodeIdRef.current = null;
-			}
-			removedNodeIds.forEach((nodeId) => {
+			originRemovedNodes.forEach((nodeId) => {
 				if (graphology.hasNode(nodeId)) graphology.dropNode(nodeId);
 				simNodesById.delete(nodeId);
+				removedNodeIds.add(nodeId);
 			});
 			// Mirrors the node ref-counting above: an edge this origin
 			// contributed to `edgeRefCount` (whether it created it outright or
@@ -1614,7 +1631,6 @@ export const GraphCanvas = ({
 			// only actually gets dropped once every origin that wanted it has
 			// let go. Edges to a node dropped above are already gone via
 			// graphology's own `dropNode` cascade, hence the `hasEdge` guard.
-			const removedEdgeKeys: string[] = [];
 			entry.edgeKeys.forEach((edgeKey) => {
 				const nextCount = (edgeRefCount.get(edgeKey) ?? 1) - 1;
 				if (nextCount > 0) {
@@ -1622,40 +1638,42 @@ export const GraphCanvas = ({
 					return;
 				}
 				edgeRefCount.delete(edgeKey);
-				removedEdgeKeys.push(edgeKey);
-			});
-			removedEdgeKeys.forEach((edgeKey) => {
 				if (graphology.hasEdge(edgeKey)) graphology.dropEdge(edgeKey);
+				removedEdgeKeys.add(edgeKey);
 			});
+		};
 
-			simNodes = simNodes.filter((node) => !removedNodeIdSet.has(node.id));
-			const removedEdgeKeySet = new Set(removedEdgeKeys);
+		const removeExpansions: GraphController['removeExpansions'] = (originNodeIds) => {
+			const removedNodeIds = new Set<string>();
+			const removedEdgeKeys = new Set<string>();
+			originNodeIds.forEach((id) => removeExpansion(id, removedNodeIds, removedEdgeKeys));
+			if (removedNodeIds.size === 0 && removedEdgeKeys.size === 0) return removedNodeIds;
+
+			// The view clears its selection after this call; reducers must stop
+			// reading the removed node before refreshing the renderer.
+			if (activeNodeIdRef.current != null && removedNodeIds.has(activeNodeIdRef.current)) {
+				activeNodeIdRef.current = null;
+			}
+			simNodes = simNodes.filter((node) => !removedNodeIds.has(node.id));
 			simLinks = simLinks.filter((link) => {
 				const sourceId = simLinkEndpointId(link.source);
 				const targetId = simLinkEndpointId(link.target);
-				if (removedNodeIdSet.has(sourceId) || removedNodeIdSet.has(targetId)) return false;
+				if (removedNodeIds.has(sourceId) || removedNodeIds.has(targetId)) return false;
 				return (
-					!removedEdgeKeySet.has(structuralEdgeKey(sourceId, targetId)) &&
-					!removedEdgeKeySet.has(structuralEdgeKey(targetId, sourceId))
+					!removedEdgeKeys.has(structuralEdgeKey(sourceId, targetId)) &&
+					!removedEdgeKeys.has(structuralEdgeKey(targetId, sourceId))
 				);
 			});
 
-			simulation.nodes(simNodes);
-			linkForce.links(simLinks);
-			bboxFreezeArmed = true;
-			simulation.alphaDecay(DEFAULT_ALPHA_DECAY).alpha(0.4).restart();
-			renderer.refresh();
-
+			finishExpansionBatch(0.4);
 			return removedNodeIds;
 		};
 
 		const handleClickStage = () => onSelectNode(null);
 		const handleClickNode = ({ node }: { node: string }) => onClickNode(node);
-		const handleDoubleClickNode = ({ node, event }: { node: string; event: MouseCoords }) => {
-			// Sigma's default double-click behavior is to zoom the camera in on
-			// the node — toggling its expansion instead, so suppress that zoom.
+		const suppressNodeDoubleClickZoom = ({ event }: { event: MouseCoords }) => {
+			// Nodes have no double-click action, including Sigma's default zoom.
 			event.preventSigmaDefault();
-			onDoubleClickNode(node);
 		};
 		const handleClickEdge = ({ edge }: { edge: string }) => {
 			// Structural edges (see `GraphEdgeAttributes.kind`) have no real
@@ -1782,7 +1800,7 @@ export const GraphCanvas = ({
 		renderer.on('downStage', handleDownStage);
 		renderer.on('clickStage', handleClickStage);
 		renderer.on('clickNode', handleClickNode);
-		renderer.on('doubleClickNode', handleDoubleClickNode);
+		renderer.on('doubleClickNode', suppressNodeDoubleClickZoom);
 		renderer.on('clickEdge', handleClickEdge);
 		renderer.on('enterNode', handleEnterNode);
 		renderer.on('leaveNode', handleLeaveNode);
@@ -1912,12 +1930,13 @@ export const GraphCanvas = ({
 			getCamera: () => renderer.getCamera(),
 			refresh: () => renderer.refresh(),
 			resetExtent: () => {
+				backgroundNodeIds.clear();
 				renderer.setCustomBBox(renderer.getBBox());
 				renderer.refresh();
 			},
 			focusNode: (nodeId) => focusExpansionIfOffscreen([nodeId]),
-			addExpansion,
-			removeExpansion,
+			addExpansions,
+			removeExpansions,
 			subscribeNodeKinds: (listener) => {
 				const emit = () => {
 					const counts: Partial<Record<NodeType, number>> = {};
@@ -1926,12 +1945,23 @@ export const GraphCanvas = ({
 					});
 					listener(counts);
 				};
-				graphology.on('nodeAdded', emit);
-				graphology.on('nodeDropped', emit);
+				// A reveal can add thousands of nodes in a burst: count once per frame, not once
+				// per node.
+				let frame = 0;
+				const emitSoon = () => {
+					if (frame !== 0) return;
+					frame = window.requestAnimationFrame(() => {
+						frame = 0;
+						emit();
+					});
+				};
+				graphology.on('nodeAdded', emitSoon);
+				graphology.on('nodeDropped', emitSoon);
 				emit();
 				return () => {
-					graphology.off('nodeAdded', emit);
-					graphology.off('nodeDropped', emit);
+					window.cancelAnimationFrame(frame);
+					graphology.off('nodeAdded', emitSoon);
+					graphology.off('nodeDropped', emitSoon);
 				};
 			},
 		});
@@ -1953,7 +1983,6 @@ export const GraphCanvas = ({
 		graph,
 		onClickNode,
 		onControllerChange,
-		onDoubleClickNode,
 		onHoverNode,
 		onHoverEdge,
 		onOpenConnection,
