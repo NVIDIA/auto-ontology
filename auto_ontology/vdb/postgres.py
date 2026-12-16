@@ -55,6 +55,15 @@ def _row_id(metadata: dict[str, Any]) -> str | None:
     return str(uuid.uuid5(_ROW_ID_NAMESPACE, record_id))
 
 
+def placement_row_id(node_id: str, database_name: str | None) -> str:
+    """The row id for one ``(metadata id, database_name)`` placement.
+
+    Unlike :func:`_row_id`, two databases' rows for one id get two ids, so an
+    upsert by placement replaces only that database's vector.
+    """
+    return str(uuid.uuid5(_ROW_ID_NAMESPACE, f"{node_id}\x1f{database_name or ''}"))
+
+
 class _UnusableEmbeddings(Embeddings):
     """Placeholder used when no query-side embedder is supplied.
 
@@ -115,7 +124,7 @@ _CopyRow = tuple[str, str, Iterable[float], Any, Any, str]
 
 
 def _build_copy_rows(
-    records: Iterable, *, upsert: bool
+    records: Iterable, *, upsert: bool, by_placement: bool = False
 ) -> tuple[list[_CopyRow], int, int]:
     """Convert records to COPY rows; returns (rows, skipped, missing_ids)."""
     rows: list[_CopyRow] = []
@@ -164,8 +173,16 @@ def _build_copy_rows(
                         f"than {_PROMOTED_METADATA_LENGTH} characters"
                     )
 
-        row_id = _row_id(doc_metadata) if upsert else None
-        if upsert and row_id is None:
+        if by_placement:
+            record_id = str(doc_metadata.get("id") or "")
+            row_id = (
+                placement_row_id(record_id, database_name)
+                if record_id.strip()
+                else None
+            )
+        else:
+            row_id = _row_id(doc_metadata) if upsert else None
+        if (upsert or by_placement) and row_id is None:
             missing_ids += 1
         row_id = row_id or str(uuid.uuid4())
 
@@ -522,6 +539,7 @@ class PostgresVDB:
         batch_size: int = 500,
         *,
         upsert: bool = False,
+        by_placement: bool = False,
         **kwargs: Any,
     ) -> int:
         """Bulk-write records via COPY, returning the number of rows written.
@@ -534,6 +552,9 @@ class PostgresVDB:
         With *upsert*, each row's id is derived from its metadata ``id``, so
         writing a record again replaces its vector rather than adding a copy
         beside it. Off by default: it relies on that ``id`` naming one row.
+        *by_placement* upserts too, with the id derived from the ``id`` and
+        ``database_name`` instead (:func:`placement_row_id`), for an id stored
+        once per database.
 
         Duplicate metadata ids in one upsert batch use last-row-wins semantics.
         The returned count is the number of rows written after deduplication,
@@ -546,7 +567,10 @@ class PostgresVDB:
         if batch_size < 1:
             raise ValueError("batch_size must be a positive integer")
 
-        rows, skipped, missing_ids = _build_copy_rows(records, upsert=upsert)
+        rows, skipped, missing_ids = _build_copy_rows(
+            records, upsert=upsert, by_placement=by_placement
+        )
+        upsert = upsert or by_placement
 
         if not rows:
             logger.info(
@@ -985,10 +1009,100 @@ class PostgresVDB:
         )
         return results
 
-    def run(self, records: list, *, upsert: bool = False) -> int:
+    def stored_placements(
+        self, node_ids: list[str], batch_size: int = 5000
+    ) -> set[tuple[str, str]]:
+        """The ``(metadata id, database_name)`` pairs stored for *node_ids*.
+
+        A ``NULL`` database reads as ``""``, the value rows without one are
+        built with. Matched through ``langchain_metadata ->> 'id'`` for the
+        reason :meth:`delete_by_id` is. Empty when the collection table does
+        not exist yet.
+        """
+        if not node_ids or not self._table_exists():
+            return set()
+
+        found: set[tuple[str, str]] = set()
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(node_ids), batch_size):
+                    # Identifiers are internal config, composed as in delete_by_id.
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            SELECT DISTINCT langchain_metadata ->> 'id',
+                                            COALESCE({database}, '')
+                            FROM {table}
+                            WHERE langchain_metadata ->> 'id' = ANY(%s)
+                            """
+                        ).format(
+                            table=sql.Identifier(
+                                self.schema_name, self.collection_name
+                            ),
+                            database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        ),
+                        (list(node_ids[start : start + batch_size]),),
+                    )
+                    found.update(cur.fetchall())
+        return found
+
+    def delete_placements(
+        self,
+        placements: list[tuple[str, str]],
+        batch_size: int = 5000,
+        *,
+        keep_placement_rows: bool = False,
+    ) -> int:
+        """Delete the rows of each ``(metadata id, database_name)`` in *placements*.
+
+        Narrower than :meth:`delete_by_id`, which takes the id's rows in every
+        database. A ``NULL`` database matches ``""``, as in
+        :meth:`stored_placements`. *keep_placement_rows* spares each
+        placement's own row (:func:`placement_row_id`), so a write by placement
+        followed by this leaves exactly one. Returns the rows deleted.
+        """
+        if not placements or not self._table_exists():
+            return 0
+
+        deleted = 0
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                for start in range(0, len(placements), batch_size):
+                    batch = placements[start : start + batch_size]
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            DELETE FROM {table} t
+                            USING unnest(%s::text[], %s::text[], %s::text[])
+                                AS p(id, db, keep)
+                            WHERE t.langchain_metadata ->> 'id' = p.id
+                              AND COALESCE(t.{database}, '') = p.db
+                              AND t.langchain_id::text IS DISTINCT FROM p.keep
+                            """
+                        ).format(
+                            table=sql.Identifier(
+                                self.schema_name, self.collection_name
+                            ),
+                            database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        ),
+                        (
+                            [i for i, _ in batch],
+                            [d for _, d in batch],
+                            [
+                                placement_row_id(i, d) if keep_placement_rows else None
+                                for i, d in batch
+                            ],
+                        ),
+                    )
+                    deleted += cur.rowcount
+        return deleted
+
+    def run(
+        self, records: list, *, upsert: bool = False, by_placement: bool = False
+    ) -> int:
         """Create the collection if needed, then write records to it."""
         self.create_index()
-        return self.write_to_index(records, upsert=upsert)
+        return self.write_to_index(records, upsert=upsert, by_placement=by_placement)
 
     #: Seconds to wait for the pool to dispose before giving up on it.
     #:
