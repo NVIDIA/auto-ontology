@@ -244,6 +244,21 @@ def test_a_rule_on_a_shown_table_is_printed_with_its_columns(
     assert ctx.shown_rules == {"term-rule-refund"}
 
 
+def test_a_rule_comes_before_its_table_and_survives_the_limit(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tool, "fetch_rule_terms_for_tables", lambda _ids: [REFUND_RULE])
+    whole = tool.retrieve(_ctx(), "how is revenue calculated")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_OBSERVATION_CHARS", "400")
+    ctx = _ctx()
+    cut = tool.retrieve(ctx, "how is revenue calculated")
+
+    assert whole.index("RULE Refunds") < whole.index("TABLE sales.orders")
+    assert cut.startswith("RULE Refunds are negative orders")
+    assert "ALSO FOUND, not shown for space" in cut
+    assert ctx.shown_rules == {"term-rule-refund"}
+
+
 def test_a_rule_already_shown_is_not_printed_again(
     calls: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:

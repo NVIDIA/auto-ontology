@@ -1023,7 +1023,7 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         return {(table.get("schema_name"), table.get("name"))}
 
     # Most useful first, since the limit shortens or only names what comes
-    # last: certified definitions, new tables, how they join, other
+    # last: certified definitions, business rules, new tables, how they join, other
     # definitions that carry SQL, then tables seen before. Each block carries
     # the tables it names.
     new_blocks = {
@@ -1042,15 +1042,18 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
             entry = (block, _tables_in_view(hit.get("sql")))
             (certified if hit.get("certified") else definitions).append(entry)
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
-    named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
-    join_routes = _join_lines(ctx, new_tables, table_ids)
-    named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
+    # Rules follow the certified definitions for the same reason: they are
+    # short, and after the tables a search that opens several wide tables
+    # cuts them, and a cut rule is not offered again with its table.
     rule_blocks = {
         _rule_block(rule): rule
         for rule in fetch_rule_terms_for_tables([str(t["id"]) for t in new_tables])
         if str(rule["id"]) not in ctx.shown_rules
     }
     named += [(block, set()) for block in rule_blocks]
+    named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
+    join_routes = _join_lines(ctx, new_tables, table_ids)
+    named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
     sibling_warnings = (
         sibling_lines(
             ctx,
