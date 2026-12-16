@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta, timezone
+import struct
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,6 +18,9 @@ from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.mssql import (
     MSSQLDatabase,
+    _SQL_SS_TIMESTAMPOFFSET,
+    _SQL_SS_UDT,
+    _SQL_SS_VARIANT,
     _odbc_connection_string,
     _parse_connection_string,
 )
@@ -431,6 +435,10 @@ class FakeConnection:
         self.cursor_instance = cursor or FakeCursor(statements)
         self.closed = False
         self.timeout = 0
+        self.output_converters: dict[int, Callable[[bytes], Any]] = {}
+
+    def add_output_converter(self, sqltype: int, func: Callable[[bytes], Any]) -> None:
+        self.output_converters[sqltype] = func
 
     def cursor(self) -> FakeCursor:
         self.cursor_instance.timeout = self.timeout
@@ -438,6 +446,41 @@ class FakeConnection:
 
     def close(self) -> None:
         self.closed = True
+
+
+def test_execute_registers_output_converters_for_special_sql_server_types(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    connections: list[FakeConnection] = []
+
+    def connect(_connection_string: str, **_kwargs: Any) -> FakeConnection:
+        connection = FakeConnection()
+        connections.append(connection)
+        return connection
+
+    _mock_pyodbc(monkeypatch, connect)
+    database = MSSQLDatabase("mssql://analyst:secret@db.example.com/sales")
+    assert database.requires_bound_catalog is True
+
+    converters = connections[0].output_converters
+    assert set(converters) == {
+        _SQL_SS_TIMESTAMPOFFSET,
+        _SQL_SS_UDT,
+        _SQL_SS_VARIANT,
+    }
+
+    positive_raw = struct.pack("<h5HI2h", 2026, 4, 15, 10, 30, 45, 123_456_000, 5, 30)
+    assert converters[_SQL_SS_TIMESTAMPOFFSET](positive_raw) == datetime(
+        2026, 4, 15, 10, 30, 45, 123456, tzinfo=timezone(timedelta(hours=5, minutes=30))
+    )
+
+    negative_raw = struct.pack("<h5HI2h", 2026, 4, 15, 10, 30, 45, 0, -5, -30)
+    assert converters[_SQL_SS_TIMESTAMPOFFSET](negative_raw) == datetime(
+        2026, 4, 15, 10, 30, 45, 0, tzinfo=timezone(timedelta(hours=-5, minutes=-30))
+    )
+
+    assert converters[_SQL_SS_UDT](b"\x01\xab") == "0x01ab"
+    assert converters[_SQL_SS_VARIANT](b"\xde\xad") == "0xdead"
 
 
 class FakeODBCError(Exception):

@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import math
+import struct
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
@@ -20,6 +22,42 @@ from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 _DEFAULT_OPERATION_TIMEOUT_S = 30
 _MAX_LOGIN_TIMEOUT_S = 15
 _ODBC_TIMEOUT_STATES = frozenset({"HYT00", "HYT01"})
+
+# SQL Server ODBC SQL type codes that pyodbc does not decode natively.
+_SQL_SS_VARIANT = -150
+_SQL_SS_UDT = -151  # geography, geometry, hierarchyid
+_SQL_SS_TIMESTAMPOFFSET = -155
+
+
+def _decode_datetimeoffset(raw: bytes) -> datetime | str:
+    """Decode Microsoft ODBC Driver's 20-byte ``SQL_SS_TIMESTAMPOFFSET_STRUCT``."""
+    if len(raw) != 20:
+        return f"0x{raw.hex()}"
+    year, month, day, hour, minute, second, fraction, tz_hour, tz_minute = (
+        struct.unpack("<h5HI2h", raw)
+    )
+    return datetime(
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        fraction // 1000,
+        tzinfo=timezone(timedelta(hours=tz_hour, minutes=tz_minute)),
+    )
+
+
+def _decode_opaque_odbc_bytes(raw: bytes) -> str:
+    """Render opaque SQL Server binary types (UDT / sql_variant) as hex."""
+    return f"0x{raw.hex()}"
+
+
+def _register_output_converters(connection: Any) -> None:
+    """Register converters for SQL Server types pyodbc cannot read natively."""
+    connection.add_output_converter(_SQL_SS_TIMESTAMPOFFSET, _decode_datetimeoffset)
+    connection.add_output_converter(_SQL_SS_UDT, _decode_opaque_odbc_bytes)
+    connection.add_output_converter(_SQL_SS_VARIANT, _decode_opaque_odbc_bytes)
 
 
 def _import_pyodbc() -> Any:
@@ -97,6 +135,7 @@ class MSSQLDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    requires_bound_catalog = True
 
     def __init__(self, connection_string: str) -> None:
         self._connect_kwargs = _parse_connection_string(connection_string)
@@ -147,6 +186,7 @@ class MSSQLDatabase(SQLDatabase):
                     autocommit=True,
                     timeout=min(_MAX_LOGIN_TIMEOUT_S, remaining_seconds()),
                 )
+                _register_output_converters(connection)
             except pyodbc.Error as exc:
                 if sqlstate(exc) in _ODBC_TIMEOUT_STATES:
                     raise StatementTimeout(

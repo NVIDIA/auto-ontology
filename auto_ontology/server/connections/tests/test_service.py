@@ -632,13 +632,73 @@ def test_update_connection_keeps_the_stored_truststore_password() -> None:
             connection={
                 **_kyuubi_connection(),
                 "truststore_password": "",
-                "host": "hive2.example.com",
+                "user": "renamed",
             },
         )
 
     updated = json.loads(insert_connection.call_args.kwargs["connection"])
     assert updated["truststore_password"] == "secret"
-    assert updated["host"] == "hive2.example.com"
+    assert updated["user"] == "renamed"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {
+            "type": "postgres",
+            "host": "db.example.com",
+            "port": "5432",
+            "user": "analyst",
+            "password": "secret",
+            "database": "database",
+        },
+        {
+            "type": "mysql",
+            "host": "db.example.com",
+            "port": "3306",
+            "user": "analyst",
+            "password": "secret",
+            "database": "database",
+        },
+        {
+            "type": "oracle",
+            "host": "db.example.com",
+            "port": "1521",
+            "user": "HR",
+            "password": "secret",
+            "database": "database",
+        },
+    ],
+    ids=["postgres", "mysql", "oracle"],
+)
+def test_update_and_test_connection_both_require_password_on_host_change(
+    stored: dict[str, object],
+) -> None:
+    edited = {**stored, "host": "other.example.com", "password": ""}
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "insert_connection") as insert_connection,
+    ):
+        with pytest.raises(ValueError, match="Re-enter the password"):
+            service.test_connection(edited, replacing="database")
+        with pytest.raises(ValueError, match="Re-enter the password"):
+            service.update_connection(database_name="database", connection=edited)
+
+    insert_connection.assert_not_called()
+
+
+def test_update_sql_server_reports_missing_host_instead_of_endpoint_change() -> None:
+    stored = _mssql_connection()
+    incomplete = {key: value for key, value in stored.items() if key != "host"}
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match=r"(?i)host") as exc_info,
+    ):
+        service.update_connection(database_name="main", connection=incomplete)
+
+    assert "cannot be changed" not in str(exc_info.value)
+    insert_connection.assert_not_called()
 
 
 def test_update_connection_reingests_even_when_a_cache_refresh_fails() -> None:

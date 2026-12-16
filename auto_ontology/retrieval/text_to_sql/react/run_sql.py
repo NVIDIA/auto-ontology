@@ -368,10 +368,22 @@ def bound_catalog(connector: SQLDatabase) -> str | None:
         return None
 
 
+def _dot_chain(dot: exp.Dot) -> list[exp.Expression]:
+    """Return every segment of a left-nested ``Dot`` chain from root to leaf."""
+    parts: list[exp.Expression] = []
+    current: exp.Expression = dot
+    while isinstance(current, exp.Dot):
+        parts.append(current.expression)
+        current = current.this
+    parts.append(current)
+    parts.reverse()
+    return parts
+
+
 def catalog_scope_problems(
     statement: exp.Expression, catalog: str, dialect: str | None
 ) -> list[str]:
-    """Check multipart table names against the connector's catalog binding."""
+    """Check multipart table and function names against the connector's catalog binding."""
     is_sql_server = dialect == "tsql"
     # SQL Server can use a case-sensitive server collation for database names.
     bound_name = catalog if is_sql_server else catalog.lower()
@@ -391,13 +403,39 @@ def catalog_scope_problems(
                 f"{table.name}. This database's catalog is {catalog!r}; leave the catalog "
                 "out or use it."
             )
+    for dot in statement.find_all(exp.Dot):
+        if not isinstance(dot.expression, exp.Func):
+            continue
+        parts = _dot_chain(dot)
+        if is_sql_server and len(parts) >= 4:
+            problems.append(
+                "Not allowed: SQL Server function references must omit the server name."
+            )
+            continue
+        if len(parts) == 3:
+            cat_raw = parts[0].name
+            cat_name = cat_raw if is_sql_server else cat_raw.lower()
+            if cat_name and cat_name != bound_name:
+                schema_raw = parts[1].name
+                func_raw = _function_name(dot.expression)
+                problems.append(
+                    f"Not allowed: catalog {cat_raw!r} in "
+                    f"{cat_raw}.{schema_raw}.{func_raw}(). This database's "
+                    f"catalog is {catalog!r}; leave the catalog out or use it."
+                )
     return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
 
 
 def sql_server_catalog_scope_problems(
     statement: exp.Expression, connector: SQLDatabase
 ) -> list[str]:
-    """Require a verified SQL Server catalog and reject remote query sources."""
+    """Reject remote query sources and enforce the connector's catalog binding.
+
+    Only connectors that opt into ``requires_bound_catalog`` (such as
+    :class:`~auto_ontology.connectors.mssql.MSSQLDatabase`) fail closed when
+    no bound catalog is reported, so other ``tsql``-dialect connectors (such as
+    Fabric on its ``tsql`` fallback) are not blocked.
+    """
     pass_through = [
         f"Not allowed: SQL Server pass-through function {name.upper()}()."
         for func in statement.find_all(exp.Func)
@@ -408,7 +446,9 @@ def sql_server_catalog_scope_problems(
 
     catalog = bound_catalog(connector)
     if not catalog:
-        return ["Could not verify the SQL Server database binding."]
+        if getattr(connector, "requires_bound_catalog", False):
+            return ["Could not verify the SQL Server database binding."]
+        return []
     return catalog_scope_problems(statement, catalog, "tsql")
 
 

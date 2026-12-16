@@ -240,7 +240,12 @@ def test_run_sql_allows_the_bound_catalog_or_none(
 
 class _SQLServerConnector(SQLiteConnector):
     dialect = "tsql"
+    requires_bound_catalog = True
     bound_catalog = "Shop"
+
+
+class _FabricTsqlFallbackConnector(SQLiteConnector):
+    dialect = "tsql"
 
 
 @pytest.mark.parametrize("table", ["[sales].[orders]", "[Shop].[sales].[orders]"])
@@ -269,6 +274,56 @@ def test_check_query_requires_a_sql_server_database_binding(
     assert tool.check_query(ctx, connector, "SELECT 1").problems == [
         "Could not verify the SQL Server database binding."
     ]
+
+
+def test_check_query_allows_tsql_connector_without_mandatory_bound_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fabric falls back to dialect 'tsql' without exposing bound_catalog."""
+    connector = _FabricTsqlFallbackConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "orders")
+
+    assert (
+        tool.check_query(ctx, connector, "SELECT order_id FROM sales.orders").problems
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_fragment"),
+    [
+        ("SELECT otherdb.dbo.fn_x(1)", "Not allowed: catalog 'otherdb'"),
+        ("SELECT linked.Shop.dbo.fn_x(1)", "must omit the server name"),
+    ],
+)
+def test_check_query_rejects_cross_database_and_server_function_calls(
+    monkeypatch: pytest.MonkeyPatch, query: str, expected_fragment: str
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+
+    problems = tool.check_query(ctx, connector, query).problems
+    assert any(expected_fragment in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT dbo.fn_x(1)",
+        "SELECT Shop.dbo.fn_x(1)",
+    ],
+)
+def test_check_query_allows_local_and_bound_catalog_function_calls(
+    monkeypatch: pytest.MonkeyPatch, query: str
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+
+    assert tool.check_query(ctx, connector, query).problems == []
 
 
 @pytest.mark.parametrize(
