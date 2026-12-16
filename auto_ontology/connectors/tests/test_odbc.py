@@ -2051,21 +2051,138 @@ def test_a_driver_without_query_timeouts_is_timed_out_with_sqlcancel(
     assert attempts == [1]  # the attribute is tried once, then not again
 
 
-def test_a_quick_statement_is_not_cancelled_by_the_fallback_timer(
+class _ManualTimer:
+    """threading.Timer that fires only when the test says so."""
+
+    made: list["_ManualTimer"] = []
+
+    def __init__(self, interval: float, function: Any, args: Any = ()) -> None:
+        self.function, self.args = function, args
+        self.cancelled = self.joined = False
+        self.daemon = False
+        _ManualTimer.made.append(self)
+
+    def start(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def join(self) -> None:
+        self.joined = True
+
+    def fire(self) -> None:  # what the real timer does when its time comes
+        if not self.cancelled:
+            self.function(*self.args)
+
+
+def test_a_quick_statement_disarms_the_fallback_timer(
     fake: SimpleNamespace, monkeypatch: MonkeyPatch
 ) -> None:
+    import auto_ontology.connectors.odbc as odbc_module
+
     _without_query_timeout(monkeypatch)
+    _ManualTimer.made = []
+    monkeypatch.setattr(odbc_module.threading, "Timer", _ManualTimer)
     calls: list[str] = []
     monkeypatch.setattr(
         FakeCursor, "cancel", lambda self: calls.append("cancel"), raising=False
     )
     fake.conn.responses["SELECT 1"] = (["x"], [(1,)])
     db = ODBCDatabase(URL)
-    assert db.execute("SELECT 1", timeout_s=0.2).iloc[0, 0] == 1
+    assert db.execute("SELECT 1", timeout_s=5).iloc[0, 0] == 1
+    (timer,) = _ManualTimer.made
+    assert timer.cancelled and timer.joined
+    timer.fire()  # too late: disarmed, so nothing is cancelled
+    assert calls == []
+
+
+def test_the_cursor_is_closed_only_after_a_running_cancel_returns(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    import threading as _threading
     import time as _time
 
-    _time.sleep(0.4)  # past the limit: the timer was stopped, nothing cancelled
-    assert calls == []
+    _without_query_timeout(monkeypatch)
+    cancel_started, cancel_done = _threading.Event(), _threading.Event()
+    closed_after_cancel: list[bool] = []
+
+    def slow_cancel(self: FakeCursor) -> None:
+        cancel_started.set()
+        _time.sleep(0.3)  # SQLCancel still running in the timer thread
+        cancel_done.set()
+
+    def fails_once_cancel_starts(self: FakeCursor, sql: str, *p: Any) -> FakeCursor:
+        cancel_started.wait(5)
+        raise FakeError("HY008", "Operation canceled")
+
+    monkeypatch.setattr(FakeCursor, "cancel", slow_cancel, raising=False)
+    monkeypatch.setattr(FakeCursor, "execute", fails_once_cancel_starts)
+    monkeypatch.setattr(
+        FakeCursor,
+        "close",
+        lambda self: closed_after_cancel.append(cancel_done.is_set()),
+    )
+    db = ODBCDatabase(URL)
+    closed_after_cancel.clear()  # cursors closed while connecting
+    with pytest.raises(StatementTimeout):
+        db.execute("SELECT slow", timeout_s=0.05)
+    assert closed_after_cancel == [True]
+
+
+def test_a_timeout_refused_at_cursor_creation_falls_back_to_sqlcancel(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    import auto_ontology.connectors.odbc as odbc_module
+
+    _ManualTimer.made = []
+    monkeypatch.setattr(odbc_module.threading, "Timer", _ManualTimer)
+    real_cursor = FakeConnection.cursor
+
+    def cursor(self: FakeConnection) -> FakeCursor:
+        if self.timeout:  # the setter took it; creating the cursor refuses it
+            raise FakeError("IM001", "Driver does not support this function")
+        return real_cursor(self)
+
+    monkeypatch.setattr(FakeConnection, "cursor", cursor)
+    fake.conn.responses["SELECT 1"] = (["x"], [(1,)])
+    db = ODBCDatabase(URL)
+    assert db.execute("SELECT 1", timeout_s=5).iloc[0, 0] == 1
+    assert not db._query_timeout_attr and fake.conn.timeout == 0
+    assert len(_ManualTimer.made) == 1  # timed by SQLCancel instead
+
+
+@pytest.mark.parametrize("state", ["08S01", "HYT01"])
+def test_a_lost_connection_after_the_timer_fired_is_still_raised(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, state: str
+) -> None:
+    import threading as _threading
+
+    _without_query_timeout(monkeypatch)
+    cancelled = _threading.Event()
+
+    def link_lost(self: FakeCursor, sql: str, *p: Any) -> FakeCursor:
+        cancelled.wait(5)
+        raise FakeError(state, "communication link failure")
+
+    monkeypatch.setattr(FakeCursor, "execute", link_lost)
+    monkeypatch.setattr(
+        FakeCursor, "cancel", lambda self: cancelled.set(), raising=False
+    )
+    db = ODBCDatabase(URL)
+    with pytest.raises(FakeError, match="link failure"):
+        db.execute("SELECT slow", timeout_s=0.05)
+
+
+def test_stand_ins_tell_table_names_apart_by_case(fake: SimpleNamespace) -> None:
+    fake.conn.catalog["tables"] = [
+        ("Demo", None, "Tax", "TABLE", None),  # no schema
+        ("Demo", "Demo", "tax", "TABLE", None),  # a real schema, another table
+    ]
+    db = ODBCDatabase(URL)
+    assert sorted(db.get_tables().table_name) == ["Tax", "tax"]  # no clash
+    assert db.qualify("Demo", "Tax") == '"Demo"."Tax"'
+    assert db.qualify("Demo", "tax") == '"Demo"."Demo"."tax"'
 
 
 def test_view_text_that_takes_too_long_leaves_views_without_text(

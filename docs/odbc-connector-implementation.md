@@ -237,7 +237,8 @@ is an Oracle database link (`_with_catalog`, also used for the catalog-qualified
 
 The schema is written only where `SQL_SCHEMA_USAGE` allows it in DML (or reports nothing),
 and never for a table listed without one: the catalog's name shown in its place is a
-stand-in, tracked per table (`_is_standin`), since a catalog can hold both schema-less
+stand-in, tracked per table by its exact listed names (`_is_standin`), since a catalog can
+hold both schema-less
 tables and a real schema of the same name. If one table name appears both ways, the two
 would share one shown identity, so ingestion refuses the listing and names the table; the
 schema picker still lists it. A blank `SQL_IDENTIFIER_QUOTE_CHAR` means the
@@ -290,10 +291,13 @@ The recipe for building a pyodbc linked against iODBC is in `docs/connections.md
   `SQL_ATTR_QUERY_TIMEOUT`. It takes whole seconds, rounded up (`max(1, ceil(timeout_s))`),
   and the previous value is restored in a `finally`. A SQLSTATE in `_TIMEOUT_SQLSTATES`
   becomes `StatementTimeout`. This depends on the driver honouring the attribute. A driver
-  that refuses it is remembered (`_query_timeout_attr`) and its statements are cancelled
+  that refuses it, when it is set or when a cursor is created with it, is remembered
+  (`_query_timeout_attr`) and its statements are cancelled
   from a `threading.Timer` with `SQLCancel` (`_cancel`); whatever SQLSTATE the cancelled
   call reports (`HY008`, or `HY010` from the UDA PostgreSQL agent), it becomes
-  `StatementTimeout`. The cancel works only where the driver honours it: the UDA
+  `StatementTimeout`, unless it is a lost connection (class `08`, `HYT01`), which is raised
+  as such. The cursor is closed only after a running cancel returns (`timer.join()`).
+  The cancel works only where the driver honours it: the UDA
   PostgreSQL agent stops a statement while its rows are fetched (which bounds the view
   lookup) but not while it executes, so a long `pg_sleep` overruns and returns normally.
 - **Read-only is advisory.** `readonly=true` sets `SQL_ATTR_ACCESS_MODE`, which drivers may

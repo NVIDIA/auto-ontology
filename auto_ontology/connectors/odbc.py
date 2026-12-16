@@ -790,7 +790,7 @@ class ODBCDatabase(SQLDatabase):
         self._schema_in_names = not isinstance(schema_usage, int) or bool(
             schema_usage & _SQL_SU_DML_STATEMENTS
         )
-        # (shown schema, table), case folded, of tables listed with a NULL
+        # (shown schema, table), exactly as listed, of tables with a NULL
         # TABLE_SCHEM: their shown schema is the catalog's name, not a schema.
         self._standin_tables: set[tuple[str, str]] = set()
         # (when listed, rows) from the last SQLTables call; see _tables_listing.
@@ -1045,16 +1045,17 @@ class ODBCDatabase(SQLDatabase):
     def _is_standin(self, schema: str, table: str) -> bool:
         """Whether *schema* is the catalog's name shown for *table*, which has none.
 
-        Decided per table: a catalog can hold both tables without a schema and a
-        real schema of the same name.
+        Decided per table, and by the exact names listed: a catalog can hold both
+        tables without a schema and a real schema of the same name, and on an
+        engine that tells case apart ``Tax`` and ``tax`` are different tables. The
+        clash check in :meth:`_table_rows` uses the same identity.
         """
-        folded = schema.casefold()
-        if (folded, table.casefold()) in self._standin_tables:
+        if (schema, table) in self._standin_tables:
             return True
         return (
             not self._has_schemas
             and bool(self._catalog)
-            and folded == self._catalog.casefold()
+            and schema.casefold() == self._catalog.casefold()
         )
 
     # ------------------------------------------------------------------
@@ -1100,13 +1101,19 @@ class ODBCDatabase(SQLDatabase):
                         self.conn.timeout = max(1, math.ceil(timeout_s))
                         attr_set = True
                     except self._pyodbc.Error as exc:
-                        self._query_timeout_attr = False
-                        logger.debug(
-                            "ODBC driver refused SQL_ATTR_QUERY_TIMEOUT (%s); "
-                            "timing statements out with SQLCancel instead",
-                            _sqlstate(exc),
-                        )
-                cursor = self.conn.cursor()
+                        self._refuse_query_timeout(exc)
+                try:
+                    cursor = self.conn.cursor()
+                except self._pyodbc.Error as exc:
+                    # pyodbc applies the timeout to each new cursor, so a driver
+                    # may accept the connection attribute and refuse it only
+                    # here: undo it and fall back, as for a refused setter.
+                    if not attr_set or _sqlstate(exc) not in _UNSUPPORTED_SQLSTATES:
+                        raise
+                    self.conn.timeout = previous
+                    attr_set = False
+                    self._refuse_query_timeout(exc)
+                    cursor = self.conn.cursor()
                 if timeout_s is not None and not attr_set:
                     timer = threading.Timer(
                         timeout_s, self._cancel, args=(cursor, cancelled)
@@ -1122,17 +1129,27 @@ class ODBCDatabase(SQLDatabase):
                 return _frame(cursor.description, cursor.fetchall())
             except self._pyodbc.Error as exc:
                 self._end_failed_transaction()
-                # A cancelled statement fails with whatever the driver reports
-                # for it (HY008, or HY010 from the UDA agent), so the timer's
-                # own record decides, not only the SQLSTATE.
-                if timeout_s is not None and (
-                    cancelled.is_set() or _sqlstate(exc) in _TIMEOUT_SQLSTATES
+                state = _sqlstate(exc) or ""
+                # A lost connection is reported as one, even after the timer
+                # fired. Otherwise a cancelled statement fails with whatever the
+                # driver reports for it (HY008, or HY010 from the UDA agent), so
+                # the timer's own record decides, not only the SQLSTATE.
+                lost = state.startswith(_CONNECTION_SQLSTATE_CLASSES) or (
+                    state == "HYT01"
+                )
+                if (
+                    timeout_s is not None
+                    and not lost
+                    and (cancelled.is_set() or state in _TIMEOUT_SQLSTATES)
                 ):
                     raise StatementTimeout.since(timeout_s, started) from exc
                 raise
             finally:
                 if timer is not None:
                     timer.cancel()
+                    # A timer already inside SQLCancel must finish before the
+                    # cursor is closed under it.
+                    timer.join()
                 # Restored first: if close() raised, later statements on this
                 # shared connection would otherwise inherit the short limit.
                 try:
@@ -1141,6 +1158,15 @@ class ODBCDatabase(SQLDatabase):
                 finally:
                     if cursor is not None:
                         cursor.close()
+
+    def _refuse_query_timeout(self, exc: BaseException) -> None:
+        """Note that the driver refuses SQL_ATTR_QUERY_TIMEOUT; time out by cancel."""
+        self._query_timeout_attr = False
+        logger.debug(
+            "ODBC driver refused SQL_ATTR_QUERY_TIMEOUT (%s); timing statements "
+            "out with SQLCancel instead",
+            _sqlstate(exc),
+        )
 
     def _cancel(self, cursor: Any, cancelled: threading.Event) -> None:
         """The timer's end of a statement timeout: ``SQLCancel`` on *cursor*."""
@@ -1345,7 +1371,7 @@ class ODBCDatabase(SQLDatabase):
             physical = _text(schema) or None
             schema_name = physical or _text(catalog) or ""
             if physical is None and schema_name:
-                standins.add((schema_name.casefold(), str(_text(name)).casefold()))
+                standins.add((schema_name, str(_text(name))))
             keep = (
                 self._schema_ok(schema_name)
                 if allowlisted
