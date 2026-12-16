@@ -322,6 +322,21 @@ def test_a_column_attribute_goes_with_its_table(world) -> None:
     assert _exists(s.column_attribute, theirs)
 
 
+def test_reset_follows_effective_owner_for_stale_anchor(world) -> None:
+    """Resetting the retired anchor's database must not delete an
+    attribute whose live owner is in the surviving database."""
+    _, make = world
+    retired, surviving = make("retired"), make("surviving")
+    attr = retired.column_attribute("order-id")
+    _link(s.column__has_attribute, column_id=surviving.column, attribute_id=attr)
+
+    r.delete_semantic_layer(retired.name)
+    assert _exists(s.column_attribute, attr)
+
+    r.delete_semantic_layer(surviving.name)
+    assert not _exists(s.column_attribute, attr)
+
+
 # --------------------------------------------------------------------------
 # the scoped gap, preserved
 # --------------------------------------------------------------------------

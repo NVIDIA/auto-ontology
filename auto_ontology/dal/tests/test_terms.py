@@ -801,6 +801,61 @@ def test_attributes_use_plain_membership_not_all_or_nothing(world) -> None:
     assert t.count_column_attributes_by_term_id(term, [zone_id]) == 1
 
 
+def test_stale_anchor_reads_follow_the_live_owner(world) -> None:
+    """A blocked handoff leaves the anchor on the retired table, but
+    readers follow the live owner link, not the stale anchor."""
+    world.table("orders", columns=("id",))
+    world.table("secrets", columns=("id",))
+    term = world.term("Order", represents=("orders",))
+    attr = world.column_attribute("order-id", "Order", table="secrets", column=None)
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["orders.id"],
+        attribute_id=attr,
+    )
+    orders_zone = world.zone("Orders", table="orders")
+    secrets_zone = world.zone("Secrets", table="secrets")
+
+    rows = t.fetch_column_attributes_by_term_id(term, [orders_zone])
+    assert [r["id"] for r in rows] == [attr]
+    assert rows[0]["table_id"] == world.tables["orders"]
+    assert rows[0]["source_column"] == "id"
+    assert [z["id"] for z in rows[0]["zones"]] == [orders_zone]
+    assert t.count_column_attributes_by_term_id(term, [orders_zone]) == 1
+    assert t.fetch_column_attributes_by_term_id(term, [secrets_zone]) == []
+    assert t.count_column_attributes_by_term_id(term, [secrets_zone]) == 0
+    counts = {
+        r["term_id"]: r["count"] for r in t.fetch_column_attribute_counts([orders_zone])
+    }
+    assert counts[term] == 1
+    counts = {
+        r["term_id"]: r["count"]
+        for r in t.fetch_column_attribute_counts([secrets_zone])
+    }
+    assert term not in counts
+
+
+def test_settled_shared_attribute_visibility_unchanged(world) -> None:
+    """Effective placement must not widen a settled shared attribute
+    to every owner's zone."""
+    world.table("orders", columns=("id",))
+    world.table("secrets", columns=("id",))
+    term = world.term("Order", represents=("orders",))
+    attr = world.column_attribute("order-id", "Order", table="orders", column="id")
+    _link(
+        s.column__has_attribute,
+        column_id=world.columns["secrets.id"],
+        attribute_id=attr,
+    )
+    orders_zone = world.zone("Orders", table="orders")
+    secrets_zone = world.zone("Secrets", table="secrets")
+
+    assert [
+        r["id"] for r in t.fetch_column_attributes_by_term_id(term, [orders_zone])
+    ] == [attr]
+    assert t.fetch_column_attributes_by_term_id(term, [secrets_zone]) == []
+
+
 def test_attribute_counts_agree_with_the_list(world) -> None:
     world.table("orders", columns=("id", "total"))
     term = world.term("Order", represents=("orders",))

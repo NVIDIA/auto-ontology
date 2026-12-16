@@ -50,6 +50,10 @@ class ImportEmbedBuffer:
     # repair marker: their stored vectors are deleted before the fresh
     # rows are written, since the store appends.
     replaced_semantic_ids: set[str] = field(default_factory=set)
+    # Provenance, recorded where the marker is written: marked ids whose
+    # handoff this import itself caused, as opposed to backlog it merely
+    # retries. Provenance only; the marker chooses the protocol.
+    repair_caused_ids: set[str] = field(default_factory=set)
     own_repair_rows: list[dict[str, Any]] = field(default_factory=list)
     own_repair_semantic_ids: set[str] = field(default_factory=set)
     repair_rows: list[dict[str, Any]] = field(default_factory=list)
@@ -296,26 +300,14 @@ def _clear_embedding_repair_pending(attribute_ids: set[str]) -> None:
     if not attribute_ids:
         return
     # Local imports: dal.model_interchange imports this module for the buffer.
-    from sqlalchemy import exists, select, update
+    from sqlalchemy import update
 
     from auto_ontology.dal import schema as s
     from auto_ontology.dal import session
+    from auto_ontology.dal.attribute_placement import _anchor_settled
     from auto_ontology.dal.session import store
 
-    anchor_settled = exists(
-        select(1)
-        .select_from(
-            s.column__has_attribute.join(
-                s.catalog_column,
-                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
-            )
-        )
-        .where(
-            s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
-            s.catalog_column.c.name == s.column_attribute.c.source_column,
-            s.catalog_column.c.table_id == s.column_attribute.c.table_id,
-        )
-    )
+    anchor_settled = _anchor_settled()
     ids = sorted(attribute_ids)
     batch_size = max(1, session.IN_QUERY_BATCH)
     for start in range(0, len(ids), batch_size):

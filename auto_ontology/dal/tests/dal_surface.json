@@ -7,6 +7,7 @@
     "record_created": "(table: 'Table', analysis_id: 'str', created_by: 'str | None') -> 'None'",
     "record_edited": "(table: 'Table', analysis_id: 'str', modified_by: 'str | None') -> 'None'"
   },
+  "attribute_placement": {},
   "attributes": {
     "SemanticFkEvidence": "class(object)",
     "column_participates_in_semantic_fk": "(col_id: 'str') -> 'bool'",

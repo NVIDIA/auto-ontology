@@ -2690,6 +2690,51 @@ def test_pending_repair_changed_by_the_import_stays_in_its_own_bucket(
     )
 
 
+def test_scoped_deletion_handoff_is_own_repair_not_backlog(world: World) -> None:
+    """A handoff this import causes by removing the in-scope owner is
+    this import's own repair, apart from unrelated pending backlog."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    other_table, other_column = _other_database_column(world)
+    _link(s.table__term, table_id=other_table, term_id=world.term)
+    _link(
+        s.column__has_attribute,
+        column_id=other_column,
+        attribute_id=world.attribute,
+    )
+    backlog = _add(
+        s.column_attribute,
+        name=f"{world.prefix}-backlog",
+        description="already pending",
+        source_column="order_id",
+        term_name=f"{world.prefix}-Order",
+        table_id=other_table,
+        embedding_repair_pending=True,
+    )
+    _link(s.column__has_attribute, column_id=other_column, attribute_id=backlog)
+    _link(s.column_attribute__term, attribute_id=backlog, term_id=world.term)
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    document.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+    buffer = ImportEmbedBuffer()
+
+    summary = mi.apply_import_model(document, replace=True, embed_buffer=buffer)
+
+    assert world.attribute in buffer.own_repair_semantic_ids
+    assert world.attribute not in buffer.repair_semantic_ids
+    assert backlog in buffer.repair_semantic_ids
+    assert backlog not in buffer.own_repair_semantic_ids
+    assert summary["pending_embed"]["semantic_rows"] == len(buffer.semantic_rows) + len(
+        buffer.own_repair_rows
+    )
+    assert summary["pending_embed"]["repair_rows"] == len(buffer.repair_rows)
+
+
 def test_repeat_replace_requeues_a_successor_when_the_term_is_omitted(
     world: World,
 ) -> None:

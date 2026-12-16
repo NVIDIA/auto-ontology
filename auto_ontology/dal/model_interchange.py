@@ -39,6 +39,7 @@ from auto_ontology.catalog.constants import Props
 from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.store.queries import add_query
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.attribute_placement import _anchor_settled
 from auto_ontology.dal import session
 from auto_ontology.dal.column_attribute_reviews import (
     mark_column_reviews_of_attributes,
@@ -1495,7 +1496,7 @@ def apply_import_model(
             document, id_map, created, skipped, embed_buffer, column_meta
         )
         if replace:
-            _delete_scoped_semantics_not_in_payload(document, live_db_ids)
+            _delete_scoped_semantics_not_in_payload(document, live_db_ids, embed_buffer)
         _import_foreign_keys(document, id_map)
         _import_joins(document, id_map)
         _import_terms(
@@ -1537,7 +1538,9 @@ def apply_import_model(
             # by now -- created attributes, matched anchors, Term renames
             # -- so a pending anchor retry settles against the keys the
             # document actually leaves behind, never ahead of them.
-            _settle_anchors(preferred_columns, deferred_anchors, conflicts)
+            _settle_anchors(
+                preferred_columns, deferred_anchors, conflicts, embed_buffer
+            )
         # Created SqlAttributes embed the name each Term kept, which differs
         # from the document's when a rename was rejected.
         stored_names = {
@@ -1601,8 +1604,8 @@ def apply_import_model(
         summary["pending_embed"] = {
             "data_rows": len(embed_buffer.data_rows),
             "semantic_rows": len(embed_buffer.semantic_rows)
-            + len(embed_buffer.own_repair_rows)
-            + len(embed_buffer.repair_rows),
+            + len(embed_buffer.own_repair_rows),
+            "repair_rows": len(embed_buffer.repair_rows),
         }
     return summary
 
@@ -2237,9 +2240,50 @@ def _scoped_semantic_deletions(
     return deletions
 
 
+def _mark_repair_pending(
+    attribute_ids: list[str],
+    embed_buffer: ImportEmbedBuffer | None,
+    *,
+    caused: bool,
+) -> None:
+    """Set the repair marker on owned attributes, recording provenance.
+
+    The standalone marker writer (anchor moves and matched updates set
+    it atomically with their own write). ``caused`` says this import's own document or
+    deletion step created the handoff, as opposed to backlog it merely
+    retries; provenance is recorded here, at the write, never inferred
+    later from which bucket an id landed in. An attribute left with no
+    owner is not marked: there is no placement left to repair.
+    """
+    if not attribute_ids:
+        return
+    owned = exists(
+        select(1).where(
+            s.column__has_attribute.c.attribute_id == s.column_attribute.c.id
+        )
+    )
+    batch_size = max(1, session.IN_QUERY_BATCH)
+    for start in range(0, len(attribute_ids), batch_size):
+        marked = store().query_write(
+            update(s.column_attribute)
+            .where(
+                _id_in(
+                    s.column_attribute.c.id,
+                    attribute_ids[start : start + batch_size],
+                ),
+                owned,
+            )
+            .values(embedding_repair_pending=True)
+            .returning(s.column_attribute.c.id)
+        )
+        if caused and embed_buffer is not None:
+            embed_buffer.repair_caused_ids.update(row["id"] for row in marked)
+
+
 def _delete_scoped_semantics_not_in_payload(
     document: AutoOntologyModelDocument,
     live_db_ids: list[str],
+    embed_buffer: ImportEmbedBuffer | None = None,
 ) -> None:
     """Apply the same replacement plan that preflight checked, in one transaction.
 
@@ -2266,24 +2310,9 @@ def _delete_scoped_semantics_not_in_payload(
         store().query_write(table.delete().where(predicate))
     if not lost_in_scope_owner:
         return
-    owned = exists(
-        select(1).where(
-            s.column__has_attribute.c.attribute_id == s.column_attribute.c.id
-        )
-    )
-    batch_size = max(1, session.IN_QUERY_BATCH)
-    for start in range(0, len(lost_in_scope_owner), batch_size):
-        store().query_write(
-            update(s.column_attribute)
-            .where(
-                _id_in(
-                    s.column_attribute.c.id,
-                    lost_in_scope_owner[start : start + batch_size],
-                ),
-                owned,
-            )
-            .values(embedding_repair_pending=True)
-        )
+    # This import removed the links, so the handoff is its own repair,
+    # not backlog, even when the marker was already set.
+    _mark_repair_pending(lost_in_scope_owner, embed_buffer, caused=True)
     mark_column_reviews_of_attributes(lost_in_scope_owner)
 
 
@@ -2314,6 +2343,7 @@ def _settle_anchors(
     preferred_columns: dict[str, list[str]],
     deferred: dict[str, str],
     conflicts: list[dict[str, Any]] | None,
+    embed_buffer: ImportEmbedBuffer | None = None,
 ) -> None:
     """Move stale anchors onto a surviving owner, collision-aware.
 
@@ -2348,20 +2378,7 @@ def _settle_anchors(
             s.column__has_attribute.c.attribute_id == s.column_attribute.c.id
         )
     )
-    anchor_settled = exists(
-        select(1)
-        .select_from(
-            s.column__has_attribute.join(
-                s.catalog_column,
-                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
-            )
-        )
-        .where(
-            s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
-            s.catalog_column.c.name == s.column_attribute.c.source_column,
-            s.catalog_column.c.table_id == s.column_attribute.c.table_id,
-        )
-    )
+    anchor_settled = _anchor_settled()
     pending = [
         row["id"]
         for row in store().query_read(
@@ -2448,14 +2465,18 @@ def _settle_anchors(
                     )
                 )
                 moved.append(attribute_id)
+                if attribute_id in deferred and embed_buffer is not None:
+                    embed_buffer.repair_caused_ids.add(attribute_id)
             break
         else:
             if not stored[0]["embedding_repair_pending"]:
-                store().query_write(
-                    update(s.column_attribute)
-                    .where(s.column_attribute.c.id == attribute_id)
-                    .values(embedding_repair_pending=True)
+                _mark_repair_pending(
+                    [attribute_id],
+                    embed_buffer,
+                    caused=attribute_id in deferred,
                 )
+            elif attribute_id in deferred and embed_buffer is not None:
+                embed_buffer.repair_caused_ids.add(attribute_id)
             if attribute_id in deferred:
                 _conflict(
                     conflicts,
@@ -2817,6 +2838,8 @@ def _update_matched_attributes(
         changed.add(live_id)
         if embed_buffer is not None:
             embed_buffer.replaced_semantic_ids.add(live_id)
+            if mark_repair:
+                embed_buffer.repair_caused_ids.add(live_id)
     return changed
 
 
@@ -2833,8 +2856,8 @@ def _queue_pending_repairs(embed_buffer: ImportEmbedBuffer) -> None:
     import rebuilds its vectors from committed state, so backfill
     alone never keeps stale-but-present vectors or obsolete
     placements. The marker also chooses the publication protocol: a
-    marked id this import itself changed moves out of the replaced
-    set into the own-repair bucket, so it publishes write-before-prune
+    marked id this import itself changed or caused moves out of the
+    replaced set into the own-repair bucket, so it publishes write-before-prune
     like the backlog instead of delete-by-id, but apart from the
     backlog so neither group can sink the other. A marked id this
     import created stays with its created rows, which are already
@@ -2858,9 +2881,11 @@ def _queue_pending_repairs(embed_buffer: ImportEmbedBuffer) -> None:
         )
     }
     created = {row["metadata"].get("id") for row in embed_buffer.semantic_rows}
-    own = pending & embed_buffer.replaced_semantic_ids
+    own = pending & (
+        embed_buffer.replaced_semantic_ids | embed_buffer.repair_caused_ids
+    )
     embed_buffer.replaced_semantic_ids -= own
-    embed_buffer.own_repair_semantic_ids.update(own)
+    embed_buffer.own_repair_semantic_ids.update(own - created)
     embed_buffer.repair_semantic_ids.update(pending - own - created)
 
 

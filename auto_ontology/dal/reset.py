@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from sqlalchemy import delete, select, union
 
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.attribute_placement import _effective_table_in
 from auto_ontology.dal.column_attribute_reviews import (
     mark_column_reviews_of_deleted_sources,
 )
@@ -85,7 +86,8 @@ def _delete_scoped_semantic(database_name: str) -> int:
 
     * a **TermFamily** through its schema;
     * a **Term** through the tables that represent it;
-    * a **ColumnAttribute** through its ``table_id``;
+    * a **ColumnAttribute** through its effective table (the live owner
+      when its stored anchor is stale, see ``attribute_placement``);
     * a **SqlAttribute** and a **CustomAnalysis** through the tables their SQL
       references.
 
@@ -146,11 +148,12 @@ def _delete_scoped_semantic(database_name: str) -> int:
         )
     )
 
-    # ColumnAttribute: owned outright by exactly one table.
+    # ColumnAttribute: one effective table, following the live owner
+    # when the stored anchor is stale.
     deleted += len(
         store().query_write(
             delete(s.column_attribute)
-            .where(s.column_attribute.c.table_id.in_(tables))
+            .where(_effective_table_in(tables))
             .returning(s.column_attribute.c.id)
         )
     )
