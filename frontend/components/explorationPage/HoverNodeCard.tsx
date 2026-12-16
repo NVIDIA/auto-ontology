@@ -76,7 +76,7 @@ export const HoverNodeCard = ({ node, x, y }: HoverNodeCardProps) => {
 			// Read-only preview: pointer-events-none so it never intercepts hover/click
 			// on the graph beneath it. Actionable links only live in the click card.
 			style={{ left: x, top: y }}
-			className="pointer-events-none absolute z-30 flex w-[327px] max-w-[calc(100%-2rem)] flex-col gap-2 rounded-lg bg-surface-default p-2 shadow-menu"
+			className="pointer-events-none absolute z-30 flex w-[327px] max-w-[calc(100%-2rem)] flex-col gap-2 rounded-lg bg-surface-default dark:bg-surface-system p-2 shadow-menu"
 		>
 			<div className="flex flex-col">
 				<div className="flex items-center gap-0 text-body">

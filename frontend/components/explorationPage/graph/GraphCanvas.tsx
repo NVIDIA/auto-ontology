@@ -161,6 +161,20 @@ const getNodeIconImage = (kind: NodeType, color: string): HTMLImageElement | nul
 	return image;
 };
 
+// The AO typeface and normal weight, read once from the CSS tokens so the canvas follows them
+// (a computed-style read per caption per frame would be wasteful).
+let labelFontCache: string | null = null;
+const labelFont = (fontSize: number) => {
+	if (labelFontCache == null) {
+		if (typeof document === 'undefined') return `400 ${fontSize}px sans-serif`;
+		const styles = getComputedStyle(document.documentElement);
+		const family = styles.getPropertyValue('--font-sans').trim() || 'sans-serif';
+		const weight = styles.getPropertyValue('--font-weight-normal').trim() || '400';
+		labelFontCache = `${weight} @@px ${family}`;
+	}
+	return labelFontCache.replace('@@', String(fontSize));
+};
+
 const prefersDarkMode = () =>
 	typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
 
@@ -284,8 +298,9 @@ const getEdgeColors = (isDark: boolean) => {
 	};
 };
 
-// How close (screen px) the pointer must be to a line to hover or click it.
-const EDGE_HIT_RADIUS_PX = 6;
+// How close (screen px) the pointer must be to a line to hover or click it. The lines are 2px
+// wide and cross densely, so this is generous.
+const EDGE_HIT_RADIUS_PX = 14;
 
 // Width of the lines touching the selected node (or lying on a highlighted path).
 const SELECTED_EDGE_SIZE = 2.5;
@@ -480,7 +495,7 @@ const buildGraphologyGraph = (
 			x: 0,
 			y: 0,
 			size: getNodeSize(kind, node.relationshipCount),
-			label: node.layer === ExplorationLayer.Data ? node.name.toUpperCase() : node.name,
+			label: node.name,
 			color: nodeTypeColor[kind],
 			type: isSquareKind(kind) ? 'square' : 'circle',
 			kind,
@@ -788,7 +803,6 @@ export const GraphCanvas = ({
 		const drawNodeLabel: NodeLabelDrawingFunction<GraphNodeAttributes, GraphEdgeAttributes> = (
 			context,
 			data,
-			settings,
 		) => {
 			if (!data.label) return;
 
@@ -812,11 +826,11 @@ export const GraphCanvas = ({
 				);
 			}
 
-			const { labelFont: font, labelWeight: weight } = settings;
-			// Caption sits under the node, like the design: 12px, truncated with an
-			// ellipsis when it would be much wider than the node.
-			const fontSize = 12;
-			context.font = `${weight} ${fontSize}px ${font}`;
+			// Caption sits under the node, like the design: 14px in the AO typeface and weight
+			// (`--font-sans`, `--font-weight-normal`), truncated with an ellipsis when it
+			// would be much wider than the node. The detail line uses the same font.
+			const fontSize = 14;
+			context.font = labelFont(fontSize);
 			context.textAlign = 'center';
 			context.textBaseline = 'top';
 

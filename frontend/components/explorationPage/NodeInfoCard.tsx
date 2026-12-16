@@ -99,7 +99,7 @@ export const NodeInfoCard = ({
 }: NodeInfoCardProps) => {
 	const [collapsed, setCollapsed] = useState(false);
 	return (
-		<section className="absolute bottom-4 left-4 z-20 flex w-[720px] max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-lg bg-surface-default shadow-menu">
+		<section className="absolute bottom-4 left-4 z-20 flex w-[720px] max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-lg bg-surface-default dark:bg-surface-system shadow-menu">
 			<header className="flex items-center justify-between bg-surface-header py-1 pl-3 pr-2">
 				<p className="text-xs font-semibold text-body">Showing info on this {heading}</p>
 				<Button

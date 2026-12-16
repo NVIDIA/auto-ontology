@@ -2388,7 +2388,7 @@ export const ExplorationView = () => {
 			{hoveredEdgePosition != null && (
 				<div
 					style={{ left: hoveredEdgePosition.x, top: hoveredEdgePosition.y }}
-					className="pointer-events-none absolute z-30 rounded-lg border border-divider bg-surface-default px-2 py-1 text-xs whitespace-nowrap text-body shadow-menu"
+					className="pointer-events-none absolute z-30 rounded-lg border border-divider bg-surface-default dark:bg-surface-system px-2 py-1 text-xs whitespace-nowrap text-body shadow-menu"
 				>
 					View Connection
 				</div>
