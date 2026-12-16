@@ -334,10 +334,33 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
         # vectors, still searchable, instead of none. Deletes run after the
         # import committed, so a rolled-back import never loses a vector.
         embedded = embed_rows(buffer.semantic_rows, get_embed_params(), what="imported")
+        # A row whose embedding came back empty is dropped without failing
+        # the flush. The delete and the write still run for every replaced
+        # id, as before: a missing placement of an id the document declares
+        # is backfilled by the next replacing import, and a successor
+        # outside the document is rebuilt whole by its pending marker. But the
+        # marker clears only for an id whose every queued placement is
+        # among the rows about to be written -- clearing it for a partly
+        # embedded successor would lose the missing placement with no
+        # pending repair left to retry it.
+        records = to_vdb_records(embedded)
+        written_placements = {
+            _placement(record) for batch in records for record in batch
+        }
+        queued_placements: dict[str, set[tuple[str, str]]] = {}
+        for row in buffer.semantic_rows:
+            node_id = _placement(row)[0]
+            if node_id in buffer.replaced_semantic_ids:
+                queued_placements.setdefault(node_id, set()).add(_placement(row))
+        repaired = {
+            node_id
+            for node_id, placements in queued_placements.items()
+            if placements <= written_placements
+        }
         for live_id in sorted(buffer.replaced_semantic_ids):
             semantic_vdb.delete_by_id(live_id)
         write_embedded_rows(semantic_vdb, embedded)
-        _clear_embedding_repair_pending(buffer.replaced_semantic_ids)
+        _clear_embedding_repair_pending(repaired)
         result["semantic_rows"] = len(embedded)
 
     # After this import's own rows, and on their own: a repair of rows an

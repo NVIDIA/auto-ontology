@@ -936,7 +936,8 @@ def test_flush_embeds_then_replaces_vectors(monkeypatch: pytest.MonkeyPatch) -> 
         lambda ids: calls.append(("clear-repair", set(ids))),
     )
     buffer = embed.ImportEmbedBuffer(
-        semantic_rows=[{"metadata": {"id": "t1"}}], replaced_semantic_ids={"t1"}
+        semantic_rows=[{"text": "t1", "metadata": {"id": "t1", "embedding": [0.1]}}],
+        replaced_semantic_ids={"t1"},
     )
 
     embed.flush_import_embeddings(buffer)
@@ -947,6 +948,75 @@ def test_flush_embeds_then_replaces_vectors(monkeypatch: pytest.MonkeyPatch) -> 
         ("write", 1),
         ("clear-repair", {"t1"}),
     ]
+
+
+def test_flush_keeps_repair_state_for_rows_that_did_not_embed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty embedding drops its row without failing the flush. Every
+    replaced id is still deleted and its embedded rows written -- a missing
+    placement heals by backfill or by the pending marker's full rebuild --
+    but the repair marker clears only for an id whose every queued
+    placement came back embedded, so a partly embedded successor stays
+    pending for a repeat import to retry."""
+    from auto_ontology.server.model_interchange import embed
+
+    calls: list[tuple[str, object]] = []
+
+    class FakeVDB:
+        def delete_by_id(self, node_id: str) -> int:
+            calls.append(("delete", node_id))
+            return 1
+
+    def partial_embed(rows: list, params: object, what: str) -> list:
+        embedded = [
+            row
+            for row in rows
+            if (row["metadata"]["id"], row["metadata"]["database_name"])
+            in {("done", "a"), ("partial", "a")}
+        ]
+        for row in embedded:
+            row["metadata"]["embedding"] = [0.1]
+        return embedded
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(embed, "get_semantic_vdb", FakeVDB)
+    monkeypatch.setattr(embed, "embed_rows", partial_embed)
+    monkeypatch.setattr(
+        embed,
+        "write_embedded_rows",
+        lambda vdb, rows: calls.append(
+            ("write", [row["metadata"]["id"] for row in rows])
+        ),
+    )
+    monkeypatch.setattr(
+        embed,
+        "_clear_embedding_repair_pending",
+        lambda ids: calls.append(("clear-repair", set(ids))),
+    )
+    buffer = embed.ImportEmbedBuffer(
+        semantic_rows=[
+            _row("done", "a"),
+            _row("partial", "a"),
+            _row("partial", "b"),
+            _row("dropped", "a"),
+        ],
+        replaced_semantic_ids={"done", "partial", "dropped"},
+    )
+
+    result = embed.flush_import_embeddings(buffer)
+
+    assert calls == [
+        ("delete", "done"),
+        ("delete", "dropped"),
+        ("delete", "partial"),
+        ("write", ["done", "partial"]),
+        ("clear-repair", {"done"}),
+    ]
+    assert result["semantic_rows"] == 2
 
 
 def test_a_failed_embed_keeps_the_old_vectors(monkeypatch: pytest.MonkeyPatch) -> None:

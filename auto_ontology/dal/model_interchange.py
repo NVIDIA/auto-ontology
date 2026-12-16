@@ -2133,9 +2133,14 @@ def _delete_scoped_semantics_not_in_payload(
     successors and marks them again, so a skipped or interrupted embedding
     flush, or an anchor transfer a merge-key collision blocked last time,
     is repaired by re-running the same document instead of being lost with
-    the already-removed links. An outside-only attribute with no pending
-    marker never had an owner in this scope and is left alone. The marker
-    clears only after a semantic embedding flush writes replacement rows.
+    the already-removed links. The marker is the bound on that rediscovery,
+    not a Term the document declares: the repeat document may omit the
+    shared Term itself, and the marker is only ever set here, on an
+    attribute an import has just taken an in-scope owner from, so a pending
+    attribute is owed this repair whichever scoped import retries it. An
+    outside-only attribute with no pending marker never had an owner in
+    this scope and is left alone. The marker clears only after a semantic
+    embedding flush writes replacement rows.
     """
     lost_in_scope_owner: list[str] = []
     for table, predicate in _scoped_semantic_deletions(document, live_db_ids):
@@ -2153,8 +2158,6 @@ def _delete_scoped_semantics_not_in_payload(
         for term in document.semantic_layer.terms
         for attr in term.columns_attributes
     ] + [fk.column_attribute_id for fk in document.semantic_layer.semantic_fks]
-    term_ids = [term.id for term in document.semantic_layer.terms]
-    term_names = [term.name for term in document.semantic_layer.terms if term.name]
 
     def owner_in_scope(in_scope: bool) -> Any:
         return exists(
@@ -2185,27 +2188,7 @@ def _delete_scoped_semantics_not_in_payload(
         [
             row["id"]
             for row in store().query_read(
-                select(s.column_attribute.c.id)
-                .select_from(
-                    s.column_attribute.join(
-                        s.column_attribute__term,
-                        s.column_attribute__term.c.attribute_id
-                        == s.column_attribute.c.id,
-                    ).join(
-                        s.term,
-                        s.term.c.id == s.column_attribute__term.c.term_id,
-                    )
-                )
-                .where(
-                    # Live id or imported_id, as omitted() matches: export
-                    # emits live ids even on rows an earlier import created
-                    # under a foreign id.
-                    s.term.c.id.in_(term_ids)
-                    | s.term.c.imported_id.in_(term_ids)
-                    | (
-                        s.term.c.name.in_(term_names or [""])
-                        & (s.term.c.source == SEMANTIC_SOURCE)
-                    ),
+                select(s.column_attribute.c.id).where(
                     s.column_attribute.c.id.notin_(keep or [""]),
                     s.column_attribute.c.imported_id.is_(None)
                     | s.column_attribute.c.imported_id.notin_(keep or [""]),
@@ -2213,10 +2196,9 @@ def _delete_scoped_semantics_not_in_payload(
                     owner_in_scope(False),
                     ~owner_in_scope(True),
                 )
-                .distinct()
             )
         ]
-        if term_ids and live_db_ids
+        if live_db_ids
         else []
     )
     repair_ids = sorted(set(lost_in_scope_owner) | set(successors))

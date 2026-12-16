@@ -2354,6 +2354,62 @@ def test_repeat_replace_requeues_a_successors_vectors(world: World) -> None:
     } == {f"{world.prefix}-other"}
 
 
+def test_repeat_replace_requeues_a_successor_when_the_term_is_omitted(
+    world: World,
+) -> None:
+    """The repeat document may omit the shared Term itself, not just the
+    attribute: the pending marker, not a declared Term, is what rediscovers
+    the successor. An outside-only attribute with no marker stays untouched,
+    so the marker remains the bound."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    other_table, other_column = _other_database_column(world)
+    _link(s.table__term, table_id=other_table, term_id=world.term)
+    _link(
+        s.column__has_attribute,
+        column_id=other_column,
+        attribute_id=world.attribute,
+    )
+    outside = _add(
+        s.column_attribute,
+        name=f"{world.prefix}-returned-order",
+        description="the returned order",
+        source_column="order_id",
+        term_name=f"{world.prefix}-Order",
+        table_id=other_table,
+    )
+    _link(s.column__has_attribute, column_id=other_column, attribute_id=outside)
+    _link(s.column_attribute__term, attribute_id=outside, term_id=world.term)
+    document = _document(world)
+    declarations = document.semantic_layer.terms[0].columns_attributes
+    declarations[:] = [d for d in declarations if d.id != world.attribute]
+    document.semantic_layer.semantic_fks[:] = [
+        fk
+        for fk in document.semantic_layer.semantic_fks
+        if fk.column_attribute_id != world.attribute
+    ]
+
+    mi.apply_import_model(document, replace=True)
+    pending = store().query_read(
+        select(s.column_attribute.c.embedding_repair_pending).where(
+            s.column_attribute.c.id == world.attribute
+        )
+    )
+    assert pending == [{"embedding_repair_pending": True}]
+
+    document.semantic_layer.terms[:] = []
+    document.semantic_layer.semantic_fks[:] = []
+    buffer = ImportEmbedBuffer()
+    mi.apply_import_model(document, replace=True, embed_buffer=buffer)
+
+    assert world.attribute in buffer.replaced_semantic_ids
+    assert {
+        r["metadata"]["database_name"] for r in _queued(buffer, world.attribute)
+    } == {f"{world.prefix}-other"}
+    assert outside not in buffer.replaced_semantic_ids
+    assert _queued(buffer, outside) == []
+
+
 def test_a_shared_terms_vector_is_rebuilt_in_every_database(world: World) -> None:
     """The flush deletes a replaced Term's vectors by id, which removes the
     copy in every database it represents, so each copy must be rebuilt."""
