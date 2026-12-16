@@ -65,12 +65,14 @@ export const ExplorationMiniMap = ({
 	});
 	return (
 		<div className="group relative min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default">
-			<div className="flex h-9 items-center justify-between gap-2 border-b border-divider py-0.5 pr-[7px] pl-3">
-				<h2 className="text-sm font-semibold text-secondary">View in Exploration</h2>
+			<div className="flex h-9 items-center justify-between gap-2 border-b border-divider py-0.5 pr-[7px] pl-3 transition-colors group-hover:bg-action-light-hover dark:group-hover:bg-action-selected">
+				<h2 className="text-sm font-semibold text-secondary transition-colors group-hover:text-action-fill dark:group-hover:text-action-fill-hover">
+					View in Exploration
+				</h2>
 				<Link
 					href={href}
 					aria-label={`View ${termName} in Exploration`}
-					className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-lg border border-transparent text-secondary transition-colors after:absolute after:inset-0 group-hover:bg-action-light-hover group-hover:text-action-fill dark:group-hover:bg-action-selected dark:group-hover:text-action-fill-hover"
+					className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-lg border border-transparent text-secondary transition-colors after:absolute after:inset-0 group-hover:text-action-fill dark:group-hover:text-action-fill-hover"
 				>
 					<Icon name={IconName.GoToLink} className="h-6 w-6" aria-hidden />
 				</Link>
