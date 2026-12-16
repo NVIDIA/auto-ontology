@@ -476,14 +476,17 @@ def validate_connection_string(connection_string: str) -> None:
 
 
 def _flag(reserved: Mapping[str, str], name: str, *, default: bool) -> bool:
-    """A true/false setting; its default when absent, ValueError when misspelled.
+    """A true/false setting; its default when absent, ValueError when empty or misspelled.
 
     ``autocommit=flase`` must not quietly turn autocommit on, so a value that is
     not one of the recognised spellings is refused rather than read as false.
     """
-    raw = reserved.get(name, "").strip()
-    if not raw:
+    if name not in reserved:
         return default
+    raw = reserved[name].strip()
+    if not raw:
+        # Given but empty (``autocommit=``): not the same as leaving it out.
+        raise ValueError(f"ODBC {name} must be true or false, not empty")
     word = raw.lower()
     if word in _TRUE_WORDS:
         return True
@@ -741,6 +744,13 @@ class ODBCDatabase(SQLDatabase):
         # an unscoped SQLTables returns only the bound catalog's objects and
         # would silently hide the rest of a multi-catalog engine.
         self._bound_catalog = str(self._getinfo(_SQL_DATABASE_NAME) or "")
+        # The driver's catalogs, read once here (_listed_spelling and
+        # _default_catalog use them). Names that differ only by case mean the
+        # engine tells them apart, so catalogs are then compared exactly.
+        self._listed_catalogs = list(dict.fromkeys(self._catalog_names()))
+        self._catalog_case_sensitive = len(
+            {name.casefold() for name in self._listed_catalogs}
+        ) < len(self._listed_catalogs)
         self._catalog = (
             self._listed_spelling(settings["catalog"])
             if settings["catalog"]
@@ -750,7 +760,7 @@ class ODBCDatabase(SQLDatabase):
         self._catalog_in_names = bool(
             self._catalog and isinstance(usage, int) and usage & _SQL_CU_DML_STATEMENTS
         )
-        if self._catalog and self._catalog.casefold() != self._bound_catalog.casefold():
+        if self._catalog and not self._same_catalog(self._catalog, self._bound_catalog):
             switched = self._switch_catalog()
             if settings["catalog"] and not switched and not self._catalog_in_names:
                 # Bare names would resolve in the bound catalog: metadata from
@@ -857,7 +867,7 @@ class ODBCDatabase(SQLDatabase):
         (ValueError) rather than guessed. Unlisted names are kept as typed;
         :meth:`get_schemas` reports a catalog that does not exist.
         """
-        listed = list(dict.fromkeys(self._catalog_names()))
+        listed = self._listed_catalogs
         if catalog in listed:
             return catalog
         matches = [name for name in listed if name.casefold() == catalog.casefold()]
@@ -892,10 +902,10 @@ class ODBCDatabase(SQLDatabase):
         Raises ValueError.
         """
         bound = self._bound_catalog
-        listed = list(dict.fromkeys(self._catalog_names()))
+        listed = self._listed_catalogs
         if not listed:
             return bound
-        if bound and bound.casefold() in {n.casefold() for n in listed}:
+        if bound and any(self._same_catalog(bound, name) for name in listed):
             return bound
         if len(listed) == 1:
             logger.debug(
@@ -1118,12 +1128,23 @@ class ODBCDatabase(SQLDatabase):
                 "ODBC rollback after a failed statement failed (%s)", _sqlstate(exc)
             )
 
+    def _same_catalog(self, a: str, b: str) -> bool:
+        """Whether two catalog names are one catalog on this engine.
+
+        Case is ignored, as drivers may report a name in a different case than
+        they list it, unless the driver lists catalogs that differ only by case:
+        that engine tells them apart, so the names must match exactly.
+        """
+        if self._catalog_case_sensitive:
+            return a == b
+        return a.casefold() == b.casefold()
+
     def _in_scope(self, catalog: Any) -> bool:
         """Keep rows of the covered catalog, plus rows of drivers with no catalogs."""
         return (
             not catalog
             or not self._catalog
-            or str(catalog).casefold() == self._catalog.casefold()
+            or self._same_catalog(str(catalog), self._catalog)
         )
 
     def _pattern(self, value: str) -> str:
@@ -1262,6 +1283,11 @@ class ODBCDatabase(SQLDatabase):
         """
         rows = []
         standins: set[tuple[str, str]] = set()
+        # Shown (schema, table) of tables with and without a real schema: a
+        # table listed with none and one in a schema named like its catalog
+        # would otherwise share one identity.
+        shown_real: set[tuple[str, str]] = set()
+        shown_standin: set[tuple[str, str]] = set()
         for row in self._tables_listing(refresh=refresh):
             catalog, schema, name, raw_type = row[0], row[1], row[2], row[3]
             if not self._in_scope(catalog):
@@ -1283,6 +1309,19 @@ class ODBCDatabase(SQLDatabase):
             )
             if keep:
                 rows.append((schema_name, _text(name), raw_type, physical))
+                shown = shown_standin if physical is None else shown_real
+                shown.add((schema_name, str(_text(name))))
+        # Only what is ingested: the schema picker (allowlisted=False) lists
+        # schema names and must still work, so the clash can be left out.
+        clash = sorted(shown_real & shown_standin) if allowlisted else []
+        if clash:
+            schema_name, table = clash[0]
+            raise ValueError(
+                f"ODBC catalog {schema_name!r} lists {table!r} both without a schema "
+                f"and in a schema named {schema_name!r}; the two cannot be told "
+                "apart. Rename one of them, or leave the schema out with the schema "
+                "allowlist, which skips both"
+            )
         # Replaced, not added to: a table no longer listed leaves no trace.
         self._standin_tables = standins
         return sorted(rows, key=lambda r: (r[0], r[1]))

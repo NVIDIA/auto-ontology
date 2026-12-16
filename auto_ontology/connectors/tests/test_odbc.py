@@ -1925,3 +1925,81 @@ def test_a_catalog_matching_several_by_case_only_is_refused(
     with pytest.raises(ValueError, match="differ only by case"):
         ODBCDatabase(f"{URL}&catalog=demo")
     assert fake.conn.closed
+
+
+# ----------------------------------------------------------------------
+# Case-sensitive catalog names, empty true/false values, stand-in clashes
+# ----------------------------------------------------------------------
+
+
+def test_a_case_only_different_catalog_is_switched_to(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    fake.conn.catalogs = ["Demo", "demo"]  # bound to "Demo" (info[16])
+    db = ODBCDatabase(f"{URL}&catalog=demo")
+    assert db._catalog == "demo"
+    assert fake.conn.attrs == [(109, "demo")]  # SQL_ATTR_CURRENT_CATALOG
+
+
+def test_a_case_only_different_catalog_sql_cannot_address_is_refused(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    fake.conn.catalogs = ["Demo", "demo"]
+    fake.conn.info[92] = 0  # SQL_CATALOG_USAGE: no catalog names in DML
+
+    def refuse(self: FakeConnection, attr: int, value: str) -> None:
+        raise FakeError("HYC00", "optional feature not implemented")
+
+    monkeypatch.setattr(FakeConnection, "set_attr", refuse)
+    with pytest.raises(ValueError, match="cannot work in catalog 'demo'"):
+        ODBCDatabase(f"{URL}&catalog=demo")
+
+
+def test_case_sensitive_catalogs_keep_their_rows_and_keys_apart(
+    fake: SimpleNamespace,
+) -> None:
+    fake.conn.catalogs = ["Demo", "demo"]
+    fake.conn.catalog["tables"] = [
+        ("demo", "s", "Orders", "TABLE", None),
+        ("demo", "s", "Customers", "TABLE", None),
+        ("Demo", "s", "Customers", "TABLE", None),
+    ]
+    # Orders in demo references Customers in Demo: another catalog's table.
+    fake.conn.catalog["foreignKeys"] = [
+        ("Demo", "s", "Customers", "Id", "demo", "s", "Orders", "CustomerId", 1)
+    ]
+    db = ODBCDatabase(f"{URL}&catalog=demo")
+    assert sorted(db.get_tables().table_name) == ["Customers", "Orders"]
+    assert db.get_fks().empty
+
+
+def test_without_case_only_differences_case_is_still_ignored(
+    fake: SimpleNamespace,
+) -> None:
+    fake.conn.catalog["tables"] = [("DEMO", "demo", "Orders", "TABLE", None)]
+    db = ODBCDatabase(URL)  # bound and listed as "Demo"; rows say "DEMO"
+    assert list(db.get_tables().table_name) == ["Orders"]
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+@pytest.mark.parametrize("name", ["autocommit", "readonly"])
+def test_an_empty_true_false_setting_is_refused(name: str, value: str) -> None:
+    with pytest.raises(
+        ValueError, match=f"ODBC {name} must be true or false, not empty"
+    ):
+        _parse_connection_string(f"{URL}&{name}={value}")
+
+
+def test_a_table_listed_with_and_without_a_like_named_schema_is_refused(
+    fake: SimpleNamespace,
+) -> None:
+    fake.conn.catalog["tables"] = [
+        ("Demo", None, "Tax", "TABLE", None),
+        ("Demo", "Demo", "Tax", "TABLE", None),
+    ]
+    db = ODBCDatabase(URL)
+    with pytest.raises(ValueError, match="cannot be told apart"):
+        db.get_tables()
+    assert db.get_schemas() == ["Demo"]  # the schema picker still works
+    # The allowlist resolves it by skipping both: they share the shown schema.
+    assert list(ODBCDatabase(URL, schemas=["Other"]).get_tables().table_name) == []

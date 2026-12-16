@@ -273,7 +273,7 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 | `dialect` | A sqlglot dialect name, overriding the one inferred from the engine. An unknown name (e.g. `postgresql` for `postgres`) is refused when the connection is saved. |
 | `metadata_database` | The connection's name for routing. The UI sets it from "Connection Name". |
 | `login_timeout` | Whole seconds; default 30, 0 for no limit. |
-| `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. Both take `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off`; any other value is refused, so a typo cannot flip the setting. With `autocommit=false`, a failed statement is rolled back, so it cannot leave the shared connection in an aborted transaction. |
+| `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. Both take `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off`; any other value, empty included, is refused, so a typo cannot flip the setting. With `autocommit=false`, a failed statement is rolled back, so it cannot leave the shared connection in an aborted transaction. |
 | `decimal_mode` | How DECIMAL and NUMERIC values are read: `text` (default), `binary` or `locale`. See "Decimals are read as text". |
 | anything else | Passed to the driver verbatim as an ODBC attribute (`Server`, `Port`, `Database`, ...). With a DSN or File DSN, only attributes the deployment allows; see "Approving drivers and File DSNs". |
 

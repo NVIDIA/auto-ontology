@@ -204,6 +204,9 @@ qualifiers), add one connection per catalog.
   unscoped `SQLTables` returns only the bound catalog and would hide the rest of a
   multi-catalog engine without saying so.
 - `_in_scope` keeps rows of the covered catalog, plus rows from drivers that have none.
+  Catalog names are compared ignoring case (`_same_catalog`), unless the driver lists
+  catalogs that differ only by case: that engine tells them apart, so names, the scope
+  check and the decision to switch catalogs all compare exactly.
 - `_switch_catalog` sets `SQL_ATTR_CURRENT_CATALOG` (attribute 109) when `catalog=` differs
   from the driver's default. Virtuoso's `SQLForeignKeys` resolves relative to the
   session's current catalog and returns nothing for another one, even when asked for it by
@@ -230,7 +233,9 @@ is an Oracle database link (`_with_catalog`, also used for the catalog-qualified
 The schema is written only where `SQL_SCHEMA_USAGE` allows it in DML (or reports nothing),
 and never for a table listed without one: the catalog's name shown in its place is a
 stand-in, tracked per table (`_is_standin`), since a catalog can hold both schema-less
-tables and a real schema of the same name. A blank `SQL_IDENTIFIER_QUOTE_CHAR` means the
+tables and a real schema of the same name. If one table name appears both ways, the two
+would share one shown identity, so ingestion refuses the listing and names the table; the
+schema picker still lists it. A blank `SQL_IDENTIFIER_QUOTE_CHAR` means the
 driver has no quoted identifiers: names go bare, and one that needs quoting is refused
 (`_quote_name`); a failed lookup still falls back to `"`.
 
