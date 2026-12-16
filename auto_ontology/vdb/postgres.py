@@ -44,6 +44,36 @@ _CONTENT_COLUMN = "content"
 #: record maps to the same row on every run.
 _ROW_ID_NAMESPACE = uuid.UUID("6f1d3c52-8e0a-4b7e-9a51-2c4f0d7b9e13")
 
+#: Width of the embedding column, which must equal the embedding model's output
+#: size. 2048 is what the default NVIDIA embedding models emit.
+_DEFAULT_EMBED_DIMENSIONS = 2048
+
+#: The widest column the HNSW index can hold: pgvector caps HNSW over halfvec
+#: at 4000 dimensions (see ``_create_vector_index``).
+_MAX_EMBED_DIMENSIONS = 4000
+
+
+def _embed_dimensions() -> int:
+    """The ``EMBED_DIMENSIONS`` env var as an int, or the default.
+
+    Set it when ``EMBED_MODEL`` emits another size (bge-m3 emits 1024). A
+    mismatch fails every insert with a pgvector dimension error, and a column
+    wider than the HNSW index can hold would make every search a sequential
+    scan, so a bad value raises here instead of later.
+    """
+    raw = os.environ.get("EMBED_DIMENSIONS", "").strip()
+    if not raw:
+        return _DEFAULT_EMBED_DIMENSIONS
+    if not (raw.isascii() and raw.isdigit()) or not (
+        1 <= int(raw) <= _MAX_EMBED_DIMENSIONS
+    ):
+        raise ValueError(
+            f"EMBED_DIMENSIONS must be a whole number from 1 to "
+            f"{_MAX_EMBED_DIMENSIONS} (the widest an HNSW index over halfvec "
+            f"holds), got {raw!r}"
+        )
+    return int(raw)
+
 
 def _row_id(metadata: dict[str, Any]) -> str | None:
     """The row id for a record, or ``None`` to let the store pick one.
@@ -565,7 +595,9 @@ class PostgresVDB:
         # held across it rebuilds on the new one rather than reopening a pool
         # nothing would dispose.
         self._store_engine: Optional[PGEngine] = None
-        self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
+        self.vector_size: Optional[int] = (
+            kwargs["vector_size"] if "vector_size" in kwargs else _embed_dimensions()
+        )
 
     # ------------------------------------------------------------------
     # Engine / store lifecycle
@@ -597,6 +629,45 @@ class PostgresVDB:
             with _engine_cond:
                 _known_tables.add(key)
         return exists
+
+    def _table_width(self) -> Optional[int]:
+        """The width of the existing table's embedding column, if it has one.
+
+        For ``vector`` and ``halfvec`` columns the type modifier is the width.
+        """
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT a.atttypmod
+                    FROM pg_attribute a
+                    JOIN pg_class c ON c.oid = a.attrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = %s AND c.relname = %s
+                      AND a.attname = 'embedding' AND NOT a.attisdropped
+                    """,
+                    (self.schema_name, self.collection_name),
+                )
+                row = cur.fetchone()
+        return row[0] if row and row[0] > 0 else None
+
+    def _check_table_width(self) -> None:
+        """Refuse a table whose embedding width differs from ``vector_size``.
+
+        The table keeps the width it was created with. Without this check a
+        changed ``EMBED_DIMENSIONS`` fails every later write with a pgvector
+        dimension error that names neither the setting nor the table.
+        """
+        if self.vector_size is None:
+            return
+        width = self._table_width()
+        if width is not None and width != self.vector_size:
+            raise ValueError(
+                f"{self.schema_name}.{self.collection_name} holds {width}-wide "
+                f"embeddings, but EMBED_DIMENSIONS is {self.vector_size}. Set "
+                f"EMBED_DIMENSIONS to {width}, or drop the table and ingest again "
+                "with the new embedding model."
+            )
 
     def _ensure_schema(self) -> None:
         """Create the target schema if it doesn't exist.
@@ -635,6 +706,9 @@ class PostgresVDB:
                     _known_tables.add(
                         (self.connection_string, self.schema_name, self.collection_name)
                     )
+        # After creation too: another process may have created the table first
+        # with a different EMBED_DIMENSIONS.
+        self._check_table_width()
         self._store = PGVectorStore.create_sync(
             engine=engine,
             embedding_service=self.embeddings,

@@ -121,6 +121,8 @@ def vdb() -> Iterator["PostgresVDB"]:
         connection_string=connection_string,
         collection_name=name,
         schema_name="vdb",
+        # Pinned so the table matches _DIMENSIONS, whatever EMBED_DIMENSIONS says.
+        vector_size=_DIMENSIONS,
     )
     try:
         yield store
