@@ -173,6 +173,7 @@ _SQL_NO_NULLS = 0
 _SQL_NULLABLE = 1
 
 # SQLGetInfo keys, by number, for values pyodbc has no named constant for.
+_SQL_SEARCH_PATTERN_ESCAPE = 14
 _SQL_DATABASE_NAME = 16
 _SQL_DBMS_NAME = 17
 _SQL_DBMS_VER = 18
@@ -702,6 +703,9 @@ class ODBCDatabase(SQLDatabase):
         )
         self._catalog_separator = str(self._getinfo(_SQL_CATALOG_NAME_SEPARATOR) or ".")
         self._catalog_at_end = self._getinfo(_SQL_CATALOG_LOCATION) == _SQL_CL_END
+        # Escapes '_' and '%' in pattern arguments to catalog functions; empty
+        # when the driver has none (see _pattern).
+        self._search_escape = str(self._getinfo(_SQL_SEARCH_PATTERN_ESCAPE) or "")
         self._dialect = settings["dialect"] or _dialect_for(self._dbms_name)
         if not settings["dialect"] and (
             self._dialect == _DEFAULT_DIALECT
@@ -1015,7 +1019,33 @@ class ODBCDatabase(SQLDatabase):
             or str(catalog).casefold() == self._catalog.casefold()
         )
 
+    def _pattern(self, value: str) -> str:
+        """*value* as a search-pattern argument that matches only itself.
+
+        ``_`` and ``%`` are wildcards in pattern arguments (``SQLTables``'
+        catalog, schema and table; ``SQLColumns``' schema, table and column), so
+        a catalog named ``stores_demo`` would also match ``storesXdemo``. They are
+        escaped with ``SQL_SEARCH_PATTERN_ESCAPE``, the escape itself first. A
+        driver without one gets the value as is; rows are filtered by name
+        afterwards (``_in_scope``), so nothing outside the catalog is kept.
+        Never used for ordinary arguments (``SQLColumns``' catalog,
+        ``SQLPrimaryKeys``, ``SQLForeignKeys``), which take a name literally.
+        """
+        escape = self._search_escape
+        if not escape:
+            return value
+        return (
+            value.replace(escape, escape + escape)
+            .replace("_", escape + "_")
+            .replace("%", escape + "%")
+        )
+
     def _catalog_args(self) -> dict[str, Any]:
+        """The covered catalog as an ordinary (literal) argument.
+
+        For ``SQLColumns`` and ``SQLPrimaryKeys``, whose catalog argument is not
+        a pattern. ``SQLTables`` takes a pattern: see :meth:`_list_tables`.
+        """
         return {"catalog": self._catalog} if self._catalog else {}
 
     def _schema_ok(self, schema: str) -> bool:
@@ -1081,9 +1111,31 @@ class ODBCDatabase(SQLDatabase):
                 and now - cached[0] < _TABLES_LISTING_TTL_S
             ):
                 return cached[1]
-            rows = self._catalog_rows("tables", **self._catalog_args())
+            rows = self._list_tables()
             self._tables_cache = (now, rows)
             return rows
+
+    def _list_tables(self) -> list[Any]:
+        """``SQLTables`` for the covered catalog, whose name is a pattern there.
+
+        In ODBC 3 ``SQLTables``' catalog argument is a search pattern, so the
+        name is escaped (:meth:`_pattern`). A driver that still takes it
+        literally, as ODBC 2 did, would match nothing with the escaped name, so
+        a name the escape changed is tried again as given when that finds no
+        rows: ``_in_scope`` drops any other catalog's rows it may then match.
+        """
+        if not self._catalog:
+            return self._catalog_rows("tables")
+        escaped = self._pattern(self._catalog)
+        rows = self._catalog_rows("tables", catalog=escaped)
+        if not rows and escaped != self._catalog:
+            logger.debug(
+                "ODBC SQLTables found nothing for escaped catalog %r; "
+                "trying it unescaped",
+                escaped,
+            )
+            rows = self._catalog_rows("tables", catalog=self._catalog)
+        return rows
 
     def _table_rows(
         self, *, allowlisted: bool = True, refresh: bool = False

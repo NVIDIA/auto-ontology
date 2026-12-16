@@ -143,6 +143,13 @@ position**, which the standard fixes. The position comments in the code (`0 cat,
   also returns the physical schema (`None`), which is what `SQLPrimaryKeys` and
   `SQLForeignKeys` receive, and `qualify` writes `catalog.table`, not
   `catalog.catalog.table`.
+- **Pattern arguments are escaped.** In ODBC 3 `SQLTables`' catalog argument is a search
+  pattern, so `_` and `%` in a catalog name are wildcards (`stores_demo` would also match
+  `storesXdemo`). `_list_tables` escapes them with `SQL_SEARCH_PATTERN_ESCAPE` (`_pattern`).
+  If the escaped name finds nothing, as with a driver that takes the argument literally the
+  ODBC 2 way, it is tried again unescaped; `_in_scope` drops other catalogs' rows either way.
+  Ordinary arguments, the catalog for `SQLColumns`, `SQLPrimaryKeys` and `SQLForeignKeys`,
+  are passed literally (`_catalog_args`).
 - **One `SQLTables` call per pass.** `get_tables` reads the table list and starts an
   introspection pass; `get_columns`, `get_views`, `get_pks` and `get_fks` reuse it
   (`_tables_listing`) instead of calling `SQLTables` again. `get_schemas` also reads it

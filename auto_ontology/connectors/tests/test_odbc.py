@@ -1686,3 +1686,74 @@ def test_an_old_listing_is_read_again(
     clock[0] += 61  # past _TABLES_LISTING_TTL_S
     db.get_columns()
     assert _listings(fake) == 2
+
+
+# ----------------------------------------------------------------------
+# Catalog-function pattern arguments are escaped; ordinary ones are not
+# ----------------------------------------------------------------------
+
+
+def _calls(fake: SimpleNamespace, function: str) -> list[dict[str, Any]]:
+    return [kw for name, kw in fake.conn.catalog_calls if name == function]
+
+
+def test_sqltables_gets_the_catalog_as_an_escaped_pattern(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    fake.conn.info[14] = "\\"  # SQL_SEARCH_PATTERN_ESCAPE
+    fake.conn.info[16] = "stores_demo%"
+    fake.conn.catalogs = ["stores_demo%", "storesXdemo"]
+    fake.conn.catalog["tables"] = [
+        ("stores_demo%", *row[1:]) for row in fake.conn.catalog["tables"]
+    ]
+    db = ODBCDatabase(URL)
+    db.get_tables()
+    db.get_columns()
+    db.get_pks()
+    tables = [kw for kw in _calls(fake, "tables") if kw.get("catalog") != "%"]
+    assert tables == [{"catalog": "stores\\_demo\\%"}]
+    # Ordinary arguments take the name literally.
+    assert {kw.get("catalog") for kw in _calls(fake, "columns")} == {"stores_demo%"}
+    assert {kw.get("catalog") for kw in _calls(fake, "primaryKeys")} == {"stores_demo%"}
+
+
+def test_the_escape_character_itself_is_escaped_first(fake: SimpleNamespace) -> None:
+    fake.conn.info[14] = "\\"
+    db = ODBCDatabase(URL)
+    assert db._pattern("a\\b_c") == "a\\\\b\\_c"
+
+
+def test_without_an_escape_the_catalog_goes_as_is(fake: SimpleNamespace) -> None:
+    _populate(fake.conn)
+    fake.conn.info[16] = "stores_demo"
+    fake.conn.catalogs = ["stores_demo"]  # info[14] unset: unsupported
+    db = ODBCDatabase(URL)
+    db.get_tables()
+    tables = [kw for kw in _calls(fake, "tables") if kw.get("catalog") != "%"]
+    assert tables == [{"catalog": "stores_demo"}]
+
+
+def test_a_driver_taking_the_catalog_literally_is_asked_again_unescaped(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    # An ODBC 2-style driver: the escaped name matches no catalog.
+    _populate(fake.conn)
+    fake.conn.info[14] = "\\"
+    fake.conn.info[16] = "Demo_1"
+    fake.conn.catalogs = ["Demo_1"]
+    fake.conn.catalog["tables"] = [("Demo_1", "demo", "Orders", "TABLE", None)]
+    real = FakeCursor._catalog
+
+    def literal(self: FakeCursor, name: str, **kwargs: Any) -> FakeCursor:
+        if name == "tables" and "\\" in str(kwargs.get("catalog", "")):
+            self.conn.catalog_calls.append((name, kwargs))
+            self._rows = []
+            return self
+        return real(self, name, **kwargs)
+
+    monkeypatch.setattr(FakeCursor, "_catalog", literal)
+    db = ODBCDatabase(URL)
+    assert list(db.get_tables().table_name) == ["Orders"]
+    tables = [kw for kw in _calls(fake, "tables") if kw.get("catalog") != "%"]
+    assert tables == [{"catalog": "Demo\\_1"}, {"catalog": "Demo_1"}]
