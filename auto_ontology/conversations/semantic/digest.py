@@ -575,13 +575,9 @@ def format_digests(digests: Sequence[Digest], limit: int) -> str:
     notes = sum(len(n) for _, n in blocks)
     if fixed < limit and notes:
         share = (limit - fixed) / notes
-        return _join(
-            heading,
-            [
-                (h, n[: int(len(n) * share)].rsplit("\n", 1)[0] + _CUT)
-                for h, n in blocks
-            ],
-        )
+        cut = [n[: int(len(n) * share)].rsplit("\n", 1)[0] for _, n in blocks]
+        if any(cut):
+            return _join(heading, [(h, n + _CUT) for (h, _), n in zip(blocks, cut)])
     return _headings_only(heading, [h for h, _ in blocks], limit)
 
 
