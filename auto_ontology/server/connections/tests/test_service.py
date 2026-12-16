@@ -1167,3 +1167,102 @@ def test_test_connection_rejects_new_sql_server_when_catalog_database_exists() -
 
     find_db.assert_called_once_with("Shop")
     create_connector.assert_not_called()
+
+
+@pytest.mark.parametrize("vault", [False, True], ids=["catalog", "vault"])
+def test_create_connection_trims_database_and_type_consistently(vault: bool) -> None:
+    locked: list[str] = []
+
+    @contextmanager
+    def record_lock(database_name: str) -> Iterator[None]:
+        locked.append(database_name)
+        yield
+
+    with (
+        patch.object(service, "hold_scope", record_lock),
+        patch.object(service, "list_connections", return_value=[]),
+        patch.object(service, "find_database_name", return_value=None) as find_db,
+        patch.object(service, "is_vault_configured", return_value=vault),
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        created = service.create_connection(
+            connection=_mssql_connection(type=" mssql ", database=" Shop ")
+        )
+
+    assert locked == ["Shop"]
+    find_db.assert_called_once_with("Shop")
+    assert created["database"] == "Shop"
+    assert created["type"] == "mssql"
+    assert insert_connection.call_args.kwargs["database_name"] == "Shop"
+    if vault:
+        write_secret.assert_called_once()
+        secret_name, secret_payload = write_secret.call_args.args
+        assert secret_name == "Shop"
+        assert secret_payload["database"] == "Shop"
+        assert secret_payload["type"] == "mssql"
+    else:
+        saved = json.loads(insert_connection.call_args.kwargs["connection"])
+        assert saved["database"] == "Shop"
+        assert saved["type"] == "mssql"
+    ingested = trigger_ingest.call_args.args[0]
+    assert ingested["database"] == "Shop"
+    assert ingested["type"] == "mssql"
+
+
+@pytest.mark.parametrize("database", [None, "", "   "])
+def test_create_connection_rejects_missing_or_blank_database(
+    database: str | None,
+) -> None:
+    with (
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match="Database name is required"),
+    ):
+        service.create_connection(connection=_mssql_connection(database=database))
+
+    insert_connection.assert_not_called()
+
+
+def test_create_sql_server_padded_database_rejects_existing_connection() -> None:
+    with (
+        patch.object(
+            service,
+            "list_connections",
+            return_value=[_mssql_connection(database="shop")],
+        ),
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match="already exists"),
+    ):
+        service.create_connection(connection=_mssql_connection(database=" Shop "))
+
+    insert_connection.assert_not_called()
+
+
+@pytest.mark.parametrize("padded_type", [" mssql ", "\tsqlserver\n"])
+def test_sql_server_endpoint_guard_trims_stored_and_incoming_type(
+    padded_type: str,
+) -> None:
+    stored = _mssql_connection(type=padded_type)
+    edited = _mssql_connection(
+        type=padded_type, host="other.example.test", password="fresh-password"
+    )
+    with pytest.raises(ValueError, match="SQL Server connection's host or port"):
+        service._validate_sql_server_endpoint(edited, stored)
+
+    with pytest.raises(ValueError, match="SQL Server connection's host or port"):
+        service._validate_sql_server_endpoint({**edited, "type": "postgres"}, stored)
+
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "create_connector") as create_connector,
+        patch.object(service, "insert_connection") as insert_connection,
+    ):
+        with pytest.raises(ValueError, match="SQL Server connection's host or port"):
+            service.test_connection(edited, replacing="main")
+        with pytest.raises(ValueError, match="SQL Server connection's host or port"):
+            service.update_connection(database_name="main", connection=edited)
+
+    create_connector.assert_not_called()
+    insert_connection.assert_not_called()

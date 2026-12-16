@@ -222,6 +222,21 @@ def test_resolve_indices_runs_entity_sql_read_only_and_capped() -> None:
             "FROM (SELECT 1) AS d(payload)",
             None,
         ),
+        (
+            "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o "
+            "CROSS APPLY (SELECT 1 AS payload) AS a",
+            None,
+        ),
+        (
+            "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o "
+            "OUTER APPLY (SELECT 1 AS payload) AS a",
+            None,
+        ),
+        (
+            "SELECT a.z.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o "
+            "CROSS APPLY (SELECT 1 AS payload) AS a(z)",
+            None,
+        ),
     ],
 )
 def test_sql_server_entity_sql_allows_local_and_bound_catalogs(
@@ -258,6 +273,27 @@ def test_sql_server_entity_sql_allows_local_and_bound_catalogs(
             None,
         ),
         ("WITH c(a) AS (SELECT 1 AS dbo) SELECT c.dbo.fn_x(1) FROM c", None),
+        (
+            "SELECT a.dbo.fn_x(1) FROM dbo.orders AS o "
+            "CROSS APPLY (SELECT 1 AS payload) AS a",
+            None,
+        ),
+        (
+            "SELECT a.dbo.fn_x(1) FROM dbo.orders AS o "
+            "OUTER APPLY (SELECT 1 AS payload) AS a",
+            None,
+        ),
+        (
+            "SELECT a.payload.fn_x(1) FROM dbo.orders AS o "
+            "OUTER APPLY (SELECT 1 AS payload) AS a(z)",
+            None,
+        ),
+        (
+            "SELECT a.v FROM (SELECT 1 AS x) AS t "
+            "CROSS APPLY (SELECT OtherDb.dbo.fn_x(1) AS v) AS a "
+            "CROSS APPLY (SELECT 1 AS dbo) AS OtherDb",
+            None,
+        ),
     ],
 )
 def test_sql_server_entity_sql_rejects_foreign_catalogs_before_execution(

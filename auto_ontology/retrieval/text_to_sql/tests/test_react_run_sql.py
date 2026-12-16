@@ -345,6 +345,31 @@ def test_check_query_allows_tsql_connector_without_mandatory_bound_catalog(
             "CROSS APPLY (SELECT 1 AS dbo) AS OtherDb",
             "Not allowed: catalog 'OtherDb'",
         ),
+        (
+            "SELECT a.dbo.fn_x(1) FROM sales.orders AS o "
+            "CROSS APPLY (SELECT o.order_id AS payload) AS a",
+            "Not allowed: catalog 'a'",
+        ),
+        (
+            "SELECT a.dbo.fn_x(1) FROM sales.orders AS o "
+            "OUTER APPLY (SELECT o.order_id AS payload) AS a",
+            "Not allowed: catalog 'a'",
+        ),
+        (
+            "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+            "OUTER APPLY (SELECT o.order_id AS payload) AS a(z)",
+            "Not allowed: catalog 'a'",
+        ),
+        (
+            "SELECT a.dbo.fn_x(1) FROM sales.orders AS o "
+            "CROSS APPLY (SELECT * FROM sales.orders) AS a",
+            "Not allowed: catalog 'a'",
+        ),
+        (
+            "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+            "CROSS APPLY fn(o.order_id) AS a",
+            "Not allowed: catalog 'a'",
+        ),
     ],
 )
 def test_check_query_rejects_cross_database_and_server_function_calls(
@@ -387,6 +412,17 @@ def test_check_query_rejects_cross_database_and_server_function_calls(
         "SELECT c.payload.value('(/r/@id)[1]', 'int') FROM c",
         "WITH c(x) AS (SELECT 1) SELECT a.v FROM c AS c2(payload) "
         "CROSS APPLY (SELECT c2.payload.value('(/r/@id)[1]', 'int') AS v) AS a",
+        "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+        "CROSS APPLY (SELECT o.order_id AS payload) AS a",
+        "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+        "OUTER APPLY (SELECT o.order_id AS payload) AS a",
+        "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+        "CROSS APPLY (SELECT * FROM sales.orders) AS a",
+        "SELECT a.z.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+        "OUTER APPLY (SELECT o.order_id AS payload) AS a(z)",
+        "SELECT b.v FROM sales.orders AS o "
+        "CROSS APPLY (SELECT o.order_id AS payload) AS a "
+        "CROSS APPLY (SELECT a.payload.value('(/r/@id)[1]', 'int') AS v) AS b",
     ],
 )
 def test_check_query_allows_local_and_bound_catalog_function_calls(
