@@ -184,10 +184,53 @@ def test_opening_a_condensed_note_too_long_to_fit_gives_the_notes_under_it(
     above = [_long(0, 1, level=1, until=2)]
     monkeypatch.setattr(digest, "fetch_digests", lambda _: under + above)
 
-    text = digest_listing("db", 5_000, start="2026-11-01", end="2026-11-02")
+    text = digest_listing("db", 20_000, start="2026-11-01", end="2026-11-02")
 
-    assert len(text) <= 5_000
+    assert len(text) <= 20_000
     assert "level 1" not in text and "level 0" in text
+
+
+def test_notes_that_would_be_cut_too_thin_are_listed_as_headings() -> None:
+    long = "\n".join(f"[{i}] something that happened" for i in range(80))
+    digests = [_digest(i * 10, long, session=i) for i in range(300)]
+
+    text = format_digests(digests, 24_000)
+
+    assert len(text) <= 24_000 and digest.HEADINGS_ONLY in text
+    assert "something that happened" not in text
+
+
+def test_a_conversation_built_alone_is_condensed_for_the_ones_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def condense(run):
+        return Digest(
+            run[0].conversation_id, None, 0, 0, None, "x" * 900, level=run[0].level + 1
+        )
+
+    monkeypatch.setattr(digest, "_condense", condense)
+    notes = [_of("new", i) for i in range(10)]
+
+    assert digest.levels_above(notes, budget=24_000) == []
+    assert digest.levels_above(notes, budget=24_000, others=45_000)
+
+
+def test_the_others_are_measured_at_their_top_level(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored = (
+        [_of("a", i) for i in range(10)]
+        + [_of("a", 0, level=1)]
+        + [_of("b", 0)]
+        + [_of("new", i) for i in range(5)]
+    )
+    monkeypatch.setattr(digest, "fetch_digests", lambda _: stored)
+
+    size = digest._others_size("db", [("new", 0, 0)])
+
+    assert size == digest._listing_size([stored[10]]) + digest._listing_size(
+        [stored[11]]
+    )
 
 
 def test_a_condensed_note_overlapping_a_range_is_in_it() -> None:
@@ -377,6 +420,7 @@ def test_a_rebuild_of_one_conversation_replaces_only_its_notes(
 ) -> None:
     stored, asked = {}, []
     monkeypatch.setattr(digest, "_database_id", lambda _: "db-1")
+    monkeypatch.setattr(digest, "_others_size", lambda *_: 0)
     monkeypatch.setattr(
         digest, "fetch_turns", lambda _, spans: asked.extend(spans) or []
     )

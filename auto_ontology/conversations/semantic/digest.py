@@ -332,7 +332,11 @@ def _earliest_and_latest(
 
 
 def levels_above(
-    digests: Sequence[Digest], *, budget: int = LISTING_CHARS, workers: int = 4
+    digests: Sequence[Digest],
+    *,
+    budget: int = LISTING_CHARS,
+    workers: int = 4,
+    others: int = 0,
 ) -> list[Digest]:
     """The notes condensed from *digests*, level by level, until they fit together.
 
@@ -340,14 +344,17 @@ def levels_above(
     conversation is condensed on its own, but against the budget they share:
     while the top notes of all of them would be shortened past
     :data:`STRETCH`, the largest that can still shrink gets a level above, so
-    a set that fits as it is gets none.
+    a set that fits as it is gets none. *others* is the listing size of
+    conversations listed beside these and not rebuilt with them.
     """
     above: list[Digest] = []
     tops: dict[str, list[Digest]] = {}
     for d in digests:
         tops.setdefault(d.conversation_id, []).append(d)
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        while (total := sum(map(_listing_size, tops.values()))) > budget * STRETCH:
+        while (
+            total := others + sum(map(_listing_size, tops.values()))
+        ) > budget * STRETCH:
             shrinkable = [c for c, top in tops.items() if len(top) > 1]
             if not shrinkable:
                 break
@@ -372,7 +379,8 @@ def build_digests(
     Returns the number of notes written, the levels above included. Without
     *conversation_ids* every note of the database is replaced, a transcript
     that has no turns left included; with them, only theirs, and their levels
-    are sized against their own notes alone. All the notes are written in one
+    are sized against the stored top notes of the rest, which they are listed
+    beside. All the notes are written in one
     transaction after every one of them is back, so a failed call leaves the
     previous notes in place rather than half of a new set.
 
@@ -388,7 +396,8 @@ def build_digests(
     spans = spans_of(fetch_turns(database_name, spans=windows))
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         digests = list(pool.map(_write_note, spans))
-    digests += levels_above(digests, workers=workers)
+    others = 0 if conversation_ids is None else _others_size(database_name, windows)
+    digests += levels_above(digests, workers=workers, others=others)
     written = _store(
         database_id,
         database_name,
@@ -401,6 +410,23 @@ def build_digests(
         logger.info("Wrote %d notes for %s", len(digests), database_name)
         return len(digests)
     return 0
+
+
+def _others_size(
+    database_name: str, rebuilt: Sequence[tuple[str, int, int]] | None
+) -> int:
+    """The listing size of the stored top notes of conversations not in *rebuilt*."""
+    skip = {c for c, _, _ in rebuilt or ()}
+    tops: dict[str, list[Digest]] = {}
+    for d in fetch_digests(database_name):
+        if d.conversation_id in skip:
+            continue
+        top = tops.get(d.conversation_id)
+        if top is None or d.level > top[0].level:
+            tops[d.conversation_id] = [d]
+        elif d.level == top[0].level:
+            top.append(d)
+    return sum(map(_listing_size, tops.values()))
 
 
 def build_levels(database_name: str, *, workers: int = 4) -> int:
@@ -541,6 +567,10 @@ _HEADING = (
 
 _CUT = "\n[...]"
 
+#: The least a note is cut to before a listing gives headings instead: about
+#: two lines, below which a note no longer says what happened.
+MIN_NOTE_CHARS = 200
+
 #: Opens the line a listing ends with when it holds headings and no note text.
 HEADINGS_ONLY = "[Left out the text of every note"
 
@@ -555,8 +585,9 @@ def format_digests(digests: Sequence[Digest], limit: int) -> str:
 
     Over the limit, every note is shortened by the same share rather than the
     late ones dropped: a question about how something ended needs the end as
-    much as one about how it began needs the start. Only when the headings
-    alone overrun it are the later notes left out, and the listing says so.
+    much as one about how it began needs the start. When that would leave a
+    note under :data:`MIN_NOTE_CHARS`, the listing gives the headings alone,
+    as many as fit, and says so.
     """
     if not digests:
         return (
@@ -573,7 +604,8 @@ def format_digests(digests: Sequence[Digest], limit: int) -> str:
         return text
     fixed = len(heading) + sum(len(h) + 3 + len(_CUT) for h, _ in blocks)
     notes = sum(len(n) for _, n in blocks)
-    if fixed < limit and notes:
+    room = (limit - fixed) / len(blocks)
+    if notes and room >= min(MIN_NOTE_CHARS, notes / len(blocks)):
         share = (limit - fixed) / notes
         cut = [n[: int(len(n) * share)].rsplit("\n", 1)[0] for _, n in blocks]
         if any(cut):
