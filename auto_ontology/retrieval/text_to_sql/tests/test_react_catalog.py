@@ -1752,10 +1752,13 @@ def test_a_wide_table_shows_its_partition_column_like_a_key(
     ]
 
 
-def test_a_partition_column_keeps_its_place_when_the_matches_fill_the_cap(
+def test_the_matches_and_the_key_fill_the_cap_before_a_partition_column(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two matches and a cap of three leave one place; the key does not take it."""
+    """Two matches and a cap of three leave one place, and the key takes it.
+
+    The table line still names the partition column.
+    """
     monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "3")
 
     text = tool._table_block(EVENTS, {"page", "visitor"}, False)
@@ -1764,21 +1767,75 @@ def test_a_partition_column_keeps_its_place_when_the_matches_fill_the_cap(
         f"TABLE web.events{NOTE_ONE} — One row per page view",
         "  page TEXT ← matches the query — Page shown",
         "  visitor INT ← matches the query",
-        "  event_day DATE — partition column; Day of the view",
+        "  event_id INT PRIMARY KEY",
         "  … 2 more columns not shown; retrieve with a narrower query to see them",
     ]
 
 
-def test_the_partition_columns_are_kept_before_the_cap_is_filled(
+def test_more_matches_than_the_cap_leave_out_the_partition_columns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "3")
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "2")
     table = {**EVENTS, "partition_columns": ["event_day", "event_hour"]}
 
-    text = tool._table_block(table, {"page", "visitor"}, False)
+    text = tool._table_block(table, {"page", "visitor", "event_id"}, False)
 
     shown = [line.split()[0] for line in text.splitlines()[1:-1]]
-    assert shown == ["page", "event_day", "event_hour"]
+    assert shown == ["event_id", "page"]
+    assert text.splitlines()[0].startswith(f"TABLE web.events{NOTE_TWO}")
+
+
+#: A wide table with four partition columns and a reference to another table.
+_WIDE = {
+    **EVENTS,
+    "partition_columns": ["p1", "p2", "p3", "p4"],
+    "columns": [
+        {"name": "event_id", "data_type": "INT"},
+        {"name": "page", "data_type": "TEXT"},
+        {"name": "visitor", "data_type": "INT", "semantic_fk": "crm.visitors.id"},
+        {"name": "p1", "data_type": "INT"},
+        {"name": "p2", "data_type": "INT"},
+        {"name": "p3", "data_type": "INT"},
+        {"name": "p4", "data_type": "INT"},
+        {"name": "other", "data_type": "INT"},
+    ],
+}
+
+
+def test_the_partition_columns_take_at_most_half_the_cap_before_the_references(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cap six: a match, the key, three partition columns, the reference."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "6")
+
+    text = tool._table_block(_WIDE, {"page"}, False)
+
+    shown = [line.split()[0] for line in text.splitlines()[1:-1]]
+    assert shown == ["page", "event_id", "p1", "p2", "p3", "visitor"]
+    assert "2 more columns not shown" in text.splitlines()[-1]
+
+
+def test_places_the_references_leave_go_to_the_remaining_partition_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "7")
+
+    text = tool._table_block(_WIDE, {"page"}, False)
+
+    shown = [line.split()[0] for line in text.splitlines()[1:-1]]
+    assert shown == ["page", "event_id", "p1", "p2", "p3", "p4", "visitor"]
+
+
+def test_a_matched_partition_column_takes_a_place_as_a_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It counts as a match, so the partition share still has its places."""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_MAX_COLUMNS_PER_TABLE", "4")
+
+    text = tool._table_block(_WIDE, {"p4"}, False)
+
+    shown = [line.split()[0] for line in text.splitlines()[1:-1]]
+    assert shown == ["p4", "event_id", "p1", "p2"]
 
 
 def test_a_wide_table_without_the_field_hides_that_column(
@@ -1909,6 +1966,21 @@ def test_retrieve_is_unchanged_for_tables_without_the_field(calls: dict) -> None
     assert (
         "TABLE sales.orders — One row per order\n  order_id INT PRIMARY KEY\n" in text
     )
+
+
+def test_the_partition_columns_take_precedence_over_the_not_useful_flag() -> None:
+    table = {
+        **EVENTS,
+        "columns": [
+            {"name": "event_id", "data_type": "INT"},
+            {"name": "event_day", "data_type": "DATE", "is_not_useful": True},
+            {"name": "event_hour", "data_type": "INT", "is_not_useful": True},
+        ],
+    }
+
+    kept = tool._without_flagged_columns(table)
+
+    assert [c["name"] for c in kept["columns"]] == ["event_id", "event_day"]
 
 
 def test_a_partition_column_flagged_not_useful_is_still_shown(

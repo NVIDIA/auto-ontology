@@ -425,12 +425,13 @@ def _in_database(ctx: ToolContext, table: dict) -> bool:
 
 
 def _without_flagged_columns(table: dict) -> dict:
-    """*table* without the columns flagged not useful.
+    """*table* without the columns flagged not useful, except its partition columns.
 
     The flag says a column carries nothing a question needs; shown, it still
     invites a filter, and the answer then drops rows the question wanted. A
-    partition column stays even when flagged: the table line names it, and a
-    question that bounds it needs the column for its filter.
+    partition column stays even when flagged, so the partition columns take
+    precedence over the flag: the table line names them, and a question that
+    bounds one needs the column for its filter.
     """
     columns = table.get("columns") or []
     partition = _partition_lowered(table)
@@ -642,9 +643,12 @@ def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
     """Columns to render for *table*, and how many were left out.
 
     A table at or under the column cap shows every column. A wider one shows
-    the columns the search matched, the key, the partition columns, and the
-    columns that reference another table — the ones a query is most likely to
-    need — up to the cap.
+    the columns a query is most likely to need, up to the cap, taken in this
+    order: the columns the search matched, the key, the partition columns up
+    to half the cap, the columns that reference another table, then the
+    remaining partition columns. The partition columns thus cannot push out a
+    match, the key or a reference, and the table line names every one of them
+    whether shown or not.
     """
     columns = list(table.get("columns") or [])
     cap = config.max_columns_per_table()
@@ -663,13 +667,23 @@ def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
         return 2 if column.get("semantic_fk") else 3
 
     ranked = sorted((c for c in columns if priority(c) < 3), key=priority)
-    # The partition columns take their places before the rest fill the cap, so
-    # a key or a match ranked beside them cannot push them out of the block.
-    kept = {id(c) for c in [c for c in ranked if _is_partition(c, partition)][:cap]}
-    for column in ranked:
-        if len(kept) >= cap:
-            break
-        kept.add(id(column))
+    kept: set[int] = set()
+
+    def take(group: list[dict], most: int = cap) -> None:
+        added = 0
+        for column in group:
+            if len(kept) >= cap or added >= most:
+                return
+            if id(column) not in kept:
+                kept.add(id(column))
+                added += 1
+
+    partition_columns = [c for c in ranked if _is_partition(c, partition)]
+    take([c for c in ranked if priority(c) == 0])
+    take([c for c in ranked if str(c.get("name") or "") in keys])
+    take(partition_columns, max(1, cap // 2))
+    take([c for c in ranked if c.get("semantic_fk")])
+    take(partition_columns)
     chosen = [c for c in ranked if id(c) in kept]
     return chosen, len(columns) - len(chosen)
 

@@ -583,12 +583,16 @@ def replace_partition_columns(
     """Store the partition columns of the tables this ingest settled.
 
     Each table with a row in *partitions_df* gets its list, an empty one for
-    "settled, not partitioned". Every other table keeps what is stored: one in
-    a schema this ingest did not read, and one the connector read but left
-    unsettled (a format it does not interpret, or a DESCRIBE that failed or
-    was refused). The cost is accepted knowingly: a table whose partitions the
-    source stops reporting keeps its last list, which is a hint, until a read
-    settles it again.
+    "settled, not partitioned", in place of what is stored: a table no longer
+    partitioned gets ``[]``, and a column that left the partitioning leaves the
+    list. Every other table keeps what is stored: one in a schema this ingest
+    did not read, and one the connector read but left unsettled (a format it
+    does not interpret, or a DESCRIBE that failed or was refused). Only such
+    an unsettled table can keep an outdated list, which is a hint, until a
+    read settles it again; that cost is accepted knowingly. A dropped table
+    keeps nothing: the re-ingest diff deletes its row, and the list with it.
+    Retrieval also leaves out a stored name that is no longer a column of the
+    table.
 
     A view never holds a list: nothing here settles a view, and every view of
     the database is set to NULL, so that a table re-created as a view does not

@@ -115,6 +115,44 @@ def test_an_ingest_writes_the_list_or_the_empty_list_and_keeps_the_rest(
     assert _stored(ids["events"]) == ["event_day"]
 
 
+def test_a_settled_read_replaces_a_stored_list_however_it_changed(
+    db_names: list[str],
+) -> None:
+    """A table read again and settled gets the new list, not the stored one.
+
+    A table no longer partitioned gets ``[]``, and a column that left the
+    partitioning leaves the list, so neither is rendered as a partition column.
+    """
+    name = _database()
+    db_names.append(name)
+    ids = _tables(
+        name,
+        "shop",
+        orders=TableTypes.BASE_TABLE,
+        events=TableTypes.BASE_TABLE,
+        visits=TableTypes.BASE_TABLE,
+    )
+    _set(ids["orders"], ["order_day"])
+    _set(ids["events"], ["event_day", "region"])
+    _set(ids["visits"], ["visit_day"])
+
+    populate_partition_columns(
+        pd.DataFrame(
+            [
+                ("shop", "orders", []),
+                ("shop", "events", ["event_day"]),
+                ("shop", "visits", ["visit_month"]),
+            ],
+            columns=_FIELDS,
+        ),
+        name,
+    )
+
+    assert _stored(ids["orders"]) == []
+    assert _stored(ids["events"]) == ["event_day"]
+    assert _stored(ids["visits"]) == ["visit_month"]
+
+
 def test_an_ingest_of_one_schema_keeps_the_lists_of_the_others(
     db_names: list[str],
 ) -> None:

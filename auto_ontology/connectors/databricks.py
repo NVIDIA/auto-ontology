@@ -97,6 +97,27 @@ def _split_qualified(reference: str) -> tuple[str, str]:
     return schema, table
 
 
+#: The wording of a failure that says a column does not exist: the error class
+#: and SQLSTATE of current runtimes, and the message of older ones.
+_MISSING_COLUMN_RE = re.compile(
+    r"UNRESOLVED_COLUMN|\bSQLSTATE\W{0,3}42703\b|cannot resolve", re.IGNORECASE
+)
+
+#: Hint columns that a catalog's ``information_schema`` was found to lack, as
+#: ``(server hostname, catalog, column)``. Kept for the process, not the
+#: connector: the scheduler builds new connectors on every pass, and a Hive
+#: metastore catalog lacks the column on every one of them. Only a failure
+#: that says the column is missing is kept here; any other failure is tried
+#: again on the next read.
+_MISSING_HINT_COLUMNS: set[tuple[str, str, str]] = set()
+
+
+def _says_column_missing(error: BaseException, column: str) -> bool:
+    """Whether *error* says that *column* does not exist."""
+    text = str(error)
+    return column in text and _MISSING_COLUMN_RE.search(text) is not None
+
+
 #: ``Type`` values of ``DESCRIBE TABLE EXTENDED``, and ``table_type`` values of
 #: ``information_schema.tables``, that are read as a table.
 _DESCRIBED_TABLE_TYPES = frozenset({"MANAGED", "EXTERNAL"})
@@ -1114,14 +1135,19 @@ class DatabricksDatabase(SQLDatabase):
         # a denial, a wording not foreseen here), the plain listing runs, and
         # then no relation is settled: the tables are what the ingest needs, the
         # partitions only a hint. Only a failure of the plain listing fails it.
+        # A catalog found to lack the column gets the plain listing alone from
+        # then on (see _hint_query_failed).
+        if self._lacks_hint_column("data_source_format"):
+            return read(formats=False)
         try:
             listed = read(formats=True)
         except Exception as error:  # noqa: BLE001 - a hint must not fail the listing
-            logger.warning(
-                "databricks: listing the tables with table_type and "
-                "data_source_format failed (%s); listing them without, so no "
-                "partition columns are settled",
+            self._hint_query_failed(
+                "data_source_format",
                 error,
+                "listing the tables with table_type and data_source_format "
+                "failed (%s); listing them without, so no partition columns "
+                "are settled",
             )
             return read(formats=False)
         extra = ["source_type", "data_source_format"]
@@ -1138,6 +1164,40 @@ class DatabricksDatabase(SQLDatabase):
             if _partitions_are_read(_cell(source_type), _cell(table_format))
         }
         return listed.drop(columns=extra)
+
+    def _hint_key(self, column: str) -> tuple[str, str, str]:
+        return (
+            str(self._connect_kwargs.get("server_hostname", "")),
+            self._database_name,
+            column,
+        )
+
+    def _lacks_hint_column(self, column: str) -> bool:
+        """Whether an earlier read found that this catalog has no *column*."""
+        return self._hint_key(column) in _MISSING_HINT_COLUMNS
+
+    def _hint_query_failed(
+        self, column: str, error: BaseException, message: str
+    ) -> None:
+        """Log the failure of the query that adds the hint *column*.
+
+        A failure that says the column is missing is what a Hive metastore
+        catalog, or any warehouse whose ``information_schema`` lacks the
+        column, gives on every read. It is logged at INFO and remembered, so
+        that later reads of this catalog run the plain query alone. Any other
+        failure, such as a denial or a transient error, is logged as a warning
+        and not remembered.
+        """
+        if _says_column_missing(error, column):
+            _MISSING_HINT_COLUMNS.add(self._hint_key(column))
+            logger.info(
+                "databricks: " + message + "; later reads of catalog %s skip "
+                "the column",
+                error,
+                self._database_name,
+            )
+            return
+        logger.warning("databricks: " + message, error)
 
     def get_columns(self) -> pd.DataFrame:
         schema = self._single_schema()
@@ -1169,14 +1229,18 @@ class DatabricksDatabase(SQLDatabase):
         # so the partitions cost no statement of their own. If the query with it
         # fails for any reason, the plain query runs: the columns are what the
         # ingest needs, the partitions only a hint. Only a failure of the plain
-        # query fails the column read.
+        # query fails the column read. A catalog found to lack the column gets
+        # the plain query alone from then on (see _hint_query_failed).
+        if self._lacks_hint_column("partition_index"):
+            return read(partition_index=False)
         try:
             columns = read(partition_index=True)
         except Exception as error:  # noqa: BLE001 - a hint must not fail the read
-            logger.warning(
-                "databricks: reading the columns with partition_index failed "
-                "(%s); reading them without partition columns",
+            self._hint_query_failed(
+                "partition_index",
                 error,
+                "reading the columns with partition_index failed (%s); reading "
+                "them without partition columns",
             )
             return read(partition_index=False)
         if "partition_index" not in columns.columns:

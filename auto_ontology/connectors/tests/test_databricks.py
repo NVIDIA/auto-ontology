@@ -4,6 +4,7 @@
 
 import logging
 import os
+from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 from urllib.parse import quote
@@ -19,6 +20,7 @@ from auto_ontology.connectors.connection_string_factory import build_connection_
 from auto_ontology.connectors.databricks import (
     AUTH_SSO_FEDERATION,
     AUTH_STORED_TOKEN,
+    _MISSING_HINT_COLUMNS,
     DatabricksDatabase,
     _described_partitions,
     _DescribeLayoutError,
@@ -1724,19 +1726,41 @@ def _refusing(
     db.execute = refusing  # type: ignore[method-assign]
 
 
+#: The failures of :data:`_HINT_QUERY_FAILURES` that say the column is missing.
+_MISSING_COLUMN_FAILURES = {"missing, current", "missing, older"}
+
+
+@pytest.fixture(autouse=True)
+def _no_remembered_hint_columns() -> Iterator[None]:
+    """Each test starts with no catalog known to lack a hint column."""
+    _MISSING_HINT_COLUMNS.clear()
+    yield
+    _MISSING_HINT_COLUMNS.clear()
+
+
+def _hint_log_levels(caplog: pytest.LogCaptureFixture, column: str) -> set[str]:
+    return {r.levelname for r in caplog.records if column in r.getMessage()}
+
+
 @pytest.mark.parametrize(
-    "message", list(_HINT_QUERY_FAILURES.values()), ids=list(_HINT_QUERY_FAILURES)
+    "kind", list(_HINT_QUERY_FAILURES), ids=list(_HINT_QUERY_FAILURES)
 )
 def test_any_failure_of_the_listing_with_formats_falls_back_to_the_plain_listing(
-    message: str, caplog: pytest.LogCaptureFixture
+    kind: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The catalog-wide path then settles no relation, so nothing is replaced."""
+    """The catalog-wide path then settles no relation, so nothing is replaced.
+
+    A missing column, which a Hive metastore catalog gives on every read, is
+    logged at INFO; any other failure as a warning.
+    """
+    message = _HINT_QUERY_FAILURES[kind]
     db, issued = _catalog_wide([("shop", "orders", "order_day", "date", True, 1, 0)])
     _refusing(
         db, issued, "data_source_format", message.format(column="data_source_format")
     )
 
-    tables = db.get_tables()
+    with caplog.at_level(logging.INFO, logger="auto_ontology.connectors.databricks"):
+        tables = db.get_tables()
     db.get_columns()
     partitions = db.get_partition_columns()
 
@@ -1744,7 +1768,8 @@ def test_any_failure_of_the_listing_with_formats_falls_back_to_the_plain_listing
     assert "data_source_format" in issued[0]
     assert "data_source_format" not in issued[1]
     assert partitions is not None and partitions.empty
-    assert any(r.levelname == "WARNING" for r in caplog.records)
+    expected = "INFO" if kind in _MISSING_COLUMN_FAILURES else "WARNING"
+    assert _hint_log_levels(caplog, "data_source_format") == {expected}
 
 
 def test_a_failure_of_the_plain_listing_too_fails_the_listing() -> None:
@@ -1766,15 +1791,17 @@ def test_a_failure_of_the_plain_listing_too_fails_the_listing() -> None:
 
 
 @pytest.mark.parametrize(
-    "message", list(_HINT_QUERY_FAILURES.values()), ids=list(_HINT_QUERY_FAILURES)
+    "kind", list(_HINT_QUERY_FAILURES), ids=list(_HINT_QUERY_FAILURES)
 )
 def test_any_failure_of_the_column_query_with_partition_index_falls_back(
-    message: str, caplog: pytest.LogCaptureFixture
+    kind: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    message = _HINT_QUERY_FAILURES[kind]
     db, issued = _catalog_wide([("shop", "orders", "order_day", "date", True, 1, 0)])
     _refusing(db, issued, "partition_index", message.format(column="partition_index"))
 
-    columns = db.get_columns()
+    with caplog.at_level(logging.INFO, logger="auto_ontology.connectors.databricks"):
+        columns = db.get_columns()
 
     assert len(issued) == 2
     assert "partition_index" in issued[0]
@@ -1782,7 +1809,80 @@ def test_any_failure_of_the_column_query_with_partition_index_falls_back(
     assert list(columns["column_name"]) == ["order_day"]
     assert "partition_index" not in columns.columns
     assert db.get_partition_columns() is None
-    assert any(r.levelname == "WARNING" for r in caplog.records)
+    expected = "INFO" if kind in _MISSING_COLUMN_FAILURES else "WARNING"
+    assert _hint_log_levels(caplog, "partition_index") == {expected}
+
+
+@pytest.mark.parametrize("column", ["data_source_format", "partition_index"])
+@pytest.mark.parametrize(
+    "kind", sorted(_MISSING_COLUMN_FAILURES), ids=sorted(_MISSING_COLUMN_FAILURES)
+)
+def test_a_catalog_found_to_lack_a_hint_column_gets_the_plain_query_from_then_on(
+    column: str, kind: str
+) -> None:
+    """Remembered past the connector: the scheduler builds a new one each pass."""
+    message = _HINT_QUERY_FAILURES[kind].format(column=column)
+    rows = [("shop", "orders", "order_day", "date", True, 1, 0)]
+    first, issued = _catalog_wide(rows)
+    _refusing(first, issued, column, message)
+    first.get_tables()
+    first.get_columns()
+    assert sum(column in statement for statement in issued) == 1
+
+    second, second_issued = _catalog_wide(rows)
+    _refusing(second, second_issued, column, message)
+    issued.clear()
+    for db, statements in ((first, issued), (second, second_issued)):
+        tables = db.get_tables()
+        columns = db.get_columns()
+
+        assert not any(column in statement for statement in statements)
+        assert len(statements) == 2
+        assert list(tables["table_name"]) == ["orders"]
+        assert list(columns["column_name"]) == ["order_day"]
+
+
+def test_a_failure_that_is_not_a_missing_column_is_tried_again() -> None:
+    """A denial or a transient error may pass, so the next read asks again."""
+    rows = [("shop", "orders", "order_day", "date", True, 1, 0)]
+    message = _HINT_QUERY_FAILURES["a denial"]
+    for _read in range(2):
+        db, issued = _catalog_wide(rows)
+        _refusing(
+            db, issued, "partition_index", message.format(column="partition_index")
+        )
+        db.get_columns()
+        assert "partition_index" in issued[0]
+        assert "partition_index" not in issued[1]
+
+
+def test_a_missing_column_is_remembered_per_catalog() -> None:
+    rows = [("shop", "orders", "order_day", "date", True, 1, 0)]
+    db, issued = _catalog_wide(rows)
+    _refusing(
+        db,
+        issued,
+        "partition_index",
+        _HINT_QUERY_FAILURES["missing, current"].format(column="partition_index"),
+    )
+    db.get_columns()
+
+    other = DatabricksDatabase(
+        _connection_string().replace("/main?", "/other?"), schemas=["shop", "sales"]
+    )
+    other_issued: list[str] = []
+    other.execute = _catalog_wide(rows)[0].execute  # type: ignore[method-assign]
+    answer = other.execute
+
+    def recording(sql_text: str, *args: Any, **kwargs: Any) -> pd.DataFrame:
+        other_issued.append(" ".join(sql_text.split()))
+        return answer(sql_text, *args, **kwargs)
+
+    other.execute = recording  # type: ignore[method-assign]
+    other.get_columns()
+
+    assert "partition_index" in other_issued[0]
+    assert other.get_partition_columns() is not None
 
 
 def test_a_failure_of_the_plain_column_query_too_fails_the_column_read() -> None:
