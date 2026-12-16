@@ -56,6 +56,14 @@ IDLE = timedelta(minutes=30)
 #: How often a pass runs. A deleted chat is forgotten within this.
 SYNC_INTERVAL = timedelta(minutes=10)
 
+#: How long after a chat's last answer its row must have been saved to hold
+#: that answer. A row is only written once the chat has been quiet for
+#: :data:`IDLE`, so one saved moments after the last answer was reserved after
+#: the turns were read, and that answer may have arrived in between. Well under
+#: :data:`IDLE`, so a clock running ahead of the database's cannot make every
+#: pass write the same chat again.
+_SETTLED = timedelta(minutes=5)
+
 _APP = ConversationOrigin.APP.value
 
 _HOLDING = frozenset(
@@ -118,6 +126,26 @@ def sync_app_chat_memory(
     chats = list_answered_chats()
     remembered = forgotten = failed = 0
 
+    # Forgetting first: a backlog of chats to remember must not keep a deleted
+    # chat's memory readable for longer than a pass.
+    present = {_key(chat.database_name, chat.conversation_id) for chat in chats}
+    for key, row in rows.items():
+        if key in present:
+            continue
+        try:
+            uploads_service.delete_conversation_upload(str(row["id"]))
+            forgotten += 1
+        except uploads_service.UploadInProgressError:
+            continue
+        except Exception:
+            logger.warning(
+                "app-chat-memory: could not forget %s in %s",
+                row["conversation_id"],
+                row["database_name"],
+                exc_info=True,
+            )
+            failed += 1
+
     for chat in chats if remember else ():
         if chat.last_answer_at > now - idle:
             continue
@@ -128,7 +156,7 @@ def sync_app_chat_memory(
         if (
             row is not None
             and _holds_the_turns(row)
-            and row["uploaded_at"] >= chat.last_answer_at
+            and row["uploaded_at"] >= chat.last_answer_at + _SETTLED
             and row.get("uploaded_by") == chat.owner_id
         ):
             continue
@@ -138,7 +166,9 @@ def sync_app_chat_memory(
         if scope is None:
             continue
         try:
-            turns = AppChatSource(chat.database_name).get_turns(chat.conversation_id)
+            turns = AppChatSource(chat.database_name, owner=chat.owner_id).get_turns(
+                chat.conversation_id
+            )
             if not turns:
                 continue
             uploads_service.remember_conversation(
@@ -161,24 +191,6 @@ def sync_app_chat_memory(
                 "app-chat-memory: could not remember %s in %s",
                 chat.conversation_id,
                 chat.database_name,
-                exc_info=True,
-            )
-            failed += 1
-
-    present = {_key(chat.database_name, chat.conversation_id) for chat in chats}
-    for key, row in rows.items():
-        if key in present:
-            continue
-        try:
-            uploads_service.delete_conversation_upload(str(row["id"]))
-            forgotten += 1
-        except uploads_service.UploadInProgressError:
-            continue
-        except Exception:
-            logger.warning(
-                "app-chat-memory: could not forget %s in %s",
-                row["conversation_id"],
-                row["database_name"],
                 exc_info=True,
             )
             failed += 1

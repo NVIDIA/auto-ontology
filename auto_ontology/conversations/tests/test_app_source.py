@@ -175,6 +175,25 @@ def test_turns_are_read_for_the_chat_the_id_names(
     assert [t.question for t in conversation.turns] == ["orders?"]
 
 
+def test_turns_read_for_an_owner_are_only_of_a_chat_still_theirs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat = uuid.uuid4()
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    def query(_self: AppChatSource, sql: str, params: tuple[Any, ...]) -> list:
+        calls.append((sql, params))
+        return []
+
+    monkeypatch.setattr(AppChatSource, "_query", query)
+
+    AppChatSource("sales", owner="user-1").get_turns(f"{APP_PREFIX}{chat}")
+
+    ((sql, params),) = calls
+    assert "c.user_id = %s" in sql
+    assert params == (str(chat), "user-1")
+
+
 @pytest.mark.parametrize("conversation_id", ["1", "app:", "app:not-a-uuid", "chat:x"])
 def test_an_id_that_is_not_an_app_chat_reads_nothing(
     monkeypatch: pytest.MonkeyPatch, conversation_id: str

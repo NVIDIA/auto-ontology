@@ -22,6 +22,8 @@ from auto_ontology.ingestion_service import app_chat_memory_scheduler as mod
 
 _NOW = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
 _QUIET = _NOW - mod.IDLE - timedelta(minutes=1)
+#: When a pass that found the chat quiet saved it: IDLE after its last answer.
+_SAVED = _QUIET + mod.IDLE
 
 
 def _chat(cid: str, *, at: datetime = _QUIET, db: str = "sales") -> AnsweredChat:
@@ -69,7 +71,9 @@ class _World:
         self.chats_read = 0
         self.remembered: list[tuple[str, str, str, int]] = []
         self.owners: dict[str, str] = {}
+        self.read_as: dict[str, str | None] = {}
         self.forgotten: list[str] = []
+        self.order: list[str] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(mod, "list_answered_chats", self.list_chats)
@@ -90,7 +94,8 @@ class _World:
     def find(self, name: str) -> str | None:
         return next((db for db in self.catalog if db.lower() == name.lower()), None)
 
-    def turns(self, _source: Any, conversation_id: str) -> list[Turn]:
+    def turns(self, source: Any, conversation_id: str) -> list[Turn]:
+        self.read_as[conversation_id] = source.owner
         return [Turn(question=f"q {conversation_id}", answer="a", index=0)]
 
     def remember(self, turns: list[Turn], **kw: Any) -> dict[str, Any]:
@@ -100,12 +105,14 @@ class _World:
             raise mod.uploads_service.UploadInProgressError("Sales", kw["transcript"])
         assert kw["origin"] == "app"
         self.owners[kw["transcript"]] = kw["owner"]
+        self.order.append(f"remember {kw['transcript']}")
         self.remembered.append((kw["scope"], kw["transcript"], kw["label"], len(turns)))
         return {}
 
     def forget(self, upload_id: str) -> None:
         if upload_id in self.busy_rows:
             raise mod.uploads_service.UploadInProgressError("Sales", upload_id)
+        self.order.append(f"forget {upload_id}")
         self.forgotten.append(upload_id)
 
 
@@ -124,6 +131,8 @@ def test_a_quiet_chat_is_remembered_under_the_catalog_name(
     assert world.remembered == [("Sales", "app:c1", "App chat c1", 1)]
     # Remembered as the memory of the user who had the chat, and no one else.
     assert world.owners == {"app:c1": "user-c1"}
+    # Read only while the chat is still that user's.
+    assert world.read_as == {"app:c1": "user-c1"}
 
 
 def test_a_chat_whose_memory_is_busy_waits_without_failing(
@@ -160,10 +169,20 @@ def test_a_chat_still_going_is_left_until_it_is_quiet(
 def test_a_chat_remembered_since_its_last_answer_is_not_written_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    world = _World([_chat("c1")], [_row("c1", at=_QUIET + timedelta(seconds=1))])
+    world = _World([_chat("c1")], [_row("c1", at=_SAVED)])
     world.install(monkeypatch)
 
     assert _sync() == mod.SyncResult()
+
+
+def test_an_answer_just_before_the_row_was_saved_is_written_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It may have come after the turns were read, so the row may not hold it."""
+    world = _World([_chat("c1")], [_row("c1", at=_QUIET + timedelta(seconds=1))])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult(remembered=1)
 
 
 @pytest.mark.parametrize(
@@ -180,8 +199,7 @@ def test_a_chat_an_ingest_left_half_done_is_written_again(
 
 
 def test_a_failed_build_is_left_for_a_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
-    after = _QUIET + timedelta(seconds=1)
-    world = _World([_chat("c1")], [_row("c1", at=after, status="failed", turns=3)])
+    world = _World([_chat("c1")], [_row("c1", at=_SAVED, status="failed", turns=3)])
     world.install(monkeypatch)
 
     assert _sync() == mod.SyncResult()
@@ -202,6 +220,16 @@ def test_a_deleted_chat_is_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert _sync() == mod.SyncResult(forgotten=1)
     assert world.forgotten == ["row-gone"]
+
+
+def test_deleted_chats_are_forgotten_before_any_chat_is_remembered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("c1"), _chat("c2")], [_row("gone", at=_QUIET)])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult(remembered=2, forgotten=1)
+    assert world.order == ["forget row-gone", "remember app:c1", "remember app:c2"]
 
 
 def test_a_deleted_chat_whose_memory_is_busy_waits_without_failing(

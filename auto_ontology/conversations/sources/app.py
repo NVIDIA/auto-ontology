@@ -182,13 +182,20 @@ def list_answered_chats() -> list[AnsweredChat]:
 
 
 class AppChatSource(ConversationSource):
-    """App chats, as answered against one catalog database."""
+    """App chats, as answered against one catalog database.
 
-    def __init__(self, database_name: str) -> None:
+    *owner*, when given, is the user a chat must still belong to for its turns
+    to be read. Chat ids are chosen by the client, so a chat deleted after it
+    was listed can come back under the same id as another user's: read without
+    the owner, its messages would be remembered as the first user's.
+    """
+
+    def __init__(self, database_name: str, *, owner: str | None = None) -> None:
         database_name = database_name.strip()
         if not database_name:
             raise ValueError("database_name is required: it is what scopes the memory")
         self.database_name = database_name
+        self.owner = owner
 
     @property
     def source(self) -> str:
@@ -206,14 +213,17 @@ class AppChatSource(ConversationSource):
         return sorted(f"{APP_PREFIX}{row['conversation_id']}" for row in rows)
 
     def get_turns(self, conversation_id: str) -> list[Turn]:
+        owned = "" if self.owner is None else "AND c.user_id = %s"
         rows = self._query(
             f"""
-            SELECT role, content, sql_code, target_db, created_at
-            FROM {FRONTEND_SCHEMA}.messages
-            WHERE conversation_id = %s
-            ORDER BY created_at ASC, id ASC
+            SELECT m.role, m.content, m.sql_code, m.target_db, m.created_at
+            FROM {FRONTEND_SCHEMA}.messages m
+            JOIN {FRONTEND_SCHEMA}.conversations c ON c.id = m.conversation_id
+            WHERE m.conversation_id = %s {owned}
+            ORDER BY m.created_at ASC, m.id ASC
             """,
-            (_chat_uuid(conversation_id),),
+            (_chat_uuid(conversation_id),)
+            + (() if self.owner is None else (self.owner,)),
         )
         return turns_from_app_messages(rows, database_name=self.database_name)
 
