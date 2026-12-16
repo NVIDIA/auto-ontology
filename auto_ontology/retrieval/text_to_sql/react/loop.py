@@ -211,7 +211,10 @@ def submit(
         return refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
-    if refusal := evidence_conflict.conflict_rejection(ctx, check.statement, resubmit):
+    dialect = getattr(connector, "dialect", None)
+    if refusal := evidence_conflict.conflict_rejection(
+        ctx, check.statement, resubmit, dialect=dialect
+    ):
         return refusal, None
     if (
         ctx.submit_sql is not None
@@ -233,10 +236,10 @@ def submit(
                 unrun = QueryResponse(result=[], sliced=False)
                 snapshot = replayable.was_sent_back(ctx, check.statement)
                 ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
-                    ctx, check.statement
+                    ctx, check.statement, dialect=dialect
                 )
                 ctx.evidence_conflicts_mixed = evidence_conflict.mixed_conflicts(
-                    ctx, check.statement
+                    ctx, check.statement, dialect=dialect
                 )
                 submission = Submission(
                     sql, (response or "").strip(), assumptions, unrun, snapshot
@@ -274,10 +277,10 @@ def submit(
         return rejection, None
     response = (response or "").strip()
     ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
-        ctx, check.statement
+        ctx, check.statement, dialect=dialect
     )
     ctx.evidence_conflicts_mixed = evidence_conflict.mixed_conflicts(
-        ctx, check.statement
+        ctx, check.statement, dialect=dialect
     )
     submission = Submission(sql, response, assumptions, db_response, snapshot)
     ctx.submitted_database = getattr(connector, "database_name", None)

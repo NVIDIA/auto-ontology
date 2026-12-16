@@ -1139,14 +1139,50 @@ def test_filtered_aggregate_denominators_keep_their_basis(
     assert evidence_conflict._ratio_bases(statement) == [basis]
 
 
-def test_a_filter_predicate_cannot_change_the_evidence_formulas_basis() -> None:
-    phrase = (
-        "sum(amount) / count(*) filter "
-        "(where amount > (select sum(amount) from budget))"
-    )
+@pytest.mark.parametrize(
+    ("phrase", "basis"),
+    [
+        (
+            "sum(amount) / count(*) filter "
+            "(where amount > (select sum(amount) from budget))",
+            "count",
+        ),
+        (
+            "divide(sum(amount), count(*) filter "
+            "(where amount > (select sum(amount) from budget))) * 100",
+            "count",
+        ),
+        (
+            "divide(sum(amount), sum(amount) filter "
+            "(where amount > (select count(*) from budget))) * 100",
+            "sum",
+        ),
+        (
+            "divide(sum(amount), sum(amount) + count(*) filter "
+            "(where amount > (select sum(amount) from budget))) * 100",
+            None,
+        ),
+        (
+            "divide(sum(amount), max(amount) filter "
+            "(where amount > (select count(*) from budget))) * 100",
+            None,
+        ),
+    ],
+)
+def test_a_filter_predicate_cannot_change_the_evidence_formulas_basis(
+    phrase: str, basis: str | None
+) -> None:
+    assert evidence_conflict._phrase_states_basis(phrase, "count") == (basis == "count")
+    assert evidence_conflict._phrase_states_basis(phrase, "sum") == (basis == "sum")
 
-    assert evidence_conflict._phrase_states_basis(phrase, "count")
-    assert not evidence_conflict._phrase_states_basis(phrase, "sum")
+
+def test_a_text_denominator_is_still_read_when_it_is_not_sql() -> None:
+    assert evidence_conflict._phrase_states_basis(
+        "divide(sum(amount), number of budget rows) * 100", "count"
+    )
+    assert evidence_conflict._phrase_states_basis(
+        "divide(sum(amount), count(eligible budget rows)) * 100", "count"
+    )
 
 
 def test_an_unreadable_ratio_does_not_hide_an_evidence_denominator(
@@ -1663,6 +1699,60 @@ def test_cte_projection_dependencies_include_row_shaping_clauses(
 
 
 @pytest.mark.parametrize(
+    ("clause", "expected"),
+    [
+        ("ORDER BY share", ["sum"]),
+        ("ORDER BY share DESC NULLS LAST", ["sum"]),
+        ('ORDER BY ("SHARE") COLLATE NOCASE', ["sum"]),
+        ("ORDER BY totals.share", ["count", "sum"]),
+        ("ORDER BY share + 0", ["count", "sum"]),
+        ("GROUP BY share", ["count", "sum"]),
+    ],
+)
+def test_bare_order_by_alias_takes_precedence_over_an_input_name(
+    clause: str, expected: list[str]
+) -> None:
+    statement = sqlglot.parse_one(
+        "WITH totals AS (SELECT SUM(amount) AS total, AVG(amount) AS share FROM budget) "
+        f"SELECT 5.0 / total AS share FROM totals {clause}",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement, dialect="sqlite") == expected
+
+
+def test_order_by_output_alias_does_not_report_a_false_conflict(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    sql = (
+        "WITH totals AS (SELECT SUM(amount) AS total, AVG(amount) AS share "
+        "FROM budget WHERE event = 'gala') "
+        "SELECT 5.0 / total AS share FROM totals ORDER BY share"
+    )
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert _share(submission) == pytest.approx(5.0 / 130)
+    assert ctx.evidence_conflicts_applied == []
+    assert ctx.evidence_conflicts_mixed == []
+
+
+def test_sqlite_order_by_retains_the_first_alias_even_if_not_read_by_the_caller() -> (
+    None
+):
+    statement = sqlglot.parse_one(
+        "SELECT d.share FROM ("
+        "SELECT 0 AS share, 5.0 / COUNT(*) AS ordering, 5.0 / SUM(amount) AS ordering "
+        "FROM budget ORDER BY ordering LIMIT 1) d",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement, dialect="sqlite") == ["count"]
+
+
+@pytest.mark.parametrize(
     ("query", "expected"),
     [
         ("SELECT s.total FROM s JOIN s AS t ON s.total = t.average", ["count"]),
@@ -1694,6 +1784,134 @@ def test_shared_cte_projects_columns_required_by_any_consumer(
         read="sqlite",
     )
     assert evidence_conflict._ratio_bases(statement) == expected
+
+
+def _compound_query_with_duplicate_aliases(set_operator: str) -> str:
+    return (
+        "SELECT d.share FROM ("
+        "SELECT 5.0 / SUM(amount) AS share, 0 AS extra FROM budget "
+        f"{set_operator} "
+        "SELECT 5.0 / SUM(amount) AS v, 5.0 / COUNT(*) AS v FROM budget"
+        ") AS d"
+    )
+
+
+@pytest.mark.parametrize("set_operator", ["UNION ALL", "UNION"])
+def test_compound_query_keeps_the_requested_positions(
+    set_operator: str,
+) -> None:
+    statement = sqlglot.parse_one(
+        _compound_query_with_duplicate_aliases(set_operator), read="sqlite"
+    )
+    expected = (
+        ["sum", "sum"] if set_operator == "UNION ALL" else ["sum", "sum", "count"]
+    )
+    assert evidence_conflict._ratio_bases(statement) == expected
+
+
+def test_union_all_ignores_an_unused_ratio_with_a_duplicate_alias(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    sql = _compound_query_with_duplicate_aliases("UNION ALL")
+
+    observation, submission = loop.submit(ctx, sql)
+
+    assert observation == "Accepted."
+    assert submission is not None
+    assert ctx.connectors[0].executed == [sql]
+    assert ctx.evidence_conflicts_applied == []
+    assert ctx.evidence_conflicts_mixed == []
+
+
+def test_nested_union_all_preserves_positions_through_different_aliases() -> None:
+    statement = sqlglot.parse_one(
+        "WITH d(extra, share) AS ("
+        "SELECT 0, 5.0 / SUM(amount) FROM budget "
+        "UNION ALL SELECT 5.0 / COUNT(*) AS v, 5.0 / SUM(amount) AS v FROM budget "
+        "UNION ALL SELECT 5.0 / COUNT(*) AS w, 5.0 / SUM(amount) AS w FROM budget"
+        ") SELECT share FROM d",
+        read="sqlite",
+    )
+    assert evidence_conflict._ratio_bases(statement) == ["sum", "sum", "sum"]
+
+
+def test_a_sqlite_generated_column_name_discloses_the_conflict(
+    monkeypatch: pytest.MonkeyPatch, extracted: list[list[EvidenceConflict]]
+) -> None:
+    extracted[0] = [_denominator_conflict()]
+    ctx = _ctx(monkeypatch, QUESTION_DEN, EVIDENCE_DEN)
+    sql = (
+        'SELECT d."share:1" AS share FROM ('
+        "SELECT 0 AS share, 500.0 / COUNT(*) AS share "
+        "FROM budget WHERE event = 'gala') AS d"
+    )
+
+    observation, submission = loop.submit(ctx, sql)
+    assert submission is None
+    assert "conflicts with the question" in observation
+
+    observation, submission = loop.submit(ctx, sql)
+    assert observation == "Accepted."
+    assert submission is not None
+    assert _share(submission) == pytest.approx(250.0)
+    assert ctx.evidence_conflicts_applied == [_denominator_conflict()]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "query", "expected"),
+    [
+        (
+            "sqlite",
+            "SELECT d.share FROM (SELECT 5.0 / SUM(amount) AS share, "
+            "5.0 / COUNT(*) AS share FROM budget) d",
+            ["sum"],
+        ),
+        (
+            "sqlite",
+            'SELECT d."share:2" FROM (SELECT 0 AS share, 5.0 / COUNT(*) AS SHARE, '
+            '5.0 / SUM(amount) AS "share:1" FROM budget) d',
+            ["sum"],
+        ),
+        (
+            "sqlite",
+            'SELECT d."share:1" FROM (SELECT 0 AS share, 5.0 / COUNT(*) AS SHARE, '
+            '5.0 / SUM(amount) AS "share:1" FROM budget) d',
+            ["count"],
+        ),
+        (
+            "sqlite",
+            'SELECT d."share:1" FROM (SELECT 0 AS "share:", '
+            '5.0 / COUNT(*) AS "share:" FROM budget) d',
+            ["count"],
+        ),
+        (
+            "postgres",
+            'SELECT d."share:1" FROM (SELECT 0 AS share, 5.0 / COUNT(*) AS share, '
+            '5.0 / SUM(amount) AS "share:1" FROM budget) d',
+            ["sum"],
+        ),
+        (
+            "sqlite",
+            "WITH d(n, n) AS (SELECT SUM(amount), COUNT(*) FROM budget) "
+            'SELECT 5.0 / d."n:1" FROM d',
+            ["count"],
+        ),
+        (
+            "sqlite",
+            "WITH d AS (SELECT 0 AS share, 5.0 / COUNT(*) AS share FROM budget "
+            "UNION ALL SELECT 0 AS v, 5.0 / COUNT(*) AS v FROM budget) "
+            'SELECT d."share:1" FROM d',
+            ["count", "count"],
+        ),
+    ],
+)
+def test_sqlite_generated_names_resolve_to_their_own_projection(
+    dialect: str, query: str, expected: list[str]
+) -> None:
+    statement = sqlglot.parse_one(query, read=dialect)
+    assert evidence_conflict._ratio_bases(statement, dialect=dialect) == expected
 
 
 def test_a_ratio_inside_a_derived_table_body_is_held_back_once(

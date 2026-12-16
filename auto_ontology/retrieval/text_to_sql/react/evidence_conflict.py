@@ -168,7 +168,11 @@ side of the conflict, a full phrase of several words, not a word or two."""
 
 
 def conflict_rejection(
-    ctx: ToolContext, statement: exp.Expression | None, resubmit: str
+    ctx: ToolContext,
+    statement: exp.Expression | None,
+    resubmit: str,
+    *,
+    dialect: str | None = None,
 ) -> str | None:
     """Why *statement* is not accepted yet for the conflict it applies, or ``None``."""
     if not config.evidence_conflict_check_enabled():
@@ -191,7 +195,7 @@ def conflict_rejection(
             if index in ctx.evidence_denominator_refused:
                 continue
             if bases is None:
-                bases = set(_ratio_bases(statement))
+                bases = set(_ratio_bases(statement, dialect=dialect))
             if conflict.evidence_basis in bases:
                 # One matching ratio earns one hold-back per conflict;
                 # a rewrite that keeps it is not bounced again for it.
@@ -228,7 +232,7 @@ def conflict_rejection(
 
 
 def applied_conflicts(
-    ctx: ToolContext, statement: exp.Expression | None
+    ctx: ToolContext, statement: exp.Expression | None, *, dialect: str | None = None
 ) -> list[EvidenceConflict]:
     """The denominator conflicts an accepted *statement* still applies.
 
@@ -240,11 +244,13 @@ def applied_conflicts(
     faithful answers; that kind is disclosed by ``population_note``
     instead, whose wording takes no side.
     """
-    return _matching_denominator_conflicts(ctx, statement, unanimous=True)
+    return _matching_denominator_conflicts(
+        ctx, statement, unanimous=True, dialect=dialect
+    )
 
 
 def mixed_conflicts(
-    ctx: ToolContext, statement: exp.Expression | None
+    ctx: ToolContext, statement: exp.Expression | None, *, dialect: str | None = None
 ) -> list[EvidenceConflict]:
     """The denominator conflicts an accepted *statement* only partly applies.
 
@@ -255,18 +261,24 @@ def mixed_conflicts(
     no disclosure at all. Passive like ``applied_conflicts``: only
     conflicts already read for the episode are considered.
     """
-    return _matching_denominator_conflicts(ctx, statement, unanimous=False)
+    return _matching_denominator_conflicts(
+        ctx, statement, unanimous=False, dialect=dialect
+    )
 
 
 def _matching_denominator_conflicts(
-    ctx: ToolContext, statement: exp.Expression | None, *, unanimous: bool
+    ctx: ToolContext,
+    statement: exp.Expression | None,
+    *,
+    unanimous: bool,
+    dialect: str | None,
 ) -> list[EvidenceConflict]:
     if statement is None:
         return []
     conflicts = [c for c in ctx.evidence_conflicts or [] if c.kind == "denominator"]
     if not conflicts:
         return []
-    bases = set(_ratio_bases(statement))
+    bases = set(_ratio_bases(statement, dialect=dialect))
     if not bases or (len(bases) == 1) != unanimous:
         return []
     return [c for c in conflicts if c.evidence_basis in bases]
@@ -446,30 +458,27 @@ def _phrase_states_basis(phrase: str, basis: Basis) -> bool:
     divides by — a COUNT for count, a SUM for sum, a SUM of 1s and 0s
     for count — not through a column's name; a denominator that mixes
     both aggregates states neither, as the submitted-SQL classifier
-    treats it as unknown. One that does not parse
-    falls back to the denominator's text: each SUM call there is read
-    by the parsed count-idiom rules on its argument — ``SUM(1)`` states
-    a count, as the parsed one does — and a name inside a quoted value
-    states nothing; a fallback mixing SUM and COUNT states
-    neither, and a text with no aggregate call is
-    read on whole words, where naming both bases states neither all
-    the same. When the fallback isolates no denominator, its calls are
-    not read: the whole phrase is read on whole words, as prose, since
-    a call in it may belong to the numerator.
+    treats it as unknown. If the full formula does not yield a
+    denominator, isolate it by text and try parsing it directly.
+    Both parsed paths ignore aggregates in FILTER predicates. Only
+    if the isolated expression cannot be parsed are its calls scanned
+    as text. Prose without aggregate calls is read on whole words,
+    where naming both bases states neither. If no denominator could
+    be isolated, the whole phrase is read as prose: any call in it
+    may belong to the numerator.
     """
     if _FUNCTION_CALL.search(phrase):
         denominator = _parsed_denominator(phrase)
         if denominator is not None:
             return _denominator_aggregate_bases(denominator) == {basis}
         denominator_text = _text_denominator_fallback(phrase)
-        calls = _fallback_aggregate_bases(denominator_text)
-        if calls and denominator_text is not phrase:
-            # A formula denominator is read at its aggregates, as the
-            # parsed one is: a denominator mixing SUM and COUNT calls
-            # states neither, and one naming a single aggregate states
-            # that aggregate's basis — a column called "total" inside
-            # a COUNT states no sum.
-            return calls == {basis}
+        if denominator_text is not phrase and "(" in denominator_text:
+            denominator = _parse_evidence_formula(denominator_text)
+            if denominator is not None:
+                return _denominator_aggregate_bases(denominator) == {basis}
+            calls = _fallback_aggregate_bases(denominator_text)
+            if calls:
+                return calls == {basis}
         phrase = denominator_text
         # Otherwise the denominator is read on whole words: with no
         # aggregate call in it, or when the fallback isolated no
@@ -615,8 +624,7 @@ def _text_denominator_fallback(phrase: str) -> str:
     an argument, not the formula, so when the last unquoted slash
     falls inside the first DIVIDE call's parentheses the call's last
     argument is the denominator, not the text after that slash.
-    Kept apart from the parse so a phrase is parsed once: parsing it
-    again here would log a genuine parser failure twice.
+    The split is purely textual and does not reparse the full phrase.
     """
     slash = _last_unquoted_slash(phrase)
     # The DIVIDE call is found on the quote-blanked text, so a call
@@ -700,10 +708,10 @@ def _last_unquoted_slash(phrase: str) -> int | None:
     return last
 
 
-def _parsed_denominator(phrase: str) -> exp.Expression | None:
-    """The denominator a formula-shaped phrase divides by, or ``None``."""
+def _parse_evidence_formula(phrase: str) -> exp.Expression | None:
+    """Parse evidence text as SQL, leaving unsupported prose to the caller."""
     try:
-        node = sqlglot.parse_one(phrase)
+        return sqlglot.parse_one(phrase)
     except sqlglot.errors.SqlglotError:
         # A phrase that is not SQL states nothing to parse: a parse
         # rejection and a tokeniser rejection (an apostrophe in ordinary
@@ -715,6 +723,11 @@ def _parsed_denominator(phrase: str) -> exp.Expression | None:
         # but say so, so it is not mistaken for unsupported prose.
         logger.warning("Evidence formula could not be parsed: %r", phrase)
         return None
+
+
+def _parsed_denominator(phrase: str) -> exp.Expression | None:
+    """The denominator a formula-shaped phrase divides by, or ``None``."""
+    node = _parse_evidence_formula(phrase)
     if node is None:
         return None
     if isinstance(node, exp.Select):
@@ -899,7 +912,9 @@ _MAX_DEPTH = 8
 _DIVISIONS = (exp.Div, exp.IntDiv, exp.SafeDivide)
 
 
-def _ratio_bases(statement: exp.Expression) -> list[str | None]:
+def _ratio_bases(
+    statement: exp.Expression, *, dialect: str | None = None
+) -> list[str | None]:
     """The basis of each ratio *statement* computes, ``None`` when unreadable.
 
     A ratio is a division, a multiplication by a reciprocal, or an
@@ -919,7 +934,7 @@ def _ratio_bases(statement: exp.Expression) -> list[str | None]:
     the query's ratios unanimous.
     """
     bases: list[str | None] = []
-    usage = _ProjectionUsage()
+    usage = _ProjectionUsage(sqlite_names=dialect == "sqlite")
     usage.visit(statement, {}, {})
     _collect_ratios(statement, {}, {}, bases, set(), usage)
     return bases
@@ -1000,7 +1015,12 @@ def _collect_ratios(
                 _collect_ratios(side, env, ctes, out, seen, usage, child_enclosing)
         return
     if isinstance(node, _DIVISIONS):
-        _record(out, _basis_of_expression(node.args.get("expression"), env, ctes))
+        _record(
+            out,
+            _basis_of_expression(
+                node.args.get("expression"), env, ctes, sqlite_names=usage.sqlite_names
+            ),
+        )
         # The numerator is descended into: it can hold ratios of its own.
         # The denominator is not: classifying it is the line above, and
         # what sits inside it (a subquery's HAVING, say) is not its basis.
@@ -1009,7 +1029,10 @@ def _collect_ratios(
         return
     if isinstance(node, exp.Pow) and _literal_number(node.args.get("expression")) == -1:
         # A multiplication by POWER(x, -1) divides by x.
-        _record(out, _basis_of_expression(node.this, env, ctes))
+        _record(
+            out,
+            _basis_of_expression(node.this, env, ctes, sqlite_names=usage.sqlite_names),
+        )
         return
     if isinstance(node, exp.Avg):
         # An average is a sum over a count of rows, division or not.
@@ -1558,6 +1581,44 @@ def _row_binding(
     return None
 
 
+_SQLITE_NAME_SUFFIX = re.compile(r":[0-9]*\Z")
+_SQLITE_NAME_FOLD = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
+)
+
+
+def _projection_output_names(
+    projections: list[exp.Expression], aliases: tuple[str, ...], *, sqlite_names: bool
+) -> tuple[str, ...]:
+    """Names a CTE or derived table exposes, in projection order."""
+    names = tuple(
+        aliases[i] if i < len(aliases) else projection.output_name
+        for i, projection in enumerate(projections)
+    )
+    if not sqlite_names or any(_is_star(projection) for projection in projections):
+        return tuple(name.lower() for name in names)
+    # SQLite uniquifies output names left to right, using ASCII case
+    # folding. An explicit "x:1" can occupy the next available suffix,
+    # or can itself collide with one already generated for "x".
+    taken: set[str] = set()
+    outputs: list[str] = []
+    for name in names:
+        folded = name.translate(_SQLITE_NAME_FOLD)
+        if folded and folded in taken:
+            base = _SQLITE_NAME_SUFFIX.sub("", folded)
+            for suffix in range(1, 5):
+                folded = f"{base}:{suffix}"
+                if folded not in taken:
+                    break
+            else:
+                # SQLite switches to a random suffix after :4. It can
+                # affect subsequent names too; keep the unknown outputs.
+                return tuple(outputs) + ("",) * (len(names) - len(outputs))
+        taken.add(folded)
+        outputs.append(folded.lower())
+    return tuple(outputs)
+
+
 class _ProjectionUsage:
     """Trace requested columns back to the expressions that produce them.
 
@@ -1567,13 +1628,16 @@ class _ProjectionUsage:
     union of their dependencies. This pass never rewrites the SQL.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, sqlite_names: bool) -> None:
+        self.sqlite_names = sqlite_names
         self._live: dict[int, set[int]] = {}
         self._scopes: dict[
             int, tuple[dict[str, _NamedSource], dict[str, _NamedSource]]
         ] = {}
         self._star_reads: set[tuple[int, str | None]] = set()
-        self._requests: dict[tuple[int, tuple[str, ...]], frozenset[str] | None] = {}
+        self._requests: dict[
+            tuple[int, tuple[str, ...]], frozenset[str | int] | None
+        ] = {}
 
     def includes(self, select: exp.Select, projection: exp.Expression) -> bool:
         live = self._live.get(id(select))
@@ -1587,23 +1651,25 @@ class _ProjectionUsage:
         query: exp.Expression,
         env: dict[str, _NamedSource],
         ctes: dict[str, _NamedSource],
-        names: frozenset[str] | None = None,
+        outputs: frozenset[str | int] | None = None,
         aliases: tuple[str, ...] = (),
     ) -> None:
         # None means all outputs; an empty set means only row membership.
+        # A string selects a name exposed to the caller; an int selects
+        # a zero-based position in a UNION ALL branch, regardless of alias.
         if isinstance(query, exp.Subquery):
-            self.visit(query.this, env, ctes, names, aliases)
+            self.visit(query.this, env, ctes, outputs, aliases)
             return
         key = (id(query), aliases)
         if key in self._requests:
             previous = self._requests[key]
-            if previous is None or (names is not None and names <= previous):
+            if previous is None or (outputs is not None and outputs <= previous):
                 return
-            self._requests[key] = None if names is None else names | previous
-            if names is not None:
-                names -= previous
+            self._requests[key] = None if outputs is None else outputs | previous
+            if outputs is not None:
+                outputs -= previous
         else:
-            self._requests[key] = names
+            self._requests[key] = outputs
         if isinstance(query, exp.SetOperation):
             scope, visible = _scope_env(query, env, ctes)
             left, right = query.this, query.expression
@@ -1613,25 +1679,15 @@ class _ProjectionUsage:
                 and not any(
                     query.args.get(k) for k in ("by_name", "side", "kind", "order")
                 )
-                and names is not None
+                and outputs is not None
                 and isinstance(left, exp.Selectable)
                 and isinstance(right, exp.Selectable)
                 and len(left.selects) == len(right.selects)
                 and not any(_is_star(p) for p in (*left.selects, *right.selects))
             ):
-                positions = [
-                    i
-                    for i, projection in enumerate(left.selects)
-                    if (name := self._output_name(projection, i, aliases)) in names
-                    or (names and not name)
-                ]
-                self.visit(left, scope, visible, names, aliases)
-                self.visit(
-                    right,
-                    scope,
-                    visible,
-                    frozenset(right.selects[i].output_name.lower() for i in positions),
-                )
+                positions = self._requested_positions(left.selects, outputs, aliases)
+                self.visit(left, scope, visible, positions)
+                self.visit(right, scope, visible, positions)
             else:
                 # Set comparisons and ambiguous column mappings retain whole rows.
                 self.visit(left, scope, visible)
@@ -1648,6 +1704,7 @@ class _ProjectionUsage:
         scope, visible = self._scopes[select_id]
         group = query.args.get("group")
         parent = query.parent
+        has_star = any(_is_star(p) for p in query.expressions)
         if (
             query.args.get("distinct")
             or (group is not None and group.args.get("all"))
@@ -1656,37 +1713,53 @@ class _ProjectionUsage:
                 and isinstance(parent.parent, exp.With)
                 and parent.parent.args.get("recursive")
             )
-            or (aliases and any(_is_star(p) for p in query.expressions))
+            or (
+                has_star and (aliases or any(isinstance(p, int) for p in outputs or ()))
+            )
         ):
             # These shapes use all outputs or make their positions unknown.
-            names = None
+            outputs = None
+        positions = (
+            self._requested_positions(query.expressions, outputs, aliases)
+            if outputs is not None
+            else None
+        )
         for position, projection in enumerate(query.expressions):
             if _is_star(projection):
-                if names is None or names:
+                if outputs is None or outputs:
                     star = (
                         projection.this
                         if isinstance(projection, exp.Column)
                         else projection
                     )
-                    if names is None or any(star.args.values()):
+                    if outputs is None or any(star.args.values()):
                         self._keep(query, projection)
                     else:
                         # SELECT * can forward just the names its caller reads.
                         self._live[select_id].add(id(projection))
-                        for name in names:
-                            self._read_star(projection, scope, visible, name, query)
+                        for name in outputs:
+                            if isinstance(name, str):
+                                self._read_star(projection, scope, visible, name, query)
                 continue
-            name = self._output_name(projection, position, aliases)
-            if names is None or name in names or (names and not name):
+            if positions is None or position in positions:
                 self._keep(query, projection)
 
-    @staticmethod
-    def _output_name(
-        projection: exp.Expression, position: int, aliases: tuple[str, ...]
-    ) -> str:
-        if position < len(aliases):
-            return aliases[position]
-        return projection.output_name.lower()
+    def _requested_positions(
+        self,
+        projections: list[exp.Expression],
+        outputs: frozenset[str | int],
+        aliases: tuple[str, ...],
+    ) -> frozenset[str | int]:
+        positions = {output for output in outputs if isinstance(output, int)}
+        names = {output for output in outputs if isinstance(output, str)}
+        if names:
+            columns = _projection_output_names(
+                projections, aliases, sqlite_names=self.sqlite_names
+            )
+            positions.update(
+                i for i, name in enumerate(columns) if not name or name in names
+            )
+        return frozenset(positions)
 
     def _require(
         self,
@@ -1782,16 +1855,48 @@ class _ProjectionUsage:
                     self._scan(predicate, env, ctes)
                 continue
             if isinstance(clause, (exp.Group, exp.Order)):
-                for item in clause.expressions:
-                    ordinal = item.this if isinstance(item, exp.Ordered) else item
-                    if isinstance(ordinal, exp.Literal) and ordinal.is_int:
-                        position = int(ordinal.this)
-                        if any(_is_star(p) for p in query.expressions):
-                            for projection in query.expressions:
-                                self._keep(query, projection)
-                        elif 1 <= position <= len(query.expressions):
-                            self._keep(query, query.expressions[position - 1])
+                for item in _child_expressions(clause):
+                    if item.arg_key == "expressions":
+                        term = item.this if isinstance(item, exp.Ordered) else item
+                        if isinstance(term, exp.Literal) and term.is_int:
+                            position = int(term.this)
+                            if any(_is_star(p) for p in query.expressions):
+                                for projection in query.expressions:
+                                    self._keep(query, projection)
+                            elif 1 <= position <= len(query.expressions):
+                                self._keep(query, query.expressions[position - 1])
+                        elif isinstance(clause, exp.Order) and self._keep_order_alias(
+                            query, term
+                        ):
+                            continue
+                    self._scan(item, env, ctes, output_query=query)
+                continue
             self._scan(clause, env, ctes, output_query=query)
+
+    def _keep_order_alias(self, query: exp.Select, term: exp.Expression) -> bool:
+        """Keep an output named by a bare ORDER BY term, before looking at inputs."""
+        # SQLite treats COLLATE as a modifier of the result alias here.
+        while isinstance(term, exp.Paren) or (
+            self.sqlite_names and isinstance(term, exp.Collate)
+        ):
+            term = term.this
+        if not isinstance(term, exp.Column) or term.table or _is_star(term):
+            return False
+
+        def fold(name: str) -> str:
+            return (
+                name.translate(_SQLITE_NAME_FOLD) if self.sqlite_names else name.lower()
+            )
+
+        name = fold(term.name)
+        found = False
+        for projection in query.expressions:
+            if isinstance(projection, exp.Alias) and fold(projection.alias) == name:
+                self._keep(query, projection)
+                if self.sqlite_names:
+                    return True  # SQLite uses the first matching result alias.
+                found = True
+        return found
 
     def _scan(
         self,
@@ -1836,11 +1941,15 @@ def _alias_columns(alias: exp.Expression | None) -> tuple[str, ...]:
     """
     if alias is None:
         return ()
-    return tuple(column.name.lower() for column in alias.args.get("columns") or [])
+    return tuple(column.name for column in alias.args.get("columns") or [])
 
 
 def _projection(
-    select: exp.Expression, name: str, columns: tuple[str, ...] = ()
+    select: exp.Expression,
+    name: str,
+    columns: tuple[str, ...] = (),
+    *,
+    sqlite_names: bool,
 ) -> exp.Expression | None:
     """The expression a *select* projects under *name*, or ``None``.
 
@@ -1849,18 +1958,31 @@ def _projection(
     ``WITH totals(p, n) AS (SELECT SUM(amount), COUNT(*))`` is the
     second projection, which no name inside the body carries. A name
     the list does not declare is not one of the source's outputs.
-    Without a list, the body's own alias or column name is read. A star
-    anywhere in the body voids the positional read: it expands to
-    columns the check cannot count, so the positions shift and a name
-    can land on the star itself, which states no basis.
+    Without a list, use the body's own alias or column name, including
+    SQLite's disambiguated name when it is known. A star anywhere in
+    the body voids positional resolution: it expands to columns the
+    check cannot count.
     """
-    if columns:
-        if any(_is_star(projection) for projection in select.expressions):
+    has_star = any(_is_star(p) for p in select.expressions)
+    if columns or (sqlite_names and not has_star):
+        if has_star:
             return None
-        if name in columns:
-            index = columns.index(name)
-            if index < len(select.expressions):
+        if columns and not sqlite_names:
+            declared = tuple(column.lower() for column in columns)
+            if name in declared and (index := declared.index(name)) < len(
+                select.expressions
+            ):
                 return select.expressions[index]
+            return None
+        outputs = _projection_output_names(
+            select.expressions, columns, sqlite_names=sqlite_names
+        )
+        if name not in outputs:
+            return None
+        index = outputs.index(name)
+        projection = select.expressions[index]
+        if index < len(columns) or isinstance(projection, (exp.Alias, exp.Column)):
+            return projection
         return None
     for projection in select.expressions:
         if isinstance(projection, exp.Alias):
@@ -1877,6 +1999,8 @@ def _basis_of_expression(
     env: dict[str, _NamedSource],
     ctes: dict[str, _NamedSource],
     depth: int = 0,
+    *,
+    sqlite_names: bool,
 ) -> str:
     """The basis *node* states as a denominator: ``sum``, ``count``,
     ``_NO_BASIS`` or ``_UNKNOWN``.
@@ -1890,6 +2014,12 @@ def _basis_of_expression(
     """
     if node is None or depth > _MAX_DEPTH:
         return _UNKNOWN
+
+    def basis(part: exp.Expression | None) -> str:
+        return _basis_of_expression(
+            part, env, ctes, depth + 1, sqlite_names=sqlite_names
+        )
+
     while isinstance(node, (exp.Alias, exp.Cast, exp.Paren)):
         node = node.this
         if node is None:
@@ -1902,39 +2032,41 @@ def _basis_of_expression(
         return "count" if _is_count_idiom(node) else "sum"
     if isinstance(node, exp.Filter):
         # FILTER changes which rows enter the aggregate, not its basis.
-        return _basis_of_expression(node.this, env, ctes, depth + 1)
+        return basis(node.this)
     if isinstance(node, exp.Column):
-        return _column_basis(node, env, ctes, depth)
+        return _column_basis(node, env, ctes, depth, sqlite_names=sqlite_names)
     if isinstance(node, exp.Subquery):
-        return _basis_of_expression(node.this, env, ctes, depth + 1)
+        return basis(node.this)
     if isinstance(node, exp.Select):
         projections = node.expressions
         if len(projections) != 1:
             return _UNKNOWN
         scope, scope_ctes = _scope_env(node, env, ctes)
-        return _basis_of_expression(projections[0], scope, scope_ctes, depth + 1)
+        return _basis_of_expression(
+            projections[0], scope, scope_ctes, depth + 1, sqlite_names=sqlite_names
+        )
     if isinstance(node, exp.Case):
         parts = [branch.args.get("true") for branch in node.args.get("ifs") or []]
         if node.args.get("default") is not None:
             parts.append(node.args["default"])
-        return _combine([_basis_of_expression(p, env, ctes, depth + 1) for p in parts])
+        return _combine([basis(p) for p in parts])
     if isinstance(node, exp.If):
         # IIF/IF, as sqlglot reads them: the branches a Case has, in the
         # ``true``/``false`` args.
         parts = [node.args.get("true"), node.args.get("false")]
-        return _combine([_basis_of_expression(p, env, ctes, depth + 1) for p in parts])
+        return _combine([basis(p) for p in parts])
     if isinstance(node, exp.Coalesce):
         parts = [node.this, *(node.args.get("expressions") or [])]
-        return _combine([_basis_of_expression(p, env, ctes, depth + 1) for p in parts])
+        return _combine([basis(p) for p in parts])
     if isinstance(node, exp.Nullif):
         # NULLIF(a, b) is a unless a = b: the divide-by-zero guard states
         # its first argument's basis, and the comparand none of its own.
-        return _basis_of_expression(node.this, env, ctes, depth + 1)
+        return basis(node.this)
     if isinstance(node, (exp.Greatest, exp.Least)):
         # A guard over an aggregate — GREATEST(COUNT(*), 1) — states the
         # basis its arguments state together, as a COALESCE does.
         parts = [node.this, *(node.args.get("expressions") or [])]
-        return _combine([_basis_of_expression(p, env, ctes, depth + 1) for p in parts])
+        return _combine([basis(p) for p in parts])
     if isinstance(node, exp.Window):
         # A windowed aggregate used as a denominator states its
         # function's basis: COUNT(*) OVER () is a count of rows. A
@@ -1943,17 +2075,12 @@ def _basis_of_expression(
         # _UNKNOWN, not _NO_BASIS, so the ratio it divides stays in the
         # way of calling the query's ratios unanimous.
         if isinstance(node.this, (exp.AggFunc, exp.Filter)):
-            return _basis_of_expression(node.this, env, ctes, depth + 1)
+            return basis(node.this)
         return _UNKNOWN
     if isinstance(node, (exp.Add, exp.Sub, exp.Mul)):
-        return _combine(
-            [
-                _basis_of_expression(node.this, env, ctes, depth + 1),
-                _basis_of_expression(node.args.get("expression"), env, ctes, depth + 1),
-            ]
-        )
+        return _combine([basis(node.this), basis(node.args.get("expression"))])
     if isinstance(node, exp.Neg):
-        return _basis_of_expression(node.this, env, ctes, depth + 1)
+        return basis(node.this)
     # Anything else — a division or an average used as a denominator, an
     # arbitrary function over an aggregate: it states a basis only if
     # it reads a column or an aggregate, and then not one the check can
@@ -1968,6 +2095,8 @@ def _column_basis(
     env: dict[str, _NamedSource],
     ctes: dict[str, _NamedSource],
     depth: int,
+    *,
+    sqlite_names: bool,
 ) -> str:
     """The basis of the projection a CTE or derived table gives *column*."""
     name = column.name.lower()
@@ -1975,7 +2104,12 @@ def _column_basis(
         binding = env.get(column.table.lower())
         if binding is None:
             return _UNKNOWN
-        return _binding_column_basis(binding, name, env, ctes, depth) or _UNKNOWN
+        return (
+            _binding_column_basis(
+                binding, name, env, ctes, depth, sqlite_names=sqlite_names
+            )
+            or _UNKNOWN
+        )
     found: list[str] = []
     seen: set[int] = set()
     for binding in env.values():
@@ -1993,7 +2127,9 @@ def _column_basis(
         if id(binding.select) in seen:
             continue
         seen.add(id(binding.select))
-        basis = _binding_column_basis(binding, name, env, ctes, depth)
+        basis = _binding_column_basis(
+            binding, name, env, ctes, depth, sqlite_names=sqlite_names
+        )
         if basis is not None:
             found.append(basis)
     # Absent from every row source, or possibly named by multiple sources.
@@ -2006,12 +2142,14 @@ def _binding_column_basis(
     env: dict[str, _NamedSource],
     ctes: dict[str, _NamedSource],
     depth: int,
+    *,
+    sqlite_names: bool,
 ) -> str | None:
     """Resolve a name in a source. None means no matching projection."""
     if depth > _MAX_DEPTH:
         return _UNKNOWN
     select = binding.select
-    projection = _projection(select, name, binding.columns)
+    projection = _projection(select, name, binding.columns, sqlite_names=sqlite_names)
     if projection is None and not any(_is_star(p) for p in select.expressions):
         return None
     # Resolve in the source's definition scope, where its aliases and CTEs
@@ -2022,7 +2160,9 @@ def _binding_column_basis(
         _definition_ctes(binding, ctes),
     )
     if projection is not None:
-        return _basis_of_expression(projection, scope, scope_ctes, depth + 1)
+        return _basis_of_expression(
+            projection, scope, scope_ctes, depth + 1, sqlite_names=sqlite_names
+        )
 
     # A plain SELECT * forwards names unchanged from one local row source.
     # Do not guess when joins, modifiers, or an output column list can
@@ -2057,7 +2197,9 @@ def _binding_column_basis(
     upstream = _row_binding(source, scope)
     if upstream is None or not upstream.row_source:
         return _UNKNOWN
-    return _binding_column_basis(upstream, name, scope, scope_ctes, depth + 1)
+    return _binding_column_basis(
+        upstream, name, scope, scope_ctes, depth + 1, sqlite_names=sqlite_names
+    )
 
 
 def _combine(bases: list[str]) -> str:
