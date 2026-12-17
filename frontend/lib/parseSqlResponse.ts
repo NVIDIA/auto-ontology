@@ -20,7 +20,14 @@ const emptyRow = (): TableRow => Object.create(null);
 const parseJsonTable = (text: string): ParsedTable | null => {
 	let value: unknown;
 	try {
-		value = JSON.parse(text);
+		// Keep integers JavaScript cannot hold exactly as their source digits.
+		value = JSON.parse(text, (_key, parsed, context?: { source?: string }) =>
+			typeof parsed === 'number' &&
+			!Number.isSafeInteger(parsed) &&
+			/^-?\d+$/.test(context?.source ?? '')
+				? context?.source
+				: parsed,
+		);
 	} catch {
 		return null;
 	}
