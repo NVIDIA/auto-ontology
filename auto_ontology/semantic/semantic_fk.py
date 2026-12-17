@@ -660,10 +660,14 @@ class _KeyIndex:
             row["table_name"],
             row["column_name"],
         )
+        # Workers can share a probe. Only the first to publish persists it.
+        with self._lock:
+            cached = self._values[attribute_id]
+            if cached is not None:
+                return cached or None
+            self._values[attribute_id] = probed or []
         if probed:
             store_column_distinct_values(row["table_id"], {row["column_name"]: probed})
-        with self._lock:
-            self._values[attribute_id] = probed or []
         return probed or None
 
     def stored(self) -> list[tuple[dict[str, Any], list[Any]]]:

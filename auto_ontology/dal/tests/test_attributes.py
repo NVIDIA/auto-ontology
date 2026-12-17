@@ -1303,6 +1303,46 @@ def test_unlinked_carries_the_columns_stored_distinct_values(world) -> None:
     assert row["schema_name"] == "public"
 
 
+def test_skipped_key_loses_old_values_in_both_fk_read_paths(world: World) -> None:
+    from unittest.mock import MagicMock, patch
+
+    import pandas as pd
+    from auto_ontology.semantic import semantic_fk, visit_enter
+
+    database = f"{world.prefix}-shopdb"
+    table_id = world.table("orders")
+    for pos, name in enumerate("abcdefgh", 1):
+        world.column(
+            "orders",
+            name,
+            pos,
+            is_unique=True,
+            distinct_values="[777]",
+            sample_values="[42]",
+        )
+    target = world.attribute("f", owner="orders.f")
+    connector = MagicMock(dialect="postgres", database_name=database)
+    connector.qualify.return_value = "public.orders"
+    connector.execute.return_value = pd.DataFrame({"id": [1]})
+    with patch.object(
+        visit_enter, "_sampling_breaker", visit_enter._SamplingCircuitBreaker()
+    ):
+        visit_enter._store_key_distinct_values(
+            {"id": table_id, "schema_name": "public", "name": "orders"},
+            connector,
+            set("abcdefg"),
+        )
+        keys = semantic_fk._KeyIndex(database, connector)
+        assert keys.target(target) is not None
+        assert keys.values(target) is None
+        assert connector.execute.call_count == 5
+    rows = {r["name"]: r for r in a.find_unlinked_fk_columns(database)}
+    assert rows["g"]["distinct_values"] is None
+    assert rows["g"]["sample_values"] == "[42]"
+    assert rows["h"]["distinct_values"] == "[777]"
+    assert rows["a"]["distinct_values"] == "[1]"
+
+
 def _mark_not_useful(column: str, world: World) -> None:
     store().query_write(
         s.catalog_column.update()
