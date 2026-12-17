@@ -2392,7 +2392,7 @@
                 }
               }
             },
-            "description": "The conversation exists and replace was not set, it is another user's, it is still being ingested, built or deleted, or it was replaced, deleted or reset while this upload ingested; ``code`` says which"
+            "description": "The conversation exists and replace was not set, it is another user's, it is still being ingested, built or deleted, it was replaced, deleted or reset while this upload ingested, or the file is in several scopes and none was named; ``code`` says which"
           },
           "413": {
             "description": "The file is larger than the upload limit"
@@ -10114,10 +10114,10 @@
       },
       "ConversationUploadConflict": {
         "additionalProperties": true,
-        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested. ``owned`` means the requested\n``conversation_id`` is another user's transcript, which no one else may\nreplace; another id gets past it.",
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested. ``owned`` means the requested\n``conversation_id`` is another user's transcript, which no one else may\nreplace; another id gets past it. ``ambiguous`` means no scope was named\nand the uploader has this file in several; naming one, or deleting the\ncopies not wanted, gets past it.",
         "properties": {
           "code": {
-            "enum": ["exists", "in_progress", "lost", "owned"],
+            "enum": ["exists", "in_progress", "lost", "owned", "ambiguous"],
             "title": "Code",
             "type": "string"
           },

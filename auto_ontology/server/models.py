@@ -618,11 +618,13 @@ class ConversationUploadConflict(ApiModel):
     the ingest, build or delete ends, and ``lost`` means the upload was replaced,
     deleted or reset while it ingested. ``owned`` means the requested
     ``conversation_id`` is another user's transcript, which no one else may
-    replace; another id gets past it.
+    replace; another id gets past it. ``ambiguous`` means no scope was named
+    and the uploader has this file in several; naming one, or deleting the
+    copies not wanted, gets past it.
     """
 
     detail: str
-    code: Literal["exists", "in_progress", "lost", "owned"]
+    code: Literal["exists", "in_progress", "lost", "owned", "ambiguous"]
 
 
 # ---------------------------------------------------------------------------

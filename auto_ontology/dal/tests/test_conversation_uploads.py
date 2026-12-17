@@ -32,8 +32,8 @@ import os
 import threading
 import uuid
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -91,6 +91,7 @@ def _started(
         uploaded_by=values.get("uploaded_by", "admin-1"),
         replace=replace,
         origin=values.get("origin", "upload"),
+        source_version=values.get("source_version"),
     )
 
 
@@ -274,14 +275,26 @@ def test_transcript_owners_names_who_holds_each_id(scope: str) -> None:
     assert dal.transcript_owners(scope, []) == {}
 
 
-def test_uploader_scopes_names_where_the_uploaders_files_are(scope: str) -> None:
-    _start(scope, "mine")
+def test_uploader_files_names_the_uploaders_files_and_where_they_are(
+    scope: str,
+) -> None:
+    _start(scope, "mine", file_name="Mine.json")
     _start(scope, "theirs", uploaded_by="admin-2")
     _start(scope, "app:chat", origin="app")
+    _start(f"{scope}-b", "mine", file_name="Mine.json")
+    mine = [
+        {"database_name": scope, "conversation_id": "mine", "file_name": "Mine.json"},
+        {
+            "database_name": f"{scope}-b",
+            "conversation_id": "mine",
+            "file_name": "Mine.json",
+        },
+    ]
 
-    assert dal.uploader_scopes("admin-1", ["mine", "theirs"]) == {scope}
-    assert dal.uploader_scopes("admin-1", ["theirs", "app:chat"]) == set()
-    assert dal.uploader_scopes("admin-1", []) == set()
+    assert dal.uploader_files("admin-1", ["mine", "theirs"]) == mine
+    assert dal.uploader_files("admin-1", ["mine"], database_name=scope) == mine[:1]
+    assert dal.uploader_files("admin-1", ["theirs", "app:chat"]) == []
+    assert dal.uploader_files("admin-1", []) == []
 
 
 def test_a_new_transcript_is_not_a_replacement(scope: str) -> None:
@@ -877,6 +890,70 @@ def test_a_hold_taken_over_after_its_lease_deletes_nothing(scope: str) -> None:
     assert dal.delete_upload(held) is None
     assert dal.get_upload(replacement["id"]) == replacement
     assert _count(s.conversation, scope, "c1") == 1
+
+
+def test_a_replacement_waits_while_a_delete_clears_the_transcript(scope: str) -> None:
+    """Even past its lease, the hold is not taken over while the vectors are
+    being cleared: those would otherwise be the replacement's."""
+    upload = _ingested(scope)
+    held = _backdate(
+        dal.hold_for_delete(upload["id"]), dal.DELETE_LEASE + timedelta(minutes=1)
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        with dal.holding_delete(held) as still_held:
+            assert still_held
+            replacing = other.submit(
+                _started, scope, file_name="new.json", replace=True
+            )
+            assert not wait([replacing], timeout=1).done
+            assert dal.delete_upload(held) is not None
+        assert replacing.result(timeout=10).upload["file_name"] == "new.json"
+
+
+def test_a_delete_whose_hold_was_taken_over_holds_nothing(scope: str) -> None:
+    upload = _ingested(scope)
+    held = _backdate(
+        dal.hold_for_delete(upload["id"]), dal.DELETE_LEASE + timedelta(minutes=1)
+    )
+    replacement = _started(scope, file_name="new.json", replace=True).upload
+
+    with dal.holding_delete(held) as still_held:
+        assert not still_held
+    assert dal.get_upload(replacement["id"]) == replacement
+
+
+_READ = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    "version", [_READ, _READ + timedelta(seconds=1), None], ids=str
+)
+def test_a_copy_as_new_as_the_one_held_is_written(
+    scope: str, version: datetime | None
+) -> None:
+    dal.finish_ingest(_start(scope, origin="app", source_version=_READ), turns=1)
+
+    again = _started(scope, origin="app", replace=True, source_version=version)
+
+    assert again.upload["source_version"] == version
+
+
+def test_an_older_copy_than_the_one_held_is_refused(scope: str) -> None:
+    """A pass that read the chat before the last one wrote it must not undo it."""
+    held = dal.finish_ingest(_start(scope, origin="app", source_version=_READ), turns=1)
+
+    with pytest.raises(dal.UploadConflictError) as caught:
+        _started(
+            scope,
+            origin="app",
+            replace=True,
+            source_version=_READ - timedelta(seconds=1),
+        )
+
+    assert caught.value.superseded
+    assert not caught.value.in_progress
+    assert dal.get_upload(held["id"]) == held
 
 
 def test_a_failed_delete_leaves_a_row_that_can_be_deleted_again(scope: str) -> None:

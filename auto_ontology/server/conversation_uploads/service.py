@@ -37,6 +37,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -62,6 +63,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "MAX_UPLOAD_BYTES",
     "UPLOAD_SOURCE",
+    "AmbiguousScopeError",
     "ConversationExistsError",
     "ConversationOwnedError",
     "IngestFailedError",
@@ -69,6 +71,7 @@ __all__ = [
     "NotBuildableError",
     "UploadInProgressError",
     "UploadLostError",
+    "UploadSupersededError",
     "VectorCleanupError",
     "delete_conversation_upload",
     "name_from",
@@ -142,6 +145,31 @@ class UploadInProgressError(Exception):
         )
 
 
+class AmbiguousScopeError(Exception):
+    """The file was uploaded to several scopes, and none was named to replace."""
+
+    def __init__(self, file_name: str, scopes: Sequence[str]) -> None:
+        self.file_name = file_name
+        self.scopes = sorted(scopes)
+        super().__init__(
+            f"{file_name!r} is already uploaded in {', '.join(map(repr, self.scopes))}, "
+            "so which copy to replace is not clear. Delete the copies you do not "
+            "want and upload it again, or give database_name."
+        )
+
+
+class UploadSupersededError(Exception):
+    """The transcript already holds a newer version of the source than this write."""
+
+    def __init__(self, database_name: str, conversation_id: str) -> None:
+        self.database_name = database_name
+        self.conversation_id = conversation_id
+        super().__init__(
+            f"Conversation {conversation_id!r} in {database_name!r} already holds "
+            "a newer version of its source; the older one was not written."
+        )
+
+
 class UploadLostError(Exception):
     """The ingest ran, and the upload was replaced, deleted or reset meanwhile."""
 
@@ -170,6 +198,8 @@ class VectorCleanupError(Exception):
 def _conflict(exc: UploadConflictError) -> Exception:
     if exc.owned_by_another:
         return ConversationOwnedError(exc.database_name, exc.conversation_id)
+    if exc.superseded:
+        return UploadSupersededError(exc.database_name, exc.conversation_id)
     if exc.in_progress:
         return UploadInProgressError(exc.database_name, exc.conversation_id)
     return ConversationExistsError(exc.database_name, exc.conversation_id)
@@ -283,6 +313,14 @@ def resolve_conversation_id(requested: str | None, file_name: str) -> str:
     return name
 
 
+def _same_file(stored: str, sent: str) -> bool:
+    """Whether a row's file is the one being sent, by its name without a path."""
+    return (
+        PurePosixPath(stored.replace("\\", "/")).name
+        == PurePosixPath(sent.replace("\\", "/")).name
+    )
+
+
 def _candidates(name: str) -> list[str]:
     """*name*, then ``name_2``, ``name_3``... as :func:`_own_transcript` tries them."""
     return [name] + [
@@ -291,18 +329,21 @@ def _candidates(name: str) -> list[str]:
     ]
 
 
-def _own_transcript(scope: str, name: str, owner: str) -> str:
+def _own_transcript(scope: str, name: str, owner: str, file_name: str) -> str:
     """*name*, or ``name_2``, ``name_3``... -- the first another user does not own.
 
     Two users' files of one name become two transcripts, and each user's next
     upload of that name lands on their own again, so replacing still works --
-    even when a name before theirs has since been freed.
+    even when a name before theirs has since been freed. Their own is the one
+    *file_name* made: ``plan_2`` that the uploader's ``plan.json`` was moved
+    to is theirs to replace with it, ``plan_2`` from their ``plan_2.json`` is
+    another file and is not.
     """
     candidates = _candidates(name)
     owners = uploads_dal.transcript_owners(scope, candidates)
-    for candidate in candidates:
-        if owners.get(candidate) == owner:
-            return candidate
+    for upload in uploads_dal.uploader_files(owner, candidates, database_name=scope):
+        if _same_file(upload["file_name"], file_name):
+            return upload["conversation_id"]
     for candidate in candidates:
         if owners.get(candidate) is None:
             return candidate
@@ -312,17 +353,27 @@ def _own_transcript(scope: str, name: str, owner: str) -> str:
     )
 
 
-def _own_upload_scope(owner: str, names: list[str]) -> str | None:
-    """The one scope holding a file *owner* uploaded under one of *names*.
+def _own_upload_scope(
+    owner: str, names: list[str], file_name: str | None
+) -> str | None:
+    """The scope holding the file *owner* is sending again, under one of *names*.
 
-    For an upload that names no scope: the file the uploader is sending again
-    may be in one picked when it was first uploaded, which the file's name
-    would not lead back to, and replacing it must reach that copy rather than
-    write a second. ``None`` when there is no such scope, or several -- the
-    file's name has to decide between them.
+    For an upload that names no scope: the file may be in one picked when it
+    was first uploaded, which the file's name would not lead back to, and
+    replacing it must reach that copy rather than write a second. *file_name*
+    is the file whose copy counts; ``None`` counts any under *names*, for an
+    id the caller chose. ``None`` when there is no such scope. Raises
+    :class:`AmbiguousScopeError` when there are several: writing to the file's
+    own scope then would add a copy beside them, not replace one.
     """
-    scopes = uploads_dal.uploader_scopes(owner, names)
-    return next(iter(scopes)) if len(scopes) == 1 else None
+    scopes = {
+        upload["database_name"]
+        for upload in uploads_dal.uploader_files(owner, names)
+        if file_name is None or _same_file(upload["file_name"], file_name)
+    }
+    if len(scopes) > 1:
+        raise AmbiguousScopeError(file_name or names[0], scopes)
+    return next(iter(scopes), None)
 
 
 def upload_conversation(
@@ -341,7 +392,8 @@ def upload_conversation(
     other users' transcripts of that name (:func:`_own_transcript`); one asked
     for by name is refused with :class:`ConversationOwnedError` instead, since
     the caller chose it. With no *database_name*, a file the uploader already
-    has in one scope goes back to it (:func:`_own_upload_scope`).
+    has in one scope goes back to it, and one they have in several is refused
+    with :class:`AmbiguousScopeError` (:func:`_own_upload_scope`).
 
     Everything that can be refused is refused before anything is written, so a
     rejected file leaves no row and no scope behind. A failed ingest is undone
@@ -362,10 +414,12 @@ def upload_conversation(
     scope = (database_name or "").strip() and resolve_scope(database_name, file_name)
     if not scope:
         scope = _own_upload_scope(
-            uploaded_by, [transcript] if named else _candidates(transcript)
+            uploaded_by,
+            [transcript] if named else _candidates(transcript),
+            None if named else file_name,
         ) or resolve_scope(None, file_name)
     if not named:
-        transcript = _own_transcript(scope, transcript, uploaded_by)
+        transcript = _own_transcript(scope, transcript, uploaded_by, file_name)
     with share_scope(scope):
         upload = _ingest(
             turns,
@@ -388,6 +442,7 @@ def remember_conversation(
     label: str,
     origin: str,
     owner: str,
+    source_version: datetime | None = None,
 ) -> dict[str, Any]:
     """Write a transcript the app produced itself, replacing the copy it had.
 
@@ -396,7 +451,9 @@ def remember_conversation(
     build is the caller's, which may be remembering several at once. Refused
     as an upload would be while the transcript is being ingested, built or
     deleted. *owner* is the user who had the chat, the only one it is
-    recalled for.
+    recalled for. *source_version* is how new the chat was when *turns* were
+    read; a copy holding a newer one is kept, and :class:`UploadSupersededError`
+    raised.
     """
     with share_scope(scope):
         return _ingest(
@@ -408,6 +465,7 @@ def remember_conversation(
             uploaded_by=owner,
             replace=True,
             origin=origin,
+            source_version=source_version,
         )
 
 
@@ -421,6 +479,7 @@ def _ingest(
     uploaded_by: str | None,
     replace: bool,
     origin: str = ConversationOrigin.UPLOAD.value,
+    source_version: datetime | None = None,
 ) -> dict[str, Any]:
     try:
         started = uploads_dal.start_upload(
@@ -431,6 +490,7 @@ def _ingest(
             uploaded_by=uploaded_by,
             replace=replace,
             origin=origin,
+            source_version=source_version,
         )
     except UploadConflictError as exc:
         raise _conflict(exc) from exc
@@ -547,13 +607,18 @@ def _delete(upload_id: str, attempt: Mapping[str, Any] | None) -> DeletedUpload 
     if held is None:
         return None
     try:
-        _forget_vectors(
-            held["database_name"], held["conversation_id"], include_turns=True
-        )
+        with uploads_dal.holding_delete(held) as still_held:
+            if not still_held:
+                raise UploadInProgressError(
+                    held["database_name"], held["conversation_id"]
+                )
+            _forget_vectors(
+                held["database_name"], held["conversation_id"], include_turns=True
+            )
+            deleted = uploads_dal.delete_upload(held)
     except VectorCleanupError as exc:
         uploads_dal.fail_delete(held, error=str(exc)[:_MAX_ERROR_CHARS])
         raise
-    deleted = uploads_dal.delete_upload(held)
     if deleted is None:
         raise UploadInProgressError(held["database_name"], held["conversation_id"])
     return deleted

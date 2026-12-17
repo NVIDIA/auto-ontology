@@ -556,6 +556,13 @@ conversation_upload = Table(
         nullable=False,
         server_default=text(f"'{ConversationOrigin.UPLOAD.value}'"),
     ),
+    # How new the source was when the turns were read: for an app chat, its
+    # last answer as seen before the read, so the turns hold at least that
+    # much. Null for an uploaded file, which has no newer version to compare.
+    # Compared, not timed: a write carrying an older version than the row's
+    # is refused, so a pass that read the chat and then stalled cannot replace
+    # the copy a later pass wrote.
+    Column("source_version", DateTime(timezone=True), nullable=True),
     CheckConstraint(
         "status IN ({})".format(
             ", ".join(f"'{status.value}'" for status in ConversationUploadStatus)

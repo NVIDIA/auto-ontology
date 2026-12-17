@@ -38,9 +38,12 @@ def _row(
     status: str = "ready",
     turns: int = 1,
     owner: str | None = "",
+    version: datetime | None = None,
 ) -> dict[str, Any]:
+    """An app chat's row saved *at*, holding the chat as of its answer at *version*."""
     return {
         "uploaded_by": f"user-{cid}" if owner == "" else owner,
+        "source_version": version,
         "id": f"row-{cid}",
         "database_name": db,
         "conversation_id": f"app:{cid}",
@@ -61,6 +64,7 @@ class _World:
         failing: tuple[str, ...] = (),
         busy: tuple[str, ...] = (),
         busy_rows: tuple[str, ...] = (),
+        superseded: tuple[str, ...] = (),
     ) -> None:
         self.chats = chats
         self.rows = list(rows)
@@ -68,6 +72,8 @@ class _World:
         self.failing = failing
         self.busy = busy
         self.busy_rows = busy_rows
+        self.superseded = superseded
+        self.versions: dict[str, datetime | None] = {}
         self.chats_read = 0
         self.remembered: list[tuple[str, str, str, int]] = []
         self.owners: dict[str, str] = {}
@@ -103,8 +109,11 @@ class _World:
             raise RuntimeError("embedding endpoint down")
         if kw["transcript"] in self.busy:
             raise mod.uploads_service.UploadInProgressError("Sales", kw["transcript"])
+        if kw["transcript"] in self.superseded:
+            raise mod.uploads_service.UploadSupersededError("Sales", kw["transcript"])
         assert kw["origin"] == "app"
         self.owners[kw["transcript"]] = kw["owner"]
+        self.versions[kw["transcript"]] = kw["source_version"]
         self.order.append(f"remember {kw['transcript']}")
         self.remembered.append((kw["scope"], kw["transcript"], kw["label"], len(turns)))
         return {}
@@ -133,6 +142,8 @@ def test_a_quiet_chat_is_remembered_under_the_catalog_name(
     assert world.owners == {"app:c1": "user-c1"}
     # Read only while the chat is still that user's.
     assert world.read_as == {"app:c1": "user-c1"}
+    # Holding the chat as of the last answer seen before its turns were read.
+    assert world.versions == {"app:c1": _QUIET}
 
 
 def test_a_chat_whose_memory_is_busy_waits_without_failing(
@@ -169,20 +180,40 @@ def test_a_chat_still_going_is_left_until_it_is_quiet(
 def test_a_chat_remembered_since_its_last_answer_is_not_written_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    world = _World([_chat("c1")], [_row("c1", at=_SAVED)])
+    world = _World([_chat("c1")], [_row("c1", at=_SAVED, version=_QUIET)])
     world.install(monkeypatch)
 
     assert _sync() == mod.SyncResult()
 
 
-def test_an_answer_just_before_the_row_was_saved_is_written_again(
+def test_an_answer_after_the_turns_were_read_is_written_however_late_the_save(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """It may have come after the turns were read, so the row may not hold it."""
-    world = _World([_chat("c1")], [_row("c1", at=_QUIET + timedelta(seconds=1))])
+    """The pass read the chat, then waited before writing it; the answer that
+    came meanwhile is not in the row, however long after it the row was saved."""
+    read = _QUIET - timedelta(minutes=1)
+    world = _World([_chat("c1")], [_row("c1", at=_NOW, version=read)])
     world.install(monkeypatch)
 
     assert _sync() == mod.SyncResult(remembered=1)
+
+
+def test_a_row_saved_before_versions_is_written_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("c1")], [_row("c1", at=_SAVED, version=None)])
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult(remembered=1)
+
+
+def test_a_copy_overtaken_by_a_newer_one_is_a_wait_not_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([_chat("c1")], superseded=("app:c1",))
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
 
 
 @pytest.mark.parametrize(
@@ -199,7 +230,10 @@ def test_a_chat_an_ingest_left_half_done_is_written_again(
 
 
 def test_a_failed_build_is_left_for_a_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
-    world = _World([_chat("c1")], [_row("c1", at=_SAVED, status="failed", turns=3)])
+    world = _World(
+        [_chat("c1")],
+        [_row("c1", at=_SAVED, status="failed", turns=3, version=_QUIET)],
+    )
     world.install(monkeypatch)
 
     assert _sync() == mod.SyncResult()
@@ -208,10 +242,41 @@ def test_a_failed_build_is_left_for_a_rebuild(monkeypatch: pytest.MonkeyPatch) -
 def test_a_chat_with_answers_after_its_memory_is_written_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    world = _World([_chat("c1")], [_row("c1", at=_QUIET - timedelta(hours=1))])
+    earlier = _QUIET - timedelta(hours=1)
+    world = _World([_chat("c1")], [_row("c1", at=earlier, version=earlier)])
     world.install(monkeypatch)
 
     assert _sync() == mod.SyncResult(remembered=1)
+
+
+def test_a_chat_id_now_another_users_is_forgotten_and_theirs_remembered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The old chat was deleted and its id reused: its memory goes, and the new
+    owner's chat is not held off by it."""
+    world = _World(
+        [_chat("c1")],
+        [_row("c1", at=_SAVED, owner="user-before", version=_QUIET)],
+    )
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult(remembered=1, forgotten=1)
+    assert world.order == ["forget row-c1", "remember app:c1"]
+    assert world.owners == {"app:c1": "user-c1"}
+
+
+def test_a_reused_chat_id_waits_while_the_old_memory_is_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(
+        [_chat("c1")],
+        [_row("c1", at=_SAVED, owner="user-before", version=_QUIET)],
+        busy_rows=("row-c1",),
+    )
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
+    assert world.remembered == []
 
 
 def test_a_deleted_chat_is_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:

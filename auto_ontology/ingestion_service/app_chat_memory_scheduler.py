@@ -12,11 +12,13 @@ origin ``app`` level with them:
   replacing itself -- once it has been quiet for :data:`IDLE`, and only while
   ``app_conversation_enabled`` is on. A chat has no end the app is told of, and
   rebuilding the graph after every answer would repeat minutes of model calls
-  for one more turn.
+  for one more turn. "Newer" is by the chat's last answer, which the row keeps
+  as its ``source_version``, never by when the row was written: a pass can
+  wait any time between reading a chat and writing it.
 * A row whose chat no longer has answers from that database -- the chat was
-  deleted -- is deleted, turns, graph and vectors. This runs with the flag off
-  too: turning collection off must not keep the memory of a chat its user
-  deleted.
+  deleted, or its id is now another user's chat -- is deleted, turns, graph
+  and vectors. This runs with the flag off too: turning collection off must
+  not keep the memory of a chat its user deleted.
 
 The graph is built by :class:`ConversationGraphScheduler` from the rows this
 leaves ``ingested``, as an upload's is. Nothing is kept here between passes:
@@ -55,14 +57,6 @@ IDLE = timedelta(minutes=30)
 
 #: How often a pass runs. A deleted chat is forgotten within this.
 SYNC_INTERVAL = timedelta(minutes=10)
-
-#: How long after a chat's last answer its row must have been saved to hold
-#: that answer. A row is only written once the chat has been quiet for
-#: :data:`IDLE`, so one saved moments after the last answer was reserved after
-#: the turns were read, and that answer may have arrived in between. Well under
-#: :data:`IDLE`, so a clock running ahead of the database's cannot make every
-#: pass write the same chat again.
-_SETTLED = timedelta(minutes=5)
 
 _APP = ConversationOrigin.APP.value
 
@@ -127,13 +121,19 @@ def sync_app_chat_memory(
     remembered = forgotten = failed = 0
 
     # Forgetting first: a backlog of chats to remember must not keep a deleted
-    # chat's memory readable for longer than a pass.
-    present = {_key(chat.database_name, chat.conversation_id) for chat in chats}
-    for key, row in rows.items():
-        if key in present:
+    # chat's memory readable for longer than a pass. A row whose id is now
+    # another user's chat is the deleted chat's too: kept, it would stay
+    # recalled for its old owner and hold the id against the new one.
+    present = {
+        _key(chat.database_name, chat.conversation_id): chat.owner_id for chat in chats
+    }
+    for key, row in list(rows.items()):
+        owner = row.get("uploaded_by")
+        if key in present and owner in (None, present[key]):
             continue
         try:
             uploads_service.delete_conversation_upload(str(row["id"]))
+            del rows[key]
             forgotten += 1
         except uploads_service.UploadInProgressError:
             continue
@@ -150,13 +150,19 @@ def sync_app_chat_memory(
         if chat.last_answer_at > now - idle:
             continue
         row = rows.get(_key(chat.database_name, chat.conversation_id))
-        # A row under anyone but the chat's user -- one written before chats
-        # had owners -- is recalled for no one, so it is written again however
-        # recent it is.
+        if row is not None and row.get("uploaded_by") not in (None, chat.owner_id):
+            # Another user's chat of this id, whose row could not be forgotten
+            # above: the next pass forgets it first.
+            continue
+        # A row with no owner -- one written before chats had owners -- is
+        # recalled for no one, and one with no version predates versions, so
+        # both are written again however recent they are.
+        version = None if row is None else row.get("source_version")
         if (
             row is not None
             and _holds_the_turns(row)
-            and row["uploaded_at"] >= chat.last_answer_at + _SETTLED
+            and version is not None
+            and version >= chat.last_answer_at
             and row.get("uploaded_by") == chat.owner_id
         ):
             continue
@@ -178,8 +184,12 @@ def sync_app_chat_memory(
                 label=_upload_name(chat.conversation_id),
                 origin=_APP,
                 owner=chat.owner_id,
+                source_version=chat.last_answer_at,
             )
             remembered += 1
+        except uploads_service.UploadSupersededError:
+            # A later pass wrote a newer copy while this one waited.
+            continue
         except uploads_service.UploadInProgressError:
             # Its graph is building or another ingest holds it: a wait, not a
             # failure. The next pass finds it still behind the chat.

@@ -76,13 +76,14 @@
     "get_upload": "(upload_id: 'str') -> 'dict[str, Any] | None'",
     "heartbeat_build": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "hold_for_delete": "(upload_id: 'str', *, attempt: 'Mapping[str, Any] | None' = None) -> 'dict[str, Any] | None'",
+    "holding_delete": "(held: 'Mapping[str, Any]') -> 'Iterator[bool]'",
     "holds_build": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "list_uploads": "() -> 'list[dict[str, Any]]'",
     "request_rebuild": "(upload_id: 'str') -> 'dict[str, Any] | None'",
-    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool', origin: 'str' = 'upload') -> 'StartedUpload'",
+    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool', origin: 'str' = 'upload', source_version: 'datetime | None' = None) -> 'StartedUpload'",
     "transcript_owners": "(database_name: 'str', conversation_ids: 'Sequence[str]') -> 'dict[str, str | None]'",
-    "uploader_scopes": "(owner: 'str', conversation_ids: 'Sequence[str]') -> 'set[str]'"
+    "uploader_files": "(owner: 'str', conversation_ids: 'Sequence[str]', *, database_name: 'str | None' = None) -> 'list[dict[str, str]]'"
   },
   "custom_analyses": {
     "CustomAnalysisNameConflict": "class(Exception)",

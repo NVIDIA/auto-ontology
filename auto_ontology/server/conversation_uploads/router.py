@@ -42,12 +42,13 @@ _CONFLICT_CODES: dict[type[Exception], str] = {
     service.UploadInProgressError: "in_progress",
     service.UploadLostError: "lost",
     service.ConversationOwnedError: "owned",
+    service.AmbiguousScopeError: "ambiguous",
 }
 
 
-#: The build scheduler's bookkeeping, which the DAL rows carry and clients
-#: have no use for.
-_INTERNAL = frozenset({"build_heartbeat_at", "build_claimed_at"})
+#: The schedulers' bookkeeping, which the DAL rows carry and clients have no
+#: use for.
+_INTERNAL = frozenset({"build_heartbeat_at", "build_claimed_at", "source_version"})
 
 
 def _public(upload: Mapping[str, Any]) -> dict[str, Any]:
@@ -67,9 +68,9 @@ def _conflict_code(exc: Exception) -> str:
             "model": ConversationUploadConflict,
             "description": (
                 "The conversation exists and replace was not set, it is another "
-                "user's, it is still being ingested, built or deleted, or it was "
-                "replaced, deleted or reset while this upload ingested; ``code`` "
-                "says which"
+                "user's, it is still being ingested, built or deleted, it was "
+                "replaced, deleted or reset while this upload ingested, or the "
+                "file is in several scopes and none was named; ``code`` says which"
             ),
         },
         413: {"description": "The file is larger than the upload limit"},
@@ -135,6 +136,7 @@ def upload_conversation(
     except service.InvalidUploadError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (
+        service.AmbiguousScopeError,
         service.ConversationExistsError,
         service.ConversationOwnedError,
         service.UploadInProgressError,
