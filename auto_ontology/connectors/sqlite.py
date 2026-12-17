@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 import threading
 import time
@@ -128,26 +129,39 @@ class SQLiteDatabase(SQLDatabase):
     ) -> pd.DataFrame:
         """Run *sql*; with *timeout_s*, abort it and raise :class:`StatementTimeout`.
 
-        SQLite has no statement timeout, so a progress handler checks the clock
-        every few thousand VM instructions and aborts once the deadline passes.
-        Connections are per thread, so the handler only ever sees this call.
+        The progress handler checks the clock during VM execution. SQLite does
+        not call it while waiting for a lock, so also cap the busy timeout on
+        this thread's connection for the duration of the statement.
         """
         if timeout_s is None:
             return self._execute(sql, parameters)
 
         conn = self._conn
         deadline = time.monotonic() + timeout_s
-        conn.set_progress_handler(
-            lambda: int(time.monotonic() > deadline), _PROGRESS_INTERVAL
-        )
+        busy_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        remaining_ms = max(0, math.ceil((deadline - time.monotonic()) * 1000))
+        if remaining_ms < busy_ms:
+            conn.execute(f"PRAGMA busy_timeout = {remaining_ms}")
         try:
-            return self._execute(sql, parameters)
+            conn.set_progress_handler(
+                lambda: int(time.monotonic() >= deadline), _PROGRESS_INTERVAL
+            )
+            result = self._execute(sql, parameters)
+            # A short query can finish after a lock wait without a progress callback.
+            if time.monotonic() >= deadline:
+                raise StatementTimeout(timeout_s)
+            return result
         except sqlite3.OperationalError as exc:
-            if time.monotonic() > deadline and "interrupted" in str(exc):
+            if (
+                exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_INTERRUPT)
+                and time.monotonic() >= deadline
+            ):
                 raise StatementTimeout(timeout_s) from exc
             raise
         finally:
             conn.set_progress_handler(None, 0)
+            if remaining_ms < busy_ms:
+                conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
 
     def _execute(self, sql: str, parameters: Optional[list]) -> pd.DataFrame:
         cur = self._conn.execute(sql, parameters or [])
