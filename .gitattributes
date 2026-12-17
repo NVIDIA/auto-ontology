@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Siddhesh Jajurley
+# SPDX-License-Identifier: Apache-2.0
+
+# Files that run inside Linux containers keep LF line endings on every
+# checkout. With core.autocrlf=true (the Git for Windows default) a CRLF
+# Dockerfile heredoc or shell script fails at start-up with
+# "exec ...: no such file or directory" (#1113).
+Dockerfile text eol=lf
+*.Dockerfile text eol=lf
+*.sh text eol=lf
