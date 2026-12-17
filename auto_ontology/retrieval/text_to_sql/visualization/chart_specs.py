@@ -270,22 +270,22 @@ def build_chart_spec(
         )
         return None
 
-    y_label = plot.y or y_col
-    if (
-        plot_type in RANKING_TYPES
-        and _all_numeric(df[x_col])
-        and not _all_numeric(df[y_col])
-    ):
-        # Horizontal bars draw the value along the screen's x axis, so models
-        # often name it x. In a spec x is always the category: swap them back.
-        x_col, y_col, y_label = y_col, x_col, plot.x or x_col
-
     # Force grouped-bar when hue is present and type is plain bar.
     if hue_col and plot_type == "bar":
         plot_type = "grouped-bar"
     if hue_col and plot_type == "delta":
         # delta only supports one series
         hue_col = None
+
+    y_label = plot.y or y_col
+    if plot_type in RANKING_TYPES:
+        # Judge only the rows _aggregate draws: it drops any row with a null.
+        drawn = df[[c for c in {x_col, y_col, hue_col} if c]].dropna(how="any")
+        if _all_numeric(drawn[x_col]) and not _all_numeric(drawn[y_col]):
+            # Horizontal bars draw the value along the screen's x axis, so
+            # models often name it x. In a spec x is always the category: swap
+            # them back.
+            x_col, y_col, y_label = y_col, x_col, plot.x or x_col
 
     rows, series = _aggregate(
         df, x_col, y_col, hue_col, ordered=plot_type in ORDERED_TYPES
