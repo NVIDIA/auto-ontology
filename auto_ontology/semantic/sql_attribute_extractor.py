@@ -4,8 +4,8 @@
 
 """LLM extraction of derived business metrics (SqlAttributes) from table columns.
 
-Gated by ``ENABLE_TABLE_SQL_ATTRIBUTES`` (see
-:func:`auto_ontology.infra.feature_flags.is_table_sql_attribute_extraction_enabled`).
+Gated by the ``table_sql_attributes_enabled`` feature flag (see
+:func:`auto_ontology.infra.feature_flags.is_flag_enabled`).
 """
 
 from __future__ import annotations

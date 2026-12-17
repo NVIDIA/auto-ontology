@@ -6,7 +6,7 @@
 
 from typing import Any
 
-from pytest import MonkeyPatch
+from pytest import MonkeyPatch, raises
 
 from auto_ontology.server.chat import worker as worker_module
 
@@ -252,6 +252,39 @@ def test_events_raise_the_startup_error_instead_of_waiting() -> None:
         )
     else:
         raise AssertionError("events() should raise the startup error")
+
+
+def test_a_failed_question_leaves_nothing_for_the_next_one() -> None:
+    """Regression: raising on the error left the child's ``done`` queued, so the
+    next question on the reused worker ended at once and every later one got
+    the answer to the question before it."""
+    worker = _fake_worker(
+        _FakeProc(alive=True),
+        [
+            (worker_module._TAG_EVENT, {"type": "step", "node": "first"}),
+            (worker_module._TAG_ERROR, "boom"),
+            (worker_module._TAG_DONE, None),
+            (worker_module._TAG_EVENT, {"type": "result", "answer": "second"}),
+            (worker_module._TAG_DONE, None),
+        ],
+    )
+
+    first: list[Any] = []
+    with raises(RuntimeError, match="boom"):
+        for event in worker.events():
+            first.append(event)
+
+    assert first == [{"type": "step", "node": "first"}]
+    assert list(worker.events()) == [{"type": "result", "answer": "second"}]
+
+
+def test_an_error_still_raises_when_the_worker_dies_before_done() -> None:
+    worker = _fake_worker(
+        _FakeProc(alive=False, exitcode=1), [(worker_module._TAG_ERROR, "boom")]
+    )
+
+    with raises(RuntimeError, match="boom"):
+        list(worker.events())
 
 
 def test_acquire_cold_start_fails_fast_when_the_worker_dies(

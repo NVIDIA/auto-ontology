@@ -28,7 +28,10 @@ from auto_ontology.connectors.athena import (
 )
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
-from auto_ontology.connectors.registry import CONNECTOR_REGISTRY, _redact
+from auto_ontology.connectors.registry import (
+    CONNECTOR_REGISTRY,
+    redact_connection_string,
+)
 
 URL = "athena://us-east-1/AwsDataCatalog"
 MARKER = "-- auto-ontology\n"
@@ -332,7 +335,7 @@ def test_a_saved_connection_cannot_borrow_the_pods_identity(missing: str) -> Non
 
 
 def test_credentials_are_masked_in_logs() -> None:
-    redacted = _redact("athena://AKIA:s3cret@us-east-1/lake?session_token=tok%2Ben")
+    redacted = redact_connection_string("athena://AKIA:s3cret@us-east-1/lake?session_token=tok%2Ben")
 
     assert redacted == "athena://AKIA:***@us-east-1/lake?session_token=***"
 
@@ -342,7 +345,7 @@ def test_a_session_token_is_masked_however_its_name_is_spelled() -> None:
     url = "athena://AKIA:s3cret@us-east-1/lake?workgroup=w&session%5Ftoken=tok%2Ben&schema=s"
 
     assert _parse_connection_string(url)["session_token"] == "tok+en"
-    assert _redact(url) == (
+    assert redact_connection_string(url) == (
         "athena://AKIA:***@us-east-1/lake?workgroup=w&session%5Ftoken=***&schema=s"
     )
 
@@ -358,8 +361,8 @@ def test_a_session_token_is_masked_when_its_name_holds_a_stray_control_character
     url = f"athena://AKIA:s3cret@us-east-1/lake?{name}=SECRETTOKEN&schema=s"
 
     assert _parse_connection_string(url)["session_token"] == "SECRETTOKEN"
-    assert "SECRETTOKEN" not in _redact(url)
-    assert _redact(url).endswith("=***&schema=s")
+    assert "SECRETTOKEN" not in redact_connection_string(url)
+    assert redact_connection_string(url).endswith("=***&schema=s")
 
 
 def test_one_unbuildable_saved_connection_does_not_drop_the_others(

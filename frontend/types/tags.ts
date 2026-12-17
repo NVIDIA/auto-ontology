@@ -14,6 +14,8 @@ export type TagAuthor = {
 	name: string;
 	/** What to print for an account with no name set, as elsewhere in the app. */
 	email: string;
+	/** Address of the account's photo, when it has one. */
+	image?: string | null;
 };
 
 export type Tag = {
@@ -65,6 +67,8 @@ export type TagUpdateInput = {
 export type TagChip = {
 	id: string;
 	name: string;
+	/** ISO 8601 creation time, which a picker orders by. Absent on a chip read off an object. */
+	created?: string;
 };
 
 /** The object to label: which kind it is, and which one. */

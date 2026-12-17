@@ -38,10 +38,11 @@ export const PATCH = withPermission<Ctx>({ prompt: ['update'] })(async (req, { p
 	return NextResponse.json(prompt);
 });
 
-// Delete a custom prompt permanently. Answers 204 with no body.
+// Delete a custom prompt permanently. Answers 204 with no body, also when it is
+// already gone, so a retry after a lost response completes.
 export const DELETE = withPermission<Ctx>({ prompt: ['delete'] })(async (_req, { params }) => {
 	const prisma = getPrisma();
 	const { id } = await params;
-	await prisma.prompt.delete({ where: { id } });
+	await prisma.prompt.deleteMany({ where: { id } });
 	return new Response(null, { status: 204 });
 });

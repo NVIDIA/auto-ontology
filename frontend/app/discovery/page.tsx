@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { DiscoveryView } from '@/components/discoveryPage';
+import { SearchObjectType } from '@/enums/search';
+import { getAnalysisFlags } from '@/lib/server/analysisFlags';
 
 /**
  * `?q=` is how the top bar's search dialog hands a search over when somebody
@@ -24,10 +26,17 @@ export default async function DiscoveryPage({
 	searchParams: Promise<{ q?: string | string[]; n?: string | string[] }>;
 }) {
 	const { q, n } = await searchParams;
+	// A kind whose feature is off is not searched, so it is not offered either.
+	const { customAnalysisEnabled, pqlAnalysisEnabled } = await getAnalysisFlags();
+	const hiddenSearchTypes = [
+		...(customAnalysisEnabled ? [] : [SearchObjectType.Analysis]),
+		...(pqlAnalysisEnabled ? [] : [SearchObjectType.PqlAnalysis]),
+	];
 	return (
 		<DiscoveryView
 			initialQuery={typeof q === 'string' ? q : ''}
 			handoverId={typeof n === 'string' ? n : ''}
+			hiddenSearchTypes={hiddenSearchTypes}
 		/>
 	);
 }

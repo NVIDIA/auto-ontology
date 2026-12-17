@@ -5,9 +5,9 @@
 """Clarification-turn orchestration.
 
 Decides whether to ask the user a clarification question before writing SQL,
-using entity resolution (entity_resolution.py) and external-knowledge coverage
-(kb_coverage.py) as inputs. Those two modules own "what does this term resolve
-to"; this module owns "given what's resolved, should we ask, and what".
+using the external knowledge matched to the question (entity_resolution.py,
+kb_coverage.py) and what the semantic layer defines for it (semantic_probe.py)
+as inputs. This module owns "given what's known, should we ask, and what".
 """
 
 from __future__ import annotations
@@ -18,14 +18,9 @@ from typing import Optional, TYPE_CHECKING
 
 from auto_ontology.utils.llm_invoke import safe_invoke_text
 
-from .entity_resolution import (
-    _find_unresolvable_entities,
-    _normalize_entity,
-    _FILLER,
-    _CONNECTIVES,
-    _KB_VDB_DISAMBIG_THRESHOLD,
-)
+from .entity_resolution import ground_question_in_kb
 from .kb_coverage import _compact_column_meanings, _compact_schema, _parse_kb_entries
+from .semantic_probe import semantic_context
 
 if TYPE_CHECKING:
     from .state import InteractiveSessionState
@@ -35,15 +30,6 @@ logger = logging.getLogger(__name__)
 # Regex for detecting calculation-context queries.
 # Covers: calculate/calculated/calculation, compute/computed/computation, derive/derived/derivation.
 _CALC_TRIGGER = re.compile(r"\b(calculat|comput|deriv)", re.IGNORECASE)
-
-# Shared tokenizer for the "was this term already asked about" check below.
-# Splits on any run of non-word characters (whitespace, slashes, hyphens, etc.),
-# so "X-to-Y join" and "X to Y join" tokenize identically. Used on both the
-# incomplete-formula term and past clarify-history question text — they must
-# share one normalization pipeline, or terms containing punctuation the two
-# sides split differently on can never register as "already asked".
-_TOKEN_SPLIT = re.compile(r"[^\w]+")
-
 _STUCK_PHRASES = frozenset(
     [
         "out of scope",
@@ -65,9 +51,6 @@ Database schema:
 Relevant external knowledge:
 {relevant_knowledge}
 
-Schema mappings already resolved (use these directly — do NOT ask where these terms are stored):
-{resolved_schema_terms}
-
 User question: {question}
 
 Prior clarifications (Q&A):
@@ -76,44 +59,19 @@ Prior clarifications (Q&A):
 Topics already asked about that went UNANSWERED:
 {unanswered_topics}
 
-Terms not found in the database schema or external knowledge (ask the user to define these):
-{unresolvable_terms}
-
-Formulas or conditions whose exact specification is still missing, ranked most-critical first (ask about the first unasked item before proceeding):
+Formulas or conditions whose exact specification may still be missing, most critical first:
 {incomplete_formulas_note}
 
-Clarification questions you can still ask: {turns_remaining}
+{semantic_context}Clarification questions you can still ask: {turns_remaining}
 
-{sort_direction_note}
-
-STRICT RULES — follow every one of these exactly:
-1. NEVER ask where data is stored. Do not ask about or mention the words 'tables', 'columns', 'data', 'schema' or SQL structure. If a term from history or external knowledge maps to a schema column by name or meaning (column names may differ in casing), resolve it from the schema without asking. BAD: "Which column stores quality X?"  GOOD: or "What is the exact formula for quality X?". The user has explicit instructions to not "answer any questions about the underlying database schema (including table or column names)".
-2. Only ask for information not provided by the schema, relevant external knowledge, resolved schema mappings, history, or scientific tautologies: undefined terms, acronyms, or exact formulas missing from all four. A metric being NAMED in external knowledge does NOT mean its computation formula is known — if the exact formula for computing a metric from database columns is not explicitly stated anywhere, ask for it.
-3. If the question is vague about what to output (e.g., "show relevant metrics", "summarize your findings", "show the top results", "show basic information", "show some info", "show their details", "key details", "a report", "a summary", or "I need a list of <entities>" without naming which specific attributes or metrics to display) and the prior clarifications have not settled it, make this your first question. Cover the whole output in that one question: which fields or metrics to show for each result, how many results to return (for example what "top" means), and how to order them.
-4. Do not ask the exact same question about a topic the user could not answer (listed under "Topics already asked about that went UNANSWERED"). If no other unresolved terms or formulas persist, you MAY revisit an unanswered topic from a different angle — e.g. if asking for a formula went unanswered, try asking for a description of the concept instead. You MAY also ask follow-up questions on topics the user DID answer (e.g. when they say "X is calculated by combining Y and Z", you can ask for the exact formula for X).
-5. If there are potentially unresolvable terms which do not have satisfactory definitions in the prior clarifications, relevant knowledge, or db_schema, ask about them one at a time.
-6. Suggested format for questions: "As a metric, what does [TERM] measure and what is its exact formula?" Always name the exact term from the ambiguity you are trying to resolve in your question.
-7. Pick the most semantically appropriate column yourself when the schema has similar options — do not ask the user to choose.
-8. If anything else in the user's question seems unclear, you may ask about it - for example, ambiguous grouping term, thresholds, unspecified limits, normalization methods, or preferred output format.
-9. Each question covers exactly one topic: one term, one formula, or the output described in rule 3. It may have up to three short parts about that same topic, for example a formula together with how missing values and ties are handled. Never combine unrelated topics in one question, because the user answers only one topic per question.
-10. Questions are limited (see "Clarification questions you can still ask"). Ask first about what would change the SQL most: the output in rule 3 and missing formulas or thresholds. Edge cases such as ties, missing values or letter case come last, and are best folded into the question about the term they belong to. With one question left, ask about the single most critical unresolved item.
-11. Output PROCEED only when ALL of the following hold: (a) you have enough information to write correct SQL, AND (b) every term in "Terms not found in the database schema or external knowledge" is either already in the unanswered topics list or fully defined by the working question, AND (c) "Formulas or conditions whose exact specification is still missing" lists "None". If any condition fails, ASK about the most critical unresolved item before proceeding.
+RULES:
+1. Ask only about what the schema, external knowledge, semantic layer and prior answers don't settle: undefined terms, missing formulas or thresholds, unclear grouping or limits. Never ask the user where something is stored; resolve that from the schema, and pick between similar columns yourself.
+2. If the question doesn't say what to show, ask in your first question which fields each result should show, how to order them and how many to return.
+3. One topic per question. You may add one short part about the same topic, such as how missing values or repeats are handled.
+4. Ask the most SQL-changing item first. Don't repeat a question the user couldn't answer; you may rephrase it once.
+5. Output PROCEED only when you can write correct SQL and every item in the missing-specification list above is settled by the schema, external knowledge, semantic layer or prior answers.
 
 Output PROCEED or ASK: <question>:"""
-
-_FORCED_QUESTION_PROMPT = """\
-The following output specification is required for a database query but cannot be resolved \
-from the schema or external knowledge:
-
-Term: {term}
-Why it's needed: {description}
-
-Generate one question to ask the user to clarify this specification. It may have up to \
-three short parts about this same term, for example its formula together with how missing \
-values and ties are handled.
-Ask about the business concept — what data they want to see — not about database tables or columns.
-Output only the question text, nothing else.\
-"""
 
 
 _SORT_DIRECTION = re.compile(
@@ -168,72 +126,40 @@ def _last_answer_is_stuck(history: list[dict]) -> bool:
     return any(phrase in last_answer for phrase in _STUCK_PHRASES)
 
 
-def _format_resolved_schema_terms(
-    resolved_hits: list[tuple[str, str, float, str]],
-) -> str:
-    """Format resolved VDB hits as concise one-liners for the decide-LLM prompt."""
-    lines = []
-    for entity, hit_text, *_ in resolved_hits:
-        body = re.sub(r"^ColumnAttribute:[^.]+\.\s*", "", hit_text or "").rstrip()
-        lines.append(f'- "{entity}" → {body}' if body else f'- "{entity}" → {hit_text}')
-    return "\n".join(lines)
+def _ground_working_question(session: "InteractiveSessionState") -> None:
+    """Match the working question against the external knowledge, once per question.
 
-
-def _cache_resolved_hits(
-    session: "InteractiveSessionState",
-    resolved_hits: list[tuple[str, str, float, str]],
-) -> None:
-    """Persist resolved hits to session for reuse across this turn (see
-    _cached_resolved_hits' consumers: clarify prompt building and
-    build_grounded_terms_hint in evidence.py)."""
-    session._cached_resolved_hits = resolved_hits
-
-
-_PRUNE_RESOLVED_PROMPT = """\
-Clarification question asked: {question}
-User's answer: {answer}
-
-The following terms could not be resolved from the database schema or external knowledge.
-For each term, decide whether the user's answer now fully resolves it — i.e., the answer
-explicitly defines what the term means, what data to show, or how to compute it.
-
-Terms:
-{terms}
-
-Output one line per term, exactly:
-<term>: RESOLVED
-<term>: UNRESOLVED\
-"""
-
-
-def prune_resolved_terms(
-    persistent: list[str],
-    last_turn: dict,
-    llm,
-) -> list[str]:
-    """Remove terms from persistent_unresolved that the latest user answer resolved.
-
-    Returns the pruned list (terms still unresolved after this answer).
+    Replaces session._grounded_knowledge and adds new entries to
+    session.cumulative_grounded_knowledge, each annotated with the question it
+    was matched from.
     """
-    if not persistent or not last_turn:
-        return persistent
-    term_list = "\n".join(f"- {t}" for t in persistent)
-    prompt = _PRUNE_RESOLVED_PROMPT.format(
-        question=last_turn["q"],
-        answer=last_turn["a"],
-        terms=term_list,
+    relevant_knowledge, entry_to_original_terms = ground_question_in_kb(
+        session.working_question,
+        session.external_kb,
+        session.external_kb_children_map,
     )
-    response = safe_invoke_text(llm, prompt).strip()
-    logger.debug("Clarify — prune_resolved_terms raw response: %s", response[:200])
-    resolved: set[str] = set()
-    for line in response.splitlines():
-        if ": RESOLVED" in line.upper():
-            term = line.split(":")[0].strip().lstrip("- ").lower()
-            resolved.add(term)
-    remaining = [t for t in persistent if t.lower() not in resolved]
-    if resolved:
-        logger.info("Clarify — persistent terms resolved: %s", resolved)
-    return remaining
+    # Always replace with the fresh KB result — never carry stale content forward.
+    session._grounded_knowledge = relevant_knowledge
+    session._grounded_knowledge_for = session.working_question
+    if not relevant_knowledge:
+        return
+    existing = _parse_kb_entries(session.cumulative_grounded_knowledge)
+    for name, text in _parse_kb_entries(relevant_knowledge).items():
+        if name in existing:
+            continue
+        matched_from = entry_to_original_terms.get(name, [])
+        if matched_from:
+            first_nl = text.index("\n") if "\n" in text else len(text)
+            text = (
+                text[:first_nl]
+                + f"\n# matched from: {', '.join(matched_from)}"
+                + text[first_nl:]
+            )
+        session.cumulative_grounded_knowledge = (
+            session.cumulative_grounded_knowledge + "\n" + text
+            if session.cumulative_grounded_knowledge
+            else text
+        )
 
 
 def _schema_overview(session: "InteractiveSessionState") -> str:
@@ -266,171 +192,13 @@ def should_clarify(
         "\n".join(f"- {q}" for q in unanswered) if unanswered else "None"
     )
 
-    if session._cached_unresolvable_for != session.working_question:
-        (
-            unresolvable,
-            resolved_hits,
-            relevant_knowledge,
-            extracted_norms,
-            entry_to_original_terms,
-            vdb_only_norms,
-            json_shared_notes,
-        ) = _find_unresolvable_entities(
-            session.working_question,
-            session.semantic_retriever,
-            session.db_name,
-            session.external_kb,
-            session.external_kb_children_map,
-            session._collision_hit_verdicts,
-            session._last_ambiguous_hits,
-            session._kb_vdb_adjudicated_norms,
+    if session._grounded_knowledge_for != session.working_question:
+        _ground_working_question(session)
+    if session._semantic_context_for != session.working_question:
+        session._semantic_context = semantic_context(
+            session.working_question, session.db_name
         )
-        session._cached_unresolvable = unresolvable
-        session._cached_unresolvable_for = session.working_question
-        session._cached_vdb_only_norms = vdb_only_norms
-        # Accumulate, never replace — a note from an earlier turn (e.g. a
-        # collision resolved before the entity phrasing drifted) must survive
-        # even if this turn's fresh extraction has no collision to report.
-        for note in json_shared_notes:
-            if note not in session._collision_resolution_notes:
-                session._collision_resolution_notes.append(note)
-        # Always replace with the fresh KB result — never carry stale content forward.
-        # An empty result is valid (entities not covered by KB this turn).
-        session._grounded_knowledge = relevant_knowledge
-        session._grounded_knowledge_for = session.working_question
-        # Accumulate across turns: union of all KB entries seen this phase.
-        # Annotate each new entry with the original natural-language terms that matched
-        # it so the evidence builder can bridge phrasing gaps (e.g. "significant compliance
-        # issues" → "High Audit Compliance Pressure") even when later turns stop linking them.
-        if relevant_knowledge:
-            existing = _parse_kb_entries(session.cumulative_grounded_knowledge)
-            for name, text in _parse_kb_entries(relevant_knowledge).items():
-                if name not in existing:
-                    matched_from = entry_to_original_terms.get(name, [])
-                    if matched_from:
-                        first_nl = text.index("\n") if "\n" in text else len(text)
-                        text = (
-                            text[:first_nl]
-                            + f"\n# matched from: {', '.join(matched_from)}"
-                            + text[first_nl:]
-                        )
-                    session.cumulative_grounded_knowledge = (
-                        session.cumulative_grounded_knowledge + "\n" + text
-                        if session.cumulative_grounded_knowledge
-                        else text
-                    )
-        # For terms covered by BOTH KB and VDB (score < 0.62), inject a
-        # disambiguation note so the evidence LLM can choose between the KB
-        # formula and the direct schema column rather than blindly applying both.
-        #
-        # Accumulated ACROSS turns, not just this turn's snapshot: the coverage-LLM
-        # classification (KB side) and the VDB retrieval (schema side) are both
-        # re-run fresh every turn against the evolving working_question, so the two
-        # signals for the same normalized term frequently land on different turns
-        # (e.g. KB confirms it turn 2, VDB only finds the column turn 3). Requiring
-        # both to be true within a single turn's local resolved_hits/kb_covered_norms
-        # silently missed every term whose two signals arrived a turn apart.
-        kb_entries_parsed = _parse_kb_entries(relevant_knowledge)
-        for entry_name, matched_terms in entry_to_original_terms.items():
-            entry_text = next(
-                (
-                    v
-                    for k, v in kb_entries_parsed.items()
-                    if k.startswith(entry_name) or entry_name.startswith(k)
-                ),
-                "",
-            )
-            if not entry_text:
-                continue
-            for t in matched_terms:
-                # Normalize the key — the coverage LLM's raw phrasing (e.g. "event
-                # count") doesn't always equal the normalized form (e.g. "event"),
-                # and a mismatch here silently dropped an otherwise-qualifying term.
-                key = _normalize_entity(t) or t.lower().strip()
-                session._ever_kb_covered_norms.add(key)
-                session._ever_term_to_kb_entry.setdefault(key, (entry_name, entry_text))
-        for norm, col_text, score, *_ in resolved_hits:
-            session._ever_vdb_hit_norms.setdefault(norm, (col_text, score))
-
-        kb_covered_hits = [
-            (norm, col_text, score)
-            for norm, (col_text, score) in session._ever_vdb_hit_norms.items()
-            if norm in session._ever_kb_covered_norms
-            and score < _KB_VDB_DISAMBIG_THRESHOLD
-            # Already adjudicated by _resolve_collisions' merged KB-formula-
-            # vs-column decision (possibly off a fresher score than the one
-            # frozen here by setdefault) — don't re-decide independently and
-            # risk contradicting it.
-            and norm not in session._kb_vdb_adjudicated_norms
-        ]
-        for norm, col_text, score in kb_covered_hits:
-            entry_name, kb_text = session._ever_term_to_kb_entry.get(norm, ("", ""))
-            if not kb_text:
-                continue
-            # Dedup by KB entry name — stable across turns unlike norm phrasing
-            marker = f"[DISAMBIGUATION for KB:'{entry_name}'"
-            if marker in session.cumulative_grounded_knowledge:
-                continue
-            note = (
-                f"\n{marker}: "
-                f"KB defines it as: {kb_text[:200].strip()} "
-                f"— but schema also has a direct column: {col_text[:120].strip()}. "
-                f"In evidence, choose whichever fits the question domain — not both.]"
-            )
-            session.cumulative_grounded_knowledge += note
-            logger.info(
-                "Clarify — KB+VDB disambiguation note added for KB entry %r (VDB score=%.3f)",
-                entry_name,
-                score,
-            )
-
-        # Capture all extracted entities on the very first clarify call (turn 0).
-        if not session.initial_extracted_entities:
-            session.initial_extracted_entities = sorted(extracted_norms)
-        # Cache resolved hits for reuse this turn (clarify prompt + evidence generation).
-        _cache_resolved_hits(session, resolved_hits)
-        # Prune persistent terms that were extracted this turn but are no longer
-        # unresolvable — they were resolved via KB coverage or VDB this turn.
-        current_unresolvable_names = {e for e, _ in unresolvable}
-        resolved_by_kb_or_vdb = extracted_norms - current_unresolvable_names
-        if resolved_by_kb_or_vdb:
-            logger.info(
-                "Clarify — persistent terms resolved by KB/VDB: %s",
-                resolved_by_kb_or_vdb,
-            )
-        session.persistent_unresolved = [
-            t for t in session.persistent_unresolved if t not in resolved_by_kb_or_vdb
-        ]
-        # Accumulate new unresolvable terms into the persistent list,
-        # skipping any already resolved in a prior turn.
-        existing = set(session.persistent_unresolved)
-        for name, _ in unresolvable:
-            if name not in existing and name not in session.resolved_persistent:
-                session.persistent_unresolved.append(name)
-                existing.add(name)
-    else:
-        resolved_hits = []
-        for entity, hit_text, score, hit_id in session._cached_resolved_hits or []:
-            resolved_hits.append((entity, hit_text, score, hit_id))
-    unresolvable = session._cached_unresolvable or []
-
-    # Merge current unresolvable with any persistently-tracked terms that dropped
-    # out of entity extraction in later turns.
-    current_names = [e for e, _ in unresolvable]
-    current_set = set(current_names)
-    persistent_extra = [
-        t for t in session.persistent_unresolved if t not in current_set
-    ]
-    all_unresolvable = current_names + persistent_extra
-    unresolvable_text = (
-        "\n".join(f"- {t}" for t in all_unresolvable) if all_unresolvable else "None"
-    )
-
-    resolved_schema_text = _format_resolved_schema_terms(resolved_hits) or "None"
-
-    sort_direction_note = (
-        ""  # Sort direction is handled by the default DESC hint at SQL gen time.
-    )
+        session._semantic_context_for = session.working_question
 
     grounded_knowledge_for_prompt = session._grounded_knowledge or "None"
     logger.debug(
@@ -440,39 +208,19 @@ def should_clarify(
     )
 
     # Turn-0 scan: run completeness before any Q&A to surface missing formulas.
-    # Fires when KB has content OR when the question implies a calculation and there
-    # are VDB-only entities (schema hits with no KB formula).
-    has_calc_vdb = _CALC_TRIGGER.search(session.working_question) and bool(
-        session._cached_vdb_only_norms
-    )
     if (
         not session.clarify_history
         and not session.incomplete_formula_terms
-        and (session._grounded_knowledge or has_calc_vdb)
+        and session._grounded_knowledge
     ):
         from .completeness import detect_incomplete_formulas
 
-        if has_calc_vdb:
-            hits_map = {e: t for e, t, *_ in resolved_hits}
-            vdb_only = []
-            for e in sorted(session._cached_vdb_only_norms):
-                if e in hits_map:
-                    desc = re.sub(
-                        r"^ColumnAttribute:[^.]+\.\s*", "", hits_map[e]
-                    ).rstrip()
-                    vdb_only.append(f"{e}: {desc}" if desc else e)
-                else:
-                    vdb_only.append(e)
-        else:
-            vdb_only = []
         gaps = detect_incomplete_formulas(
             session.working_question,
             last_turn=None,
             relevant_knowledge=session._grounded_knowledge,
             current_gaps=[],
             llm=llm,
-            vdb_only_entities=vdb_only,
-            resolved_schema_terms=resolved_schema_text,
         )
         if gaps:
             session.incomplete_formula_terms = gaps
@@ -491,57 +239,14 @@ def should_clarify(
     prompt = _CLARIFY_PROMPT.format(
         db_schema=_schema_overview(session),
         relevant_knowledge=grounded_knowledge_for_prompt,
-        resolved_schema_terms=resolved_schema_text,
         question=session.working_question,
         history=history_text,
         unanswered_topics=unanswered_topics_text,
-        unresolvable_terms=unresolvable_text,
         incomplete_formulas_note=incomplete_formulas_note,
+        semantic_context=session._semantic_context,
         turns_remaining=max(turns_remaining, 0),
-        sort_direction_note=sort_direction_note,
     )
     response = safe_invoke_text(llm, prompt).strip()
-
-    # Guard: override PROCEED if any incomplete term has never been asked about.
-    # The decide-LLM may rationalize PROCEED when it can see VDB hints, but a term
-    # that hasn't appeared in any past question is genuinely unasked and needs a turn.
-    if (
-        not response.upper().startswith("ASK:")
-        and session.incomplete_formula_terms
-        and turns_remaining > 0
-    ):
-        # Same split regex on both sides (unlike an earlier version of this check,
-        # which split the term on whitespace/slash only and the asked-history text
-        # on whitespace/slash/any-non-word-char — that asymmetry mashed hyphenated
-        # terms like "X-to-Y join" into one token that could never match how the
-        # words appear, split apart, in a real sentence).
-        asked_tokens = {
-            tok.lower()
-            for h in session.clarify_history
-            for tok in _TOKEN_SPLIT.split(h["q"])
-            if tok
-        }
-        for term, description in session.incomplete_formula_terms:
-            term_key = term.strip().lower()
-            if term_key in session._forced_terms_asked:
-                # Already force-asked this exact term in a prior turn — the LLM's
-                # generated question deliberately paraphrases the term into business
-                # language (see _FORCED_QUESTION_PROMPT), so lexical overlap with
-                # that question is not a reliable "already asked" signal on its own.
-                continue
-            term_tokens = {
-                tok
-                for tok in _TOKEN_SPLIT.split(term.lower())
-                if tok and tok not in _FILLER and tok not in _CONNECTIVES
-            }
-            if term_tokens and not (term_tokens & asked_tokens):
-                question = _generate_forced_question(term, description, llm)
-                session._forced_terms_asked.add(term_key)
-                logger.info(
-                    "Clarify — DECISION override: ASK (never-asked incomplete term %r)",
-                    term,
-                )
-                return True, question
 
     if response.upper().startswith("ASK:"):
         question = response[4:].strip()
@@ -569,63 +274,14 @@ def should_clarify(
     return False, None
 
 
-def _generate_forced_question(term: str, description: str, llm) -> str:
-    """Generate a targeted clarification question for a term that is both incomplete and unresolvable."""
-    prompt = _FORCED_QUESTION_PROMPT.format(term=term, description=description)
-    return safe_invoke_text(llm, prompt).strip()
-
-
 def refresh_grounded_knowledge(session: "InteractiveSessionState") -> None:
-    """Run entity extraction and KB coverage without making a clarification decision.
+    """Run KB coverage without making a clarification decision.
 
     Updates session._grounded_knowledge and session.cumulative_grounded_knowledge so Evidence
     generation has current KB context. Used in Phase 2 where clarification questions
     are not allowed but KB grounding is still needed.
     """
-    if session._cached_unresolvable_for == session.working_question:
+    if session._grounded_knowledge_for == session.working_question:
         logger.info("Clarify — KB already current for Phase 2 question (cached)")
         return
-    (
-        unresolvable,
-        resolved_hits,
-        relevant_knowledge,
-        _,
-        entry_to_original_terms,
-        _vdb_only,
-        json_shared_notes,
-    ) = _find_unresolvable_entities(
-        session.working_question,
-        session.semantic_retriever,
-        session.db_name,
-        session.external_kb,
-        session.external_kb_children_map,
-        session._collision_hit_verdicts,
-        session._last_ambiguous_hits,
-        session._kb_vdb_adjudicated_norms,
-    )
-    session._cached_unresolvable = unresolvable
-    session._cached_unresolvable_for = session.working_question
-    # Accumulate, never replace — see the sibling call site above.
-    for note in json_shared_notes:
-        if note not in session._collision_resolution_notes:
-            session._collision_resolution_notes.append(note)
-    session._grounded_knowledge = relevant_knowledge
-    session._grounded_knowledge_for = session.working_question
-    _cache_resolved_hits(session, resolved_hits)
-    if relevant_knowledge:
-        existing = _parse_kb_entries(session.cumulative_grounded_knowledge)
-        for name, text in _parse_kb_entries(relevant_knowledge).items():
-            if name not in existing:
-                matched_from = entry_to_original_terms.get(name, [])
-                if matched_from:
-                    first_nl = text.index("\n") if "\n" in text else len(text)
-                    text = (
-                        text[:first_nl]
-                        + f"\n# matched from: {', '.join(matched_from)}"
-                        + text[first_nl:]
-                    )
-                session.cumulative_grounded_knowledge = (
-                    session.cumulative_grounded_knowledge + "\n" + text
-                    if session.cumulative_grounded_knowledge
-                    else text
-                )
+    _ground_working_question(session)

@@ -233,7 +233,7 @@ def patch_sql_attribute(
         )
     except dal.SqlAttributeNameConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
+    except (ValueError, dal.SqlAttributeSqlError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if row is None:

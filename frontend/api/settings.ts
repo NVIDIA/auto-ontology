@@ -2,6 +2,7 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { FeatureFlagKey } from '@/lib/featureFlags';
 import { requests } from './requests';
 import type { ResponseWithError } from './types';
 
@@ -109,7 +110,7 @@ export const piiDetectionApi = {
 		}),
 };
 
-// Instance-wide "Visualize SQL Results" toggle (Settings > Agent Settings).
+// Instance-wide "Visualize Query Results" toggle (Settings > Management).
 export const visualizationApi = {
 	get: (): Promise<ResponseWithError<{ enabled: boolean }>> =>
 		requests.get('configurations/visualization'),
@@ -118,7 +119,16 @@ export const visualizationApi = {
 		requests.put('configurations/visualization', { enabled }),
 };
 
-// Instance-wide timeout for SQL the text-to-SQL agent runs (Settings > Agent Settings).
+// Every registered feature flag (Settings > Management).
+export const featureFlagsApi = {
+	setEnabled: (
+		key: FeatureFlagKey,
+		enabled: boolean,
+	): Promise<ResponseWithError<{ key: FeatureFlagKey; enabled: boolean }>> =>
+		requests.put('configurations/feature-flags', { key, enabled }),
+};
+
+// Instance-wide timeout for SQL the text-to-SQL agent runs (Settings > Management).
 export const sqlQueryTimeoutApi = {
 	get: (): Promise<ResponseWithError<{ seconds: number }>> =>
 		requests.get('configurations/sql-query-timeout'),

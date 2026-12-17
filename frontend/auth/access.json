@@ -15,7 +15,9 @@
 		"semanticCompilation": ["read", "manage"],
 		"visualization": ["read", "manage"],
 		"pii": ["read", "manage"],
+		"featureFlag": ["read", "manage"],
 		"modelInterchange": ["export", "import"],
+		"conversationUpload": ["read", "manage"],
 		"apiToken": ["manage"]
 	},
 	"viewer": {

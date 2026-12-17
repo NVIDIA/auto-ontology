@@ -36,14 +36,19 @@ union is strictly better than either -- the cost is context, not recall.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date
+from itertools import zip_longest
 from typing import Any
 
 from auto_ontology.conversations.semantic import store as semantic_store
+from auto_ontology.conversations.semantic.extract import STATEMENT_KINDS
 from auto_ontology.conversations.semantic.note import note_text
 from auto_ontology.conversations.semantic.paths import graph_text
-from auto_ontology.conversations.store import fetch_turns
+from auto_ontology.conversations.store import fetch_turns, turn_anchors
 from auto_ontology.dal.schema import CONVERSATION_NODE_SUBJECT
+from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff, recorded_by
 from auto_ontology.retrieval.conversation.search import TurnHit, search_turns
 from auto_ontology.utils.retriever import embed_query
 from auto_ontology.vdb import (
@@ -91,6 +96,21 @@ class SemanticHits:
     edges: list[dict[str, Any]] = field(default_factory=list)
     #: Ids of nodes that arrived only because a path they sit on matched.
     via_paths: list[str] = field(default_factory=list)
+    #: ``(conversation_id, turn_index)`` of the turns in *turns* that something
+    #: matched, best first.
+    #:
+    #: *turns* is ordered for reading and says nothing about how well any of it
+    #: answers the question. A caller that can only afford to show some of the
+    #: turns in full needs both orders: this one to choose which, the other to
+    #: print them. Widened neighbours are absent -- a neighbour is context for
+    #: a match, not a match.
+    by_relevance: list[tuple[str, int]] = field(default_factory=list)
+    #: Under a cutoff, the turns the matched nodes and edges cite that it
+    #: excludes, and how many nodes and edges it took out of the note. The
+    #: graph filter runs before any turn is fetched, so a caller counting what
+    #: was left out cannot see these in *turns*.
+    withheld_turns: list[tuple[str, int]] = field(default_factory=list)
+    withheld_entries: int = 0
 
     @property
     def node_turns(self) -> int:
@@ -218,8 +238,19 @@ def search_semantic(
     path_k: int = 10,
     node_turns: int = 10,
     hybrid: bool = True,
+    cutoff: RecordedCutoff | None = None,
+    bounds: Mapping[tuple[str, int], date | None] | None = None,
 ) -> SemanticHits:
     """Find turns for *query* through the ontology, optionally with vector hits.
+
+    *cutoff* limits the graph to what had been said by then (see
+    :func:`_within_cutoff`), before the note is rendered from it and before
+    the nodes' turns are picked. *bounds* is the memory's
+    :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`, read
+    here when not given; a caller searching more than once under one cutoff
+    passes it to read the memory's dates once. The turns themselves are not filtered here:
+    the vector route and widening add turns of their own, and the caller,
+    which says how many it left out, filters all of them in one place.
 
     *node_k* is how many nodes the concept search returns and *path_k* how many
     edges the path search returns; the paths' endpoints join the node set, so a
@@ -311,7 +342,27 @@ def search_semantic(
     # that matched.
     half_edges = semantic_store.fetch_half_edges([str(row["id"]) for row in nodes])
 
-    spans = _node_spans(nodes, widen=widen, limit=node_turns)
+    to_read = nodes
+    withheld_turns: list[tuple[str, int]] = []
+    withheld_entries = 0
+    if cutoff is not None and nodes:
+        if bounds is None:
+            bounds = recorded_by(turn_anchors(database_name))
+        to_read = _admitted_turns(nodes, bounds, cutoff)
+        withheld_turns = _excluded_turns(nodes, edges, bounds, cutoff)
+        entries = len(nodes) + len(edges)
+        nodes, edges = _within_cutoff(nodes, edges, bounds, cutoff)
+        withheld_entries = entries - len(nodes) - len(edges)
+        # The far end of a half-edge was never retrieved, so nothing says when
+        # it was said, and a name first mentioned after the cutoff would be
+        # listed as known before it.
+        half_edges = []
+
+    picked = _node_turns(to_read, limit=node_turns)
+    spans = [
+        (conversation_id, max(0, index - widen), index + widen)
+        for conversation_id, index in picked
+    ]
     rows = fetch_turns(database_name, spans=spans) if spans else []
 
     turns: dict[tuple[str, int], TurnHit] = {
@@ -348,6 +399,7 @@ def search_semantic(
     ordered = sorted(turns.values(), key=lambda t: (t.conversation_id, t.turn_index))
     return SemanticHits(
         turns=ordered,
+        by_relevance=_by_relevance(picked, turns),
         note=note_text(
             nodes,
             edges,
@@ -358,7 +410,38 @@ def search_semantic(
         nodes=nodes,
         edges=edges,
         via_paths=via_paths,
+        withheld_turns=withheld_turns,
+        withheld_entries=withheld_entries,
     )
+
+
+def _by_relevance(
+    picked: list[tuple[str, int]], turns: dict[tuple[str, int], TurnHit]
+) -> list[tuple[str, int]]:
+    """The two routes' rankings merged into one, best first.
+
+    Each route ranks its own: the node route by how near the attribute that
+    cited the turn was, the vector route by the turn's own distance. There is
+    no number that compares the two -- a cosine distance and a position in a
+    breadth-first walk are not the same quantity -- so they are taken in turn
+    rather than scored against each other, the node route first for the same
+    reason its nodes are listed first.
+
+    Turns the search widened into are left out. They were never matched by
+    anything; they are here because a turn beside them was.
+    """
+    by_distance = sorted(
+        (key for key, hit in turns.items() if hit.distance is not None),
+        key=lambda key: turns[key].distance,  # type: ignore[arg-type,return-value]
+    )
+    order: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    for pair in zip_longest(picked, by_distance):
+        for key in pair:
+            if key is not None and key in turns and key not in seen:
+                seen.add(key)
+                order.append(key)
+    return order
 
 
 def _sessions(database_name: str) -> dict[tuple[str, int], int] | None:
@@ -380,14 +463,182 @@ def _sessions(database_name: str) -> dict[tuple[str, int], int] | None:
         return None
 
 
-def _node_spans(
-    attributes: list[dict[str, Any]], *, widen: int, limit: int
-) -> list[tuple[str, int, int]]:
-    """Inclusive turn windows covering the attributes' cited turns, capped.
+def _admitted_turns(
+    nodes: list[dict[str, Any]],
+    bounds: Mapping[tuple[str, int], date | None],
+    cutoff: RecordedCutoff,
+) -> list[dict[str, Any]]:
+    """*nodes* citing only their turns *cutoff* admits, in the same order.
 
-    One window per cited turn rather than one spanning an attribute's first to
-    last. An attribute about a quota can cite turns 12 and 48 -- that is the
-    point of it -- and a single span would read all 37 turns in between.
+    For picking turns to read, not for the note. A node :func:`_within_cutoff`
+    drops or trims for its description still matched the question, and its
+    early turns are raw text from before the cutoff.
+    """
+    trimmed = []
+    for node in nodes:
+        conversation_id = str(node.get("conversation_id") or "")
+        turns = [
+            index
+            for index in node.get("turn_indexes") or []
+            if cutoff.admits(bounds.get((conversation_id, int(index))))
+        ]
+        if turns:
+            trimmed.append({**node, "turn_indexes": turns})
+    return trimmed
+
+
+def _excluded_turns(
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    bounds: Mapping[tuple[str, int], date | None],
+    cutoff: RecordedCutoff,
+) -> list[tuple[str, int]]:
+    """The turns *nodes* and *edges* cite that *cutoff* excludes, once each."""
+    conversation_of = {
+        str(node["id"]): str(node.get("conversation_id") or "") for node in nodes
+    }
+    cited = {
+        (str(node.get("conversation_id") or ""), int(index))
+        for node in nodes
+        for index in node.get("turn_indexes") or []
+    } | {
+        (conversation_of[source], int(index))
+        for edge in edges
+        if (source := str(edge.get("source_id"))) in conversation_of
+        for index in edge.get("turn_indexes") or []
+    }
+    return sorted(key for key in cited if not cutoff.admits(bounds.get(key)))
+
+
+def _within_cutoff(
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    bounds: Mapping[tuple[str, int], date | None],
+    cutoff: RecordedCutoff,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The subgraph whose every source was recorded by *cutoff*.
+
+    A node is kept whole when every turn it cites, and every turn its
+    description's pieces were written from, is admitted. The pieces can rest
+    on more than the citations: a piece carries every turn its window showed,
+    so a node citing only March 15 can hold text written beside April 25.
+
+    Otherwise, when its description records its sources, it is kept as it
+    stood on the cutoff: its admitted turns, and only the pieces written from
+    turns all of which are admitted, or just its name when none are. Its
+    event date, quote and property value are dropped, because none records
+    the turn it came from and any could be April's.
+
+    Otherwise it is dropped. A statement is one
+    claim whose value is its identity, not a summary that can be cut short,
+    and a node built before descriptions recorded their sources is one text
+    written from all its turns, so the April detail can sit under a March
+    citation. The March turn is still read (see :func:`_admitted_turns`); the
+    note just no longer summarises it.
+
+    An edge needs both ends and at least one cited turn, every one admitted. A
+    revision whose newer side was said after the cutoff had not happened by
+    it, so the edge goes and the older side stays as a plain statement. Relate
+    and derive cite their ends' turns; an edge citing none is one extraction
+    could not attribute, and nothing then says when it was stated. An edge to
+    a trimmed node renders that node as trimmed.
+
+    *bounds* is the latest day each turn can have been said on (see
+    :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`), so a
+    turn with no readable date is judged by the dated turns after it; one
+    nothing bounds is not admitted, so a node citing it is dropped like a late
+    one.
+    """
+
+    def admitted(conversation_id: str, index: Any) -> bool:
+        return cutoff.admits(bounds.get((conversation_id, int(index))))
+
+    def all_admitted(conversation_id: str, indexes: Any) -> bool:
+        return all(admitted(conversation_id, index) for index in indexes or [])
+
+    kept: list[dict[str, Any]] = []
+    conversation_of: dict[str, str] = {}
+    trimmed: dict[str, dict[str, Any]] = {}
+    for node in nodes:
+        conversation_id = str(node.get("conversation_id") or "")
+        turns = node.get("turn_indexes") or []
+        if not turns:
+            continue
+        sources = node.get("description_sources")
+        if all_admitted(conversation_id, turns) and all(
+            source.get("turn_indexes")
+            and all_admitted(conversation_id, source["turn_indexes"])
+            for source in sources or []
+        ):
+            kept.append(node)
+        else:
+            early = [index for index in turns if admitted(conversation_id, index)]
+            if (
+                sources is None
+                or not early
+                or any(kind in STATEMENT_KINDS for kind in node.get("kinds") or [])
+            ):
+                continue
+            pieces = [
+                source
+                for source in sources
+                if source.get("turn_indexes")
+                and all_admitted(conversation_id, source["turn_indexes"])
+            ]
+            node = {
+                **node,
+                "turn_indexes": early,
+                "description": " ".join(piece["text"] for piece in pieces) or None,
+                "description_sources": pieces,
+                "evidence": None,
+                "occurred_on": None,
+                "attribute_key": None,
+                "value": None,
+            }
+            kept.append(node)
+            trimmed[str(node["id"])] = node
+        conversation_of[str(node["id"])] = conversation_id
+
+    kept_edges = [
+        _with_trimmed_ends(edge, trimmed)
+        for edge in edges
+        if (source := str(edge.get("source_id"))) in conversation_of
+        and str(edge.get("target_id")) in conversation_of
+        and edge.get("turn_indexes")
+        and all_admitted(conversation_of[source], edge.get("turn_indexes"))
+    ]
+    return kept, kept_edges
+
+
+def _with_trimmed_ends(
+    edge: dict[str, Any], trimmed: Mapping[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """*edge* with each end :func:`_within_cutoff` trimmed rendered as trimmed.
+
+    The edge row carries copies of its ends' description, turns and date for
+    the note's pair lines, and those copies are the untrimmed ones.
+    """
+    for side in ("source", "target"):
+        node = trimmed.get(str(edge.get(f"{side}_id")))
+        if node is not None:
+            edge = {
+                **edge,
+                f"{side}_description": node["description"],
+                f"{side}_turns": node["turn_indexes"],
+                f"{side}_occurred_on": node["occurred_on"],
+            }
+    return edge
+
+
+def _node_turns(
+    attributes: list[dict[str, Any]], *, limit: int
+) -> list[tuple[str, int]]:
+    """The attributes' cited turns, capped, nearest attribute's first.
+
+    Each cited turn on its own, rather than everything from an attribute's
+    first to its last. An attribute about a quota can cite turns 12 and 48 --
+    that is the point of it -- and one span across the pair would read all 37
+    turns in between.
 
     *attributes* arrive ranked by question similarity, and the cap is applied
     across that order, so the turns kept are the nearest attributes' rather
@@ -396,6 +647,10 @@ def _node_spans(
     the whole budget inside the first attribute, and the case this route exists
     for -- an interval between two events -- needs one turn from each of two
     attributes, not six from one.
+
+    The order is kept rather than consumed: it is this route's ranking, and
+    the only one it has. Nothing downstream can recover it, because a turn
+    reached through a node carries no distance to be sorted by.
     """
     queues = [
         [
@@ -418,7 +673,4 @@ def _node_spans(
         if len(picked) >= limit:
             break
 
-    return [
-        (conversation_id, max(0, index - widen), index + widen)
-        for conversation_id, index in picked
-    ]
+    return picked
