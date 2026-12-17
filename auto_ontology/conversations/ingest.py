@@ -207,27 +207,31 @@ def _indexable_turn_ids(database_name: str, conversation_id: str) -> list[str]:
     """The ids of the conversation's stored turns that have something said.
 
     The turns that should have a vector, whichever run wrote them last. A turn
-    the embed endpoint refused is one of them; an emptied turn is not, the same
-    rule :class:`ConversationEmbeddingRowsOp` applies.
+    the embed endpoint refused is one of them; an emptied turn is not. Blank is
+    decided in Python, by the helper :class:`ConversationEmbeddingRowsOp` uses,
+    so the prune and the embedder cannot disagree on what is whitespace.
     """
-    from sqlalchemy import or_, select
+    from sqlalchemy import select
 
+    from auto_ontology.conversations.embedding_rows import _as_text
     from auto_ontology.dal import schema as s
     from auto_ontology.dal.session import store
 
     turn, database = s.conversation, s.catalog_database
     rows = store().query_read(
-        select(turn.c.id)
+        select(turn.c.id, turn.c.question, turn.c.answer)
         .select_from(turn.join(database, database.c.id == turn.c.database_id))
         .where(
             database.c.name == database_name,
             turn.c.conversation_id == conversation_id,
-            # Any non-blank character, as ``str.strip()`` decides it.
-            or_(turn.c.question.regexp_match(r"\S"), turn.c.answer.regexp_match(r"\S")),
         )
         .order_by(turn.c.turn_index)
     )
-    return [str(row["id"]) for row in rows]
+    return [
+        str(row["id"])
+        for row in rows
+        if _as_text(row["question"]) or _as_text(row["answer"])
+    ]
 
 
 def _forget_turn_vectors(*, database_name: str, turn_ids: list[str]) -> None:
@@ -304,12 +308,24 @@ def run_conversation_ingest(
         # The ids kept are read from the store now, not taken from this run's
         # transcript: an attempt that outlived its lease and was replaced by a
         # longer upload would otherwise delete the newer turns' vectors.
+        #
+        # Best effort: every turn is indexed by now, so a failed prune leaves
+        # stale vectors for the next reset to clear rather than failing an
+        # upload whose transcript is already searchable.
         conversation_id = str(conversation.conversation_id)
-        vdb.delete_by_conversation(
-            database_name,
-            conversation_id,
-            keep_ids=_indexable_turn_ids(database_name, conversation_id),
-        )
+        try:
+            vdb.delete_by_conversation(
+                database_name,
+                conversation_id,
+                keep_ids=_indexable_turn_ids(database_name, conversation_id),
+            )
+        except Exception:
+            logger.exception(
+                "Could not prune the stale vectors of conversation %s "
+                "(database %s); its turns are indexed, the next reset retries.",
+                conversation_id,
+                database_name,
+            )
 
     logger.info(
         "Conversation ingestion finished for %s -- %d turn(s), "

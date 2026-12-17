@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from collections.abc import Iterator
@@ -18,6 +19,8 @@ from auto_ontology.conversations.model import Conversation, Turn
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
 
+logger = logging.getLogger(__name__)
+
 
 @pytest.fixture
 def database_name() -> Iterator[str]:
@@ -26,6 +29,7 @@ def database_name() -> Iterator[str]:
     try:
         store().query_read("SELECT 1 FROM conversation LIMIT 1")
     except Exception as exc:  # noqa: BLE001
+        logger.warning("Schema probe failed", exc_info=True)
         pytest.skip(f"auto_ontology schema unavailable (alembic upgrade head): {exc}")
     name = f"test-indexable-{uuid.uuid4().hex[:8]}"
     yield name
@@ -66,3 +70,13 @@ def test_a_newer_upload_s_turns_are_kept(database_name: str) -> None:
 
     assert _indexable_turn_ids(database_name, "42") == list(newer["id"])
     assert _indexable_turn_ids(database_name, "7") == []
+
+
+def test_non_breaking_space_is_blank(database_name: str) -> None:
+    """The embedder strips any Unicode whitespace; the prune agrees with it
+    whatever the database's locale thinks of a non-breaking space."""
+    written = ingest_conversation(
+        _turns(("q0", "a0"), ("\u00a0", "\u2003")), database_name=database_name
+    )
+
+    assert _indexable_turn_ids(database_name, "42") == [written["id"][0]]

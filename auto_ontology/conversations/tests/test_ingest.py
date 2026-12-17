@@ -13,6 +13,7 @@ pgvector reset cannot fire before there is something to write.
 from __future__ import annotations
 
 import contextlib
+import logging
 from dataclasses import replace
 from typing import Any, Iterator
 from unittest.mock import patch
@@ -325,6 +326,27 @@ def test_reset_keeps_the_turns_the_store_has_now(upserts: list) -> None:
 
     indexable.assert_called_once_with("shared", "42")
     assert vdb.cleared == [("shared", "42", newer)]
+
+
+def test_a_failed_prune_still_reports_the_writes(
+    upserts: list, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every turn is indexed before the prune, so a failed keep-list read logs
+    and leaves the stale vectors for the next reset instead of failing."""
+    vdb = _FakeVdb(written=1)
+    with (
+        _embedding([pd.DataFrame([{"text": "t"}])], vdb),
+        patch(
+            "auto_ontology.conversations.ingest._indexable_turn_ids",
+            side_effect=RuntimeError("store down"),
+        ),
+        caplog.at_level(logging.ERROR, logger="auto_ontology.conversations.ingest"),
+    ):
+        written = run_conversation_ingest(_conversation(1), database_name="shared")
+
+    assert written == 1
+    assert vdb.cleared == []
+    assert "Could not prune the stale vectors" in caplog.text
 
 
 def test_reset_can_be_turned_off(upserts: list) -> None:
