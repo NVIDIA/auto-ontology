@@ -19,6 +19,7 @@ class ProcessTableResult:
     attr_names: list[str] = field(default_factory=list)
     sql_attr_names: list[str] = field(default_factory=list)
     sql_attr_failed_terms: list[str] = field(default_factory=list)
+    fk_detection_failed: bool = False
 
 
 class TermColumnRef(BaseModel):
@@ -189,6 +190,13 @@ class PotentialFkResult(BaseModel):
         description=(
             "Columns whose description says they carry no useful information; "
             "None when the model gave no answer."
+        ),
+    )
+    detection_failed: bool = Field(
+        default=False,
+        description=(
+            "True when the model gave no answer, so the table's inferred foreign "
+            "keys are unknown rather than absent."
         ),
     )
 

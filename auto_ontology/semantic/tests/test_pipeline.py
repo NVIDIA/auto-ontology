@@ -289,6 +289,45 @@ def test_sql_attribute_failures_are_summarised(
 @patch("auto_ontology.semantic.pipeline.fetch_table_context")
 @patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
 @patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_fk_detection_failures_are_summarised(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Tables whose FK detection got no model answer are named (#1112)."""
+    mock_fetch_tables.return_value = [
+        {"id": "t1", "name": "batting", "schema_name": "main"},
+        {"id": "t2", "name": "fielding", "schema_name": "main"},
+        {"id": "t3", "name": "team", "schema_name": "main"},
+    ]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "x"}], "fks": []}
+    mock_process.side_effect = lambda table, _ctx, **_k: ProcessTableResult(
+        term_names=["T"],
+        fk_detection_failed=table["id"] in {"t1", "t2"},
+    )
+
+    with caplog.at_level(logging.ERROR, logger="auto_ontology.semantic.pipeline"):
+        count = compile_semantic_layer("dbx")
+
+    assert count == 3
+    errors = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "auto_ontology.semantic.pipeline" and r.levelno == logging.ERROR
+    ]
+    assert len(errors) == 1
+    assert (
+        "Foreign key detection failed for 2 table(s): main.batting, main.fielding"
+        in errors[0]
+    )
+
+
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
 def test_junction_and_description_flags_are_read_once_and_passed_to_every_table(
     mock_fetch_tables: MagicMock,
     _mock_summary: MagicMock,
