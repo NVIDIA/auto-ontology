@@ -9,10 +9,13 @@ client, so no account, workgroup or bucket has to exist.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -335,7 +338,9 @@ def test_a_saved_connection_cannot_borrow_the_pods_identity(missing: str) -> Non
 
 
 def test_credentials_are_masked_in_logs() -> None:
-    redacted = redact_connection_string("athena://AKIA:s3cret@us-east-1/lake?session_token=tok%2Ben")
+    redacted = redact_connection_string(
+        "athena://AKIA:s3cret@us-east-1/lake?session_token=tok%2Ben"
+    )
 
     assert redacted == "athena://AKIA:***@us-east-1/lake?session_token=***"
 
@@ -501,6 +506,40 @@ def test_literals_cover_dates_and_nulls() -> None:
     )
 
 
+def test_numpy_scalars_are_literals_of_their_own_type() -> None:
+    """A value read out of a DataFrame is a numpy scalar, not an ``int``."""
+    assert _literal(np.int64(5)) == "5"
+    assert _literal(np.float32(0.5)) == "0.5"
+    assert _literal(np.float64(1.5)) == "1.5"
+    assert _literal(np.bool_(True)) == "true"
+
+
+def test_a_missing_value_from_a_frame_is_null() -> None:
+    assert _literal(pd.NaT) == "NULL"
+    assert _literal(pd.NA) == "NULL"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [float("nan"), float("inf"), float("-inf"), np.float64("nan"), Decimal("NaN")],
+)
+def test_a_number_with_no_literal_is_refused(value: object) -> None:
+    """Written out bare, ``nan`` would be read as a column name."""
+    with pytest.raises(ValueError, match="no literal"):
+        _literal(value)
+
+
+def test_a_zoned_timestamp_is_written_in_utc_with_the_zone_named() -> None:
+    plus_two = timezone(timedelta(hours=2))
+
+    assert _literal(datetime(2026, 1, 2, 3, 4, 5, tzinfo=plus_two)) == (
+        "TIMESTAMP '2026-01-02 01:04:05.000 UTC'"
+    )
+    assert _literal(pd.Timestamp("2026-01-02 03:04:05", tz="UTC")) == (
+        "TIMESTAMP '2026-01-02 03:04:05.000 UTC'"
+    )
+
+
 def test_the_header_row_of_a_select_is_not_data() -> None:
     database = AthenaDatabase(URL)
     fake = _wire(database)
@@ -637,6 +676,128 @@ def test_an_empty_select_keeps_its_columns() -> None:
 
     assert list(frame.columns) == ["a", "b"]
     assert frame.empty
+
+
+def test_an_empty_string_is_not_read_as_null() -> None:
+    """A NULL is a cell with no ``VarCharValue``; an empty one is a string."""
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.pages = [_page([("s", "varchar")], [[""], [None]])]
+
+    frame = database.execute("SELECT s FROM t")
+
+    assert frame["s"].tolist() == ["", None]
+
+
+def test_max_rows_defaults_and_can_be_set() -> None:
+    assert _parse_connection_string(URL)["max_rows"] == 50_000
+    assert _parse_connection_string(f"{URL}?max_rows=10")["max_rows"] == 10
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "many", "1.5"])
+def test_max_rows_must_be_a_positive_whole_number(value: str) -> None:
+    with pytest.raises(ValueError, match="max_rows"):
+        _parse_connection_string(f"{URL}?max_rows={value}")
+
+
+def test_a_result_is_read_only_up_to_max_rows(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    database = AthenaDatabase(f"{URL}?max_rows=3")
+    fake = _wire(database)
+    columns = [("n", "integer")]
+    served: list[int] = []
+
+    def pages() -> Iterator[dict[str, Any]]:
+        for number, rows in enumerate([[["1"], ["2"]], [["3"], ["4"]], [["5"]]]):
+            served.append(number)
+            yield _page(columns, rows, header=number == 0)
+
+    fake.pages = pages()  # type: ignore[assignment]
+
+    with caplog.at_level(logging.WARNING, logger=athena.__name__):
+        frame = database.execute("SELECT n FROM t")
+
+    assert frame["n"].tolist() == [1, 2, 3]
+    # The third page is never asked for: the cut is found on the second.
+    assert served == [0, 1]
+    assert "truncated at max_rows=3" in caplog.text
+
+
+def test_a_result_of_exactly_max_rows_is_not_reported_as_cut(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    database = AthenaDatabase(f"{URL}?max_rows=2")
+    fake = _wire(database)
+    fake.pages = [_page([("n", "integer")], [["1"], ["2"]])]
+
+    with caplog.at_level(logging.WARNING, logger=athena.__name__):
+        frame = database.execute("SELECT n FROM t")
+
+    assert frame["n"].tolist() == [1, 2]
+    assert "truncated" not in caplog.text
+
+
+def test_metadata_is_read_past_max_rows() -> None:
+    """A cut-off ``get_columns`` would ingest tables without their columns."""
+    database = AthenaDatabase(f"{URL}?max_rows=1")
+    fake = _wire(database)
+    fake.pages = [
+        _page(
+            [
+                ("table_schema", "varchar"),
+                ("table_name", "varchar"),
+                ("column_name", "varchar"),
+                ("data_type", "varchar"),
+                ("is_nullable", "boolean"),
+                ("ordinal_position", "integer"),
+            ],
+            [
+                ["sales", "orders", "id", "bigint", "false", "1"],
+                ["sales", "orders", "total", "double", "true", "2"],
+            ],
+        )
+    ]
+
+    assert database.get_columns()["column_name"].tolist() == ["id", "total"]
+
+
+def test_the_timeout_covers_reading_the_result(clock: _Clock) -> None:
+    """A statement that finishes at once can still take minutes to hand back."""
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    columns = [("n", "integer")]
+    served: list[int] = []
+
+    def pages() -> Iterator[dict[str, Any]]:
+        for number in range(10):
+            served.append(number)
+            clock.now += 4.0
+            yield _page(columns, [[str(number)]], header=number == 0)
+
+    fake.pages = pages()  # type: ignore[assignment]
+
+    with pytest.raises(StatementTimeout):
+        database.execute("SELECT n FROM big", timeout_s=10)
+
+    # Pages at 4s, 8s and 12s; the fourth is not requested past the deadline.
+    assert served == [0, 1, 2]
+    # The statement had already succeeded, so there was nothing to stop.
+    assert fake.stopped == []
+
+
+def test_reading_a_result_has_no_deadline_without_a_timeout(clock: _Clock) -> None:
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+
+    def pages() -> Iterator[dict[str, Any]]:
+        for number in range(3):
+            clock.now += 3600.0
+            yield _page([("n", "integer")], [[str(number)]], header=number == 0)
+
+    fake.pages = pages()  # type: ignore[assignment]
+
+    assert database.execute("SELECT n FROM big")["n"].tolist() == [0, 1, 2]
 
 
 def test_duplicate_column_names_are_preserved() -> None:
@@ -816,6 +977,25 @@ def test_get_schemas_lists_the_catalogs_databases() -> None:
 
     assert database.get_schemas() == ["finance", "sales"]
     assert '"information_schema"."schemata"' in fake.started[0]["QueryString"]
+    assert "schema_name <> 'information_schema'" in fake.started[0]["QueryString"]
+
+
+def test_get_schemas_keeps_to_a_pinned_schema() -> None:
+    database = AthenaDatabase(f"{URL}?schema=Sales")
+    fake = _wire(database)
+    fake.pages = [_page([("schema_name", "varchar")], [["sales"]])]
+
+    assert database.get_schemas() == ["sales"]
+    assert "schema_name IN ('sales')" in fake.started[0]["QueryString"]
+
+
+def test_get_schemas_keeps_to_the_allowlist() -> None:
+    database = AthenaDatabase(URL, schemas=["sales", "finance"])
+    fake = _wire(database)
+
+    database.get_schemas()
+
+    assert "schema_name IN ('finance', 'sales')" in fake.started[0]["QueryString"]
 
 
 def test_no_allowlist_still_excludes_information_schema() -> None:

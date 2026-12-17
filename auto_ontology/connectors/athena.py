@@ -13,7 +13,8 @@ the SQL, and those differences shape this connector:
   ``GetQueryResults``). There is no connection to hold open, and the
   ``timeout_s`` cap is enforced here: at the deadline the connector calls
   ``StopQueryExecution`` so the query stops billing, then raises
-  :class:`~auto_ontology.connectors.base.StatementTimeout`.
+  :class:`~auto_ontology.connectors.base.StatementTimeout`. The cap covers
+  reading the result too, and a result is read only up to ``max_rows``.
 * **AWS credentials, not a password.** A ``CONNECTION_STRINGS`` URL normally
   carries none and the AWS default credential chain supplies them (an IAM role
   through IRSA, an ECS task role, an instance profile, environment variables).
@@ -47,6 +48,8 @@ Example
 from __future__ import annotations
 
 import logging
+import math
+import numbers
 import re
 import threading
 import time
@@ -55,6 +58,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
+import numpy as np
 import pandas as pd
 
 from auto_ontology.catalog.constants import TableTypes
@@ -88,6 +92,12 @@ _CONNECT_TIMEOUT_S = 5
 _READ_TIMEOUT_S = 20
 
 _RESULT_PAGE_SIZE = 1000
+
+# A query with no LIMIT returns its whole result, a thousand rows a page. The
+# cap bounds how much of one is read into a single DataFrame. Unlike
+# ClickHouse's it is applied here, while reading: Athena has no setting for it,
+# and the query has already run and been billed by the time its rows are read.
+DEFAULT_MAX_ROWS = 50_000
 _HISTORY_BATCH_SIZE = 50
 _QUERY_HISTORY_LIMIT = 10_000
 # Executions looked at, per workgroup, before giving up on a very busy one;
@@ -188,6 +198,19 @@ def _first(query: dict[str, list[str]], *keys: str) -> str | None:
     return None
 
 
+def _positive_int(text: str | None, default: int, name: str) -> int:
+    """Read an optional whole-number setting, which must be at least 1."""
+    if text is None:
+        return default
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise ValueError(f"Athena {name} must be a positive whole number, got {text!r}")
+    return value
+
+
 def _region_of(host: str) -> str:
     """Return the region named by *host*, which is a region or a service endpoint."""
     endpoint = _ENDPOINT_HOST.match(host)
@@ -207,7 +230,8 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
 
         athena://[ACCESS_KEY_ID:SECRET_ACCESS_KEY@]REGION[/CATALOG]
             [?workgroup=...&output_location=s3://...&schema=...&profile=...
-             &session_token=...&history_workgroup=...&endpoint_url=...]
+             &session_token=...&history_workgroup=...&endpoint_url=...
+             &max_rows=...]
 
     The host is the region (``us-east-1``); a full service endpoint
     (``athena.us-east-1.amazonaws.com``) is accepted and reduced to it. With no
@@ -268,6 +292,9 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         "profile": profile,
         "endpoint_url": _first(query, "endpoint_url"),
         "history_workgroups": history_workgroups or [workgroup],
+        "max_rows": _positive_int(
+            _first(query, "max_rows"), DEFAULT_MAX_ROWS, "max_rows"
+        ),
     }
 
 
@@ -335,15 +362,38 @@ def _literal(value: Any) -> str:
     """Render *value* as the SQL literal Athena takes for a ``?`` placeholder.
 
     ``ExecutionParameters`` are literals in text form, not typed values, so a
-    string has to arrive already quoted.
+    string has to arrive already quoted. Numbers are recognised by what they
+    are, not by their class, because a value read out of a DataFrame is a
+    ``numpy`` scalar: ``np.int64(5)`` is not an ``int``, and sent as ``'5'`` it
+    would be compared as text.
+
+    Raises:
+        ValueError: *value* is NaN or infinite. Neither has a literal form, and
+            written out bare (``nan``) it would be read as a column name.
     """
-    if value is None:
+    if value is None or value is pd.NaT or value is pd.NA:
         return "NULL"
-    if isinstance(value, bool):
+    if isinstance(value, (bool, np.bool_)):
         return "true" if value else "false"
-    if isinstance(value, (int, float, Decimal)):
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError(f"Athena has no literal for {value!r}")
         return str(value)
+    if isinstance(value, numbers.Integral):
+        return str(int(value))
+    if isinstance(value, numbers.Real):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f"Athena has no literal for {value!r}")
+        return repr(number)
     if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            # The instant is kept, written in UTC with the zone named: the
+            # form Athena documents for TIMESTAMP WITH TIME ZONE. An ISO offset
+            # run onto the seconds (``...05.000+00:00``) is not one it reads.
+            moment = value.astimezone(timezone.utc).replace(tzinfo=None)
+            text = moment.isoformat(sep=" ", timespec="milliseconds")
+            return f"TIMESTAMP {_quoted_literal(f'{text} UTC')}"
         return f"TIMESTAMP {_quoted_literal(value.isoformat(sep=' ', timespec='milliseconds'))}"
     if isinstance(value, date):
         return f"DATE {_quoted_literal(value.isoformat())}"
@@ -415,6 +465,8 @@ class AthenaDatabase(SQLDatabase):
                 "Athena ingestion restricted to schemas: %s",
                 sorted(self._schema_filter),
             )
+
+        self._max_rows = int(self._settings["max_rows"])
 
         self._lock = threading.Lock()
         self._athena: Any = None
@@ -514,6 +566,32 @@ class AthenaDatabase(SQLDatabase):
         Stopping matters beyond freeing the caller: an abandoned Athena query
         keeps scanning, and keeps billing, until it finishes on its own. The
         same stop is sent if polling is interrupted for any other reason.
+
+        The deadline also covers reading the result, and at most ``max_rows``
+        rows of it are read (50,000 unless the URL sets ``max_rows=``). A
+        longer result is cut there and a warning is logged.
+
+        Raises:
+            StatementTimeout: *timeout_s* passed while the statement ran or
+                while its result was being read.
+        """
+        return self._query(sql, parameters, timeout_s=timeout_s, cap_rows=True)
+
+    def _query(
+        self,
+        sql: str,
+        parameters: Optional[list] = None,
+        *,
+        timeout_s: float | None = None,
+        cap_rows: bool,
+    ) -> pd.DataFrame:
+        """Run *sql*; with *cap_rows*, stop reading its result at ``max_rows``.
+
+        Callers running a user's query want the cap. The introspection methods
+        do not: their result is as large as the catalog, not the data, and a
+        catalog with more columns than the cap would have ``get_columns`` cut
+        short, so whole tables would be ingested without their columns behind
+        nothing louder than a warning.
         """
         client = self._client()
         started = time.monotonic()
@@ -525,7 +603,14 @@ class AthenaDatabase(SQLDatabase):
             raise
         if execution["Status"]["State"] != "SUCCEEDED":
             raise self._failure(execution, query_execution_id, timeout_s, started)
-        return self._results(client, query_execution_id, execution)
+        return self._results(
+            client,
+            query_execution_id,
+            execution,
+            timeout_s=timeout_s,
+            started=started,
+            max_rows=self._max_rows if cap_rows else None,
+        )
 
     def _start(self, client: Any, sql: str, parameters: Optional[list]) -> str:
         context: dict[str, str] = {"Catalog": self._catalog}
@@ -617,21 +702,54 @@ class AthenaDatabase(SQLDatabase):
         )
 
     def _results(
-        self, client: Any, query_execution_id: str, execution: dict[str, Any]
+        self,
+        client: Any,
+        query_execution_id: str,
+        execution: dict[str, Any],
+        *,
+        timeout_s: float | None = None,
+        started: float = 0.0,
+        max_rows: int | None = None,
     ) -> pd.DataFrame:
-        """Read every result page into a DataFrame with typed values."""
+        """Read the result pages into a DataFrame with typed values.
+
+        The deadline is read before each page is requested, so a statement
+        that finished quickly cannot then spend minutes handing back millions
+        of rows. The statement has already succeeded by now, so there is
+        nothing left to stop: what a timeout here ends is the reading.
+
+        With *max_rows*, reading stops once that many rows are held. Whether
+        anything was left behind is known only by finding one row more, so the
+        warning is logged when that row turns up.
+
+        A NULL arrives as a cell with no ``VarCharValue`` and is read as
+        ``None``. A cell Athena sends with an empty ``VarCharValue`` is an empty
+        string and stays one.
+
+        Raises:
+            StatementTimeout: *timeout_s* passed before the last page was read.
+        """
         columns: list[str] | None = None
         converters: list[Callable[[str], Any] | None] = []
         rows: list[list[Any]] = []
+        truncated = False
         # Only a SELECT-style result repeats its column names as the first row;
         # DDL and utility statements (SHOW, DESCRIBE, EXPLAIN) start with data.
         has_header = execution.get("StatementType") == "DML"
 
-        pages = client.get_paginator("get_query_results").paginate(
-            QueryExecutionId=query_execution_id,
-            PaginationConfig={"PageSize": _RESULT_PAGE_SIZE},
+        pages = iter(
+            client.get_paginator("get_query_results").paginate(
+                QueryExecutionId=query_execution_id,
+                PaginationConfig={"PageSize": _RESULT_PAGE_SIZE},
+            )
         )
-        for page in pages:
+        while not truncated:
+            # Before the request, as in ``_wait``: iterating is what sends it.
+            if timeout_s is not None and time.monotonic() - started >= timeout_s:
+                raise StatementTimeout.since(timeout_s, started)
+            page = next(pages, None)
+            if page is None:
+                break
             result_set = page.get("ResultSet", {})
             page_rows = result_set.get("Rows", [])
             if columns is None:
@@ -643,6 +761,9 @@ class AthenaDatabase(SQLDatabase):
                 if has_header and page_rows and _is_header(page_rows[0], columns):
                     page_rows = page_rows[1:]
             for row in page_rows:
+                if max_rows is not None and len(rows) >= max_rows:
+                    truncated = True
+                    break
                 cells = [cell.get("VarCharValue") for cell in row.get("Data", [])]
                 cells += [None] * (len(converters) - len(cells))
                 rows.append(
@@ -651,6 +772,14 @@ class AthenaDatabase(SQLDatabase):
                         for text, convert in zip(cells, converters)
                     ]
                 )
+
+        if truncated:
+            logger.warning(
+                "Athena result truncated at max_rows=%s; add a LIMIT or raise "
+                "max_rows on the connection. Query %s",
+                max_rows,
+                query_execution_id,
+            )
 
         if not columns:
             return pd.DataFrame()
@@ -706,22 +835,26 @@ class AthenaDatabase(SQLDatabase):
         return frame.loc[keep].reset_index(drop=True)
 
     def get_schemas(self) -> list[str]:
-        """List the catalog's Glue databases.
+        """List the catalog's Glue databases, within the allowlist if there is one.
 
         Used by the connection test: it runs a real query, so it proves the
         credentials, the workgroup, the output location and the catalog all work.
+        A connection pinned with ``?schema=`` lists that database alone, or
+        nothing when the catalog has no database of that name.
         """
-        frame = self.execute(
+        frame = self._query(
             f"SELECT schema_name FROM {self._information_schema('schemata')} "
-            f"WHERE schema_name <> {_quoted_literal(_SYSTEM_SCHEMA)} "
-            "ORDER BY schema_name"
+            f"WHERE {self._schema_condition('schema_name')} "
+            "ORDER BY schema_name",
+            cap_rows=False,
         )
         if frame.empty:
             return []
         return [str(name) for name in frame.iloc[:, 0].tolist()]
 
     def get_tables(self) -> pd.DataFrame:
-        frame = self.execute(f"""
+        frame = self._query(
+            f"""
             SELECT
                 table_schema,
                 table_name,
@@ -732,13 +865,16 @@ class AthenaDatabase(SQLDatabase):
             FROM {self._information_schema("tables")}
             WHERE {self._schema_condition()}
             ORDER BY table_schema, table_name
-        """)
+        """,
+            cap_rows=False,
+        )
         if frame.empty:
             return pd.DataFrame(columns=_TABLE_SCHEMA)
         return self._filter_by_schema(frame)
 
     def get_columns(self) -> pd.DataFrame:
-        frame = self.execute(f"""
+        frame = self._query(
+            f"""
             SELECT
                 table_schema,
                 table_name,
@@ -749,7 +885,9 @@ class AthenaDatabase(SQLDatabase):
             FROM {self._information_schema("columns")}
             WHERE {self._schema_condition()}
             ORDER BY table_schema, table_name, ordinal_position
-        """)
+        """,
+            cap_rows=False,
+        )
         if frame.empty:
             return pd.DataFrame(columns=_COLUMN_SCHEMA)
         return self._filter_by_schema(frame)
@@ -766,7 +904,8 @@ class AthenaDatabase(SQLDatabase):
         not quietly store a catalog without its views.
         """
         try:
-            frame = self.execute(f"""
+            frame = self._query(
+                f"""
                 SELECT
                     table_schema,
                     table_name,
@@ -774,7 +913,9 @@ class AthenaDatabase(SQLDatabase):
                 FROM {self._information_schema("views")}
                 WHERE {self._schema_condition()}
                 ORDER BY table_schema, table_name
-            """)
+            """,
+                cap_rows=False,
+            )
         except AthenaQueryError as error:
             if not _relation_unavailable(error):
                 raise

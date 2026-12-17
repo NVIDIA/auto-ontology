@@ -124,6 +124,7 @@ athena://eu-west-1?output_location=s3://my-bucket/athena/&profile=analytics
 | `profile`           | Named AWS profile to take credentials from. |
 | `history_workgroup` | Workgroup to read query history from. Repeat it for several. Defaults to `workgroup`. |
 | `endpoint_url`      | Athena endpoint override, for a VPC interface endpoint. |
+| `max_rows`          | Most rows read from one query's result. Defaults to 50000. |
 
 **Credentials.** A `CONNECTION_STRINGS` URL normally carries none: the AWS
 default credential chain supplies them, so the pod's IAM role (IRSA, an ECS
@@ -164,6 +165,12 @@ analyst queries in its own history, which is what `history_workgroup` is for.
 When the connection is limited to certain schemas, history keeps only queries
 run with one of them (or none) as the current database; a query run from any
 other database is left out even if it names an ingested table in full.
+
+**Large results.** A query's result is read up to `max_rows` rows; a longer one
+is cut there and a warning is logged. The limit is applied while reading, after
+Athena has run and billed the query, so it bounds memory and time, not cost.
+The statement timeout covers reading the result as well as running the query.
+Metadata queries are not cut.
 
 **Large catalogs.** Metadata is read from `information_schema`, which AWS
 recommends filtering when the Glue Data Catalog holds many databases. Set
