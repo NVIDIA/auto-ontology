@@ -38,7 +38,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by, insert
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import review_status, with_review
-from auto_ontology.dal.datasources import fetch_col_table_contexts
+from auto_ontology.dal.datasources import MAX_BIND_IDS, fetch_col_table_contexts
 from auto_ontology.dal.session import IN_QUERY_BATCH, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import CERTIFIED_STATUSES
 from auto_ontology.dal.tags import PII_TAG_NAME
@@ -1501,6 +1501,164 @@ def _find_table_join_hops(
     return []
 
 
+class _LazyJoinRoutes:
+    """Join routes over one read of the semantic edges, found without ranking the whole graph.
+
+    ``query`` returns what :func:`_find_table_join_hops` returns for the same
+    rows. It searches from both ends to find the tables on some shortest
+    route (never stepping onto a table with a single incident edge, which no
+    route between two other tables passes through), then walks only those
+    tables, level by level, ranking and sorting a table's edges when the walk
+    first leaves it. The edges stay ranked for later queries on the instance.
+    """
+
+    def __init__(self, rows: list[dict]) -> None:
+        self._incident: dict[str, list[dict]] = {}
+        for row in rows:
+            if row["fk_table_id"] != row["owner_table_id"]:
+                self._incident.setdefault(row["fk_table_id"], []).append(row)
+                self._incident.setdefault(row["owner_table_id"], []).append(row)
+        self._edges: dict[
+            str, list[tuple[str, str, str, SemanticFkRank, str | None]]
+        ] = {}
+
+    def _step(self, table_id: str, forward: bool, endpoint: str) -> list[str]:
+        """Tables one edge after (*forward*) or before *table_id*; a table with a
+        single incident edge is left out unless it is *endpoint*."""
+        found = []
+        for row in self._incident[table_id]:
+            fk_side = row["fk_table_id"] == table_id
+            if fk_side == forward:
+                other = row["owner_table_id"] if forward else row["fk_table_id"]
+            elif row["owner_is_key"]:
+                other = row["fk_table_id"] if forward else row["owner_table_id"]
+            else:
+                continue
+            if other == endpoint or len(self._incident[other]) > 1:
+                found.append(other)
+        return found
+
+    def _levels(self, source: str, target: str, fuel: int) -> list[list[str]] | None:
+        """The tables at each distance on the shortest routes of at most *fuel*
+        edges from *source* to *target*, or ``None`` when there is none."""
+        dist_from, dist_to = {source: 0}, {target: 0}
+        front, back = [source], [target]
+        ahead = behind = 0
+        while ahead + behind < fuel and front and back:
+            forward = len(front) <= len(back)
+            seen, other_seen = (dist_from, dist_to) if forward else (dist_to, dist_from)
+            level = ahead + 1 if forward else behind + 1
+            step = []
+            for table_id in front if forward else back:
+                for other in self._step(
+                    table_id, forward, target if forward else source
+                ):
+                    if other not in seen:
+                        seen[other] = level
+                        step.append(other)
+            if forward:
+                ahead, front = level, step
+            else:
+                behind, back = level, step
+            meet = [table_id for table_id in step if table_id in other_seen]
+            if meet:
+                break
+        else:
+            return None
+        levels: list[list[str]] = [[] for _ in range(ahead + behind + 1)]
+        levels[ahead] = middle = meet
+        level = middle
+        for k in range(ahead, 0, -1):
+            level = list(
+                {
+                    other: None
+                    for table_id in level
+                    for other in self._step(table_id, False, source)
+                    if dist_from.get(other) == k - 1
+                }
+            )
+            levels[k - 1] = level
+        level = middle
+        for k in range(behind, 0, -1):
+            level = list(
+                {
+                    other: None
+                    for table_id in level
+                    for other in self._step(table_id, True, target)
+                    if dist_to.get(other) == k - 1
+                }
+            )
+            levels[ahead + behind - k + 1] = level
+        return levels
+
+    def _edges_from(
+        self, table_id: str
+    ) -> list[tuple[str, str, str, SemanticFkRank, str | None]]:
+        """*table_id*'s edges, ranked and sorted as in :func:`_find_table_join_hops`."""
+        edges = self._edges.get(table_id)
+        if edges is None:
+            edges = []
+            for row in self._incident[table_id]:
+                if row["fk_table_id"] == table_id:
+                    other = row["owner_table_id"]
+                    source_id, target_id = row["fk_column_id"], row["owner_column_id"]
+                elif row["owner_is_key"]:
+                    other = row["fk_table_id"]
+                    source_id, target_id = row["owner_column_id"], row["fk_column_id"]
+                else:
+                    continue
+                rank = semantic_fk_rank(
+                    row["method"],
+                    row["containment"],
+                    row["vector_distance"],
+                    row["join_verified"],
+                )
+                edges.append((other, source_id, target_id, rank, row["method"]))
+            # The method can be None beside a str, which don't compare.
+            edges.sort(key=lambda edge: edge[:4])
+            self._edges[table_id] = edges
+        return edges
+
+    def query(
+        self, anchor_table_id: str, dest_table_id: str
+    ) -> list[tuple[str, str, str | None]]:
+        """Table-to-table joins from anchor to destination, as :func:`_find_table_join_hops`."""
+        if (
+            anchor_table_id == dest_table_id
+            or anchor_table_id not in self._incident
+            or dest_table_id not in self._incident
+        ):
+            return []
+        levels = self._levels(anchor_table_id, dest_table_id, (MAX_PATH_DEPTH + 2) // 4)
+        if levels is None:
+            return []
+        # The layer walk of _find_table_join_hops, each layer confined to the
+        # tables of the next level.
+        best: dict[str, tuple[SemanticFkRank | tuple[()], list]] = {
+            anchor_table_id: ((), [])
+        }
+        layer = [anchor_table_id]
+        for level in levels[1:]:
+            allowed = set(level)
+            reached: dict[str, tuple[SemanticFkRank, list]] = {}
+            for table_id in layer:
+                weakest, hops = best[table_id]
+                for next_id, source_id, target_id, rank, method in self._edges_from(
+                    table_id
+                ):
+                    route_weakest = max(weakest, rank)
+                    if next_id in allowed and (
+                        next_id not in reached or route_weakest < reached[next_id][0]
+                    ):
+                        reached[next_id] = (
+                            route_weakest,
+                            [*hops, (source_id, target_id, method)],
+                        )
+            best.update(reached)
+            layer = list(reached)
+        return best[dest_table_id][1]
+
+
 def _table_database_id(table_id: str) -> str | None:
     """The database a table belongs to, for scoping :func:`_find_table_join_hops`."""
     rows = store().query_read(
@@ -1539,15 +1697,17 @@ def _join_columns(
     """
     if not node_ids:
         return {}, {}, set()
-    rows = store().query_read(
-        select(
-            s.catalog_column.c.id,
-            s.catalog_column.c.name,
-            s.catalog_column.c.data_type,
-            s.catalog_column.c.distinct_values,
-            s.catalog_column.c.sample_values,
-        ).where(s.catalog_column.c.id.in_(node_ids))
-    )
+    rows = []
+    for start in range(0, len(node_ids), MAX_BIND_IDS):
+        rows += store().query_read(
+            select(
+                s.catalog_column.c.id,
+                s.catalog_column.c.name,
+                s.catalog_column.c.data_type,
+                s.catalog_column.c.distinct_values,
+                s.catalog_column.c.sample_values,
+            ).where(s.catalog_column.c.id.in_(node_ids[start : start + MAX_BIND_IDS]))
+        )
     names = {r["id"]: r["name"] for r in rows}
     types = {r["id"]: r["data_type"] or "" for r in rows}
     padded = {
@@ -1721,67 +1881,105 @@ def find_join_path(anchor_col_id: str, dest_col_id: str) -> list[dict]:
     ``[]`` when both columns belong to the same table, no semantic route exists,
     either endpoint is missing, or the endpoints belong to different databases.
     """
-    if anchor_col_id == dest_col_id:
-        return []
+    return find_join_paths([(anchor_col_id, dest_col_id)])[0]
 
-    endpoint_contexts = fetch_col_table_contexts([anchor_col_id, dest_col_id])
-    anchor_context = endpoint_contexts.get(anchor_col_id)
-    dest_context = endpoint_contexts.get(dest_col_id)
-    if not anchor_context or not dest_context:
-        return []
-    if anchor_context["table_id"] == dest_context["table_id"]:
-        return []
-    if anchor_context["database_id"] != dest_context["database_id"]:
-        logger.warning(
-            "find_join_path: rejected cross-database path %s -> %s",
-            anchor_col_id,
-            dest_col_id,
+
+def find_join_paths(pairs: list[tuple[str, str]]) -> list[list[dict]]:
+    """:func:`find_join_path` for each ``(anchor_col_id, dest_col_id)``, in order.
+
+    The endpoints' contexts are fetched once, the semantic edges once per
+    database, and the columns of every route are looked up together, so the
+    statement count does not grow with the number of pairs. If a database's
+    edge read fails, its pairs get ``[]``; a pair whose search fails gets
+    ``[]`` alone.
+    """
+    out: list[list[dict]] = [[] for _ in pairs]
+    ids = [col_id for pair in pairs if pair[0] != pair[1] for col_id in pair]
+    contexts = fetch_col_table_contexts(list(dict.fromkeys(ids))) if ids else {}
+    by_database: dict[str, list[tuple[int, str, str]]] = {}
+    for i, (anchor_col_id, dest_col_id) in enumerate(pairs):
+        anchor_context = contexts.get(anchor_col_id)
+        dest_context = contexts.get(dest_col_id)
+        if anchor_col_id == dest_col_id or not anchor_context or not dest_context:
+            continue
+        if anchor_context["table_id"] == dest_context["table_id"]:
+            continue
+        if anchor_context["database_id"] != dest_context["database_id"]:
+            logger.warning(
+                "find_join_path: rejected cross-database path %s -> %s",
+                anchor_col_id,
+                dest_col_id,
+            )
+            continue
+        by_database.setdefault(anchor_context["database_id"], []).append(
+            (i, anchor_context["table_id"], dest_context["table_id"])
         )
-        return []
 
-    try:
-        hop_pairs = _find_table_join_hops(
-            anchor_context["table_id"],
-            dest_context["table_id"],
-            anchor_context["database_id"],
+    routes: list[tuple[int, list[tuple[str, str, str | None]]]] = []
+    for database_id, items in by_database.items():
+        try:
+            rows = store().query_read(
+                _SEMANTIC_TABLE_EDGES, {"database_id": database_id}
+            )
+            search = _LazyJoinRoutes(rows)
+        except Exception:
+            logger.warning(
+                "find_join_path: query failed for database %s",
+                database_id,
+                exc_info=True,
+            )
+            continue
+        for i, anchor, dest in items:
+            try:
+                hop_pairs = search.query(anchor, dest)
+            except Exception:
+                logger.warning(
+                    "find_join_path: query failed for %s -> %s",
+                    anchor,
+                    dest,
+                    exc_info=True,
+                )
+                continue
+            if hop_pairs:
+                routes.append((i, hop_pairs))
+    if not routes:
+        return out
+
+    col_ids = list(
+        dict.fromkeys(
+            col_id for _, hop_pairs in routes for hop in hop_pairs for col_id in hop[:2]
         )
-    except Exception:
-        logger.warning(
-            "find_join_path: query failed for %s -> %s",
-            anchor_col_id,
-            dest_col_id,
-            exc_info=True,
-        )
-        return []
-
-    if not hop_pairs:
-        return []
-
-    col_ids = list(dict.fromkeys(col_id for hop in hop_pairs for col_id in hop[:2]))
+    )
     names, types, padded = _join_columns(col_ids)
     contexts = fetch_col_table_contexts(col_ids)
 
-    hops: list[dict] = []
-    for source_id, target_id, method in hop_pairs:
-        source_context = contexts.get(source_id, {})
-        target_context = contexts.get(target_id, {})
-        hops.append(
-            {
-                "source_database": source_context.get("database_name", ""),
-                "source_schema": source_context.get("schema_name", ""),
-                "source_table": source_context.get("table_name", ""),
-                "source_column": names.get(source_id, ""),
-                "source_type": types.get(source_id, ""),
-                "target_database": target_context.get("database_name", ""),
-                "target_schema": target_context.get("schema_name", ""),
-                "target_table": target_context.get("table_name", ""),
-                "target_column": names.get(target_id, ""),
-                "target_type": types.get(target_id, ""),
-                "trim": source_id in padded or target_id in padded,
-                "method": method,
-            }
-        )
-    return hops
+    for i, hop_pairs in routes:
+        route_contexts = contexts
+        if not contexts and len(routes) > 1:
+            # The shared read failed; read this route's own, as before batching.
+            route_contexts = fetch_col_table_contexts(
+                list(dict.fromkeys(col_id for hop in hop_pairs for col_id in hop[:2]))
+            )
+        for source_id, target_id, method in hop_pairs:
+            source_context = route_contexts.get(source_id, {})
+            target_context = route_contexts.get(target_id, {})
+            out[i].append(
+                {
+                    "source_database": source_context.get("database_name", ""),
+                    "source_schema": source_context.get("schema_name", ""),
+                    "source_table": source_context.get("table_name", ""),
+                    "source_column": names.get(source_id, ""),
+                    "source_type": types.get(source_id, ""),
+                    "target_database": target_context.get("database_name", ""),
+                    "target_schema": target_context.get("schema_name", ""),
+                    "target_table": target_context.get("table_name", ""),
+                    "target_column": names.get(target_id, ""),
+                    "target_type": types.get(target_id, ""),
+                    "trim": source_id in padded or target_id in padded,
+                    "method": method,
+                }
+            )
+    return out
 
 
 def fetch_direct_join_edges(table_ids: list[str]) -> list[dict[str, str]]:

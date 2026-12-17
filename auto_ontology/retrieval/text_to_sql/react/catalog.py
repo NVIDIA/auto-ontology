@@ -58,7 +58,7 @@ from sqlglot import exp
 from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.attributes import (
     fetch_attr_column_contexts,
-    find_join_path,
+    find_join_paths,
     semantic_fk_is_data_backed,
 )
 from auto_ontology.dal.candidates import expand_info
@@ -947,11 +947,16 @@ def _join_lines(
     # Prefer untried pairs, then the least-retried clipped pairs. An oversized
     # prefix must not consume the lookup budget on every search.
     pairs = sorted(candidates, key=lambda pair: ctx.deferred_join_pairs.get(pair, 0))
+    batch = []
     for pair in pairs[:_JOIN_PAIRS_PER_CALL]:
         table, other = candidates[pair]
-        anchor = _anchor_column_id(table)
-        dest = _anchor_column_id(other)
-        hops = find_join_path(anchor, dest) if anchor and dest else []
+        batch.append(
+            (pair, table, other, _anchor_column_id(table), _anchor_column_id(other))
+        )
+    # One edge read serves the whole batch.
+    found = iter(find_join_paths([(a, d) for *_, a, d in batch if a and d]))
+    for pair, table, other, anchor, dest in batch:
+        hops = next(found) if anchor and dest else []
         if not hops:
             ctx.joined_pairs.add(pair)
             ctx.deferred_join_pairs.pop(pair, None)
