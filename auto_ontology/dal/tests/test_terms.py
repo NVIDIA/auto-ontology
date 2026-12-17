@@ -25,6 +25,7 @@ from __future__ import annotations
 import concurrent.futures
 import os
 import uuid
+from typing import Any
 
 import pytest
 
@@ -229,7 +230,7 @@ def test_term_page_and_total_share_a_snapshot_during_a_rename(
     renamed = f"{world.prefix}-Purchase"
     fetch = t.fetch_all_terms
 
-    def fetch_then_rename(**kwargs):
+    def fetch_then_rename(**kwargs: Any) -> list[dict[str, Any]]:
         rows = fetch(**kwargs)
         # Commit on a separate connection after the page read, before COUNT.
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
