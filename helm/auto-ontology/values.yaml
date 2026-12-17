@@ -57,6 +57,9 @@ kumoRfmApiUrl: ""
 # auto-derive from the API key prefix; set to override just the embedder.
 embedEndpoint: ""
 embedModel: ""
+# Output size of embedModel (the pgvector column width). Empty means 2048, the
+# NVIDIA models' size; set it before the first ingest, e.g. 1024 for bge-m3.
+embedDimensions: ""
 # Ingestion targets - comma-separated list of PG URLs the worker reads from.
 connectionStrings: ""
 # HashiCorp Vault (AppRole) credentials for pulling secrets at runtime.
