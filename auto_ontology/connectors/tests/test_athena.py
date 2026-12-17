@@ -1417,8 +1417,8 @@ def test_history_reads_the_text_of_executions_without_a_substatement_type() -> N
 
 
 def test_one_old_execution_does_not_end_the_history_walk() -> None:
-    """The API does not promise newest-first, so only a page with nothing
-    recent on it ends the walk."""
+    """The API does not promise newest-first, so an old execution says
+    nothing about the ones listed after it."""
     database = AthenaDatabase(URL)
     fake = _with_history(
         database,
@@ -1437,7 +1437,9 @@ def test_one_old_execution_does_not_end_the_history_walk() -> None:
     assert frame["query_text"].tolist() == ["SELECT 1", "SELECT 2", "SELECT 3"]
 
 
-def test_history_stops_walking_once_past_the_window() -> None:
+def test_a_page_with_nothing_recent_does_not_end_the_history_walk() -> None:
+    """Nor does a whole page of old executions: one inside the window can
+    still be listed after it."""
     database = AthenaDatabase(URL)
     fake = _with_history(
         database,
@@ -1447,15 +1449,41 @@ def test_history_stops_walking_once_past_the_window() -> None:
             _execution("SELECT 2", ended_hours_ago=2),
             _execution("SELECT old", ended_hours_ago=40),
             _execution("SELECT older", ended_hours_ago=41),
-            _execution("SELECT oldest", ended_hours_ago=42),
+            _execution("SELECT late", ended_hours_ago=3),
             _execution("SELECT ancient", ended_hours_ago=43),
         ],
     )
 
-    database.get_queries(hours=24)
+    frame = database.get_queries(hours=24)
 
-    # The second page is where the window ends; the third is never fetched.
+    assert fake.batches == [["h0", "h1"], ["h2", "h3"], ["h4", "h5"]]
+    assert frame["query_text"].tolist() == ["SELECT 1", "SELECT 2", "SELECT late"]
+
+
+def test_old_executions_count_toward_the_scan_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no stop at old executions, the scan limit is what bounds a
+    workgroup whose history is long."""
+    monkeypatch.setattr(athena, "_QUERY_HISTORY_SCAN_LIMIT", 4)
+    database = AthenaDatabase(URL)
+    fake = _with_history(
+        database,
+        "primary",
+        [
+            _execution("SELECT 1", ended_hours_ago=1),
+            _execution("SELECT old", ended_hours_ago=40),
+            _execution("SELECT older", ended_hours_ago=41),
+            _execution("SELECT oldest", ended_hours_ago=42),
+            _execution("SELECT unreached", ended_hours_ago=2),
+            _execution("SELECT ancient", ended_hours_ago=43),
+        ],
+    )
+
+    frame = database.get_queries(hours=24)
+
     assert fake.batches == [["h0", "h1"], ["h2", "h3"]]
+    assert frame["query_text"].tolist() == ["SELECT 1"]
 
 
 def test_a_batch_that_returns_no_executions_does_not_end_the_history_walk() -> None:

@@ -1003,10 +1003,13 @@ class AthenaDatabase(SQLDatabase):
     def _workgroup_history(
         self, workgroup: str, window_start: datetime
     ) -> list[tuple[datetime, str]]:
-        """Walk one workgroup's executions back to *window_start*.
+        """Read one workgroup's executions that ended since *window_start*.
 
-        The limits are per workgroup: a busy one must not use up the allowance
-        and leave the next contributing only its first page.
+        Athena offers no filter by time and does not promise an order, so the
+        walk is not cut short at an old execution or at a page of them: an
+        execution inside the window may still be listed after it. Only the
+        limits end the walk. They are per workgroup: a busy one must not use up
+        the allowance and leave the next contributing only its first page.
         """
         client = self._client()
         # Nothing submitted this long before the window can have ended inside it.
@@ -1027,25 +1030,15 @@ class AthenaDatabase(SQLDatabase):
             # back unprocessed cost a request all the same, and a run of such
             # batches must still reach the scan limit.
             examined += len(ids)
-            # Athena lists executions newest first in practice, but the API
-            # does not promise it. So one old execution does not end the walk;
-            # a whole page with nothing recent on it does. Without that stop a
-            # busy workgroup would be walked to the scan limit on every run.
-            # A batch can come back with none of its executions (all of them
-            # unprocessed), and that says nothing about how old they are.
-            executions = batch.get("QueryExecutions", [])
-            past_window = bool(executions)
-            for execution in executions:
+            for execution in batch.get("QueryExecutions", []):
                 submitted = execution.get("Status", {}).get("SubmissionDateTime")
                 if submitted is not None and submitted < oldest_submission:
                     continue
-                past_window = False
                 row = self._history_row(execution, window_start)
                 if row is not None:
                     rows.append(row)
             if (
-                past_window
-                or len(rows) >= _QUERY_HISTORY_LIMIT
+                len(rows) >= _QUERY_HISTORY_LIMIT
                 or examined >= _QUERY_HISTORY_SCAN_LIMIT
             ):
                 break

@@ -184,6 +184,11 @@ people's SQL, with the literal values they typed, and the schema and table
 filters do not narrow it. To leave history out, run the connection in a
 dedicated workgroup, or do not grant `athena:ListQueryExecutions`.
 
+Athena cannot list a workgroup's executions by time, so each ingestion reads
+the listing until it has 10,000 statements or has looked at 50,000 executions,
+whichever comes first. In a workgroup with a long history that is about 2,000
+API requests per workgroup. A dedicated workgroup keeps this short as well.
+
 **Large results.** A query's result is read up to `max_rows` rows; a longer one
 is cut there and a warning is logged. The limit is applied while reading, after
 Athena has run and billed the query, so it bounds memory and time, not cost.
