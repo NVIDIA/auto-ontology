@@ -16,6 +16,8 @@ from typing import Optional
 from urllib.parse import unquote, urlparse
 
 import pandas as pd
+import sqlglot
+from sqlglot import exp
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
@@ -59,6 +61,22 @@ def _sqlite_path_from_connection_string(connection_string: str) -> Path:
             raise ValueError(f"Invalid SQLite connection string: {connection_string!r}")
         return Path(path)
     return Path(connection_string)
+
+
+def _is_busy_timeout_pragma(sql: str) -> bool:
+    """Do not mask a caller's read or overwrite their change to busy_timeout."""
+    if "busy_timeout" not in sql.lower():
+        return False
+    try:
+        statement = sqlglot.parse_one(sql, dialect="sqlite")
+    except sqlglot.errors.SqlglotError:
+        return False  # Leave SQL errors to SQLite.
+    if not isinstance(statement, exp.Pragma):
+        return False
+    target = statement.this
+    if isinstance(target, exp.EQ):
+        target = target.left
+    return target.name.lower() == "busy_timeout"
 
 
 class SQLiteStatementCompletedLate(StatementTimeout):
@@ -153,7 +171,8 @@ class SQLiteDatabase(SQLDatabase):
         deadline = time.monotonic() + timeout_s
         busy_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
         remaining_ms = max(0, math.ceil((deadline - time.monotonic()) * 1000))
-        if remaining_ms < busy_ms:
+        cap_busy = remaining_ms < busy_ms and not _is_busy_timeout_pragma(sql)
+        if cap_busy:
             conn.execute(f"PRAGMA busy_timeout = {remaining_ms}")
         try:
             conn.set_progress_handler(
@@ -173,7 +192,7 @@ class SQLiteDatabase(SQLDatabase):
             raise
         finally:
             conn.set_progress_handler(None, 0)
-            if remaining_ms < busy_ms:
+            if cap_busy:
                 conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
 
     def _execute(self, sql: str, parameters: Optional[list]) -> pd.DataFrame:

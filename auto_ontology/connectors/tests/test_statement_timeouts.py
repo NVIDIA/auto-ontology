@@ -118,11 +118,24 @@ def test_sqlite_lock_wait_respects_deadline_and_restores_timeout(
         writer.execute("BEGIN EXCLUSIVE")
         started = time.monotonic()
         with pytest.raises(StatementTimeout):
-            sqlite_db.execute("SELECT * FROM sqlite_master", timeout_s=0.1)
+            sqlite_db.execute(
+                "SELECT * FROM sqlite_master /* PRAGMA busy_timeout */", timeout_s=0.1
+            )
         assert time.monotonic() - started < 1
 
     assert sqlite_db.execute("PRAGMA busy_timeout").iloc[0, 0] == 2000
     assert sqlite_db.execute("SELECT count(*) FROM sqlite_master").iloc[0, 0] == 0
+
+
+def test_sqlite_timed_busy_timeout_pragma_uses_the_connection_setting(
+    sqlite_db: SQLiteDatabase,
+) -> None:
+    sqlite_db.execute("PRAGMA busy_timeout = 5000")
+    result = sqlite_db.execute("PRAGMA busy_timeout", timeout_s=1)
+    assert result.iloc[0, 0] == 5000
+
+    sqlite_db.execute("/* configure */ PRAGMA main.busy_timeout(1000)", timeout_s=1)
+    assert sqlite_db.execute("PRAGMA busy_timeout").iloc[0, 0] == 1000
 
 
 def test_sqlite_preserves_shorter_lock_timeout(
