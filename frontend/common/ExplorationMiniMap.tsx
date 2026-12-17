@@ -10,6 +10,13 @@ import { explorationApi } from '@/api/exploration';
 import { Icon, IconName } from '@/common/icons';
 import { getTableType } from '@/components/dataPage/get-table-type';
 import { dataNodeKind, type NodeType } from '@/components/explorationPage/graph/nodeTypeColors';
+import type {
+	DataExplorationMiniMapProps,
+	DataKind,
+	ExplorationMiniMapProps,
+	MapNodeProps,
+	Neighbour,
+} from '@/types/explorationMiniMap';
 
 const WIDTH = 220;
 const HEIGHT = 172;
@@ -35,11 +42,6 @@ const seeded = (seed: string) => {
 		return state / 2 ** 32;
 	};
 };
-
-/** `kind` is what a Data-layer node is (table, view, materialized view); Terms have none. */
-type Neighbour = { id: string; name: string; kind?: NodeType };
-
-type DataKind = Extract<NodeType, 'table' | 'view' | 'materializedView'>;
 
 // Each Data-layer kind in its AO object colour and icon, as Exploration draws it. Every class
 // is spelled out in full so Tailwind finds it.
@@ -84,16 +86,7 @@ export const ExplorationMiniMap = ({
 	related,
 	layer = 'semantic',
 	kind,
-}: {
-	/** Where the Exploration graph opens on this object. */
-	href: string;
-	name: string;
-	related: Neighbour[];
-	/** Which Exploration layer it opens on: Terms as discs, or the Data layer's tables as squares. */
-	layer?: 'semantic' | 'data';
-	/** The focused object's Data-layer kind. */
-	kind?: NodeType;
-}) => {
+}: ExplorationMiniMapProps) => {
 	const random = seeded(href);
 	// Every connection gets a line. The first few also get a node, near the Term; the rest sit
 	// past the frame, so only their line shows, running out of view as in the zoomed-in graph.
@@ -170,23 +163,7 @@ export const ExplorationMiniMap = ({
  * An object as Exploration draws it: a Term is a soft green disc with the Term mark, a table
  * a soft orange rounded square with the table mark, each with its name below.
  */
-const MapNode = ({
-	layer,
-	kind,
-	x,
-	y,
-	r,
-	name,
-	active = false,
-}: {
-	layer: 'semantic' | 'data';
-	kind?: NodeType;
-	x: number;
-	y: number;
-	r: number;
-	name: string;
-	active?: boolean;
-}) => (
+const MapNode = ({ layer, kind, x, y, r, name, active = false }: MapNodeProps) => (
 	<g>
 		{layer === 'data' ? (
 			<>
@@ -272,12 +249,7 @@ export const DataExplorationMiniMap = ({
 	tableId,
 	name,
 	tableType,
-}: {
-	databaseId: string;
-	tableId: string;
-	name: string;
-	tableType?: string | null;
-}) => {
+}: DataExplorationMiniMapProps) => {
 	const { data } = useQuery({
 		queryKey: ['exploration', 'data-graph', databaseId],
 		queryFn: () => explorationApi.getDataExplorationGraph(databaseId),

@@ -38,6 +38,7 @@ import type {
 	ComposerTagChip,
 } from '@/types/composer-section';
 import type { Owner } from '@/types/owners';
+import type { DistributiveOmit, SidePanelExploration } from '@/types/sidePanel';
 import type { TagAuthor } from '@/types/tags';
 import type { GlossaryActivity } from '@/types/terms';
 import { initials } from '@/lib/initials';
@@ -50,14 +51,6 @@ export type SidePanelActivity = {
 	author: TagAuthor | null;
 	date: string | null;
 };
-
-/** The "View in Exploration" card: a Term with its related Terms, or a table or view. */
-export type SidePanelExploration = { kind: 'exploration' } & (
-	| { termId: string; termName: string; related: { id: string; name: string }[] }
-	| { tableId: string; databaseId: string; tableName: string; tableType?: string | null }
-);
-
-type DistributiveOmit<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never;
 
 export type SidePanelBulk =
 	| SidePanelExploration
