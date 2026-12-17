@@ -469,6 +469,60 @@ def test_create_connection_drops_the_schema_shorthand() -> None:
     assert stored["schemas"] == ["sales"]
 
 
+@pytest.mark.parametrize(
+    "connection",
+    [
+        {k: v for k, v in _snowflake_connection().items() if k != "database"},
+        {**_snowflake_connection(), "database": None},
+        {**_snowflake_connection(), "database": "   "},
+    ],
+    ids=["missing-key", "explicit-null", "blank"],
+)
+def test_create_connection_rejects_missing_database(
+    connection: dict[str, object],
+) -> None:
+    """`str(None)` is the truthy string "None", so a missing database used to
+    create a catalog row literally named "None" and overwrite it on retry."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        try:
+            service.create_connection(connection=connection)
+        except ValueError as exc:
+            assert str(exc) == "Database name is required"
+        else:
+            raise AssertionError("expected ValueError for a missing database name")
+
+    insert_connection.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+def test_create_connection_normalizes_the_database_name_everywhere() -> None:
+    """A padded name must not become two identities: the catalog key is trimmed,
+    so the stored payload and the returned connection have to be trimmed too or
+    update/delete cannot find the row the response advertises."""
+    connection = {**_snowflake_connection(), "database": "  database  "}
+
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "invalidate_connectors_cache"),
+        patch.object(service, "refresh_chat_workers"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        returned = service.create_connection(connection=connection)
+
+    assert insert_connection.call_args.kwargs["database_name"] == "database"
+    stored = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert stored["database"] == "database"
+    assert returned["database"] == "database"
+    assert trigger_ingest.call_args.args[0]["database"] == "database"
+
+
 def test_create_connection_refuses_a_fabric_record_missing_a_required_field() -> None:
     """A record the factory rejects would fail the load of every saved
     connection, so it is refused at save time instead."""
