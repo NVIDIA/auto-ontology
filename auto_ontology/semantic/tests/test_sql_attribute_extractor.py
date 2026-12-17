@@ -1477,3 +1477,142 @@ def test_predicate_division_in_case_blocks_product_known_gap(
     assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
         expression
     ]
+
+
+def _run_proposals(
+    monkeypatch: MonkeyPatch,
+    expressions: list[str],
+    columns: list[dict[str, Any]] = _INT_COLUMNS,
+    dialect: str | None = "postgres",
+) -> list[SqlAttributeProposal]:
+    _stub_llm(
+        monkeypatch,
+        [_proposal(f"metric {i}", sql) for i, sql in enumerate(expressions)],
+    )
+    return extractor.extract_sql_attributes(
+        {"id": "t1", "name": "batting"}, columns, "sales", TERM, dialect=dialect
+    )
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT h / NULLIF(ab, 0) AS x FROM sales.batting",
+        "SELECT 1.0 * h / NULLIF(ab, 0) AS x FROM sales.batting",
+    ],
+    ids=["extractor-promoted", "model-promoted"],
+)
+def test_promotion_carries_truncating_form_whoever_wrote_it(
+    monkeypatch: MonkeyPatch, expression: str
+) -> None:
+    # Legacy duplicate suppression must not depend on who typed the 1.0:
+    # the prompt asks the model to emit the fractional form itself, and a
+    # stored legacy h / ab must block that spelling too.
+    proposals = _run_proposals(monkeypatch, [expression])
+
+    assert proposals[0].expression == (
+        "SELECT 1.0 * h / NULLIF(ab, 0) AS x FROM sales.batting"
+    )
+    assert proposals[0]._truncating_forms == [
+        "SELECT h / NULLIF(ab, 0) AS x FROM sales.batting"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("expression", "dialect"),
+    [
+        ("SELECT 1.0 * h / ab AS x FROM sales.batting", None),
+        ("SELECT 1.0 * h / ab AS x FROM sales.batting", "trino"),
+        ("SELECT 1.0 * price / ab AS x FROM sales.batting", "postgres"),
+        ("SELECT h * 1.0 / ab AS x FROM sales.batting", "postgres"),
+        ("SELECT 1.00 * h / ab AS x FROM sales.batting", "postgres"),
+        ("SELECT CAST(h AS FLOAT) / ab AS x FROM sales.batting", "postgres"),
+        ("SELECT h + ab AS x FROM sales.batting", "postgres"),
+    ],
+    ids=[
+        "no-dialect",
+        "non-truncating-dialect",
+        "fractional-numerator",
+        "trailing-factor",
+        "other-literal",
+        "cast",
+        "no-division",
+    ],
+)
+def test_no_truncating_form_where_rewrite_would_not_apply(
+    monkeypatch: MonkeyPatch, expression: str, dialect: str | None
+) -> None:
+    proposals = _run_proposals(monkeypatch, [expression], dialect=dialect)
+
+    assert proposals[0]._truncating_forms == []
+
+
+def test_mixed_promotion_truncating_form(monkeypatch: MonkeyPatch) -> None:
+    proposals = _run_proposals(
+        monkeypatch, ["SELECT 1.0 * h / ab + w / l AS x FROM sales.batting"]
+    )
+
+    assert proposals[0].expression == (
+        "SELECT 1.0 * h / ab + 1.0 * w / l AS x FROM sales.batting"
+    )
+    assert proposals[0]._truncating_forms == [
+        "SELECT h / ab + w / l AS x FROM sales.batting",
+        "SELECT 1.0 * h / ab + w / l AS x FROM sales.batting",
+    ]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT SUM(h) / SUM(ab) AS x FROM sales.batting GROUP BY w",
+        "SELECT 1.0 * SUM(h) / SUM(ab) AS x FROM sales.batting GROUP BY w",
+        "SELECT 1.0 * (SUM(h)) / SUM(ab) AS x FROM sales.batting GROUP BY w",
+    ],
+    ids=["extractor-promoted", "model-promoted", "model-promoted-paren"],
+)
+def test_function_numerator_truncating_form(
+    monkeypatch: MonkeyPatch, expression: str
+) -> None:
+    # The rewrite parenthesizes a function numerator; the legacy lookup
+    # must still match the stored SUM(h) / SUM(ab) spelling.
+    proposals = _run_proposals(monkeypatch, [expression])
+
+    assert "SELECT SUM(h) / SUM(ab) AS x FROM sales.batting GROUP BY w" in (
+        proposals[0]._truncating_forms
+    )
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT h * w / ab AS x FROM sales.batting",
+        "SELECT 1.0 * (h * w) / ab AS x FROM sales.batting",
+        "SELECT 1.0 * h * w / ab AS x FROM sales.batting",
+        "SELECT (1.0 * h) / ab AS x FROM sales.batting",
+    ],
+    ids=["extractor-promoted", "model-paren", "model-chain", "model-wrapped"],
+)
+def test_product_numerator_truncating_form(
+    monkeypatch: MonkeyPatch, expression: str
+) -> None:
+    proposals = _run_proposals(monkeypatch, [expression])
+
+    expected = (
+        "SELECT h / ab AS x FROM sales.batting"
+        if "wrapped" in expression or expression.startswith("SELECT (")
+        else "SELECT h * w / ab AS x FROM sales.batting"
+    )
+    assert expected in proposals[0]._truncating_forms
+
+
+def test_scaled_ratio_truncating_form(monkeypatch: MonkeyPatch) -> None:
+    # Parentheses around a quotient on the right of a product are not
+    # redundant under integer division: 100 * (h / ab) truncates first.
+    proposals = _run_proposals(
+        monkeypatch,
+        ["SELECT 100 * (1.0 * h / NULLIF(ab, 0)) AS x FROM sales.batting"],
+    )
+
+    assert "SELECT 100 * (h / NULLIF(ab, 0)) AS x FROM sales.batting" in (
+        proposals[0]._truncating_forms
+    )

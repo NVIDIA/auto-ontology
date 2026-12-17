@@ -1623,22 +1623,23 @@ def _extract_sql_attributes_for_table(
 
     for proposal in proposals:
         try:
-            as_proposed = getattr(proposal, "_as_proposed", None)
-            if as_proposed:
+            legacy = None
+            for truncating_form in getattr(proposal, "_truncating_forms", []):
                 legacy = find_attr_by_expression(
-                    term_id=term_id, expression=as_proposed, exclude_id=None
+                    term_id=term_id, expression=truncating_form, exclude_id=None
                 )
                 if legacy is not None:
-                    # The stored attribute already carries this formula
-                    # in its truncating form. Skip rather than duplicate
-                    # it under a new name or update it implicitly.
-                    logger.info(
-                        "SqlAttribute %r already stored as %r; skipping"
-                        " rewritten duplicate",
-                        proposal.name,
-                        legacy["name"],
-                    )
-                    continue
+                    break
+            if legacy is not None:
+                # The stored attribute already carries this formula
+                # in its truncating form. Skip rather than duplicate
+                # it under a new name or update it implicitly.
+                logger.info(
+                    "SqlAttribute %r already stored as %r; skipping duplicate",
+                    proposal.name,
+                    legacy["name"],
+                )
+                continue
             row = create_sql_attribute(
                 name=proposal.name,
                 description=proposal.description,

@@ -946,6 +946,110 @@ def _rewrite_integer_division(
         return expression
 
 
+def _without_redundant_parens(parsed: exp.Expression) -> exp.Expression:
+    """Drop parentheses that cannot change the value.
+
+    The rewrite parenthesizes a function numerator (``1.0 * (SUM(h))``)
+    while the prompt spelling and stored legacy text do not, and the
+    catalog equivalence key keeps parentheses, so the candidate and
+    the round-trip comparison are normalized through here.
+    """
+    for paren in list(parsed.find_all(exp.Paren)):
+        if isinstance(
+            paren.this, (exp.Column, exp.Func, exp.Literal, exp.Case, exp.Neg)
+        ):
+            paren.replace(paren.this.copy())
+    # A product numerator keeps its parentheses in the rewrite spelling
+    # (``1.0 * (h * w) / ab``) but not in the legacy or chain spelling.
+    # Only those positions are redundant: ``100 * (h / ab)`` truncates
+    # first, so a quotient on the right of a product keeps its parens.
+    for paren in list(parsed.find_all(exp.Paren)):
+        parent = paren.parent
+        if isinstance(paren.this, (exp.Mul, exp.Div)) and (
+            (isinstance(parent, (exp.Mul, exp.Div)) and paren.arg_key == "this")
+            or (type(parent) is exp.Mul and type(paren.this) is exp.Mul)
+        ):
+            paren.replace(paren.this.copy())
+    return parsed
+
+
+def _truncating_forms(
+    expression: str,
+    columns: list[dict[str, Any]],
+    dialect: str | None = None,
+    table_name: str | None = None,
+    schema_name: str | None = None,
+) -> list[str]:
+    """Truncating spellings *expression* is the fractional form of.
+
+    A stored legacy attribute carrying one blocks the proposal on
+    recompile, so the candidates must depend only on the final
+    expression, not on who wrote the ``1.0 *`` promotion (the prompt
+    asks the model to emit it, and the rewrite adds it otherwise).
+    Stripping is deliberately naive; the round trip through
+    :func:`_rewrite_integer_division` is the only filter, so a
+    promotion counts exactly where the rewrite would have put it and
+    nowhere else (divisors, fractional columns, other dialects).
+    """
+    if dialect is None or dialect.lower() not in ("postgres", "sqlite"):
+        return []
+    try:
+        parsed = sqlglot.parse_one(expression, read=dialect)
+        if parsed is None:
+            return []
+        stripped = False
+        for div in list(parsed.find_all(exp.Div)):
+            numerator = div.this
+            if type(numerator) is exp.Paren:
+                numerator = numerator.this
+            # A leading 1.0 factor, alone or at the head of a product
+            # chain (``1.0 * h * w`` parses left-associatively).
+            factors: list[exp.Expression] = []
+            node = numerator
+            while type(node) is exp.Mul:
+                factors.append(node.expression)
+                node = node.this
+            factors.append(node)
+            factors.reverse()
+            if (
+                len(factors) > 1
+                and type(factors[0]) is exp.Literal
+                and not factors[0].is_string
+                and factors[0].this == "1.0"
+            ):
+                rest = factors[1].copy()
+                for factor in factors[2:]:
+                    rest = exp.Mul(this=rest, expression=factor.copy())
+                div.set("this", rest)
+                stripped = True
+        if not stripped:
+            return []
+        plain = parsed.sql(dialect=dialect)
+        candidate = _without_redundant_parens(parsed).sql(dialect=dialect)
+        rewritten = _rewrite_integer_division(
+            candidate, columns, dialect, table_name, schema_name
+        )
+        reparsed = sqlglot.parse_one(rewritten, read=dialect)
+        original = sqlglot.parse_one(expression, read=dialect)
+        if reparsed is None or original is None:
+            return []
+        if sql_equivalence_key(
+            _without_redundant_parens(reparsed).sql(dialect=dialect)
+        ) != sql_equivalence_key(
+            _without_redundant_parens(original).sql(dialect=dialect)
+        ):
+            return []
+        candidates = [candidate]
+        if sql_equivalence_key(plain) != sql_equivalence_key(candidate):
+            candidates.append(plain)
+        return candidates
+    except Exception:  # noqa: BLE001 - an optional check must not drop metrics
+        logger.debug(
+            "Truncating-form derivation failed for %r", expression, exc_info=True
+        )
+        return []
+
+
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
@@ -1018,13 +1122,21 @@ def extract_sql_attributes(
         rewritten = _rewrite_integer_division(
             proposal.expression, columns, dialect, table_name, schema_name
         )
+        # A stored legacy attribute with a truncating spelling blocks
+        # this proposal on recompile, whether the model or the rewrite
+        # added the 1.0 promotion. The raw proposal is kept as a
+        # candidate too, so a legacy row stored in the model's exact
+        # spelling still matches.
+        candidates = _truncating_forms(
+            rewritten, columns, dialect, table_name, schema_name
+        )
         if rewritten != proposal.expression:
-            as_proposed = proposal.expression
+            if sql_equivalence_key(proposal.expression) not in {
+                sql_equivalence_key(candidate) for candidate in candidates
+            }:
+                candidates.append(proposal.expression)
             proposal = proposal.model_copy(update={"expression": rewritten})
-            # A stored legacy attribute with the as-proposed formula
-            # blocks this proposal on recompile, exactly as it did
-            # before the rewrite existed.
-            proposal._as_proposed = as_proposed
+        proposal._truncating_forms = candidates
 
         accepted.append(proposal)
 

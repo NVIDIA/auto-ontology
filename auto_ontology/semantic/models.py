@@ -307,10 +307,11 @@ class SqlAttributeProposal(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # The formula as the model proposed it, before the integer-division
-    # rewrite; duplicate detection checks both texts. Private, so it
-    # stays out of the LLM schema.
-    _as_proposed: str | None = PrivateAttr(None)
+    # The truncating form of a fractional ratio formula, whoever wrote
+    # the 1.0 promotion (the model, per the prompt, or the extractor's
+    # rewrite); a stored legacy attribute with that formula blocks the
+    # proposal on recompile. Private, so it stays out of the LLM schema.
+    _truncating_forms: list[str] = PrivateAttr(default_factory=list)
 
     question: str = Field(
         ...,

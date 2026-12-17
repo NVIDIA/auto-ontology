@@ -340,7 +340,7 @@ def test_legacy_integer_formula_is_not_duplicated_on_recompile(
         description="d",
         expression="SELECT 1.0 * h / ab AS x FROM sales.batting",
     )
-    proposal._as_proposed = "SELECT h / ab AS x FROM sales.batting"
+    proposal._truncating_forms = ["SELECT h / ab AS x FROM sales.batting"]
     created: list[Any] = []
     monkeypatch.setattr(
         visit_enter, "extract_sql_attributes", lambda *_a, **_k: [proposal]
