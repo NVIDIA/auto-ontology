@@ -42,6 +42,11 @@ class ImportEmbedBuffer:
     for the backlog from an earlier handoff, counted as backfill, so a
     backlog batch the embedding endpoint refuses cannot cost this
     import its own rows.
+
+    The import transaction queues ids, not snapshots of committed
+    state: the flush builds each group's rows inside that group's own
+    failure isolation, after commit, so one group's snapshot read
+    cannot strand another group that is ready to publish.
     """
 
     data_rows: list[dict[str, Any]] = field(default_factory=list)
@@ -445,11 +450,11 @@ def _publish_unmarked(buffer: ImportEmbedBuffer) -> int:
     return len(embedded)
 
 
-def _attempt(
+def _attempt[T](
     name: str,
-    publish: Callable[[], int],
+    publish: Callable[[], T],
     failures: list[tuple[str, Exception]],
-) -> int | None:
+) -> T | None:
     """Attempt one independent publication group; ``None`` on failure.
 
     The catalog has already committed when the flush runs, and the
@@ -469,6 +474,13 @@ def _attempt(
         return None
 
 
+def _committed_rows(ids: list[str]) -> tuple[list[dict[str, Any]], set[str]]:
+    """Semantic rows for *ids* from committed state, and the ids built."""
+    from auto_ontology.dal.model_interchange import build_committed_semantic_rows
+
+    return build_committed_semantic_rows(ids)
+
+
 def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     """Embed and ingest accumulated rows into both VDB collections (no reset).
 
@@ -480,7 +492,10 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     id this import changed included. ``failed`` names every publication
     group that failed.
 
-    Every independent group is attempted, in the order data rows,
+    Each group's committed-state snapshot is prepared inside its own
+    isolation before any group publishes, so a snapshot read failure
+    is reported like that group's publish failure and cannot strand
+    the others. Every independent group is then attempted, in order: data rows,
     unmarked semantic rows, own repairs, backlog repairs, backfills,
     and the marker read-back always runs: a failure in the import's
     ordinary rows cannot strand a handoff the other groups could have
@@ -519,6 +534,58 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
     ordinary_failures: list[tuple[str, Exception]] = []
     repair_failures: list[tuple[str, Exception]] = []
 
+    # Prepare every snapshot before publishing anything, each in its
+    # own isolation: the catalog has committed, so a read preparing
+    # one group must not exit before the ready groups publish or the
+    # marker is read back. Rows a caller already built are kept.
+    semantic_prepare_failed = False
+    # Rows already in semantic_rows are the import's created rows,
+    # disjoint from replaced ids, or a complete snapshot a caller
+    # built; only replaced ids with no row need building here.
+    queued_semantic = {row["metadata"].get("id") for row in buffer.semantic_rows}
+    unbuilt_replaced = sorted(buffer.replaced_semantic_ids - queued_semantic)
+    if unbuilt_replaced:
+        prepared = _attempt(
+            "semantic rows",
+            lambda: _committed_rows(unbuilt_replaced),
+            ordinary_failures,
+        )
+        if prepared is None:
+            semantic_prepare_failed = True
+        else:
+            rows, built = prepared
+            buffer.semantic_rows.extend(rows)
+            # An id nothing could be built for keeps its vectors: it
+            # drops out of the delete set, as before.
+            buffer.replaced_semantic_ids.intersection_update(queued_semantic | built)
+    repair_prepare_failed: set[str] = set()
+    for name, rows, ids in (
+        (
+            "own pending repairs",
+            buffer.own_repair_rows,
+            buffer.own_repair_semantic_ids,
+        ),
+        (
+            "backlog pending repairs",
+            buffer.repair_rows,
+            buffer.repair_semantic_ids,
+        ),
+    ):
+        if not ids or rows:
+            continue
+        prepared = _attempt(
+            name,
+            lambda ids=ids: _committed_rows(sorted(ids)),
+            repair_failures,
+        )
+        if prepared is None:
+            repair_prepare_failed.add(name)
+            result["backfill_failed"] = True
+        else:
+            # Ids stay queued even when nothing built for them, so
+            # the marker read-back below still reports them owed.
+            rows.extend(prepared[0])
+
     published = _attempt(
         "data rows",
         lambda: (
@@ -529,12 +596,13 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
         ordinary_failures,
     )
     result["data_rows"] = published or 0
-    published = _attempt(
-        "semantic rows",
-        lambda: _publish_unmarked(buffer),
-        ordinary_failures,
-    )
-    result["semantic_rows"] = published or 0
+    if not semantic_prepare_failed:
+        published = _attempt(
+            "semantic rows",
+            lambda: _publish_unmarked(buffer),
+            ordinary_failures,
+        )
+        result["semantic_rows"] = published or 0
 
     # Marked ids publish after the unmarked rows, own group first: the
     # id sets are disjoint, so no step can remove another's fresh
@@ -555,7 +623,7 @@ def flush_import_embeddings(buffer: ImportEmbedBuffer) -> dict[str, Any]:
             "backfilled",
         ),
     ):
-        if not ids:
+        if not ids or name in repair_prepare_failed:
             continue
         published = _attempt(
             name,

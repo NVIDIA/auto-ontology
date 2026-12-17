@@ -1570,17 +1570,17 @@ def apply_import_model(
         _mark_term_dependents(renamed_terms, embed_buffer)
         if replace and embed_buffer is not None:
             _queue_pending_repairs(embed_buffer)
-
-    if embed_buffer is not None:
-        _queue_replacement_rows(embed_buffer)
-        # Only a replacing import, which already needs catalog-wide edit rights,
-        # republishes vectors for rows it matched, and only when the flush will
-        # embed them. The import has committed, so a failure here must not keep
-        # its own rows from the flush.
-        if replace and embeddings_configured():
-            _queue_backfill_ids(embed_buffer, document, id_map)
-        else:
-            embed_buffer.matched_table_ids.clear()
+        if embed_buffer is not None:
+            # Only a replacing import, which already needs catalog-wide
+            # edit rights, republishes vectors for rows it matched, and
+            # only when the flush will embed them. Queueing ids is pure
+            # bookkeeping; the flush builds every group's rows from
+            # committed state inside that group's failure isolation, so
+            # no read after commit can strand a ready group.
+            if replace and embeddings_configured():
+                _queue_backfill_ids(embed_buffer, document, id_map)
+            else:
+                embed_buffer.matched_table_ids.clear()
 
     summary: dict[str, Any] = {
         "database_ids": live_db_ids,
@@ -1603,9 +1603,10 @@ def apply_import_model(
     if embed_buffer is not None:
         summary["pending_embed"] = {
             "data_rows": len(embed_buffer.data_rows),
-            "semantic_rows": len(embed_buffer.semantic_rows)
-            + len(embed_buffer.own_repair_rows),
-            "repair_rows": len(embed_buffer.repair_rows),
+            "semantic_rows": len(embed_buffer.semantic_rows),
+            "replaced_ids": len(embed_buffer.replaced_semantic_ids),
+            "own_repair_ids": len(embed_buffer.own_repair_semantic_ids),
+            "repair_ids": len(embed_buffer.repair_semantic_ids),
         }
     return summary
 
@@ -2913,31 +2914,6 @@ def _mark_term_dependents(
                 embed_buffer.replaced_semantic_ids.add(row["attribute_id"])
 
 
-def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
-    """Build the replaced and pending entities' vectors from committed state.
-
-    The flush deletes a replaced id's vectors in every database and
-    prunes a pending id's superseded placements, so each entity gets a
-    row for every database it belongs to now (see
-    :func:`_committed_semantic_rows`). An id nothing could be built
-    for keeps its vectors and drops out of its set.
-    """
-    ids = sorted(embed_buffer.replaced_semantic_ids)
-    if ids:
-        rows, built = _committed_semantic_rows(ids)
-        embed_buffer.semantic_rows.extend(rows)
-        embed_buffer.replaced_semantic_ids.intersection_update(built)
-    for id_set, row_list in (
-        (embed_buffer.own_repair_semantic_ids, embed_buffer.own_repair_rows),
-        (embed_buffer.repair_semantic_ids, embed_buffer.repair_rows),
-    ):
-        repair_ids = sorted(id_set)
-        if repair_ids:
-            rows, built = _committed_semantic_rows(repair_ids)
-            row_list.extend(rows)
-            id_set.intersection_update(built)
-
-
 def _queue_backfill_ids(
     embed_buffer: ImportEmbedBuffer,
     document: AutoOntologyModelDocument,
@@ -2962,9 +2938,8 @@ def _queue_backfill_ids(
       repairs the same entity's missing placement in database B. Matched
       tables are recorded for the data collection the same way.
     - Replaced and pending ids are left out because they need nothing
-      from here: :func:`_queue_replacement_rows` has built them a row
-      for every database they belong to, and the flush publishes them
-      whole.
+      from here: the flush builds them a row for every database they
+      belong to and publishes them whole.
     """
     yaml_ids = [
         *(term.id for term in document.semantic_layer.terms),
@@ -3060,6 +3035,17 @@ def fetch_semantic_placements(ids: list[str]) -> set[tuple[str, str]]:
 def build_semantic_rows(ids: list[str]) -> list[dict[str, Any]]:
     """Semantic rows for *ids*, built from what is committed now."""
     return _committed_semantic_rows(ids)[0]
+
+
+def build_committed_semantic_rows(
+    ids: list[str],
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Semantic rows for *ids* from committed state, and the ids built.
+
+    The flush calls this per publication group after the import
+    commits, inside that group's failure isolation.
+    """
+    return _committed_semantic_rows(ids)
 
 
 def fetch_catalog_placements(table_ids: list[str]) -> dict[tuple[str, str], str]:

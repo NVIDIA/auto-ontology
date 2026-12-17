@@ -850,9 +850,22 @@ def test_import_model_skips_flush_when_embed_false(
 
 @patch("auto_ontology.server.model_interchange.embed.resolve", return_value="")
 def test_flush_import_embeddings_skips_without_api_key(
-    _mock_resolve: MagicMock,
+    _mock_resolve: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    buffer = ImportEmbedBuffer(data_rows=[{"text": "x"}])
+    """No key, no snapshot reads: queued repair ids must not make a
+    skipped flush touch the store."""
+    from auto_ontology.server.model_interchange import embed
+
+    def build(ids: list[str]) -> tuple[list[dict], set[str]]:
+        raise AssertionError("snapshot read on a skipped flush")
+
+    monkeypatch.setattr(embed, "_committed_rows", build)
+    buffer = ImportEmbedBuffer(
+        data_rows=[{"text": "x"}],
+        replaced_semantic_ids={"replaced"},
+        own_repair_semantic_ids={"own"},
+        repair_semantic_ids={"backlog"},
+    )
     result = flush_import_embeddings(buffer)
     assert result["skipped"] is True
     assert result["data_rows"] == 0
@@ -1821,3 +1834,124 @@ def test_a_failed_unmarked_embed_still_publishes_repairs(
     assert ("new", "old") in vdb.stored
     assert {("own", "a"), ("backlog", "a")} <= vdb.stored
     assert cleared == [{"own"}, {"backlog"}]
+
+
+@pytest.mark.parametrize("failing", ["replaced", "own", "backlog"])
+def test_a_failed_snapshot_read_does_not_strand_other_groups(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Post-commit snapshot reads prepare inside the flush, one group at
+    a time: a backlog read failure cannot strand this import's own
+    handoff or ordinary rows, and likewise for the other groups. The
+    marker read-back still sees every queued repair id."""
+    from auto_ontology.server.model_interchange import embed
+
+    vdb = _PlacementVDB(
+        "semantic",
+        {("replaced", "old"), ("own", "old"), ("backlog", "old")},
+    )
+    cleared: list[set[str]] = []
+    read_back: list[set[str]] = []
+    written: list[list[dict]] = []
+
+    def build(ids: list[str]) -> tuple[list[dict], set[str]]:
+        if failing in ids:
+            raise RuntimeError(f"snapshot read fails for {failing}")
+        return [_row(node_id, "a") for node_id in ids], set(ids)
+
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(embed, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(embed, "embed_rows", _embedded)
+    monkeypatch.setattr(
+        embed,
+        "write_embedded_rows",
+        lambda vdb_, rows: written.append(rows) or len(rows),
+    )
+    monkeypatch.setattr(embed, "_committed_rows", build)
+    monkeypatch.setattr(
+        embed, "_clear_embedding_repair_pending", lambda ids: cleared.append(set(ids))
+    )
+    monkeypatch.setattr(
+        embed,
+        "_outstanding_repairs",
+        lambda ids: read_back.append(set(ids)) or (set(ids) & {failing}),
+    )
+    buffer = embed.ImportEmbedBuffer(
+        data_rows=[_row("data", "a")],
+        semantic_rows=[_row("created", "a")],
+        replaced_semantic_ids={"replaced"},
+        own_repair_semantic_ids={"own"},
+        repair_semantic_ids={"backlog"},
+    )
+    monkeypatch.setattr(embed, "get_data_vdb", lambda: _PlacementVDB("data", set()))
+
+    if failing == "replaced":
+        with pytest.raises(RuntimeError, match="snapshot read fails"):
+            embed.flush_import_embeddings(buffer)
+    else:
+        result = embed.flush_import_embeddings(buffer)
+        assert result["failed"] == [
+            "own pending repairs" if failing == "own" else "backlog pending repairs"
+        ]
+        assert result["backfill_failed"] is True
+
+    for node_id in ("own", "backlog"):
+        expected = "old" if node_id == failing else "a"
+        assert (node_id, expected) in vdb.stored
+    written_ids = {row["metadata"]["id"] for rows in written for row in rows}
+    assert ("replaced" in written_ids) is (failing != "replaced")
+    # Created rows share the semantic group: held with it on a
+    # snapshot failure, published with it otherwise.
+    assert ("created" in written_ids) is (failing != "replaced")
+    assert ("delete", "replaced") in vdb.calls or failing == "replaced"
+    assert cleared == [
+        {node_id} for node_id in ("own", "backlog") if node_id != failing
+    ]
+    assert read_back == [{"own", "backlog"}]
+
+
+def test_unbuilt_snapshot_ids_keep_vectors_and_report_owed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An id whose snapshot builds nothing drops out of the delete set,
+    and a marked id that builds nothing stays in the read-back."""
+    from auto_ontology.server.model_interchange import embed
+
+    vdb = _PlacementVDB("semantic", {("built", "old"), ("unbuilt", "old")})
+    read_back: list[set[str]] = []
+    monkeypatch.setattr(embed, "resolve", lambda *_: "key")
+    monkeypatch.setattr(
+        embed, "get_embed_params", lambda: SimpleNamespace(model_name="m")
+    )
+    monkeypatch.setattr(embed, "get_semantic_vdb", lambda: vdb)
+    monkeypatch.setattr(embed, "embed_rows", _embedded)
+    monkeypatch.setattr(embed, "write_embedded_rows", lambda vdb_, rows: len(rows))
+    monkeypatch.setattr(
+        embed,
+        "_committed_rows",
+        lambda ids: (
+            [_row(node_id, "a") for node_id in ids if node_id == "built"],
+            {node_id for node_id in ids if node_id == "built"},
+        ),
+    )
+    monkeypatch.setattr(embed, "_clear_embedding_repair_pending", lambda ids: None)
+    monkeypatch.setattr(
+        embed,
+        "_outstanding_repairs",
+        lambda ids: read_back.append(set(ids)) or set(ids),
+    )
+    buffer = embed.ImportEmbedBuffer(
+        replaced_semantic_ids={"built", "unbuilt"},
+        repair_semantic_ids={"missing"},
+    )
+
+    result = embed.flush_import_embeddings(buffer)
+
+    assert ("delete", "built") in vdb.calls
+    assert ("delete", "unbuilt") not in vdb.calls
+    assert ("unbuilt", "old") in vdb.stored
+    assert read_back == [{"missing"}]
+    assert result["backfill_failed"] is True

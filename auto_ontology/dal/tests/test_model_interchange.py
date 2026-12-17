@@ -1584,8 +1584,7 @@ def test_replace_queues_changed_rows_for_reembedding(world) -> None:
     )
 
     assert {world.term, world.attribute} <= buffer.replaced_semantic_ids
-    queued = {row["metadata"]["id"] for row in buffer.semantic_rows}
-    assert world.term in queued
+    assert _queued(buffer, world.term)
 
 
 def test_an_identical_import_records_its_matched_ids_for_backfill(
@@ -1754,8 +1753,7 @@ def test_a_rename_alone_reembeds_the_terms_attributes(world: World) -> None:
 
     assert _attribute_row(world.attribute)["term_name"] == new_name
     assert world.attribute in buffer.replaced_semantic_ids
-    queued = {row["metadata"]["id"]: row for row in buffer.semantic_rows}
-    assert world.attribute in queued
+    assert _queued(buffer, world.attribute)
     assert summary["updated"]["column_attributes"] == 1
 
 
@@ -1941,7 +1939,16 @@ def _other_database_column(world: World) -> tuple[str, str]:
 
 
 def _queued(buffer, live_id: str) -> list[dict]:
-    rows = buffer.semantic_rows + buffer.own_repair_rows + buffer.repair_rows
+    # The transaction queues ids; the flush builds each group's rows
+    # from committed state, so build them here the same way.
+    rows = list(buffer.semantic_rows)
+    for ids in (
+        buffer.replaced_semantic_ids,
+        buffer.own_repair_semantic_ids,
+        buffer.repair_semantic_ids,
+    ):
+        if live_id in ids:
+            rows.extend(mi.build_committed_semantic_rows([live_id])[0])
     return [r for r in rows if r["metadata"].get("id") == live_id]
 
 
@@ -2677,16 +2684,16 @@ def test_pending_repair_changed_by_the_import_stays_in_its_own_bucket(
     assert world.attribute not in buffer.replaced_semantic_ids
     assert world.attribute not in buffer.repair_semantic_ids
     assert world.attribute not in buffer.backfill_semantic_ids
-    assert buffer.repair_rows == []
     assert [
         r for r in buffer.semantic_rows if r["metadata"].get("id") == world.attribute
     ] == []
-    assert {r["metadata"]["database_name"] for r in buffer.own_repair_rows} == {
+    own_rows = _queued(buffer, world.attribute)
+    assert {r["metadata"]["database_name"] for r in own_rows} == {
         f"{world.prefix}-other"
     }
-    assert all(f"{world.prefix}-Purchase" in r["text"] for r in buffer.own_repair_rows)
-    assert summary["pending_embed"]["semantic_rows"] == len(buffer.semantic_rows) + len(
-        buffer.own_repair_rows
+    assert all(f"{world.prefix}-Purchase" in r["text"] for r in own_rows)
+    assert summary["pending_embed"]["own_repair_ids"] == len(
+        buffer.own_repair_semantic_ids
     )
 
 
@@ -2729,10 +2736,10 @@ def test_scoped_deletion_handoff_is_own_repair_not_backlog(world: World) -> None
     assert world.attribute not in buffer.repair_semantic_ids
     assert backlog in buffer.repair_semantic_ids
     assert backlog not in buffer.own_repair_semantic_ids
-    assert summary["pending_embed"]["semantic_rows"] == len(buffer.semantic_rows) + len(
-        buffer.own_repair_rows
+    assert summary["pending_embed"]["own_repair_ids"] == len(
+        buffer.own_repair_semantic_ids
     )
-    assert summary["pending_embed"]["repair_rows"] == len(buffer.repair_rows)
+    assert summary["pending_embed"]["repair_ids"] == len(buffer.repair_semantic_ids)
 
 
 def test_repeat_replace_requeues_a_successor_when_the_term_is_omitted(
@@ -3813,8 +3820,15 @@ def test_an_entity_with_no_buildable_vector_keeps_its_old_one(world: World) -> N
 
     mi.apply_import_model(document, replace=True, embed_buffer=buffer)
 
+    # The id stays queued; the flush drops it from the delete set
+    # when its snapshot builds nothing, keeping the old vector.
     assert world.term in buffer.replaced_semantic_ids
-    assert world.attribute not in buffer.replaced_semantic_ids
+    assert world.attribute in buffer.replaced_semantic_ids
+    _rows, built = mi.build_committed_semantic_rows(
+        sorted(buffer.replaced_semantic_ids)
+    )
+    assert world.term in built
+    assert world.attribute not in built
 
 
 @pytest.mark.parametrize("replace", [True, False])
