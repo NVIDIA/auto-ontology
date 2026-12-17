@@ -90,7 +90,7 @@ def run_ingest(connector: SQLDatabase) -> None:
     which embeds only the tables and columns whose text changed.
 
     Embedding is the long pole — minutes of remote round trips against tens of
-    seconds for everything else — so the sync writes chunks to pgvector as they
+    seconds for everything else — so the sync writes chunks to the vector store as they
     arrive, and a failure three minutes in has already persisted most of the
     changes, with the untouched rows still in place.
     """
@@ -118,11 +118,13 @@ def run_ingest(connector: SQLDatabase) -> None:
     # built from the stored catalog so curated descriptions are what get embedded.
     rows_written = sync_catalog_embeddings(database_name, embed_params)
     if rows_written:
-        logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
+        logger.info(
+            "Tabular ingest result: %d rows written to the vector store", rows_written
+        )
     else:
         logger.info(
             "No embedding rows produced for database %s — nothing written to "
-            "pgvector (expected when the catalog is unchanged)",
+            "the vector store (expected when the catalog is unchanged)",
             database_name,
         )
 
