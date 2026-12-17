@@ -349,14 +349,59 @@ def _is_integer_expression(
 def _fractional_divisions(
     node: exp.Expression, integer_columns: dict[str, set[str]]
 ) -> bool:
-    """Rewrite integer / integer under *node* in place; True if any fired.
+    """Rewrite integer / integer in a value position under *node* in place.
 
+    Only the metric calculation is normalised: a division consumed by a
+    predicate (a comparison, a CASE WHEN condition, a boolean operand)
+    keeps its truncating semantics, so row selection does not change.
     Children first, so a nested division's numerator is already fractional
     when the outer division is considered.
     """
+    if isinstance(
+        node,
+        (
+            exp.Predicate,
+            exp.And,
+            exp.Or,
+            exp.Not,
+            exp.CountIf,
+            exp.LogicalAnd,
+            exp.LogicalOr,
+        ),
+    ):
+        return False
+    if isinstance(node, (exp.Select, exp.SetOperation, exp.Subquery)):
+        return _fractional_divisions_in_projection(node, integer_columns)
+    if isinstance(node, exp.Case):
+        # The operand and WHEN conditions are predicates; only the branch
+        # results are values.
+        rewritten = False
+        for branch in node.args.get("ifs") or []:
+            result = branch.args.get("true")
+            if result is not None:
+                rewritten |= _fractional_divisions(result, integer_columns)
+        if node.args.get("default") is not None:
+            rewritten |= _fractional_divisions(node.args["default"], integer_columns)
+        return rewritten
+    if isinstance(node, exp.If):
+        rewritten = False
+        for key in ("true", "false"):
+            if node.args.get(key) is not None:
+                rewritten |= _fractional_divisions(node.args[key], integer_columns)
+        return rewritten
+    if isinstance(node, (exp.Window, exp.Filter, exp.Order)):
+        # Partitioning, ordering and FILTER conditions select or group
+        # rows; only the function value itself is the calculation.
+        return (
+            _fractional_divisions(node.this, integer_columns)
+            if node.this is not None
+            else False
+        )
     rewritten = False
-    for child in list(node.iter_expressions()):
-        rewritten |= _fractional_divisions(child, integer_columns)
+    for value in node.args.values():
+        for child in value if isinstance(value, list) else [value]:
+            if isinstance(child, exp.Expression):
+                rewritten |= _fractional_divisions(child, integer_columns)
     if (
         isinstance(node, exp.Div)
         and _is_integer_expression(node.this, integer_columns)
@@ -373,6 +418,164 @@ def _fractional_divisions(
     return rewritten
 
 
+def _find_all(parts: list[Any], node_type: type[exp.Expression]) -> list[Any]:
+    found: list[Any] = []
+    for part in parts:
+        if isinstance(part, list):
+            found.extend(_find_all(part, node_type))
+        elif isinstance(part, exp.Expression):
+            found.extend(part.find_all(node_type))
+    return found
+
+
+def _division_key(node: exp.Div) -> str:
+    """A division's shape with column qualification and parentheses removed."""
+    normalised = node.copy().transform(
+        lambda child: (
+            exp.column(child.name.lower())
+            if isinstance(child, exp.Column)
+            else child.this
+            if isinstance(child, exp.Paren)
+            else child
+        )
+    )
+    return _squashed(normalised.sql())
+
+
+def _projection_referenced_outside(
+    query: exp.Select,
+    projection: exp.Expression,
+    index: int,
+    integer_columns: dict[str, set[str]],
+) -> bool:
+    """Whether rewriting *projection* could change grouping or row selection.
+
+    A projection referenced by alias or ordinal in a clause that selects
+    or groups rows (SQLite allows aliases in WHERE; ORDER BY alias with
+    LIMIT picks different rows), or whose division is repeated in GROUP
+    BY / DISTINCT, is left as written: rewriting only the projection
+    would change which rows match, or break Postgres expression matching
+    for GROUP BY and SELECT DISTINCT ... ORDER BY.
+    """
+    alias = None
+    expression = projection
+    if isinstance(projection, exp.Alias):
+        expression = projection.this
+        if projection.args.get("alias") is not None:
+            alias = projection.args["alias"].name
+    limited = (
+        query.args.get("limit") is not None or query.args.get("offset") is not None
+    )
+    distinct = query.args.get("distinct") is not None
+
+    def parts(keys: tuple[str, ...]) -> list[Any]:
+        return [query.args[key] for key in keys if query.args.get(key) is not None]
+
+    if alias:
+        alias_parts = parts(
+            (
+                "where",
+                "having",
+                "group",
+                "qualify",
+                "windows",
+                "distinct",
+                "prewhere",
+                "connect",
+                "pivots",
+                "sort",
+                "distribute",
+                "cluster",
+            )
+        )
+        alias_parts.extend(
+            join.args.get("on") for join in query.args.get("joins") or []
+        )
+        if limited:
+            alias_parts.append(query.args.get("order"))
+        if any(
+            not column.table and column.name.lower() == alias.lower()
+            for column in _find_all(alias_parts, exp.Column)
+        ):
+            return True
+
+    ordinal_parts = parts(("group", "distinct"))
+    if limited:
+        ordinal_parts.append(query.args.get("order"))
+    for part in ordinal_parts:
+        if part is None:
+            continue
+        items = list(part.args.get("expressions") or [])
+        if isinstance(part, exp.Distinct):
+            # DISTINCT ON (1, ...) carries its ordinals in a Tuple.
+            for tuple_node in part.find_all(exp.Tuple):
+                items.extend(tuple_node.expressions)
+        for item in items:
+            node = item.this if isinstance(item, exp.Ordered) else item
+            if (
+                isinstance(node, exp.Literal)
+                and not node.is_string
+                and node.this == str(index)
+            ):
+                return True
+
+    keys = {
+        _division_key(division)
+        for division in expression.find_all(exp.Div)
+        if _is_integer_expression(division.this, integer_columns)
+        and _is_integer_expression(division.expression, integer_columns)
+    }
+    if not keys:
+        return False
+    same_parts = parts(("group", "distinct"))
+    if distinct:
+        same_parts.append(query.args.get("order"))
+    return any(
+        _division_key(division) in keys for division in _find_all(same_parts, exp.Div)
+    )
+
+
+def _fractional_divisions_in_projection(
+    query: exp.Expression, integer_columns: dict[str, set[str]]
+) -> bool:
+    """Rewrite integer divisions in *query*'s projection list only.
+
+    WHERE, JOIN, GROUP BY, HAVING and ORDER BY keep the SQL as written, so
+    normalising a ratio never changes which rows the metric selects. A
+    projection referenced from those clauses is left alone entirely (see
+    :func:`_projection_referenced_outside`), as are ratios defined inside
+    a CTE or derived table, whose outer query may filter on them. A bare
+    expression (no SELECT) is treated as the calculation itself.
+    """
+    if isinstance(query, exp.SetOperation):
+        if query.args.get("order") is not None and (
+            query.args.get("limit") is not None or query.args.get("offset") is not None
+        ):
+            return False
+        rewritten = _fractional_divisions_in_projection(query.this, integer_columns)
+        if query.expression is not None:
+            rewritten |= _fractional_divisions_in_projection(
+                query.expression, integer_columns
+            )
+        return rewritten
+    if isinstance(query, exp.Subquery):
+        return _fractional_divisions_in_projection(query.this, integer_columns)
+    if isinstance(query, exp.Select):
+        rewritten = False
+        for index, projection in enumerate(
+            query.args.get("expressions") or [], start=1
+        ):
+            if _projection_referenced_outside(
+                query, projection, index, integer_columns
+            ):
+                continue
+            rewritten |= _fractional_divisions(projection, integer_columns)
+        return rewritten
+    if isinstance(query, exp.Query):
+        return False
+    return _fractional_divisions(query, integer_columns)
+
+
 def _rewrite_integer_division(
     expression: str, columns: list[dict[str, Any]], dialect: str | None = None
 ) -> str:
@@ -383,7 +586,9 @@ def _rewrite_integer_division(
     numerator by 1.0 is fractional in every supported dialect (unlike
     CAST AS REAL, which is float4 in PostgreSQL and not a BigQuery type).
     Expressions with no provable integer / integer division return
-    byte-for-byte unchanged.
+    byte-for-byte unchanged. Only divisions in the projection (the metric
+    calculation itself) are rewritten; predicates keep the SQL as written
+    so the metric selects the same rows.
 
     A rewrite reprints the whole expression, so it is parsed and printed in
     the warehouse *dialect*: the generic printer mangles Postgres ``->>``
@@ -409,7 +614,7 @@ def _rewrite_integer_division(
         if dialect is None and _squashed(parsed.sql()) != _squashed(expression):
             logger.debug("Skipping integer-division rewrite for %r", expression)
             return expression
-        if not _fractional_divisions(parsed, integer_columns):
+        if not _fractional_divisions_in_projection(parsed, integer_columns):
             return expression
         return parsed.sql(dialect=dialect or None)
     except Exception:  # noqa: BLE001 - an optional rewrite must not drop metrics
@@ -424,6 +629,10 @@ def _truncates_integer_division(dialect: str) -> bool:
     try:
         return bool(sqlglot.dialects.Dialect.get_or_raise(dialect).TYPED_DIVISION)
     except Exception:  # noqa: BLE001 - unknown dialect: assume it truncates
+        logger.warning(
+            "Unknown sqlglot dialect %r; integer-division rewrite is skipped",
+            dialect,
+        )
         return True
 
 

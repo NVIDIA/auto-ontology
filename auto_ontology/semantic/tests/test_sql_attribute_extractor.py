@@ -488,3 +488,189 @@ def test_no_rewrite_where_division_is_already_fractional(
     expression = "SELECT h / NULLIF(ab, 0) AS x FROM sales.batting"
 
     assert _run_expressions(monkeypatch, [expression], dialect="mysql") == [expression]
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        (
+            "SELECT h / ab AS x FROM sales.batting WHERE h / ab = 0",
+            "SELECT 1.0 * (h) / ab AS x FROM sales.batting WHERE h / ab = 0",
+        ),
+        (
+            "SELECT h / ab AS x FROM sales.batting JOIN sales.teams ON h / ab = 0",
+            "SELECT 1.0 * (h) / ab AS x FROM sales.batting "
+            "JOIN sales.teams ON h / ab = 0",
+        ),
+        (
+            "SELECT h / ab AS x FROM sales.batting "
+            "GROUP BY h / ab HAVING h / ab = 0 ORDER BY h / ab",
+            "SELECT h / ab AS x FROM sales.batting "
+            "GROUP BY h / ab HAVING h / ab = 0 ORDER BY h / ab",
+        ),
+        (
+            "SELECT CASE WHEN h / ab = 0 THEN w / ab ELSE h / ab END AS x "
+            "FROM sales.batting",
+            "SELECT CASE WHEN h / ab = 0 THEN 1.0 * (w) / ab "
+            "ELSE 1.0 * (h) / ab END AS x FROM sales.batting",
+        ),
+        (
+            "SELECT (SELECT h / ab FROM sales.batting WHERE h / ab = 0) AS x "
+            "FROM sales.batting",
+            "SELECT (SELECT 1.0 * (h) / ab FROM sales.batting "
+            "WHERE h / ab = 0) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT h / ab AS x FROM sales.batting "
+            "UNION ALL SELECT w / ab AS x FROM sales.batting WHERE h / ab = 0",
+            "SELECT 1.0 * (h) / ab AS x FROM sales.batting "
+            "UNION ALL SELECT 1.0 * (w) / ab AS x FROM sales.batting "
+            "WHERE h / ab = 0",
+        ),
+        (
+            "SELECT CASE h / ab WHEN 0 THEN w / ab ELSE h / ab END AS x "
+            "FROM sales.batting",
+            "SELECT CASE h / ab WHEN 0 THEN 1.0 * (w) / ab "
+            "ELSE 1.0 * (h) / ab END AS x FROM sales.batting",
+        ),
+        (
+            "SELECT CASE WHEN h / ab THEN w / ab ELSE h / ab END AS x "
+            "FROM sales.batting",
+            "SELECT CASE WHEN h / ab THEN 1.0 * (w) / ab "
+            "ELSE 1.0 * (h) / ab END AS x FROM sales.batting",
+        ),
+        (
+            "SELECT SUM(h / ab) OVER (PARTITION BY h / ab) AS x FROM sales.batting",
+            "SELECT SUM(1.0 * (h) / ab) OVER (PARTITION BY h / ab) AS x "
+            "FROM sales.batting",
+        ),
+        (
+            "SELECT SUM(h / ab) FILTER (WHERE h / ab = 0) AS x FROM sales.batting",
+            "SELECT SUM(1.0 * (h) / ab) FILTER(WHERE h / ab = 0) AS x "
+            "FROM sales.batting",
+        ),
+        (
+            "SELECT SUM(h) / SUM(ab) AS x FROM sales.batting GROUP BY w",
+            "SELECT 1.0 * (SUM(h)) / SUM(ab) AS x FROM sales.batting GROUP BY w",
+        ),
+        # A projection referenced outside the projection list is left
+        # alone: rewriting it would change grouping or row selection
+        # (SQLite allows aliases in WHERE), or break GROUP BY / DISTINCT
+        # expression matching on Postgres.
+        (
+            "SELECT h / NULLIF(ab, 0) AS x FROM sales.batting WHERE x > 0",
+            "SELECT h / NULLIF(ab, 0) AS x FROM sales.batting WHERE x > 0",
+        ),
+        (
+            "SELECT h / ab AS x FROM sales.batting GROUP BY x",
+            "SELECT h / ab AS x FROM sales.batting GROUP BY x",
+        ),
+        (
+            "SELECT h / ab AS x FROM sales.batting GROUP BY 1",
+            "SELECT h / ab AS x FROM sales.batting GROUP BY 1",
+        ),
+        (
+            "SELECT DISTINCT h / ab AS x FROM sales.batting ORDER BY h / ab",
+            "SELECT DISTINCT h / ab AS x FROM sales.batting ORDER BY h / ab",
+        ),
+        (
+            "SELECT h / ab AS x FROM sales.batting ORDER BY x LIMIT 5",
+            "SELECT h / ab AS x FROM sales.batting ORDER BY x LIMIT 5",
+        ),
+        (
+            "WITH c AS (SELECT h / ab AS r FROM sales.batting) SELECT r AS x FROM c",
+            "WITH c AS (SELECT h / ab AS r FROM sales.batting) SELECT r AS x FROM c",
+        ),
+        (
+            "SELECT r AS x FROM (SELECT h / ab AS r FROM sales.batting) s WHERE r > 0",
+            "SELECT r AS x FROM (SELECT h / ab AS r FROM sales.batting) s WHERE r > 0",
+        ),
+        (
+            "SELECT DISTINCT ON (1) h / ab AS x, w FROM sales.batting ORDER BY 1, w",
+            "SELECT DISTINCT ON (1) h / ab AS x, w FROM sales.batting ORDER BY 1, w",
+        ),
+    ],
+    ids=[
+        "where",
+        "join",
+        "group-having-order",
+        "case-condition",
+        "scalar-subquery",
+        "union",
+        "case-operand",
+        "case-when-numeric",
+        "window-partition",
+        "filter",
+        "aggregate-group-by-other",
+        "alias-in-where",
+        "alias-in-group-by",
+        "ordinal-in-group-by",
+        "distinct-order-by",
+        "alias-order-by-limit",
+        "cte",
+        "derived-table",
+        "distinct-on-ordinal",
+    ],
+)
+def test_rewrite_preserves_row_selection_logic(
+    monkeypatch: MonkeyPatch, expression: str, expected: str
+) -> None:
+    # Only the metric calculation in the projection is normalised. A
+    # predicate that treats a quotient below one as zero must keep matching
+    # the same rows it matched as written.
+    assert _run_expressions(monkeypatch, [expression]) == [expected]
+
+
+def test_predicate_only_division_is_left_as_written(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    expression = "SELECT h AS x FROM sales.batting WHERE h / ab = 0"
+
+    assert _run_expressions(monkeypatch, [expression]) == [expression]
+
+
+def test_unknown_dialect_logs_a_warning(
+    monkeypatch: MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    expression = "SELECT h / NULLIF(ab, 0) AS x FROM sales.batting"
+
+    with caplog.at_level("WARNING", logger=extractor.__name__):
+        expressions = _run_expressions(
+            monkeypatch, [expression], dialect="not-a-dialect"
+        )
+
+    assert expressions == [expression]
+    assert any(
+        record.levelname == "WARNING"
+        and record.name == extractor.__name__
+        and "not-a-dialect" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_iif_condition_is_preserved_on_sqlite(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    expression = "SELECT IIF(h / ab = 0, w / ab, h / ab) AS x FROM sales.batting"
+
+    assert _run_expressions(monkeypatch, [expression], dialect="sqlite") == [
+        "SELECT IIF(h / ab = 0, 1.0 * (w) / ab, 1.0 * (h) / ab) AS x FROM sales.batting"
+    ]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT h / ab AS x FROM sales.batting GROUP BY h / ab",
+        "SELECT DISTINCT h / ab AS x FROM sales.batting ORDER BY h / ab",
+    ],
+    ids=["group-by", "distinct-order-by"],
+)
+def test_postgres_group_and_distinct_matching_is_preserved(
+    monkeypatch: MonkeyPatch, expression: str
+) -> None:
+    # Rewriting only the projection would break Postgres expression
+    # matching for GROUP BY and SELECT DISTINCT ... ORDER BY.
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
+        expression
+    ]
