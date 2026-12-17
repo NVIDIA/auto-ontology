@@ -300,6 +300,7 @@ def compile_semantic_layer(
     count = 0
     failed_tables: dict[str, str] = {}
     sql_attr_failures: dict[str, list[str]] = {}
+    fk_detection_failures: list[str] = []
 
     if embedder is not None:
         embedder.vdb.create_index()
@@ -325,6 +326,8 @@ def compile_semantic_layer(
                 if result.sql_attr_failed_terms:
                     qualified = _qualified_name(futures[future])
                     sql_attr_failures[qualified] = result.sql_attr_failed_terms
+                if result.fk_detection_failed:
+                    fk_detection_failures.append(_qualified_name(futures[future]))
 
     if sql_attr_failures:
         logger.error(
@@ -335,6 +338,17 @@ def compile_semantic_layer(
                 f"{table} ({', '.join(terms)})"
                 for table, terms in sorted(sql_attr_failures.items())
             ),
+        )
+
+    if fk_detection_failures:
+        # The model call failed, so these tables are compiled as if they had
+        # no inferred foreign keys; say so instead of passing silently (#1112).
+        logger.error(
+            "Foreign key detection failed for %d table(s): %s. They were compiled "
+            "with declared foreign keys only, so inferred relationships may be "
+            "missing.",
+            len(fk_detection_failures),
+            _summarize_table_names(sorted(fk_detection_failures)),
         )
 
     cancelled = is_cancelled()
