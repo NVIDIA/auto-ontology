@@ -1609,7 +1609,14 @@ def _extract_sql_attributes_for_table(
         columns,
         schema_name,
         {"name": term.get("name"), "description": term.get("description") or ""},
-        dialect=getattr(connector, "dialect", None),
+        # Only engines proven to truncate integer division get the
+        # ratio rewrite; dialect alone is syntax, not arithmetic
+        # (HeavyDB reports postgres).
+        dialect=(
+            getattr(connector, "dialect", None)
+            if getattr(connector, "truncates_integer_division", False) is True
+            else None
+        ),
     )
     created_names: list[str] = []
 

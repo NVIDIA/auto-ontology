@@ -327,14 +327,14 @@ def _run_expressions(
     monkeypatch: MonkeyPatch,
     expressions: list[str],
     columns: list[dict[str, Any]] = _INT_COLUMNS,
-    dialect: str | None = None,
+    dialect: str | None = "postgres",
 ) -> list[str]:
     _stub_llm(
         monkeypatch,
         [_proposal(f"metric {i}", sql) for i, sql in enumerate(expressions)],
     )
     proposals = extractor.extract_sql_attributes(
-        TABLE, columns, "sales", TERM, dialect=dialect
+        {"id": "t1", "name": "batting"}, columns, "sales", TERM, dialect=dialect
     )
     return [p.expression for p in proposals]
 
@@ -394,7 +394,7 @@ def test_rewritten_ratio_runs_fractional_on_sqlite(
     import sqlite3
 
     (expression,) = _run_expressions(
-        monkeypatch, ["SELECT h / NULLIF(ab, 0) AS x FROM batting"]
+        monkeypatch, ["SELECT h / NULLIF(ab, 0) AS x FROM batting"], dialect="sqlite"
     )
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE batting (h INTEGER, ab INTEGER)")
@@ -447,7 +447,9 @@ def test_prompt_tells_the_model_to_avoid_integer_division(
 ) -> None:
     calls = _stub_llm(monkeypatch, [])
 
-    _run(_INT_COLUMNS)
+    extractor.extract_sql_attributes(
+        TABLE, _INT_COLUMNS, "sales", TERM, dialect="postgres"
+    )
 
     assert "truncate" in calls[0][0].content
     assert "integer / integer" in calls[0][0].content
@@ -475,11 +477,11 @@ def test_rewrite_preserves_postgres_json_and_types(
 def test_rewrite_skips_dialect_sql_it_cannot_reprint(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    # With no dialect known, reprinting would mangle ->> into a function
-    # Postgres does not have; leaving the metric as written is safer.
+    # With no dialect known the rewrite is skipped entirely; leaving the
+    # metric as written is safer than guessing the engine's semantics.
     expression = "SELECT (payload->>'qty')::int / NULLIF(ab, 0) AS x FROM sales.batting"
 
-    assert _run_expressions(monkeypatch, [expression]) == [expression]
+    assert _run_expressions(monkeypatch, [expression], dialect=None) == [expression]
 
 
 def test_no_rewrite_where_division_is_already_fractional(
@@ -517,14 +519,14 @@ def test_no_rewrite_where_division_is_already_fractional(
         (
             "SELECT (SELECT h / ab FROM sales.batting WHERE h / ab = 0) AS x "
             "FROM sales.batting",
-            "SELECT (SELECT 1.0 * h / ab FROM sales.batting "
+            "SELECT (SELECT h / ab FROM sales.batting "
             "WHERE h / ab = 0) AS x FROM sales.batting",
         ),
         (
             "SELECT h / ab AS x FROM sales.batting "
             "UNION ALL SELECT w / ab AS x FROM sales.batting WHERE h / ab = 0",
-            "SELECT 1.0 * h / ab AS x FROM sales.batting "
-            "UNION ALL SELECT 1.0 * w / ab AS x FROM sales.batting "
+            "SELECT h / ab AS x FROM sales.batting "
+            "UNION ALL SELECT w / ab AS x FROM sales.batting "
             "WHERE h / ab = 0",
         ),
         (
@@ -838,4 +840,282 @@ def test_ratio_added_to_a_number_is_still_rewritten(
     ) == [
         "SELECT 1.0 * h / ab + price AS x FROM sales.batting",
         "SELECT 1.0 * h / ab + w AS x FROM sales.batting",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        # Round 3: integer-only consumers and comparison operands are not
+        # value positions, so the rewrite must not reach them. The
+        # traversal is default-deny: only known numeric value positions
+        # are entered, everything else is left as written.
+        (
+            "SELECT NTILE(h / ab) OVER (ORDER BY w) AS x FROM sales.batting",
+            "SELECT NTILE(h / ab) OVER (ORDER BY w) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT h / NULLIF(ab, w / l) AS x FROM sales.batting",
+            "SELECT 1.0 * h / NULLIF(ab, w / l) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT NULLIF(h / ab, 0) AS x FROM sales.batting",
+            "SELECT NULLIF(h / ab, 0) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT w << (h / ab) AS x FROM sales.batting",
+            "SELECT w << (h / ab) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT w % (h / ab) AS x FROM sales.batting",
+            "SELECT w % (h / ab) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT GREATEST(h / ab, 0) AS x FROM sales.batting",
+            "SELECT GREATEST(h / ab, 0) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT my_udf(h / ab) AS x FROM sales.batting",
+            "SELECT my_udf(h / ab) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT TRY_CAST(h / ab AS DOUBLE) AS x FROM sales.batting",
+            "SELECT TRY_CAST(h / ab AS DOUBLE) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT LAG(h / ab) OVER (ORDER BY w) AS x FROM sales.batting",
+            "SELECT LAG(h / ab) OVER (ORDER BY w) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT h / ab AS x, w FROM sales.batting ORDER BY (1), w LIMIT 1",
+            "SELECT h / ab AS x, w FROM sales.batting ORDER BY (1), w LIMIT 1",
+        ),
+        (
+            "SELECT h / ab AS x, w FROM sales.batting ORDER BY 1, w",
+            "SELECT h / ab AS x, w FROM sales.batting ORDER BY 1, w",
+        ),
+        (
+            "WITH c AS (SELECT price AS h, ab FROM sales.batting) "
+            "SELECT h / ab AS x FROM c",
+            "WITH c AS (SELECT price AS h, ab FROM sales.batting) "
+            "SELECT h / ab AS x FROM c",
+        ),
+        (
+            "SELECT t.h / t.ab AS x FROM sales.batting "
+            "JOIN sales.teams AS t ON t.w = batting.w",
+            "SELECT t.h / t.ab AS x FROM sales.batting "
+            "JOIN sales.teams AS t ON t.w = batting.w",
+        ),
+        # Known numeric value positions still rewrite.
+        (
+            "SELECT ROUND(h / NULLIF(ab, 0), 3) AS x FROM sales.batting",
+            "SELECT ROUND(1.0 * h / NULLIF(ab, 0), 3) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT COALESCE(h / NULLIF(ab, 0), 0) AS x FROM sales.batting",
+            "SELECT COALESCE(1.0 * h / NULLIF(ab, 0), 0) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT CASE WHEN ab > 0 THEN h / ab END AS x FROM sales.batting",
+            "SELECT CASE WHEN ab > 0 THEN 1.0 * h / ab END AS x FROM sales.batting",
+        ),
+        (
+            "SELECT CAST(h / ab AS DECIMAL(10, 4)) AS x FROM sales.batting",
+            "SELECT CAST(1.0 * h / ab AS DECIMAL(10, 4)) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT AVG(h / ab) AS x FROM sales.batting",
+            "SELECT AVG(1.0 * h / ab) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT b.h / b.ab AS x FROM sales.batting AS b",
+            "SELECT 1.0 * b.h / b.ab AS x FROM sales.batting AS b",
+        ),
+    ],
+    ids=[
+        "ntile",
+        "nullif-guard",
+        "nullif-root",
+        "bit-shift",
+        "modulo",
+        "greatest",
+        "unknown-function",
+        "try-cast",
+        "lag-value",
+        "parenthesized-ordinal",
+        "ordinal-no-limit",
+        "cte-shadow",
+        "foreign-qualifier",
+        "round-value",
+        "coalesce-value",
+        "case-no-else",
+        "cast-fractional",
+        "avg-value",
+        "own-alias",
+    ],
+)
+def test_rewrite_only_enters_known_value_positions(
+    monkeypatch: MonkeyPatch, expression: str, expected: str
+) -> None:
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [expected]
+
+
+def test_rewrite_preserves_quoted_column_identity(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # "Price" is a DATE and price is NUMERIC: the quoted reference must
+    # not resolve through the numeric column, and the unquoted one is
+    # ambiguous, so neither division is rewritten.
+    columns = [
+        *_INT_COLUMNS,
+        {"name": "Price", "data_type": "date"},
+    ]
+    expressions = [
+        'SELECT "Price" + h / ab AS x FROM sales.batting',
+        "SELECT price + h / ab AS x FROM sales.batting",
+    ]
+
+    assert (
+        _run_expressions(monkeypatch, expressions, columns, dialect="postgres")
+        == expressions
+    )
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        (
+            'SELECT "B".h / "B".ab AS x FROM sales.batting AS b '
+            'JOIN sales.teams AS "B" ON batting.w = "B".w',
+            'SELECT "B".h / "B".ab AS x FROM sales.batting AS b '
+            'JOIN sales.teams AS "B" ON batting.w = "B".w',
+        ),
+        (
+            "SELECT other.batting.h / other.batting.ab AS x "
+            "FROM sales.batting JOIN other.batting ON batting.w = other.batting.w",
+            "SELECT other.batting.h / other.batting.ab AS x "
+            "FROM sales.batting JOIN other.batting ON batting.w = other.batting.w",
+        ),
+        (
+            "SELECT sales.batting.h / sales.batting.ab AS x FROM sales.batting",
+            "SELECT 1.0 * sales.batting.h / sales.batting.ab AS x FROM sales.batting",
+        ),
+    ],
+    ids=["quoted-alias", "foreign-schema", "own-schema"],
+)
+def test_rewrite_preserves_qualifier_identity(
+    monkeypatch: MonkeyPatch, expression: str, expected: str
+) -> None:
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [expected]
+
+
+@pytest.mark.parametrize("dialect", ["trino", "tsql", "fabric", "mysql", None])
+def test_no_rewrite_outside_postgres_and_sqlite(
+    monkeypatch: MonkeyPatch, dialect: str | None
+) -> None:
+    # 1.0 * numerator is only proven fractional on Postgres and SQLite;
+    # on Trino/T-SQL decimal scale rules can round the ratio instead.
+    expression = "SELECT h / NULLIF(ab, 0) AS x FROM sales.batting"
+
+    assert _run_expressions(monkeypatch, [expression], dialect=dialect) == [expression]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT h / ab AS x, COUNT(*) AS n FROM sales.batting GROUP BY ROLLUP (1)",
+        "SELECT h / ab AS x, COUNT(*) AS n FROM sales.batting GROUP BY CUBE (1)",
+        "SELECT h / ab AS x, COUNT(*) AS n FROM sales.batting "
+        "GROUP BY GROUPING SETS ((1), ())",
+    ],
+    ids=["rollup", "cube", "grouping-sets"],
+)
+def test_grouping_set_ordinals_are_left_as_written(
+    monkeypatch: MonkeyPatch, expression: str
+) -> None:
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
+        expression
+    ]
+
+
+def test_aliased_table_name_does_not_resolve(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # FROM sales.batting AS b hides the name batting, so batting.game_day
+    # is the joined table's DATE column, not the Term's integer column.
+    columns = [*_INT_COLUMNS, {"name": "game_day", "data_type": "INTEGER"}]
+    expression = (
+        "SELECT batting.game_day + b.h / b.ab AS x "
+        "FROM other.batting JOIN sales.batting AS b ON b.w = batting.w"
+    )
+
+    assert _run_expressions(monkeypatch, [expression], columns, dialect="postgres") == [
+        expression
+    ]
+
+
+def test_only_postgres_and_sqlite_connectors_truncate_integer_division() -> None:
+    # HeavyDB reports the postgres sqlglot dialect for syntax, but its
+    # arithmetic is its own engine's, so the flag must stay off there.
+    from auto_ontology.connectors.heavydb import HeavyDBDatabase
+    from auto_ontology.connectors.postgres import PostgresDatabase
+    from auto_ontology.connectors.sqlite import SQLiteDatabase
+    from auto_ontology.connectors.trino import TrinoDatabase
+
+    assert PostgresDatabase.truncates_integer_division is True
+    assert SQLiteDatabase.truncates_integer_division is True
+    assert HeavyDBDatabase.truncates_integer_division is False
+    assert TrinoDatabase.truncates_integer_division is False
+
+
+def test_prompt_integer_division_rule_is_engine_specific(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    calls = _stub_llm(monkeypatch, [])
+
+    extractor.extract_sql_attributes(
+        TABLE, _INT_COLUMNS, "sales", TERM, dialect="trino"
+    )
+
+    assert "1.0 *" not in calls[0][0].content
+
+
+def test_sqlite_numeric_affinity_columns_are_rewritten(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # Lahman-style SQLite count columns are declared NUMERIC but store
+    # whole values as integers, so h / ab still truncates there. On
+    # Postgres NUMERIC is a true decimal and must be left alone.
+    columns = [
+        {"name": "h", "data_type": "NUMERIC"},
+        {"name": "ab", "data_type": "NUMERIC"},
+        {"name": "w", "data_type": "INTEGER"},
+    ]
+    expression = "SELECT h / NULLIF(ab, 0) AS x FROM sales.batting"
+
+    assert _run_expressions(monkeypatch, [expression], columns, dialect="sqlite") == [
+        "SELECT 1.0 * h / NULLIF(ab, 0) AS x FROM sales.batting"
+    ]
+    assert _run_expressions(monkeypatch, [expression], columns, dialect="postgres") == [
+        expression
+    ]
+
+
+def test_window_aggregate_denominator_is_rewritten(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    expression = "SELECT w / NULLIF(SUM(w) OVER (), 0) AS x FROM sales.batting"
+
+    assert _run_expressions(monkeypatch, [expression], dialect="sqlite") == [
+        "SELECT 1.0 * w / NULLIF(SUM(w) OVER (), 0) AS x FROM sales.batting"
+    ]
+
+
+def test_filtered_count_ratio_is_rewritten(monkeypatch: MonkeyPatch) -> None:
+    expression = (
+        "SELECT COUNT(*) FILTER (WHERE w > 0) / COUNT(*) AS x FROM sales.batting"
+    )
+
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
+        "SELECT 1.0 * (COUNT(*) FILTER(WHERE w > 0)) / COUNT(*) AS x FROM sales.batting"
     ]

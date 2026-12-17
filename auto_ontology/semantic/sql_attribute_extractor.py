@@ -41,7 +41,7 @@ class SqlAttributeExtractionFailed(RuntimeError):
     """The LLM call produced no result, as distinct from proposing zero metrics."""
 
 
-_SYSTEM = """\
+_SYSTEM_RULES = """\
 You are an analytics engineer building a semantic layer for a text-to-SQL system.
 
 CONTEXT: You are given the columns that are semantically mapped to a specific \
@@ -85,10 +85,18 @@ produce row-level expressions only.
 to be specific.
 10. NO DUPLICATES — every metric must have a unique formula.
 11. Return an empty list when no ontology-standard metric can be derived.
-12. When a metric divides one integer column by another, multiply the numerator
-    by 1.0 (e.g. 1.0 * hits / NULLIF(atbats, 0)). SQLite and PostgreSQL truncate
-    integer / integer to an integer, so a bare ratio comes out as 0.
+"""
 
+# Only sent for engines proven to truncate integer division (Postgres,
+# SQLite): on engines with decimal scale rules such as Trino, 1.0 *
+# numerator can round the ratio instead of making it fractional.
+_INTEGER_DIVISION_RULE = """\
+12. When a metric divides one integer column by another, multiply the numerator
+    by 1.0 (e.g. 1.0 * hits / NULLIF(atbats, 0)). This engine truncates
+    integer / integer to an integer, so a bare ratio comes out as 0.
+"""
+
+_SYSTEM_EXAMPLES = """
 Examples of GOOD metrics:
   GOOD: question="What is the gross margin per order line?"
         SELECT 1.0 * (unitprice - unitcost) / NULLIF(unitprice, 0) AS "Gross Margin" FROM ...
@@ -102,6 +110,12 @@ Examples of BAD metrics (do NOT propose):
   BAD: SELECT total_sales / year  — calendar year is not a divisor
   BAD: SELECT (validto - validfrom) AS "Duration"  — record versioning, not business
   BAD: SELECT amount WHERE status = 'ACTIVE'  — "ACTIVE" not in sample values"""
+
+
+def _system_prompt(dialect: str | None) -> str:
+    if dialect is not None and dialect.lower() in ("postgres", "sqlite"):
+        return _SYSTEM_RULES + _INTEGER_DIVISION_RULE + _SYSTEM_EXAMPLES
+    return _SYSTEM_RULES + _SYSTEM_EXAMPLES.replace("1.0 * ", "")
 
 
 # ---------------------------------------------------------------------------
@@ -299,12 +313,75 @@ _INTEGER_TYPE = re.compile(
 )
 
 
-def _is_integer_type(data_type: Any) -> bool:
-    return isinstance(data_type, str) and bool(_INTEGER_TYPE.match(data_type.strip()))
+def _is_integer_type(data_type: Any, dialect: str | None = None) -> bool:
+    if not isinstance(data_type, str):
+        return False
+    if _INTEGER_TYPE.match(data_type.strip()):
+        return True
+    # SQLite NUMERIC affinity stores whole values as integers, so a plain
+    # NUMERIC count column (Lahman-style) still truncates integer division.
+    # On Postgres NUMERIC is a true decimal and divides fractionally.
+    return (
+        bool(dialect)
+        and dialect.lower() == "sqlite"
+        and bool(
+            re.match(r"^(?:numeric|decimal|number)$", data_type.strip(), re.IGNORECASE)
+        )
+    )
+
+
+def _column_resolver(
+    columns: list[dict[str, Any]],
+    allowed_qualifiers: set[str],
+    schema_name: str | None = None,
+) -> Any:
+    """Resolve a column reference to its catalog data type, or None.
+
+    A quoted reference matches the catalog name exactly; an unquoted one
+    folds case, and is unknown when the folded candidates disagree in
+    type (``"Price" DATE`` beside ``price NUMERIC``). A qualified
+    reference is only known when its qualifier is the Term table or an
+    alias bound to it, so a joined table's columns are never typed
+    through this table's catalog.
+    """
+    exact: dict[str, set[str]] = {}
+    folded: dict[str, set[str]] = {}
+    for col in columns:
+        name = col.get("name")
+        data_type = col.get("data_type")
+        if not name or not isinstance(data_type, str):
+            continue
+        exact.setdefault(name, set()).add(data_type.strip().lower())
+        folded.setdefault(name.lower(), set()).add(data_type.strip().lower())
+
+    def resolve(node: exp.Column) -> str | None:
+        table_id = node.args.get("table")
+        if table_id is not None:
+            if table_id.args.get("quoted"):
+                if node.table not in allowed_qualifiers:
+                    return None
+            elif node.table.lower() not in {q.lower() for q in allowed_qualifiers}:
+                return None
+        db_id = node.args.get("db")
+        if db_id is not None:
+            if not schema_name:
+                return None
+            if db_id.args.get("quoted"):
+                if node.db != schema_name:
+                    return None
+            elif node.db.lower() != schema_name.lower():
+                return None
+        quoted = node.this.args.get("quoted")
+        types = exact.get(node.name) if quoted else folded.get(node.name.lower())
+        if not types or len(types) != 1:
+            return None
+        return next(iter(types))
+
+    return resolve
 
 
 def _is_integer_expression(
-    node: exp.Expression, integer_columns: dict[str, set[str]]
+    node: exp.Expression, resolve: Any, dialect: str | None = None
 ) -> bool:
     """Whether *node* provably evaluates to an integer.
 
@@ -314,35 +391,46 @@ def _is_integer_expression(
     """
     node = node.unnest()
     if isinstance(node, exp.Column):
-        exact = integer_columns.get(node.name.lower(), set())
-        # A quoted identifier is case-sensitive where an unquoted one folds.
-        return node.name in exact if node.this.args.get("quoted") else bool(exact)
+        return _is_integer_type(resolve(node), dialect)
     if isinstance(node, exp.Literal):
         return not node.is_string and not any(c in node.this for c in ".eE")
-    if isinstance(node, (exp.Neg, exp.Abs)):
-        return _is_integer_expression(node.this, integer_columns)
+    if isinstance(node, (exp.Neg, exp.Abs, exp.Window, exp.Filter, exp.Min, exp.Max)):
+        return node.this is not None and _is_integer_expression(
+            node.this, resolve, dialect
+        )
     if isinstance(node, (exp.Add, exp.Sub, exp.Mul, exp.Mod)):
         return _is_integer_expression(
-            node.this, integer_columns
-        ) and _is_integer_expression(node.expression, integer_columns)
+            node.this, resolve, dialect
+        ) and _is_integer_expression(node.expression, resolve, dialect)
     if isinstance(node, exp.Nullif):
-        return _is_integer_expression(node.this, integer_columns)
+        return _is_integer_expression(node.this, resolve, dialect)
     if isinstance(node, exp.Coalesce):
         operands = [node.this, *node.expressions]
-        return all(_is_integer_expression(o, integer_columns) for o in operands)
+        return any(
+            _is_integer_expression(o, resolve, dialect) for o in operands
+        ) and all(
+            isinstance(o.unnest(), exp.Null)
+            or _is_integer_expression(o, resolve, dialect)
+            for o in operands
+        )
     if isinstance(node, exp.Case):
         results = [branch.args.get("true") for branch in node.args.get("ifs") or []]
         if node.args.get("default") is not None:
             results.append(node.args["default"])
         return bool(results) and all(
-            _is_integer_expression(r, integer_columns) for r in results
+            r is not None
+            and (
+                isinstance(r.unnest(), exp.Null)
+                or _is_integer_expression(r, resolve, dialect)
+            )
+            for r in results
         )
     if isinstance(node, exp.Cast):
-        return _is_integer_type(node.to.sql() if node.to else None)
+        return _is_integer_type(node.to.sql() if node.to else None, dialect)
     if isinstance(node, exp.Count):
         return True
     if isinstance(node, exp.Sum):
-        return _is_integer_expression(node.this, integer_columns)
+        return _is_integer_expression(node.this, resolve, dialect)
     return False
 
 
@@ -353,9 +441,7 @@ _NUMERIC_TYPE = re.compile(
 
 
 def _is_numeric_expression(
-    node: exp.Expression,
-    integer_columns: dict[str, set[str]],
-    numeric_columns: set[str],
+    node: exp.Expression, resolve: Any, dialect: str | None = None
 ) -> bool:
     """Whether *node* provably evaluates to a number.
 
@@ -364,418 +450,347 @@ def _is_numeric_expression(
     to a date, not the numeric a rewrite would make.
     """
     node = node.unnest()
-    if _is_integer_expression(node, integer_columns):
+    if _is_integer_expression(node, resolve, dialect):
         return True
     if isinstance(node, exp.Column):
-        return node.name.lower() in numeric_columns
+        data_type = resolve(node)
+        return bool(data_type and _NUMERIC_TYPE.match(data_type))
     if isinstance(node, exp.Literal):
         return not node.is_string
-    if isinstance(node, (exp.Neg, exp.Abs, exp.Window)):
-        return _is_numeric_expression(node.this, integer_columns, numeric_columns)
+    if isinstance(node, (exp.Neg, exp.Abs, exp.Window, exp.Filter)):
+        return node.this is not None and _is_numeric_expression(
+            node.this, resolve, dialect
+        )
     if isinstance(node, (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod)):
         return _is_numeric_expression(
-            node.this, integer_columns, numeric_columns
-        ) and _is_numeric_expression(node.expression, integer_columns, numeric_columns)
+            node.this, resolve, dialect
+        ) and _is_numeric_expression(node.expression, resolve, dialect)
     if isinstance(node, (exp.Nullif, exp.Min, exp.Max, exp.Sum, exp.Avg)):
-        return _is_numeric_expression(node.this, integer_columns, numeric_columns)
+        return _is_numeric_expression(node.this, resolve, dialect)
     if isinstance(node, exp.Coalesce):
-        return all(
-            _is_numeric_expression(o, integer_columns, numeric_columns)
-            for o in [node.this, *node.expressions]
-        )
+        operands = [node.this, *node.expressions]
+        return any(
+            _is_numeric_expression(o, resolve, dialect) for o in operands
+        ) and all(_numeric_or_null(o, resolve, dialect) for o in operands)
     if isinstance(node, exp.Case):
         results = [b.args.get("true") for b in node.args.get("ifs") or []]
         if node.args.get("default") is not None:
             results.append(node.args["default"])
         return bool(results) and all(
-            r is not None
-            and _is_numeric_expression(r, integer_columns, numeric_columns)
-            for r in results
+            r is not None and _numeric_or_null(r, resolve, dialect) for r in results
         )
     if isinstance(node, exp.Cast):
         return bool(
             node.to
-            and (_NUMERIC_TYPE.match(node.to.sql()) or _is_integer_type(node.to.sql()))
+            and (
+                _NUMERIC_TYPE.match(node.to.sql())
+                or _is_integer_type(node.to.sql(), dialect)
+            )
         )
     return False
 
 
+def _numeric_or_null(
+    node: exp.Expression, resolve: Any, dialect: str | None = None
+) -> bool:
+    return isinstance(node.unnest(), exp.Null) or _is_numeric_expression(
+        node, resolve, dialect
+    )
+
+
+_FRACTIONAL_TYPE = re.compile(
+    r"^(?:float|double|real)\b"
+    r"|^(?:numeric|decimal|number)\s*(?:\(\s*\d+\s*(?:,\s*([1-9]\d*)\s*)?\))?$",
+    re.IGNORECASE,
+)
+
+
+def _is_fractional_type(data_type: str) -> bool:
+    """Whether a cast target keeps a fraction (DECIMAL(10) does not)."""
+    match = _FRACTIONAL_TYPE.match(data_type.strip())
+    if not match:
+        return False
+    # A bare NUMERIC keeps any scale; NUMERIC(10) has scale 0.
+    return (
+        "(" not in data_type
+        or match.group(1) is not None
+        or bool(re.match(r"^(?:float|double|real)\b", data_type.strip(), re.IGNORECASE))
+    )
+
+
+# Node types whose ``this`` is a numeric value position. The traversal is
+# default-deny: a node type that is not listed here (or handled below) is
+# never entered, so integer-only arguments (NTILE, ROUND decimals, LAG
+# offsets), comparison operands (NULLIF, predicates), bitwise operands
+# and unknown functions keep the SQL exactly as written. Exact type
+# matching keeps subclasses such as TryCast from inheriting permission.
+_VALUE_THIS = (
+    exp.Alias,
+    exp.Paren,
+    exp.Neg,
+    exp.Abs,
+    exp.Sum,
+    exp.Avg,
+    exp.Min,
+    exp.Max,
+    exp.Window,
+    exp.Filter,
+    exp.Round,
+)
+
+
 def _fractional_divisions(
-    node: exp.Expression,
-    integer_columns: dict[str, set[str]],
-    numeric_columns: set[str] | None = None,
+    node: exp.Expression, resolve: Any, dialect: str | None = None
 ) -> bool:
-    """Rewrite integer / integer in a value position under *node* in place.
+    """Rewrite integer / integer in a known value position, in place.
 
-    Only the metric calculation is normalised: a division consumed by a
-    predicate (a comparison, a CASE WHEN condition, a boolean operand)
-    keeps its truncating semantics, so row selection does not change.
-    Children first, so a nested division's numerator is already fractional
-    when the outer division is considered. A division consumed as an
-    integer (ROUND decimals, LAG/LEAD offset, a date offset) keeps its
-    truncating semantics: Postgres adds an integer to a date, not the
-    numeric a rewrite would make.
+    Only positions known to accept any numeric result are entered.
+    Arithmetic sides are entered only when the other side is provably
+    numeric, so a date offset keeps its truncating semantics. Children
+    first, so a nested division's numerator is already fractional when
+    the outer division is considered.
     """
-    numeric_columns = numeric_columns or set()
-    if isinstance(node, exp.Distinct):
-        # Aggregate DISTINCT: the argument is the duplicate key, and an
-        # aggregate ORDER BY must match it.
+    if type(node) in _VALUE_THIS:
+        return node.this is not None and _fractional_divisions(
+            node.this, resolve, dialect
+        )
+    if type(node) is exp.Cast:
+        if node.to and _is_fractional_type(node.to.sql()):
+            return _fractional_divisions(node.this, resolve, dialect)
         return False
-    if isinstance(node, exp.Cast) and node.to and _is_integer_type(node.to.sql()):
-        # Casting a rewritten ratio to integer rounds where the original
-        # truncated.
-        return False
-    if isinstance(
-        node,
-        (
-            exp.Predicate,
-            exp.And,
-            exp.Or,
-            exp.Not,
-            exp.CountIf,
-            exp.LogicalAnd,
-            exp.LogicalOr,
-        ),
-    ):
-        return False
-    if isinstance(node, (exp.Select, exp.SetOperation, exp.Subquery)):
-        return _fractional_divisions_in_projection(
-            node, integer_columns, numeric_columns
-        )
-    if isinstance(node, exp.Case):
-        # The operand and WHEN conditions are predicates; only the branch
-        # results are values.
+    if type(node) in (exp.Add, exp.Sub, exp.Mul, exp.Div):
         rewritten = False
-        for branch in node.args.get("ifs") or []:
-            result = branch.args.get("true")
-            if result is not None:
-                rewritten |= _fractional_divisions(
-                    result, integer_columns, numeric_columns
-                )
-        if node.args.get("default") is not None:
-            rewritten |= _fractional_divisions(
-                node.args["default"], integer_columns, numeric_columns
-            )
-        return rewritten
-    if isinstance(node, exp.If):
-        rewritten = False
-        for key in ("true", "false"):
-            if node.args.get(key) is not None:
-                rewritten |= _fractional_divisions(
-                    node.args[key], integer_columns, numeric_columns
-                )
-        return rewritten
-    if isinstance(node, (exp.Window, exp.Filter, exp.Order)):
-        # Partitioning, ordering and FILTER conditions select or group
-        # rows; only the function value itself is the calculation.
-        return (
-            _fractional_divisions(node.this, integer_columns, numeric_columns)
-            if node.this is not None
-            else False
-        )
-    if isinstance(node, (exp.Add, exp.Sub)):
-        # Only rewrite a side whose counterpart is provably numeric; the
-        # other side may be a date the division offsets.
-        rewritten = False
-        if _is_numeric_expression(node.expression, integer_columns, numeric_columns):
-            rewritten |= _fractional_divisions(
-                node.this, integer_columns, numeric_columns
-            )
-        if _is_numeric_expression(node.this, integer_columns, numeric_columns):
-            rewritten |= _fractional_divisions(
-                node.expression, integer_columns, numeric_columns
-            )
-        return rewritten
-    rewritten = False
-    for key, value in node.args.items():
-        if key in ("decimals", "offset"):
-            continue
-        for child in value if isinstance(value, list) else [value]:
-            if isinstance(child, exp.Expression):
-                rewritten |= _fractional_divisions(
-                    child, integer_columns, numeric_columns
-                )
-    if (
-        isinstance(node, exp.Div)
-        and _is_integer_expression(node.this, integer_columns)
-        and _is_integer_expression(node.expression, integer_columns)
-    ):
-        numerator = node.this.copy()
-        if isinstance(numerator.unnest(), exp.Column):
-            # Bare column, matching the prompt's spelling, so the two
-            # proposals deduplicate instead of both surviving.
-            numerator = numerator.unnest().copy()
-        elif not isinstance(numerator, exp.Paren):
-            numerator = exp.Paren(this=numerator)
-        node.set(
-            "this",
-            exp.Mul(this=exp.Literal.number("1.0"), expression=numerator),
-        )
-        rewritten = True
-    return rewritten
-
-
-def _find_all(parts: list[Any], node_type: type[exp.Expression]) -> list[Any]:
-    found: list[Any] = []
-    for part in parts:
-        if isinstance(part, list):
-            found.extend(_find_all(part, node_type))
-        elif isinstance(part, exp.Expression):
-            found.extend(part.find_all(node_type))
-    return found
-
-
-def _division_key(node: exp.Div) -> str:
-    """A division's shape with column qualification and parentheses removed."""
-    # transform() does not descend into a replaced node, so strip
-    # parentheses and qualification in alternating passes: one pass would
-    # leave the column inside (b.h) qualified and the guard would miss it.
-    normalised = node.copy()
-    for paren in list(normalised.find_all(exp.Paren)):
-        paren.replace(paren.this)
-    normalised = normalised.transform(
-        lambda child: (
-            exp.column(child.name.lower()) if isinstance(child, exp.Column) else child
-        )
-    )
-    return _squashed(normalised.sql())
-
-
-def _projection_referenced_outside(
-    query: exp.Select,
-    projection: exp.Expression,
-    index: int,
-    integer_columns: dict[str, set[str]],
-) -> bool:
-    """Whether rewriting *projection* could change grouping or row selection.
-
-    A projection referenced by alias or ordinal in a clause that selects
-    or groups rows (SQLite allows aliases in WHERE; ORDER BY alias with
-    LIMIT picks different rows), or whose division is repeated in GROUP
-    BY / DISTINCT, is left as written: rewriting only the projection
-    would change which rows match, or break Postgres expression matching
-    for GROUP BY and SELECT DISTINCT ... ORDER BY.
-    """
-    alias = None
-    expression = projection
-    if isinstance(projection, exp.Alias):
-        expression = projection.this
-        if projection.args.get("alias") is not None:
-            alias = projection.args["alias"].name
-    limited = (
-        query.args.get("limit") is not None or query.args.get("offset") is not None
-    )
-    distinct_node = query.args.get("distinct")
-    distinct = distinct_node is not None
-    if distinct and not distinct_node.args.get("on"):
-        # Plain DISTINCT: the projection is the duplicate key, so changing
-        # its values changes which rows are returned.
-        return True
-    # DISTINCT ON keeps the first row per group in ORDER BY order, so its
-    # ordering selects rows even without LIMIT.
-    order_sensitive = limited or distinct
-    has_wildcard = any(
-        isinstance(proj.unnest(), exp.Star)
-        or (
-            isinstance(proj.unnest(), exp.Column)
-            and isinstance(proj.unnest().this, exp.Star)
-        )
-        for proj in query.args.get("expressions") or []
-    )
-
-    def parts(keys: tuple[str, ...]) -> list[Any]:
-        return [query.args[key] for key in keys if query.args.get(key) is not None]
-
-    if alias:
-        alias_parts = parts(
-            (
-                "where",
-                "having",
-                "group",
-                "qualify",
-                "windows",
-                "distinct",
-                "prewhere",
-                "connect",
-                "pivots",
-                "sort",
-                "distribute",
-                "cluster",
-            )
-        )
-        alias_parts.extend(
-            join.args.get("on") for join in query.args.get("joins") or []
-        )
-        if order_sensitive:
-            alias_parts.append(query.args.get("order"))
-        if any(
-            not column.table and column.name.lower() == alias.lower()
-            for column in _find_all(alias_parts, exp.Column)
+        if _numeric_or_null(node.expression, resolve, dialect):
+            rewritten |= _fractional_divisions(node.this, resolve, dialect)
+        if _numeric_or_null(node.this, resolve, dialect):
+            rewritten |= _fractional_divisions(node.expression, resolve, dialect)
+        if (
+            type(node) is exp.Div
+            and _is_integer_expression(node.this, resolve, dialect)
+            and _is_integer_expression(node.expression, resolve, dialect)
         ):
-            return True
-
-    ordinal_parts = parts(("group", "distinct"))
-    if order_sensitive:
-        ordinal_parts.append(query.args.get("order"))
-    for part in ordinal_parts:
-        if part is None:
-            continue
-        items = list(part.args.get("expressions") or [])
-        if isinstance(part, exp.Distinct):
-            # DISTINCT ON (1, ...) carries its ordinals in a Tuple.
-            for tuple_node in part.find_all(exp.Tuple):
-                items.extend(tuple_node.expressions)
-        for item in items:
-            node = item.this if isinstance(item, exp.Ordered) else item
-            if (
-                isinstance(node, exp.Literal)
-                and not node.is_string
-                # A wildcard expands to several result columns, so an
-                # ordinal cannot be mapped to a parsed projection.
-                and (node.this == str(index) or has_wildcard)
-            ):
-                return True
-
-    keys = {
-        _division_key(division)
-        for division in expression.find_all(exp.Div)
-        if _is_integer_expression(division.this, integer_columns)
-        and _is_integer_expression(division.expression, integer_columns)
-    }
-    if not keys:
-        return False
-    same_parts = parts(("group", "distinct"))
-    if distinct:
-        same_parts.append(query.args.get("order"))
-    return any(
-        _division_key(division) in keys for division in _find_all(same_parts, exp.Div)
-    )
+            numerator = node.this.copy()
+            if isinstance(numerator.unnest(), exp.Column):
+                # Bare column, matching the prompt's spelling, so the two
+                # proposals deduplicate instead of both surviving.
+                numerator = numerator.unnest().copy()
+            elif not isinstance(numerator, exp.Paren):
+                numerator = exp.Paren(this=numerator)
+            node.set(
+                "this",
+                exp.Mul(this=exp.Literal.number("1.0"), expression=numerator),
+            )
+            rewritten = True
+        return rewritten
+    if type(node) is exp.Coalesce:
+        operands = [node.this, *node.expressions]
+        if not all(_numeric_or_null(o, resolve, dialect) for o in operands):
+            return False
+        rewritten = False
+        for operand in operands:
+            rewritten |= _fractional_divisions(operand, resolve, dialect)
+        return rewritten
+    if type(node) is exp.Case:
+        # The operand and WHEN conditions are predicates; only the branch
+        # results are values, and only when they unify as numeric.
+        results = [b.args.get("true") for b in node.args.get("ifs") or []]
+        if node.args.get("default") is not None:
+            results.append(node.args["default"])
+        if not results or not all(
+            r is not None and _numeric_or_null(r, resolve, dialect) for r in results
+        ):
+            return False
+        rewritten = False
+        for result in results:
+            rewritten |= _fractional_divisions(result, resolve, dialect)
+        return rewritten
+    if type(node) is exp.If:
+        results = [node.args.get(key) for key in ("true", "false")]
+        results = [r for r in results if r is not None]
+        if not results or not all(
+            _numeric_or_null(r, resolve, dialect) for r in results
+        ):
+            return False
+        rewritten = False
+        for result in results:
+            rewritten |= _fractional_divisions(result, resolve, dialect)
+        return rewritten
+    return False
 
 
 def _fractional_divisions_in_projection(
     query: exp.Expression,
-    integer_columns: dict[str, set[str]],
-    numeric_columns: set[str] | None = None,
+    columns: list[dict[str, Any]],
+    table_name: str | None = None,
+    schema_name: str | None = None,
+    dialect: str | None = None,
 ) -> bool:
-    """Rewrite integer divisions in *query*'s projection list only.
+    """Rewrite integer divisions in a bare expression or simple SELECT.
 
-    WHERE, JOIN, GROUP BY, HAVING and ORDER BY keep the SQL as written, so
-    normalising a ratio never changes which rows the metric selects. A
-    projection referenced from those clauses is left alone entirely (see
-    :func:`_projection_referenced_outside`), as are ratios defined inside
-    a CTE or derived table, whose outer query may filter on them. A bare
-    expression (no SELECT) is treated as the calculation itself.
+    The query shape is default-deny too: set operations, DISTINCT, CTEs,
+    derived tables and subqueries are left as written, as is any SELECT
+    whose GROUP BY or ORDER BY contains a division or an ordinal, since
+    rewriting the projection could then change grouping, row selection
+    or expression matching. A projection whose alias is referenced from
+    another clause is left alone for the same reason. WHERE, JOIN ON and
+    HAVING predicates are never entered.
     """
-    if isinstance(query, exp.SetOperation):
-        # Only UNION ALL preserves branch values as written: INTERSECT,
-        # EXCEPT and duplicate-eliminating UNION compare them, and a
-        # compound ORDER BY must match an output expression.
-        if not isinstance(query, exp.Union) or query.args.get("distinct"):
+    if type(query) is not exp.Select:
+        if isinstance(query, exp.Query):
             return False
-        if query.args.get("order") is not None:
-            return False
-        rewritten = _fractional_divisions_in_projection(
-            query.this, integer_columns, numeric_columns
+        qualifiers = {table_name} if table_name else set()
+        return _fractional_divisions(
+            query, _column_resolver(columns, qualifiers, schema_name), dialect
         )
-        if query.expression is not None:
-            rewritten |= _fractional_divisions_in_projection(
-                query.expression, integer_columns, numeric_columns
-            )
-        return rewritten
-    if isinstance(query, exp.Subquery):
-        return _fractional_divisions_in_projection(
-            query.this, integer_columns, numeric_columns
-        )
-    if isinstance(query, exp.Select):
-        rewritten = False
-        for index, projection in enumerate(
-            query.args.get("expressions") or [], start=1
-        ):
-            if _projection_referenced_outside(
-                query, projection, index, integer_columns
-            ):
-                continue
-            rewritten |= _fractional_divisions(
-                projection, integer_columns, numeric_columns
-            )
-        return rewritten
-    if isinstance(query, exp.Query):
+
+    if query.args.get("distinct") or query.args.get("with_"):
         return False
-    return _fractional_divisions(query, integer_columns, numeric_columns)
+    if any(
+        query.args.get(key)
+        for key in (
+            "qualify",
+            "windows",
+            "pivots",
+            "connect",
+            "prewhere",
+            "sort",
+            "distribute",
+            "cluster",
+        )
+    ):
+        return False
+
+    sources: list[exp.Expression] = []
+    from_clause = query.args.get("from_")
+    if from_clause is not None and from_clause.this is not None:
+        sources.append(from_clause.this)
+    sources.extend(
+        join.this for join in query.args.get("joins") or [] if join.this is not None
+    )
+    qualifiers: set[str] = set()
+    if any(join.args.get("pivots") for join in query.args.get("joins") or []):
+        return False
+    for source in sources:
+        if type(source) is not exp.Table or source.args.get("pivots"):
+            return False
+        if not table_name:
+            continue
+        name_id = source.this
+        name_matches = (
+            source.name == table_name
+            if name_id is not None and name_id.args.get("quoted")
+            else source.name.lower() == table_name.lower()
+        )
+        db_id = source.args.get("db")
+        if db_id is not None:
+            if not schema_name:
+                name_matches = False
+            elif db_id.args.get("quoted"):
+                name_matches = name_matches and source.db == schema_name
+            else:
+                name_matches = name_matches and source.db.lower() == schema_name.lower()
+        if name_matches:
+            alias = source.args.get("alias")
+            if alias is not None and alias.name:
+                # An alias hides the table name as a qualifier.
+                qualifiers.add(alias.name)
+            else:
+                qualifiers.add(source.name)
+    if sources and table_name and not qualifiers:
+        # The Term table is not a source, so its column types prove
+        # nothing about this query's columns.
+        return False
+
+    for key in ("group", "order"):
+        part = query.args.get(key)
+        if part is None:
+            continue
+        if next(part.find_all(exp.Div), None) is not None:
+            return False
+        # Any integer literal may be a projection ordinal, including
+        # inside ROLLUP, CUBE and GROUPING SETS.
+        if any(
+            not literal.is_string and not any(c in literal.this for c in ".eE")
+            for literal in part.find_all(exp.Literal)
+        ):
+            return False
+
+    outside: list[exp.Expression] = []
+    for key in ("where", "having", "group", "order"):
+        if query.args.get(key) is not None:
+            outside.append(query.args[key])
+    outside.extend(
+        join.args["on"]
+        for join in query.args.get("joins") or []
+        if join.args.get("on") is not None
+    )
+    outside_aliases = {
+        column.name.lower()
+        for part in outside
+        for column in part.find_all(exp.Column)
+        if not column.table
+    }
+
+    resolve = _column_resolver(columns, qualifiers, schema_name)
+    rewritten = False
+    for projection in query.args.get("expressions") or []:
+        if isinstance(projection, exp.Alias):
+            alias = projection.args.get("alias")
+            if alias is not None and alias.name.lower() in outside_aliases:
+                continue
+        rewritten |= _fractional_divisions(projection, resolve, dialect)
+    return rewritten
 
 
 def _rewrite_integer_division(
-    expression: str, columns: list[dict[str, Any]], dialect: str | None = None
+    expression: str,
+    columns: list[dict[str, Any]],
+    dialect: str | None = None,
+    table_name: str | None = None,
+    schema_name: str | None = None,
 ) -> str:
     """Make integer-column ratios fractional before they are stored (#1111).
 
     SQLite and PostgreSQL truncate integer / integer, so a stored
     ``h / NULLIF(ab, 0)`` evaluates to 0 on almost every row. Multiplying the
-    numerator by 1.0 is fractional in every supported dialect (unlike
+    numerator by 1.0 is fractional on Postgres and SQLite (unlike
     CAST AS REAL, which is float4 in PostgreSQL and not a BigQuery type).
-    Expressions with no provable integer / integer division return
-    byte-for-byte unchanged. Only divisions in the projection (the metric
-    calculation itself) are rewritten; predicates keep the SQL as written
-    so the metric selects the same rows.
+    Expressions with no provable integer / integer division in a known
+    numeric value position return byte-for-byte unchanged, as do query
+    shapes the rewrite cannot prove safe (see
+    :func:`_fractional_divisions_in_projection`).
 
-    A rewrite reprints the whole expression, so it is parsed and printed in
-    the warehouse *dialect*: the generic printer mangles Postgres ``->>``
-    into a function Postgres does not have. With no dialect known, a rewrite
-    is kept only when reprinting the unmodified expression reproduces it up
-    to whitespace and case, so dialect SQL is never silently rewritten into
-    different SQL.
+    Only Postgres and SQLite are rewritten: ``1.0 *`` is proven fractional
+    there, while decimal scale rules on engines such as Trino and T-SQL can
+    round the ratio instead. A rewrite reprints the whole expression in the
+    warehouse *dialect*, so dialect SQL such as Postgres ``->>`` survives it.
     """
-    integer_columns: dict[str, set[str]] = {}
-    numeric_columns: set[str] = set()
-    for col in columns:
-        if not col.get("name"):
-            continue
-        if _is_integer_type(col.get("data_type")):
-            integer_columns.setdefault(col["name"].lower(), set()).add(col["name"])
-        if isinstance(col.get("data_type"), str) and _NUMERIC_TYPE.match(
-            col["data_type"].strip()
-        ):
-            numeric_columns.add(col["name"].lower())
-    if not integer_columns:
+    if not any(_is_integer_type(col.get("data_type"), dialect) for col in columns):
         return expression
-    if dialect is not None and not _truncates_integer_division(dialect):
-        # MySQL, Oracle, BigQuery and friends already divide to a fraction;
-        # reprinting their SQL would only risk round-trip losses.
+    if dialect is None or dialect.lower() not in ("postgres", "sqlite"):
+        if dialect is not None:
+            try:
+                sqlglot.dialects.Dialect.get_or_raise(dialect)
+            except Exception:  # noqa: BLE001 - unknown dialect: skip the rewrite
+                logger.warning(
+                    "Unknown sqlglot dialect %r; integer-division rewrite is skipped",
+                    dialect,
+                )
         return expression
     try:
-        parsed = sqlglot.parse_one(expression, read=dialect or None)
+        parsed = sqlglot.parse_one(expression, read=dialect)
         if parsed is None:
             return expression
-        if dialect is None and _squashed(parsed.sql()) != _squashed(expression):
-            logger.debug("Skipping integer-division rewrite for %r", expression)
-            return expression
         if not _fractional_divisions_in_projection(
-            parsed, integer_columns, numeric_columns
+            parsed, columns, table_name, schema_name, dialect
         ):
             return expression
-        return parsed.sql(dialect=dialect or None)
+        return parsed.sql(dialect=dialect)
     except Exception:  # noqa: BLE001 - an optional rewrite must not drop metrics
         logger.debug(
             "Integer-division rewrite failed for %r", expression, exc_info=True
         )
         return expression
-
-
-def _truncates_integer_division(dialect: str) -> bool:
-    """Whether *dialect* truncates integer / integer (SQLite, Postgres, ...)."""
-    try:
-        return bool(sqlglot.dialects.Dialect.get_or_raise(dialect).TYPED_DIVISION)
-    except Exception:  # noqa: BLE001 - unknown dialect: assume it truncates
-        logger.warning(
-            "Unknown sqlglot dialect %r; integer-division rewrite is skipped",
-            dialect,
-        )
-        return True
-
-
-def _squashed(sql: str) -> str:
-    """SQL with whitespace and case removed, for round-trip comparison."""
-    return "".join(sql.split()).lower()
 
 
 # ---------------------------------------------------------------------------
@@ -819,7 +834,7 @@ def extract_sql_attributes(
 
     result = invoke_with_structured_output(
         get_llm_client(temperature=0.0),
-        [SystemMessage(content=_SYSTEM), HumanMessage(content=prompt)],
+        [SystemMessage(content=_system_prompt(dialect)), HumanMessage(content=prompt)],
         SqlAttributeExtractionResult,
     )
     if result is None:
@@ -836,7 +851,9 @@ def extract_sql_attributes(
             logger.debug("Dropping proposal %r: %s", proposal.name, reason)
             continue
 
-        rewritten = _rewrite_integer_division(proposal.expression, columns, dialect)
+        rewritten = _rewrite_integer_division(
+            proposal.expression, columns, dialect, table_name, schema_name
+        )
         if rewritten != proposal.expression:
             proposal = proposal.model_copy(update={"expression": rewritten})
 
