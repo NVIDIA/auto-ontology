@@ -59,7 +59,8 @@ export const sampleValuesEditable = (dataType: string | null | undefined): boole
 	// stand for, whatever its element type is.
 	if (
 		lowered.endsWith('[]') ||
-		['_', 'array<', 'struct<', 'map<'].some((prefix) => lowered.startsWith(prefix))
+		lowered.startsWith('_') ||
+		/^(?:array|struct|map|list)\s*</.test(lowered)
 	) {
 		return false;
 	}
