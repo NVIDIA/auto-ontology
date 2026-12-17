@@ -2307,7 +2307,7 @@
     },
     "/api/conversation-uploads": {
       "get": {
-        "description": "conversationUploadsApi.list — every uploaded conversation and its status\n(admin only). The uploaders come back resolved to names: the File Management\npage is the only reader, and it shows who uploaded each file.",
+        "description": "conversationUploadsApi.list — every uploaded conversation and its status\n(admin only). The uploaders come back resolved to names: the File Management\npage is the only reader, and it shows who uploaded each file. The identity\ngoes down because an app chat's memory is listed only to its owner.",
         "operationId": "get_api_conversation_uploads",
         "responses": {
           "200": {
@@ -2484,7 +2484,7 @@
         "x-auto-ontology-proxied": true
       },
       "get": {
-        "description": "One uploaded conversation and its status (admin only).",
+        "description": "One uploaded conversation and its status (admin only). The identity goes\ndown because an app chat's memory is visible only to its owner.",
         "operationId": "get_api_conversation_uploads_upload_id_",
         "parameters": [
           {
@@ -2528,7 +2528,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Get Conversation Upload",
+        "summary": "One uploaded conversation and its status (admin only).",
         "tags": ["conversation-uploads"],
         "security": [
           {
