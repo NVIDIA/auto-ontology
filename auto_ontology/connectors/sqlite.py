@@ -50,12 +50,22 @@ def _fold_identifier(name: str) -> str:
 
 
 def _sqlite_path_from_connection_string(connection_string: str) -> Path:
-    """Resolve a ``sqlite:///`` URI or bare filesystem path to a ``.sqlite`` file."""
+    """Resolve a ``sqlite:///`` URI or bare filesystem path to a ``.sqlite`` file.
+
+    Follows the SQLAlchemy convention: ``sqlite:///foo.db`` is *relative* and
+    ``sqlite:////foo.db`` is *absolute*.  ``urlparse`` places the leading slash
+    in ``path`` for both, so one leading slash is stripped when the authority
+    (``netloc``) is empty to keep relative paths relative.
+    """
     if connection_string.startswith("sqlite:"):
         parsed = urlparse(connection_string)
         path = unquote(parsed.path)
         if not path:
             raise ValueError(f"Invalid SQLite connection string: {connection_string!r}")
+        # Strip one leading "/" so that sqlite:///foo.db stays relative
+        # while sqlite:////foo.db becomes the absolute /foo.db.
+        if not parsed.netloc and path.startswith("/"):
+            path = path[1:]
         return Path(path)
     return Path(connection_string)
 
