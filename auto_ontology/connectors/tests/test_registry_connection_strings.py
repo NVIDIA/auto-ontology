@@ -64,6 +64,38 @@ def test_redact_keeps_non_secret_query_params() -> None:
     assert redacted == "snowflake://u:***@acct?warehouse=WH&database=DB&private_key=***"
 
 
+@pytest.mark.parametrize(
+    "connection_string",
+    [
+        "postgresql://user:demo&password=ta]il@db.example/test",
+        "postgresql://user:demo@[bad/db",
+    ],
+)
+def test_redact_does_not_raise_on_a_url_urlparse_rejects(
+    connection_string: str,
+) -> None:
+    # It runs inside the handler that logs the real connector error, so an
+    # exception here would replace that error. Nothing past the scheme can be
+    # located reliably, so none of it is shown.
+    assert redact_connection_string(connection_string) == "postgresql://<unparseable>"
+
+
+def test_unparseable_connection_string_is_not_logged_with_the_parser_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # urlparse rejects this netloc and quotes it, password included, in the
+    # ValueError it raises.
+    connection_string = "postgresql://user:test-secret@host\uff0fbad/db"
+    with (
+        caplog.at_level(logging.ERROR),
+        pytest.raises(ValueError),
+    ):
+        create_connector(connection_string)
+
+    assert "postgresql://<unparseable>" in caplog.text
+    assert "test-secret" not in caplog.text
+
+
 def test_connector_failure_logs_the_redacted_password(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
