@@ -449,15 +449,18 @@ def test_short_answer_rules_preserve_entity_representation() -> None:
 
     # Human-facing who/which/list questions get readable labels, including
     # every part of a person's name, rather than an internal key.
-    assert "human-facing" in rules
-    assert "name or title columns" in rules
+    assert "person or a named organisation" in rules
+    assert "prefer its readable name or title" in rules
     assert "every part of the name" in rules
     assert "return its key and nothing else" not in rules
     # Explicit identifiers and evidence-mapped keys still win; other
     # entities keep the key default, so this is not a name-first default.
     assert "explicitly asks for an id" in rules
     assert "evidence names that key as the output" in rules
-    assert "key remains the default" in rules
+    assert "key remains the default for catalog entities" in rules
+    assert "cards, sets, printings, editions, or releases" in rules
+    assert "default to the version's key" in rules
+    assert "keep one name per matching version" in rules
     assert "LEFT JOIN on the key to a one-to-one label column" in rules
     # Duplicate labels keep distinct entities at the asked grain; both
     # means both, in the order named.

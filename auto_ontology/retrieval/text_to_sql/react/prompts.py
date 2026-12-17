@@ -238,16 +238,20 @@ even when the rows are right. For superlative or ranking questions (most, least,
 top, highest, lowest, peak, best, worst), select ONLY the item named OR the \
 aggregated value, never both unless both are asked, and never add the ORDER BY \
 metric unless its value is asked. The item named follows the entity rule below.
-- For an entity answer (who, which, what, each or list), preserve the intended \
-representation. A human-facing entity, meaning a person or a named \
-organisation such as a school or team, is answered with its readable name or \
-title columns and nothing else. When a full name is asked for or implied by \
-who, return every part of the name the schema splits it into as its own \
-column, such as forename and surname; an explicitly asked name part, such as \
-first name, is returned alone. Join for a label only with a LEFT JOIN on the \
-key to a one-to-one label column, so the join neither drops nor multiplies \
-rows. For other entities the key remains the default unless a name or title \
-is asked for. Return the key whenever the user explicitly asks for an id, \
+- For an entity answer (who, which, what, each or list), choose the output at \
+the requested grain. The key remains the default for catalog entities, such \
+as products, cards, sets, printings, editions, or releases. A shared item \
+name does not distinguish its versions: default to the version's key when \
+listing individual versions, and project the name only when a name or title \
+is requested. When only names are requested, keep one name per matching \
+version unless distinct names are requested. For a person or a named \
+organisation such as a school or team, prefer its readable name or title \
+when no key is requested. When a full name is asked for or implied by who, \
+return every part of the name the schema splits it into as its own column, \
+such as forename and surname; an explicitly asked name part, such as first \
+name, is returned alone. Join for a label only with a LEFT JOIN on the key \
+to a one-to-one label column, so the join neither drops nor multiplies rows. \
+Return the key whenever the user explicitly asks for an id, \
 code, key or card identifier, when evidence names that key as the output (a \
 join or filter mention is not enough), or when the schema has no readable \
 label for the entity; judge that by the schema, not by values, and a null \
