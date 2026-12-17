@@ -43,6 +43,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, delete, exists, func, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.connectors.vault import has_secret
@@ -57,6 +58,7 @@ __all__ = [
     "BUILD_LEASE",
     "DELETE_LEASE",
     "INGEST_LEASE",
+    "LOCK_WAIT",
     "BuildSupersededError",
     "DeletedUpload",
     "NotBuildableError",
@@ -107,6 +109,13 @@ _LEASES = {
 
 #: Tries at reserving a transcript whose row a delete removes in between.
 _RESERVE_ATTEMPTS = 3
+
+#: How long a reserve or a delete waits for a row another attempt has locked
+#: before it is told the transcript is busy. A delete clearing vectors holds
+#: its row for seconds; a request should not hang behind it.
+LOCK_WAIT = timedelta(seconds=5)
+_LOCK_WAIT_MS = int(LOCK_WAIT.total_seconds() * 1000)
+_LOCK_NOT_AVAILABLE = "55P03"
 
 _COLUMNS = (
     s.conversation_upload.c.id,
@@ -321,7 +330,12 @@ def _reserve(
         upload_id = str(inserted[0]["id"])
         replacing = _has_turns(database_id, conversation_id)
     else:
-        existing = _lock_upload(database_id, conversation_id)
+        try:
+            existing = _lock_upload(database_id, conversation_id)
+        except _LockWaitExceeded:
+            raise UploadConflictError(
+                database_name, conversation_id, in_progress=True
+            ) from None
         if existing is None:
             return None
         upload_id = str(existing["id"])
@@ -453,8 +467,30 @@ _ATTEMPT = (
 )
 
 
+class _LockWaitExceeded(Exception):
+    """Another transaction kept the row locked longer than :data:`LOCK_WAIT`."""
+
+
+def _wait_for_lock(query: Any) -> list[dict[str, Any]]:
+    """Run the locking *query*, waiting at most :data:`LOCK_WAIT` for the row.
+
+    A delete holds its row while it clears vectors in another store; a request
+    meeting it is told the transcript is busy rather than held for that long.
+    The limit is the transaction's, which ends at the first statement it stops.
+    """
+    store().query_write(
+        select(func.set_config("lock_timeout", f"{_LOCK_WAIT_MS}ms", True))
+    )
+    try:
+        return store().query_read(query)
+    except OperationalError as exc:
+        if getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE:
+            raise _LockWaitExceeded from exc
+        raise
+
+
 def _lock_upload(database_id: str, conversation_id: str) -> dict[str, Any] | None:
-    rows = store().query_read(
+    rows = _wait_for_lock(
         select(*_ATTEMPT)
         .where(
             s.conversation_upload.c.database_id == database_id,
@@ -772,33 +808,47 @@ def hold_for_delete(
     With *attempt*, only that attempt's row is held, as it was written: ``None``
     once a later attempt has the row, whose turns are not the ones to delete.
     """
-    with write_transaction():
-        rows = store().query_read(
-            _select_uploads()
-            .where(s.conversation_upload.c.id == upload_id)
-            .with_for_update(of=s.conversation_upload)
+    try:
+        with write_transaction():
+            return _hold_for_delete(upload_id, attempt)
+    except _LockWaitExceeded:
+        row = get_upload(upload_id)
+        raise UploadConflictError(
+            "" if row is None else row["database_name"],
+            upload_id if row is None else row["conversation_id"],
+            in_progress=True,
+        ) from None
+
+
+def _hold_for_delete(
+    upload_id: str, attempt: Mapping[str, Any] | None
+) -> dict[str, Any] | None:
+    rows = _wait_for_lock(
+        _select_uploads()
+        .where(s.conversation_upload.c.id == upload_id)
+        .with_for_update(of=s.conversation_upload)
+    )
+    if not rows:
+        return None
+    if attempt is not None and (
+        rows[0]["uploaded_at"] != attempt["uploaded_at"]
+        or rows[0]["status"] != attempt["status"]
+    ):
+        return None
+    if in_progress(rows[0]):
+        raise UploadConflictError(
+            rows[0]["database_name"], rows[0]["conversation_id"], in_progress=True
         )
-        if not rows:
-            return None
-        if attempt is not None and (
-            rows[0]["uploaded_at"] != attempt["uploaded_at"]
-            or rows[0]["status"] != attempt["status"]
-        ):
-            return None
-        if in_progress(rows[0]):
-            raise UploadConflictError(
-                rows[0]["database_name"], rows[0]["conversation_id"], in_progress=True
-            )
-        store().query_write(
-            update(s.conversation_upload)
-            .where(s.conversation_upload.c.id == upload_id)
-            .values(
-                status=ConversationUploadStatus.DELETING.value,
-                error=None,
-                uploaded_at=func.now(),
-            )
+    store().query_write(
+        update(s.conversation_upload)
+        .where(s.conversation_upload.c.id == upload_id)
+        .values(
+            status=ConversationUploadStatus.DELETING.value,
+            error=None,
+            uploaded_at=func.now(),
         )
-        return get_upload(upload_id)
+    )
+    return get_upload(upload_id)
 
 
 @contextmanager

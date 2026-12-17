@@ -7902,6 +7902,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "No user named: the upload becomes its uploader's memory, so it must come through the app, which names the signed-in user"
+          },
           "409": {
             "content": {
               "application/json": {

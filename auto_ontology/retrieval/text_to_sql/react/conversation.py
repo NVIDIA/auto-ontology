@@ -189,7 +189,11 @@ def _cutoff_dates(
     ``_set_cutoff`` stores them when it accepts the cutoff; read here when it
     was not the one that set it.
     """
-    if not ctx.recorded_dates_read and not ctx.recorded_anchors:
+    if (
+        not ctx.recorded_dates_read
+        and not ctx.recorded_anchors
+        and ctx.memory_scope != ""
+    ):
         ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
         ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
     ctx.recorded_dates_read = True
@@ -268,6 +272,8 @@ def conversation(ctx: ToolContext, query: str) -> str:
     when it found nothing: "nothing recorded" is an answer the search supports.
     A refused query searched nothing and leaves it unset.
     """
+    if ctx.memory_scope == "":
+        return "No database selected, so there are no conversations to search."
     query = (query or "").strip()
     if not query:
         return "Error: say what to look for. A conversation search needs a query."
@@ -536,6 +542,8 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     observation is only shown, like a search's turn cut halfway. A read that
     found nothing is not evidence of anything, and joins neither.
     """
+    if ctx.memory_scope == "":
+        return "No database selected, so there are no conversations to read."
     try:
         index = int(turn)
     except (TypeError, ValueError):

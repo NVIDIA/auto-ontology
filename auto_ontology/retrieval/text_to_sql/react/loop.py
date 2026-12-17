@@ -322,6 +322,8 @@ def _set_cutoff(
         )
     if ctx.recorded_cutoff == cutoff:
         return ctx.cutoff_admits_nothing or None
+    if ctx.memory_scope == "":
+        return "No database selected, so there are no conversations to search."
     if not ctx.recorded_dates_read and not ctx.recorded_anchors:
         ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
         ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)

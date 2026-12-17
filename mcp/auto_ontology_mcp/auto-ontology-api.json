@@ -2379,7 +2379,7 @@
             "description": "Successful Response"
           },
           "401": {
-            "description": "No authenticated caller could be resolved"
+            "description": "No user named: the upload becomes its uploader's memory, so it must come through the app, which names the signed-in user"
           },
           "403": {
             "description": "The caller lacks the required permission"

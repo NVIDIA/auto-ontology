@@ -66,8 +66,17 @@ class _World:
         busy_rows: tuple[str, ...] = (),
         superseded: tuple[str, ...] = (),
         replaced_rows: tuple[str, ...] = (),
+        unlisted_chats: dict[str, str] | None = None,
     ) -> None:
         self.replaced_rows = replaced_rows
+        #: Chats in the app beyond the listed ones: without answers naming a
+        #: database, so not listed. By default another user's, so the app is
+        #: never empty.
+        self.unlisted_chats = (
+            {"app:elsewhere": "user-elsewhere"}
+            if unlisted_chats is None
+            else unlisted_chats
+        )
         self.chats = chats
         self.rows = list(rows)
         self.catalog = catalog
@@ -85,6 +94,10 @@ class _World:
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(mod, "list_answered_chats", self.list_chats)
+        monkeypatch.setattr(mod, "chat_owners", self.chat_owners)
+        monkeypatch.setattr(
+            mod, "any_app_chat", lambda: bool(self.chats or self.unlisted_chats)
+        )
         monkeypatch.setattr(mod.uploads_dal, "list_uploads", lambda: self.rows)
         monkeypatch.setattr(mod.uploads_dal, "find_database_name", self.find)
         monkeypatch.setattr(
@@ -98,6 +111,13 @@ class _World:
     def list_chats(self) -> list[AnsweredChat]:
         self.chats_read += 1
         return self.chats
+
+    def chat_owners(self, conversation_ids: Any) -> dict[str, str]:
+        everyone = {
+            **self.unlisted_chats,
+            **{chat.conversation_id: chat.owner_id for chat in self.chats},
+        }
+        return {i: everyone[i] for i in conversation_ids if i in everyone}
 
     def find(self, name: str) -> str | None:
         return next((db for db in self.catalog if db.lower() == name.lower()), None)
@@ -302,6 +322,38 @@ def test_a_row_replaced_since_it_was_read_is_not_forgotten(
 
     assert _sync() == mod.SyncResult()
     assert world.forgotten == []
+
+
+def test_with_no_chat_in_the_app_nothing_is_forgotten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty read -- a restored or wrong database -- must not wipe memory."""
+    world = _World([], [_row("c1", at=_QUIET)], unlisted_chats={})
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
+    assert world.forgotten == []
+
+
+def test_a_chat_still_in_the_app_but_not_listed_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its answers may only lack a database: the chat was not deleted."""
+    world = _World([], [_row("c1", at=_QUIET)], unlisted_chats={"app:c1": "user-c1"})
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
+    assert world.forgotten == []
+
+
+def test_an_unlisted_chat_now_another_users_is_forgotten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World([], [_row("c1", at=_QUIET)], unlisted_chats={"app:c1": "user-after"})
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult(forgotten=1)
+    assert world.forgotten == ["row-c1"]
 
 
 def test_deleted_chats_are_forgotten_before_any_chat_is_remembered(

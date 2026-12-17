@@ -896,10 +896,10 @@ def test_a_chosen_database_that_came_out_empty_searches_no_memory(
     )
     answer = conversation(emptied, "rate limit")
 
-    assert calls == [
-        {"query": "rate limit", "database_name": "", "cutoff": None, "owner": OWNER}
-    ]
-    assert "any past conversation" not in answer
+    # Not searched, so not "nothing was said": no memory was asked.
+    assert calls == []
+    assert answer.startswith("No database selected")
+    assert not emptied.conversation_retrieved
 
 
 def test_a_search_across_memories_shows_and_cites_qualified_transcripts(

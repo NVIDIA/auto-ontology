@@ -911,6 +911,34 @@ def test_a_replacement_waits_while_a_delete_clears_the_transcript(scope: str) ->
         assert replacing.result(timeout=10).upload["file_name"] == "new.json"
 
 
+def test_a_request_meeting_a_long_delete_is_told_it_is_busy(
+    scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not held for as long as the vectors take: a busy transcript is a 409."""
+    monkeypatch.setattr(dal, "_LOCK_WAIT_MS", 200)
+    upload = _ingested(scope)
+    held = _backdate(
+        dal.hold_for_delete(upload["id"]), dal.DELETE_LEASE + timedelta(minutes=1)
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        with dal.holding_delete(held) as still_held:
+            assert still_held
+            replacing = other.submit(
+                _started, scope, file_name="new.json", replace=True
+            )
+            with pytest.raises(dal.UploadConflictError) as caught:
+                replacing.result(timeout=10)
+            assert caught.value.in_progress
+            deleting = other.submit(dal.hold_for_delete, upload["id"])
+            with pytest.raises(dal.UploadConflictError) as caught:
+                deleting.result(timeout=10)
+            assert caught.value.in_progress
+            assert caught.value.conversation_id == "c1"
+
+    assert dal.get_upload(upload["id"])["uploaded_at"] == held["uploaded_at"]
+
+
 def test_a_delete_whose_hold_was_taken_over_holds_nothing(scope: str) -> None:
     upload = _ingested(scope)
     held = _backdate(

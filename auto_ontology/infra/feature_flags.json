@@ -130,11 +130,11 @@
     },
     {
       "key": "conversation_verify_enabled",
-      "name": "Fact-check Conversation Memory",
+      "name": "Verify Conversation Memory",
       "group": "Retrieval",
       "category": "Conversations - population",
       "default": false,
-"description": "Double-checks memory built from past conversations against the original turns. Slower builds."
+      "description": "Double-checks memory built from past conversations against the original turns. Slower builds."
     },
     {
       "key": "conversation_enabled",

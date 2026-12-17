@@ -15,10 +15,11 @@ origin ``app`` level with them:
   for one more turn. "Newer" is by the chat's last answer, which the row keeps
   as its ``source_version``, never by when the row was written: a pass can
   wait any time between reading a chat and writing it.
-* A row whose chat no longer has answers from that database -- the chat was
-  deleted, or its id is now another user's chat -- is deleted, turns, graph
-  and vectors. This runs with the flag off too: turning collection off must
-  not keep the memory of a chat its user deleted.
+* A row whose chat is gone from the app, or whose id is now another user's
+  chat, is deleted, turns, graph and vectors. This runs with the flag off too:
+  turning collection off must not keep the memory of a chat its user deleted.
+  Gone is asked of the chats themselves, never inferred from a short list of
+  answers, and an app with no chats at all forgets nothing.
 
 The graph is built by :class:`ConversationGraphScheduler` from the rows this
 leaves ``ingested``, as an upload's is. Nothing is kept here between passes:
@@ -38,6 +39,8 @@ from typing import Any
 from auto_ontology.conversations.sources.app import (
     APP_PREFIX,
     AppChatSource,
+    any_app_chat,
+    chat_owners,
     list_answered_chats,
 )
 from auto_ontology.dal import conversation_uploads as uploads_dal
@@ -127,9 +130,26 @@ def sync_app_chat_memory(
     present = {
         _key(chat.database_name, chat.conversation_id): chat.owner_id for chat in chats
     }
-    for key, row in list(rows.items()):
-        owner = row.get("uploaded_by")
-        if key in present and owner in (None, present[key]):
+    unlisted = {
+        key: row
+        for key, row in rows.items()
+        if key not in present or row.get("uploaded_by") not in (None, present[key])
+    }
+    if unlisted and not present and not any_app_chat():
+        # No chat at all is far likelier a read of the wrong or a restored
+        # database than every user deleting every chat; wiping all app memory
+        # on it could not be undone.
+        logger.warning(
+            "app-chat-memory: the app has no chats; not forgetting %d chat(s)",
+            len(unlisted),
+        )
+        unlisted = {}
+    # A chat missing from the list may only have no answer naming a database:
+    # forgotten is only one gone from the app, or now another user's.
+    owners = chat_owners(row["conversation_id"] for row in unlisted.values())
+    for key, row in unlisted.items():
+        current = owners.get(row["conversation_id"])
+        if current is not None and row.get("uploaded_by") in (None, current):
             continue
         try:
             # Only the attempt read above: a replacement since then is not this

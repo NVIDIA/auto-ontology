@@ -1024,6 +1024,7 @@ def _searched(searched: ToolContext, query: str) -> str:
 def conversation_ctx(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> ToolContext:
     monkeypatch.setattr(loop, "conversation", _searched)
     ctx.conversation_answers = True
+    ctx.database_name = "shop"
     return ctx
 
 
@@ -1100,6 +1101,7 @@ def test_a_refused_conversation_search_is_not_evidence(
     ctx: ToolContext, query: str
 ) -> None:
     ctx.conversation_answers = True
+    ctx.database_name = "shop"
 
     observation = loop._retrieve(ctx, query, None, "conversation")
     refused, submission = loop.submit(ctx, "", response="Nothing was recorded.")
@@ -2126,6 +2128,29 @@ def test_a_chosen_database_that_came_out_empty_lists_nothing(
 
     for tool in (loop._subjects, loop._outline, loop._notes):
         assert tool(conversation_ctx).startswith("No database selected")
+
+
+def test_a_chosen_database_that_came_out_empty_searches_and_reads_nothing(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not "nothing was said": no memory was asked, so none can be reported on."""
+    from auto_ontology.retrieval.text_to_sql.react import conversation as tools
+
+    conversation_ctx.database_name = ""
+    conversation_ctx.database_chosen = True
+    for name in ("search_semantic", "resolve", "turn_anchors"):
+        monkeypatch.setattr(tools, name, lambda *_, **__: pytest.fail(name))
+    monkeypatch.setattr(loop, "turn_anchors", lambda *_, **__: pytest.fail("dates"))
+
+    assert tools.conversation(conversation_ctx, "launch").startswith(
+        "No database selected"
+    )
+    assert tools.read_turn(conversation_ctx, "launch_plan", 0).startswith(
+        "No database selected"
+    )
+    refused = loop._set_cutoff(conversation_ctx, "conversation", "2026-01-01", None)
+    assert refused is not None and refused.startswith("No database selected")
+    assert not conversation_ctx.conversation_retrieved
 
 
 def test_an_answer_in_words_is_not_capped_at_the_query_summary() -> None:

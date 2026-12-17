@@ -64,6 +64,12 @@ def _conflict_code(exc: Exception) -> str:
     status_code=201,
     response_model=ConversationUploadResponse,
     responses={
+        401: {
+            "description": (
+                "No user named: the upload becomes its uploader's memory, so "
+                "it must come through the app, which names the signed-in user"
+            )
+        },
         409: {
             "model": ConversationUploadConflict,
             "description": (

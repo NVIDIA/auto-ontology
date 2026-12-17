@@ -252,6 +252,49 @@ def test_answered_chats_are_listed_per_database_with_the_prefix(
     assert "c.id = m.conversation_id" in seen[0]
 
 
+def test_chat_owners_are_read_from_the_chats_by_their_app_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mine, theirs, gone = (uuid.uuid4() for _ in range(3))
+    asked: list[tuple[Any, ...]] = []
+
+    def read(sql: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+        asked.append(params)
+        # From the chats, not their answers: one without an answer naming a
+        # database is still a chat.
+        assert "FROM frontend.conversations" in sql and "messages" not in sql
+        return [
+            {"id": str(mine), "user_id": "u1"},
+            {"id": str(theirs), "user_id": "u2"},
+        ]
+
+    monkeypatch.setattr(app, "_read", read)
+
+    ids = [f"{APP_PREFIX}{mine}", f"{APP_PREFIX}{theirs}", f"{APP_PREFIX}{gone}"]
+    assert app.chat_owners([*ids, "launch_plan", f"{APP_PREFIX}nope"]) == {
+        ids[0]: "u1",
+        ids[1]: "u2",
+    }
+    assert asked == [([str(mine), str(theirs), str(gone)],)]
+
+
+def test_chat_owners_of_no_app_chat_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app, "_read", lambda *_a: pytest.fail("read"))
+
+    assert app.chat_owners(["launch_plan"]) == {}
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_any_app_chat_asks_whether_a_chat_exists(
+    monkeypatch: pytest.MonkeyPatch, found: bool
+) -> None:
+    monkeypatch.setattr(app, "_read", lambda *_a: [{"exists": found}])
+
+    assert app.any_app_chat() is found
+
+
 def test_an_answer_under_another_spelling_of_the_database_is_its_turn() -> None:
     turns = turns_from_app_messages(
         [_user("how many orders?"), _answer("42", "Sales")], database_name="sales"
