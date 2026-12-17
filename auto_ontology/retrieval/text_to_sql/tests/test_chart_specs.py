@@ -244,6 +244,25 @@ def test_horizontal_bars_with_the_value_named_x_still_chart(plot_type: str) -> N
     ]
 
 
+@pytest.mark.parametrize("plot_type", ["hbar", "delta"])
+def test_horizontal_bars_keep_their_axes_when_an_undrawn_row_holds_text(
+    plot_type: str,
+) -> None:
+    """A row with a null is never drawn, so text in it must not flip the axes."""
+    df = pd.DataFrame({"customer_id": [101, 102, None], "revenue": [10, 20, "unknown"]})
+    spec = build_chart_spec(
+        df, _plot(plot_type=plot_type, x="customer_id", y="revenue")
+    )
+
+    assert spec is not None
+    assert spec["x"]["key"] == "customer_id"
+    assert spec["series"][0]["key"] == "revenue"
+    assert spec["data"] == [
+        {"customer_id": 101, "revenue": 10},
+        {"customer_id": 102, "revenue": 20},
+    ]
+
+
 def test_time_series_truncation_keeps_a_contiguous_recent_window() -> None:
     """Reordering or holing a time axis would draw a line that never happened."""
     days = [f"2026-01-{i + 1:02d}" for i in range(70)]
