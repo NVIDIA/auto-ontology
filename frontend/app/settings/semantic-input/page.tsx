@@ -12,7 +12,7 @@ import { TextVariant } from '@/enums/text';
 import { useCallback, useEffect, useState } from 'react';
 import { Icon, IconName } from '@/common/icons';
 import { SkeletonBlock, SkeletonTable } from '@/common/Skeleton';
-import { ProductSpinner } from '@/common/Spinner';
+import { ProductSpinner, Spinner } from '@/common/Spinner';
 import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import type { TableColumn } from '@/types/table';
 import { Button } from '@/common/Button';
@@ -354,24 +354,70 @@ const CustomPromptsSection = ({
 				title={title}
 				hint={subtitle}
 				action={
-					<Button
-						theme={ButtonTheme.Primary}
-						size={Size.REGULAR}
-						type="button"
-						onClick={handleButtonClick}
-						iconPosition="left"
-					>
-						<Icon name={IconName.Pencil} className="h-6 w-6" />
-						{hasPrompts ? 'Edit' : 'Add'}
-					</Button>
+					editing ? (
+						<div className="flex items-center gap-2">
+							<Button
+								theme={ButtonTheme.DangerOutline}
+								type="button"
+								disabled={saving}
+								onClick={handleCancel}
+							>
+								Discard
+							</Button>
+							<Button
+								theme={ButtonTheme.Primary}
+								type="button"
+								iconPosition="left"
+								disabled={saving || (!hasPrompts && draft.trim() === '')}
+								onClick={() => {
+									void handleSave();
+								}}
+							>
+								{saving ? (
+									<Spinner aria-label="Saving" className="h-6 w-6" />
+								) : (
+									<Icon name={IconName.Save} className="h-6 w-6" aria-hidden />
+								)}
+								{saving ? 'Saving…' : 'Save'}
+							</Button>
+						</div>
+					) : (
+						<Button
+							theme={ButtonTheme.Primary}
+							size={Size.REGULAR}
+							type="button"
+							onClick={handleButtonClick}
+							iconPosition="left"
+						>
+							<Icon name={IconName.Pencil} className="h-6 w-6" />
+							{hasPrompts ? 'Edit' : 'Add'}
+						</Button>
+					)
 				}
 			>
-				{hasPrompts ? (
+				{editing ? (
+					<div className="space-y-2">
+						{/* The same dashed text-edit surface the description uses. */}
+						<div className="settings-edit-field">
+							<Textarea
+								value={draft}
+								onChange={(e) => setDraft(e.target.value)}
+								placeholder="Enter Your Custom Prompt Prefix…"
+								rows={Math.max(4, draft.split('\n').length)}
+								readOnly={saving}
+								aria-label="Prompt"
+								autoFocus
+							/>
+						</div>
+						{saveError ? (
+							<p role="alert" className="text-sm text-error-text">
+								{saveError}
+							</p>
+						) : null}
+					</div>
+				) : hasPrompts ? (
 					<div className="space-y-3">
 						<div className="rounded-lg border border-[var(--color-menu-divider)] bg-surface-default p-4">
-							<span className="mb-1 block text-sm font-semibold text-body">
-								Prompt
-							</span>
 							<p className="whitespace-pre-wrap wrap-anywhere text-sm text-body">
 								{prompts[0].content}
 							</p>
@@ -398,30 +444,6 @@ const CustomPromptsSection = ({
 					/>
 				)}
 			</SettingsSection>
-
-			<ModalCreateNewItem
-				open={editing}
-				onClose={handleCancel}
-				icon={IconName.Pencil}
-				title={hasPrompts ? 'Edit Custom Prompt' : 'Add Custom Prompt'}
-				submitLabel={hasPrompts ? 'Save' : 'Add'}
-				submitting={saving}
-				error={saveError ?? undefined}
-				onSubmit={handleSave}
-				canSubmit={!saving && (hasPrompts || draft.trim() !== '')}
-			>
-				<div>
-					<label className="mb-1 block text-sm font-semibold text-body">Prompt</label>
-					<Textarea
-						value={draft}
-						onChange={(e) => setDraft(e.target.value)}
-						placeholder="Enter Your Custom Prompt Prefix…"
-						rows={5}
-						readOnly={saving}
-						autoFocus
-					/>
-				</div>
-			</ModalCreateNewItem>
 		</>
 	);
 };
