@@ -43,6 +43,9 @@ class InteractiveSessionState:
     incomplete_formula_terms: list = field(
         default_factory=list
     )  # [(term, what_is_missing)]
+    delegated_formula_terms: list = field(
+        default_factory=list
+    )  # [(term, what_is_missing)] the user explicitly delegated — closed, NOT confirmed
     external_kb_children_map: dict[str, list[str]] = field(
         default_factory=dict
     )  # parent entry name → [full child texts]

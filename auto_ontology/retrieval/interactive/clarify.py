@@ -70,6 +70,7 @@ RULES:
 3. One topic per question. You may add one short part about the same topic, such as how missing values or repeats are handled.
 4. Ask the most SQL-changing item first. Don't repeat a question the user couldn't answer; you may rephrase it once.
 5. Output PROCEED only when you can write correct SQL and every item in the missing-specification list above is settled by the schema, external knowledge, semantic layer or prior answers.
+6. For a missing formula or condition in that list, ask one neutral question about the part that is actually missing — the operation, a constant, or which named standard or definition governs it. You may propose a candidate formula or constant for the user to confirm, but must not assume it or treat it as settled until the user accepts it. Do not re-ask a choice the user has explicitly delegated to you.
 
 Output PROCEED or ASK: <question>:"""
 
