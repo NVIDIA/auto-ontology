@@ -3,12 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import sqlite3
+from contextlib import closing
 from typing import Any
 
 import pandas as pd
 import pytest
 from pytest import MonkeyPatch
 
+from auto_ontology.catalog.normalize import normalize_columns, normalize_tables
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.mysql import MySQLDatabase, _parse_connection_string
 from auto_ontology.connectors.registry import create_connector
@@ -122,6 +125,49 @@ def test_execute_preserves_duplicate_column_values(
     assert result.values.tolist() == [[1, 100, "Ada", "first order"]]
 
 
+def test_mysql_comments_reach_catalog_descriptions(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(MySQLDatabase, "ping", lambda self: None)
+    database = MySQLDatabase(_connection_string())
+
+    # Run the connector's metadata queries against representative rows. Both
+    # SELECTs use portable SQL except for DATABASE(), which identifies the source.
+    with closing(sqlite3.connect(":memory:")) as metadata:
+        metadata.create_function("DATABASE", 0, lambda: "beaver")
+        metadata.executescript(
+            """
+            ATTACH DATABASE ':memory:' AS information_schema;
+            CREATE TABLE information_schema.tables (
+                table_schema, table_name, table_type, table_comment
+            );
+            INSERT INTO information_schema.tables VALUES
+                ('beaver', 'orders', 'BASE TABLE', 'Commandes réglées'),
+                ('beaver', 'plain', 'BASE TABLE', ''),
+                ('beaver', 'orders_view', 'VIEW', 'VIEW'),
+                ('other', 'orders', 'BASE TABLE', 'Wrong database');
+            CREATE TABLE information_schema.columns (
+                table_schema, table_name, column_name, data_type, is_nullable,
+                ordinal_position, column_comment
+            );
+            INSERT INTO information_schema.columns VALUES
+                ('beaver', 'orders', 'id', 'int', 'NO', 1, ''),
+                ('beaver', 'orders', 'total', 'decimal', 'YES', 2, 'Net d''impôt'),
+                ('other', 'orders', 'total', 'decimal', 'YES', 1, 'Wrong database');
+            """
+        )
+        monkeypatch.setattr(database, "execute", lambda sql: pd.read_sql(sql, metadata))
+        tables = normalize_tables(database.get_tables()).set_index("table_name")
+        columns = normalize_columns(database.get_columns()).set_index("column_name")
+
+    assert list(tables.index) == ["orders", "orders_view", "plain"]
+    assert tables.loc["orders", "description"] == "Commandes réglées"
+    assert tables.loc["orders_view", "table_type"] == "view"
+    assert pd.isna(tables.loc["orders_view", "description"])
+    assert pd.isna(tables.loc["plain", "description"])
+    assert list(columns.index) == ["id", "total"]
+    assert pd.isna(columns.loc["id", "description"])
+    assert columns.loc["total", "description"] == "Net d'impôt"
+
+
 def _live_connection() -> dict[str, Any]:
     # Opt in explicitly so pytest never dials a real server just because MYSQL_*
     # happens to be exported in the shell.
@@ -180,7 +226,12 @@ def test_live_mysql_connector_end_to_end() -> None:
 
         tables = database.get_tables()
         assert not tables.empty
-        assert set(tables.columns) == {"table_schema", "table_name", "table_type"}
+        assert set(tables.columns) == {
+            "table_schema",
+            "table_name",
+            "table_type",
+            "description",
+        }
         # MySQL has no schema namespace, so the catalog reports every table's
         # TABLE_SCHEMA as the connected database. This is what makes
         # ``qualify_table`` collapse the duplicate rather than emit db.db.table.
@@ -189,6 +240,7 @@ def test_live_mysql_connector_end_to_end() -> None:
 
         columns = database.get_columns()
         assert not columns.empty
+        assert "description" in columns.columns
         assert set(columns["table_name"]) <= set(tables["table_name"])
 
         # A database-qualified reference must run; a schema-qualified one built
