@@ -139,9 +139,25 @@ def _check_operation(method: str | None, path: str) -> str | None:
     return None
 
 
-def check_file(path: Path) -> list[Finding]:
+#: The claim kinds a rule can evaluate, for :func:`claim_counts`.
+CLAIM_KINDS = (
+    "operation",
+    "permission",
+    "mcp-tool",
+    "env-var",
+    "path",
+    "link",
+    "table-row",
+)
+
+
+def check_file(path: Path, counts: dict[str, int] | None = None) -> list[Finding]:
     rel = str(path.relative_to(REPO))
     findings: list[Finding] = []
+
+    def counted(kind: str, amount: int = 1) -> None:
+        if counts is not None:
+            counts[kind] = counts.get(kind, 0) + amount
 
     def add(line: int, kind: str, claim: str, problem: str) -> None:
         findings.append(Finding(rel, line, kind, claim, problem))
@@ -154,15 +170,18 @@ def check_file(path: Path) -> list[Finding]:
             claimed_ops.add(api_path)
             if "..." in api_path:
                 continue
+            counted("operation")
             if problem := _check_operation(method, api_path):
                 add(number, "operation", f"{method} {api_path}", problem)
         for api_path in _BARE_PATH.findall(line):
             if api_path in claimed_ops or "..." in api_path:
                 continue
+            counted("operation")
             if problem := _check_operation(None, api_path):
                 add(number, "operation", api_path, problem)
 
         if row := _TABLE_ROW.match(line.strip()):
+            counted("table-row")
             method, api_path, perm_cell = row.groups()
             api_path = api_path.strip()
             abbreviated = "..." in api_path
@@ -171,6 +190,7 @@ def check_file(path: Path) -> list[Finding]:
             ops = {} if abbreviated else _openapi().get(_template(api_path), {})
             documented = ops.get(method)
             claimed = set(re.findall(r"[a-z][A-Za-z]+:[a-z][A-Za-z]+", perm_cell))
+            counted("permission", len(claimed))
             for perm in sorted(claimed - _all_permissions()):
                 add(number, "permission", perm, "no operation requires it")
             if documented is not None and claimed and not documented <= claimed:
@@ -182,14 +202,17 @@ def check_file(path: Path) -> list[Finding]:
                 )
 
         for perm in _PERMISSION.findall(line):
+            counted("permission")
             if perm not in _all_permissions():
                 add(number, "permission", perm, "no operation requires it")
 
         for tool in _TOOL_LIKE.findall(line):
+            counted("mcp-tool")
             if tool not in _mcp_tools() and not _tracked_mentions(tool):
                 add(number, "mcp-tool", tool, "not an MCP tool or a name in the code")
 
         for var in _ENV_VAR.findall(line):
+            counted("env-var")
             if not _tracked_mentions(var):
                 add(number, "env-var", var, "not read or documented outside skills/")
 
@@ -201,6 +224,7 @@ def check_file(path: Path) -> list[Finding]:
             candidate = match.group(1).rstrip("/.")
             if "*" in candidate or "{" in candidate or "<" in candidate:
                 continue
+            counted("path")
             exists = (REPO / candidate).exists() or (path.parent / candidate).exists()
             if not exists and "/" not in candidate:
                 exists = any(REPO.rglob(candidate))
@@ -209,6 +233,8 @@ def check_file(path: Path) -> list[Finding]:
 
         for link in _LINK.findall(line):
             target = link.split("#", 1)[0]
+            if target:
+                counted("link")
             if target and not (path.parent / target).resolve().exists():
                 add(number, "link", link, "target does not exist")
 
@@ -218,6 +244,20 @@ def check_file(path: Path) -> list[Finding]:
 
 def check_all() -> list[Finding]:
     return [finding for path in _skill_files() for finding in check_file(path)]
+
+
+def claim_counts() -> dict[str, int]:
+    """How many claims each rule evaluated, plus the skill files scanned.
+
+    The floor under :func:`check_all`: no findings also describes a checker
+    that scanned nothing -- ``skills/`` moved, or a pattern stopped matching
+    what the skills write -- so a caller asserts every count is above zero.
+    """
+    counts = dict.fromkeys(CLAIM_KINDS, 0)
+    files = _skill_files()
+    for path in files:
+        check_file(path, counts)
+    return {"skill_files": len(files), **counts}
 
 
 def main() -> int:
