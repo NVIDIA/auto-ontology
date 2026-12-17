@@ -6,9 +6,10 @@ import { withPermission } from '@/auth/with-auth';
 import { proxyToBackend } from '@/auth/proxy-backend';
 import { withTagAuthors } from '@/lib/tagAuthors';
 
-// One uploaded conversation and its status (admin only).
-export const GET = withPermission({ conversationUpload: ['read'] })(async (req) =>
-	withTagAuthors(await proxyToBackend(req)),
+// One uploaded conversation and its status (admin only). The identity goes
+// down because an app chat's memory is visible only to its owner.
+export const GET = withPermission({ conversationUpload: ['read'] })(async (req, { user }) =>
+	withTagAuthors(await proxyToBackend(req, { userId: user.id })),
 );
 
 // conversationUploadsApi.delete — remove the conversation's turns, graph and
