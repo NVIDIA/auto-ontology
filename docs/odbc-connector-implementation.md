@@ -221,9 +221,10 @@ qualifiers), add one connection per catalog.
 - `_switch_catalog` sets `SQL_ATTR_CURRENT_CATALOG` (attribute 109) when `catalog=` differs
   from the driver's default. Virtuoso's `SQLForeignKeys` resolves relative to the
   session's current catalog and returns nothing for another one, even when asked for it by
-  name; the attribute also makes bare names resolve there. A driver that refuses the
-  attribute is left alone: names are still catalog-qualified, and only such lookups are
-  affected.
+  name; the attribute also makes bare names resolve there. If the driver refuses it for a
+  `catalog=` given in the URL, `_setup` refuses the connection; a catalog the connector
+  chose itself (the only one listed, as SQLite's `main`) names the bound database and is
+  kept.
 - `get_schemas` lists the covered catalog's schemas for the picker and the connection test,
   and validates the catalog: a mistyped `catalog=` fails there, naming the real ones,
   instead of ingesting nothing.

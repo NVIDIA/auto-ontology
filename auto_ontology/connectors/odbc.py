@@ -534,6 +534,11 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
             reserved[lowered] = value
         else:
             validate_attribute_name(name)
+            # Drivers differ on which of two values they take (Microsoft's
+            # use the first): a repeated Server= is ambiguous, and an edit that
+            # reorders the two could retarget a connection unnoticed.
+            if any(seen.lower() == lowered for seen, _ in attributes):
+                raise ValueError(f"ODBC attribute {name!r} is given more than once")
             attributes.append((name, value))
 
     dsn = reserved.get("dsn", "").strip()

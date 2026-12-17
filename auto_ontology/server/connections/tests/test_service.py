@@ -912,3 +912,13 @@ def test_an_odbc_connection_that_cannot_connect_is_not_saved() -> None:
             service.create_connection(connection=_odbc_connection(catalog="Other"))
     insert_connection.assert_not_called()
     trigger_ingest.assert_not_called()
+
+
+def test_an_odbc_edit_cannot_repeat_an_attribute() -> None:
+    stored = _odbc_connection(attributes="Host=db.example.com\nPort=5000")
+    incoming = _odbc_connection(
+        password="typed",
+        attributes="Host=other.example.com\nHost=db.example.com\nPort=5000",
+    )
+    with pytest.raises(ValueError, match="more than once"):
+        _update_odbc(stored, incoming)

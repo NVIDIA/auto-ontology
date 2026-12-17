@@ -830,6 +830,15 @@ def test_a_repeated_reserved_parameter_is_refused_not_first_wins() -> None:
         _parse_connection_string("odbc://u@/?dsn=d&DSN=e")
 
 
+def test_a_repeated_driver_attribute_is_refused() -> None:
+    # Drivers differ on which value wins, so reordering the two would retarget
+    # the connection while its attributes compare equal.
+    with pytest.raises(ValueError, match="'server' is given more than once"):
+        _parse_connection_string(
+            "odbc://u@/?driver=d&Server=trusted.example&server=attacker.example"
+        )
+
+
 @pytest.mark.parametrize(
     "name",
     ["X=1;DSN=other", "X;PWD=s", "A{B}", " Server", "Server ", "", "1Port", "SAVEFILE"],

@@ -277,7 +277,8 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 | `decimal_mode` | How DECIMAL and NUMERIC values are read: `text` (default), `binary` or `locale`. See "Decimals are read as text". |
 | anything else | Passed to the driver verbatim as an ODBC attribute (`Server`, `Port`, `Database`, ...). With a DSN or File DSN, only attributes the deployment allows; see "Approving drivers and File DSNs". |
 
-Each parameter above may appear only once. In the connection form, the
+Each parameter above may appear only once, and so may each driver attribute (ignoring
+case): drivers differ on which of two values they take. In the connection form, the
 "Attributes" field cannot set `dsn`, `filedsn`, `driver`, `catalog`, `dialect` or
 `metadata_database`: those have their own fields, and a second value would change
 what the connection is routed by. It can set `login_timeout`, `readonly`,
