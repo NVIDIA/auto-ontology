@@ -4,10 +4,12 @@
 
 'use client';
 
+import { TextInput } from '@/common/Input';
 import { useState } from 'react';
 import { sqlQueryTimeoutApi } from '@/api/settings';
 import { Button } from '@/common/Button';
 import { ButtonTheme, Size } from '@/enums/button';
+import { Icon, IconName } from '@/common/icons';
 import {
 	DEFAULT_SQL_QUERY_TIMEOUT_SECONDS,
 	MAX_SQL_QUERY_TIMEOUT_SECONDS,
@@ -19,9 +21,12 @@ import {
 export const SqlQueryTimeoutCard = ({
 	initialSeconds,
 	onError,
+	onSaved,
 }: {
 	initialSeconds: number;
 	onError: (message: string) => void;
+	/** Called after the server accepted the new value, with the value it holds. */
+	onSaved: (seconds: number) => void;
 }) => {
 	// `seconds` is what the server holds; `draft` is the raw input text.
 	const [seconds, setSeconds] = useState(initialSeconds);
@@ -45,21 +50,19 @@ export const SqlQueryTimeoutCard = ({
 		}
 		setSeconds(res.seconds);
 		setDraft(String(res.seconds));
+		onSaved(res.seconds);
 	};
 
 	return (
 		<form
-			className="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700"
+			className="flex items-center justify-between gap-3 rounded-lg border border-divider bg-surface-default   px-4 py-3"
 			onSubmit={(e) => {
 				e.preventDefault();
 				void handleSave();
 			}}
 		>
-			<div className="flex min-w-0 flex-col pr-4">
-				<label
-					htmlFor="sql-query-timeout"
-					className="text-sm font-medium text-heading dark:text-zinc-100"
-				>
+			<div className="flex min-w-0 flex-col">
+				<label htmlFor="sql-query-timeout" className="text-sm font-semibold text-heading">
 					SQL Query Timeout
 				</label>
 				<span className="text-xs text-secondary">
@@ -68,8 +71,8 @@ export const SqlQueryTimeoutCard = ({
 					{DEFAULT_SQL_QUERY_TIMEOUT_SECONDS})
 				</span>
 			</div>
-			<div className="flex shrink-0 items-center gap-2">
-				<input
+			<div className="flex shrink-0 items-center gap-3">
+				<TextInput
 					id="sql-query-timeout"
 					type="number"
 					inputMode="numeric"
@@ -78,16 +81,18 @@ export const SqlQueryTimeoutCard = ({
 					step={1}
 					value={draft}
 					disabled={saving}
-					aria-invalid={!draftValid}
+					error={!draftValid}
+					className="w-24"
 					onChange={(e) => setDraft(e.target.value)}
-					className="h-9 w-24 rounded-md border border-zinc-300 bg-white px-3 text-sm text-body outline-none transition-colors focus:border-[#76b900] focus:ring-2 focus:ring-[#76b900]/30 disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-disabled aria-[invalid=true]:border-red-500 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-300 dark:disabled:bg-zinc-800/50 dark:disabled:text-zinc-400"
 				/>
 				<Button
 					theme={ButtonTheme.Primary}
 					size={Size.REGULAR}
 					type="submit"
 					disabled={saving || !dirty}
+					iconPosition={saving ? undefined : 'left'}
 				>
+					{saving ? null : <Icon name={IconName.Save} className="h-6 w-6" aria-hidden />}
 					{saving ? 'Saving…' : 'Save'}
 				</Button>
 			</div>

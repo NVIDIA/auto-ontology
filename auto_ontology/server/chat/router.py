@@ -413,9 +413,11 @@ def _pump(slot: _Slot) -> None:
             # Fall back to the last one streamed so the failed query is still
             # in history, matching what the user watched live.
             sql_code = answer.get("sql_code") or slot.last_sql
+            target_db = event.get("target_db") or None
         elif event_type == "error":
             response = str(event.get("message") or "")
             sql_code = slot.last_sql
+            target_db = None
         else:
             return
         if not response and not sql_code:
@@ -429,6 +431,7 @@ def _pump(slot: _Slot) -> None:
                     analytics_id=slot.analytics_id,
                     response=response,
                     sql_code=sql_code,
+                    target_db=target_db,
                 )
             else:
                 persist_analytics_result(
@@ -436,6 +439,7 @@ def _pump(slot: _Slot) -> None:
                     user_id=slot.user_id,
                     response=response,
                     sql_code=sql_code,
+                    target_db=target_db,
                 )
             persisted = True
         except Exception:  # noqa: BLE001 — persistence must not break SSE
@@ -668,6 +672,7 @@ async def chat_completions(
         subject_token=subject_token,
         conversation_history=conversation_history,
         evidence=request.evidence,
+        user_id=user_id,
     )
     threading.Thread(target=_pump, args=(slot,), daemon=True).start()
     asyncio.create_task(_watch_disconnect(http_request, slot))

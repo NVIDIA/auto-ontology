@@ -103,8 +103,6 @@ class SemanticEmbedder:
 
 def build_semantic_embedder(
     database_name: str,
-    *,
-    reset: bool,
 ) -> SemanticEmbedder | None:
     """Construct an embedder bound to the semantic VDB, or None when disabled."""
     api_key = resolve("EMBED", "API_KEY")
@@ -120,7 +118,7 @@ def build_semantic_embedder(
         model_name=resolve("EMBED", "MODEL"),
         api_key=api_key,
     )
-    vdb = get_semantic_vdb(database_name=database_name, reset=reset)
+    vdb = get_semantic_vdb()
     return SemanticEmbedder(
         database_name=database_name,
         embed_params=embed_params,

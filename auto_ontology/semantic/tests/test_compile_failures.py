@@ -18,6 +18,9 @@ from unittest.mock import MagicMock
 import pytest
 
 import auto_ontology.semantic.compile as compile_mod
+from auto_ontology.dal.attributes import SemanticFkEvidence
+from auto_ontology.semantic import pipeline, semantic_fk, unmatched_fks
+from auto_ontology.semantic.models import ProcessTableResult
 from auto_ontology.semantic.pipeline import TableCompilationError
 
 _STAGES = (
@@ -71,6 +74,80 @@ def test_later_stages_still_run_then_the_failure_is_raised(
         assert mock.call_count == 1, f"{name} was skipped"
     assert "finished successfully" not in caplog.text
     assert "finished with 1 failed table(s)" in caplog.text
+
+
+def test_fk_stages_skip_tables_that_failed_compilation(
+    monkeypatch: pytest.MonkeyPatch, stages: dict[str, MagicMock]
+) -> None:
+    tables = [
+        {"id": "failed", "name": "orders", "schema_name": "sales"},
+        {"id": "healthy", "name": "orders", "schema_name": "archive"},
+    ]
+
+    def compile_table(
+        table: dict[str, str], _context: dict, **_kwargs: Any
+    ) -> ProcessTableResult:
+        if table["id"] == "failed":
+            raise RuntimeError("column write failed")
+        return ProcessTableResult()
+
+    candidates = [
+        {
+            "id": "healthy",
+            "table_id": "healthy",
+            "fk_target_col_id": "target",
+            "name": "key",
+        }
+    ]
+    resolve_candidates = MagicMock(return_value=candidates)
+    attach_candidates = MagicMock(return_value=candidates)
+    attached: list[str] = []
+
+    def attach_table(table_id: str, *_args: Any, **_kwargs: Any) -> int:
+        attached.append(table_id)
+        return 1
+
+    monkeypatch.setattr(compile_mod, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(pipeline, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(pipeline, "is_cancelled", lambda: False)
+    monkeypatch.setattr(pipeline, "load_domain_summary", lambda _db: None)
+    monkeypatch.setattr(pipeline, "fetch_all_tables_without_term", lambda _db: tables)
+    monkeypatch.setattr(
+        pipeline, "fetch_table_context", lambda _id: {"columns": [{"name": "key"}]}
+    )
+    monkeypatch.setattr(pipeline, "process_table", compile_table)
+    monkeypatch.setattr(
+        compile_mod, "resolve_semantic_fks", semantic_fk.resolve_semantic_fks
+    )
+    monkeypatch.setattr(semantic_fk, "find_unlinked_fk_columns", resolve_candidates)
+    monkeypatch.setattr(semantic_fk, "pii_tagged_column_ids", lambda _ids: set())
+    monkeypatch.setattr(semantic_fk, "not_useful_column_ids", lambda _ids: set())
+    monkeypatch.setattr(
+        semantic_fk, "find_column_attribute_by_column_id", lambda _id: "attr"
+    )
+    monkeypatch.setattr(semantic_fk, "select_semantic_fk_join_defaults", lambda _db: 0)
+    write_edge = MagicMock(return_value=True)
+    monkeypatch.setattr(semantic_fk, "merge_semantic_fk", write_edge)
+    monkeypatch.setattr(
+        compile_mod,
+        "attach_unmatched_fk_columns",
+        unmatched_fks.attach_unmatched_fk_columns,
+    )
+    monkeypatch.setattr(unmatched_fks, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(unmatched_fks, "is_cancelled", lambda: False)
+    monkeypatch.setattr(unmatched_fks, "find_unlinked_fk_columns", attach_candidates)
+    monkeypatch.setattr(unmatched_fks, "_attach_table", attach_table)
+
+    with pytest.raises(TableCompilationError, match=r"sales\.orders"):
+        compile_mod.run_semantic_compilation("wwi")
+
+    excluded = frozenset({"failed"})
+    resolve_candidates.assert_called_once_with("wwi", excluded_table_ids=excluded)
+    attach_candidates.assert_called_once_with("wwi", excluded_table_ids=excluded)
+    write_edge.assert_called_once_with(
+        "healthy", "attr", SemanticFkEvidence(method="declared")
+    )
+    assert attached == ["healthy"]
 
 
 def test_later_stage_failure_preserves_the_table_failure(

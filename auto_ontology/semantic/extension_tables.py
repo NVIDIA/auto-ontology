@@ -327,6 +327,7 @@ def resolve_extension_tables(
                 table["pk_column_id"],
                 table["attribute_ids"],
                 by_id[parent]["key_attribute_id"],
+                rationale=rationales.get(child) or None,
             )
         except ValueError:
             logger.warning(

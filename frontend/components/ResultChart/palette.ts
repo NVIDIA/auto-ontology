@@ -3,13 +3,13 @@
 
 import type { ChartColor } from './types';
 
-/** Named series colors. Green is the NVIDIA brand token; the rest are theme-stable hexes. */
+/** Named series colors. All AO theme tokens: green is the brand color, the rest are Objects and Status colors. */
 export const PALETTE: Record<ChartColor, string> = {
 	green: 'var(--color-brand)',
-	blue: '#4f9ff0',
-	amber: '#e8b500',
-	red: '#e5484d',
-	neutral: 'var(--result-chart-neutral, #8c8c95)',
+	blue: 'var(--color-obj-database)',
+	amber: 'var(--color-warning)',
+	red: 'var(--color-error)',
+	neutral: 'var(--color-secondary)',
 };
 
 /** Default color assignment order when a series omits an explicit color. */

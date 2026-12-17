@@ -22,7 +22,22 @@ export type CrumbIconName =
 	| 'database'
 	| 'schema'
 	| 'table'
-	| 'column';
+	| 'column'
+	| 'tag'
+	| 'zone'
+	| 'groups'
+	| 'rules'
+	| 'semantic-input'
+	| 'connection'
+	| 'users'
+	| 'sso'
+	| 'theme'
+	| 'import-export'
+	| 'user'
+	| 'attributes'
+	| 'code-bracket'
+	| 'term'
+	| 'key';
 
 export type BreadcrumbItem = {
 	label: string;
@@ -60,6 +75,22 @@ const ICON_CLASS: Record<CrumbIconName, string> = {
 	schema: 'size-6 [mask-image:url(/icons/schema.svg)]',
 	table: 'size-6 [mask-image:url(/icons/table.svg)]',
 	column: 'size-6 [mask-image:url(/icons/column.svg)]',
+	tag: 'size-6 [mask-image:url(/icons/tag.svg)]',
+	zone: 'size-6 [mask-image:url(/icons/zone.svg)]',
+	rules: 'size-6 [mask-image:url(/icons/rules.svg)]',
+	'semantic-input': 'size-6 [mask-image:url(/icons/semantic-input.svg)]',
+	connection: 'size-6 [mask-image:url(/icons/connection.svg)]',
+	groups: 'size-6 [mask-image:url(/icons/groups.svg)]',
+	users: 'size-6 [mask-image:url(/icons/users.svg)]',
+	sso: 'size-6 [mask-image:url(/icons/sso.svg)]',
+	theme: 'size-6 [mask-image:url(/icons/theme.svg)]',
+	'import-export': 'size-6 [mask-image:url(/icons/import-export.svg)]',
+	// AO's "User Role, My Profile, Owner" icon, the one the page's own heading wears.
+	user: 'size-6 [mask-image:url(/icons/user-role.svg)]',
+	term: 'size-6 [mask-image:url(/icons/term.svg)]',
+	attributes: 'size-6 [mask-image:url(/icons/attributes.svg)]',
+	'code-bracket': 'size-6 [mask-image:url(/icons/code-bracket.svg)]',
+	key: 'size-6 [mask-image:url(/icons/key.svg)] [mask-size:100%_100%]',
 };
 
 const CrumbIcon = ({ icon }: { icon: CrumbIconName | undefined }) =>
@@ -77,7 +108,7 @@ const CrumbIcon = ({ icon }: { icon: CrumbIconName | undefined }) =>
 const CRUMB_PRIMARY = 'text-body';
 const CRUMB_SECONDARY = 'text-secondary';
 const CRUMB_HOVER =
-	'hover:rounded-lg hover:bg-action-light-hover hover:text-action dark:hover:bg-action-light-hover';
+	'hover:rounded-lg hover:bg-action-light-hover hover:text-action-text dark:hover:bg-action-light-hover';
 
 export const Breadcrumbs = ({ items }: BreadcrumbsProps) => {
 	return (

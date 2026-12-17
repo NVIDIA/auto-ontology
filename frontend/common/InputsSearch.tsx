@@ -16,6 +16,11 @@ export type InputsSearchProps = {
 	/** Key presses in the field, for a caller that acts on Enter. */
 	onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
 	className?: string;
+	/**
+	 * The search row of a dropdown menu: no border, rounding or focus ring, just the
+	 * placeholder and the icon at the far end over a hairline, like any other menu item.
+	 */
+	borderless?: boolean;
 	'aria-label'?: string;
 };
 
@@ -25,8 +30,7 @@ export type InputsSearchProps = {
  * on hover or while typing, and a Close X (light-green tile with a green X on
  * hover) once there is something to clear.
  * Colours are the AO-IL Theme Light / Dark values. The design has no focus
- * state, so keyboard focus is shown with the Grey 300 - Strong token (#d3d4d6,
- * dark #3f3f46) as a border plus a 1px ring.
+ * state, so keyboard focus is shown with the Grey 300 - Strong token as a 1px border.
  */
 export const InputsSearch = ({
 	value,
@@ -36,17 +40,23 @@ export const InputsSearch = ({
 	autoFocus = false,
 	onKeyDown,
 	className = '',
+	borderless = false,
 	'aria-label': ariaLabel,
 }: InputsSearchProps) => (
 	<div
-		className={`group flex h-9 items-center justify-between rounded-lg border border-[#e9eaea] bg-white px-1.5 transition-colors focus-within:border-[#d3d4d6] focus-within:ring-1 focus-within:ring-[#d3d4d6] dark:border-[#2e2e33] dark:bg-[#18181b] dark:focus-within:border-[#3f3f46] dark:focus-within:ring-[#3f3f46] ${className}`}
+		className={`group flex h-9 items-center justify-between bg-surface-default transition-colors ${
+			borderless
+				? 'border-b border-[var(--color-menu-divider)] pr-2 pl-4 focus-within:border-divider-strong'
+				: 'rounded-lg px-1.5 border border-divider focus-within:border-divider-strong'
+		} ${className}`}
 	>
-		<div className="flex min-w-0 flex-1 items-center gap-1">
-			<Icon
-				name={IconName.Search}
-				className="h-6 w-6 shrink-0 text-[#2b3036] dark:text-[#f0f0f3]"
-				aria-hidden
-			/>
+		<div
+			className={`flex min-w-0 flex-1 items-center gap-1 ${borderless ? 'flex-row-reverse' : ''}`}
+		>
+			{/* A dropdown's search row shows the clear button instead once there is text. */}
+			{!(borderless && value !== '') && (
+				<Icon name={IconName.Search} className="h-6 w-6 shrink-0 text-body" aria-hidden />
+			)}
 			<input
 				type="text"
 				value={value}
@@ -56,10 +66,8 @@ export const InputsSearch = ({
 				onKeyDown={onKeyDown}
 				placeholder={placeholder}
 				aria-label={ariaLabel ?? placeholder}
-				className={`min-w-0 flex-1 bg-transparent text-sm text-[#2b3036] outline-none placeholder:text-[#5a5e64] disabled:text-[#8d9096] disabled:placeholder:text-[#8d9096] dark:text-[#f0f0f3] dark:placeholder:text-[#b8b8c1] dark:disabled:text-[#8a8a94] dark:disabled:placeholder:text-[#8a8a94] ${
-					disabled
-						? ''
-						: 'group-hover:placeholder:text-[#2b3036] dark:group-hover:placeholder:text-[#f0f0f3]'
+				className={`min-w-0 flex-1 bg-transparent text-sm text-body outline-none placeholder:text-secondary disabled:text-disabled disabled:placeholder:text-disabled ${
+					disabled ? '' : 'group-hover:placeholder:text-body'
 				}`}
 			/>
 		</div>
@@ -68,7 +76,7 @@ export const InputsSearch = ({
 				type="button"
 				onClick={() => onChange('')}
 				aria-label="Clear search"
-				className="h-6 w-6 shrink-0 rounded text-[#2b3036] transition-colors hover:bg-[#f1f8e5] hover:text-[#76b900] focus-visible:bg-[#f1f8e5] focus-visible:text-[#76b900] focus-visible:outline-none dark:text-[#f0f0f3] dark:hover:bg-[#8ad21a]/12 dark:hover:text-[#8ad21a] dark:focus-visible:bg-[#8ad21a]/12 dark:focus-visible:text-[#8ad21a]"
+				className="h-6 w-6 shrink-0 rounded text-body transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-none"
 			>
 				<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 			</button>

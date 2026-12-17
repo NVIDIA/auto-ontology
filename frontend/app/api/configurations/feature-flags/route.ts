@@ -10,7 +10,7 @@ import { isFeatureFlagKey } from '@/lib/featureFlags';
 import { triggerSemanticCompilation } from '@/lib/server/semanticCompilation';
 import { featureFlagBody } from './openapi';
 
-// Every registered flag and its current value, for Settings > Management.
+// Every registered flag and its current value, for Settings > Configuration.
 export const GET = withPermission({ featureFlag: ['read'] })(async () => {
 	const flags = await getAllFlags();
 	return NextResponse.json({

@@ -72,7 +72,7 @@ def parse_query_slim(
         bare_name = table_key.split(".")[-1]
 
         schema = schemas.get(match.schema_name) if match.schema_name else None
-        if schema is None:
+        if schema is None and "." not in table_key:
             for s in schemas.values():
                 if s.table_exists(bare_name):
                     schema = s
@@ -80,6 +80,7 @@ def parse_query_slim(
 
         if schema is None:
             logger.debug("Table %r not found in any schema – skipping.", bare_name)
+            query_obj.unresolved_tables.append(table_key)
             continue
 
         resolved_schemas[table_key] = schema
@@ -88,6 +89,7 @@ def parse_query_slim(
             table_node = schema.get_table_node(bare_name)
         except Exception:
             logger.debug("Failed to get table node for %r – skipping.", bare_name)
+            query_obj.unresolved_tables.append(table_key)
             continue
 
         query_obj.add_table_to_query(table_node, bare_name)

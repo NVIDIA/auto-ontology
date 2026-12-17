@@ -4,6 +4,7 @@
 
 'use client';
 
+import { HighlightedSql } from '@/common/HighlightedSql';
 import { CopyButton } from '@/common/Button';
 
 export type SqlBlockProps = {
@@ -12,16 +13,19 @@ export type SqlBlockProps = {
 	className?: string;
 };
 
+// No header bar: the code speaks for itself, so the label is only its accessible name and
+// the copy button floats at the corner.
 export const SqlBlock = ({ sql, label = 'SQL', className }: SqlBlockProps) => (
 	<div
-		className={`group relative overflow-hidden rounded-lg bg-zinc-900 dark:bg-zinc-950 ${className ?? ''}`}
+		role="group"
+		aria-label={label}
+		className={`group relative overflow-hidden rounded-lg bg-surface-code ${className ?? ''}`}
 	>
-		<div className="flex items-center justify-between border-b border-zinc-700 px-3 py-1.5">
-			<span className="text-xs font-semibold text-disabled">{label}</span>
-			<CopyButton text={sql} />
-		</div>
-		<pre className="p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action">
-			<code>{sql}</code>
+		<CopyButton className="absolute top-1.5 right-2 text-disabled!" text={sql} />
+		<pre className="p-3 pr-10 text-sm whitespace-pre-wrap wrap-anywhere text-action-text">
+			<code>
+				<HighlightedSql code={sql} />
+			</code>
 		</pre>
 	</div>
 );
@@ -44,11 +48,8 @@ export const SqlEditor = ({
 	className,
 }: SqlEditorProps) => (
 	<div
-		className={`overflow-hidden rounded-lg bg-zinc-900 transition-colors focus-within:ring-2 focus-within:ring-action/30 dark:bg-zinc-950 ${className ?? ''}`}
+		className={`overflow-hidden rounded-lg bg-surface-code transition-colors focus-within:ring-2 focus-within:ring-action/30 ${className ?? ''}`}
 	>
-		<div className="flex items-center justify-between border-b border-zinc-700 px-3 py-1.5">
-			<span className="text-xs font-semibold text-disabled">{label}</span>
-		</div>
 		<textarea
 			value={value}
 			onChange={(e) => onChange(e.target.value)}
@@ -56,7 +57,7 @@ export const SqlEditor = ({
 			rows={rows}
 			spellCheck={false}
 			aria-label={label}
-			className="block w-full resize-y bg-transparent p-3 font-mono text-xs text-action outline-none placeholder:text-zinc-400"
+			className="block w-full resize-none bg-transparent p-3 text-sm text-action-text outline-none placeholder:text-disabled"
 		/>
 	</div>
 );

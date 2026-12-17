@@ -8,6 +8,8 @@ import { useState } from 'react';
 import { Icon, IconName } from '@/common/icons';
 import { initials } from '@/common/OwnerLabel';
 import { Popover } from '@/common/Popover';
+import { UserAvatar } from '@/common/UserAvatar';
+import { groupAvatarStyle } from '@/lib/owners';
 import { PopoverAlign } from '@/enums/popover';
 import type { OwnerKind } from '@/types/owners';
 
@@ -16,6 +18,8 @@ export type OwnerOption = {
 	name: string;
 	kind: OwnerKind;
 	color: string | null;
+	/** A user's photo, when they set one on My Profile. */
+	image?: string | null;
 };
 
 const UNASSIGNED_LABEL = 'Unassigned';
@@ -27,16 +31,32 @@ const ITEM_BASE =
 const Avatar = ({ owner }: { owner: OwnerOption | null }) => {
 	if (owner == null) {
 		return (
-			<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-illustration-green text-action">
-				<Icon name={IconName.User} className="h-3.5 w-3.5" />
+			<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action-selected text-action-text">
+				<Icon name={IconName.User} className="h-6 w-6" />
 			</span>
 		);
 	}
 	if (owner.kind === 'group') {
-		return <Icon name={IconName.Users} className="h-6 w-6 shrink-0" />;
+		// The group's colour as a circle, as OwnerLabel draws it.
+		return (
+			<span
+				className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
+				// The group's colour is user data, so it cannot be a Tailwind class; tint and glyph as on the Groups page.
+				style={groupAvatarStyle(owner.color)}
+			>
+				<Icon name={IconName.Users} className="h-5 w-5" />
+			</span>
+		);
+	}
+	if (owner.image) {
+		return (
+			<UserAvatar size="md" image={owner.image}>
+				{null}
+			</UserAvatar>
+		);
 	}
 	return (
-		<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#76b900] text-[10px] font-semibold text-white">
+		<span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-action text-xs font-semibold text-on-main">
 			{initials(owner.name)}
 		</span>
 	);
@@ -64,8 +84,8 @@ const OwnerItem = ({
 		// "Action/Action Light Hover" fills with the brand-green text.
 		className={`${ITEM_BASE} ${
 			selected
-				? 'bg-action-selected text-action'
-				: 'text-body hover:bg-action-light-hover hover:text-action'
+				? 'bg-action-selected text-action-text'
+				: 'text-body hover:bg-action-light-hover hover:text-action-text'
 		}`}
 	>
 		<span className="flex min-w-0 items-center gap-1">
@@ -106,7 +126,7 @@ const OwnersMenu = ({
 	return (
 		<div data-owners-menu className="flex max-h-80 flex-col">
 			{/* "Search" row, with the design's 1px divider under it. */}
-			<div className="flex shrink-0 items-center justify-between border-b border-zinc-200 py-1 pr-2 pl-4 dark:border-zinc-800">
+			<div className="flex shrink-0 items-center justify-between border-b border-divider py-1 pr-2 pl-4">
 				<input
 					autoFocus
 					type="text"
@@ -186,7 +206,7 @@ const OwnersMenu = ({
 					<>
 						{(showUnassigned || users.length > 0) && (
 							<div className="py-1.5">
-								<div className="h-px bg-zinc-200 dark:bg-zinc-800" />
+								<div className="h-px bg-divider" />
 							</div>
 						)}
 						<SectionHeading>Groups</SectionHeading>
@@ -261,7 +281,7 @@ export const OwnersSelect = ({
 						cell
 							? // No fade: it changes with the row's hover, which is instant.
 								'-mx-5 -my-1.5 w-[calc(100%+2.5rem)] bg-transparent px-5'
-							: 'transition-colors w-full rounded-lg border border-zinc-200 bg-surface-default pr-1 pl-3 dark:border-zinc-800'
+							: 'transition-colors w-full rounded-lg border border-divider bg-surface-default pr-1 pl-3'
 					} ${
 						disabled
 							? 'cursor-default text-disabled'
@@ -270,7 +290,7 @@ export const OwnersSelect = ({
 									'text-inherit'
 								: open
 									? 'text-body'
-									: 'text-body hover:bg-[#f1f8e5] hover:text-action dark:hover:bg-[#8ad21a]/12'
+									: 'text-body hover:bg-action-light-hover hover:text-action-text'
 					}`}
 				>
 					<span className="flex min-w-0 items-center gap-1">

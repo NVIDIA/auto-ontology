@@ -17,7 +17,7 @@ const AdminLayout = ({ children }: { children: React.ReactNode }) => {
 
 	return (
 		<div className="flex h-full flex-col">
-			<div className="flex gap-1 border-b border-zinc-200 px-6 pt-3 dark:border-zinc-800">
+			<div className="flex gap-1 border-b border-divider px-6 pt-3">
 				{tabs.map((tab) => {
 					const active = pathname.startsWith(tab.href);
 					return (
@@ -26,7 +26,7 @@ const AdminLayout = ({ children }: { children: React.ReactNode }) => {
 							href={tab.href}
 							className={`rounded-t-md border-b-2 px-3 py-2 text-sm font-semibold transition-colors ${
 								active
-									? 'border-action text-action'
+									? 'border-action text-action-text'
 									: 'border-transparent text-secondary hover:text-body'
 							}`}
 						>

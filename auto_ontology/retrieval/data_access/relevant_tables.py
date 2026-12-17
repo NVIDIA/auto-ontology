@@ -50,11 +50,17 @@ def _parse_table_text(text: str) -> dict:
         if table_match:
             parsed["table_name"] = table_match.group(1).strip()
 
-        desc_match = re.search(r"table_description:\s*([^,]+)", text)
+        # The description is free text: it may hold commas and newlines. The
+        # table text always writes ", columns: " right after it.
+        desc_match = re.search(
+            r"table_description:\s*(.*?)(?:, columns: |$)", text, re.DOTALL
+        )
         if desc_match:
             parsed["description"] = desc_match.group(1).strip()
 
-        columns_match = re.search(r"columns:\s*(.+)$", text)
+        # Start at the same ", columns: " boundary, so "columns:" inside the
+        # description isn't taken for the section.
+        columns_match = re.search(r"(?:^columns:\s*|, columns: )(.+)$", text, re.DOTALL)
         if columns_match:
             columns_str = columns_match.group(1).strip()
             # A type runs to the description or the closing brace. It may hold

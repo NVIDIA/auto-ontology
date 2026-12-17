@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import Table, any_, func, literal, select, tuple_, update
+from sqlalchemy import Table, any_, case, func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
@@ -30,13 +30,17 @@ from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.store.queries import add_query
 from auto_ontology.dal import schema as s
 from auto_ontology.dal import session
+from auto_ontology.dal.column_attribute_reviews import (
+    mark_column_reviews_of_attributes,
+)
 from auto_ontology.dal.custom_analyses import (
     detach_existing_sql_edges as detach_ca_sql_edges,
 )
+from auto_ontology.dal.datasources import fetch_tables_and_columns_by_node_ids
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attributes import (
     detach_existing_sql_edges,
-    fetch_sql_attribute_docs,
+    fetch_sql_attribute_docs_by_id,
     link_to_term,
 )
 from auto_ontology.semantic.constants import (
@@ -56,6 +60,7 @@ from auto_ontology.server.model_interchange.embed import (
     build_sql_attribute_semantic_row,
     build_table_data_row,
     build_term_semantic_rows,
+    embeddings_configured,
 )
 from auto_ontology.server.model_interchange.schemas import (
     AutoOntologyModelDocument,
@@ -81,6 +86,7 @@ from auto_ontology.server.sql_utils import (
     get_schemas,
     validate_sql,
 )
+from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp
 from auto_ontology.utils.sample_values import dump_sample_values, parse_sample_values
 
 logger = logging.getLogger(__name__)
@@ -395,6 +401,11 @@ def _export_semantic_fks(database_ids: list[str]) -> list[dict[str, Any]]:
                 s.column__semantic_fk.c.column_id,
                 s.column__semantic_fk.c.attribute_id.label("column_attribute_id"),
                 s.column__semantic_fk.c.use_in_join_paths,
+                s.column__semantic_fk.c.method,
+                s.column__semantic_fk.c.containment,
+                s.column__semantic_fk.c.vector_distance,
+                s.column__semantic_fk.c.join_verified,
+                s.column__semantic_fk.c.rationale,
             )
             .select_from(
                 _catalog_join().join(
@@ -581,6 +592,11 @@ def assemble_export_document(
             column_attribute_id=str(row["column_attribute_id"]),
             column_id=str(row["column_id"]),
             use_in_join_paths=bool(row.get("use_in_join_paths", True)),
+            method=row.get("method"),
+            containment=row.get("containment"),
+            vector_distance=row.get("vector_distance"),
+            join_verified=row.get("join_verified"),
+            rationale=row.get("rationale"),
         )
         for row in rows["semantic_fks"]
         if str(row.get("column_attribute_id") or "") in _attribute_ids
@@ -1524,6 +1540,14 @@ def apply_import_model(
 
     if embed_buffer is not None:
         _queue_replacement_rows(embed_buffer)
+        # Only a replacing import, which already needs catalog-wide edit rights,
+        # republishes vectors for rows it matched, and only when the flush will
+        # embed them. The import has committed, so a failure here must not keep
+        # its own rows from the flush.
+        if replace and embeddings_configured():
+            _queue_backfill_ids(embed_buffer, document, id_map)
+        else:
+            embed_buffer.matched_table_ids.clear()
 
     summary: dict[str, Any] = {
         "database_ids": live_db_ids,
@@ -1691,6 +1715,8 @@ def _import_catalog(
                                 "description": column.description,
                             }
                         )
+                    if not tbl_created:
+                        embed_buffer.matched_table_ids.append(live_table_id)
                     if tbl_created:
                         embed_buffer.data_rows.append(
                             build_table_data_row(
@@ -2205,17 +2231,238 @@ def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
     """Build the replaced entities' vectors from what the import committed.
 
     The flush deletes a replaced id's vectors in every database, so each entity
-    gets a row for every database it belongs to now: a Term for each database
-    it represents a table in, a ColumnAttribute for each database it has a
-    column in, and a SqlAttribute for its Terms' databases. Reading committed
-    rows rather than the document keeps representation moves, rejected
-    renames, and links outside a scoped document in step. An id nothing could
-    be built for keeps its vectors.
+    gets a row for every database it belongs to now (see
+    :func:`_committed_semantic_rows`). An id nothing could be built for keeps
+    its vectors.
     """
     ids = sorted(embed_buffer.replaced_semantic_ids)
     if not ids:
         return
-    rows = embed_buffer.semantic_rows
+    rows, built = _committed_semantic_rows(ids)
+    embed_buffer.semantic_rows.extend(rows)
+    embed_buffer.replaced_semantic_ids.intersection_update(built)
+
+
+def _queue_backfill_ids(
+    embed_buffer: ImportEmbedBuffer,
+    document: AutoOntologyModelDocument,
+    id_map: dict[str, str],
+) -> None:
+    """Record the matched entities this import neither created nor replaced.
+
+    The embed runs after the import commits, so when it fails the new rows are
+    stored without vectors, and a retry matches them and would embed nothing
+    (#970). Only ids are recorded here. The flush asks the store which of
+    their ``(id, database)`` placements are missing and builds rows for those
+    alone (:func:`fetch_semantic_placements`, :func:`build_semantic_rows`), so
+    a re-import with every vector in place reads no more than that.
+
+    Scope, on purpose:
+
+    - Only replacing imports get here, so a failed embed from an additive
+      import is repaired by the next replacing one.
+    - The check is presence, not freshness: a vector built by an older
+      embedding model, or from older text, counts as present.
+    - Rows come from committed state, so a document scoped to database A also
+      repairs the same entity's missing placement in database B. Matched
+      tables are recorded for the data collection the same way.
+    - Replaced ids are left out because they need nothing from here: the flush
+      deletes their vectors everywhere and :func:`_queue_replacement_rows` has
+      built them a row for every database they belong to.
+    """
+    yaml_ids = [
+        *(term.id for term in document.semantic_layer.terms),
+        *(
+            attr.id
+            for term in document.semantic_layer.terms
+            for attr in term.columns_attributes
+        ),
+        *(
+            attr.id
+            for key in _YAML_SOURCE_KEYS
+            for attr in getattr(document.semantic_layer.sql_attributes, key)
+        ),
+    ]
+    queued = {row["metadata"].get("id") for row in embed_buffer.semantic_rows}
+    ids = sorted(
+        {id_map[yaml_id] for yaml_id in yaml_ids if yaml_id in id_map}
+        - queued
+        - embed_buffer.replaced_semantic_ids
+    )
+    embed_buffer.backfill_semantic_ids = ids
+    embed_buffer.matched_table_ids = list(dict.fromkeys(embed_buffer.matched_table_ids))
+
+
+def fetch_semantic_placements(ids: list[str]) -> set[tuple[str, str]]:
+    """The ``(id, database)`` placements the semantic rows for *ids* would have.
+
+    The same placements :func:`build_semantic_rows` gives them, read without
+    the text, so the flush can find the missing ones before building any rows.
+    A placement with no database is ``""``.
+    """
+    placements: set[tuple[str, str]] = set()
+    for start in range(0, len(ids), _ID_BATCH):
+        batch = ids[start : start + _ID_BATCH]
+        terms = [
+            row["id"]
+            for row in store().query_read(
+                select(s.term.c.id).where(s.term.c.id.in_(batch))
+            )
+        ]
+        term_places = _term_database_names(terms)
+        for term_id in terms:
+            for name in term_places.get(term_id) or [""]:
+                placements.add((term_id, name))
+
+        attribute, column, table = (
+            s.column_attribute,
+            s.catalog_column,
+            s.catalog_table,
+        )
+        attributes: set[str] = set()
+        for row in store().query_read(
+            select(attribute.c.id, s.catalog_database.c.name.label("database_name"))
+            .distinct()
+            .select_from(
+                attribute.join(
+                    s.column__has_attribute,
+                    s.column__has_attribute.c.attribute_id == attribute.c.id,
+                )
+                .join(column, column.c.id == s.column__has_attribute.c.column_id)
+                .join(table, table.c.id == column.c.table_id)
+                .join(s.catalog_schema, s.catalog_schema.c.id == table.c.schema_id)
+                .join(
+                    s.catalog_database,
+                    s.catalog_database.c.id == s.catalog_schema.c.database_id,
+                )
+            )
+            .where(attribute.c.id.in_(batch))
+        ):
+            attributes.add(row["id"])
+            placements.add((row["id"], row["database_name"] or ""))
+
+        remaining = [i for i in batch if i not in attributes and i not in terms]
+        sql_terms: dict[str, list[str]] = {}
+        for row in store().query_read(
+            select(
+                s.sql_attribute__term.c.attribute_id, s.sql_attribute__term.c.term_id
+            ).where(s.sql_attribute__term.c.attribute_id.in_(remaining))
+        ):
+            sql_terms.setdefault(row["attribute_id"], []).append(row["term_id"])
+        sql_places = _term_database_names(
+            sorted({t for ts in sql_terms.values() for t in ts})
+        )
+        for attr_id, term_ids in sql_terms.items():
+            names = {p for t in term_ids for p in sql_places.get(t, [])}
+            for name in names or {""}:
+                placements.add((attr_id, name))
+    return placements
+
+
+def build_semantic_rows(ids: list[str]) -> list[dict[str, Any]]:
+    """Semantic rows for *ids*, built from what is committed now."""
+    return _committed_semantic_rows(ids)[0]
+
+
+def fetch_catalog_placements(table_ids: list[str]) -> dict[tuple[str, str], str]:
+    """The ``(id, database)`` placement of each table and its columns, to its table.
+
+    The database is the one the catalog stores, not a name a document gave.
+    """
+    placements: dict[tuple[str, str], str] = {}
+    table, column = s.catalog_table, s.catalog_column
+    for start in range(0, len(table_ids), _ID_BATCH):
+        batch = table_ids[start : start + _ID_BATCH]
+        for row in store().query_read(
+            select(
+                table.c.id.label("table_id"),
+                column.c.id.label("column_id"),
+                s.catalog_database.c.name.label("database_name"),
+            )
+            .select_from(
+                table.join(s.catalog_schema, s.catalog_schema.c.id == table.c.schema_id)
+                .join(
+                    s.catalog_database,
+                    s.catalog_database.c.id == s.catalog_schema.c.database_id,
+                )
+                .outerjoin(column, column.c.table_id == table.c.id)
+            )
+            .where(table.c.id.in_(batch))
+        ):
+            name = row["database_name"] or ""
+            placements[(row["table_id"], name)] = row["table_id"]
+            if row["column_id"] is not None:
+                placements[(row["column_id"], name)] = row["table_id"]
+    return placements
+
+
+def build_catalog_rows(table_ids: list[str]) -> list[dict[str, Any]]:
+    """Data-collection rows for *table_ids* and their columns, from the catalog.
+
+    Each row is labelled with the database the catalog stores it under.
+    """
+    rows: list[dict[str, Any]] = []
+    for start in range(0, len(table_ids), _ID_BATCH):
+        tables_df, columns_df, _ = fetch_tables_and_columns_by_node_ids(
+            table_ids[start : start + _ID_BATCH]
+        )
+
+        def in_database(frame: Any, name: str) -> Any:
+            if frame.empty:
+                return frame
+            return frame[frame["database_name"] == name]
+
+        names = {
+            name
+            for frame in (tables_df, columns_df)
+            if not frame.empty
+            for name in frame["database_name"]
+        }
+        for database_name in sorted(names):
+            built = CatalogEmbeddingRowsOp(database_name=database_name).process(
+                (
+                    in_database(tables_df, database_name),
+                    in_database(columns_df, database_name),
+                )
+            )
+            rows.extend(built.to_dict(orient="records"))
+    return rows
+
+
+#: Ids per read: each one is a bind parameter, and Postgres takes 65,535.
+_ID_BATCH = 5000
+
+
+def _committed_semantic_rows(
+    ids: list[str],
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Semantic rows for *ids* built from committed rows, and the ids built.
+
+    Read :data:`_ID_BATCH` ids at a time; see :func:`_committed_semantic_batch`.
+    """
+    rows: list[dict[str, Any]] = []
+    built: set[str] = set()
+    for start in range(0, len(ids), _ID_BATCH):
+        batch_rows, batch_built = _committed_semantic_batch(
+            ids[start : start + _ID_BATCH]
+        )
+        rows.extend(batch_rows)
+        built |= batch_built
+    return rows, built
+
+
+def _committed_semantic_batch(
+    ids: list[str],
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Semantic rows for one batch of *ids*, and the ids built.
+
+    Each entity gets a row for every database it belongs to now: a Term for
+    each database it represents a table in, a ColumnAttribute for each database
+    it has a column in, and a SqlAttribute for its Terms' databases. Reading
+    committed rows rather than the document keeps representation moves,
+    rejected renames, and links outside a scoped document in step.
+    """
+    rows: list[dict[str, Any]] = []
     built: set[str] = set()
 
     terms = store().query_read(
@@ -2315,8 +2562,9 @@ def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
     sql_places = _term_database_names(
         sorted({t for ts in sql_terms.values() for t in ts})
     )
+    sql_docs = fetch_sql_attribute_docs_by_id(sorted(sql_terms))
     for attr_id, term_ids in sql_terms.items():
-        docs = fetch_sql_attribute_docs(attr_id)
+        docs = sql_docs.get(attr_id)
         if not docs:
             continue
         places = list(dict.fromkeys(p for t in term_ids for p in sql_places.get(t, [])))
@@ -2326,7 +2574,7 @@ def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
             if new:
                 built.add(attr_id)
 
-    embed_buffer.replaced_semantic_ids.intersection_update(built)
+    return rows, built
 
 
 def _import_terms(
@@ -2595,6 +2843,17 @@ def _import_column_attributes(
 
     _link(s.column__has_attribute, has_attribute_rows)
     _link(s.column_attribute__term, property_of_rows)
+    # A refresh would not reach a relinked attribute: its catalog is unchanged.
+    mark_column_reviews_of_attributes(changed)
+
+
+_SEMANTIC_FK_EVIDENCE = (
+    "method",
+    "containment",
+    "vector_distance",
+    "join_verified",
+    "rationale",
+)
 
 
 def _import_semantic_fks(
@@ -2662,6 +2921,11 @@ def _import_semantic_fks(
                 "column_id": column_id,
                 "attribute_id": attribute_id,
                 "use_in_join_paths": fk.use_in_join_paths,
+                "method": fk.method,
+                "containment": fk.containment,
+                "vector_distance": fk.vector_distance,
+                "join_verified": fk.join_verified,
+                "rationale": fk.rationale,
             }
         )
     if replace:
@@ -2698,6 +2962,19 @@ def _import_semantic_fks(
                 ],
                 set_={
                     "use_in_join_paths": statement.excluded.use_in_join_paths,
+                    # Evidence moves as one record: a document that carries
+                    # none (an export from before it existed) keeps what the
+                    # edge already has rather than erasing it.
+                    **{
+                        name: case(
+                            (
+                                statement.excluded.method.is_(None),
+                                s.column__semantic_fk.c[name],
+                            ),
+                            else_=statement.excluded[name],
+                        )
+                        for name in _SEMANTIC_FK_EVIDENCE
+                    },
                 },
             )
         )

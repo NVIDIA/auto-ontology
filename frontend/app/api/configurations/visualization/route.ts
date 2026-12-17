@@ -9,7 +9,7 @@ import { withPermission } from '@/auth/with-auth';
 
 // Report whether the instance-wide "Visualize Query Results" setting is on.
 //
-// The flag lives under Settings > Management, stored in the
+// The flag lives under Settings > Configuration, stored in the
 // `configurations` key/value table. The chat proxy route resolves the value per
 // request, so a client cannot override it.
 export const GET = withPermission({ visualization: ['read'] })(async () => {

@@ -13,6 +13,12 @@ background schedulers via the app lifespan:
   ``POST /semantic/compile``. Its first pass waits for
   :class:`DataScheduler`'s first pass to finish (see ``semantic_scheduler.py``)
   so the two, which both start at the same moment on boot, can't race.
+* :class:`ConversationGraphScheduler` — builds the graphs of uploaded
+  conversations, one at a time, triggerable via
+  ``POST /conversations/graph/build``.
+* :class:`AppChatMemoryScheduler` — remembers the app's quiet chats and
+  forgets deleted ones, when ``app_conversation_enabled`` is on. Runs every
+  10 minutes and after every :class:`DataScheduler` pass.
 
 Each runs once at startup, then every 24h measured from the previous run —
 independent of how long each run takes. Connections are reloaded from the
@@ -27,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import os
+import asyncio
 from contextlib import asynccontextmanager
 
 import uvicorn
@@ -38,10 +45,17 @@ load_env()
 
 from auto_ontology.dal.schema_version import require_current_schema  # noqa: E402
 from auto_ontology.infra.feature_flags import is_flag_enabled  # noqa: E402
+from auto_ontology.ingestion_service.app_chat_memory_scheduler import (  # noqa: E402
+    AppChatMemoryScheduler,
+)
+from auto_ontology.ingestion_service.conversation_graph_scheduler import (  # noqa: E402
+    ConversationGraphScheduler,
+)
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler  # noqa: E402
 from auto_ontology.ingestion_service.router import router  # noqa: E402
 from auto_ontology.ingestion_service.semantic_scheduler import SemanticScheduler  # noqa: E402
 from auto_ontology.version import get_app_version  # noqa: E402
+from auto_ontology.vdb.postgres import dispose_engine  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +72,17 @@ async def lifespan(app: FastAPI):
     # uvicorn owns SIGINT/SIGTERM; each scheduler exposes a stop() that unwinds
     # its in-flight wait promptly on shutdown. Schedulers are stored on
     # app.state so the router can trigger them on demand.
-    data_scheduler = DataScheduler()
+    # Always on: it only builds what an upload asked for. A build the previous
+    # process died during is taken back once its lease lapses, not at startup
+    # (see conversation_graph_scheduler.py).
+    conversation_graph_scheduler = ConversationGraphScheduler()
+    app.state.conversation_graph_scheduler = conversation_graph_scheduler
+    # Always started, and idle while its flag is off: it reads the flag on
+    # every pass, so turning it on needs no restart. Each ingest also runs it.
+    app_chat_memory_scheduler = AppChatMemoryScheduler(
+        on_remembered=conversation_graph_scheduler.trigger
+    )
+    data_scheduler = DataScheduler(on_finished=app_chat_memory_scheduler.trigger)
     # Waits for the ingest scheduler's first pass before compiling (see
     # semantic_scheduler.py) so the two starting at the same moment on boot
     # can't race — otherwise the very first compile could run against a
@@ -68,6 +92,8 @@ async def lifespan(app: FastAPI):
     app.state.semantic_scheduler = semantic_scheduler
 
     data_scheduler.start()
+    conversation_graph_scheduler.start()
+    app_chat_memory_scheduler.start()
     # Only start semantic compilation if it's enabled in settings. When a user
     # enables it later, the POST /semantic/compile trigger starts the scheduler
     # on demand, so no restart is needed.
@@ -84,6 +110,9 @@ async def lifespan(app: FastAPI):
     finally:
         await data_scheduler.stop()
         await semantic_scheduler.stop()
+        await app_chat_memory_scheduler.stop()
+        await conversation_graph_scheduler.stop()
+        await asyncio.to_thread(dispose_engine)
         logger.info("ingestion_service: shutting down")
 
 
@@ -105,6 +134,18 @@ def main() -> None:
         port=int(os.environ.get("INGESTION_PORT", "3002")),
         log_config=None,
     )
+    graphs = getattr(app.state, "conversation_graph_scheduler", None)
+    if graphs is not None and graphs.builds_running:
+        # The interpreter joins every thread before it exits, a build's and its
+        # pool's alike, which would hold the restart for the rest of the build.
+        # Its lease lapses once this process is gone, and the next one builds it
+        # again.
+        logger.info(
+            "ingestion_service: exiting without %d graph build(s) in flight",
+            graphs.builds_running,
+        )
+        logging.shutdown()
+        os._exit(0)
 
 
 if __name__ == "__main__":
