@@ -322,9 +322,12 @@ def _set_cutoff(
         )
     if ctx.recorded_cutoff == cutoff:
         return ctx.cutoff_admits_nothing or None
-    if not ctx.recorded_anchors and ctx.database_name:
-        ctx.recorded_anchors = turn_anchors(ctx.database_name)
+    if ctx.memory_scope == "":
+        return "No database selected, so there are no conversations to search."
+    if not ctx.recorded_dates_read and not ctx.recorded_anchors:
+        ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
         ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
+    ctx.recorded_dates_read = True
     # Kept even when it holds nothing; only then may a restated date replace
     # it, which is how a misread year is corrected.
     ctx.recorded_cutoff = cutoff
@@ -391,7 +394,10 @@ def _retrieve(
 
 
 def _subjects(ctx: ToolContext) -> str:
-    """Every subject this database's transcripts record, by name.
+    """Every subject the episode's memory records, by name.
+
+    The memory is :attr:`ToolContext.memory_scope`, the one search reads: the
+    chosen database, or every memory when none was chosen.
 
     Leaves ``ctx.conversation_retrieved`` alone, unlike a search. Names are
     the index, not the content: an answer built from this list and nothing
@@ -401,7 +407,8 @@ def _subjects(ctx: ToolContext) -> str:
     Refused while a recorded-time cutoff holds: the list spans every turn, so
     it would name subjects first raised after the cutoff the user set.
     """
-    if not ctx.database_name:
+    scope = ctx.memory_scope
+    if scope == "":
         return "No database selected, so there are no conversations to list."
     if ctx.recorded_cutoff is not None:
         return (
@@ -410,17 +417,20 @@ def _subjects(ctx: ToolContext) -> str:
             "Search with purpose=conversation instead."
         )
     return inventory_listing(
-        ctx.database_name, config.max_conversation_observation_chars()
+        scope,
+        config.max_conversation_observation_chars(),
+        owner=ctx.memory_owner,
     )
 
 
 def _outline(ctx: ToolContext) -> str:
-    """What this database's transcripts covered, session by session.
+    """What the episode's memory covered, session by session.
 
     Leaves ``ctx.conversation_retrieved`` alone for the reason
     :func:`_subjects` does, and is refused under a cutoff for the same one.
     """
-    if not ctx.database_name:
+    scope = ctx.memory_scope
+    if scope == "":
         return "No database selected, so there are no conversations to outline."
     if ctx.recorded_cutoff is not None:
         return (
@@ -429,12 +439,14 @@ def _outline(ctx: ToolContext) -> str:
             "Search with purpose=conversation instead."
         )
     return outline_listing(
-        ctx.database_name, config.max_conversation_observation_chars()
+        scope,
+        config.max_conversation_observation_chars(),
+        owner=ctx.memory_owner,
     )
 
 
 def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
-    """The dated notes written for this database's transcripts, or those from *start* through *end*.
+    """The dated notes written for the episode's memory, or those from *start* through *end*.
 
     Unlike the subject list and the outline, the notes are evidence: each line
     was written from the turns it cites, and says what happened rather than
@@ -451,7 +463,8 @@ def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
 
     Refused under a cutoff for the reason :func:`_subjects` is.
     """
-    if not ctx.database_name:
+    scope = ctx.memory_scope
+    if scope == "":
         return "No database selected, so there are no conversations to read."
     if ctx.recorded_cutoff is not None:
         return (
@@ -460,8 +473,9 @@ def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
             "Search with purpose=conversation instead."
         )
     listing = digest_listing(
-        ctx.database_name,
+        scope,
         config.max_conversation_observation_chars(),
+        owner=ctx.memory_owner,
         start=start,
         end=end,
     )

@@ -400,6 +400,11 @@ class SlackSource(ConversationSource):
     path grows a branch per source instead of passing a name and a root.
     """
 
+    def __init__(self, root: str | Path) -> None:
+        #: Where the exported channels live: the one piece of
+        #: deployment-specific information a file export needs.
+        self.root = Path(root)
+
     @property
     def source(self) -> str:
         return "slack"
