@@ -132,9 +132,13 @@ def sync_app_chat_memory(
         if key in present and owner in (None, present[key]):
             continue
         try:
-            uploads_service.delete_conversation_upload(str(row["id"]))
+            # Only the attempt read above: a replacement since then is not this
+            # chat's memory to forget.
+            deleted = uploads_service.delete_conversation_upload(
+                str(row["id"]), attempt=row
+            )
             del rows[key]
-            forgotten += 1
+            forgotten += deleted is not None
         except uploads_service.UploadInProgressError:
             continue
         except Exception:

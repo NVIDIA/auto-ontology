@@ -65,7 +65,9 @@ class _World:
         busy: tuple[str, ...] = (),
         busy_rows: tuple[str, ...] = (),
         superseded: tuple[str, ...] = (),
+        replaced_rows: tuple[str, ...] = (),
     ) -> None:
+        self.replaced_rows = replaced_rows
         self.chats = chats
         self.rows = list(rows)
         self.catalog = catalog
@@ -118,11 +120,15 @@ class _World:
         self.remembered.append((kw["scope"], kw["transcript"], kw["label"], len(turns)))
         return {}
 
-    def forget(self, upload_id: str) -> None:
+    def forget(self, upload_id: str, *, attempt: dict[str, Any]) -> object | None:
         if upload_id in self.busy_rows:
             raise mod.uploads_service.UploadInProgressError("Sales", upload_id)
+        assert attempt["id"] == upload_id
+        if upload_id in self.replaced_rows:
+            return None
         self.order.append(f"forget {upload_id}")
         self.forgotten.append(upload_id)
+        return object()
 
 
 def _sync(*, remember: bool = True) -> mod.SyncResult:
@@ -285,6 +291,17 @@ def test_a_deleted_chat_is_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert _sync() == mod.SyncResult(forgotten=1)
     assert world.forgotten == ["row-gone"]
+
+
+def test_a_row_replaced_since_it_was_read_is_not_forgotten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The delete is for the attempt the pass read; the replacement is kept."""
+    world = _World([], [_row("gone", at=_QUIET)], replaced_rows=("row-gone",))
+    world.install(monkeypatch)
+
+    assert _sync() == mod.SyncResult()
+    assert world.forgotten == []
 
 
 def test_deleted_chats_are_forgotten_before_any_chat_is_remembered(
