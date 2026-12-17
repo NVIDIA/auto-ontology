@@ -344,11 +344,11 @@ def _run_expressions(
     [
         (
             'SELECT h / NULLIF(ab, 0) AS "Batting Average" FROM sales.batting',
-            'SELECT 1.0 * (h) / NULLIF(ab, 0) AS "Batting Average" FROM sales.batting',
+            'SELECT 1.0 * h / NULLIF(ab, 0) AS "Batting Average" FROM sales.batting',
         ),
         (
             "SELECT w / NULLIF(w + l, 0) AS x FROM sales.batting",
-            "SELECT 1.0 * (w) / NULLIF(w + l, 0) AS x FROM sales.batting",
+            "SELECT 1.0 * w / NULLIF(w + l, 0) AS x FROM sales.batting",
         ),
         (
             "SELECT (h - w) / NULLIF(ab, 0) AS x FROM sales.batting",
@@ -356,11 +356,11 @@ def _run_expressions(
         ),
         (
             "SELECT h / 2 AS x FROM sales.batting",
-            "SELECT 1.0 * (h) / 2 AS x FROM sales.batting",
+            "SELECT 1.0 * h / 2 AS x FROM sales.batting",
         ),
         (
             "SELECT (h / ab) / w AS x FROM sales.batting",
-            "SELECT (1.0 * (h) / ab) / w AS x FROM sales.batting",
+            "SELECT (1.0 * h / ab) / w AS x FROM sales.batting",
         ),
         (
             "SELECT CASE WHEN ab > 0 THEN h ELSE 0 END / ab AS x FROM sales.batting",
@@ -435,11 +435,11 @@ def test_rewrite_collapses_duplicates(monkeypatch: MonkeyPatch) -> None:
         monkeypatch,
         [
             "SELECT h / ab AS x FROM sales.batting",
-            "SELECT 1.0 * (h) / ab AS x FROM sales.batting",
+            "SELECT 1.0 * h / ab AS x FROM sales.batting",
         ],
     )
 
-    assert expressions == ["SELECT 1.0 * (h) / ab AS x FROM sales.batting"]
+    assert expressions == ["SELECT 1.0 * h / ab AS x FROM sales.batting"]
 
 
 def test_prompt_tells_the_model_to_avoid_integer_division(
@@ -469,7 +469,7 @@ def test_rewrite_preserves_postgres_json_and_types(
     assert "JSON_EXTRACT_SCALAR" not in expressions[0]
     assert expressions[0].startswith("SELECT 1.0 * (")
     assert "DOUBLE PRECISION" in expressions[1]
-    assert expressions[1].startswith("SELECT 1.0 * (h) / ab")
+    assert expressions[1].startswith("SELECT 1.0 * h / ab")
 
 
 def test_rewrite_skips_dialect_sql_it_cannot_reprint(
@@ -495,11 +495,11 @@ def test_no_rewrite_where_division_is_already_fractional(
     [
         (
             "SELECT h / ab AS x FROM sales.batting WHERE h / ab = 0",
-            "SELECT 1.0 * (h) / ab AS x FROM sales.batting WHERE h / ab = 0",
+            "SELECT 1.0 * h / ab AS x FROM sales.batting WHERE h / ab = 0",
         ),
         (
             "SELECT h / ab AS x FROM sales.batting JOIN sales.teams ON h / ab = 0",
-            "SELECT 1.0 * (h) / ab AS x FROM sales.batting "
+            "SELECT 1.0 * h / ab AS x FROM sales.batting "
             "JOIN sales.teams ON h / ab = 0",
         ),
         (
@@ -511,43 +511,42 @@ def test_no_rewrite_where_division_is_already_fractional(
         (
             "SELECT CASE WHEN h / ab = 0 THEN w / ab ELSE h / ab END AS x "
             "FROM sales.batting",
-            "SELECT CASE WHEN h / ab = 0 THEN 1.0 * (w) / ab "
-            "ELSE 1.0 * (h) / ab END AS x FROM sales.batting",
+            "SELECT CASE WHEN h / ab = 0 THEN 1.0 * w / ab "
+            "ELSE 1.0 * h / ab END AS x FROM sales.batting",
         ),
         (
             "SELECT (SELECT h / ab FROM sales.batting WHERE h / ab = 0) AS x "
             "FROM sales.batting",
-            "SELECT (SELECT 1.0 * (h) / ab FROM sales.batting "
+            "SELECT (SELECT 1.0 * h / ab FROM sales.batting "
             "WHERE h / ab = 0) AS x FROM sales.batting",
         ),
         (
             "SELECT h / ab AS x FROM sales.batting "
             "UNION ALL SELECT w / ab AS x FROM sales.batting WHERE h / ab = 0",
-            "SELECT 1.0 * (h) / ab AS x FROM sales.batting "
-            "UNION ALL SELECT 1.0 * (w) / ab AS x FROM sales.batting "
+            "SELECT 1.0 * h / ab AS x FROM sales.batting "
+            "UNION ALL SELECT 1.0 * w / ab AS x FROM sales.batting "
             "WHERE h / ab = 0",
         ),
         (
             "SELECT CASE h / ab WHEN 0 THEN w / ab ELSE h / ab END AS x "
             "FROM sales.batting",
-            "SELECT CASE h / ab WHEN 0 THEN 1.0 * (w) / ab "
-            "ELSE 1.0 * (h) / ab END AS x FROM sales.batting",
+            "SELECT CASE h / ab WHEN 0 THEN 1.0 * w / ab "
+            "ELSE 1.0 * h / ab END AS x FROM sales.batting",
         ),
         (
             "SELECT CASE WHEN h / ab THEN w / ab ELSE h / ab END AS x "
             "FROM sales.batting",
-            "SELECT CASE WHEN h / ab THEN 1.0 * (w) / ab "
-            "ELSE 1.0 * (h) / ab END AS x FROM sales.batting",
+            "SELECT CASE WHEN h / ab THEN 1.0 * w / ab "
+            "ELSE 1.0 * h / ab END AS x FROM sales.batting",
         ),
         (
             "SELECT SUM(h / ab) OVER (PARTITION BY h / ab) AS x FROM sales.batting",
-            "SELECT SUM(1.0 * (h) / ab) OVER (PARTITION BY h / ab) AS x "
+            "SELECT SUM(1.0 * h / ab) OVER (PARTITION BY h / ab) AS x "
             "FROM sales.batting",
         ),
         (
             "SELECT SUM(h / ab) FILTER (WHERE h / ab = 0) AS x FROM sales.batting",
-            "SELECT SUM(1.0 * (h) / ab) FILTER(WHERE h / ab = 0) AS x "
-            "FROM sales.batting",
+            "SELECT SUM(1.0 * h / ab) FILTER(WHERE h / ab = 0) AS x FROM sales.batting",
         ),
         (
             "SELECT SUM(h) / SUM(ab) AS x FROM sales.batting GROUP BY w",
@@ -654,7 +653,7 @@ def test_iif_condition_is_preserved_on_sqlite(
     expression = "SELECT IIF(h / ab = 0, w / ab, h / ab) AS x FROM sales.batting"
 
     assert _run_expressions(monkeypatch, [expression], dialect="sqlite") == [
-        "SELECT IIF(h / ab = 0, 1.0 * (w) / ab, 1.0 * (h) / ab) AS x FROM sales.batting"
+        "SELECT IIF(h / ab = 0, 1.0 * w / ab, 1.0 * h / ab) AS x FROM sales.batting"
     ]
 
 
@@ -673,4 +672,170 @@ def test_postgres_group_and_distinct_matching_is_preserved(
     # matching for GROUP BY and SELECT DISTINCT ... ORDER BY.
     assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
         expression
+    ]
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        (
+            "SELECT ROUND(h / ab, w / ab) AS x FROM sales.batting",
+            "SELECT ROUND(1.0 * h / ab, w / ab) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT LAG(h, w / ab) OVER (ORDER BY w) AS x FROM sales.batting",
+            "SELECT LAG(h, w / ab) OVER (ORDER BY w) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT LEAD(h, w / ab) OVER (ORDER BY w) AS x FROM sales.batting",
+            "SELECT LEAD(h, w / ab) OVER (ORDER BY w) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT (b.h) / b.ab AS x FROM sales.batting AS b GROUP BY b.h / b.ab",
+            "SELECT (b.h) / b.ab AS x FROM sales.batting AS b GROUP BY b.h / b.ab",
+        ),
+        (
+            "SELECT DISTINCT h / ab AS x FROM sales.batting",
+            "SELECT DISTINCT h / ab AS x FROM sales.batting",
+        ),
+        (
+            "SELECT DISTINCT ON (w) h / ab AS x, l FROM sales.batting ORDER BY w, x, l",
+            "SELECT DISTINCT ON (w) h / ab AS x, l FROM sales.batting ORDER BY w, x, l",
+        ),
+        (
+            "SELECT h / ab AS x FROM sales.batting INTERSECT SELECT 0",
+            "SELECT h / ab AS x FROM sales.batting INTERSECT SELECT 0",
+        ),
+        (
+            "SELECT h / ab AS x FROM sales.batting EXCEPT SELECT 0",
+            "SELECT h / ab AS x FROM sales.batting EXCEPT SELECT 0",
+        ),
+        (
+            "SELECT h / ab AS x FROM sales.batting UNION SELECT h / ab "
+            "FROM sales.batting",
+            "SELECT h / ab AS x FROM sales.batting UNION SELECT h / ab "
+            "FROM sales.batting",
+        ),
+        (
+            "SELECT h / ab AS x FROM sales.batting UNION ALL SELECT h / ab "
+            "FROM sales.batting ORDER BY h / ab",
+            "SELECT h / ab AS x FROM sales.batting UNION ALL SELECT h / ab "
+            "FROM sales.batting ORDER BY h / ab",
+        ),
+        (
+            "SELECT batting.*, h / ab AS x FROM sales.batting ORDER BY 4, w LIMIT 1",
+            "SELECT batting.*, h / ab AS x FROM sales.batting ORDER BY 4, w LIMIT 1",
+        ),
+    ],
+    ids=[
+        "round-decimals",
+        "lag-offset",
+        "lead-offset",
+        "qualified-paren-group-by",
+        "plain-distinct",
+        "distinct-on-order-alias",
+        "intersect",
+        "except",
+        "union-distinct",
+        "union-all-order-by-expression",
+        "wildcard-ordinal",
+    ],
+)
+def test_rewrite_preserves_type_and_set_semantics(
+    monkeypatch: MonkeyPatch, expression: str, expected: str
+) -> None:
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [expected]
+
+
+def test_rewrite_deduplicates_prompt_spelling(monkeypatch: MonkeyPatch) -> None:
+    expressions = _run_expressions(
+        monkeypatch,
+        [
+            "SELECT h / ab AS x FROM sales.batting",
+            "SELECT 1.0 * h / ab AS x FROM sales.batting",
+        ],
+    )
+
+    assert expressions == ["SELECT 1.0 * h / ab AS x FROM sales.batting"]
+
+
+def test_date_offset_division_is_left_as_written(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # Postgres adds an integer to a date, not the numeric a rewrite makes.
+    columns = [*_INT_COLUMNS, {"name": "game_date", "data_type": "date"}]
+    expressions = [
+        "SELECT game_date + h / ab AS x FROM sales.batting",
+        "SELECT CURRENT_DATE + h / ab AS x FROM sales.batting",
+    ]
+
+    assert (
+        _run_expressions(monkeypatch, expressions, columns, dialect="postgres")
+        == expressions
+    )
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT ARRAY_AGG(DISTINCT h / ab ORDER BY h / ab) AS x FROM sales.batting",
+        "SELECT COUNT(DISTINCT h / ab) AS x FROM sales.batting",
+        "SELECT CAST(h / ab AS INTEGER) AS x FROM sales.batting",
+        "SELECT (h / ab)::int AS x FROM sales.batting",
+    ],
+    ids=["array-agg-distinct", "count-distinct", "cast-int", "cast-int-shorthand"],
+)
+def test_aggregate_distinct_and_int_cast_are_left_as_written(
+    monkeypatch: MonkeyPatch, expression: str
+) -> None:
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
+        expression
+    ]
+
+
+def test_nested_date_offset_division_is_left_as_written(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    columns = [*_INT_COLUMNS, {"name": "game_date", "data_type": "date"}]
+    expressions = [
+        "SELECT game_date + 1 + h / ab AS x FROM sales.batting",
+        "SELECT MAX(game_date) + h / ab AS x FROM sales.batting",
+    ]
+
+    assert (
+        _run_expressions(monkeypatch, expressions, columns, dialect="postgres")
+        == expressions
+    )
+
+
+def test_unknown_date_offset_division_is_left_as_written(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    columns = [*_INT_COLUMNS, {"name": "game_date", "data_type": "date"}]
+    expressions = [
+        "SELECT MAX(game_date) OVER (PARTITION BY w) + h / ab AS x FROM sales.batting",
+        "SELECT TO_DATE(status, 'YYYY-MM-DD') + h / ab AS x FROM sales.batting",
+        "SELECT GREATEST(game_date, CURRENT_DATE) + h / ab AS x FROM sales.batting",
+        "SELECT o.start_date + h / ab AS x FROM sales.batting",
+    ]
+
+    assert (
+        _run_expressions(monkeypatch, expressions, columns, dialect="postgres")
+        == expressions
+    )
+
+
+def test_ratio_added_to_a_number_is_still_rewritten(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    assert _run_expressions(
+        monkeypatch,
+        [
+            "SELECT h / ab + price AS x FROM sales.batting",
+            "SELECT h / ab + w AS x FROM sales.batting",
+        ],
+        dialect="postgres",
+    ) == [
+        "SELECT 1.0 * h / ab + price AS x FROM sales.batting",
+        "SELECT 1.0 * h / ab + w AS x FROM sales.batting",
     ]
