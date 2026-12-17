@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import pandas as pd
 import pytest
 from langchain_core.messages import AIMessage
 
@@ -576,3 +577,28 @@ def test_probe_parse_failure_is_a_structured_error(ctx: ToolContext) -> None:
     assert result["error"]
     assert executor.log == [result]
     assert _executed(ctx) == []
+
+
+def test_an_oracle_text_probe_does_not_cast_to_clob(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # sqlglot spells TEXT as CLOB for Oracle, and IN cannot compare a CLOB, so
+    # the Oracle connector names VARCHAR2(4000) for this. SQLite cannot run
+    # Oracle SQL, so every statement returns no rows and only the SQL is checked.
+    connector = ctx.connectors[0]
+    connector.dialect = "oracle"
+    connector.text_cast_type = "VARCHAR2(4000)"
+    monkeypatch.setattr(
+        connector,
+        "execute",
+        lambda sql, timeout_s=None: connector.executed.append(sql) or pd.DataFrame(),
+    )
+
+    loop.submit(
+        ctx, "SELECT order_id FROM sales_orders o WHERE o.status IN ('open', 'lost')"
+    )
+
+    as_text = [sql for sql in _executed(ctx) if "LOWER(TRIM(" in sql]
+    assert as_text
+    assert all("CAST(o.status AS VARCHAR2(4000))" in sql for sql in as_text)
+    assert not any("CLOB" in sql for sql in _executed(ctx))
