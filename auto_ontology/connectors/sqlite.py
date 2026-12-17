@@ -61,6 +61,17 @@ def _sqlite_path_from_connection_string(connection_string: str) -> Path:
     return Path(connection_string)
 
 
+class SQLiteStatementCompletedLate(StatementTimeout):
+    """SQLite finished the statement before the client detected the timeout."""
+
+    def __init__(self, timeout_s: float) -> None:
+        super().__init__(
+            timeout_s,
+            f"SQLite statement completed after the {timeout_s:g}s deadline. "
+            "Its effects may persist. Check before retrying.",
+        )
+
+
 class SQLiteDatabase(SQLDatabase):
     """Concrete :class:`SQLDatabase` backed by the stdlib ``sqlite3`` module.
 
@@ -127,11 +138,13 @@ class SQLiteDatabase(SQLDatabase):
         *,
         timeout_s: float | None = None,
     ) -> pd.DataFrame:
-        """Run *sql*; with *timeout_s*, abort it and raise :class:`StatementTimeout`.
+        """Run *sql* with an optional deadline.
 
         The progress handler checks the clock during VM execution. SQLite does
         not call it while waiting for a lock, so also cap the busy timeout on
-        this thread's connection for the duration of the statement.
+        this thread's connection for the duration of the statement. A timeout
+        detected after execution raises :class:`SQLiteStatementCompletedLate`
+        instead of reporting cancellation. It does not roll back changes.
         """
         if timeout_s is None:
             return self._execute(sql, parameters)
@@ -149,7 +162,7 @@ class SQLiteDatabase(SQLDatabase):
             result = self._execute(sql, parameters)
             # A short query can finish after a lock wait without a progress callback.
             if time.monotonic() >= deadline:
-                raise StatementTimeout(timeout_s)
+                raise SQLiteStatementCompletedLate(timeout_s)
             return result
         except sqlite3.OperationalError as exc:
             if (

@@ -41,7 +41,7 @@ from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
 from auto_ontology.connectors.registry import CONNECTOR_REGISTRY
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
-from auto_ontology.connectors.sqlite import SQLiteDatabase
+from auto_ontology.connectors.sqlite import SQLiteDatabase, SQLiteStatementCompletedLate
 from auto_ontology.connectors.trino import TrinoDatabase
 
 # A query that never finishes on its own: SQLite and DuckDB both evaluate the
@@ -142,6 +142,18 @@ def test_sqlite_rejects_late_result_between_progress_checks(
     sqlite_db._conn.create_function("pause", 1, time.sleep)
     with pytest.raises(StatementTimeout):
         sqlite_db.execute("SELECT pause(0.05)", timeout_s=0.01)
+
+
+def test_sqlite_distinguishes_a_completed_write_from_cancellation(
+    sqlite_db: SQLiteDatabase,
+) -> None:
+    sqlite_db.execute("CREATE TABLE events (value INTEGER)")
+    sqlite_db._conn.create_function("pause", 1, time.sleep)
+    with pytest.raises(SQLiteStatementCompletedLate, match="completed"):
+        sqlite_db.execute(
+            "INSERT INTO events VALUES (pause(0.05)) RETURNING rowid", timeout_s=0.01
+        )
+    assert sqlite_db.execute("SELECT count(*) FROM events").iloc[0, 0] == 1
 
 
 @pytest.fixture
