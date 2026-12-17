@@ -1326,6 +1326,12 @@ def process_table(
         fk_suggestions = suggest_potential_foreign_keys(
             table, ctx, columns_profiling_samples
         )
+    if fk_suggestions.detection_failed:
+        logger.warning(
+            "[%s] Foreign key detection got no model answer — compiling with "
+            "declared foreign keys only",
+            table_name,
+        )
     suggested_fk_names = {s.column_name for s in fk_suggestions.suggestions}
     declared_fk_names = {
         fk["source_column"] for fk in declared_fks if fk.get("source_column")
@@ -1405,7 +1411,7 @@ def process_table(
     )
     if not specs:
         logger.warning("[%s] no non-FK columns — skipping Term creation", table_name)
-        return ProcessTableResult()
+        return ProcessTableResult(fk_detection_failed=fk_suggestions.detection_failed)
 
     # --- LLM: propose Term(s) and display names ---
     with _step(table_name, f"Generating terms ({len(specs)} columns)"):
@@ -1421,7 +1427,7 @@ def process_table(
             table_name,
             len(specs),
         )
-        return ProcessTableResult()
+        return ProcessTableResult(fk_detection_failed=fk_suggestions.detection_failed)
 
     # Serialize collision-safe name allocation, store writes, and VDB embedding.
     result_term_names: list[str] = []
@@ -1508,6 +1514,7 @@ def process_table(
         attr_names=result_attr_names,
         sql_attr_names=result_sql_attr_names,
         sql_attr_failed_terms=sql_attr_failed_terms,
+        fk_detection_failed=fk_suggestions.detection_failed,
     )
 
 

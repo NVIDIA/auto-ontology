@@ -44,7 +44,10 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
         visit_enter,
         "suggest_potential_foreign_keys",
         lambda *_a, **_k: SimpleNamespace(
-            suggestions=[], pk_column_names=[], not_useful_column_names=None
+            suggestions=[],
+            pk_column_names=[],
+            not_useful_column_names=None,
+            detection_failed=False,
         ),
     )
     monkeypatch.setattr(
@@ -297,6 +300,34 @@ def test_sql_attribute_failures_are_reported_on_the_result(
 
     assert result.term_names == ["Order"]
     assert result.sql_attr_failed_terms == ["Order"]
+
+
+def test_fk_detection_failure_is_reported_on_the_result(
+    _stubbed: None, monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
+) -> None:
+    """A failed FK call is logged and flagged, not passed as no FKs (#1112)."""
+    monkeypatch.setattr(
+        visit_enter,
+        "suggest_potential_foreign_keys",
+        lambda *_a, **_k: SimpleNamespace(
+            suggestions=[],
+            pk_column_names=[],
+            not_useful_column_names=None,
+            detection_failed=True,
+        ),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result = visit_enter.process_table(
+            TABLE, CTX, domain_summary=None, database_name="mydb"
+        )
+
+    assert result.term_names == ["Order"]
+    assert result.fk_detection_failed is True
+    assert any(
+        "Foreign key detection got no model answer" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_the_terms_own_description_reaches_the_prompt(
