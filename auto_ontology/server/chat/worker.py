@@ -83,6 +83,7 @@ def _worker_loop(
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
 
         from auto_ontology.connectors import get_connectors
+        from auto_ontology.infra import feature_flags
         from auto_ontology.utils.llm_invoke import (
             get_llm_client,
             get_non_reasoning_llm_client,
@@ -101,10 +102,10 @@ def _worker_loop(
         semantic_retriever = get_semantic_objects_retriever()
         connectors = get_connectors()
         try:
-            follow_up_llm = get_non_reasoning_llm_client(max_tokens=1024)
+            follow_up_llm = get_non_reasoning_llm_client(max_tokens=4096)
         except Exception:
             try:
-                follow_up_llm = get_llm_client(max_tokens=1024)
+                follow_up_llm = get_llm_client(max_tokens=4096)
             except Exception:
                 logger.exception(
                     "No LLM available for follow-up resolution; using raw questions"
@@ -142,6 +143,7 @@ def _worker_loop(
             subject_token,
             conversation_history,
             evidence,
+            user_id,
         ) = payload
         try:
             # Connections are resolved once at worker init. If that
@@ -197,6 +199,23 @@ def _worker_loop(
             }
             if target_db:
                 agent_payload["target_db"] = target_db
+            # Scoped to target_db when the agent starts with one, across every
+            # memory when it does not, and to the asking user's transcripts
+            # either way: a question with no user is answered without memory.
+            try:
+                conversation = user_id is not None and feature_flags.is_flag_enabled(
+                    feature_flags.CONVERSATION_ENABLED_KEY
+                )
+            except Exception:  # noqa: BLE001 — answer without memory instead
+                logger.warning(
+                    "Could not read the conversation flag; answering without "
+                    "conversation memory",
+                    exc_info=True,
+                )
+                conversation = False
+            if conversation:
+                agent_payload["conversation"] = True
+                agent_payload["user_id"] = user_id
             for event in stream_agent_response(agent_payload):
                 out_q.put((_TAG_EVENT, event))
         except BaseException as exc:  # noqa: BLE001 — surface to parent
@@ -255,6 +274,7 @@ class PrewarmedWorker:
         subject_token: str | None = None,
         conversation_history: list[dict[str, str | None]] | None = None,
         evidence: str | None = None,
+        user_id: str | None = None,
     ) -> None:
         """Ask *question*, optionally forcing the prediction/SQL branch.
 
@@ -266,6 +286,8 @@ class PrewarmedWorker:
         ones, so SQL executes under that user's own Databricks grants.
         *evidence* is optional authoritative evidence kept separate from
         the question.
+        *user_id* is who is asking: conversation memory is read from their
+        transcripts alone, and not at all without one.
 
         A worker whose startup failed has no child reading the input pipe, so
         nothing is queued. ``events()`` then reports the startup error.
@@ -282,6 +304,7 @@ class PrewarmedWorker:
                     subject_token,
                     conversation_history or [],
                     evidence,
+                    user_id,
                 ),
             )
         )
@@ -292,28 +315,37 @@ class PrewarmedWorker:
         ``None`` is yielded when the queue is empty so the router can write
         an SSE heartbeat comment to keep proxies/load balancers happy.
         Returns when the worker emits ``done`` or the subprocess dies.
-        Raises ``RuntimeError`` on worker-reported errors, and right away if
-        the worker failed to start.
+        Raises ``RuntimeError`` on a worker-reported error once the worker has
+        finished the question, and right away if the worker failed to start.
         """
 
         if self._startup_error is not None:
             raise RuntimeError(f"chat worker failed to start: {self._startup_error}")
+        error: str | None = None
         while True:
             try:
                 tag, value = self._out_q.get(timeout=_QUEUE_POLL_S)
             except Empty:
                 if not self._proc.is_alive():
-                    return
+                    break
                 yield None
                 continue
             if tag == _TAG_DONE:
-                return
+                break
             if tag == _TAG_ERROR:
-                raise RuntimeError(value)
+                # The child sends ``done`` after every error. Raising before
+                # reading it leaves it queued on a worker that goes back to the
+                # pool, and the next question asked of that worker reads it as
+                # its own end -- then receives the answer to that question in
+                # place of the following one, whoever asks it.
+                error = str(value)
+                continue
             if tag == _TAG_READY:
                 # Drained from a previous-readiness or warm-replay; ignore.
                 continue
             yield value  # _TAG_EVENT
+        if error is not None:
+            raise RuntimeError(error)
 
     def drain_until_ready(self, timeout: float | None = None) -> bool:
         """Block until the subprocess has finished its imports.

@@ -33,12 +33,25 @@ class VectorStore(Protocol):
         ...
 
     def write_to_index(
-        self, records: list, batch_size: int = 500, **kwargs: Any
+        self,
+        records: list,
+        batch_size: int = 500,
+        *,
+        upsert: bool = False,
+        by_placement: bool = False,
+        **kwargs: Any,
     ) -> int:
-        """Write *records* (see :mod:`auto_ontology.vdb.records`); returns rows written."""
+        """Write *records* (see :mod:`auto_ontology.vdb.records`); returns rows written.
+
+        With *upsert* a row's id is derived from its metadata ``id``, and with
+        *by_placement* from its ``id`` and ``database_name``, so writing a
+        record again replaces its row instead of adding a copy.
+        """
         ...
 
-    def run(self, records: list) -> int:
+    def run(
+        self, records: list, *, upsert: bool = False, by_placement: bool = False
+    ) -> int:
         """Create the collection if needed, then write *records*."""
         ...
 
@@ -52,6 +65,38 @@ class VectorStore(Protocol):
 
     def delete_by_database(self, database_name: str) -> list[str]:
         """Delete every row for *database_name*; returns the deleted rows' ids."""
+        ...
+
+    def fetch_rows_for_diff(
+        self, database_name: str, labels: list[str]
+    ) -> dict[str, list[tuple[str, str | None, str]]]:
+        """``{metadata id: [(text, embed_model, row id), ...]}`` for *database_name*."""
+        ...
+
+    def delete_by_ids(self, node_ids: list[str], batch_size: int = 1000) -> int:
+        """Delete every row whose ``metadata["id"]`` is among *node_ids*."""
+        ...
+
+    def delete_superseded(
+        self, old_rows: dict[str, list[str]], batch_size: int = 1000
+    ) -> int:
+        """Delete the listed row ids of each node, sparing the row its upsert wrote."""
+        ...
+
+    def stored_placements(
+        self, node_ids: list[str], batch_size: int = 5000
+    ) -> set[tuple[str, str]]:
+        """The ``(metadata id, database_name)`` pairs stored for *node_ids*."""
+        ...
+
+    def delete_placements(
+        self,
+        placements: list[tuple[str, str]],
+        batch_size: int = 5000,
+        *,
+        keep_placement_rows: bool = False,
+    ) -> int:
+        """Delete each placement's rows, optionally sparing its own upsert row."""
         ...
 
     def ids_with_content_containing(

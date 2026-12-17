@@ -13,6 +13,7 @@ pgvector reset cannot fire before there is something to write.
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 from typing import Any, Iterator
 from unittest.mock import patch
 
@@ -45,6 +46,7 @@ def _conversation(n: int = 2) -> Conversation:
             )
             for i in range(n)
         ),
+        source="chat",
     )
 
 
@@ -66,8 +68,57 @@ def upserts() -> Iterator[list[tuple[Any, ...]]]:
             "auto_ontology.conversations.ingest._delete_turns_not_in",
             return_value=[],
         ),
+        patch("auto_ontology.conversations.ingest._stored_turns", return_value={}),
     ):
         yield calls
+
+
+def _stored(conversation: Conversation) -> dict:
+    return {
+        t.index: (t.index, t.session_index, t.question, t.answer, t.time_anchor)
+        for t in conversation.turns
+    }
+
+
+def test_an_edited_transcript_loses_its_notes(upserts: list) -> None:
+    edited = _conversation(2)
+    with (
+        patch(
+            "auto_ontology.conversations.ingest._stored_turns",
+            return_value=_stored(_conversation(3)),
+        ),
+        patch("auto_ontology.conversations.ingest._delete_notes") as delete,
+    ):
+        ingest_conversation(edited, database_name="beam_42")
+
+    delete.assert_called_once_with("db-1", "42")
+
+
+def test_turns_only_appended_keep_the_notes(upserts: list) -> None:
+    with (
+        patch(
+            "auto_ontology.conversations.ingest._stored_turns",
+            return_value=_stored(_conversation(2)),
+        ),
+        patch("auto_ontology.conversations.ingest._delete_notes") as delete,
+    ):
+        ingest_conversation(_conversation(4), database_name="slack")
+
+    delete.assert_not_called()
+
+
+def test_the_same_transcript_again_keeps_its_notes(upserts: list) -> None:
+    same = _conversation(2)
+    with (
+        patch(
+            "auto_ontology.conversations.ingest._stored_turns",
+            return_value=_stored(same),
+        ),
+        patch("auto_ontology.conversations.ingest._delete_notes") as delete,
+    ):
+        ingest_conversation(same, database_name="beam_42")
+
+    delete.assert_not_called()
 
 
 def test_turns_the_new_transcript_lacks_are_deleted(upserts: list) -> None:
@@ -98,7 +149,8 @@ def test_the_vectors_of_deleted_turns_are_dropped(upserts: list) -> None:
     ):
         ingest_conversation(_conversation(2), database_name="shared")
 
-    assert get_vdb.call_args.kwargs == {"database_name": "shared"}
+    # The store is not bound to a database; scoping is per call.
+    get_vdb.assert_called_with()
     assert vdb.deleted == ["turn-2", "turn-3"]
 
 
@@ -119,6 +171,36 @@ def test_writes_the_database_then_every_turn(upserts: list) -> None:
     ]
     assert list(frame["id"]) == ["turn-0", "turn-1"]
     assert list(frame["question"]) == ["q0", "q1"]
+
+
+def test_every_turn_records_the_format_it_was_read_from(upserts: list) -> None:
+    conversation = replace(_conversation(2), source="slack")
+
+    ingest_conversation(conversation, database_name="slack_v1_qa")
+
+    turns = [call for call in upserts if call[0] == Labels.CONVERSATION]
+    assert [values["source"] for _l, _m, values, _k in turns] == ["slack", "slack"]
+    # Also on a re-ingest, or a turn stored as one format stays that format.
+    assert all(kwargs["on_match"]["source"] == "slack" for *_, kwargs in turns)
+
+
+def test_the_database_row_is_not_marked_with_the_format(upserts: list) -> None:
+    # A database can hold transcripts of both formats, and a dialect on an
+    # upload scope would keep it from being cleaned up once emptied.
+    ingest_conversation(_conversation(1), database_name="beam_42")
+
+    label, _match, values, _kwargs = upserts[0]
+    assert label == Labels.DB
+    assert values == {"name": "beam_42"}
+
+
+def test_a_conversation_with_no_source_is_refused(upserts: list) -> None:
+    with pytest.raises(ValueError, match="no source"):
+        ingest_conversation(
+            replace(_conversation(1), source=None), database_name="beam_42"
+        )
+
+    assert upserts == []
 
 
 def test_every_turn_hangs_off_the_database(upserts: list) -> None:
@@ -162,7 +244,8 @@ def test_run_ingest_embeds_and_writes(upserts: list) -> None:
         written = run_conversation_ingest(_conversation(2), database_name="beam_42")
 
     assert written == 3
-    assert get_vdb.call_args.kwargs == {"database_name": "beam_42"}
+    # The store is not bound to a database; scoping is per call.
+    get_vdb.assert_called_with()
     # Under each turn's id, so a re-ingest replaces rather than adds a copy.
     assert vdb.upserts == [True]
 

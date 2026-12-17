@@ -211,7 +211,7 @@ def test_an_unknown_color_is_rejected(admin: None) -> None:
             GroupCreate(name="Finance", color="not-a-color", role="viewer"),
         )
     assert refused.value.status_code == 400
-    assert "Group color must be one of" in refused.value.detail
+    assert "Group color must be a hex color" in refused.value.detail
 
 
 def test_replacing_members_is_passed_through(

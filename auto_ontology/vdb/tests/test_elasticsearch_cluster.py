@@ -40,12 +40,18 @@ from auto_ontology.retrieval.data_access.semantic_search import (
     _build_metadata_where_clause,
     search_semantic_index,
 )
-from auto_ontology.utils.embedding import EmbedParams, embed_rows
+from auto_ontology.utils.catalog_embed_sync import diff_rows
+from auto_ontology.utils.embedding import EmbedParams, embed_rows, stamp_embed_model
 from auto_ontology.utils.embedding_rows import build_embed_row
 from auto_ontology.utils.retriever import Retriever
 from auto_ontology.vdb.base import VectorStore
 from auto_ontology.vdb.elasticsearch import ElasticsearchVDB
-from auto_ontology.vdb.records import replace_embedded_rows, write_embedded_rows
+from auto_ontology.vdb.postgres import _row_id as node_row_id
+from auto_ontology.vdb.records import (
+    replace_embedded_rows,
+    to_vdb_records,
+    write_embedded_rows,
+)
 from dev_tools.fake_embedder import FakeEmbedder, embed
 
 #: The model name each side would send, so the recorded calls say who embedded.
@@ -312,24 +318,115 @@ def test_searching_an_empty_store_finds_nothing(
     assert _search(store, params, "customer email") == []
 
 
-def test_a_reset_replaces_one_database_and_keeps_the_others(
+def _upsert(store: VectorStore, params: EmbedParams, rows: list[dict]) -> int:
+    """Write *rows* as catalog sync does: stamped with the model, by node id."""
+    stamp_embed_model(rows, params)
+    return store.run(to_vdb_records(embed_rows(rows, params, what="sync")), upsert=True)
+
+
+def test_catalog_sync_reembeds_only_what_changed(
+    backend: tuple[VectorStore, EmbedParams],
+) -> None:
+    # The steps of sync_catalog_embeddings, against this store. The first
+    # ingest is a plain write, as on an index built before sync existed, so the
+    # replaced rows have random ids that delete_superseded must find.
+    store, params = backend
+    _write(store, params, _rows())
+    wanted = _rows(
+        [
+            ("c_email", "Column", "pagila", "customer contact email"),
+            ("c_rate", "Column", "pagila", "film rental rate in dollars"),
+            ("c_length", "Column", "pagila", "film length in minutes"),
+            ("c_new", "Column", "pagila", "customer phone number"),
+        ]
+    )
+    stamp_embed_model(wanted, params)
+
+    stored = store.fetch_rows_for_diff("pagila", ["Table", "Column"])
+    assert set(stored) == {"c_email", "c_rate", "t_customer", "c_length"}
+    diff = diff_rows(wanted, stored, params.model_name)
+
+    assert diff.removed == {"t_customer"}
+    assert sorted(diff.replaced) == ["c_email"]
+    assert sorted(r["metadata"]["id"] for r in diff.to_embed) == ["c_email", "c_new"]
+    assert diff.unchanged == 2
+
+    store.delete_by_ids(sorted(diff.removed))
+    assert _upsert(store, params, diff.to_embed) == 2
+    store.delete_superseded(diff.replaced)
+
+    after = store.fetch_rows_for_diff("pagila", ["Table", "Column"])
+    assert {node_id: len(rows) for node_id, rows in after.items()} == {
+        "c_email": 1,
+        "c_rate": 1,
+        "c_length": 1,
+        "c_new": 1,
+    }
+    assert after["c_email"][0][0] == "customer contact email"
+    # The other database is not part of the sync.
+    assert _ids(_search(store, params, "address", database_name="chinook")) == [
+        "c_billing"
+    ]
+    # A second sync of the same catalog changes nothing.
+    again = diff_rows(wanted, after, params.model_name)
+    assert (again.to_embed, again.removed, again.unchanged) == ([], set(), 4)
+
+
+def test_an_upsert_replaces_a_nodes_row_in_place(
     backend: tuple[VectorStore, EmbedParams],
 ) -> None:
     store, params = backend
-    _write(store, params, _rows())
+    _upsert(store, params, _rows([("c_email", "Column", "pagila", "customer email")]))
+    _upsert(store, params, _rows([("c_email", "Column", "pagila", "customer e-mail")]))
 
-    assert isinstance(store, ElasticsearchVDB)
-    fresh = ElasticsearchVDB(
-        client=store._client,
-        index_name=store.index_name,
-        endpoint=store._endpoint,
-        database_name="pagila",
-        reset=True,
+    [(text, model, _)] = store.fetch_rows_for_diff("pagila", ["Column"])["c_email"]
+    assert (text, model) == ("customer e-mail", params.model_name)
+
+    # Its own row is spared even when listed among the rows to delete.
+    own = node_row_id({"id": "c_email"})
+    assert store.delete_superseded({"c_email": [own]}) == 0
+
+
+def test_placements_are_one_row_per_id_and_database(
+    backend: tuple[VectorStore, EmbedParams],
+) -> None:
+    # The import backfill writes by placement, then clears any other row of it.
+    store, params = backend
+    shared = [
+        ("t_shared", "Table", "pagila", "shared lookup table"),
+        ("t_shared", "Table", "chinook", "shared lookup table"),
+    ]
+    _write(store, params, _rows(shared[:1]))  # another writer's copy
+    store.run(
+        to_vdb_records(embed_rows(_rows(shared), params, what="t")), by_placement=True
     )
-    _write(fresh, params, _rows([("c_new", "Column", "pagila", "customer email")]))
 
-    remaining = _ids(_search(store, params, "customer email address", top_k=10))
-    assert sorted(remaining) == ["c_billing", "c_new"]
+    assert store.stored_placements(["t_shared", "t_missing"]) == {
+        ("t_shared", "pagila"),
+        ("t_shared", "chinook"),
+    }
+    assert len(store.fetch_rows_for_diff("pagila", ["Table"])["t_shared"]) == 2
+
+    deleted = store.delete_placements(
+        [("t_shared", "pagila")], keep_placement_rows=True
+    )
+
+    assert deleted == 1
+    assert len(store.fetch_rows_for_diff("pagila", ["Table"])["t_shared"]) == 1
+    assert len(store.fetch_rows_for_diff("chinook", ["Table"])["t_shared"]) == 1
+    assert store.delete_placements([("t_shared", "chinook")]) == 1
+    assert store.stored_placements(["t_shared"]) == {("t_shared", "pagila")}
+
+
+def test_diff_reads_on_an_empty_store_find_nothing(
+    backend: tuple[VectorStore, EmbedParams],
+) -> None:
+    store, _ = backend
+
+    assert store.fetch_rows_for_diff("pagila", ["Column"]) == {}
+    assert store.stored_placements(["c_email"]) == set()
+    assert store.delete_by_ids(["c_email"]) == 0
+    assert store.delete_placements([("c_email", "pagila")]) == 0
 
 
 # ---------------------------------------------------------------------------

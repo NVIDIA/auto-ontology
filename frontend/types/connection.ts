@@ -43,6 +43,24 @@ export type MySqlConnectionParams = {
 	database: string;
 };
 
+export type OracleConnectionParams = {
+	type: ConnectionType.ORACLE;
+	host: string;
+	port: string;
+	user: string;
+	password: string;
+	/** The service name; it is also the connection's identity. */
+	database: string;
+	/** `tcps` for TLS; empty or `tcp` for a plain connection. */
+	protocol?: string;
+	/** Base64 bytes of an uploaded CA certificate (PEM or DER); tcps only. */
+	ssl_ca_file?: string;
+	/** Expected server certificate subject DN, when it does not name the host; tcps only. */
+	ssl_server_cert_dn?: string;
+	/** Optional ingestion allowlist. Empty/absent = only the connecting user's schema. */
+	schemas?: string[];
+};
+
 export type SnowflakeConnectionParams = {
 	type: ConnectionType.SNOWFLAKE;
 	account: string;
@@ -73,6 +91,22 @@ export type HeavyDBConnectionParams = {
 	protocol: string;
 };
 
+export type BigQueryConnectionParams = {
+	type: ConnectionType.BIGQUERY;
+	/** Unique connection identity, represented by the BigQuery URL path. */
+	database: string;
+	/** Google Cloud project billed for queries. */
+	project: string;
+	/** Defaults to service_account for backward compatibility. */
+	auth_mode: 'service_account' | 'adc';
+	/** Required for service_account; omitted when the backend uses ADC. */
+	credentials_json?: string;
+	/** Fully qualified project.dataset values available through this connection. */
+	datasets: string[];
+	/** Optional BigQuery processing location, such as US or EU. */
+	location?: string;
+};
+
 /**
  * Ingestion filters offered on every connector, regardless of type.
  *
@@ -92,8 +126,10 @@ export type ConnectionParams = (
 	| DatabricksConnectionParams
 	| PostgresConnectionParams
 	| MySqlConnectionParams
+	| OracleConnectionParams
 	| SnowflakeConnectionParams
 	| HeavyDBConnectionParams
+	| BigQueryConnectionParams
 ) &
 	TableFilterParams;
 

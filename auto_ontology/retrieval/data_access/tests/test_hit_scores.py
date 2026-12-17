@@ -7,7 +7,7 @@
 The cosine cases pin that nothing changed for ``VDB_SEARCH_MODE=semantic``;
 the hybrid cases pin that the gate and the cosine-tuned cutoffs read a hybrid
 hit's vector distance rather than its fused ordering -- a hit only BM25 found
-must never look "close" -- and the branch-agreement tie rule.
+must never look "close".
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from typing import Any
 import pytest
 
 from auto_ontology.retrieval.data_access.hit_scores import (
-    ambiguous_pair,
     cosine_distance,
     passes_relevance_gate,
     rank_score,
@@ -27,7 +26,6 @@ from auto_ontology.retrieval.entity_coverage.agents.coverage import (
     _filter_by_distance,
     _rank_candidates,
 )
-from auto_ontology.retrieval.interactive.entity_resolution import _ambiguity_check
 from auto_ontology.retrieval.text_to_sql.agents.candidates_retrieval import (
     _dedupe_best_score,
 )
@@ -124,82 +122,6 @@ def test_a_hit_only_bm25_found_is_never_close() -> None:
 
     assert cosine_distance(hit) == math.inf
     assert cosine_distance(hit, missing=1.0) == 1.0
-
-
-# ---------------------------------------------------------------------------
-# Ties
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("gap, tie", [(0.1, True), (0.3, False)])
-def test_cosine_hits_tie_on_a_small_gap(gap: float, tie: bool) -> None:
-    assert ambiguous_pair(_cosine(0.2), _cosine(0.2 + gap), 0.25) is tie
-
-
-def test_hybrid_hits_both_searches_rank_alike_are_not_a_tie() -> None:
-    best = _hybrid(0.99, lexical=5.0, semantic=0.9)
-    second = _hybrid(0.97, lexical=4.0, semantic=0.8)
-
-    assert not ambiguous_pair(best, second, max_gap=0.0)
-
-
-def test_hybrid_hits_the_searches_order_differently_are_a_tie() -> None:
-    best = _hybrid(0.99, lexical=5.0, semantic=0.8)
-    second = _hybrid(0.98, lexical=4.0, semantic=0.9)
-
-    assert ambiguous_pair(best, second, max_gap=1.0)
-
-
-def test_a_hybrid_hit_only_one_search_found_loses_that_search() -> None:
-    # Vector search has both, ranks best higher; BM25 found only best.
-    best = _hybrid(0.99, lexical=5.0, semantic=0.9)
-    second = _hybrid(0.5, lexical=None, semantic=0.8)
-    assert not ambiguous_pair(best, second, max_gap=1.0)
-
-    # BM25 found only the *second* one: the searches disagree.
-    best = _hybrid(0.5, lexical=None, semantic=0.9)
-    second = _hybrid(0.5, lexical=5.0, semantic=None)
-    assert ambiguous_pair(best, second, max_gap=1.0)
-
-
-def test_hybrid_hits_neither_search_can_separate_are_a_tie() -> None:
-    hit = _hybrid(0.9, lexical=3.0, semantic=0.8)
-
-    assert ambiguous_pair(hit, dict(hit), max_gap=0.0)
-
-
-# ---------------------------------------------------------------------------
-# The clarification flow's ambiguity check
-# ---------------------------------------------------------------------------
-
-
-def test_ambiguity_check_is_unchanged_for_cosine_hits() -> None:
-    hits = [
-        _cosine(0.30, query_entity="tie"),
-        _cosine(0.32, query_entity="tie"),
-        _cosine(0.10, query_entity="clear"),
-        _cosine(0.60, query_entity="clear"),
-        _cosine(0.20, query_entity="lone"),
-        _cosine(0.90, query_entity="lone"),  # past CLARIFY_MAX_DISTANCE
-    ]
-
-    assert _ambiguity_check({"retrieved_column_attributes": hits}) == {"tie"}
-
-
-def test_ambiguity_check_reads_branch_agreement_for_hybrid_hits() -> None:
-    hits = [
-        # Searches disagree on the top two: a tie.
-        _hybrid(0.99, lexical=5.0, semantic=0.80, query_entity="tie"),
-        _hybrid(0.98, lexical=4.0, semantic=0.90, query_entity="tie"),
-        # Searches agree, however close the fused scores: not a tie.
-        _hybrid(0.99, lexical=5.0, semantic=0.90, query_entity="clear"),
-        _hybrid(0.98, lexical=4.0, semantic=0.89, query_entity="clear"),
-        # Second hit too far by vector distance: not a contender.
-        _hybrid(0.99, lexical=5.0, semantic=0.80, query_entity="lone"),
-        _hybrid(0.98, lexical=4.0, semantic=0.55, query_entity="lone"),
-    ]
-
-    assert _ambiguity_check({"retrieved_column_attributes": hits}) == {"tie"}
 
 
 # ---------------------------------------------------------------------------

@@ -43,8 +43,8 @@ from auto_ontology.retrieval.text_to_sql.connector_routing import (
     resolve_connector_for_sql,
     wildcard_for,
 )
-from auto_ontology.retrieval.text_to_sql.react import config, fanout
-from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.react import config, fanout, replayable
+from auto_ontology.retrieval.text_to_sql.react.context import SqlRun, ToolContext
 
 logger = logging.getLogger(__name__)
 
@@ -266,8 +266,11 @@ def find_side_effects(statement: exp.Expression) -> list[str]:
     return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
 
 
-def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResult:
-    """Parse *sql*, refuse anything but one side-effect-free read, find unknown names."""
+def check_read_query(sql: str, dialect: str | None) -> CheckResult:
+    """Parse *sql* and refuse anything but one side-effect-free read.
+
+    The gate for every model-written statement, wherever it is run from.
+    """
     try:
         statements = [s for s in sqlglot.parse(sql, read=dialect or None) if s]
     except sqlglot.errors.ParseError as error:
@@ -277,10 +280,15 @@ def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResu
     statement = statements[0]
     if not isinstance(statement, exp.Query):
         return CheckResult(["Only read queries (SELECT or WITH … SELECT) can run."])
-    side_effects = find_side_effects(statement)
-    if side_effects:
-        return CheckResult(side_effects)
-    return CheckResult(find_unknown_names(statement, catalog), statement)
+    return CheckResult(find_side_effects(statement), statement)
+
+
+def check_sql(sql: str, dialect: str | None, catalog: CatalogNames) -> CheckResult:
+    """Parse *sql*, refuse anything but one side-effect-free read, find unknown names."""
+    check = check_read_query(sql, dialect)
+    if check.problems:
+        return CheckResult(check.problems)
+    return CheckResult(find_unknown_names(check.statement, catalog), check.statement)
 
 
 def catalog_for(ctx: ToolContext, connector: SQLDatabase) -> CatalogNames:
@@ -380,7 +388,30 @@ def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResu
     if bound := bound_catalog(connector):
         if problems := foreign_catalogs(check.statement, bound):
             return CheckResult(problems, check.statement)
+    if problems := _stale_reviewed_sql(ctx, connector, sql):
+        return CheckResult(problems, check.statement)
     return CheckResult(tables_not_shown(check.statement, ctx, catalog), check.statement)
+
+
+def _stale_reviewed_sql(
+    ctx: ToolContext, connector: SQLDatabase, sql: str
+) -> list[str]:
+    """Remembered per episode, so submit does not repeat the run_sql lookup.
+
+    A store failure skips the guard instead of failing the tool; the warehouse
+    still rejects SQL that no longer binds. Failures are not remembered.
+    """
+    database_name = getattr(connector, "database_name", None)
+    if not database_name or ctx.incompatible_reviewed_sql is None:
+        return []
+    key = (database_name, sql.strip(" ;\r\n\t"))
+    if key not in ctx.reviewed_sql_checks:
+        try:
+            ctx.reviewed_sql_checks[key] = ctx.incompatible_reviewed_sql(*key)
+        except Exception:  # noqa: BLE001 — the store must not end the episode
+            logger.warning("Reviewed SQL drift check failed", exc_info=True)
+            return []
+    return ctx.reviewed_sql_checks[key]
 
 
 def join_fanouts(
@@ -499,6 +530,13 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
     except Exception as error:  # noqa: BLE001 — the model must see the failure
         logger.info("ReAct run_sql failed: %s", error)
         return _clip(f"Error from the database: {' '.join(str(error).split())}")
+    if (
+        config.empty_result_check_enabled()
+        and replayable.found_nothing(replayable.frame_rows(frame))
+        and replayable.reads_data(check.statement) is True
+    ):
+        ctx.saw_empty_source_probe = True
+    ctx.last_run = SqlRun(sql, connector, frame)
     frame = _deduplicate_result_columns(frame)
     hint = fanout.run_sql_hint(
         join_fanouts(ctx, connector, check.statement),

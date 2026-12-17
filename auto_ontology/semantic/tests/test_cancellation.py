@@ -65,7 +65,7 @@ def test_queued_tables_are_skipped_once_cancelled() -> None:
             pipeline, "fetch_table_context", return_value={"columns": [{"n": 1}]}
         ),
         patch.object(pipeline, "load_domain_summary", return_value=None),
-        patch.object(pipeline, "is_distinct_value_probing_enabled", return_value=False),
+        patch.object(pipeline, "is_flag_enabled", return_value=False),
         patch.object(pipeline, "reset_sampling_breaker"),
         patch.object(pipeline, "process_table", _fake_process_table),
     ):
@@ -94,7 +94,7 @@ def test_an_uncancelled_pass_still_processes_everything() -> None:
             pipeline, "fetch_table_context", return_value={"columns": [{"n": 1}]}
         ),
         patch.object(pipeline, "load_domain_summary", return_value=None),
-        patch.object(pipeline, "is_distinct_value_probing_enabled", return_value=False),
+        patch.object(pipeline, "is_flag_enabled", return_value=False),
         patch.object(pipeline, "reset_sampling_breaker"),
         patch.object(pipeline, "process_table", _fake_process_table),
     ):
@@ -128,7 +128,7 @@ def test_cancelling_a_backlog_larger_than_the_pool_drains_cleanly() -> None:
             pipeline, "fetch_table_context", return_value={"columns": [{"n": 1}]}
         ),
         patch.object(pipeline, "load_domain_summary", return_value=None),
-        patch.object(pipeline, "is_distinct_value_probing_enabled", return_value=False),
+        patch.object(pipeline, "is_flag_enabled", return_value=False),
         patch.object(pipeline, "reset_sampling_breaker"),
         patch.object(pipeline, "process_table", lambda *a, **k: None),
     ):

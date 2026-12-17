@@ -6,7 +6,7 @@
 
 from typing import Any
 
-from pytest import MonkeyPatch
+from pytest import MonkeyPatch, raises
 
 from auto_ontology.server.chat import worker as worker_module
 
@@ -33,6 +33,7 @@ def _run_loop(
     connector_batches: list[list[str]],
     *,
     evidence: str | None = None,
+    user_id: str | None = "u1",
 ) -> dict:
     """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
 
@@ -80,7 +81,9 @@ def _run_loop(
         "auto_ontology.retrieval.text_to_sql.main.stream_agent_response", fake_stream
     )
 
-    in_q = _FakeQueue([(worker_module._MSG_ASK, ("q", None, None, None, [], evidence))])
+    in_q = _FakeQueue(
+        [(worker_module._MSG_ASK, ("q", None, None, None, [], evidence, user_id))]
+    )
     worker_module._worker_loop(in_q, _FakeQueue())
     return captured
 
@@ -108,6 +111,49 @@ def test_worker_reuses_the_boot_connectors_when_they_are_present(
     assert payload["connectors"] == ["boot-connector"]
     assert payload["question"] == "q"
     assert payload["evidence"] == ""
+
+
+def test_a_flag_read_that_fails_answers_without_conversation_memory(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def unreadable(_key: str) -> bool:
+        raise ConnectionError("store unreachable")
+
+    monkeypatch.setattr("auto_ontology.infra.feature_flags.is_flag_enabled", unreadable)
+
+    payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
+
+    assert payload["question"] == "q"
+    assert "conversation" not in payload
+
+
+def test_the_conversation_flag_turns_conversation_memory_on(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "auto_ontology.infra.feature_flags.is_flag_enabled", lambda _key: True
+    )
+
+    payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
+
+    assert payload["conversation"] is True
+    assert payload["user_id"] == "u1"
+
+
+def test_a_question_with_no_user_is_answered_without_conversation_memory(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Memory is read as the asking user's; with no one asking, there is none."""
+    monkeypatch.setattr(
+        "auto_ontology.infra.feature_flags.is_flag_enabled", lambda _key: True
+    )
+
+    payload = _run_loop(
+        monkeypatch, connector_batches=[["boot-connector"]], user_id=None
+    )
+
+    assert "conversation" not in payload
+    assert "user_id" not in payload
 
 
 def test_worker_forwards_evidence_without_changing_question(
@@ -240,6 +286,16 @@ def test_submit_queues_nothing_after_a_failed_startup() -> None:
     assert worker._in_q.puts == []
 
 
+def test_submit_carries_who_is_asking() -> None:
+    worker = _fake_worker(_FakeProc(alive=True))
+
+    worker.submit("q", user_id="u1")
+
+    [(kind, ask)] = worker._in_q.puts
+    assert kind == worker_module._MSG_ASK
+    assert ask[-1] == "u1"
+
+
 def test_events_raise_the_startup_error_instead_of_waiting() -> None:
     worker = _fake_worker(_FakeProc(alive=False, exitcode=1))
     worker.drain_until_ready()
@@ -252,6 +308,39 @@ def test_events_raise_the_startup_error_instead_of_waiting() -> None:
         )
     else:
         raise AssertionError("events() should raise the startup error")
+
+
+def test_a_failed_question_leaves_nothing_for_the_next_one() -> None:
+    """Regression: raising on the error left the child's ``done`` queued, so the
+    next question on the reused worker ended at once and every later one got
+    the answer to the question before it."""
+    worker = _fake_worker(
+        _FakeProc(alive=True),
+        [
+            (worker_module._TAG_EVENT, {"type": "step", "node": "first"}),
+            (worker_module._TAG_ERROR, "boom"),
+            (worker_module._TAG_DONE, None),
+            (worker_module._TAG_EVENT, {"type": "result", "answer": "second"}),
+            (worker_module._TAG_DONE, None),
+        ],
+    )
+
+    first: list[Any] = []
+    with raises(RuntimeError, match="boom"):
+        for event in worker.events():
+            first.append(event)
+
+    assert first == [{"type": "step", "node": "first"}]
+    assert list(worker.events()) == [{"type": "result", "answer": "second"}]
+
+
+def test_an_error_still_raises_when_the_worker_dies_before_done() -> None:
+    worker = _fake_worker(
+        _FakeProc(alive=False, exitcode=1), [(worker_module._TAG_ERROR, "boom")]
+    )
+
+    with raises(RuntimeError, match="boom"):
+        list(worker.events())
 
 
 def test_acquire_cold_start_fails_fast_when_the_worker_dies(

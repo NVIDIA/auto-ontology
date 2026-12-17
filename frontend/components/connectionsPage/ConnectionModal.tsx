@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { connectionsApi } from '@/api/connections';
 import { ModalWithSteps, type StepperFooterAction } from '@/common/modal';
 import { ConnectionConnectStep } from '@/components/connectionsPage/steps/ConnectionConnectStep';
@@ -12,6 +12,7 @@ import { ConnectionSelectDataStep } from '@/components/connectionsPage/steps/Con
 import { ConnectionTypeStep } from '@/components/connectionsPage/steps/ConnectionTypeStep';
 import {
 	CONNECTION_EITHER_FIELDS,
+	connectionFieldIsVisible,
 	connectionFieldsFor,
 	ConnectionType,
 	type ConnectionFieldKey,
@@ -32,22 +33,58 @@ const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
 	ConnectionType.SNOWFLAKE,
 	ConnectionType.KYUUBI,
 	ConnectionType.TRINO,
+	ConnectionType.FABRIC,
+	ConnectionType.ORACLE,
 ]);
 
 type FieldValues = Partial<Record<ConnectionFieldKey, string>>;
 
+const defaultFieldValues = (type: ConnectionType): FieldValues =>
+	Object.fromEntries(
+		connectionFieldsFor(type)
+			.filter((field) => field.defaultValue != null)
+			.map((field) => [field.key, field.defaultValue]),
+	);
+
 /** The form stores every value as a string; a checkbox is 'true'/''. */
 const toFieldValue = (raw: unknown): string => {
 	if (typeof raw === 'boolean') return raw ? 'true' : '';
+	if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw);
+	if (Array.isArray(raw)) {
+		return raw.filter((value): value is string => typeof value === 'string').join('\n');
+	}
 	return typeof raw === 'string' ? raw : '';
 };
 
+/**
+ * A checkbox's stored value as 'true'/''. A connection saved through the API
+ * can hold a flag as a string ('1', 'yes', 'TRUE'), which the backend reads as
+ * on; reading only `true` here would untick it and turn it off on save.
+ */
+const toBooleanFieldValue = (raw: unknown): string =>
+	raw === true || ['1', 'true', 'yes'].includes(String(raw).trim().toLowerCase()) ? 'true' : '';
+
 const toFieldValues = (params: ConnectionParams): FieldValues => {
 	const stored = params as Record<string, unknown>;
+	const normalized =
+		params.type === ConnectionType.BIGQUERY
+			? {
+					...stored,
+					project: stored.project ?? stored.database,
+					datasets: stored.datasets ?? stored.schemas,
+				}
+			: stored;
 	return Object.fromEntries(
 		connectionFieldsFor(params.type)
-			.filter((field) => stored[field.key] != null)
-			.map((field) => [field.key, toFieldValue(stored[field.key])]),
+			.filter((field) => normalized[field.key] != null || field.defaultValue != null)
+			.map((field) => [
+				field.key,
+				normalized[field.key] == null
+					? (field.defaultValue ?? '')
+					: field.boolean
+						? toBooleanFieldValue(normalized[field.key])
+						: toFieldValue(normalized[field.key]),
+			]),
 	);
 };
 
@@ -72,6 +109,7 @@ export const ConnectionModal = ({
 
 	const [loading, setLoading] = useState(false);
 	const [testingConnection, setTestingConnection] = useState(false);
+	const testRevisionRef = useRef(0);
 	const [isConnectionTested, setIsConnectionTested] = useState(false);
 	const [testSuccessMessage, setTestSuccessMessage] = useState<string | null>(null);
 	const [activeStep, setActiveStep] = useState(0);
@@ -79,7 +117,9 @@ export const ConnectionModal = ({
 		connection?.connection.type ?? ConnectionType.POSTGRESQL,
 	);
 	const [values, setValues] = useState<FieldValues>(() =>
-		connection == null ? {} : toFieldValues(connection.connection),
+		connection == null
+			? defaultFieldValues(ConnectionType.POSTGRESQL)
+			: toFieldValues(connection.connection),
 	);
 	const [alert, setAlert] = useState<string | null>(null);
 
@@ -103,9 +143,17 @@ export const ConnectionModal = ({
 	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
 		if (connection == null) return new Set();
 		const stored = connection.connection as Record<string, unknown>;
+		const bigQueryUsesAdc =
+			connection.connection.type === ConnectionType.BIGQUERY &&
+			(stored.auth_mode ?? 'service_account') === 'adc';
 		return new Set(
 			connectionFieldsFor(connection.connection.type)
-				.filter((field) => field.secret === true && stored[field.key] == null)
+				.filter(
+					(field) =>
+						field.secret === true &&
+						stored[field.key] == null &&
+						!(bigQueryUsesAdc && field.key === 'credentials_json'),
+				)
 				.map((field) => field.key),
 		);
 	}, [connection]);
@@ -138,7 +186,9 @@ export const ConnectionModal = ({
 				field.key,
 				// Checkbox fields go over the wire as real booleans; the form
 				// stores them as 'true'/'' like every other value.
-				field.boolean ? values[field.key] === 'true' : (values[field.key] ?? '').trim(),
+				field.boolean
+					? values[field.key] === 'true'
+					: (values[field.key] ?? field.defaultValue ?? '').trim(),
 			]);
 			const base = { type: connectionType, ...Object.fromEntries(entries) };
 			if (supportsSchemaSelection) {
@@ -150,6 +200,13 @@ export const ConnectionModal = ({
 					return { ...base, schemas: selectedSchemas } as ConnectionInput;
 				}
 			}
+			if (connectionType === ConnectionType.BIGQUERY) {
+				const datasets = (values.datasets ?? '')
+					.split(/[\n,]/)
+					.map((dataset) => dataset.trim())
+					.filter(Boolean);
+				return { ...base, datasets } as ConnectionInput;
+			}
 			return base as ConnectionInput;
 		},
 		[connectionType, values, supportsSchemaSelection, selectedSchemas, explicitSchema],
@@ -158,9 +215,10 @@ export const ConnectionModal = ({
 	const fieldsComplete = useMemo(() => {
 		const allRequiredPresent = connectionFieldsFor(connectionType).every(
 			(field) =>
+				!connectionFieldIsVisible(connectionType, field, values) ||
 				field.optional ||
 				keepCurrentKeys.has(field.key) ||
-				(values[field.key] ?? '').trim().length > 0,
+				(values[field.key] ?? field.defaultValue ?? '').trim().length > 0,
 		);
 		// Alternative credentials are each optional on their own, so the "every
 		// required field" check above cannot see that one of them is still needed.
@@ -192,9 +250,15 @@ export const ConnectionModal = ({
 		setSelectedSchemas(initialSchemas);
 	}, [initialSchemas]);
 
+	const handleSchemaSelectionChange = useCallback((schemas: string[]): void => {
+		setSelectedSchemas(schemas);
+		setAlert(null);
+	}, []);
+
 	const handleSelectType = (type: ConnectionType): void => {
+		testRevisionRef.current += 1;
 		setConnectionType(type);
-		setValues({});
+		setValues(defaultFieldValues(type));
 		setAlert(null);
 		setIsConnectionTested(false);
 		setTestSuccessMessage(null);
@@ -203,6 +267,7 @@ export const ConnectionModal = ({
 	};
 
 	const handleFieldChange = (key: ConnectionFieldKey, value: string): void => {
+		testRevisionRef.current += 1;
 		setValues((prev) => ({ ...prev, [key]: value }));
 		setIsConnectionTested(false);
 		setTestSuccessMessage(null);
@@ -212,6 +277,7 @@ export const ConnectionModal = ({
 	};
 
 	const handleTestConnection = useCallback(async (): Promise<void> => {
+		const testRevision = testRevisionRef.current;
 		setTestingConnection(true);
 		setAlert(null);
 		setTestSuccessMessage(null);
@@ -221,6 +287,7 @@ export const ConnectionModal = ({
 			connection?.database_name,
 		);
 		setTestingConnection(false);
+		if (testRevision !== testRevisionRef.current) return;
 
 		if ('error' in res && res.error) {
 			setIsConnectionTested(false);
@@ -287,13 +354,15 @@ export const ConnectionModal = ({
 			case SCHEMA_STEP:
 				return (
 					<div className="flex flex-col gap-2">
-						<p className="px-2 text-xs text-secondary dark:text-zinc-400">
-							Leave empty to ingest all schemas.
+						<p className="px-2 text-xs text-secondary">
+							{connectionType === ConnectionType.ORACLE
+								? 'Leave empty to ingest only the connecting user’s own schema.'
+								: 'Leave empty to ingest all schemas.'}
 						</p>
 						<ConnectionSelectDataStep
 							availableDatabases={availableSchemas}
 							selectedDatabases={selectedSchemas}
-							onSelectionChange={setSelectedSchemas}
+							onSelectionChange={handleSchemaSelectionChange}
 						/>
 					</div>
 				);

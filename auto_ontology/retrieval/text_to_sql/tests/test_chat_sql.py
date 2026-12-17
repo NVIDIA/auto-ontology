@@ -123,7 +123,7 @@ def test_chat_sql_is_capped_at_30_seconds(configured_timeout: list[int]) -> None
 
 
 def test_chat_sql_uses_the_configured_timeout(configured_timeout: list[int]) -> None:
-    """Read per statement, so a change in Agent Settings applies to the next one."""
+    """Read per statement, so a change in Settings > Management applies to the next one."""
     connector = _Recorder(supports_timeout=True)
 
     configured_timeout.append(90)

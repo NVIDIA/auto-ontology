@@ -49,9 +49,9 @@ def test_each_collection_has_its_own_store(built: list[str]) -> None:
     "build",
     [
         lambda: vdb.shared_vdb(vdb.CONVERSATION_VDB_COLLECTION),
-        lambda: vdb.get_conversation_vdb(database_name="pagila"),
-        lambda: vdb.get_conversation_semantic_vdb(database_name="pagila"),
-        lambda: vdb.get_one_hop_path_vdb(database_name="pagila"),
+        lambda: vdb.get_conversation_vdb(),
+        lambda: vdb.get_conversation_semantic_vdb(),
+        lambda: vdb.get_one_hop_path_vdb(),
     ],
     ids=["shared", "turns", "nodes", "paths"],
 )

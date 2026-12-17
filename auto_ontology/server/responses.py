@@ -27,9 +27,11 @@ from auto_ontology.server.models import (
     ColumnAttribute,
     ColumnAttributeExplorationDetails,
     ColumnExplorationDetails,
+    ConversationUpload,
     CustomAnalysis,
     DataExplorationGraph,
     DatabaseSummary,
+    DeletedConversationUpload,
     GlobalSearchItem,
     EntityCoverageResult,
     ExplorationEdge,
@@ -78,13 +80,17 @@ __all__ = [
     "ConnectionListResponse",
     "ConnectionResponse",
     "ConnectionTestResponse",
+    "ConversationUploadListResponse",
+    "ConversationUploadResponse",
     "CustomAnalysisPageResponse",
     "CustomAnalysisResponse",
     "DataExplorationGraphResponse",
     "DataResponse",
     "DatabaseListResponse",
+    "DeletedConversationUploadResponse",
     "DescriptionSuggestionResponse",
     "EntityCoverageResponse",
+    "EnvConnectionListResponse",
     "ExplorationEdgeListResponse",
     "ExplorationRelatedNodesResponse",
     "GlobalSearchCountResponse",
@@ -316,6 +322,11 @@ TagChipListResponse = ListResponse[TagChip]
 RuleResponse = DataResponse[Rule]
 RulePageResponse = PagedListResponse[Rule]
 
+# Conversation uploads
+ConversationUploadResponse = DataResponse[ConversationUpload]
+ConversationUploadListResponse = ListResponse[ConversationUpload]
+DeletedConversationUploadResponse = DataResponse[DeletedConversationUpload]
+
 # Catalog
 DatabaseListResponse = ListResponse[DatabaseSummary]
 TableListResponse = ListResponse[TableSummary]
@@ -359,6 +370,7 @@ TableZonesResponse = DataResponse[dict[str, list[ZoneChip]]]
 # Connections
 ConnectionResponse = DataResponse[PublicConnection]
 ConnectionListResponse = ListResponse[PublicConnection]
+EnvConnectionListResponse = ListResponse[str]
 SsoFederationResponse = DataResponse[SsoFederationState]
 
 # Metadata

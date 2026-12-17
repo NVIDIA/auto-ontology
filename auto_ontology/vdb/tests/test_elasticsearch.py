@@ -8,8 +8,8 @@ The behaviour that matters end to end -- ranking, filtering, deletes -- is in
 ``test_elasticsearch_cluster.py``, against a real cluster. These pin the parts
 that a working cluster would not catch: a distance on the wrong scale still ranks
 correctly, a retry loop that retries a bad key still eventually fails, and a
-reset that fires before the first successful write still leaves a populated
-index *most* of the time.
+row id that differs from pgvector's still upserts -- but replaces another row
+than :meth:`delete_superseded` expects.
 """
 
 from __future__ import annotations
@@ -32,6 +32,8 @@ from auto_ontology.utils.retriever import _is_transient
 from auto_ontology.utils.embedding_rows import build_embed_row
 from auto_ontology.vdb.backend import vdb_search_mode
 from auto_ontology.vdb.elasticsearch import ElasticsearchVDB, score_to_distance
+from auto_ontology.vdb.postgres import _row_id as node_row_id
+from auto_ontology.vdb.postgres import placement_row_id
 from auto_ontology.vdb.records import to_vdb_records
 
 _ENDPOINT = EmbedEndpoint(
@@ -369,25 +371,59 @@ def test_a_rejected_key_is_not_retried_and_the_write_fails() -> None:
     assert slept == []
 
 
-def test_a_reset_waits_for_the_first_successful_write() -> None:
+def _written_ids(client: FakeClient) -> list[str]:
+    operations = client.named("bulk")[-1]["operations"]
+    return [action["index"]["_id"] for action in operations[::2]]
+
+
+def test_an_upsert_writes_under_the_id_pgvector_derives() -> None:
+    # catalog_embed_sync deletes a node's old rows by id and spares the upsert's
+    # own; on a different id it would keep the old row or delete the new one.
     client = FakeClient()
-    client.bulk_statuses = [[401]]
-    store, _ = _store(client, database_name="shop", reset=True)
+    store, _ = _store(client)
 
-    with pytest.raises(RuntimeError):
-        store.run(_records("a"))
-    assert client.named("delete_by_query") == [], "a failed write must not reset"
+    store.run(_records("a", "b"), upsert=True)
+    store.run(_records("a"), upsert=True)
 
-    store.run(_records("b"))
+    assert _written_ids(client) == [node_row_id({"id": "a"})]
+    assert client.named("bulk")[0]["operations"][0]["index"]["_id"] == node_row_id(
+        {"id": "a"}
+    )
 
-    [delete] = client.named("delete_by_query")
-    query = delete["query"]["bool"]
-    assert query["filter"] == [{"term": {"metadata.database_name": "shop"}}]
-    generation = client.named("bulk")[-1]["operations"][1]["generation"]
-    assert query["must_not"] == [{"term": {"generation": generation}}]
 
-    store.run(_records("c"))
-    assert len(client.named("delete_by_query")) == 1, "reset only once"
+def test_a_placement_write_is_keyed_by_id_and_database() -> None:
+    client = FakeClient()
+    store, _ = _store(client)
+
+    store.run(_records("a", database_name="shop"), by_placement=True)
+    store.run(_records("a", database_name="crm"), by_placement=True)
+
+    first = client.named("bulk")[0]["operations"][0]["index"]["_id"]
+    assert first == placement_row_id("a", "shop")
+    assert _written_ids(client) == [placement_row_id("a", "crm")]
+
+
+def test_a_plain_write_gets_a_fresh_id_each_time() -> None:
+    client = FakeClient()
+    store, _ = _store(client)
+
+    store.run(_records("a"))
+    store.run(_records("a"))
+
+    first = client.named("bulk")[0]["operations"][0]["index"]["_id"]
+    assert _written_ids(client) != [first]
+
+
+def test_an_upsert_keeps_the_last_of_two_rows_with_one_id() -> None:
+    client = FakeClient()
+    store, _ = _store(client)
+    [[first, second]] = _two_rows_for_a()
+
+    assert store.run([[first, second]], upsert=True) == 1
+
+    [action, doc] = client.named("bulk")[-1]["operations"]
+    assert action["index"]["_id"] == node_row_id({"id": "a"})
+    assert doc["metadata"]["content"] == second["metadata"]["content"]
 
 
 # ---------------------------------------------------------------------------

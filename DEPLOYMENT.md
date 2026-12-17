@@ -68,6 +68,13 @@ To install the latest published release:
    kubectl port-forward svc/frontend 3000:3000
    ```
 
+   The frontend (and pgAdmin) Services are `ClusterIP` by default. To expose
+   the frontend on a node port instead, install with
+   `--set frontend.service.type=NodePort` (port `frontend.service.nodePort`,
+   default 30000) and set `appUrl` to that origin. Upgrading from a chart
+   version that defaulted to NodePort? Set `frontend.service.type=NodePort`
+   (and `pgadmin.service.type=NodePort`) to keep your existing access.
+
 ## Using Elasticsearch as the vector store
 
 By default entity vectors live in Postgres (pgvector) and the app embeds them

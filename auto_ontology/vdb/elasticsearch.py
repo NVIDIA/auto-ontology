@@ -36,6 +36,8 @@ from elasticsearch import BadRequestError, Elasticsearch, NotFoundError, helpers
 
 from auto_ontology.infra.elasticsearch import EmbedEndpoint, ensure_embed_endpoint
 from auto_ontology.vdb.backend import SearchMode
+from auto_ontology.vdb.postgres import _row_id as node_row_id
+from auto_ontology.vdb.postgres import placement_row_id
 
 logger = logging.getLogger(__name__)
 
@@ -230,8 +232,6 @@ class ElasticsearchVDB:
         client: Elasticsearch,
         index_name: str,
         endpoint: EmbedEndpoint,
-        database_name: str | None = None,
-        reset: bool = False,
         search_mode: SearchMode = "semantic",
         lexical_weight: float = DEFAULT_LEXICAL_WEIGHT,
         rank_window: int = DEFAULT_RANK_WINDOW,
@@ -243,23 +243,15 @@ class ElasticsearchVDB:
         self.index_name = index_name
         self.collection_name = index_name
         self._endpoint = endpoint
-        self.database_name = database_name
         self.search_mode = search_mode
         if not 0.0 <= lexical_weight <= 1.0:
             raise ValueError(f"lexical_weight must be in [0, 1], not {lexical_weight}")
         self._lexical_weight = float(lexical_weight)
         self._rank_window = int(rank_window)
         self._sleep = sleep
-        # Every row this store writes carries the generation, so a reset can
-        # remove exactly the rows that predate it.
+        # Every row this store writes carries a generation, so
+        # :meth:`replace_rows` can tell the rows it wrote from older ones.
         self._generation = uuid.uuid4().hex
-        # A reset is deferred to the first successful write rather than done
-        # here, as PostgresVDB does. On that backend the app has embedded the
-        # rows before the store is even built, so a dead endpoint never gets as
-        # far as the reset. Here the write *is* the embed, and resetting first
-        # would leave a failed ingest with no rows at all instead of the
-        # previous run's.
-        self._reset_pending = bool(database_name and reset)
 
     # ------------------------------------------------------------------
     # Index lifecycle
@@ -340,18 +332,17 @@ class ElasticsearchVDB:
             )
         return docs
 
-    def _bulk(self, docs: list[dict], refresh: str | bool) -> int:
-        """Index *docs*, retrying the rows that failed on a retryable status.
+    def _bulk(self, pending: list[tuple[str, dict]], refresh: str | bool) -> int:
+        """Index each ``(_id, doc)`` in *pending*, retrying retryable failures.
 
         Returns the number indexed. Rows that failed for good are logged with
         the first reason Elasticsearch gave; a bad key or an unknown model
         fails every row the same way, and one line says so.
         """
-        # Each row gets its _id once, here. The client retries a bulk that
-        # timed out, and the loop below resends failed rows, so a row can
+        # Each row has its _id before the first send. The client retries a bulk
+        # that timed out, and the loop below resends failed rows, so a row can
         # reach Elasticsearch more than once. With a fixed _id the resend
         # overwrites the row instead of indexing a duplicate.
-        pending = [(uuid.uuid4().hex, doc) for doc in docs]
         written = 0
         delay = _RETRY_BASE_SECONDS
         last_error: object = None
@@ -412,69 +403,91 @@ class ElasticsearchVDB:
         self,
         records: list,
         batch_size: int = 500,
+        *,
+        upsert: bool = False,
+        by_placement: bool = False,
         **kwargs: Any,
     ) -> int:
         """Bulk-index records, returning the number of rows written.
+
+        Row ids follow :meth:`PostgresVDB.write_to_index`: random by default;
+        derived from the metadata ``id`` with *upsert*, so writing a record
+        again replaces its row; and from the ``id`` and ``database_name`` with
+        *by_placement*. Both use the same derivation as pgvector, so
+        :meth:`delete_superseded` and :meth:`delete_placements` spare the same
+        rows on either backend.
 
         Raises ``RuntimeError`` when there were rows to write and none were
         written. On this backend the write is the embed, so this is where a
         dead endpoint surfaces -- the same point at which
         :func:`~auto_ontology.utils.embedding.embed_rows` raises on the other.
         """
-        docs = self._documents(records, kwargs.get("generation"))
-        if not docs:
+        pending = self._with_ids(
+            self._documents(records, kwargs.get("generation")),
+            upsert=upsert,
+            by_placement=by_placement,
+        )
+        if not pending:
             logger.info("ElasticsearchVDB.write_to_index: no rows to insert")
             return 0
         self.create_index()
 
         written = 0
-        batches = [docs[i : i + batch_size] for i in range(0, len(docs), batch_size)]
+        batches = [
+            pending[i : i + batch_size] for i in range(0, len(pending), batch_size)
+        ]
         for index, batch in enumerate(batches):
             # Wait for visibility once, on the last batch: an interactive save
             # has to be searchable by the next request, but waiting per batch
             # would add a refresh interval (5s on Serverless) to every one.
             last = index == len(batches) - 1
             written += self._bulk(batch, refresh="wait_for" if last else False)
-            if written and self._reset_pending:
-                self._finish_reset()
 
         if not written:
             raise RuntimeError(
-                f"Elasticsearch wrote 0/{len(docs)} rows to {self.index_name}; "
+                f"Elasticsearch wrote 0/{len(pending)} rows to {self.index_name}; "
                 f"see the errors above (inference endpoint "
                 f"{self._endpoint.inference_id})."
             )
         logger.info(
-            "ElasticsearchVDB.write_to_index: inserted %d/%d rows into %s",
+            "ElasticsearchVDB.write_to_index: %s %d/%d rows into %s",
+            "upserted" if upsert or by_placement else "inserted",
             written,
-            len(docs),
+            len(pending),
             self.index_name,
         )
         return written
 
-    def _finish_reset(self) -> None:
-        """Delete this database's rows from earlier generations."""
-        self._reset_pending = False
-        deleted = self._delete(
-            {
-                "bool": {
-                    "filter": [
-                        {"term": {"metadata.database_name": self.database_name}}
-                    ],
-                    "must_not": [{"term": {"generation": self._generation}}],
-                }
-            }
-        )
-        logger.info(
-            "ElasticsearchVDB: reset removed %d earlier row(s) for database %s",
-            deleted,
-            self.database_name,
-        )
+    @staticmethod
+    def _with_ids(
+        docs: list[dict], *, upsert: bool, by_placement: bool
+    ) -> list[tuple[str, dict]]:
+        """Each doc with the ``_id`` it is written under.
 
-    def run(self, records: list) -> int:
+        With a derived id, two docs in one call with the same id would have the
+        second overwrite the first in one bulk; the last is kept, as on pgvector.
+        """
+        if not (upsert or by_placement):
+            return [(uuid.uuid4().hex, doc) for doc in docs]
+        by_id: dict[str, dict] = {}
+        for doc in docs:
+            metadata = doc["metadata"]
+            node_id = str(metadata.get("id") or "")
+            if not node_id.strip():
+                derived = None
+            elif by_placement:
+                derived = placement_row_id(node_id, metadata.get("database_name"))
+            else:
+                derived = node_row_id(metadata)
+            by_id[derived or uuid.uuid4().hex] = doc
+        return list(by_id.items())
+
+    def run(
+        self, records: list, *, upsert: bool = False, by_placement: bool = False
+    ) -> int:
         """Create the index if needed, then write records to it."""
         self.create_index()
-        return self.write_to_index(records)
+        return self.write_to_index(records, upsert=upsert, by_placement=by_placement)
 
     def replace_rows(self, node_ids: Iterable[str], records: list) -> int:
         """Write *records*, then drop the older rows of the ids fully rewritten.
@@ -613,6 +626,148 @@ class ElasticsearchVDB:
         except NotFoundError:
             return []
         return sorted(found)
+
+    def _scan(self, query: dict, source: list[str] | bool) -> list[dict]:
+        """Every hit for *query*; empty when the index does not exist yet."""
+        try:
+            return list(
+                helpers.scan(
+                    self._client, index=self.index_name, query=query, _source=source
+                )
+            )
+        except NotFoundError:
+            return []
+
+    def _delete_ids(self, doc_ids: list[str]) -> int:
+        deleted = 0
+        for start in range(0, len(doc_ids), _DELETE_BATCH):
+            deleted += self._delete(
+                {"ids": {"values": doc_ids[start : start + _DELETE_BATCH]}}
+            )
+        return deleted
+
+    def fetch_rows_for_diff(
+        self, database_name: str, labels: list[str]
+    ) -> dict[str, list[tuple[str, str | None, str]]]:
+        """``{metadata id: [(text, embed_model, _id), ...]}`` for a database.
+
+        The shape :meth:`PostgresVDB.fetch_rows_for_diff` returns, for
+        :func:`~auto_ontology.utils.catalog_embed_sync.sync_catalog_embeddings`:
+        an id with more than one row shows as a longer list, and each ``_id``
+        names the version that was read.
+        """
+        hits = self._scan(
+            {
+                "query": {
+                    "bool": {
+                        "filter": [
+                            {"term": {"metadata.database_name": database_name}},
+                            {"terms": {"metadata.label": list(labels)}},
+                        ]
+                    }
+                }
+            },
+            ["text", "metadata.id", "metadata.embed_model"],
+        )
+        rows: dict[str, list[tuple[str, str | None, str]]] = {}
+        for hit in hits:
+            source = hit["_source"]
+            metadata = source.get("metadata") or {}
+            node_id = metadata.get("id")
+            if node_id is not None:
+                rows.setdefault(str(node_id), []).append(
+                    (source.get("text", ""), metadata.get("embed_model"), hit["_id"])
+                )
+        return rows
+
+    def delete_by_ids(self, node_ids: list[str], batch_size: int = 1000) -> int:
+        """Delete every row whose ``metadata["id"]`` is among *node_ids*."""
+        ids = [str(node_id) for node_id in node_ids]
+        deleted = 0
+        for start in range(0, len(ids), batch_size):
+            deleted += self._delete(
+                {"terms": {"metadata.id": ids[start : start + batch_size]}}
+            )
+        return deleted
+
+    def delete_superseded(
+        self, old_rows: dict[str, list[str]], batch_size: int = 1000
+    ) -> int:
+        """Delete the given old rows of each node, sparing the row an upsert wrote.
+
+        As :meth:`PostgresVDB.delete_superseded`: only the ``_id`` s that were
+        read go, and the node's upsert ``_id`` is kept even when it was one of
+        them, since the upsert overwrote that row in place.
+        """
+        doomed = [
+            doc_id
+            for node_id, doc_ids in old_rows.items()
+            for doc_id in doc_ids
+            if doc_id != node_row_id({"id": node_id})
+        ]
+        return self._delete_ids(doomed)
+
+    def stored_placements(
+        self, node_ids: list[str], batch_size: int = 5000
+    ) -> set[tuple[str, str]]:
+        """The ``(metadata id, database_name)`` pairs stored for *node_ids*.
+
+        A row without a database reads as ``""``, as on pgvector.
+        """
+        if not node_ids:
+            return set()
+        return {
+            (str(metadata.get("id")), str(metadata.get("database_name") or ""))
+            for metadata in (
+                hit["_source"].get("metadata") or {}
+                for hit in self._placement_hits(node_ids)
+            )
+        }
+
+    def delete_placements(
+        self,
+        placements: list[tuple[str, str]],
+        batch_size: int = 5000,
+        *,
+        keep_placement_rows: bool = False,
+    ) -> int:
+        """Delete the rows of each ``(metadata id, database_name)`` in *placements*.
+
+        *keep_placement_rows* spares each placement's own row
+        (:func:`~auto_ontology.vdb.postgres.placement_row_id`), so a write by
+        placement followed by this leaves exactly one. Returns the rows deleted.
+        """
+        wanted = {(str(node_id), database or "") for node_id, database in placements}
+        if not wanted:
+            return 0
+        doomed: list[str] = []
+        for hit in self._placement_hits(sorted({node_id for node_id, _ in wanted})):
+            metadata = hit["_source"].get("metadata") or {}
+            placement = (
+                str(metadata.get("id")),
+                str(metadata.get("database_name") or ""),
+            )
+            if placement not in wanted:
+                continue
+            if keep_placement_rows and hit["_id"] == placement_row_id(*placement):
+                continue
+            doomed.append(hit["_id"])
+        return self._delete_ids(doomed)
+
+    def _placement_hits(self, node_ids: list[str]) -> list[dict]:
+        """The id and database of every row of *node_ids*."""
+        hits: list[dict] = []
+        ids = [str(node_id) for node_id in node_ids]
+        for start in range(0, len(ids), _DELETE_BATCH):
+            hits += self._scan(
+                {
+                    "query": {
+                        "terms": {"metadata.id": ids[start : start + _DELETE_BATCH]}
+                    }
+                },
+                ["metadata.id", "metadata.database_name"],
+            )
+        return hits
 
     # ------------------------------------------------------------------
     # Search

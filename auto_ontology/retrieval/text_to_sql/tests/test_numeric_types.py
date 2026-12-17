@@ -6,6 +6,7 @@
 
 from decimal import Decimal
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -267,6 +268,19 @@ def test_values_digest_separates_different_answers() -> None:
     assert _digest(k=["a"], v=[1.5]) != _digest(k=["b"], v=[1.5])
     assert _digest(v=[1.5, 2.5]) != _digest(v=[1.5])
     assert _digest(v=[None]) != _digest(v=[0.0])
+
+
+def test_values_digest_treats_nan_as_null() -> None:
+    assert _digest(v=[Decimal("1.5"), None]) == _digest(v=[1.5, float("nan")])
+    assert _digest(v=[Decimal("NaN"), Decimal("1.5")]) == _digest(v=[float("nan"), 1.5])
+    integers = pd.DataFrame({"v": pd.Series([1001, None], dtype=object)})
+    assert result_values_digest(integers) == _digest(v=[1001.0, float("nan")])
+    # pandas hands a float32 column over as Python floats; an object column
+    # keeps the numpy scalars.
+    narrow = [np.float32(1.5), np.float32("nan")]
+    for column in (np.array(narrow), pd.Series(narrow, dtype=object)):
+        frame = pd.DataFrame({"v": column})
+        assert result_values_digest(frame) == _digest(v=[1.5, float("nan")])
 
 
 def test_values_digest_of_nothing_is_none() -> None:

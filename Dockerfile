@@ -13,6 +13,13 @@
 #
 #   docker run --rm -p 3001:3001 --env-file .env auto-ontology:latest
 #
+# Microsoft Fabric connector (off by default):
+#
+#   docker build --build-arg WITH_FABRIC=true -t auto-ontology:latest .
+#
+# installs only the `fabric` Python extra. Install the required system
+# driver separately on top of the image; see docs/connections.md.
+#
 # ---------------------------------------------------------------------------
 
 # The image ships uv's managed CPython, and each uv release only knows the
@@ -22,6 +29,7 @@ ARG PYTHON_VERSION=3.12.16
 ARG UV_VERSION=0.13.7
 ARG BASE_IMG=nvcr.io/nvidia/base/ubuntu
 ARG BASE_IMG_TAG=jammy-20250619
+ARG WITH_FABRIC=false
 
 ############################
 # Stage 1: builder
@@ -30,6 +38,7 @@ FROM $BASE_IMG:$BASE_IMG_TAG AS builder
 
 ARG PYTHON_VERSION
 ARG UV_VERSION
+ARG WITH_FABRIC
 
 # UV_PYTHON overrides .python-version ("3.12", for local development), so the
 # image gets exactly PYTHON_VERSION rather than whatever 3.12.x uv defaults to.
@@ -65,7 +74,9 @@ COPY vendor/ vendor/
 
 # Resolve and install the dependency closure into /opt/venv.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --no-dev --no-install-project
+    extras="--extra kumo"; \
+    if [ "$WITH_FABRIC" = "true" ]; then extras="$extras --extra fabric"; fi \
+ && uv sync --no-dev --no-install-project $extras
 
 ############################
 # Stage 2: runtime
@@ -115,6 +126,9 @@ case "$mode" in
   ingestion_service)
     exec python -m auto_ontology.ingestion_service
     ;;
+  kumo_catalog_gateway)
+    exec python -m auto_ontology.retrieval.kumo.catalog_gateway
+    ;;
   migrate)
     # Owns `public` only. Prisma owns `frontend` and migrates separately;
     # the two are independent and may run in either order.
@@ -122,7 +136,7 @@ case "$mode" in
     ;;
   *)
     echo "Unknown mode: $mode" >&2
-    echo "Usage: docker run <image> [server|ingestion_service|migrate]" >&2
+    echo "Usage: docker run <image> [server|ingestion_service|kumo_catalog_gateway|migrate]" >&2
     exit 2
     ;;
 esac

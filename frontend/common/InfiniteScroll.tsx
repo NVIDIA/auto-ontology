@@ -5,8 +5,8 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import type { ReactNode } from 'react';
-import { Spinner } from '@nvidia/foundations-react-core';
+import type { ReactNode, UIEvent } from 'react';
+import { Spinner } from '@/common/Spinner';
 
 import { Button } from '@/common/Button';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -40,6 +40,8 @@ type InfiniteScrollProps = {
 	loadAheadPx?: number;
 	/** Classes for the scroll container itself, e.g. padding. */
 	className?: string;
+	/** Called as the container scrolls, e.g. to show a divider beneath a header once it has. */
+	onScroll?: (event: UIEvent<HTMLDivElement>) => void;
 	children: ReactNode;
 };
 
@@ -57,6 +59,7 @@ export const InfiniteScroll = ({
 	error = null,
 	loadAheadPx = 300,
 	className,
+	onScroll,
 	children,
 }: InfiniteScrollProps) => {
 	const rootRef = useRef<HTMLDivElement>(null);
@@ -91,7 +94,7 @@ export const InfiniteScroll = ({
 	}, [hasMore, isLoading, error, loadAheadPx]);
 
 	return (
-		<div ref={rootRef} className={`overflow-y-auto ${className ?? ''}`}>
+		<div ref={rootRef} className={`overflow-y-auto ${className ?? ''}`} onScroll={onScroll}>
 			{children}
 			{hasMore && error == null && <div ref={sentinelRef} aria-hidden className="h-px" />}
 			{isLoading && (
@@ -101,7 +104,7 @@ export const InfiniteScroll = ({
 			)}
 			{error != null && (
 				<div className="flex flex-col items-center gap-2 py-4">
-					<p className="text-sm text-red-600 dark:text-red-300">{error}</p>
+					<p className="text-sm text-error-text">{error}</p>
 					<Button
 						theme={ButtonTheme.Secondary}
 						size={Size.SMALL}

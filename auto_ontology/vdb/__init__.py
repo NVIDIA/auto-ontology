@@ -79,13 +79,15 @@ VDB_SCHEMA: str = "vdb"
 
 def get_vdb(
     *,
-    database_name: str | None = None,
     collection_name: str = DATA_VDB_COLLECTION,
-    reset: bool = False,
 ) -> VectorStore:
     """Build the configured store for *collection_name*.
 
-    When database_name is provided, the VDB will use it to reset old embeddings for the given database.
+    The store is not bound to a database: a write takes its ``database_name``
+    from each row's metadata and a search from its ``where`` filter. Replacing a
+    database's rows is the caller's job, by id (see
+    :func:`auto_ontology.utils.catalog_embed_sync.sync_catalog_embeddings`) or
+    through the ``delete_by_*`` methods.
     """
     # Checked on every backend, so that hybrid on Postgres fails here.
     search_mode = vdb_search_mode()
@@ -95,8 +97,6 @@ def get_vdb(
             client=get_elasticsearch_client(config),
             index_name=f"{config.index_prefix}-{collection_name}",
             endpoint=get_embed_endpoint(config.inference_id),
-            database_name=database_name,
-            reset=reset,
             search_mode=search_mode,
             lexical_weight=float(
                 os.environ.get("HYBRID_LEXICAL_WEIGHT") or DEFAULT_LEXICAL_WEIGHT
@@ -105,28 +105,16 @@ def get_vdb(
                 os.environ.get("HYBRID_RANK_WINDOW") or DEFAULT_RANK_WINDOW
             ),
         )
-
-    return _postgres_vdb(
-        database_name=database_name, collection_name=collection_name, reset=reset
-    )
+    return _postgres_vdb(collection_name=collection_name)
 
 
-def _postgres_vdb(
-    *,
-    database_name: str | None = None,
-    collection_name: str,
-    reset: bool = False,
-) -> PostgresVDB:
+def _postgres_vdb(*, collection_name: str) -> PostgresVDB:
     """A pgvector store for *collection_name*, whatever ``VDB_BACKEND`` says."""
-    connection_string = get_postgres_connection_string()
-    kwargs: dict = {
-        "connection_string": connection_string,
-        "collection_name": collection_name,
-        "schema_name": VDB_SCHEMA,
-    }
-    if database_name:
-        kwargs["database_name"] = database_name
-    return PostgresVDB(reset=reset, **kwargs)
+    return PostgresVDB(
+        connection_string=get_postgres_connection_string(),
+        collection_name=collection_name,
+        schema_name=VDB_SCHEMA,
+    )
 
 
 @functools.cache
@@ -135,58 +123,31 @@ def shared_vdb(collection_name: str) -> PostgresVDB:
 
     Each store holds its own connection pool, so a store built per query is a
     pool per query that nothing closes. A search scopes itself with a
-    ``where`` filter, so the store needs no database of its own; writes still
-    build theirs, because ``reset`` is what binds one to a database.
+    ``where`` filter, so the store needs no database of its own.
     """
     return _postgres_vdb(collection_name=collection_name)
 
 
-def get_data_vdb(
-    *, database_name: str | None = None, reset: bool = False
-) -> VectorStore:
+def get_data_vdb() -> VectorStore:
     """Backward-compatible alias for :func:`get_vdb` (tabular / data layer)."""
-    return get_vdb(database_name=database_name, reset=reset)
+    return get_vdb()
 
 
-def get_semantic_vdb(
-    *, database_name: str | None = None, reset: bool = False
-) -> VectorStore:
+def get_semantic_vdb() -> VectorStore:
     """Build the configured store for the semantic layer."""
-    return get_vdb(
-        database_name=database_name,
-        collection_name=SEMANTIC_VDB_COLLECTION,
-        reset=reset,
-    )
+    return get_vdb(collection_name=SEMANTIC_VDB_COLLECTION)
 
 
-def get_conversation_vdb(
-    *, database_name: str | None = None, reset: bool = False
-) -> PostgresVDB:
+def get_conversation_vdb() -> PostgresVDB:
     """Build a PostgresVDB for chat transcripts."""
-    return _postgres_vdb(
-        database_name=database_name,
-        collection_name=CONVERSATION_VDB_COLLECTION,
-        reset=reset,
-    )
+    return _postgres_vdb(collection_name=CONVERSATION_VDB_COLLECTION)
 
 
-def get_conversation_semantic_vdb(
-    *, database_name: str | None = None, reset: bool = False
-) -> PostgresVDB:
+def get_conversation_semantic_vdb() -> PostgresVDB:
     """Build a PostgresVDB for a transcript's graph nodes."""
-    return _postgres_vdb(
-        database_name=database_name,
-        collection_name=CONVERSATION_SEMANTIC_VDB_COLLECTION,
-        reset=reset,
-    )
+    return _postgres_vdb(collection_name=CONVERSATION_SEMANTIC_VDB_COLLECTION)
 
 
-def get_one_hop_path_vdb(
-    *, database_name: str | None = None, reset: bool = False
-) -> PostgresVDB:
+def get_one_hop_path_vdb() -> PostgresVDB:
     """Build a PostgresVDB for a transcript's edges, embedded as paths."""
-    return _postgres_vdb(
-        database_name=database_name,
-        collection_name=ONE_HOP_PATH_VDB_COLLECTION,
-        reset=reset,
-    )
+    return _postgres_vdb(collection_name=ONE_HOP_PATH_VDB_COLLECTION)
