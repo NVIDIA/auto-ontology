@@ -45,9 +45,9 @@ const navItems: NavItem[] = [
 	},
 ];
 
-const TILE = 'relative block size-9 max-w-none shrink-0';
+const TILE = 'relative size-9 max-w-none shrink-0';
 
-const TILE_CLIP = 'block w-9 shrink-0';
+const TILE_CLIP = 'w-9 shrink-0';
 
 type Theme = 'light' | 'dark';
 
@@ -70,7 +70,7 @@ const GLYPH_MASK: Record<DesignIconName, string> = {
 const Glyph = ({ name }: { name: DesignIconName }) => (
 	<span
 		aria-hidden
-		className={`${TILE} bg-action-text [mask-position:center] [mask-repeat:no-repeat] [mask-size:36px_36px] ${GLYPH_MASK[name]}`}
+		className={`${TILE} block bg-action-text [mask-position:center] [mask-repeat:no-repeat] [mask-size:36px_36px] ${GLYPH_MASK[name]}`}
 	/>
 );
 
@@ -91,7 +91,7 @@ const IconStates = ({
 	if (active) {
 		return (
 			<span
-				className={`${TILE} rounded-lg bg-action-selected group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none`}
+				className={`${TILE} block rounded-lg bg-action-selected group-hover/rail:rounded-r-none group-has-[:focus-visible]/rail:rounded-r-none`}
 			>
 				<Glyph name={name} />
 			</span>
