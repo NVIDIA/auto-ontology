@@ -218,3 +218,108 @@ def test_proxy_omits_auth_header_and_surfaces_503_when_token_unset(
     assert calls["reset"] == []
     assert "HTTP 503" in caplog.text
     assert INGESTION_AUTH_TOKEN_ENV in caplog.text
+
+
+def test_proxy_warns_once_on_non_loopback_http_with_bearer_token(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Credential-bearing non-loopback HTTP hops warn once without breaking or leaking."""
+    client, _calls = _build_ingestion_app(monkeypatch)
+    _wire_proxy_to_testclient(monkeypatch, client)
+
+    monkeypatch.setenv(INGESTION_AUTH_TOKEN_ENV, SECRET_TOKEN)
+    monkeypatch.setenv(
+        "INGESTION_SERVICE_URL",
+        "http://user:secretpass@ingestion-service:3002",
+    )
+    monkeypatch.setattr(proxy_mod, "_warned_insecure_origins", set(), raising=False)
+
+    with caplog.at_level(logging.WARNING, logger=proxy_mod.logger.name):
+        proxy_mod.trigger_semantic_compile()
+        proxy_mod.trigger_semantic_reset("sales")
+
+    transport_warnings = [
+        rec.getMessage()
+        for rec in caplog.records
+        if "HTTPS" in rec.getMessage() or "mTLS" in rec.getMessage()
+    ]
+    assert len(transport_warnings) == 1
+    assert "ingestion-service:3002" in transport_warnings[0]
+    assert "mTLS" in transport_warnings[0]
+    assert "HTTPS" in transport_warnings[0]
+    assert SECRET_TOKEN not in caplog.text
+    assert "secretpass" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://ingestion-service:3002",
+        "http://localhost:3002",
+        "http://127.0.0.1:3002",
+        "http://127.0.0.2:3002",
+        "http://[::1]:3002",
+        "http://[::ffff:127.0.0.1]:3002",
+    ],
+)
+def test_proxy_does_not_warn_for_https_or_loopback_hops(
+    url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, _calls = _build_ingestion_app(monkeypatch)
+    _wire_proxy_to_testclient(monkeypatch, client)
+
+    monkeypatch.setenv(INGESTION_AUTH_TOKEN_ENV, SECRET_TOKEN)
+    monkeypatch.setenv("INGESTION_SERVICE_URL", url)
+    monkeypatch.setattr(proxy_mod, "_warned_insecure_origins", set(), raising=False)
+
+    with caplog.at_level(logging.WARNING, logger=proxy_mod.logger.name):
+        proxy_mod.trigger_semantic_compile()
+
+    assert not [
+        rec.getMessage()
+        for rec in caplog.records
+        if "HTTPS" in rec.getMessage() or "mTLS" in rec.getMessage()
+    ]
+
+
+def test_proxy_does_not_warn_on_non_loopback_http_when_token_unset(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    client, _calls = _build_ingestion_app(monkeypatch)
+    _wire_proxy_to_testclient(monkeypatch, client)
+
+    monkeypatch.delenv(INGESTION_AUTH_TOKEN_ENV, raising=False)
+    monkeypatch.setenv("INGESTION_SERVICE_URL", "http://ingestion-service:3002")
+    monkeypatch.setattr(proxy_mod, "_warned_insecure_origins", set(), raising=False)
+
+    with caplog.at_level(logging.WARNING, logger=proxy_mod.logger.name):
+        proxy_mod.trigger_semantic_compile()
+
+    assert not [
+        rec.getMessage()
+        for rec in caplog.records
+        if "HTTPS" in rec.getMessage() or "mTLS" in rec.getMessage()
+    ]
+
+
+def test_proxy_insecure_transport_warning_handles_ipv6_and_malformed_port(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Non-loopback IPv6 and malformed ports log safely without raising."""
+    monkeypatch.setattr(proxy_mod, "_warned_insecure_origins", set(), raising=False)
+    headers = {"Authorization": f"Bearer {SECRET_TOKEN}"}
+
+    with caplog.at_level(logging.WARNING, logger=proxy_mod.logger.name):
+        proxy_mod._warn_if_insecure_transport(
+            "http://[2001:db8::1]:3002/ingest", headers
+        )
+        proxy_mod._warn_if_insecure_transport(
+            "http://ingestion-service:notaport/ingest", headers
+        )
+
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any("[2001:db8::1]:3002" in msg for msg in messages)
+    assert any("ingestion-service" in msg for msg in messages)
+    assert SECRET_TOKEN not in caplog.text

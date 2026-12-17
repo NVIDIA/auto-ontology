@@ -78,6 +78,10 @@ authSecret: ""
 # Leave empty to auto-generate a stable random token on first install and
 # preserve it across upgrades. Set explicitly when managing the Secret outside
 # this chart or sharing a token across environments.
+# Transport security: the chart defaults INGESTION_SERVICE_URL to
+# http://ingestion-service:3002 for local/minikube installs; non-loopback
+# production deployments must protect this credential-bearing hop with HTTPS or
+# an authenticated encrypted tunnel such as service-mesh mTLS.
 ingestionServiceAuthToken: ""
 # Public origin of the app — REQUIRED by Better Auth (sessions, CSRF, OIDC
 # redirect URIs). It must match the URL you actually browse to, or auth

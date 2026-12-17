@@ -5,15 +5,35 @@
 """HTTP client for the ingestion service API.
 
 Lightweight on purpose: it only depends on ``httpx`` so the server can trigger
-ingest over HTTP without importing ``auto_ontology.ingestion_service.ingest``
+ingest over HTTP without importing ``auto_ontology.ingestion_service.ingest``.
+
+Transport security for credential-bearing hops:
+    Every operational request built from :func:`_base_url` attaches the shared
+    ``INGESTION_SERVICE_AUTH_TOKEN`` bearer credential via
+    :func:`build_ingestion_auth_headers`. For **non-loopback** hops, that
+    bearer token must travel only over **HTTPS** (``https://...``) or an
+    **authenticated encrypted tunnel** such as **mTLS via a service mesh**
+    (or an equivalent encrypted overlay). Plain unencrypted ``http://`` is
+    appropriate only for local loopback development (``localhost``,
+    ``127.0.0.1``, ``::1``) or when transparently encrypted by a service mesh.
+
+    The shipped Docker Compose and Helm defaults configure
+    ``http://ingestion-service:3002`` for zero-config local and minikube
+    deployments, so this client does not hard-reject non-loopback ``http://``
+    URLs by default; instead it logs a one-time warning when sending bearer
+    credentials over plain HTTP to a non-loopback host. Enforcing HTTPS-only
+    rejection requires updating the shipped Compose and Helm defaults to TLS
+    in the same change.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import threading
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -29,9 +49,84 @@ DEFAULT_INGESTION_SERVICE_URL = "http://localhost:3002"
 # The service endpoints return 202 immediately, so a short timeout is enough.
 _REQUEST_TIMEOUT = 10.0
 
+_MAX_WARNED_ORIGINS = 64
+_warned_insecure_origins: set[str] = set()
+_warned_lock = threading.Lock()
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    """Return True if *hostname* refers to a local loopback interface."""
+    normalized = hostname.strip().lower().rstrip(".")
+    if normalized == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(normalized)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return False
+
+
+def _format_safe_host_port(parsed: Any) -> str:
+    """Format host[:port] without userinfo, path, or query strings."""
+    hostname: str = parsed.hostname or ""
+    host_display = f"[{hostname}]" if ":" in hostname else hostname
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    return f"{host_display}:{port}" if port is not None else host_display
+
+
+def _warn_if_insecure_transport(url: str, headers: dict[str, str]) -> None:
+    """Log a one-time warning when sending bearer auth over non-loopback HTTP.
+
+    Non-blocking by design so shipped Compose/Helm ``http://ingestion-service:3002``
+    defaults continue working (e.g. under service-mesh mTLS or local dev) while
+    making the transport requirement explicit in operator logs.
+    """
+    if not any(key.lower() == "authorization" for key in headers):
+        return
+    parsed = urlparse(url)
+    if parsed.scheme.lower() != "http" or not parsed.hostname:
+        return
+    if _is_loopback_host(parsed.hostname):
+        return
+
+    origin = _format_safe_host_port(parsed)
+    with _warned_lock:
+        if origin in _warned_insecure_origins:
+            return
+        if len(_warned_insecure_origins) < _MAX_WARNED_ORIGINS:
+            _warned_insecure_origins.add(origin)
+
+    logger.warning(
+        "Sending %s bearer token over plain HTTP to non-loopback ingestion host "
+        "%s; non-loopback credential-bearing hops must use HTTPS or an "
+        "authenticated encrypted tunnel (such as mTLS via a service mesh)",
+        INGESTION_AUTH_TOKEN_ENV,
+        origin,
+    )
+
+
+def _request_auth_headers(url: str) -> dict[str, str]:
+    """Build ingestion auth headers and warn once on non-loopback plain HTTP."""
+    headers = build_ingestion_auth_headers()
+    _warn_if_insecure_transport(url, headers)
+    return headers
+
 
 def _base_url() -> str:
-    """Base URL of the ingestion service, configurable for local vs Docker."""
+    """Base URL of the ingestion service, configurable for local vs Docker.
+
+    For non-loopback deployments carrying ``INGESTION_SERVICE_AUTH_TOKEN``,
+    configure ``INGESTION_SERVICE_URL`` with ``https://`` or ensure the
+    ``http://`` hop is protected by an authenticated encrypted tunnel (such as
+    service-mesh mTLS).
+    """
     url = os.environ.get("INGESTION_SERVICE_URL", DEFAULT_INGESTION_SERVICE_URL)
     return url.rstrip("/")
 
@@ -76,7 +171,7 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
         httpx.post(
             url,
             json=connection,
-            headers=build_ingestion_auth_headers(),
+            headers=_request_auth_headers(url),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -95,7 +190,7 @@ def trigger_semantic_compile() -> None:
     try:
         httpx.post(
             url,
-            headers=build_ingestion_auth_headers(),
+            headers=_request_auth_headers(url),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -130,7 +225,7 @@ def _post_conversation_graph_build() -> None:
     try:
         httpx.post(
             url,
-            headers=build_ingestion_auth_headers(),
+            headers=_request_auth_headers(url),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -168,7 +263,7 @@ def is_semantic_compilation_running() -> bool:
     try:
         response = httpx.get(
             url,
-            headers=build_ingestion_auth_headers(),
+            headers=_request_auth_headers(url),
             timeout=_REQUEST_TIMEOUT,
         )
         response.raise_for_status()
@@ -198,7 +293,7 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
         httpx.post(
             url,
             params=params,
-            headers=build_ingestion_auth_headers(),
+            headers=_request_auth_headers(url),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -214,7 +309,7 @@ def trigger_reset(database_name: str) -> None:
         httpx.post(
             url,
             params={"database_name": database_name},
-            headers=build_ingestion_auth_headers(),
+            headers=_request_auth_headers(url),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
     except httpx.HTTPStatusError as exc:

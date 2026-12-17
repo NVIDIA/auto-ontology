@@ -79,7 +79,13 @@ your deployment as described in [docs/mcp.md](./mcp.md). Keep ports 3001 and
 3002 on a private network: the backend trusts the identity the web app
 forwards, and the ingestion service requires the shared
 `INGESTION_SERVICE_AUTH_TOKEN` bearer token on every operational endpoint (only
-`/health` and `/health/live` are unauthenticated).
+`/health` and `/health/live` are unauthenticated). Because the bearer token
+authorizes destructive reset/delete and ingest operations, non-loopback hops to
+`INGESTION_SERVICE_URL` must travel over HTTPS (`https://...`) or an
+authenticated encrypted tunnel (such as mTLS via a service mesh); plain
+unencrypted HTTP is appropriate only for local loopback development. The
+shipped Compose and Helm defaults use `http://ingestion-service:3002` for local
+and minikube setups and expect TLS or service-mesh mTLS in production.
 
 ## Generate an ontology
 
