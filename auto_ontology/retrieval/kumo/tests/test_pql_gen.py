@@ -4,7 +4,9 @@
 
 import pandas as pd
 import pytest
+from types import SimpleNamespace
 
+from auto_ontology.retrieval.text_to_sql import chat_sql
 from auto_ontology.retrieval.kumo import pql_gen
 from auto_ontology.retrieval.kumo.pql_gen import (
     _NeighbourhoodMemo,
@@ -20,6 +22,7 @@ from auto_ontology.retrieval.kumo.pql_gen import (
     parse_entity,
 )
 from auto_ontology.retrieval.text_to_sql.react.prompts import custom_prompts_section
+from auto_ontology.retrieval.text_to_sql.react import run_sql
 
 # The SDK's client-side per-table row cap (kumorfm.rfm.payload.validate_payload_table_rows).
 _ROW_LIMIT_ERROR = (
@@ -40,6 +43,27 @@ class _Connector:
 class _UnexpectedConnector:
     def execute(self, _sql: str) -> pd.DataFrame:
         raise AssertionError("source database should not be queried")
+
+
+def test_entity_sql_keeps_non_tsql_execution_when_parser_has_no_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _Connector()
+    connector.dialect = "postgres"
+    monkeypatch.setattr(
+        run_sql,
+        "check_read_query",
+        lambda *_: SimpleNamespace(problems=[], statement=None),
+    )
+    monkeypatch.setattr(
+        chat_sql,
+        "execute_chat_sql",
+        lambda *_args, **_kwargs: pd.DataFrame({"JOB_ID": ["job-1"]}),
+    )
+
+    result = pql_gen._run_entity_sql(connector, "SELECT job_id FROM jobs")
+
+    assert result["JOB_ID"].tolist() == ["job-1"]
 
 
 def test_extract_pql_ignores_predict_in_explanatory_prose() -> None:
@@ -128,6 +152,19 @@ class _ReadOnlyConnector:
         return pd.DataFrame({"order_id": [1]})
 
 
+class _SqlServerReadOnlyConnector(_ReadOnlyConnector):
+    dialect = "tsql"
+    requires_bound_catalog = True
+
+    def __init__(self, bound_catalog: str | None = "Shop") -> None:
+        super().__init__()
+        self.bound_catalog = bound_catalog
+
+
+class _FabricTsqlFallbackReadOnlyConnector(_ReadOnlyConnector):
+    dialect = "tsql"
+
+
 @pytest.mark.parametrize(
     "entity_sql",
     [
@@ -166,6 +203,185 @@ def test_resolve_indices_runs_entity_sql_read_only_and_capped() -> None:
     [(_sql, kwargs)] = connector.calls
     assert kwargs["read_only"] is True
     assert kwargs["timeout_s"] > 0
+
+
+@pytest.mark.parametrize(
+    ("entity_sql", "table_names"),
+    [
+        ("SELECT order_id FROM orders", None),
+        ("SELECT order_id FROM Shop.dbo.orders", None),
+        ("SELECT order_id FROM orders", {"orders": "[dbo].[orders]"}),
+        ("SELECT o.payload.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o", None),
+        (
+            "WITH c(payload) AS (SELECT 1) "
+            "SELECT c.payload.value('(/r/@id)[1]', 'int') FROM c",
+            None,
+        ),
+        (
+            "SELECT d.payload.value('(/r/@id)[1]', 'int') "
+            "FROM (SELECT 1) AS d(payload)",
+            None,
+        ),
+        (
+            "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o "
+            "CROSS APPLY (SELECT 1 AS payload) AS a",
+            None,
+        ),
+        (
+            "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o "
+            "OUTER APPLY (SELECT 1 AS payload) AS a",
+            None,
+        ),
+        (
+            "SELECT a.z.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o "
+            "CROSS APPLY (SELECT 1 AS payload) AS a(z)",
+            None,
+        ),
+        (
+            "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM (SELECT 1 AS x) AS t "
+            "CROSS APPLY (SELECT * FROM (SELECT 1 AS payload) AS inner_t) AS a",
+            None,
+        ),
+    ],
+)
+def test_sql_server_entity_sql_allows_local_and_bound_catalogs(
+    entity_sql: str, table_names: dict[str, str] | None
+) -> None:
+    connector = _SqlServerReadOnlyConnector()
+
+    assert _resolve_indices(
+        "PREDICT orders.status FOR EACH orders.order_id",
+        entity_sql,
+        connector,
+        10,
+        table_names=table_names,
+    ) == ([1], 1)
+    assert len(connector.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("entity_sql", "table_names"),
+    [
+        ("SELECT order_id FROM Other.dbo.orders", None),
+        ("SELECT order_id FROM LinkedServer.Shop.dbo.orders", None),
+        ("SELECT order_id FROM orders", {"orders": "[Other].[dbo].[orders]"}),
+        (
+            "SELECT Other.dbo.fn_x(1) FROM dbo.orders AS o "
+            "WHERE EXISTS (SELECT 1 FROM dbo.orders AS Other)",
+            None,
+        ),
+        ("SELECT Other.dbo.fn_x(1) FROM dbo.orders AS Other", None),
+        (
+            "SELECT (SELECT OtherDb.dbo.fn_x(1)) "
+            "UNION ALL "
+            "SELECT (SELECT OtherDb.dbo.fn_x(1)) FROM (SELECT 1 AS dbo) AS OtherDb",
+            None,
+        ),
+        ("WITH c(a) AS (SELECT 1 AS dbo) SELECT c.dbo.fn_x(1) FROM c", None),
+        (
+            "SELECT a.dbo.fn_x(1) FROM dbo.orders AS o "
+            "CROSS APPLY (SELECT 1 AS payload) AS a",
+            None,
+        ),
+        (
+            "SELECT a.dbo.fn_x(1) FROM dbo.orders AS o "
+            "OUTER APPLY (SELECT 1 AS payload) AS a",
+            None,
+        ),
+        (
+            "SELECT a.payload.fn_x(1) FROM dbo.orders AS o "
+            "OUTER APPLY (SELECT 1 AS payload) AS a(z)",
+            None,
+        ),
+        (
+            "SELECT a.v FROM (SELECT 1 AS x) AS t "
+            "CROSS APPLY (SELECT OtherDb.dbo.fn_x(1) AS v) AS a "
+            "CROSS APPLY (SELECT 1 AS dbo) AS OtherDb",
+            None,
+        ),
+        (
+            "SELECT OtherDb.dbo.STLeak() FROM dbo.orders AS o "
+            "CROSS APPLY (SELECT * FROM dbo.orders) AS OtherDb",
+            None,
+        ),
+        (
+            "SELECT OtherDb.dbo.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o "
+            "CROSS APPLY (SELECT * FROM dbo.orders) AS OtherDb",
+            None,
+        ),
+        ("SELECT OtherDb.dbo.STLeak() FROM dbo.orders AS OtherDb", None),
+    ],
+)
+def test_sql_server_entity_sql_rejects_foreign_catalogs_before_execution(
+    entity_sql: str, table_names: dict[str, str] | None
+) -> None:
+    connector = _SqlServerReadOnlyConnector()
+
+    with pytest.raises(ValueError, match="Entity-selection SQL was not run"):
+        _resolve_indices(
+            "PREDICT orders.status FOR EACH orders.order_id",
+            entity_sql,
+            connector,
+            10,
+            table_names=table_names,
+        )
+
+    assert connector.calls == []
+
+
+def test_sql_server_entity_sql_requires_a_verified_catalog_binding() -> None:
+    connector = _SqlServerReadOnlyConnector(bound_catalog=None)
+
+    with pytest.raises(
+        ValueError, match="Could not verify the SQL Server database binding"
+    ):
+        _resolve_indices(
+            "PREDICT orders.status FOR EACH orders.order_id",
+            "SELECT order_id FROM orders",
+            connector,
+            10,
+        )
+
+    assert connector.calls == []
+
+
+def test_fabric_tsql_fallback_entity_sql_is_not_blocked_without_bound_catalog() -> None:
+    connector = _FabricTsqlFallbackReadOnlyConnector()
+
+    assert _resolve_indices(
+        "PREDICT orders.status FOR EACH orders.order_id",
+        "SELECT order_id FROM orders",
+        connector,
+        10,
+    ) == ([1], 1)
+    assert len(connector.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("function_name", "entity_sql"),
+    [
+        ("OPENQUERY", "SELECT order_id FROM openquery()"),
+        ("OPENROWSET", "SELECT order_id FROM OPENROWSET()"),
+        ("OPENDATASOURCE", "SELECT order_id FROM OPENDATASOURCE().sales.orders"),
+    ],
+)
+def test_sql_server_entity_sql_rejects_pass_through_functions(
+    function_name: str, entity_sql: str
+) -> None:
+    connector = _SqlServerReadOnlyConnector()
+
+    with pytest.raises(
+        ValueError,
+        match=f"SQL Server pass-through function {function_name}",
+    ):
+        _resolve_indices(
+            "PREDICT orders.status FOR EACH orders.order_id",
+            entity_sql,
+            connector,
+            10,
+        )
+
+    assert connector.calls == []
 
 
 def test_row_limit_rejection_is_a_context_capacity_error() -> None:

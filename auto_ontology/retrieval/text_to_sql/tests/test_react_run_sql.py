@@ -4,6 +4,7 @@
 
 import pandas as pd
 import pytest
+from sqlglot import exp
 
 from auto_ontology.retrieval.text_to_sql.react import run_sql as tool
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -235,6 +236,268 @@ def test_run_sql_allows_the_bound_catalog_or_none(
     check = tool.check_query(ctx, connector, f"SELECT order_id FROM {table}")
 
     assert check.problems == []
+
+
+class _SQLServerConnector(SQLiteConnector):
+    dialect = "tsql"
+    requires_bound_catalog = True
+    bound_catalog = "Shop"
+
+
+class _FabricTsqlFallbackConnector(SQLiteConnector):
+    dialect = "tsql"
+
+
+@pytest.mark.parametrize("table", ["[sales].[orders]", "[Shop].[sales].[orders]"])
+def test_check_query_uses_the_sql_server_database_binding(
+    monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "orders")
+
+    assert tool.bound_catalog(connector) == "Shop"
+    assert (
+        tool.check_query(ctx, connector, f"SELECT order_id FROM {table}").problems == []
+    )
+
+
+def test_check_query_requires_a_sql_server_database_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(connector, "bound_catalog", None)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+
+    assert tool.check_query(ctx, connector, "SELECT 1").problems == [
+        "Could not verify the SQL Server database binding."
+    ]
+
+
+def test_check_query_allows_tsql_connector_without_mandatory_bound_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fabric falls back to dialect 'tsql' without exposing bound_catalog."""
+    connector = _FabricTsqlFallbackConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "orders")
+
+    assert (
+        tool.check_query(ctx, connector, "SELECT order_id FROM sales.orders").problems
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_fragment"),
+    [
+        ("SELECT otherdb.dbo.fn_x(1)", "Not allowed: catalog 'otherdb'"),
+        ("SELECT linked.Shop.dbo.fn_x(1)", "must omit the server name"),
+        (
+            "SELECT Other.dbo.fn_x(1) FROM sales.orders AS o "
+            "WHERE EXISTS (SELECT 1 FROM sales.orders AS Other)",
+            "Not allowed: catalog 'Other'",
+        ),
+        (
+            "WITH Other AS (SELECT 1 AS x) "
+            "SELECT Other.dbo.fn_x(1) FROM sales.orders AS o",
+            "Not allowed: catalog 'Other'",
+        ),
+        (
+            "SELECT Other.dbo.fn_x(1) FROM sales.orders AS Other",
+            "Not allowed: catalog 'Other'",
+        ),
+        (
+            "SELECT (SELECT OtherDb.dbo.fn_x(1)) "
+            "UNION ALL "
+            "SELECT (SELECT OtherDb.dbo.fn_x(1)) FROM (SELECT 1 AS dbo) AS OtherDb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "SELECT (SELECT OtherDb.dbo.fn_x(1)) FROM (SELECT 1 AS dbo) AS OtherDb "
+            "UNION ALL "
+            "SELECT (SELECT OtherDb.dbo.fn_x(1))",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "WITH c(a) AS (SELECT 1 AS dbo) SELECT c.dbo.fn_x(1) FROM c",
+            "Not allowed: catalog 'c'",
+        ),
+        (
+            "SELECT d.dbo.fn_x(1) FROM (SELECT 1 AS dbo) AS d(payload)",
+            "Not allowed: catalog 'd'",
+        ),
+        (
+            "WITH c(dbo) AS (SELECT 1) SELECT c2.dbo.fn_x(1) FROM c AS c2(payload)",
+            "Not allowed: catalog 'c2'",
+        ),
+        (
+            "WITH c(payload) AS (SELECT * FROM sales.orders) "
+            "SELECT c.dbo.value('(/r/@id)[1]', 'int') FROM c",
+            "Not allowed: catalog 'c'",
+        ),
+        (
+            "SELECT a.v FROM (SELECT 1 AS x) AS t "
+            "CROSS APPLY (SELECT OtherDb.dbo.fn_x(1) AS v) AS a "
+            "CROSS APPLY (SELECT 1 AS dbo) AS OtherDb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "SELECT a.dbo.fn_x(1) FROM sales.orders AS o "
+            "CROSS APPLY (SELECT o.order_id AS payload) AS a",
+            "Not allowed: catalog 'a'",
+        ),
+        (
+            "SELECT a.dbo.fn_x(1) FROM sales.orders AS o "
+            "OUTER APPLY (SELECT o.order_id AS payload) AS a",
+            "Not allowed: catalog 'a'",
+        ),
+        (
+            "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+            "OUTER APPLY (SELECT o.order_id AS payload) AS a(z)",
+            "Not allowed: catalog 'a'",
+        ),
+        (
+            "SELECT a.dbo.fn_x(1) FROM sales.orders AS o "
+            "CROSS APPLY (SELECT * FROM sales.orders) AS a",
+            "Not allowed: catalog 'a'",
+        ),
+        (
+            "SELECT OtherDb.dbo.STLeak() FROM sales.orders AS o "
+            "CROSS APPLY (SELECT * FROM sales.orders) AS OtherDb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "SELECT OtherDb.dbo.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+            "CROSS APPLY (SELECT * FROM sales.orders) AS OtherDb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "SELECT OtherDb.dbo.STLeak() FROM sales.orders AS OtherDb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+            "CROSS APPLY fn(o.order_id) AS a",
+            "Not allowed: catalog 'a'",
+        ),
+    ],
+)
+def test_check_query_rejects_cross_database_and_server_function_calls(
+    monkeypatch: pytest.MonkeyPatch, query: str, expected_fragment: str
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "orders")
+
+    problems = tool.check_query(ctx, connector, query).problems
+    assert any(expected_fragment in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT dbo.fn_x(1)",
+        "SELECT Shop.dbo.fn_x(1)",
+        "SELECT o.order_id.value('(/r/@id)[1]', 'int') FROM sales.orders AS o",
+        "SELECT (SELECT OtherDb.dbo.fn_x(1)) FROM (SELECT 1 AS dbo) AS OtherDb",
+        "WITH c(payload) AS (SELECT order_id FROM sales.orders) "
+        "SELECT c.payload.value('(/r/@id)[1]', 'int') FROM c",
+        "WITH c(payload) AS (SELECT order_id FROM sales.orders) "
+        "SELECT c2.payload.value('(/r/@id)[1]', 'int') FROM c AS c2",
+        "WITH c AS (SELECT order_id FROM sales.orders) "
+        "SELECT c2.payload.value('(/r/@id)[1]', 'int') FROM c AS c2(payload)",
+        "WITH c(x) AS (SELECT order_id FROM sales.orders) "
+        "SELECT c2.payload.value('(/r/@id)[1]', 'int') FROM c AS c2(payload)",
+        "SELECT d.payload.value('(/r/@id)[1]', 'int') "
+        "FROM (SELECT order_id FROM sales.orders) AS d(payload)",
+        "SELECT d.payload.value('(/r/@id)[1]', 'int') "
+        "FROM ((SELECT order_id FROM sales.orders)) AS d(payload)",
+        "WITH c(payload) AS ("
+        "SELECT order_id FROM sales.orders "
+        "UNION ALL "
+        "SELECT order_id FROM sales.orders"
+        ") SELECT c.payload.value('(/r/@id)[1]', 'int') FROM c",
+        "WITH c(payload) AS (SELECT * FROM sales.orders) "
+        "SELECT c.payload.value('(/r/@id)[1]', 'int') FROM c",
+        "WITH c(x) AS (SELECT 1) SELECT a.v FROM c AS c2(payload) "
+        "CROSS APPLY (SELECT c2.payload.value('(/r/@id)[1]', 'int') AS v) AS a",
+        "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+        "CROSS APPLY (SELECT o.order_id AS payload) AS a",
+        "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+        "OUTER APPLY (SELECT o.order_id AS payload) AS a",
+        "SELECT a.order_id.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+        "CROSS APPLY (SELECT * FROM sales.orders) AS a",
+        "SELECT a.order_id.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+        "CROSS APPLY (SELECT o2.* FROM sales.orders AS o2) AS a",
+        "SELECT a.payload.value('(/r/@id)[1]', 'int') FROM (SELECT 1 AS x) AS t "
+        "CROSS APPLY (SELECT * FROM (SELECT 1 AS payload) AS inner_t) AS a",
+        "SELECT a.z.value('(/r/@id)[1]', 'int') FROM sales.orders AS o "
+        "OUTER APPLY (SELECT o.order_id AS payload) AS a(z)",
+        "SELECT b.v FROM sales.orders AS o "
+        "CROSS APPLY (SELECT o.order_id AS payload) AS a "
+        "CROSS APPLY (SELECT a.payload.value('(/r/@id)[1]', 'int') AS v) AS b",
+    ],
+)
+def test_check_query_allows_local_and_bound_catalog_function_calls(
+    monkeypatch: pytest.MonkeyPatch, query: str
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "orders")
+
+    assert tool.check_query(ctx, connector, query).problems == []
+
+
+@pytest.mark.parametrize(
+    "entity_source",
+    [
+        "OPENQUERY()",
+        "OPENROWSET()",
+        "OPENDATASOURCE().sales.orders",
+    ],
+)
+def test_run_sql_refuses_sql_server_pass_through_functions(
+    monkeypatch: pytest.MonkeyPatch, entity_source: str
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "orders")
+
+    text = tool.run_sql(ctx, f"SELECT order_id FROM {entity_source}")
+
+    assert "Not allowed: SQL Server pass-through function" in text
+    assert connector.executed == []
+    assert ctx.sql_runs == 0
+
+
+@pytest.mark.parametrize("catalog", ["CatalogB", "cataloga"])
+def test_sql_server_catalog_scope_checks_the_exact_bound_name(catalog: str) -> None:
+    reference = exp.Table(
+        catalog=exp.to_identifier(catalog), this=exp.to_identifier("t")
+    )
+    statement = exp.select("*").from_(reference)
+
+    assert tool.catalog_scope_problems(statement, "CatalogA", "tsql")
+
+
+def test_sql_server_catalog_scope_requires_local_relation_metadata() -> None:
+    reference = exp.Table(
+        catalog=exp.to_identifier("scope"),
+        db=exp.to_identifier("scope"),
+        this=exp.Dot(this=exp.to_identifier("s"), expression=exp.to_identifier("t")),
+    )
+    statement = exp.select("*").from_(reference)
+
+    assert tool.catalog_scope_problems(statement, "scope", "tsql") == [
+        "Not allowed: SQL Server table references must omit the server name."
+    ]
 
 
 @pytest.mark.parametrize(

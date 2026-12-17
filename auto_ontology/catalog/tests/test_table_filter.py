@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from types import SimpleNamespace
 
 import pandas as pd
@@ -158,3 +160,321 @@ def test_get_connectors_passes_the_filter_to_every_connector(monkeypatch) -> Non
     assert captured["table_filter"] is not None
     assert captured["table_filter"].active is True
     assert captured["table_filter"].keep("tmp_orders") is False
+
+
+def test_get_connectors_skips_a_connection_it_cannot_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One saved connection this runtime cannot serve must not hide the others."""
+    from auto_ontology.connectors import registry
+
+    def fake_build(conn: dict[str, str]) -> str:
+        if conn["type"] == "mssql":
+            raise ValueError("Unsupported database type: 'mssql'")
+        return f"sqlite:///{conn['database']}"
+
+    created: list[str] = []
+    state = {"driver_installed": False}
+    flaky_loaded = threading.Event()
+
+    def fake_create_connector(
+        cs: str, schemas: list[str] | None = None, table_filter: object = None
+    ) -> SimpleNamespace:
+        if cs.endswith("flaky") and not state["driver_installed"]:
+            raise RuntimeError("source unreachable")
+        created.append(cs)
+        if cs.endswith("flaky"):
+            flaky_loaded.set()
+        return SimpleNamespace(database_name=cs, close=lambda: None)
+
+    monkeypatch.setattr(registry, "create_connector", fake_create_connector)
+    monkeypatch.setattr(registry, "build_connection_string", fake_build)
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections",
+        lambda: [
+            {"database": "sales", "type": "mssql"},
+            {"database": "flaky", "type": "sqlite"},
+            {"database": "ok", "type": "sqlite"},
+        ],
+    )
+    monkeypatch.setenv("CONNECTION_STRINGS", "sqlite:///from_env")
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+
+    first = registry.get_connectors()
+    assert [c.database_name for c in first] == ["sqlite:///ok"]
+
+    # Within the retry interval nothing is re-attempted and the cached
+    # connector is handed back as is.
+    again = registry.get_connectors()
+    assert again[0] is first[0]
+    assert created == ["sqlite:///ok"]
+
+    # Once the interval passes the flaky source is retried and joins the cache;
+    # the healthy connector is kept, not rebuilt. The mssql one still cannot
+    # be built and stays pending.
+    state["driver_installed"] = True
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    healed = registry.get_connectors()
+    assert [c.database_name for c in healed] == ["sqlite:///ok"]
+    assert flaky_loaded.wait(1)
+    deadline = time.monotonic() + 1
+    while registry._retrying_generation is not None and time.monotonic() < deadline:
+        time.sleep(0.001)
+    healed = registry.get_connectors()
+    assert [c.database_name for c in healed] == ["sqlite:///ok", "sqlite:///flaky"]
+    assert healed[0] is first[0]
+    assert len(registry._pending) == 1
+
+
+def test_cold_connector_load_waits_for_concurrent_readers_without_blocking_invalidation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+
+    creation_started = threading.Event()
+    allow_creation_to_finish = threading.Event()
+    invalidation_finished = threading.Event()
+    created: list[SimpleNamespace] = []
+
+    def fake_create_connector(
+        _connection_string: str,
+        schemas: list[str] | None = None,
+        table_filter: object = None,
+    ) -> SimpleNamespace:
+        if not created:
+            creation_started.set()
+            assert allow_creation_to_finish.wait(2)
+        connector = SimpleNamespace(
+            database_name="db",
+            closed=False,
+            close=lambda: setattr(connector, "closed", True),
+        )
+        created.append(connector)
+        return connector
+
+    monkeypatch.setattr(registry, "create_connector", fake_create_connector)
+    monkeypatch.setattr(
+        registry, "build_connection_string", lambda _connection: "sqlite:///db"
+    )
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections",
+        lambda: [{"database": "db", "type": "sqlite"}],
+    )
+    reader_entered_wait = threading.Event()
+
+    class _SignalingCondition(threading.Condition):
+        def wait(self, timeout: float | None = None) -> bool:
+            reader_entered_wait.set()
+            return super().wait(timeout)
+
+    monkeypatch.setattr(
+        registry,
+        "_connectors_condition",
+        _SignalingCondition(registry._connectors_lock),
+    )
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    monkeypatch.setattr(registry, "_retrying_generation", None)
+    monkeypatch.setattr(registry, "_loading_token", None)
+    monkeypatch.setattr(registry, "_cache_generation", 0)
+
+    # First: a concurrent reader waits for the in-flight cold load instead of
+    # getting an empty list.
+    initial_result: list[list[SimpleNamespace]] = []
+    concurrent_result: list[list[SimpleNamespace]] = []
+    initial_load = threading.Thread(
+        target=lambda: initial_result.append(registry.get_connectors())
+    )
+    concurrent_read = threading.Thread(
+        target=lambda: concurrent_result.append(registry.get_connectors())
+    )
+    try:
+        initial_load.start()
+        assert creation_started.wait(1)
+        concurrent_read.start()
+        # Synchronize deterministically on the reader entering wait() before
+        # allowing the cold load to finish and publish.
+        assert reader_entered_wait.wait(1)
+        assert concurrent_read.is_alive()
+    finally:
+        allow_creation_to_finish.set()
+        initial_load.join(1)
+        concurrent_read.join(1)
+
+    assert not initial_load.is_alive()
+    assert not concurrent_read.is_alive()
+    assert len(created) == 1
+    assert initial_result == [[created[0]]]
+    assert concurrent_result == [[created[0]]]
+
+    # Second: invalidation proceeds immediately while a cold load is in flight;
+    # the stale connector is closed and the caller reloads the new generation
+    # instead of returning [].
+    registry.invalidate_connectors_cache()
+    created.clear()
+    creation_started.clear()
+    allow_creation_to_finish.clear()
+
+    stale_result: list[list[SimpleNamespace]] = []
+    stale_load = threading.Thread(
+        target=lambda: stale_result.append(registry.get_connectors())
+    )
+    invalidation: threading.Thread | None = None
+    try:
+        stale_load.start()
+        assert creation_started.wait(1)
+
+        def invalidate() -> None:
+            registry.invalidate_connectors_cache()
+            invalidation_finished.set()
+
+        invalidation = threading.Thread(target=invalidate)
+        invalidation.start()
+        assert invalidation_finished.wait(1)
+    finally:
+        allow_creation_to_finish.set()
+        stale_load.join(1)
+        if invalidation is not None:
+            invalidation.join(1)
+
+    assert not stale_load.is_alive()
+    assert len(created) == 2
+    assert created[0].closed is True
+    assert created[1].closed is False
+    assert stale_result == [[created[1]]]
+
+    loaded = registry.get_connectors()
+    assert len(loaded) == 1
+    assert loaded[0] is created[1]
+
+
+def test_retry_connectors_warns_when_recovered_name_duplicates_cached(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from auto_ontology.connectors import registry
+
+    state = {"ready": False}
+    flaky_loaded = threading.Event()
+
+    def fake_create_connector(
+        connection_string: str,
+        schemas: list[str] | None = None,
+        table_filter: object = None,
+    ) -> SimpleNamespace:
+        if connection_string == "sqlite:///flaky":
+            if not state["ready"]:
+                raise RuntimeError("temporarily unavailable")
+            flaky_loaded.set()
+        return SimpleNamespace(database_name="shared_db", close=lambda: None)
+
+    monkeypatch.setattr(registry, "create_connector", fake_create_connector)
+    monkeypatch.setattr(
+        registry,
+        "build_connection_string",
+        lambda conn: conn["connection_string"],
+    )
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections",
+        lambda: [
+            {"connection_string": "sqlite:///ok", "type": "sqlite"},
+            {"connection_string": "sqlite:///flaky", "type": "sqlite"},
+        ],
+    )
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    monkeypatch.setattr(registry, "_retrying_generation", None)
+    monkeypatch.setattr(registry, "_loading_token", None)
+
+    first = registry.get_connectors()
+    assert [c.database_name for c in first] == ["shared_db"]
+
+    state["ready"] = True
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    with caplog.at_level("WARNING", logger=registry.__name__):
+        registry.get_connectors()
+        assert flaky_loaded.wait(1)
+        deadline = time.monotonic() + 1
+        while registry._retrying_generation is not None and time.monotonic() < deadline:
+            time.sleep(0.001)
+
+    assert "Duplicate connector database_name 'shared_db'" in caplog.text
+
+
+def test_retry_thread_start_failure_preserves_cached_connectors_and_clears_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+
+    healthy = SimpleNamespace(database_name="ok", close=lambda: None)
+    pending_calls: list[str] = []
+
+    def pending_source() -> tuple[str, None, object]:
+        pending_calls.append("called")
+        return ("sqlite:///flaky", None, registry.TableFilter())
+
+    monkeypatch.setattr(registry, "_connectors", [healthy])
+    monkeypatch.setattr(registry, "_pending", [pending_source])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    monkeypatch.setattr(registry, "_retrying_generation", None)
+    monkeypatch.setattr(registry, "_loading_token", None)
+    monkeypatch.setattr(registry, "_cache_generation", 0)
+
+    class _FailingThread:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(registry.threading, "Thread", _FailingThread)
+
+    result = registry.get_connectors()
+
+    assert result == [healthy]
+    assert registry._retrying_generation is None
+    assert registry._retry_after > time.monotonic() - 1.0
+    assert pending_calls == []
+
+
+def test_malformed_connection_string_does_not_stop_healthy_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+
+    created: list[str] = []
+
+    def fake_create_connector(
+        connection_string: str,
+        schemas: list[str] | None = None,
+        table_filter: object = None,
+    ) -> SimpleNamespace:
+        if "[" in connection_string:
+            raise ValueError("malformed URL")
+        created.append(connection_string)
+        return SimpleNamespace(database_name=connection_string, close=lambda: None)
+
+    monkeypatch.setattr(registry, "create_connector", fake_create_connector)
+    monkeypatch.setattr(
+        registry,
+        "build_connection_string",
+        lambda connection: connection["connection_string"],
+    )
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections",
+        lambda: [
+            {"connection_string": "mssql://user:p@[bad-host/db", "type": "mssql"},
+            {"connection_string": "sqlite:///healthy", "type": "sqlite"},
+        ],
+    )
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_loading_token", None)
+
+    loaded = registry.get_connectors()
+
+    assert created == ["sqlite:///healthy"]
+    assert [connector.database_name for connector in loaded] == ["sqlite:///healthy"]

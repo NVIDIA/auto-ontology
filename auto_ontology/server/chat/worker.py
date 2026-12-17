@@ -144,21 +144,18 @@ def _worker_loop(
             evidence,
         ) = payload
         try:
-            # Connections are resolved once at worker init. If that
-            # lookup came back empty — the store not yet reachable when this
-            # subprocess booted, or the first connection created afterwards —
-            # the snapshot would stay empty for the life of the process and
-            # every question would fail with "missing required 'connectors'"
-            # until the pod restarted. Re-resolve lazily so the worker heals
-            # itself; get_connectors() caches a non-empty result and only
-            # retries while there is nothing to cache, so this costs nothing
-            # on the normal path.
+            # Connections are resolved at worker init, but the set can change
+            # underneath a long-lived worker: that lookup may have come back
+            # empty (the store not yet reachable when this subprocess booted, or
+            # the first connection created afterwards), and a connection that
+            # was unavailable at boot is retried by the registry and joins its
+            # cache once it recovers. Re-read at each request boundary so
+            # neither case leaves a stale snapshot for the life of the process;
+            # get_connectors() serves a cached list, so this is cheap.
             #
             # This has to run BEFORE ``ask_connectors`` is bound: binding first
-            # would capture the stale empty list, and rebinding ``connectors``
-            # here would not update it, leaving the healing ineffective.
-            if not connectors:
-                connectors = get_connectors()
+            # would capture the stale list.
+            connectors = get_connectors()
 
             # Per-user Databricks auth trades the prewarmed connectors for ones
             # bound to the caller's exchanged token. Databricks connectors open

@@ -26,6 +26,7 @@ from typing import Any, Protocol
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.scope import Scope, build_scope
 
 from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.dal.datasources import (
@@ -85,6 +86,92 @@ _FORBIDDEN_FUNCTIONS = frozenset(
 )
 _FORBIDDEN_FUNCTION_PREFIXES = ("pg_", "dblink", "lo_")
 _ALLOWED_PG_FUNCTIONS = frozenset({"pg_typeof", "pg_column_size", "pg_size_pretty"})
+_SQL_SERVER_PASS_THROUGH_FUNCTIONS = frozenset(
+    {"openquery", "openrowset", "opendatasource"}
+)
+# Read-only SQL Server column methods (XML / spatial / hierarchyid) used to
+# distinguish ``alias.col.method(...)`` from ``otherdb.schema.fn(...)`` when
+# catalog metadata is not available to check whether ``col`` is a real column.
+_SQL_SERVER_COLUMN_METHODS = frozenset(
+    {
+        "exist",
+        "nodes",
+        "query",
+        "value",
+        "asbinaryzm",
+        "asgml",
+        "astextzm",
+        "bufferwithcurves",
+        "bufferwithtolerance",
+        "curven",
+        "curvetolinewithtolerance",
+        "envelopeangle",
+        "envelopecenter",
+        "filter",
+        "getancestor",
+        "getlevel",
+        "getreparentedvalue",
+        "hasm",
+        "hasz",
+        "instanceof",
+        "isdescendantof",
+        "isnull",
+        "lat",
+        "long",
+        "m",
+        "makevalid",
+        "numcurves",
+        "reduce",
+        "reorientobject",
+        "shortestlineto",
+        "starea",
+        "stasbinary",
+        "stastext",
+        "stboundary",
+        "stbuffer",
+        "stcentroid",
+        "stcontains",
+        "stconvexhull",
+        "stcrosses",
+        "stdifference",
+        "stdimension",
+        "stdisjoint",
+        "stdistance",
+        "stendpoint",
+        "stenvelope",
+        "stequals",
+        "stexteriorring",
+        "stgeometryn",
+        "stgeometrytype",
+        "stinteriorringn",
+        "stintersection",
+        "stintersects",
+        "stisclosed",
+        "stisempty",
+        "stisring",
+        "stissimple",
+        "stisvalid",
+        "stlength",
+        "stnumcurves",
+        "stnumgeometries",
+        "stnuminteriorring",
+        "stnumpoints",
+        "stoverlaps",
+        "stpointn",
+        "stpointonsurface",
+        "strelate",
+        "stsrid",
+        "ststartpoint",
+        "stsymdifference",
+        "sttouches",
+        "stunion",
+        "stwithin",
+        "stx",
+        "sty",
+        "tostring",
+        "z",
+    }
+)
 
 
 class CatalogNames(Protocol):
@@ -346,12 +433,14 @@ def tables_not_shown(
 
 
 def bound_catalog(connector: SQLDatabase) -> str | None:
-    """The catalog *connector* is bound to; ``None`` on a two-level engine.
+    """The catalog or database *connector* binds for multipart references.
 
-    Read from the connector's own :meth:`qualify`, which is the one place that
-    knows its naming rule. ``database_name`` cannot stand in for it: that is
-    the catalog on Trino, Databricks and Kyuubi but the database everywhere else.
+    Use the explicit binding when the connector provides it. Otherwise, read
+    the catalog from the connector's own :meth:`qualify` naming rule.
     """
+    catalog = getattr(connector, "bound_catalog", None)
+    if isinstance(catalog, str) and catalog:
+        return catalog
     qualify = getattr(connector, "qualify", None)
     if qualify is None:
         return None
@@ -363,30 +452,311 @@ def bound_catalog(connector: SQLDatabase) -> str | None:
         return None
 
 
-def foreign_catalogs(statement: exp.Expression, catalog: str) -> list[str]:
-    """Tables *statement* names under a catalog other than *catalog*.
+def _dot_chain(dot: exp.Dot) -> list[exp.Expression]:
+    """Return every segment of a left-nested ``Dot`` chain from root to leaf."""
+    parts: list[exp.Expression] = []
+    current: exp.Expression = dot
+    while isinstance(current, exp.Dot):
+        parts.append(current.expression)
+        current = current.this
+    parts.append(current)
+    parts.reverse()
+    return parts
 
-    The connection is bound to one catalog, so ``other.sales.orders`` would read
-    a catalog the agent was never given, wherever the credential can reach.
-    """
-    problems = [
-        f"Not allowed: catalog {table.catalog!r} in {table.catalog}.{table.db}."
-        f"{table.name}. This database's catalog is {catalog!r}; leave the catalog "
-        "out or use it."
-        for table in statement.find_all(exp.Table)
-        if table.catalog and table.catalog.lower() != catalog.lower()
-    ]
+
+def _is_sql_server_column_method(name: str) -> bool:
+    return name in _SQL_SERVER_COLUMN_METHODS
+
+
+def _declared_column_aliases(
+    node: exp.Expression | None, src: Scope
+) -> set[str] | None:
+    """Return lower-cased column aliases declared on a CTE or derived table."""
+    if node is not None:
+        node_aliases = getattr(node, "alias_column_names", None)
+        if node_aliases:
+            return {name.lower() for name in node_aliases if name}
+    parent = src.expression.parent
+    while isinstance(parent, (exp.Subquery, exp.CTE)):
+        parent_aliases = getattr(parent, "alias_column_names", None)
+        if parent_aliases:
+            return {name.lower() for name in parent_aliases if name}
+        if parent.args.get("alias") is not None:
+            break
+        parent = parent.parent
+    return None
+
+
+def _visible_sources_for_dot(
+    dot: exp.Dot, scopes_by_expr: dict[int, Scope]
+) -> dict[str, tuple[exp.Expression | None, exp.Table | Scope]]:
+    """Return only table/derived-table sources visible in *dot*'s lexical scope."""
+    current_node = dot.parent
+    scope: Scope | None = None
+    while current_node is not None:
+        if (found := scopes_by_expr.get(id(current_node))) is not None:
+            scope = found
+            break
+        current_node = current_node.parent
+    if scope is None:
+        return {}
+
+    sources: dict[str, tuple[exp.Expression | None, exp.Table | Scope]] = {}
+    current_scope: Scope | None = scope
+    while current_scope is not None:
+        for name, (node, src) in current_scope.selected_sources.items():
+            sources.setdefault(name.lower(), (node, src))
+        parent_selected = (
+            current_scope.parent.selected_sources
+            if current_scope.parent is not None
+            else {}
+        )
+        for name, src in current_scope.lateral_sources.items():
+            parent_entry = parent_selected.get(name)
+            node = (
+                parent_entry[0]
+                if parent_entry is not None and parent_entry[1] is src
+                else None
+            )
+            sources.setdefault(name.lower(), (node, src))
+        if not current_scope.can_be_correlated:
+            break
+        if current_scope.is_udtf and current_scope.parent is not None:
+            # A lateral/APPLY source sees only earlier siblings (already added
+            # from lateral_sources) and scopes enclosing the parent SELECT, not
+            # itself or later sibling joins in parent.selected_sources.
+            if not current_scope.parent.can_be_correlated:
+                break
+            current_scope = current_scope.parent.parent
+            continue
+        current_scope = current_scope.parent
+    return sources
+
+
+def _source_columns(
+    node: exp.Expression | None,
+    src: exp.Table | Scope,
+    scopes_by_expr: dict[int, Scope],
+    schema_catalog: CatalogNames | None,
+    seen: frozenset[int],
+) -> set[str]:
+    """Return lower-cased column names proven to exist on *src* (empty if unknown)."""
+    if isinstance(src, Scope):
+        return _scope_output_columns(node, src, scopes_by_expr, schema_catalog, seen)
+    if isinstance(src, exp.Table) and schema_catalog is not None:
+        resolved = catalog_table(src.name, src.db or None, schema_catalog)
+        columns = schema_catalog.columns(resolved, src.db or None)
+        if columns is not None:
+            return {c.lower() for c in columns}
+    return set()
+
+
+def _scope_output_columns(
+    node: exp.Expression | None,
+    src: Scope,
+    scopes_by_expr: dict[int, Scope],
+    schema_catalog: CatalogNames | None,
+    seen: frozenset[int] = frozenset(),
+) -> set[str]:
+    """Return lower-cased column names proven to be exposed by a derived/CTE/APPLY scope."""
+    scope_id = id(src)
+    if scope_id in seen:
+        return set()
+    next_seen = seen | {scope_id}
+
+    declared = _declared_column_aliases(node, src)
+    if declared is not None:
+        return declared
+
+    output_expr = src.expression
+    inner_scope: Scope | None = src
+    if isinstance(output_expr, exp.Lateral) and isinstance(
+        output_expr.this, (exp.Subquery, exp.Query)
+    ):
+        output_expr = output_expr.this
+        query_node: exp.Expression = output_expr
+        while isinstance(query_node, exp.Subquery) and query_node.this is not None:
+            query_node = query_node.this
+        inner_scope = scopes_by_expr.get(id(query_node))
+
+    columns = {
+        name.lower() for name in output_expr.named_selects if name and name != "*"
+    }
+    if inner_scope is not None:
+        branch_scope = (
+            inner_scope.union_scopes[0]
+            if getattr(inner_scope, "union_scopes", None)
+            else inner_scope
+        )
+        for select_expr in getattr(output_expr, "selects", ()):
+            if isinstance(select_expr, exp.Star):
+                for _name, (
+                    child_node,
+                    child_src,
+                ) in branch_scope.selected_sources.items():
+                    columns |= _source_columns(
+                        child_node, child_src, scopes_by_expr, schema_catalog, next_seen
+                    )
+            elif isinstance(select_expr, exp.Column) and isinstance(
+                select_expr.this, exp.Star
+            ):
+                qualifier = (select_expr.table or "").lower()
+                for name, (
+                    child_node,
+                    child_src,
+                ) in branch_scope.selected_sources.items():
+                    if name.lower() == qualifier:
+                        columns |= _source_columns(
+                            child_node,
+                            child_src,
+                            scopes_by_expr,
+                            schema_catalog,
+                            next_seen,
+                        )
+    return columns
+
+
+def _is_scoped_column_method(
+    dot: exp.Dot,
+    receiver_name: str,
+    column_name: str,
+    func_name: str,
+    scopes_by_expr: dict[int, Scope],
+    schema_catalog: CatalogNames | None,
+) -> bool:
+    """True when ``receiver.column.func(...)`` resolves to a column in *dot*'s scope."""
+    entry = _visible_sources_for_dot(dot, scopes_by_expr).get(receiver_name.lower())
+    if entry is None:
+        return False
+    node, src = entry
+    if isinstance(src, Scope):
+        exposed = _scope_output_columns(node, src, scopes_by_expr, schema_catalog)
+        return column_name.lower() in exposed
+    if isinstance(src, exp.Table):
+        if schema_catalog is not None:
+            resolved = catalog_table(src.name, src.db or None, schema_catalog)
+            columns = schema_catalog.columns(resolved, src.db or None)
+            return columns is not None and column_name.lower() in {
+                c.lower() for c in columns
+            }
+        return _is_sql_server_column_method(func_name)
+    return False
+
+
+def catalog_scope_problems(
+    statement: exp.Expression,
+    catalog: str,
+    dialect: str | None,
+    *,
+    schema_catalog: CatalogNames | None = None,
+) -> list[str]:
+    """Check multipart table and function names against the connector's catalog binding."""
+    is_sql_server = dialect == "tsql"
+    # SQL Server can use a case-sensitive server collation for database names.
+    bound_name = catalog if is_sql_server else catalog.lower()
+    problems = []
+    for table in statement.find_all(exp.Table):
+        # sqlglot stores the extra component of a server-qualified reference in
+        # a Dot under the Table, with the server itself in the catalog position.
+        if is_sql_server and isinstance(table.this, exp.Dot):
+            problems.append(
+                "Not allowed: SQL Server table references must omit the server name."
+            )
+            continue
+        name = table.catalog if is_sql_server else table.catalog.lower()
+        if name and name != bound_name:
+            problems.append(
+                f"Not allowed: catalog {table.catalog!r} in {table.catalog}.{table.db}."
+                f"{table.name}. This database's catalog is {catalog!r}; leave the catalog "
+                "out or use it."
+            )
+    root_scope = build_scope(statement)
+    scopes_by_expr = (
+        {id(scope.expression): scope for scope in root_scope.traverse()}
+        if root_scope is not None
+        else {}
+    )
+    for dot in statement.find_all(exp.Dot):
+        if not isinstance(dot.expression, exp.Func):
+            continue
+        parts = _dot_chain(dot)
+        if is_sql_server and len(parts) >= 4:
+            problems.append(
+                "Not allowed: SQL Server function references must omit the server name."
+            )
+            continue
+        if len(parts) == 3:
+            cat_raw = parts[0].name
+            schema_raw = parts[1].name
+            func_raw = _function_name(dot.expression)
+            if _is_scoped_column_method(
+                dot,
+                cat_raw,
+                schema_raw,
+                func_raw,
+                scopes_by_expr,
+                schema_catalog,
+            ):
+                # Column method call on a column visible in this lexical scope
+                # (e.g. o.payload.value(...)), not a catalog.schema.function().
+                continue
+            cat_name = cat_raw if is_sql_server else cat_raw.lower()
+            if cat_name and cat_name != bound_name:
+                problems.append(
+                    f"Not allowed: catalog {cat_raw!r} in "
+                    f"{cat_raw}.{schema_raw}.{func_raw}(). This database's "
+                    f"catalog is {catalog!r}; leave the catalog out or use it."
+                )
     return list(dict.fromkeys(problems))[:_MAX_PROBLEMS]
+
+
+def sql_server_catalog_scope_problems(
+    statement: exp.Expression,
+    connector: SQLDatabase,
+    *,
+    schema_catalog: CatalogNames | None = None,
+) -> list[str]:
+    """Reject remote query sources and enforce the connector's catalog binding.
+
+    Only connectors that opt into ``requires_bound_catalog`` (such as
+    :class:`~auto_ontology.connectors.mssql.MSSQLDatabase`) fail closed when
+    no bound catalog is reported, so other ``tsql``-dialect connectors (such as
+    Fabric on its ``tsql`` fallback) are not blocked.
+    """
+    pass_through = [
+        f"Not allowed: SQL Server pass-through function {name.upper()}()."
+        for func in statement.find_all(exp.Func)
+        if (name := _function_name(func)) in _SQL_SERVER_PASS_THROUGH_FUNCTIONS
+    ]
+    if pass_through:
+        return list(dict.fromkeys(pass_through))[:_MAX_PROBLEMS]
+
+    catalog = bound_catalog(connector)
+    if not catalog:
+        if getattr(connector, "requires_bound_catalog", False):
+            return ["Could not verify the SQL Server database binding."]
+        return []
+    return catalog_scope_problems(
+        statement, catalog, "tsql", schema_catalog=schema_catalog
+    )
 
 
 def check_query(ctx: ToolContext, connector: SQLDatabase, sql: str) -> CheckResult:
     """:func:`check_sql` against *connector*'s catalog, then against what is in view."""
     catalog = catalog_for(ctx, connector)
-    check = check_sql(sql, getattr(connector, "dialect", None), catalog)
+    dialect = getattr(connector, "dialect", None)
+    check = check_sql(sql, dialect, catalog)
     if check.problems or check.statement is None:
         return check
-    if bound := bound_catalog(connector):
-        if problems := foreign_catalogs(check.statement, bound):
+    if dialect == "tsql":
+        if problems := sql_server_catalog_scope_problems(
+            check.statement, connector, schema_catalog=catalog
+        ):
+            return CheckResult(problems, check.statement)
+    elif bound := bound_catalog(connector):
+        if problems := catalog_scope_problems(
+            check.statement, bound, dialect, schema_catalog=catalog
+        ):
             return CheckResult(problems, check.statement)
     if problems := _stale_reviewed_sql(ctx, connector, sql):
         return CheckResult(problems, check.statement)
