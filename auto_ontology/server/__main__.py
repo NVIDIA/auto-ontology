@@ -73,7 +73,8 @@ async def lifespan(_app: FastAPI):
     finally:
         # Tear down warm subprocesses before exiting so we don't leak them.
         try:
-            remaining = shutdown_pool()
+            # Off the event loop: shutdown waits on subprocess joins and retries.
+            remaining = await asyncio.to_thread(shutdown_pool)
             if remaining:
                 logger.error(
                     "Chat worker pool teardown ended with %d surviving child(ren)",

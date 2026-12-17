@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import logging
 import threading
 import time
 from typing import Any, Generator
@@ -56,6 +57,8 @@ class _StreamWorker:
         self._kill_gate = kill_gate
         self.started = threading.Event()
         self.kill_started = threading.Event()
+        self.kill_finished = threading.Event()
+        self.kill_thread_id: int | None = None
         self.submitted = False
         self.kill_calls = 0
 
@@ -95,12 +98,14 @@ class _StreamWorker:
 
     def kill(self) -> None:
         self.kill_calls += 1
+        self.kill_thread_id = threading.get_ident()
         self.kill_started.set()
         if self._kill_gate is not None:
             self._kill_gate.wait(timeout=5.0)
         self._alive = False
         if self._gate is not None:
             self._gate.set()
+        self.kill_finished.set()
 
 
 @dataclass
@@ -1969,25 +1974,44 @@ async def test_cleanup_executor_failure_uses_idempotent_off_loop_fallback(
     class _DummyRequest:
         headers: dict[str, str] = {}
 
+    loop_thread_id = threading.get_ident()
     task = asyncio.create_task(
         router.chat_completions(router.ChatRequest(question="secret"), _DummyRequest())  # type: ignore[arg-type]
     )
     try:
-        # Verify kill() started on the fallback thread while the event loop stays alive.
-        ticks = 0
+        # Verify kill() started on the fallback thread while the event loop keeps
+        # advancing independent async work while kill() is blocked on kill_gate.
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline and not w1.kill_started.is_set():
             await asyncio.sleep(0.01)
-            ticks += 1
         assert w1.kill_started.is_set()
-        for _ in range(3):
-            await asyncio.sleep(0.01)
-            ticks += 1
-        assert ticks >= 3
+        assert w1.kill_thread_id is not None
+        assert w1.kill_thread_id != loop_thread_id
+        assert not w1.kill_finished.is_set()
+        assert not task.done()
+        assert w1.is_alive() is True
+
+        ticks_while_blocked = 0
+
+        async def _loop_probe() -> None:
+            nonlocal ticks_while_blocked
+            for _ in range(3):
+                assert not w1.kill_finished.is_set()
+                assert not task.done()
+                await asyncio.sleep(0.01)
+                if not w1.kill_finished.is_set() and not task.done():
+                    ticks_while_blocked += 1
+
+        await _loop_probe()
+        assert ticks_while_blocked >= 3
+        assert not w1.kill_finished.is_set()
+        assert not task.done()
+        assert w1.is_alive() is True
 
         kill_gate.set()
         with pytest.raises(RuntimeError, match="can't start pump thread"):
             await task
+        assert w1.kill_finished.is_set()
         assert await asyncio.to_thread(late_callback_done.wait, 2.0)
 
         assert w1.kill_calls == 1
@@ -2033,3 +2057,231 @@ async def test_cleanup_executor_failure_uses_idempotent_off_loop_fallback(
     assert w2.kill_calls == 1
     assert pool2.active_count == 0
     assert router._active_slots == {}
+
+
+@pytest.mark.asyncio
+async def test_chat_cancel_logs_unexpected_wake_callback_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Stop logs unexpected wake-callback errors while still waking others and releasing."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    w = _StreamWorker(serial=1)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: w)
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    conv_id = uuid.uuid4()
+    lease = pool.acquire_lease()
+    second_called = False
+
+    def failing_cb() -> None:
+        raise RuntimeError("boom wake callback")
+
+    def second_cb() -> None:
+        nonlocal second_called
+        second_called = True
+
+    slot = router._Slot(
+        key=f"user-1:{conv_id}",
+        worker=lease.worker,
+        lease=lease,
+        pool=pool,
+        user_id="user-1",
+        conversation_id=conv_id,
+        analytics_id="a1",
+        question="q1",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    slot.client_alive.set()
+    slot.cancel_callbacks.extend([failing_cb, second_cb])
+    router._active_slots[slot.key] = slot
+
+    class _DummyRequest:
+        headers: dict[str, str] = {}
+
+    try:
+        with caplog.at_level(logging.ERROR, logger=router.logger.name):
+            res = await router.chat_cancel(conv_id, _DummyRequest())  # type: ignore[arg-type]
+
+        assert res == {"cancelled": True}
+        assert second_called is True
+        assert w.kill_calls == 1
+        assert pool.active_count == 0
+        assert router._active_slots == {}
+        assert any(
+            "boom wake callback" in (record.exc_text or "")
+            or "wake callback" in record.getMessage().lower()
+            for record in caplog.records
+        )
+    finally:
+        pool.shutdown()
+        router._active_slots.clear()
+
+
+@pytest.mark.asyncio
+async def test_chat_cancel_schedules_preempted_orphan_release_before_awaiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling ``chat_cancel`` during the first release await must not leak the orphan."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    kill_gate = threading.Event()
+    w_slot = _StreamWorker(serial=1, kill_gate=kill_gate)
+    w_orphan = _StreamWorker(serial=2)
+    queue_workers = [w_slot, w_orphan]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: queue_workers.pop(0))
+    pool = WarmPool(max_workers=2, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    conv_id = uuid.uuid4()
+    lease_slot = pool.acquire_lease()
+    lease_orphan = pool.acquire_lease()
+
+    orphan_slot = router._Slot(
+        key=f"user-1:{conv_id}",
+        worker=lease_orphan.worker,
+        lease=lease_orphan,
+        pool=pool,
+        user_id="user-1",
+        conversation_id=conv_id,
+        analytics_id="a-orphan",
+        question="q-orphan",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    active_slot = router._Slot(
+        key=f"user-1:{conv_id}",
+        worker=lease_slot.worker,
+        lease=lease_slot,
+        pool=pool,
+        user_id="user-1",
+        conversation_id=conv_id,
+        analytics_id="a-new",
+        question="q-new",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+        preempting=orphan_slot,
+    )
+    active_slot.client_alive.set()
+    router._active_slots[active_slot.key] = active_slot
+
+    class _DummyRequest:
+        headers: dict[str, str] = {}
+
+    cancel_task = asyncio.create_task(
+        router.chat_cancel(conv_id, _DummyRequest())  # type: ignore[arg-type]
+    )
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not w_slot.kill_started.is_set():
+            await asyncio.sleep(0.01)
+        assert w_slot.kill_started.is_set()
+
+        # Cancel Stop while the first slot's release is still blocked in kill().
+        cancel_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancel_task
+
+        # Even while w_slot is still blocked on kill_gate, the orphan's release
+        # must already have been scheduled and completed without leaking.
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not w_orphan.kill_finished.is_set():
+            await asyncio.sleep(0.01)
+        assert orphan_slot.released.is_set()
+        assert w_orphan.kill_calls == 1
+        assert w_orphan.is_alive() is False
+
+        kill_gate.set()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and pool.active_count != 0:
+            await asyncio.sleep(0.01)
+        assert w_slot.kill_calls == 1
+        assert pool.active_count == 0
+        assert router._active_slots == {}
+    finally:
+        kill_gate.set()
+        if not cancel_task.done():
+            cancel_task.cancel()
+            try:
+                await cancel_task
+            except BaseException:
+                pass
+        pool.shutdown()
+        router._active_slots.clear()
+
+
+@pytest.mark.asyncio
+async def test_pump_setup_failure_after_submit_preserves_cleanup_when_all_executors_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If pump startup and every cleanup executor fail after submit(), lease still retires."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(router, "semantic_layer_calculated", lambda: True)
+    monkeypatch.setattr(router, "_resolve_chat_target_db", lambda db: db)
+    monkeypatch.setattr(router, "_subject_token", lambda _req: None)
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    w = _StreamWorker(serial=1)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: w)
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool)
+
+    class _HardFailExec:
+        def submit(self, *_a: Any, **_kw: Any) -> Any:
+            raise RuntimeError("can't start cleanup thread")
+
+    class _FailingPumpThread(threading.Thread):
+        def start(self) -> None:
+            if getattr(self, "_target", None) is router._pump:
+                raise RuntimeError("can't start pump thread")
+            super().start()
+
+    monkeypatch.setattr(router, "_cleanup_executor", _HardFailExec())
+    monkeypatch.setattr(router, "_fallback_cleanup_worker", _HardFailExec())
+    monkeypatch.setattr(router.threading, "Thread", _FailingPumpThread)
+
+    loop = asyncio.get_running_loop()
+    real_run_in_executor = loop.run_in_executor
+
+    def failing_default_executor(executor: Any, func: Any, *args: Any) -> Any:
+        if func is router._release:
+            raise RuntimeError("can't start default executor thread")
+        return real_run_in_executor(executor, func, *args)
+
+    monkeypatch.setattr(loop, "run_in_executor", failing_default_executor)
+
+    class _DummyRequest:
+        headers: dict[str, str] = {}
+
+    try:
+        with pytest.raises(RuntimeError, match="can't start pump thread"):
+            await router.chat_completions(
+                router.ChatRequest(question="secret"),
+                _DummyRequest(),  # type: ignore[arg-type]
+            )
+
+        assert w.submitted is True
+        assert w.kill_calls == 1
+        assert w.is_alive() is False
+        assert pool.active_count == 0
+        assert router._active_slots == {}
+    finally:
+        pool.shutdown()
+        router._active_slots.clear()

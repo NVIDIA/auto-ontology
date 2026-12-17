@@ -439,26 +439,46 @@ def _submit_cleanup(fn: Callable[..., Any], *args: Any) -> Future[Any]:
     return cf_future
 
 
-async def _release_off_loop(slot: _Slot) -> None:
-    """Dispatch ``_release`` off the event loop with an independent fallback.
-
-    Uses ``_cleanup_executor`` first and falls back to the pre-started resident
-    ``_fallback_cleanup_worker`` (or the event loop's default executor) if
-    executor submission or thread startup fails. Because ``_release`` is
-    idempotent under ``_slot_lock``, a fallback run and any late queued
-    executor callback cannot release the same lease twice. Subprocess joins
-    never execute on the event loop.
-    """
-    loop = asyncio.get_running_loop()
+def _dispatch_release_off_loop(
+    slot: _Slot, loop: asyncio.AbstractEventLoop
+) -> asyncio.Future[None]:
+    """Schedule ``_release(slot)`` off-loop, falling back inline if all executors fail."""
     try:
         cf_future = _submit_cleanup(_release, slot)
-        fut = asyncio.wrap_future(cf_future, loop=loop)
+        return asyncio.wrap_future(cf_future, loop=loop)
     except Exception:  # noqa: BLE001 — last-resort off-loop executor fallback
         logger.warning(
             "Fallback cleanup thread unavailable; using default executor",
             exc_info=True,
         )
-        fut = loop.run_in_executor(None, _release, slot)
+    try:
+        return loop.run_in_executor(None, _release, slot)
+    except Exception:  # noqa: BLE001 — last-resort inline cleanup so lease cannot leak
+        logger.error(
+            "Default executor unavailable for chat slot release; releasing inline",
+            exc_info=True,
+        )
+        fut: asyncio.Future[None] = loop.create_future()
+        try:
+            _release(slot)
+        except Exception as exc:  # noqa: BLE001
+            fut.set_exception(exc)
+        else:
+            fut.set_result(None)
+        return fut
+
+
+async def _release_off_loop(slot: _Slot) -> None:
+    """Dispatch ``_release`` off the event loop with an independent fallback.
+
+    Uses ``_cleanup_executor`` first and falls back to the pre-started resident
+    ``_fallback_cleanup_worker`` (or the event loop's default executor, and
+    inline release only if every executor refuses dispatch). Because ``_release``
+    is idempotent under ``_slot_lock``, a fallback run and any late queued
+    executor callback cannot release the same lease twice.
+    """
+    loop = asyncio.get_running_loop()
+    fut = _dispatch_release_off_loop(slot, loop)
     try:
         await asyncio.shield(fut)
     except asyncio.CancelledError:
@@ -481,7 +501,16 @@ def _schedule_cleanup_action(fn: Callable[..., Any], *args: Any, action: str) ->
     except RuntimeError:
         fn(*args)
         return
-    fut = loop.run_in_executor(None, fn, *args)
+    try:
+        fut = loop.run_in_executor(None, fn, *args)
+    except Exception:  # noqa: BLE001 — last-resort inline cleanup so lease cannot leak
+        logger.error(
+            "Default executor unavailable for %s; running inline",
+            action,
+            exc_info=True,
+        )
+        fn(*args)
+        return
     fut.add_done_callback(_consume_future_exception)
 
 
@@ -1510,9 +1539,24 @@ async def chat_cancel(conversation_id: UUID, request: Request) -> dict[str, bool
         try:
             callback()
         except Exception:  # noqa: BLE001
-            pass
+            logger.exception("Chat cancel wake callback failed")
 
-    await _release_off_loop(slot)
-    if preempted is not None:
-        await _release_off_loop(preempted)
+    # Schedule both releases off-loop before awaiting either one so cancellation
+    # during the first await cannot leak the preempted orphan's release.
+    loop = asyncio.get_running_loop()
+    targets = [slot] if preempted is None else [slot, preempted]
+    release_futures = [_dispatch_release_off_loop(target, loop) for target in targets]
+    first_error: Exception | None = None
+    for idx, fut in enumerate(release_futures):
+        try:
+            await asyncio.shield(fut)
+        except asyncio.CancelledError:
+            for remaining_fut in release_futures[idx:]:
+                remaining_fut.add_done_callback(_consume_future_exception)
+            raise
+        except Exception as exc:  # noqa: BLE001 — still await remaining releases
+            if first_error is None:
+                first_error = exc
+    if first_error is not None:
+        raise first_error
     return {"cancelled": True}
