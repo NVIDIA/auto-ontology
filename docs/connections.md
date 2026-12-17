@@ -109,7 +109,12 @@ After upgrading again, recreate the connections and re-ingest them.
 
 An Athena connection binds one data catalog (`AwsDataCatalog` unless the URL
 names another), and its Glue databases are the schemas. The host is the AWS
-region. There is no UI form for it yet.
+region.
+
+In the UI, choose Amazon Athena. Enter the region, the data catalog, and an
+access key ID with its secret access key; add the session token for temporary
+credentials. The workgroup and the query result location are optional. You can
+enter a schema or select schemas after testing the connection.
 
 ```text
 athena://us-east-1/AwsDataCatalog?workgroup=ontology&schema=sales
