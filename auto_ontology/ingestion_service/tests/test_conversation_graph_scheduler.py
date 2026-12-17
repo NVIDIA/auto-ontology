@@ -488,13 +488,17 @@ class _FakeScheduler:
     ("started", "events"), [(False, ["start"]), (True, ["start", "trigger"])]
 )
 def test_the_build_route_starts_or_nudges_the_worker(
-    started: bool, events: list[str]
+    monkeypatch: pytest.MonkeyPatch, started: bool, events: list[str]
 ) -> None:
+    monkeypatch.setenv("INGESTION_SERVICE_AUTH_TOKEN", "test-ingestion-token")
     app = FastAPI()
     app.include_router(router)
     app.state.conversation_graph_scheduler = scheduler = _FakeScheduler(started=started)
 
-    response = TestClient(app).post("/conversations/graph/build")
+    response = TestClient(app).post(
+        "/conversations/graph/build",
+        headers={"Authorization": "Bearer test-ingestion-token"},
+    )
 
     assert response.status_code == 202
     assert scheduler.events == events

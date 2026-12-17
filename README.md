@@ -56,6 +56,7 @@ Microsoft's sample sales database. You need Docker with Compose v2,
    ```dotenv
    DEFAULT_MODELS_API_KEY=nvapi-...
    AUTH_SECRET=<a long random string, e.g. from openssl rand -base64 32>
+   INGESTION_SERVICE_AUTH_TOKEN=<a long random string, e.g. from openssl rand -base64 32>
    APP_URL=http://localhost:3000
    POSTGRES_PASSWORD=<a new password>
    CONNECTION_STRINGS=postgresql://postgres:<the same password>@postgres:5432/wideworldimporters
@@ -295,8 +296,11 @@ Browser and API clients go through the web app on port 3000, and MCP clients
 through the MCP server on port 3003, which calls the same public API. Keep
 ports 3001 and 3002 on a private network: FastAPI trusts the user identity the
 frontend forwards in the `x-auto-ontology-user-id` header, and the ingestion
-service's endpoints (ingest, delete, reset, compile) have no authentication of
-their own.
+service requires the shared `INGESTION_SERVICE_AUTH_TOKEN` bearer token on
+every operational endpoint (ingest, delete, reset, compile, stop, status, and
+graph build). For non-loopback deployments, protect the backend-to-ingestion
+hop with HTTPS or an authenticated encrypted tunnel such as service-mesh mTLS
+so the bearer token is never transmitted in cleartext over a shared network.
 
 Full pipeline detail, with tool-flow diagrams for generating an ontology and
 answering a question: [docs/architecture.md](./docs/architecture.md).
