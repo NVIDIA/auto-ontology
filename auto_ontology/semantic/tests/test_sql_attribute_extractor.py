@@ -1233,3 +1233,52 @@ def test_qualifier_identity_follows_dialect_case_rules(
     monkeypatch: MonkeyPatch, expression: str, dialect: str, expected: str
 ) -> None:
     assert _run_expressions(monkeypatch, [expression], dialect=dialect) == [expected]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT (w / 10) * 10 AS x FROM sales.batting",
+        "SELECT h - (h / ab) * ab AS x FROM sales.batting",
+    ],
+    ids=["bucketing", "remainder-idiom"],
+)
+def test_intentional_truncation_idioms_are_left_as_written(
+    monkeypatch: MonkeyPatch, expression: str
+) -> None:
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
+        expression
+    ]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT MAX(h / ab) + ab AS ab FROM batting",
+        "SELECT MAX(h / ab) AS x, SUM(id) OVER () AS y FROM batting",
+    ],
+    ids=["alias-shadowed-bare-column", "window-over-aggregate"],
+)
+def test_sqlite_min_max_bare_reference_gaps(
+    monkeypatch: MonkeyPatch, expression: str
+) -> None:
+    columns = [*_INT_COLUMNS, {"name": "id", "data_type": "INTEGER"}]
+    assert _run_expressions(monkeypatch, [expression], columns, dialect="sqlite") == [
+        expression
+    ]
+
+
+def test_sqlite_max_beside_count_still_rewrites(monkeypatch: MonkeyPatch) -> None:
+    expression = "SELECT MAX(h / ab) AS x, COUNT(*) AS n FROM batting"
+    assert _run_expressions(monkeypatch, [expression], dialect="sqlite") == [
+        "SELECT MAX(1.0 * h / ab) AS x, COUNT(*) AS n FROM batting"
+    ]
+
+
+def test_percentage_ratio_still_rewrites(monkeypatch: MonkeyPatch) -> None:
+    # ratio * 100 has the bucketing shape but is the common percentage
+    # spelling; only x / k * k (same divisor) is intentional truncation.
+    expression = "SELECT w / NULLIF(w + l, 0) * 100 AS x FROM sales.batting"
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
+        "SELECT 1.0 * w / NULLIF(w + l, 0) * 100 AS x FROM sales.batting"
+    ]

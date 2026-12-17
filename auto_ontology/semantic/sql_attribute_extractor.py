@@ -596,6 +596,15 @@ def _fractional_divisions(
     if type(node) in _VALUE_THIS:
         if skip_min_max and type(node) in (exp.Min, exp.Max):
             return False
+        if type(node) in (exp.Min, exp.Max) and node.expressions:
+            # Scalar min/max: every operand is a value position.
+            rewritten = False
+            for operand in [node.this, *node.expressions]:
+                if operand is not None:
+                    rewritten |= _fractional_divisions(
+                        operand, resolve, dialect, skip_min_max
+                    )
+            return rewritten
         return node.this is not None and _fractional_divisions(
             node.this,
             resolve,
@@ -609,13 +618,34 @@ def _fractional_divisions(
         return False
     if type(node) in (exp.Add, exp.Sub, exp.Mul, exp.Div):
         rewritten = False
-        if _numeric_or_null(node.expression, resolve, dialect):
+
+        # A quotient multiplied by its own divisor again is the
+        # bucketing / remainder idiom ((yearid / 10) * 10): truncation
+        # is intended. A percentage (ratio * 100) has a different
+        # multiplier and still rewrites.
+        def _enter(side: exp.Expression, other: exp.Expression) -> bool:
+            quotient = side.unnest()
+            if isinstance(quotient, exp.Neg):
+                quotient = quotient.this.unnest()
+            return not (
+                type(node) is exp.Mul
+                and isinstance(quotient, exp.Div)
+                and quotient.expression.unnest().sql() == other.unnest().sql()
+            )
+
+        if _numeric_or_null(node.expression, resolve, dialect) and _enter(
+            node.this, node.expression
+        ):
             rewritten |= _fractional_divisions(
                 node.this, resolve, dialect, skip_min_max
             )
         # Never enter a divisor: its value decides NULL/error, not just
         # the output value.
-        if type(node) is not exp.Div and _numeric_or_null(node.this, resolve, dialect):
+        if (
+            type(node) is not exp.Div
+            and _numeric_or_null(node.this, resolve, dialect)
+            and _enter(node.expression, node.this)
+        ):
             rewritten |= _fractional_divisions(
                 node.expression, resolve, dialect, skip_min_max
             )
@@ -686,26 +716,45 @@ def _has_bare_reference(query: exp.Select) -> bool:
         if isinstance(projection, exp.Alias) and projection.args.get("alias")
     }
 
-    def bare(node: exp.Expression, in_aggregate: bool) -> bool:
+    def bare(
+        node: exp.Expression, in_aggregate: bool, alias_ok: bool, in_window: bool
+    ) -> bool:
         if node.sql() in group_keys:
             return False
         if isinstance(node, exp.Star):
-            return True
+            return not in_aggregate
         if isinstance(node, exp.Column):
+            # Alias references bind only in HAVING/ORDER BY; in the
+            # projection list the name is the table column.
             return not in_aggregate and not (
-                not node.table and node.name.lower() in aliases
+                alias_ok and not node.table and node.name.lower() in aliases
             )
-        # A window aggregate picks no row; its columns are per-row values.
-        child_aggregate = in_aggregate or isinstance(node, (exp.AggFunc, exp.Window))
+        # A window runs after aggregation, so its bare columns still come
+        # from the row an ordinary MIN/MAX picked; only an aggregate
+        # argument is exempt.
+        child_aggregate = in_aggregate or (
+            isinstance(node, exp.AggFunc) and not in_window
+        )
         return any(
-            bare(child, child_aggregate)
+            bare(
+                child,
+                False if isinstance(node, exp.Window) else child_aggregate,
+                alias_ok,
+                in_window or isinstance(node, exp.Window),
+            )
             for child in node.iter_expressions()
             if isinstance(child, exp.Expression)
         )
 
-    parts = list(query.args.get("expressions") or [])
-    parts.extend(query.args[key] for key in ("having", "order") if query.args.get(key))
-    return any(bare(part, False) for part in parts)
+    if any(
+        bare(part, False, False, False) for part in query.args.get("expressions") or []
+    ):
+        return True
+    return any(
+        bare(query.args[key], False, True, False)
+        for key in ("having", "order")
+        if query.args.get(key)
+    )
 
 
 def _fractional_divisions_in_projection(

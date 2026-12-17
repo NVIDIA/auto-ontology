@@ -1622,23 +1622,23 @@ def _extract_sql_attributes_for_table(
     created_names: list[str] = []
 
     for proposal in proposals:
-        as_proposed = getattr(proposal, "_as_proposed", None)
-        if as_proposed:
-            legacy = find_attr_by_expression(
-                term_id=term_id, expression=as_proposed, exclude_id=None
-            )
-            if legacy is not None:
-                # The stored attribute already carries this formula in
-                # its truncating form. Skip rather than duplicate it
-                # under a new name or update it implicitly.
-                logger.info(
-                    "SqlAttribute %r already stored as %r; skipping rewritten"
-                    " duplicate",
-                    proposal.name,
-                    legacy["name"],
-                )
-                continue
         try:
+            as_proposed = getattr(proposal, "_as_proposed", None)
+            if as_proposed:
+                legacy = find_attr_by_expression(
+                    term_id=term_id, expression=as_proposed, exclude_id=None
+                )
+                if legacy is not None:
+                    # The stored attribute already carries this formula
+                    # in its truncating form. Skip rather than duplicate
+                    # it under a new name or update it implicitly.
+                    logger.info(
+                        "SqlAttribute %r already stored as %r; skipping"
+                        " rewritten duplicate",
+                        proposal.name,
+                        legacy["name"],
+                    )
+                    continue
             row = create_sql_attribute(
                 name=proposal.name,
                 description=proposal.description,
