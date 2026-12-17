@@ -432,6 +432,11 @@ Add connections under **Settings → Connections**, or list them in
 `CONNECTION_STRINGS`. See [docs/connections.md](./docs/connections.md) for
 URL schemes, scoping, and credential storage.
 
+For batch review of definitions and relationships from text documents,
+linked Markdown notes, and source code in any language, use the experimental unstructured
+ontology CLI.
+[Unstructured ontology guide](./docs/unstructured-ontology.md)
+
 ### Models
 
 Auto Ontology uses four model roles. With an `nvapi-` key, each defaults to an
@@ -442,7 +447,7 @@ NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
 | `REASONING`     | `nvidia/nemotron-3.5-lightning-30b-a3b` | Runs the answering agent and `check_answerable`, builds the ontology, and detects PII                                    |
 | `NON_REASONING` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Rewrites follow-up questions, plans charts, writes PQL for predictions, and runs the quick steps of interactive analysis |
 | `EMBED`         | `nvidia/nemotron-3.5-embed-1b`          | Indexes tables, columns, terms, and SQL attributes in pgvector, and matches each question to them                        |
-| `RERANK`        | `nvidia/nemotron-3.5-rerank-8b`         | Picks the term that owns each bridge-table SQL attribute during compilation; not used to answer questions                |
+| `RERANK`        | `nvidia/nemotron-3.5-rerank-8b`         | Picks bridge-table SQL attribute owners and reranks evidence in the unstructured ontology CLI                           |
 
 To use self-hosted NIM or any OpenAI-compatible endpoint, set
 `<ROLE>_ENDPOINT`, `<ROLE>_API_KEY`, and `<ROLE>_MODEL`. Any field you leave

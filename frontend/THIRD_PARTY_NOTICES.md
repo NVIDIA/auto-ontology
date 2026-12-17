@@ -61,6 +61,8 @@ build artifact — see `pyproject.toml`, `frontend/package.json`, and the
 | Thrift | >=0.24.0 | Apache-2.0 | https://github.com/apache/thrift |
 | thrift-sasl | >=0.4.3 | Apache-2.0 | https://github.com/cloudera/thrift_sasl |
 | tqdm | >=4.70.0 | MPL-2.0 AND MIT | https://github.com/tqdm/tqdm |
+| tree-sitter (py-tree-sitter) | >=0.25 | MIT | https://github.com/tree-sitter/py-tree-sitter |
+| tree-sitter-language-pack | >=2.0.0,<3 | MIT (grammars it downloads on first use keep their own licenses, listed in its manifest) | https://github.com/xberg-io/tree-sitter-language-pack |
 | trino | >=0.339.0 | Apache-2.0 | https://github.com/trinodb/trino-python-client |
 | Uvicorn (`uvicorn[standard]`) | >=0.52.4 | BSD-3-Clause | https://github.com/Kludex/uvicorn |
 
