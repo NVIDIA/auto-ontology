@@ -239,6 +239,33 @@ def test_passes_through_a_conflict_detail() -> None:
         _call(_server(handler), {"question": "q"})
 
 
+@pytest.mark.parametrize(
+    ("raw_body", "expected"),
+    [
+        ('["upstream error"]', "upstream error"),
+        ('"gateway timeout"', "gateway timeout"),
+        ("null", "null"),
+        ('{"message": "bad gateway"}', "bad gateway"),
+    ],
+)
+def test_handles_non_standard_json_error_bodies(raw_body: str, expected: str) -> None:
+    # Proxies and gateways can return non-object JSON (a list, string, or null)
+    # or an object without `detail`/`error`. Those must still surface as a
+    # ToolError with the response text rather than raising AttributeError or
+    # reporting "None".
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            502,
+            content=raw_body.encode(),
+            headers={"content-type": "application/json"},
+        )
+
+    with pytest.raises(ToolError, match=expected) as exc_info:
+        _call(_server(handler), {"question": "q"})
+
+    assert "None" not in str(exc_info.value)
+
+
 def test_reports_an_unreachable_deployment() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused")
