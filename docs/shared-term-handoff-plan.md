@@ -47,6 +47,13 @@ For the first implementation, resolve the definition and run a fresh query.
 Reusing rows would also require matching the query, parameters, effective row
 access and data snapshot. Keep that optimization out of the initial change.
 
+A workflow checkpoint can hold the reference. Keep pending query rows and
+unreleased totals out of the checkpoint. Otherwise, a second agent could
+recover a value from an intermediate step after the release check withheld
+it. On resume, resolve the reference under the receiving principal's current
+permissions. If a search index suggests a Term, look up its approved revision
+before using the suggested definition.
+
 ## Two writers, two readers
 
 1. Editors A and B both propose a change to the same Term from revision 7.
@@ -77,6 +84,8 @@ against the approved records without asking a model to grade its own output.
 | One atomic update changes two mappings between a reader's two lookups | Each response sees either the complete old pair or the complete new pair. |
 | Two conflicting approvals based on revision 7 | At most one advances the head. Both proposals remain inspectable. |
 | A retry arrives after authorization was revoked | No previous result is disclosed. |
+| Access is revoked between computing a total and recording its release | The release is blocked. Resuming from an intermediate checkpoint cannot recover the total. |
+| A search index still lists a superseded definition | The current request uses the approved revision or stops if it cannot be resolved. |
 | An agent switches departments but the numeric answer happens to match | The old scope cannot authorize the new use. |
 | A definition advances during generation | A current request is rechecked. An authorized historical request can still identify revision 7. |
 
