@@ -68,7 +68,9 @@ label with spaces between words (e.g. Order Date, Total Amount).
 5. If the table name contains a word that indicates it is a variant of another table \
 (e.g. ARC, ARCHIVE, HIST, HISTORY, STAGING, DELETED, TEMP), prefix every display_name \
 with a qualifying word derived from that suffix \
-(e.g. PEOPLE_ARC → "Archived Is Sales Person", ORDERS_HIST → "Historical Total Amount")."""
+(e.g. PEOPLE_ARC → "Archived Is Sales Person", ORDERS_HIST → "Historical Total Amount").
+6. Write each Term description in the same language as the table and column \
+comments."""
 
 
 class _SynonymExtractionModel(BaseModel):
