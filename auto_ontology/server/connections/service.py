@@ -111,16 +111,18 @@ def _with_stored_secrets(
     Taking blank literally would mean re-typing an access token just to correct
     a hostname, and would silently wipe the credential of anyone who didn't.
 
-    A session token is the exception once the secret it came with is replaced.
-    It is issued with one key pair and rejected with any other, so a new secret
-    and a blank token mean long-lived keys are taking over from temporary ones.
+    A session token is the exception once the key pair it came with is
+    replaced. It is issued with one pair and rejected with any other, so a new
+    pair and a blank token mean long-lived keys are taking over from temporary
+    ones. The same pair typed in again keeps its token.
 
     Raises:
         ValueError: the update names a different access key ID and no secret,
             which would save the new ID alongside the old key's secret.
     """
     merged = dict(connection)
-    new_secret = bool(str(connection.get("password") or "").strip())
+    incoming_secret = str(connection.get("password") or "").strip()
+    new_secret = bool(incoming_secret)
     # Lower-cased as ``build_connection_string`` reads it: "Athena" is stored
     # as typed and connects all the same.
     stored_type = str(stored.get("type") or "").strip().lower()
@@ -128,7 +130,15 @@ def _with_stored_secrets(
         user = str(connection.get("user") or "").strip()
         if user and user != str(stored.get("user") or "").strip():
             raise ValueError("A new access key ID needs its secret access key")
-    restorable = SECRET_FIELDS - {"session_token"} if new_secret else SECRET_FIELDS
+    # A secret typed again as it is stored is not a new one. The edit form opens
+    # with it blank, so an operator may re-enter the pair to change something
+    # else, and its token still belongs to it.
+    incoming_user = str(connection.get("user") or "").strip()
+    pair_replaced = new_secret and (
+        incoming_secret != str(stored.get("password") or "").strip()
+        or (incoming_user and incoming_user != str(stored.get("user") or "").strip())
+    )
+    restorable = SECRET_FIELDS - {"session_token"} if pair_replaced else SECRET_FIELDS
     for field in restorable:
         if not str(merged.get(field) or "").strip() and stored.get(field):
             merged[field] = stored[field]

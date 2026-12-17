@@ -296,6 +296,37 @@ def test_update_connection_keeps_the_stored_session_token() -> None:
     assert updated["session_token"] == "token"
 
 
+def test_update_connection_keeps_the_token_of_a_pair_typed_in_again() -> None:
+    """The edit form opens with the secret blank, so an operator may re-enter
+    the same pair to change something else. Its token still belongs to it."""
+    updated = _updated_athena_connection(password="secret", workgroup="analytics")
+
+    assert updated["session_token"] == "token"
+
+
+def test_update_connection_reingests_when_the_region_changes() -> None:
+    """The same catalog name is other data in another region; new keys are not."""
+    stored = _athena_connection()
+    for changes, reingests in (
+        ({"region": "eu-west-1"}, True),
+        ({"user": "AKIAROTATED", "password": "rotated"}, False),
+    ):
+        with (
+            patch.object(service, "_stored_connection", return_value=stored),
+            patch.object(service, "is_vault_configured", return_value=False),
+            patch.object(service, "insert_connection"),
+            patch.object(service, "_refresh_connection_caches"),
+            patch.object(service, "trigger_ingest") as trigger_ingest,
+        ):
+            service.update_connection(
+                database_name="database",
+                connection=_athena_connection(
+                    **{"password": "", "session_token": "", **changes}
+                ),
+            )
+        assert trigger_ingest.called is reingests, changes
+
+
 def test_update_connection_drops_a_session_token_its_keys_have_outlived() -> None:
     """A token is rejected with any key pair but its own, so new long-lived keys
     with no token must not be saved alongside the old one."""
@@ -353,25 +384,39 @@ def _create_athena_connection(**extra: object) -> MagicMock:
     return insert_connection
 
 
-def test_athena_settings_the_connector_rejects_are_not_saved() -> None:
-    """The URL builder accepts these; the connector's parser does not. Saved,
-    they would fail whenever the saved connections are loaded."""
-    for field, value, said in (
+@pytest.mark.parametrize("editing", [False, True])
+@pytest.mark.parametrize(
+    ("field", "value", "said"),
+    [
         ("output_location", "https://bucket/results", "s3://"),
         ("region", "not a region", "region"),
+    ],
+)
+def test_athena_settings_the_connector_rejects_are_not_saved(
+    editing: bool, field: str, value: str, said: str
+) -> None:
+    """The URL builder accepts these; the connector's parser does not. Saved,
+    they would fail whenever the saved connections are loaded."""
+    connection = _athena_connection(**{field: value})
+    with (
+        patch.object(service, "_stored_connection", return_value=_athena_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
     ):
-        try:
-            _create_athena_connection(**{field: value})
-        except ValueError as exc:
-            assert said in str(exc)
-        else:
-            raise AssertionError(f"expected a ValueError for {field}={value!r}")
-        try:
-            _updated_athena_connection(**{field: value})
-        except ValueError as exc:
-            assert said in str(exc)
-        else:
-            raise AssertionError(f"expected a ValueError on update, {field}")
+        with pytest.raises(ValueError, match=said):
+            if editing:
+                service.update_connection(
+                    database_name="database", connection=connection
+                )
+            else:
+                service.create_connection(connection=connection)
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+    trigger_ingest.assert_not_called()
 
 
 def test_an_athena_connection_without_a_result_location_is_saved() -> None:

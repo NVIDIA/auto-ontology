@@ -416,6 +416,20 @@ def test_database_name_is_the_catalog() -> None:
     assert AthenaDatabase("athena://us-east-1/lake").database_name == "lake"
 
 
+def test_the_region_is_part_of_what_is_ingested() -> None:
+    """``AwsDataCatalog`` is another catalog in another region."""
+    terms = AthenaDatabase.ingest_scope_terms
+
+    assert terms(_connection(region="us-east-1"), []) == ["region=us-east-1"]
+    assert terms(_connection(region=" US-East-1 "), []) == ["region=us-east-1"]
+    assert terms(_connection(region="athena.eu-west-1.amazonaws.com"), []) == [
+        "region=eu-west-1"
+    ]
+    assert terms(_connection(region="us-east-1"), []) != terms(
+        _connection(region="eu-west-1"), []
+    )
+
+
 def test_identifiers_are_double_quoted() -> None:
     assert _quoted_identifier("order") == '"order"'
     assert _quoted_identifier('we"ird') == '"we""ird"'
@@ -538,6 +552,20 @@ def test_a_zoned_timestamp_is_written_in_utc_with_the_zone_named() -> None:
     )
     assert _literal(pd.Timestamp("2026-01-02 03:04:05", tz="UTC")) == (
         "TIMESTAMP '2026-01-02 03:04:05.000 UTC'"
+    )
+
+
+def test_a_timestamp_keeps_its_microseconds() -> None:
+    """Cut to milliseconds it would not equal the value it was read from."""
+    assert _literal(datetime(2026, 1, 2, 3, 4, 5, 123456)) == (
+        "TIMESTAMP '2026-01-02 03:04:05.123456'"
+    )
+    assert _literal(datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=timezone.utc)) == (
+        "TIMESTAMP '2026-01-02 03:04:05.123456 UTC'"
+    )
+    # Whole milliseconds stay in Athena's own precision.
+    assert _literal(datetime(2026, 1, 2, 3, 4, 5, 123000)) == (
+        "TIMESTAMP '2026-01-02 03:04:05.123'"
     )
 
 
@@ -801,6 +829,28 @@ def test_reading_a_result_has_no_deadline_without_a_timeout(clock: _Clock) -> No
     assert database.execute("SELECT n FROM big")["n"].tolist() == [0, 1, 2]
 
 
+@pytest.mark.parametrize(("arrives_at", "late"), [(12.0, True), (9.0, False)])
+def test_a_late_page_is_late_even_when_it_reaches_max_rows(
+    clock: _Clock, arrives_at: float, late: bool
+) -> None:
+    """The cut must not let a page through that the deadline would refuse."""
+    database = AthenaDatabase(f"{URL}?max_rows=1")
+    fake = _wire(database)
+
+    def pages() -> Iterator[dict[str, Any]]:
+        clock.now = arrives_at
+        yield _page([("n", "integer")], [["1"], ["2"]])
+
+    fake.pages = pages()  # type: ignore[assignment]
+
+    if late:
+        with pytest.raises(StatementTimeout):
+            database.execute("SELECT n FROM big", timeout_s=10)
+    else:
+        frame = database.execute("SELECT n FROM big", timeout_s=10)
+        assert frame["n"].tolist() == [1]
+
+
 def test_duplicate_column_names_are_preserved() -> None:
     database = AthenaDatabase(URL)
     fake = _wire(database)
@@ -896,6 +946,28 @@ def test_the_deadline_is_read_before_each_status_request(clock: _Clock) -> None:
         database.execute("SELECT 1", timeout_s=0.5)
 
     assert polls and max(polls) < 0.5
+    assert fake.stopped == ["q1"]
+
+
+def test_a_slow_status_request_is_not_followed_by_a_wait(clock: _Clock) -> None:
+    """The request takes time of its own. Past the cap when it answers, the
+    statement is stopped then, not one poll delay later."""
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.states = ["RUNNING"]
+    poll = fake.get_query_execution
+
+    def slow(QueryExecutionId: str) -> dict[str, Any]:  # noqa: N803
+        clock.now += 0.25
+        return poll(QueryExecutionId)
+
+    fake.get_query_execution = slow  # type: ignore[method-assign]
+
+    with pytest.raises(StatementTimeout):
+        database.execute("SELECT 1", timeout_s=0.125)
+
+    assert clock.slept == []
+    assert clock.now == 0.25
     assert fake.stopped == ["q1"]
 
 
@@ -1384,6 +1456,40 @@ def test_history_stops_walking_once_past_the_window() -> None:
 
     # The second page is where the window ends; the third is never fetched.
     assert fake.batches == [["h0", "h1"], ["h2", "h3"]]
+
+
+def test_a_batch_that_returns_no_executions_does_not_end_the_history_walk() -> None:
+    """Athena can hand a whole batch back unprocessed, which says nothing
+    about how old its executions are."""
+    database = AthenaDatabase(URL)
+    fake = _with_history(
+        database,
+        "primary",
+        [
+            _execution("SELECT skipped 1", ended_hours_ago=1),
+            _execution("SELECT skipped 2", ended_hours_ago=1),
+            _execution("SELECT 3", ended_hours_ago=2),
+        ],
+    )
+    answer = fake.batch_get_query_execution
+
+    def first_batch_unprocessed(QueryExecutionIds: list[str]) -> dict[str, Any]:  # noqa: N803
+        if QueryExecutionIds == ["h0", "h1"]:
+            fake.batches.append(list(QueryExecutionIds))
+            return {
+                "QueryExecutions": [],
+                "UnprocessedQueryExecutionIds": [
+                    {"QueryExecutionId": name} for name in QueryExecutionIds
+                ],
+            }
+        return answer(QueryExecutionIds)
+
+    fake.batch_get_query_execution = first_batch_unprocessed  # type: ignore[method-assign]
+
+    frame = database.get_queries(hours=24)
+
+    assert fake.batches == [["h0", "h1"], ["h2"]]
+    assert frame["query_text"].tolist() == ["SELECT 3"]
 
 
 def test_history_is_read_from_the_named_workgroups() -> None:

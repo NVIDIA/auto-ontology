@@ -56,7 +56,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 import numpy as np
@@ -359,6 +359,17 @@ def _convert(text: str | None, converter: Callable[[str], Any] | None) -> Any:
         return text
 
 
+def _timestamp_text(value: datetime) -> str:
+    """Write a naive datetime the way a ``TIMESTAMP`` literal takes it.
+
+    Milliseconds, Athena's own precision, unless the value holds finer ones:
+    cut to milliseconds it would no longer equal the ``timestamp(6)`` value it
+    was read from, and a comparison with it would match nothing.
+    """
+    precision = "microseconds" if value.microsecond % 1000 else "milliseconds"
+    return value.isoformat(sep=" ", timespec=precision)
+
+
 def _literal(value: Any) -> str:
     """Render *value* as the SQL literal Athena takes for a ``?`` placeholder.
 
@@ -393,9 +404,8 @@ def _literal(value: Any) -> str:
             # form Athena documents for TIMESTAMP WITH TIME ZONE. An ISO offset
             # run onto the seconds (``...05.000+00:00``) is not one it reads.
             moment = value.astimezone(timezone.utc).replace(tzinfo=None)
-            text = moment.isoformat(sep=" ", timespec="milliseconds")
-            return f"TIMESTAMP {_quoted_literal(f'{text} UTC')}"
-        return f"TIMESTAMP {_quoted_literal(value.isoformat(sep=' ', timespec='milliseconds'))}"
+            return f"TIMESTAMP {_quoted_literal(f'{_timestamp_text(moment)} UTC')}"
+        return f"TIMESTAMP {_quoted_literal(_timestamp_text(value))}"
     if isinstance(value, date):
         return f"DATE {_quoted_literal(value.isoformat())}"
     return _quoted_literal(str(value))
@@ -441,6 +451,25 @@ class AthenaDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+
+    @classmethod
+    def ingest_scope_terms(
+        cls, connection: Mapping[str, Any], schemas: list[str]
+    ) -> list[str]:
+        """The region, which decides whose catalog a catalog name refers to.
+
+        ``AwsDataCatalog`` is a different Glue catalog in every region, so an
+        edit that moves a connection to another region points the same name at
+        other data and has to re-ingest. New credentials do not: rotating a
+        key is the ordinary edit, and which account a key belongs to cannot be
+        told without calling AWS.
+        """
+        region = str(connection.get("region") or "").strip().lower()
+        try:
+            region = _region_of(region)
+        except ValueError:
+            pass
+        return [f"region={region}"]
 
     def __init__(
         self,
@@ -643,27 +672,34 @@ class AthenaDatabase(SQLDatabase):
     ) -> dict[str, Any]:
         """Poll until the statement reaches a terminal state and return it.
 
-        The deadline is read before each status request, not after it, so a
-        statement past its cap is stopped without first waiting on one more
-        call. A request already in flight is bounded by the client's own
-        timeouts, not by *timeout_s*.
+        The deadline is read before each status request, so a statement past
+        its cap is stopped without first waiting on one more call, and again
+        before each sleep, so a slow request is not followed by a wait. A
+        request already in flight is bounded by the client's own timeouts, not
+        by *timeout_s*.
 
         Raises:
             StatementTimeout: *timeout_s* passed first. The caller stops the query.
         """
         delay = _POLL_INITIAL_S
         while True:
-            if timeout_s is not None:
-                remaining = timeout_s - (time.monotonic() - started)
-                if remaining <= 0:
-                    raise StatementTimeout(timeout_s)
-                delay = min(delay, remaining)
+            if timeout_s is not None and time.monotonic() - started >= timeout_s:
+                raise StatementTimeout(timeout_s)
             execution = client.get_query_execution(QueryExecutionId=query_execution_id)[
                 "QueryExecution"
             ]
             if execution["Status"]["State"] in _TERMINAL_STATES:
                 return execution
-            _sleep(delay)
+            pause = delay
+            if timeout_s is not None:
+                # Read again, because the status request takes time of its own:
+                # sleeping after one that ran past the cap would leave the
+                # statement running, and billing, for that much longer.
+                remaining = timeout_s - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise StatementTimeout(timeout_s)
+                pause = min(delay, remaining)
+            _sleep(pause)
             delay = min(delay * _POLL_BACKOFF, _POLL_MAX_S)
 
     def _stop(self, client: Any, query_execution_id: str) -> None:
@@ -714,9 +750,9 @@ class AthenaDatabase(SQLDatabase):
     ) -> pd.DataFrame:
         """Read the result pages into a DataFrame with typed values.
 
-        The deadline is read before each page is requested, so a statement
-        that finished quickly cannot then spend minutes handing back millions
-        of rows. The statement has already succeeded by now, so there is
+        The deadline is read before each page is requested and again when it
+        arrives, so a statement that finished quickly cannot then spend minutes
+        handing back millions of rows. The statement has already succeeded by now, so there is
         nothing left to stop: what a timeout here ends is the reading.
 
         With *max_rows*, reading stops once that many rows are held. Whether
@@ -751,6 +787,10 @@ class AthenaDatabase(SQLDatabase):
             page = next(pages, None)
             if page is None:
                 break
+            # And after it: a page that arrives past the deadline is late
+            # whether its rows are kept or are the ones the cap leaves behind.
+            if timeout_s is not None and time.monotonic() - started >= timeout_s:
+                raise StatementTimeout.since(timeout_s, started)
             result_set = page.get("ResultSet", {})
             page_rows = result_set.get("Rows", [])
             if columns is None:
@@ -987,8 +1027,11 @@ class AthenaDatabase(SQLDatabase):
             # does not promise it. So one old execution does not end the walk;
             # a whole page with nothing recent on it does. Without that stop a
             # busy workgroup would be walked to the scan limit on every run.
-            past_window = True
-            for execution in batch.get("QueryExecutions", []):
+            # A batch can come back with none of its executions (all of them
+            # unprocessed), and that says nothing about how old they are.
+            executions = batch.get("QueryExecutions", [])
+            past_window = bool(executions)
+            for execution in executions:
                 examined += 1
                 submitted = execution.get("Status", {}).get("SubmissionDateTime")
                 if submitted is not None and submitted < oldest_submission:

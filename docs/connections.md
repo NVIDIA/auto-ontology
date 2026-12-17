@@ -158,7 +158,10 @@ one. Two AWS accounts or regions that both use the default `AwsDataCatalog`
 therefore cannot both be connected under that name: register the second
 account's Glue catalog in Athena as a data catalog with its own name, and
 point the second connection at that. A saved connection whose catalog name is
-already connected is rejected.
+already connected is rejected. Changing a saved connection's region re-ingests
+it, because the same catalog name is a different catalog there. Changing its
+access key does not, so do not use an edit to point a connection at another
+account's catalog: delete it and create a new one.
 
 **Cost.** Athena bills by bytes scanned and has no per-query cap a client can
 set. Run the connection in a dedicated workgroup with a per-query data usage
@@ -171,6 +174,13 @@ When the connection is limited to certain schemas, history keeps only queries
 run with one of them (or none) as the current database; a query run from any
 other database is left out even if it names an ingested table in full.
 
+**Query history.** Ingestion reads the recent successful `SELECT` statements of
+the connection's workgroup, or of the workgroups named with
+`history_workgroup`, and stores their text. In a shared workgroup that is other
+people's SQL, with the literal values they typed, and the schema and table
+filters do not narrow it. To leave history out, run the connection in a
+dedicated workgroup, or do not grant `athena:ListQueryExecutions`.
+
 **Large results.** A query's result is read up to `max_rows` rows; a longer one
 is cut there and a warning is logged. The limit is applied while reading, after
 Athena has run and billed the query, so it bounds memory and time, not cost.
@@ -181,6 +191,20 @@ Metadata queries are not cut.
 recommends filtering when the Glue Data Catalog holds many databases. Set
 `schema=` on the URL, or `schemas` on a saved connection, rather than ingesting
 the whole catalog.
+
+#### Rolling back to a release without Athena
+
+A release without the Athena connector cannot load an `athena` connection, and
+one connection it cannot load leaves it with none at all. It also does not know
+that `session_token` is a secret, so it would return a saved one from
+`GET /api/connections`. Before downgrading:
+
+1. Delete every Athena connection saved through the API with
+   `DELETE /api/connections/{database_name}`. This also removes the catalog
+   ingested from it.
+2. Remove any `athena://` entries from `CONNECTION_STRINGS`.
+
+After upgrading again, recreate the connections and re-ingest them.
 
 ### Microsoft Fabric
 
