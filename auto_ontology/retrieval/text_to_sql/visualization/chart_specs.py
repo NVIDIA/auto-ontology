@@ -227,6 +227,13 @@ def _aggregate(
     return data, series
 
 
+def _all_numeric(column: pd.Series) -> bool:
+    """True when every non-null cell of *column* reads as a number."""
+    values = column.dropna()
+    numbers = pd.to_numeric(values, errors="coerce")
+    return not values.empty and bool(numbers.notna().all())
+
+
 def build_chart_spec(
     df: pd.DataFrame,
     plot: PlotRecommendation,
@@ -262,6 +269,16 @@ def build_chart_spec(
             plot_type,
         )
         return None
+
+    y_label = plot.y or y_col
+    if (
+        plot_type in RANKING_TYPES
+        and _all_numeric(df[x_col])
+        and not _all_numeric(df[y_col])
+    ):
+        # Horizontal bars draw the value along the screen's x axis, so models
+        # often name it x. In a spec x is always the category: swap them back.
+        x_col, y_col, y_label = y_col, x_col, plot.x or x_col
 
     # Force grouped-bar when hue is present and type is plain bar.
     if hue_col and plot_type == "bar":
@@ -307,7 +324,7 @@ def build_chart_spec(
         "type": plot_type,
         "title": plot.title,
         "x": {"key": x_col, "label": x_col},
-        "y": {"label": plot.y or y_col, "format": plot.y_format or "compact"},
+        "y": {"label": y_label, "format": plot.y_format or "compact"},
         "series": series,
         "data": data,
     }
