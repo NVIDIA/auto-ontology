@@ -85,14 +85,17 @@ produce row-level expressions only.
 to be specific.
 10. NO DUPLICATES — every metric must have a unique formula.
 11. Return an empty list when no ontology-standard metric can be derived.
+12. When a metric divides one integer column by another, multiply the numerator
+    by 1.0 (e.g. 1.0 * hits / NULLIF(atbats, 0)). SQLite and PostgreSQL truncate
+    integer / integer to an integer, so a bare ratio comes out as 0.
 
 Examples of GOOD metrics:
   GOOD: question="What is the gross margin per order line?"
-        SELECT (unitprice - unitcost) / NULLIF(unitprice, 0) AS "Gross Margin" FROM ...
+        SELECT 1.0 * (unitprice - unitcost) / NULLIF(unitprice, 0) AS "Gross Margin" FROM ...
   GOOD: question="How many days until expected delivery?"
         SELECT expecteddeliverydate - orderdate AS "Lead Time Days" FROM ...
   GOOD: question="What is the inventory fill rate?"
-        SELECT quantityshipped / NULLIF(quantityordered, 0) AS "Fill Rate" FROM ...
+        SELECT 1.0 * quantityshipped / NULLIF(quantityordered, 0) AS "Fill Rate" FROM ...
 
 Examples of BAD metrics (do NOT propose):
   BAD: SELECT LENGTH(email) - LENGTH(phone)  — character counts, not in any ontology
@@ -282,6 +285,153 @@ def _rejection_reason(expression: str, columns: list[dict[str, Any]]) -> str | N
     return None
 
 
+# Declared types that store integers, spelled as the connectors report them
+# (SQLite verbatim, Postgres information_schema, Snowflake NUMBER(38,0), ...).
+# A scale-0 NUMBER/DECIMAL/NUMERIC is an integer; a bare one is not assumed.
+_INTEGER_TYPE = re.compile(
+    r"^(?:"
+    r"u?(?:tiny|small|medium|big)?int(?:eger)?(?:2|4|8|16|32|64|128)?"
+    r"|(?:small|big)?serial|byteint|short"
+    r"|unsigned\s+big\s+int"
+    r"|(?:number|decimal|numeric)\s*\(\s*\d+\s*,\s*0\s*\)"
+    r")(?:\s*\(\s*\d+\s*\))?(?:\s+unsigned)?$",
+    re.IGNORECASE,
+)
+
+
+def _is_integer_type(data_type: Any) -> bool:
+    return isinstance(data_type, str) and bool(_INTEGER_TYPE.match(data_type.strip()))
+
+
+def _is_integer_expression(
+    node: exp.Expression, integer_columns: dict[str, set[str]]
+) -> bool:
+    """Whether *node* provably evaluates to an integer.
+
+    Only shapes whose type follows from the Term's column types count;
+    anything unknown (an unlisted column, an unmodelled function) is not
+    integer, so its division is left exactly as the model wrote it.
+    """
+    node = node.unnest()
+    if isinstance(node, exp.Column):
+        exact = integer_columns.get(node.name.lower(), set())
+        # A quoted identifier is case-sensitive where an unquoted one folds.
+        return node.name in exact if node.this.args.get("quoted") else bool(exact)
+    if isinstance(node, exp.Literal):
+        return not node.is_string and not any(c in node.this for c in ".eE")
+    if isinstance(node, (exp.Neg, exp.Abs)):
+        return _is_integer_expression(node.this, integer_columns)
+    if isinstance(node, (exp.Add, exp.Sub, exp.Mul, exp.Mod)):
+        return _is_integer_expression(
+            node.this, integer_columns
+        ) and _is_integer_expression(node.expression, integer_columns)
+    if isinstance(node, exp.Nullif):
+        return _is_integer_expression(node.this, integer_columns)
+    if isinstance(node, exp.Coalesce):
+        operands = [node.this, *node.expressions]
+        return all(_is_integer_expression(o, integer_columns) for o in operands)
+    if isinstance(node, exp.Case):
+        results = [branch.args.get("true") for branch in node.args.get("ifs") or []]
+        if node.args.get("default") is not None:
+            results.append(node.args["default"])
+        return bool(results) and all(
+            _is_integer_expression(r, integer_columns) for r in results
+        )
+    if isinstance(node, exp.Cast):
+        return _is_integer_type(node.to.sql() if node.to else None)
+    if isinstance(node, exp.Count):
+        return True
+    if isinstance(node, exp.Sum):
+        return _is_integer_expression(node.this, integer_columns)
+    return False
+
+
+def _fractional_divisions(
+    node: exp.Expression, integer_columns: dict[str, set[str]]
+) -> bool:
+    """Rewrite integer / integer under *node* in place; True if any fired.
+
+    Children first, so a nested division's numerator is already fractional
+    when the outer division is considered.
+    """
+    rewritten = False
+    for child in list(node.iter_expressions()):
+        rewritten |= _fractional_divisions(child, integer_columns)
+    if (
+        isinstance(node, exp.Div)
+        and _is_integer_expression(node.this, integer_columns)
+        and _is_integer_expression(node.expression, integer_columns)
+    ):
+        numerator = node.this.copy()
+        if not isinstance(numerator, exp.Paren):
+            numerator = exp.Paren(this=numerator)
+        node.set(
+            "this",
+            exp.Mul(this=exp.Literal.number("1.0"), expression=numerator),
+        )
+        rewritten = True
+    return rewritten
+
+
+def _rewrite_integer_division(
+    expression: str, columns: list[dict[str, Any]], dialect: str | None = None
+) -> str:
+    """Make integer-column ratios fractional before they are stored (#1111).
+
+    SQLite and PostgreSQL truncate integer / integer, so a stored
+    ``h / NULLIF(ab, 0)`` evaluates to 0 on almost every row. Multiplying the
+    numerator by 1.0 is fractional in every supported dialect (unlike
+    CAST AS REAL, which is float4 in PostgreSQL and not a BigQuery type).
+    Expressions with no provable integer / integer division return
+    byte-for-byte unchanged.
+
+    A rewrite reprints the whole expression, so it is parsed and printed in
+    the warehouse *dialect*: the generic printer mangles Postgres ``->>``
+    into a function Postgres does not have. With no dialect known, a rewrite
+    is kept only when reprinting the unmodified expression reproduces it up
+    to whitespace and case, so dialect SQL is never silently rewritten into
+    different SQL.
+    """
+    integer_columns: dict[str, set[str]] = {}
+    for col in columns:
+        if col.get("name") and _is_integer_type(col.get("data_type")):
+            integer_columns.setdefault(col["name"].lower(), set()).add(col["name"])
+    if not integer_columns:
+        return expression
+    if dialect is not None and not _truncates_integer_division(dialect):
+        # MySQL, Oracle, BigQuery and friends already divide to a fraction;
+        # reprinting their SQL would only risk round-trip losses.
+        return expression
+    try:
+        parsed = sqlglot.parse_one(expression, read=dialect or None)
+        if parsed is None:
+            return expression
+        if dialect is None and _squashed(parsed.sql()) != _squashed(expression):
+            logger.debug("Skipping integer-division rewrite for %r", expression)
+            return expression
+        if not _fractional_divisions(parsed, integer_columns):
+            return expression
+        return parsed.sql(dialect=dialect or None)
+    except Exception:  # noqa: BLE001 - an optional rewrite must not drop metrics
+        logger.debug(
+            "Integer-division rewrite failed for %r", expression, exc_info=True
+        )
+        return expression
+
+
+def _truncates_integer_division(dialect: str) -> bool:
+    """Whether *dialect* truncates integer / integer (SQLite, Postgres, ...)."""
+    try:
+        return bool(sqlglot.dialects.Dialect.get_or_raise(dialect).TYPED_DIVISION)
+    except Exception:  # noqa: BLE001 - unknown dialect: assume it truncates
+        return True
+
+
+def _squashed(sql: str) -> str:
+    """SQL with whitespace and case removed, for round-trip comparison."""
+    return "".join(sql.split()).lower()
+
+
 # ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
@@ -292,6 +442,7 @@ def extract_sql_attributes(
     columns: list[dict[str, Any]],
     schema_name: str | None,
     term: dict[str, Any],
+    dialect: str | None = None,
 ) -> list[SqlAttributeProposal]:
     """Ask the LLM to propose derived metrics, filter them, return survivors.
 
@@ -334,16 +485,20 @@ def extract_sql_attributes(
     accepted: list[SqlAttributeProposal] = []
     seen_expressions: set[str] = set()
     for proposal in result.metrics:
+        reason = _rejection_reason(proposal.expression, columns)
+        if reason is not None:
+            logger.debug("Dropping proposal %r: %s", proposal.name, reason)
+            continue
+
+        rewritten = _rewrite_integer_division(proposal.expression, columns, dialect)
+        if rewritten != proposal.expression:
+            proposal = proposal.model_copy(update={"expression": rewritten})
+
         normalized = sql_equivalence_key(proposal.expression)
         if normalized in seen_expressions:
             logger.debug("Dropping duplicate proposal %r", proposal.name)
             continue
         seen_expressions.add(normalized)
-
-        reason = _rejection_reason(proposal.expression, columns)
-        if reason is not None:
-            logger.debug("Dropping proposal %r: %s", proposal.name, reason)
-            continue
 
         accepted.append(proposal)
 

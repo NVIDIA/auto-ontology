@@ -304,8 +304,10 @@ def test_the_terms_own_description_reaches_the_prompt(
 ) -> None:
     seen: list[dict[str, Any]] = []
 
-    def _extract(_table: Any, _cols: Any, _schema: Any, term: Any) -> list[Any]:
-        seen.append(term)
+    def _extract(
+        _table: Any, _cols: Any, _schema: Any, term: Any, **kw: Any
+    ) -> list[Any]:
+        seen.append({**term, "dialect": kw["dialect"]})
         return []
 
     monkeypatch.setattr(visit_enter, "extract_sql_attributes", _extract)
@@ -318,4 +320,6 @@ def test_the_terms_own_description_reaches_the_prompt(
         "mydb",
     )
 
-    assert seen == [{"name": "Order", "description": "A customer order"}]
+    assert seen == [
+        {"name": "Order", "description": "A customer order", "dialect": None}
+    ]

@@ -309,3 +309,182 @@ def test_zero_proposals_is_not_a_failure(monkeypatch: MonkeyPatch) -> None:
     _stub_llm(monkeypatch, [])
 
     assert _run() == []
+
+
+# Integer division (#1111): SQLite and Postgres truncate int / int, so a ratio
+# of two integer columns must not be stored as written.
+
+_INT_COLUMNS = [
+    {"name": "h", "data_type": "INTEGER"},
+    {"name": "ab", "data_type": "integer"},
+    {"name": "w", "data_type": "bigint"},
+    {"name": "l", "data_type": "INT"},
+    {"name": "price", "data_type": "numeric"},
+]
+
+
+def _run_expressions(
+    monkeypatch: MonkeyPatch,
+    expressions: list[str],
+    columns: list[dict[str, Any]] = _INT_COLUMNS,
+    dialect: str | None = None,
+) -> list[str]:
+    _stub_llm(
+        monkeypatch,
+        [_proposal(f"metric {i}", sql) for i, sql in enumerate(expressions)],
+    )
+    proposals = extractor.extract_sql_attributes(
+        TABLE, columns, "sales", TERM, dialect=dialect
+    )
+    return [p.expression for p in proposals]
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        (
+            'SELECT h / NULLIF(ab, 0) AS "Batting Average" FROM sales.batting',
+            'SELECT 1.0 * (h) / NULLIF(ab, 0) AS "Batting Average" FROM sales.batting',
+        ),
+        (
+            "SELECT w / NULLIF(w + l, 0) AS x FROM sales.batting",
+            "SELECT 1.0 * (w) / NULLIF(w + l, 0) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT (h - w) / NULLIF(ab, 0) AS x FROM sales.batting",
+            "SELECT 1.0 * (h - w) / NULLIF(ab, 0) AS x FROM sales.batting",
+        ),
+        (
+            "SELECT h / 2 AS x FROM sales.batting",
+            "SELECT 1.0 * (h) / 2 AS x FROM sales.batting",
+        ),
+        (
+            "SELECT (h / ab) / w AS x FROM sales.batting",
+            "SELECT (1.0 * (h) / ab) / w AS x FROM sales.batting",
+        ),
+        (
+            "SELECT CASE WHEN ab > 0 THEN h ELSE 0 END / ab AS x FROM sales.batting",
+            "SELECT 1.0 * (CASE WHEN ab > 0 THEN h ELSE 0 END) / ab AS x "
+            "FROM sales.batting",
+        ),
+        (
+            "SELECT COALESCE(h, 0) / NULLIF(ab, 0) AS x FROM sales.batting",
+            "SELECT 1.0 * (COALESCE(h, 0)) / NULLIF(ab, 0) AS x FROM sales.batting",
+        ),
+    ],
+    ids=[
+        "nullif",
+        "sum-denominator",
+        "arithmetic-numerator",
+        "literal",
+        "nested",
+        "case-numerator",
+        "coalesce-numerator",
+    ],
+)
+def test_integer_division_is_rewritten_fractional(
+    monkeypatch: MonkeyPatch, expression: str, expected: str
+) -> None:
+    assert _run_expressions(monkeypatch, [expression]) == [expected]
+
+
+def test_rewritten_ratio_runs_fractional_on_sqlite(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    import sqlite3
+
+    (expression,) = _run_expressions(
+        monkeypatch, ["SELECT h / NULLIF(ab, 0) AS x FROM batting"]
+    )
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE batting (h INTEGER, ab INTEGER)")
+    conn.executemany("INSERT INTO batting VALUES (?, ?)", [(1, 4), (1, 2)])
+
+    assert [row[0] for row in conn.execute(expression)] == [0.25, 0.5]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT CAST(h AS REAL) / ab AS x FROM sales.batting",
+        "SELECT 1.0 * h / ab AS x FROM sales.batting",
+        "SELECT price / ab AS x FROM sales.batting",
+        "SELECT h / price AS x FROM sales.batting",
+        "SELECT h / 2.0 AS x FROM sales.batting",
+        "SELECT h / mystery AS x FROM sales.batting",
+        "SELECT mystery / ab AS x FROM sales.batting",
+    ],
+    ids=[
+        "already-cast",
+        "already-fractional",
+        "numeric-numerator",
+        "numeric-denominator",
+        "decimal-literal",
+        "unknown-denominator",
+        "unknown-numerator",
+    ],
+)
+def test_fractional_or_unknown_division_is_left_as_written(
+    monkeypatch: MonkeyPatch, expression: str
+) -> None:
+    assert _run_expressions(monkeypatch, [expression]) == [expression]
+
+
+def test_rewrite_collapses_duplicates(monkeypatch: MonkeyPatch) -> None:
+    expressions = _run_expressions(
+        monkeypatch,
+        [
+            "SELECT h / ab AS x FROM sales.batting",
+            "SELECT 1.0 * (h) / ab AS x FROM sales.batting",
+        ],
+    )
+
+    assert expressions == ["SELECT 1.0 * (h) / ab AS x FROM sales.batting"]
+
+
+def test_prompt_tells_the_model_to_avoid_integer_division(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    calls = _stub_llm(monkeypatch, [])
+
+    _run(_INT_COLUMNS)
+
+    assert "truncate" in calls[0][0].content
+    assert "integer / integer" in calls[0][0].content
+
+
+def test_rewrite_preserves_postgres_json_and_types(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    expressions = _run_expressions(
+        monkeypatch,
+        [
+            "SELECT (payload->>'qty')::int / NULLIF(ab, 0) AS x FROM sales.batting",
+            "SELECT h / ab + CAST(w AS DOUBLE PRECISION) AS x FROM sales.batting",
+        ],
+        dialect="postgres",
+    )
+
+    assert "->> 'qty'" in expressions[0]
+    assert "JSON_EXTRACT_SCALAR" not in expressions[0]
+    assert expressions[0].startswith("SELECT 1.0 * (")
+    assert "DOUBLE PRECISION" in expressions[1]
+    assert expressions[1].startswith("SELECT 1.0 * (h) / ab")
+
+
+def test_rewrite_skips_dialect_sql_it_cannot_reprint(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # With no dialect known, reprinting would mangle ->> into a function
+    # Postgres does not have; leaving the metric as written is safer.
+    expression = "SELECT (payload->>'qty')::int / NULLIF(ab, 0) AS x FROM sales.batting"
+
+    assert _run_expressions(monkeypatch, [expression]) == [expression]
+
+
+def test_no_rewrite_where_division_is_already_fractional(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    expression = "SELECT h / NULLIF(ab, 0) AS x FROM sales.batting"
+
+    assert _run_expressions(monkeypatch, [expression], dialect="mysql") == [expression]

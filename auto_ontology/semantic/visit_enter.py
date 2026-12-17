@@ -1603,11 +1603,13 @@ def _extract_sql_attributes_for_table(
     Returns the names of the SqlAttributes created.
     """
     term_id = term.get("id")
+    connector = _resolve_connector(database_name)
     proposals = extract_sql_attributes(
         table,
         columns,
         schema_name,
         {"name": term.get("name"), "description": term.get("description") or ""},
+        dialect=getattr(connector, "dialect", None),
     )
     created_names: list[str] = []
 
