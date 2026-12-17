@@ -128,3 +128,33 @@ def test_public_url_can_be_set_explicitly(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setenv("AUTO_ONTOLOGY_MCP_PUBLIC_URL", "https://mcp.example/")
 
     assert load_settings().public_url == "https://mcp.example"
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "1e999"])
+def test_rejects_non_finite_timeouts(monkeypatch: MonkeyPatch, value: str) -> None:
+    # float() parses all of these, and nan slips past a <= 0 check, so the
+    # server would start with a timeout no request can honour.
+    monkeypatch.setenv("AUTO_ONTOLOGY_MCP_TIMEOUT_S", value)
+
+    with pytest.raises(ConfigError, match="AUTO_ONTOLOGY_MCP_TIMEOUT_S"):
+        load_settings()
+
+
+def test_whitespace_only_url_and_host_fall_back_to_defaults(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_API_URL", "   ")
+    monkeypatch.setenv("AUTO_ONTOLOGY_MCP_HOST", "  ")
+
+    settings = load_settings()
+
+    assert settings.api_url == "http://localhost:3000"
+    assert settings.host == "0.0.0.0"
+    assert settings.public_url == f"http://localhost:{DEFAULT_PORT}"
+
+
+def test_public_url_brackets_an_ipv6_host(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_MCP_HOST", "::1")
+    monkeypatch.setenv("AUTO_ONTOLOGY_MCP_PORT", "3003")
+
+    assert load_settings().public_url == "http://[::1]:3003"
