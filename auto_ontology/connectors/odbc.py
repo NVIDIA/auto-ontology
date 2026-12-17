@@ -165,6 +165,12 @@ _CONNECTION_SQLSTATE_CLASSES = ("08",)
 _TIMEOUT_OR_LINK_SQLSTATES = frozenset({"HYT00", "HYT01", "S1T00"})
 
 
+def _is_link_lost(error: BaseException) -> bool:
+    """Whether *error* says the connection itself failed (class 08, or HYT01)."""
+    state = _sqlstate(error) or ""
+    return state.startswith(_CONNECTION_SQLSTATE_CLASSES) or state == "HYT01"
+
+
 def _is_connection_failure(error: BaseException) -> bool:
     state = _sqlstate(error) or ""
     return state.startswith(_CONNECTION_SQLSTATE_CLASSES) or (
@@ -304,6 +310,10 @@ def _import_pyodbc() -> Any:
 
 class ODBCConfigurationError(RuntimeError):
     """The driver manager is not set up for this pyodbc; the message says how."""
+
+
+class ODBCCatalogError(RuntimeError):
+    """A catalog read whose answer cannot be trusted; nothing is reported."""
 
 
 _IODBC_HINT = (
@@ -769,8 +779,12 @@ class ODBCDatabase(SQLDatabase):
         self._catalog_in_names = bool(
             self._catalog and isinstance(usage, int) and usage & _SQL_CU_DML_STATEMENTS
         )
+        # Whether the covered catalog is not the session's current one: some
+        # drivers then return no foreign keys for it (see get_fks).
+        self._catalog_not_current = False
         if self._catalog and not self._same_catalog(self._catalog, self._bound_catalog):
             switched = self._switch_catalog()
+            self._catalog_not_current = not switched
             if settings["catalog"] and not switched and not self._catalog_in_names:
                 # Bare names would resolve in the bound catalog: metadata from
                 # one catalog, statements run against another.
@@ -1101,6 +1115,10 @@ class ODBCDatabase(SQLDatabase):
                         self.conn.timeout = max(1, math.ceil(timeout_s))
                         attr_set = True
                     except self._pyodbc.Error as exc:
+                        # A lost link is not a refused attribute: report it,
+                        # rather than time this and later statements by cancel.
+                        if _is_link_lost(exc):
+                            raise
                         self._refuse_query_timeout(exc)
                 try:
                     cursor = self.conn.cursor()
@@ -1128,15 +1146,16 @@ class ODBCDatabase(SQLDatabase):
                     return pd.DataFrame()
                 return _frame(cursor.description, cursor.fetchall())
             except self._pyodbc.Error as exc:
+                # SQLCancel may still be running on the timer's thread; the
+                # rollback must not overlap it.
+                self._stop_timer(timer)
                 self._end_failed_transaction()
                 state = _sqlstate(exc) or ""
                 # A lost connection is reported as one, even after the timer
                 # fired. Otherwise a cancelled statement fails with whatever the
                 # driver reports for it (HY008, or HY010 from the UDA agent), so
                 # the timer's own record decides, not only the SQLSTATE.
-                lost = state.startswith(_CONNECTION_SQLSTATE_CLASSES) or (
-                    state == "HYT01"
-                )
+                lost = _is_link_lost(exc)
                 if (
                     timeout_s is not None
                     and not lost
@@ -1145,11 +1164,9 @@ class ODBCDatabase(SQLDatabase):
                     raise StatementTimeout.since(timeout_s, started) from exc
                 raise
             finally:
-                if timer is not None:
-                    timer.cancel()
-                    # A timer already inside SQLCancel must finish before the
-                    # cursor is closed under it.
-                    timer.join()
+                # A timer already inside SQLCancel must finish before the
+                # cursor is closed under it.
+                self._stop_timer(timer)
                 # Restored first: if close() raised, later statements on this
                 # shared connection would otherwise inherit the short limit.
                 try:
@@ -1167,6 +1184,13 @@ class ODBCDatabase(SQLDatabase):
             "out with SQLCancel instead",
             _sqlstate(exc),
         )
+
+    @staticmethod
+    def _stop_timer(timer: threading.Timer | None) -> None:
+        """Disarm *timer*, and wait for a ``SQLCancel`` it has already begun."""
+        if timer is not None:
+            timer.cancel()
+            timer.join()
 
     def _cancel(self, cursor: Any, cancelled: threading.Event) -> None:
         """The timer's end of a statement timeout: ``SQLCancel`` on *cursor*."""
@@ -1574,7 +1598,8 @@ class ODBCDatabase(SQLDatabase):
     def get_fks(self) -> pd.DataFrame:
         """Foreign keys from ``SQLForeignKeys``, one call per base table."""
         out = []
-        for schema, name, physical in self._base_tables():
+        tables = self._base_tables()
+        for schema, name, physical in tables:
             for row in self._catalog_rows(
                 "foreignKeys",
                 foreignTable=name,
@@ -1598,6 +1623,18 @@ class ODBCDatabase(SQLDatabase):
                         _text(row[3]),
                     )
                 )
+        if not out and self._catalog_not_current and tables:
+            # Some drivers (Virtuoso's, for one) return no foreign keys for a
+            # table outside the current catalog, even when asked by catalog
+            # name. With the switch refused, "none" cannot be told from that,
+            # and an empty answer would clear the keys ingestion has stored.
+            raise ODBCCatalogError(
+                f"The ODBC driver refused to make {self._catalog!r} the current "
+                "catalog and reported no foreign keys in it, which some drivers "
+                "do for any catalog but the current one. Foreign keys were not "
+                "read, so the stored ones are kept: use a DSN bound to that "
+                "catalog"
+            )
         return pd.DataFrame(out, columns=_FK_COLUMNS)
 
     # ------------------------------------------------------------------

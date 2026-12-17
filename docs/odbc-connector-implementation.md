@@ -158,7 +158,11 @@ position**, which the standard fixes. The position comments in the code (`0 cat,
   afresh, and a listing older than `_TABLES_LISTING_TTL_S` (60 s) is read again, so a
   long-lived connection never answers from an old list.
 - **Foreign keys** are kept only when both ends are in the covered catalog; a key into
-  another catalog could otherwise attach to a same-named local table.
+  another catalog could otherwise attach to a same-named local table. If the switch to
+  the covered catalog was refused (`_catalog_not_current`) and no key is found,
+  `get_fks` raises `ODBCCatalogError` instead of returning an empty frame: some drivers
+  return no keys outside the current catalog, and an empty frame would make the shared
+  writer delete the stored ones.
 - **`SQLGetInfo`** values a driver does not support fall back to a default and are logged
   at debug level with their info key; errors other than driver errors are raised.
 
@@ -296,7 +300,9 @@ The recipe for building a pyodbc linked against iODBC is in `docs/connections.md
   from a `threading.Timer` with `SQLCancel` (`_cancel`); whatever SQLSTATE the cancelled
   call reports (`HY008`, or `HY010` from the UDA PostgreSQL agent), it becomes
   `StatementTimeout`, unless it is a lost connection (class `08`, `HYT01`), which is raised
-  as such. The cursor is closed only after a running cancel returns (`timer.join()`).
+  as such. A lost connection while the attribute is set (class `08`, `HYT01`) is raised,
+  not taken for a refusal. A running cancel finishes before the rollback of a failed statement and
+  before the cursor is closed (`_stop_timer`: `timer.cancel()`, then `timer.join()`).
   The cancel works only where the driver honours it: the UDA
   PostgreSQL agent stops a statement while its rows are fetched (which bounds the view
   lookup) but not while it executes, so a long `pg_sleep` overruns and returns normally.
@@ -346,7 +352,7 @@ one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`), as described i
    `_UNSUPPORTED_SQLSTATES` rather than swallowing errors.
 4. If foreign keys disappear outside the default catalog, the driver probably resolves
    relative to the current catalog; `_switch_catalog` covers that when the driver accepts
-   attribute 109.
+   attribute 109, and `get_fks` refuses to report "no keys" when it does not.
 5. Add a fake-driver test for the quirk. Do not add backend-specific branches to the live
    tests.
 

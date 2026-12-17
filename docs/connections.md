@@ -478,7 +478,8 @@ skipped, and CI does not install the extra.
   OpenLink UDA PostgreSQL agent answers `IM001`) has the statement cancelled with
   `SQLCancel` when the time is up instead, which stops it only where the driver honours
   the cancel: that agent does while results are fetched, but lets a statement that is
-  still executing (`pg_sleep(20)` with a 5 s limit) run to the end.
+  still executing (`pg_sleep(20)` with a 5 s limit) run to the end. A lost connection
+  while the timeout is being set is reported as one, not taken for a refusal.
 - **Decimals are read as text.** pyodbc 5.4 reads DECIMAL and NUMERIC into a
   `SQL_NUMERIC_STRUCT`, and 5.5 keeps that as its default (`decimal_mode = 'binary'`). The Virtuoso ODBC
   driver 08.03.3321 fills that struct with its own internal numeric format, so every
@@ -503,8 +504,10 @@ skipped, and CI does not install the extra.
   finds nothing for a table outside the session's current catalog, so the connector
   sets `SQL_ATTR_CURRENT_CATALOG` when `catalog` differs from the driver's default.
   A driver that refuses the attribute may report no foreign keys outside its
-  default catalog. Keys are fetched per table, which is slow on very large
-  catalogs.
+  default catalog. When the switch is refused and no foreign keys are found, the
+  connector cannot tell "none" from that, so ingestion fails with an error rather
+  than clear the stored keys; use a DSN bound to that catalog. Keys are fetched per
+  table, which is slow on very large catalogs.
 - **A schema in the allowlist that does not exist is ignored**, and ingests nothing.
   The UI's single-schema field is checked when you test the connection.
 - **Linked tables whose source is down.** Metadata is listed (Virtuoso attached
