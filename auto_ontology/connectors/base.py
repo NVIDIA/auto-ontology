@@ -127,6 +127,13 @@ class SQLDatabase(ABC):
     #: set; a parse-level check alone cannot see what a called function does.
     supports_read_only: bool = False
 
+    #: Whether this engine truncates integer / integer to an integer and
+    #: ``1.0 *`` numerator makes it fractional, as on Postgres and SQLite.
+    #: This is arithmetic semantics, not SQL syntax: HeavyDB reports the
+    #: ``postgres`` sqlglot dialect but must not set this, because its own
+    #: decimal rules are unverified.
+    truncates_integer_division: bool = False
+
     #: The type the semantic FK join check casts both columns to when their
     #: own types will not compare. It goes to sqlglot, which spells it for
     #: :attr:`dialect`, so ``TEXT`` is right wherever that spelling can be

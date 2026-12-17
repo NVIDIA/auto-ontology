@@ -304,11 +304,14 @@ def test_the_terms_own_description_reaches_the_prompt(
 ) -> None:
     seen: list[dict[str, Any]] = []
 
-    def _extract(_table: Any, _cols: Any, _schema: Any, term: Any) -> list[Any]:
-        seen.append(term)
+    def _extract(
+        _table: Any, _cols: Any, _schema: Any, term: Any, **kw: Any
+    ) -> list[Any]:
+        seen.append({**term, "dialect": kw["dialect"]})
         return []
 
     monkeypatch.setattr(visit_enter, "extract_sql_attributes", _extract)
+    monkeypatch.setattr(visit_enter, "_resolve_connector", lambda _name: None)
 
     visit_enter._extract_sql_attributes_for_table(
         {**TABLE, "description": "Raw order rows"},
@@ -318,4 +321,58 @@ def test_the_terms_own_description_reaches_the_prompt(
         "mydb",
     )
 
-    assert seen == [{"name": "Order", "description": "A customer order"}]
+    assert seen == [
+        {"name": "Order", "description": "A customer order", "dialect": None}
+    ]
+
+
+def test_legacy_integer_formula_is_not_duplicated_on_recompile(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # A stored legacy h / ab must block the rewritten proposal under a new
+    # name, exactly as it blocked the identical formula before the rewrite;
+    # the legacy row itself is not updated implicitly.
+    from auto_ontology.semantic.models import SqlAttributeProposal
+
+    proposal = SqlAttributeProposal(
+        question="q",
+        name="New Average",
+        description="d",
+        expression="SELECT 1.0 * h / ab AS x FROM sales.batting",
+    )
+    proposal._truncating_forms = ["SELECT h / ab AS x FROM sales.batting"]
+    created: list[Any] = []
+    monkeypatch.setattr(
+        visit_enter, "extract_sql_attributes", lambda *_a, **_k: [proposal]
+    )
+    monkeypatch.setattr(visit_enter, "_resolve_connector", lambda _name: None)
+    lookups: list[dict[str, Any]] = []
+
+    def _find(**kw: Any) -> dict[str, str]:
+        lookups.append(kw)
+        return {"id": "a1", "name": "Legacy Average"}
+
+    monkeypatch.setattr(visit_enter, "find_attr_by_expression", _find)
+    monkeypatch.setattr(
+        visit_enter,
+        "create_sql_attribute",
+        lambda **kw: created.append(kw) or {"name": kw["name"]},
+    )
+
+    names = visit_enter._extract_sql_attributes_for_table(
+        TABLE,
+        [{"name": "h"}, {"name": "ab"}],
+        "sales",
+        {"id": "t1", "name": "Order", "description": ""},
+        "mydb",
+    )
+
+    assert names == []
+    assert created == []
+    assert lookups == [
+        {
+            "term_id": "t1",
+            "expression": "SELECT h / ab AS x FROM sales.batting",
+            "exclude_id": None,
+        }
+    ]

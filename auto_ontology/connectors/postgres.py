@@ -63,6 +63,7 @@ class PostgresDatabase(SQLDatabase):
 
     supports_statement_timeout = True
     supports_read_only = True
+    truncates_integer_division = True
 
     def __init__(self, connection_string: str) -> None:
         self._connection_string = connection_string
