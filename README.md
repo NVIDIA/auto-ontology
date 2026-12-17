@@ -422,6 +422,7 @@ Auto Ontology connects to 12 engines:
 - ClickHouse
 - Trino
 - Google BigQuery
+- Amazon Athena
 - Apache Kyuubi
 - HeavyDB
 - Microsoft Fabric (Warehouse or Lakehouse SQL endpoint; optional install)

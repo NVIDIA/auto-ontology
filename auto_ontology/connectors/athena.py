@@ -1,0 +1,1110 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Amazon Athena connector implementing Auto Ontology's SQLDatabase ABC.
+
+Athena is AWS's serverless query service over data in S3. Engine version 3 is
+Trino, so the SQL surface, the three-level names and ``information_schema`` all
+match :mod:`auto_ontology.connectors.trino`. What differs is everything around
+the SQL, and those differences shape this connector:
+
+* **An asynchronous API, not a session.** A statement is started, polled and
+  then read back page by page (``StartQueryExecution``, ``GetQueryExecution``,
+  ``GetQueryResults``). There is no connection to hold open, and the
+  ``timeout_s`` cap is enforced here: at the deadline the connector calls
+  ``StopQueryExecution`` so the query stops billing, then raises
+  :class:`~auto_ontology.connectors.base.StatementTimeout`. The cap covers
+  reading the result too, and a result is read only up to ``max_rows``.
+* **AWS credentials, not a password.** A ``CONNECTION_STRINGS`` URL normally
+  carries none and the AWS default credential chain supplies them (an IAM role
+  through IRSA, an ECS task role, an instance profile, environment variables).
+  ``profile=`` selects a named profile; an access key pair in the URL is for a
+  connection saved through the API, which must not borrow the pod's identity.
+* **Metered scans.** Athena bills by bytes scanned and has no per-statement
+  cap. The cap is a workgroup setting, so run this connector in a dedicated
+  workgroup with a per-query data usage limit. The bounded profiling sample is
+  cheap; the ``SELECT DISTINCT`` probes read whole columns, which is what the
+  Distinct Value Scanning setting turns off.
+* **Query history from the API.** Unlike Trino, Athena keeps each workgroup's
+  recent executions, so :meth:`AthenaDatabase.get_queries` returns real
+  history. Statements this connector issues are prefixed with a marker comment
+  and left out, so profiling probes never come back as "saved SQL".
+* **No constraints.** The Glue Data Catalog declares neither primary nor
+  foreign keys; :meth:`AthenaDatabase.get_pks` and
+  :meth:`AthenaDatabase.get_fks` return correctly shaped empty frames.
+
+A connection binds one data catalog (``AwsDataCatalog`` unless the URL names
+another), which becomes :attr:`AthenaDatabase.database_name`. Glue databases are
+the schemas.
+
+Example
+-------
+::
+
+    CONNECTION_STRINGS=athena://us-east-1/AwsDataCatalog?workgroup=ontology&schema=sales
+    CONNECTION_STRINGS=athena://eu-west-1?output_location=s3://my-bucket/athena/&profile=analytics
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import numbers
+import re
+import threading
+import time
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Any, Callable, Mapping, Optional
+from urllib.parse import parse_qs, unquote, urlparse
+
+import numpy as np
+import pandas as pd
+
+from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_CATALOG = "AwsDataCatalog"
+DEFAULT_WORKGROUP = "primary"
+
+# Every catalog's own metadata schema, never worth ingesting.
+_SYSTEM_SCHEMA = "information_schema"
+
+# First line of every statement this connector starts. Athena has no job labels,
+# so the query text is the only place to say who issued it; get_queries() reads
+# it back to keep the connector's own probes out of the history it reports.
+_QUERY_MARKER = "-- auto-ontology"
+
+_TERMINAL_STATES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
+
+# Polling starts fast, because most metadata and sample queries finish within a
+# second, and backs off so a long scan costs a handful of calls a minute.
+_POLL_INITIAL_S = 0.2
+_POLL_MAX_S = 2.0
+_POLL_BACKOFF = 1.5
+
+# Every Athena call is a small control-plane request, so a silent socket is a
+# stalled one. botocore's defaults (60 seconds, per attempt) would let a single
+# status poll outlast a short statement timeout many times over.
+_CONNECT_TIMEOUT_S = 5
+_READ_TIMEOUT_S = 20
+
+_RESULT_PAGE_SIZE = 1000
+
+# A query with no LIMIT returns its whole result, a thousand rows a page. The
+# cap bounds how much of one is read into a single DataFrame. Unlike
+# ClickHouse's it is applied here, while reading: Athena has no setting for it,
+# and the query has already run and been billed by the time its rows are read.
+DEFAULT_MAX_ROWS = 50_000
+_HISTORY_BATCH_SIZE = 50
+_QUERY_HISTORY_LIMIT = 10_000
+# Executions looked at, per workgroup, before giving up on a very busy one;
+# each batch of 50 is one API call.
+_QUERY_HISTORY_SCAN_LIMIT = 50_000
+# The longest a DML query may run (the service quota can be raised to 4 hours).
+# A query that ended inside the window can have been submitted this long before.
+_MAX_QUERY_HOURS = 4
+
+_REGION = re.compile(r"^[a-z]{2,}(-[a-z0-9]+)+$")
+_ENDPOINT_HOST = re.compile(r"^athena(?:-fips)?\.([a-z0-9-]+)\.")
+
+# The engine's error names, which lead the failure reason, for a relation the
+# catalog does not have. Any other failure of the same statement is a real one.
+_RELATION_UNAVAILABLE = ("NOT_SUPPORTED", "TABLE_NOT_FOUND", "SCHEMA_NOT_FOUND")
+
+# Whatever may come before a statement's first keyword: whitespace, comments
+# and opening parentheses.
+_STATEMENT_PREAMBLE = re.compile(r"(?:\s+|--[^\n]*|/\*.*?\*/|\()*", re.DOTALL)
+_QUERY_KEYWORD = re.compile(r"(?:SELECT|WITH)\b", re.IGNORECASE)
+
+_TABLE_SCHEMA = ["table_schema", "table_name", "table_type"]
+
+_COLUMN_SCHEMA = [
+    "table_schema",
+    "table_name",
+    "column_name",
+    "data_type",
+    "is_nullable",
+    "ordinal_position",
+]
+
+_VIEW_SCHEMA = ["table_schema", "table_name", "view_definition"]
+
+_QUERY_SCHEMA = ["end_time", "query_text"]
+
+_PK_SCHEMA = ["table_schema", "table_name", "column_name", "ordinal_position"]
+
+_FK_SCHEMA = [
+    "table_schema",
+    "table_name",
+    "column_name",
+    "referenced_schema",
+    "referenced_table",
+    "referenced_column",
+]
+
+# Indirection so tests can poll without waiting.
+_sleep: Callable[[float], None] = time.sleep
+
+
+class AthenaQueryError(RuntimeError):
+    """Athena finished a statement in ``FAILED`` or ``CANCELLED``.
+
+    The message is Athena's own, so the text-to-SQL loop can read what was wrong
+    with the SQL. ``error_category`` is Athena's classification where it gives
+    one: 1 is a system error, 2 a user error, 3 anything else. ``reason`` is
+    Athena's text on its own, without the prefix the message adds.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        query_execution_id: str,
+        state: str,
+        error_category: int | None = None,
+        reason: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.query_execution_id = query_execution_id
+        self.state = state
+        self.error_category = error_category
+        self.reason = reason
+
+
+def _quoted_identifier(name: str) -> str:
+    """Return an ANSI double-quoted identifier, as Athena's Trino engine expects."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _qualified(*parts: str) -> str:
+    """Return a double-quoted dotted reference, e.g. ``"awsdatacatalog"."db"."t"``."""
+    return ".".join(_quoted_identifier(part) for part in parts)
+
+
+def _quoted_literal(value: str) -> str:
+    """Return a single-quoted SQL string literal."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _first(query: dict[str, list[str]], *keys: str) -> str | None:
+    """Return the first non-empty value among *keys*, or ``None``."""
+    for key in keys:
+        value = query.get(key, [None])[0]
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
+def _positive_int(text: str | None, default: int, name: str) -> int:
+    """Read an optional whole-number setting, which must be at least 1."""
+    if text is None:
+        return default
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise ValueError(f"Athena {name} must be a positive whole number, got {text!r}")
+    return value
+
+
+def _region_of(host: str) -> str:
+    """Return the region named by *host*, which is a region or a service endpoint."""
+    endpoint = _ENDPOINT_HOST.match(host)
+    region = endpoint.group(1) if endpoint else host
+    if not _REGION.match(region):
+        raise ValueError(
+            f"Athena connection string needs an AWS region as its host, e.g. "
+            f"athena://us-east-1/{DEFAULT_CATALOG}; got {host!r}"
+        )
+    return region
+
+
+def _parse_connection_string(connection_string: str) -> dict[str, Any]:
+    """Parse an Athena URL into the settings this connector needs.
+
+    Expected format::
+
+        athena://[ACCESS_KEY_ID:SECRET_ACCESS_KEY@]REGION[/CATALOG]
+            [?workgroup=...&output_location=s3://...&schema=...&profile=...
+             &session_token=...&history_workgroup=...&endpoint_url=...
+             &max_rows=...]
+
+    The host is the region (``us-east-1``); a full service endpoint
+    (``athena.us-east-1.amazonaws.com``) is accepted and reduced to it. With no
+    credentials in the URL the AWS default credential chain is used.
+    """
+    parsed = urlparse(connection_string)
+    if parsed.scheme.split("+", 1)[0].lower() != "athena":
+        raise ValueError("Not an Athena URL")
+    if not parsed.hostname:
+        raise ValueError(
+            "Invalid Athena connection string (missing region), e.g. "
+            f"athena://us-east-1/{DEFAULT_CATALOG}"
+        )
+    region = _region_of(parsed.hostname)
+
+    access_key_id = unquote(parsed.username) if parsed.username else None
+    secret_access_key = unquote(parsed.password) if parsed.password else None
+    if bool(access_key_id) != bool(secret_access_key):
+        raise ValueError(
+            "Athena connection string needs both an access key ID and a secret "
+            "access key, or neither (to use the AWS default credential chain)"
+        )
+
+    query = parse_qs(parsed.query)
+    profile = _first(query, "profile")
+    if profile and access_key_id:
+        raise ValueError(
+            "Athena connection string names both a profile and an access key; use one"
+        )
+    session_token = _first(query, "session_token")
+    if session_token and not access_key_id:
+        raise ValueError(
+            "Athena session_token is only valid together with an access key pair"
+        )
+
+    output_location = _first(query, "output_location", "s3_staging_dir")
+    if output_location and not output_location.lower().startswith("s3://"):
+        raise ValueError(
+            f"Athena output_location must be an s3:// URI, got {output_location!r}"
+        )
+
+    workgroup = _first(query, "workgroup", "work_group") or DEFAULT_WORKGROUP
+    # Repeatable rather than comma-separated: CONNECTION_STRINGS itself is split
+    # on commas, so a comma inside one URL would cut it in two.
+    history_workgroups = [
+        name.strip() for name in query.get("history_workgroup", []) if name.strip()
+    ]
+
+    return {
+        "region": region,
+        "catalog": unquote(parsed.path.lstrip("/")) or DEFAULT_CATALOG,
+        "workgroup": workgroup,
+        "output_location": output_location,
+        "schema": _first(query, "schema"),
+        "access_key_id": access_key_id,
+        "secret_access_key": secret_access_key,
+        "session_token": session_token,
+        "profile": profile,
+        "endpoint_url": _first(query, "endpoint_url"),
+        "history_workgroups": history_workgroups or [workgroup],
+        "max_rows": _positive_int(
+            _first(query, "max_rows"), DEFAULT_MAX_ROWS, "max_rows"
+        ),
+    }
+
+
+# ----------------------------------------------------------------------
+# Values
+# ----------------------------------------------------------------------
+
+
+def _to_bool(text: str) -> bool:
+    return text.strip().lower() == "true"
+
+
+def _to_decimal(text: str) -> Decimal:
+    return Decimal(text)
+
+
+def _to_date(text: str) -> date:
+    return date.fromisoformat(text)
+
+
+def _to_timestamp(text: str) -> datetime:
+    return datetime.fromisoformat(text)
+
+
+# GetQueryResults returns every value as text next to the column's type name.
+# Types not listed (varchar, char, json, array, map, row, varbinary, time, and
+# timestamp with time zone, whose zone suffix the standard library cannot read)
+# stay as the text Athena sent.
+_CONVERTERS: dict[str, Callable[[str], Any]] = {
+    "boolean": _to_bool,
+    "tinyint": int,
+    "smallint": int,
+    "integer": int,
+    "int": int,
+    "bigint": int,
+    "float": float,
+    "real": float,
+    "double": float,
+    "decimal": _to_decimal,
+    "date": _to_date,
+    "timestamp": _to_timestamp,
+}
+
+
+def _converter_for(type_name: str) -> Callable[[str], Any] | None:
+    """Return the converter for a result column's type, or ``None`` to keep text.
+
+    Any parameters are dropped first, so ``decimal(10,2)`` reads as ``decimal``
+    whether Athena reports them in the name or in separate precision fields.
+    """
+    return _CONVERTERS.get(type_name.split("(", 1)[0].strip().lower())
+
+
+def _convert(text: str | None, converter: Callable[[str], Any] | None) -> Any:
+    """Turn one result cell into a Python value; unreadable text is kept as is."""
+    if text is None or converter is None:
+        return text
+    try:
+        return converter(text)
+    except (ValueError, InvalidOperation):
+        return text
+
+
+def _timestamp_text(value: datetime) -> str:
+    """Write a naive datetime the way a ``TIMESTAMP`` literal takes it.
+
+    Milliseconds, Athena's own precision, unless the value holds finer ones:
+    cut to milliseconds it would no longer equal the ``timestamp(6)`` value it
+    was read from, and a comparison with it would match nothing.
+    """
+    precision = "microseconds" if value.microsecond % 1000 else "milliseconds"
+    return value.isoformat(sep=" ", timespec=precision)
+
+
+def _literal(value: Any) -> str:
+    """Render *value* as the SQL literal Athena takes for a ``?`` placeholder.
+
+    ``ExecutionParameters`` are literals in text form, not typed values, so a
+    string has to arrive already quoted. Numbers are recognised by what they
+    are, not by their class, because a value read out of a DataFrame is a
+    ``numpy`` scalar: ``np.int64(5)`` is not an ``int``, and sent as ``'5'`` it
+    would be compared as text.
+
+    Raises:
+        ValueError: *value* is NaN or infinite. Neither has a literal form, and
+            written out bare (``nan``) it would be read as a column name.
+    """
+    if value is None or value is pd.NaT or value is pd.NA:
+        return "NULL"
+    if isinstance(value, (bool, np.bool_)):
+        return "true" if value else "false"
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError(f"Athena has no literal for {value!r}")
+        return str(value)
+    if isinstance(value, numbers.Integral):
+        return str(int(value))
+    if isinstance(value, numbers.Real):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f"Athena has no literal for {value!r}")
+        return repr(number)
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            # The instant is kept, written in UTC with the zone named: the
+            # form Athena documents for TIMESTAMP WITH TIME ZONE. An ISO offset
+            # run onto the seconds (``...05.000+00:00``) is not one it reads.
+            moment = value.astimezone(timezone.utc).replace(tzinfo=None)
+            return f"TIMESTAMP {_quoted_literal(f'{_timestamp_text(moment)} UTC')}"
+        return f"TIMESTAMP {_quoted_literal(_timestamp_text(value))}"
+    if isinstance(value, date):
+        return f"DATE {_quoted_literal(value.isoformat())}"
+    return _quoted_literal(str(value))
+
+
+def _is_header(row: dict[str, Any], columns: list[str]) -> bool:
+    """Whether *row* repeats the column names, as the first row of a SELECT does."""
+    cells = [cell.get("VarCharValue") for cell in row.get("Data", [])]
+    return cells == columns
+
+
+def _issued_here(query_text: str) -> bool:
+    return query_text.lstrip().startswith(_QUERY_MARKER)
+
+
+def _reads_as_select(query_text: str) -> bool:
+    """Whether a statement's first keyword makes it a query rather than a write."""
+    preamble = _STATEMENT_PREAMBLE.match(query_text)
+    start = preamble.end() if preamble else 0
+    return _QUERY_KEYWORD.match(query_text, start) is not None
+
+
+def _relation_unavailable(error: AthenaQueryError) -> bool:
+    """Whether a statement failed because the catalog lacks what it read."""
+    return error.state == "FAILED" and error.reason.upper().startswith(
+        _RELATION_UNAVAILABLE
+    )
+
+
+class AthenaDatabase(SQLDatabase):
+    """Concrete :class:`SQLDatabase` backed by Amazon Athena through ``boto3``.
+
+    Parameters
+    ----------
+    connection_string:
+        ``athena://[key:secret@]region[/catalog][?workgroup=...&schema=...]``
+    schemas:
+        Optional ingestion allowlist of Glue databases. Empty or ``None`` means
+        every database in the catalog. A ``?schema=`` in the URL seeds the same
+        allowlist, so a connection pinned to one database needs no separate
+        filter. AWS recommends filtering ``information_schema`` queries on large
+        catalogs, so set one when the catalog holds many databases.
+    """
+
+    supports_statement_timeout = True
+
+    @classmethod
+    def ingest_scope_terms(
+        cls, connection: Mapping[str, Any], schemas: list[str]
+    ) -> list[str]:
+        """The region, which decides whose catalog a catalog name refers to.
+
+        ``AwsDataCatalog`` is a different Glue catalog in every region, so an
+        edit that moves a connection to another region points the same name at
+        other data and has to re-ingest. New credentials do not: rotating a
+        key is the ordinary edit, and which account a key belongs to cannot be
+        told without calling AWS.
+        """
+        region = str(connection.get("region") or "").strip().lower()
+        try:
+            region = _region_of(region)
+        except ValueError:
+            pass
+        return [f"region={region}"]
+
+    def __init__(
+        self,
+        connection_string: str,
+        schemas: list[str] | None = None,
+    ) -> None:
+        self._settings = _parse_connection_string(connection_string)
+        self._catalog = str(self._settings["catalog"])
+        self._workgroup = str(self._settings["workgroup"])
+
+        allowlist = [s for s in (schemas or []) if s and s.strip()]
+        pinned = self._settings["schema"]
+        if not allowlist and pinned:
+            allowlist = [str(pinned)]
+        # Compared case-insensitively: Glue stores database names in lower case,
+        # so a user typing "Sales" must still match the database named "sales".
+        self._schema_names: list[str] = sorted({s.strip() for s in allowlist})
+        self._schema_filter: set[str] | None = (
+            {s.casefold() for s in self._schema_names} if self._schema_names else None
+        )
+        if self._schema_filter:
+            logger.info(
+                "Athena ingestion restricted to schemas: %s",
+                sorted(self._schema_filter),
+            )
+
+        self._max_rows = int(self._settings["max_rows"])
+
+        self._lock = threading.Lock()
+        self._athena: Any = None
+
+    # ------------------------------------------------------------------
+    # Transport
+    # ------------------------------------------------------------------
+
+    def _client(self) -> Any:
+        """Return the shared Athena client, creating it on first use.
+
+        ``boto3`` is imported lazily so importing this module stays cheap. A
+        client is safe to share between threads, so one serves every caller.
+        """
+        with self._lock:
+            if self._athena is None:
+                import boto3
+                from botocore.config import Config
+
+                session_arguments: dict[str, Any] = {
+                    "region_name": self._settings["region"]
+                }
+                if self._settings["access_key_id"]:
+                    session_arguments.update(
+                        aws_access_key_id=self._settings["access_key_id"],
+                        aws_secret_access_key=self._settings["secret_access_key"],
+                        aws_session_token=self._settings["session_token"],
+                    )
+                elif self._settings["profile"]:
+                    session_arguments["profile_name"] = self._settings["profile"]
+                session = boto3.session.Session(**session_arguments)
+                self._athena = session.client(
+                    "athena",
+                    endpoint_url=self._settings["endpoint_url"],
+                    config=Config(
+                        user_agent_extra="auto-ontology",
+                        connect_timeout=_CONNECT_TIMEOUT_S,
+                        read_timeout=_READ_TIMEOUT_S,
+                        retries={"mode": "standard", "max_attempts": 5},
+                    ),
+                )
+                logger.info(
+                    "Opened Athena client for %s in %s (workgroup %s)",
+                    self._catalog,
+                    self._settings["region"],
+                    self._workgroup,
+                )
+            return self._athena
+
+    # ------------------------------------------------------------------
+    # Identity
+    # ------------------------------------------------------------------
+
+    @property
+    def dialect(self) -> str:
+        """Return this engine's sqlglot dialect name.
+
+        Must be a member of ``sqlglot.dialects.DIALECTS`` — callers pass it
+        straight to sqlglot without translation. See ``CONNECTOR_REGISTRY``.
+        """
+        return "athena"
+
+    @property
+    def database_name(self) -> str:
+        return self._catalog
+
+    def qualify(self, schema: Optional[str], table: str) -> str:
+        """Prepend the bound catalog: Athena names are ``catalog.schema.table``.
+
+        Raises:
+            ValueError: *schema* is missing. A two-part name is read as
+                ``schema.table``, so emitting ``catalog.table`` would put the
+                catalog in the schema position and quietly resolve elsewhere.
+        """
+        if not schema:
+            raise ValueError(
+                f"Athena requires a schema to qualify {table!r} "
+                f"in catalog {self._catalog!r}"
+            )
+        return _qualified(self._catalog, schema, table)
+
+    # ------------------------------------------------------------------
+    # Execution
+    # ------------------------------------------------------------------
+
+    def execute(
+        self,
+        sql: str,
+        parameters: Optional[list] = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> pd.DataFrame:
+        """Run *sql* and return the result as a DataFrame.
+
+        With *timeout_s*, a statement still running at the deadline is stopped
+        with ``StopQueryExecution`` and :class:`StatementTimeout` is raised.
+        Stopping matters beyond freeing the caller: an abandoned Athena query
+        keeps scanning, and keeps billing, until it finishes on its own. The
+        same stop is sent if polling is interrupted for any other reason.
+
+        The deadline also covers reading the result, and at most ``max_rows``
+        rows of it are read (50,000 unless the URL sets ``max_rows=``). A
+        longer result is cut there and a warning is logged.
+
+        Raises:
+            StatementTimeout: *timeout_s* passed while the statement ran or
+                while its result was being read.
+        """
+        return self._query(sql, parameters, timeout_s=timeout_s, cap_rows=True)
+
+    def _query(
+        self,
+        sql: str,
+        parameters: Optional[list] = None,
+        *,
+        timeout_s: float | None = None,
+        cap_rows: bool,
+    ) -> pd.DataFrame:
+        """Run *sql*; with *cap_rows*, stop reading its result at ``max_rows``.
+
+        Callers running a user's query want the cap. The introspection methods
+        do not: their result is as large as the catalog, not the data, and a
+        catalog with more columns than the cap would have ``get_columns`` cut
+        short, so whole tables would be ingested without their columns behind
+        nothing louder than a warning.
+        """
+        client = self._client()
+        started = time.monotonic()
+        query_execution_id = self._start(client, sql, parameters)
+        try:
+            execution = self._wait(client, query_execution_id, timeout_s, started)
+        except BaseException:
+            self._stop(client, query_execution_id)
+            raise
+        if execution["Status"]["State"] != "SUCCEEDED":
+            raise self._failure(execution, query_execution_id, timeout_s, started)
+        return self._results(
+            client,
+            query_execution_id,
+            execution,
+            timeout_s=timeout_s,
+            started=started,
+            max_rows=self._max_rows if cap_rows else None,
+        )
+
+    def _start(self, client: Any, sql: str, parameters: Optional[list]) -> str:
+        context: dict[str, str] = {"Catalog": self._catalog}
+        # Bind the pinned schema when there is exactly one, so an unqualified
+        # table reference in generated SQL resolves the way the user expects.
+        if len(self._schema_names) == 1:
+            context["Database"] = self._schema_names[0]
+        request: dict[str, Any] = {
+            "QueryString": f"{_QUERY_MARKER}\n{sql}",
+            "QueryExecutionContext": context,
+            "WorkGroup": self._workgroup,
+        }
+        # Left out when unset: the workgroup then supplies its own location, and
+        # a workgroup that enforces its configuration ignores this one anyway.
+        if self._settings["output_location"]:
+            request["ResultConfiguration"] = {
+                "OutputLocation": self._settings["output_location"]
+            }
+        if parameters:
+            request["ExecutionParameters"] = [_literal(value) for value in parameters]
+        return str(client.start_query_execution(**request)["QueryExecutionId"])
+
+    def _wait(
+        self,
+        client: Any,
+        query_execution_id: str,
+        timeout_s: float | None,
+        started: float,
+    ) -> dict[str, Any]:
+        """Poll until the statement reaches a terminal state and return it.
+
+        The deadline is read before each status request, so a statement past
+        its cap is stopped without first waiting on one more call, and again
+        before each sleep, so a slow request is not followed by a wait. A
+        request already in flight is bounded by the client's own timeouts, not
+        by *timeout_s*.
+
+        Raises:
+            StatementTimeout: *timeout_s* passed first. The caller stops the query.
+        """
+        delay = _POLL_INITIAL_S
+        while True:
+            if timeout_s is not None and time.monotonic() - started >= timeout_s:
+                raise StatementTimeout(timeout_s)
+            execution = client.get_query_execution(QueryExecutionId=query_execution_id)[
+                "QueryExecution"
+            ]
+            if execution["Status"]["State"] in _TERMINAL_STATES:
+                return execution
+            pause = delay
+            if timeout_s is not None:
+                # Read again, because the status request takes time of its own:
+                # sleeping after one that ran past the cap would leave the
+                # statement running, and billing, for that much longer.
+                remaining = timeout_s - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise StatementTimeout(timeout_s)
+                pause = min(delay, remaining)
+            _sleep(pause)
+            delay = min(delay * _POLL_BACKOFF, _POLL_MAX_S)
+
+    def _stop(self, client: Any, query_execution_id: str) -> None:
+        """Ask Athena to stop a statement; best effort, never raises."""
+        try:
+            client.stop_query_execution(QueryExecutionId=query_execution_id)
+        except Exception:
+            logger.warning(
+                "Failed to stop Athena query %s; it may run to completion",
+                query_execution_id,
+                exc_info=True,
+            )
+
+    def _failure(
+        self,
+        execution: dict[str, Any],
+        query_execution_id: str,
+        timeout_s: float | None,
+        started: float,
+    ) -> Exception:
+        status = execution["Status"]
+        state = str(status["State"])
+        error = status.get("AthenaError") or {}
+        reason = str(
+            status.get("StateChangeReason") or error.get("ErrorMessage") or ""
+        ).strip()
+        # Athena's own DML timeout (30 minutes unless the quota was raised) can
+        # fire before the caller's cap; that is still a statement timeout.
+        if timeout_s is not None and "query timeout" in reason.lower():
+            return StatementTimeout.since(timeout_s, started)
+        return AthenaQueryError(
+            f"Athena query {state.lower()}: {reason or 'no reason given'}",
+            query_execution_id=query_execution_id,
+            state=state,
+            error_category=error.get("ErrorCategory"),
+            reason=reason,
+        )
+
+    def _results(
+        self,
+        client: Any,
+        query_execution_id: str,
+        execution: dict[str, Any],
+        *,
+        timeout_s: float | None = None,
+        started: float = 0.0,
+        max_rows: int | None = None,
+    ) -> pd.DataFrame:
+        """Read the result pages into a DataFrame with typed values.
+
+        The deadline is read before each page is requested and again when it
+        arrives, so a statement that finished quickly cannot then spend minutes
+        handing back millions of rows. The statement has already succeeded by now, so there is
+        nothing left to stop: what a timeout here ends is the reading.
+
+        With *max_rows*, reading stops once that many rows are held. Whether
+        anything was left behind is known only by finding one row more, so the
+        warning is logged when that row turns up.
+
+        A NULL arrives as a cell with no ``VarCharValue`` and is read as
+        ``None``. A cell Athena sends with an empty ``VarCharValue`` is an empty
+        string and stays one.
+
+        Raises:
+            StatementTimeout: *timeout_s* passed before the last page was read.
+        """
+        columns: list[str] | None = None
+        converters: list[Callable[[str], Any] | None] = []
+        rows: list[list[Any]] = []
+        truncated = False
+        # Only a SELECT-style result repeats its column names as the first row;
+        # DDL and utility statements (SHOW, DESCRIBE, EXPLAIN) start with data.
+        has_header = execution.get("StatementType") == "DML"
+
+        pages = iter(
+            client.get_paginator("get_query_results").paginate(
+                QueryExecutionId=query_execution_id,
+                PaginationConfig={"PageSize": _RESULT_PAGE_SIZE},
+            )
+        )
+        while not truncated:
+            # Before the request, as in ``_wait``: iterating is what sends it.
+            if timeout_s is not None and time.monotonic() - started >= timeout_s:
+                raise StatementTimeout.since(timeout_s, started)
+            page = next(pages, None)
+            if page is None:
+                break
+            # And after it: a page that arrives past the deadline is late
+            # whether its rows are kept or are the ones the cap leaves behind.
+            if timeout_s is not None and time.monotonic() - started >= timeout_s:
+                raise StatementTimeout.since(timeout_s, started)
+            result_set = page.get("ResultSet", {})
+            page_rows = result_set.get("Rows", [])
+            if columns is None:
+                info = result_set.get("ResultSetMetadata", {}).get("ColumnInfo", [])
+                columns = [str(column["Name"]) for column in info]
+                converters = [
+                    _converter_for(str(column.get("Type", ""))) for column in info
+                ]
+                if has_header and page_rows and _is_header(page_rows[0], columns):
+                    page_rows = page_rows[1:]
+            for row in page_rows:
+                if max_rows is not None and len(rows) >= max_rows:
+                    truncated = True
+                    break
+                cells = [cell.get("VarCharValue") for cell in row.get("Data", [])]
+                cells += [None] * (len(converters) - len(cells))
+                rows.append(
+                    [
+                        _convert(text, convert)
+                        for text, convert in zip(cells, converters)
+                    ]
+                )
+
+        if truncated:
+            logger.warning(
+                "Athena result truncated at max_rows=%s; add a LIMIT or raise "
+                "max_rows on the connection. Query %s",
+                max_rows,
+                query_execution_id,
+            )
+
+        if not columns:
+            return pd.DataFrame()
+        frame = pd.DataFrame(rows, columns=columns)
+        # pandas reads integers beside a NULL as float64, which rounds anything
+        # past 2**53: a BIGINT key would come back as a different key. Such a
+        # column keeps its Python ints and None instead. By position, because
+        # a result may repeat a column name.
+        for position, convert in enumerate(converters):
+            if convert is int and any(row[position] is None for row in rows):
+                frame.isetitem(
+                    position, pd.Series([row[position] for row in rows], dtype=object)
+                )
+        return frame
+
+    # ------------------------------------------------------------------
+    # Schema introspection
+    # ------------------------------------------------------------------
+
+    def _information_schema(self, relation: str) -> str:
+        """Return the quoted reference to one ``information_schema`` relation.
+
+        Left unqualified by catalog: every statement runs with this connection's
+        catalog as its execution context, which is how Athena documents reading
+        a catalog's ``information_schema``.
+        """
+        return _qualified(_SYSTEM_SCHEMA, relation)
+
+    def _schema_condition(self, column: str = "table_schema") -> str:
+        """The ``WHERE`` condition selecting which schemas to introspect.
+
+        The allowlist is pushed to the server: ``information_schema`` is a live
+        read of the Glue Data Catalog, and unfiltered it lists every database.
+        """
+        if not self._schema_names:
+            return f"{column} <> {_quoted_literal(_SYSTEM_SCHEMA)}"
+        names = ", ".join(
+            _quoted_literal(name.casefold()) for name in self._schema_names
+        )
+        return f"{column} IN ({names})"
+
+    def _filter_by_schema(self, frame: pd.DataFrame) -> pd.DataFrame:
+        """Drop rows outside the allowlist, matching schema names case-insensitively."""
+        if (
+            self._schema_filter is None
+            or frame.empty
+            or "table_schema" not in frame.columns
+        ):
+            return frame
+        keep = (
+            frame["table_schema"].astype(str).str.casefold().isin(self._schema_filter)
+        )
+        return frame.loc[keep].reset_index(drop=True)
+
+    def get_schemas(self) -> list[str]:
+        """List the catalog's Glue databases, within the allowlist if there is one.
+
+        Used by the connection test: it runs a real query, so it proves the
+        credentials, the workgroup, the output location and the catalog all work.
+        A connection pinned with ``?schema=`` lists that database alone, or
+        nothing when the catalog has no database of that name.
+        """
+        frame = self._query(
+            f"SELECT schema_name FROM {self._information_schema('schemata')} "
+            f"WHERE {self._schema_condition('schema_name')} "
+            "ORDER BY schema_name",
+            cap_rows=False,
+        )
+        if frame.empty:
+            return []
+        return [str(name) for name in frame.iloc[:, 0].tolist()]
+
+    def get_tables(self) -> pd.DataFrame:
+        frame = self._query(
+            f"""
+            SELECT
+                table_schema,
+                table_name,
+                CASE table_type
+                    WHEN 'VIEW' THEN '{TableTypes.VIEW}'
+                    ELSE '{TableTypes.BASE_TABLE}'
+                END AS table_type
+            FROM {self._information_schema("tables")}
+            WHERE {self._schema_condition()}
+            ORDER BY table_schema, table_name
+        """,
+            cap_rows=False,
+        )
+        if frame.empty:
+            return pd.DataFrame(columns=_TABLE_SCHEMA)
+        return self._filter_by_schema(frame)
+
+    def get_columns(self) -> pd.DataFrame:
+        frame = self._query(
+            f"""
+            SELECT
+                table_schema,
+                table_name,
+                column_name,
+                data_type,
+                is_nullable = 'YES' AS is_nullable,
+                ordinal_position
+            FROM {self._information_schema("columns")}
+            WHERE {self._schema_condition()}
+            ORDER BY table_schema, table_name, ordinal_position
+        """,
+            cap_rows=False,
+        )
+        if frame.empty:
+            return pd.DataFrame(columns=_COLUMN_SCHEMA)
+        return self._filter_by_schema(frame)
+
+    def get_views(self) -> pd.DataFrame:
+        """Return view definitions, or nothing when the catalog cannot list them.
+
+        A federated catalog is not required to implement
+        ``information_schema.views``; one that does not fails the query instead
+        of returning an empty result. That is not an ingestion error. Only a
+        failure that says the relation is not there is read that way. One with
+        any other cause (permissions, throttling, a cancelled or timed-out
+        statement, a request that never ran) still raises, so ingestion does
+        not quietly store a catalog without its views.
+        """
+        try:
+            frame = self._query(
+                f"""
+                SELECT
+                    table_schema,
+                    table_name,
+                    view_definition
+                FROM {self._information_schema("views")}
+                WHERE {self._schema_condition()}
+                ORDER BY table_schema, table_name
+            """,
+                cap_rows=False,
+            )
+        except AthenaQueryError as error:
+            if not _relation_unavailable(error):
+                raise
+            logger.debug(
+                "Athena catalog %s does not expose information_schema.views",
+                self._catalog,
+                exc_info=True,
+            )
+            return pd.DataFrame(columns=_VIEW_SCHEMA)
+        if frame.empty:
+            return pd.DataFrame(columns=_VIEW_SCHEMA)
+        return self._filter_by_schema(frame)
+
+    def get_queries(self, hours: int = 24) -> pd.DataFrame:
+        """Return recent successful ``SELECT`` statements from the workgroup history.
+
+        History is per workgroup. It is read from this connection's workgroup
+        unless the URL names others with ``history_workgroup=``, which is what a
+        connector running in its own cost-capped workgroup needs in order to see
+        what analysts ran. Reading it takes ``athena:ListQueryExecutions`` and
+        ``athena:BatchGetQueryExecution``; a workgroup that cannot be read is
+        skipped rather than failing ingestion, as on Snowflake and BigQuery, and
+        the others still contribute.
+
+        A workgroup is shared by every database its users query, so a statement
+        run with another catalog as its context, or with a database outside the
+        schema allowlist, is left out.
+        """
+        window_start = datetime.now(timezone.utc) - timedelta(hours=int(hours))
+        rows: list[tuple[datetime, str]] = []
+        for workgroup in self._settings["history_workgroups"]:
+            try:
+                rows.extend(self._workgroup_history(workgroup, window_start))
+            except Exception:
+                logger.exception(
+                    "Failed to fetch Athena query history from workgroup %s",
+                    workgroup,
+                )
+        if not rows:
+            return pd.DataFrame(columns=_QUERY_SCHEMA)
+        rows.sort(key=lambda row: row[0], reverse=True)
+        return pd.DataFrame(rows[:_QUERY_HISTORY_LIMIT], columns=_QUERY_SCHEMA)
+
+    def _workgroup_history(
+        self, workgroup: str, window_start: datetime
+    ) -> list[tuple[datetime, str]]:
+        """Read one workgroup's executions that ended since *window_start*.
+
+        Athena offers no filter by time and does not promise an order, so the
+        walk is not cut short at an old execution or at a page of them: an
+        execution inside the window may still be listed after it. Only the
+        limits end the walk. They are per workgroup: a busy one must not use up
+        the allowance and leave the next contributing only its first page.
+        """
+        client = self._client()
+        # Nothing submitted this long before the window can have ended inside it.
+        oldest_submission = window_start - timedelta(hours=_MAX_QUERY_HOURS)
+
+        rows: list[tuple[datetime, str]] = []
+        examined = 0
+        pages = client.get_paginator("list_query_executions").paginate(
+            WorkGroup=workgroup,
+            PaginationConfig={"PageSize": _HISTORY_BATCH_SIZE},
+        )
+        for page in pages:
+            ids = page.get("QueryExecutionIds", [])
+            if not ids:
+                continue
+            batch = client.batch_get_query_execution(QueryExecutionIds=ids)
+            # Counted as listed, not as returned: an execution Athena hands
+            # back unprocessed cost a request all the same, and a run of such
+            # batches must still reach the scan limit.
+            examined += len(ids)
+            for execution in batch.get("QueryExecutions", []):
+                submitted = execution.get("Status", {}).get("SubmissionDateTime")
+                if submitted is not None and submitted < oldest_submission:
+                    continue
+                row = self._history_row(execution, window_start)
+                if row is not None:
+                    rows.append(row)
+            if (
+                len(rows) >= _QUERY_HISTORY_LIMIT
+                or examined >= _QUERY_HISTORY_SCAN_LIMIT
+            ):
+                break
+        return rows
+
+    def _history_row(
+        self, execution: dict[str, Any], window_start: datetime
+    ) -> tuple[datetime, str] | None:
+        """Return ``(end_time, query_text)`` for an execution worth learning from."""
+        status = execution.get("Status", {})
+        if status.get("State") != "SUCCEEDED":
+            return None
+        if execution.get("StatementType") != "DML":
+            return None
+        # Separates SELECT from INSERT, MERGE, UNLOAD and CREATE TABLE AS. Older
+        # executions lack it, and their text is read for the same answer below.
+        substatement = execution.get("SubstatementType")
+        if substatement and str(substatement).upper() != "SELECT":
+            return None
+        context = execution.get("QueryExecutionContext") or {}
+        catalog = context.get("Catalog")
+        if catalog and str(catalog).casefold() != self._catalog.casefold():
+            return None
+        # An unqualified table name means the context database. Run from one
+        # that was not ingested, it would be matched to a table of the same
+        # name in one that was.
+        database = context.get("Database")
+        if (
+            self._schema_filter is not None
+            and database
+            and str(database).casefold() not in self._schema_filter
+        ):
+            return None
+        query_text = str(execution.get("Query") or "").strip()
+        if not query_text or _issued_here(query_text):
+            return None
+        if not substatement and not _reads_as_select(query_text):
+            return None
+        if _SYSTEM_SCHEMA in query_text.lower():
+            return None
+        end_time = status.get("CompletionDateTime") or status.get("SubmissionDateTime")
+        if end_time is None or end_time < window_start:
+            return None
+        return end_time, query_text
+
+    def get_pks(self) -> pd.DataFrame:
+        """The Glue Data Catalog declares no primary keys, so this is always empty."""
+        return pd.DataFrame(columns=_PK_SCHEMA)
+
+    def get_fks(self) -> pd.DataFrame:
+        """The Glue Data Catalog declares no foreign keys, so this is always empty."""
+        return pd.DataFrame(columns=_FK_SCHEMA)
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def ping(self) -> None:
+        """Verify the credentials, the workgroup, and that the catalog is readable."""
+        self.execute(f"SELECT 1 FROM {self._information_schema('schemata')} LIMIT 1")
+
+    def close(self) -> None:
+        with self._lock:
+            client, self._athena = self._athena, None
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                logger.debug("Failed to close Athena client", exc_info=True)

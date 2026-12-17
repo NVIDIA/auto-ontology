@@ -51,6 +51,7 @@ The URL scheme selects the connector:
 | ClickHouse    | `clickhouse://`             | yes           |
 | Trino         | `trino://`                  | yes           |
 | BigQuery      | `bigquery://`               | yes           |
+| Amazon Athena | `athena://`                 | yes           |
 | Apache Kyuubi | `kyuubi://`                 | yes           |
 | HeavyDB       | `heavydb://`                | yes           |
 | Microsoft Fabric | `fabric://`              | yes           |
@@ -101,6 +102,115 @@ downgrading:
    `DELETE /api/connections/{database_name}`. This also removes the catalog
    ingested from it.
 2. Remove any `bigquery://` entries from `CONNECTION_STRINGS`.
+
+After upgrading again, recreate the connections and re-ingest them.
+
+### Amazon Athena
+
+An Athena connection binds one data catalog (`AwsDataCatalog` unless the URL
+names another), and its Glue databases are the schemas. The host is the AWS
+region.
+
+In the UI, choose Amazon Athena. Enter the region, the data catalog, and an
+access key ID with its secret access key; add the session token for temporary
+credentials. The workgroup and the query result location are optional. You can
+enter a schema or select schemas after testing the connection.
+
+```text
+athena://us-east-1/AwsDataCatalog?workgroup=ontology&schema=sales
+athena://eu-west-1?output_location=s3://my-bucket/athena/&profile=analytics
+```
+
+| Parameter           | Meaning |
+| ------------------- | ------- |
+| `workgroup`         | Workgroup that runs the queries. Defaults to `primary`. |
+| `output_location`   | `s3://` location for query results. Needed only when the workgroup stores results in your own bucket and does not set a location itself. Leave it out for a workgroup with Athena-managed query results. |
+| `schema`            | Pin the connection to one Glue database. |
+| `profile`           | Named AWS profile to take credentials from. |
+| `history_workgroup` | Workgroup to read query history from. Repeat it for several. Defaults to `workgroup`. |
+| `endpoint_url`      | Athena endpoint override, for a VPC interface endpoint. |
+| `max_rows`          | Most rows read from one query's result. Defaults to 50000. |
+
+**Credentials.** A `CONNECTION_STRINGS` URL normally carries none: the AWS
+default credential chain supplies them, so the pod's IAM role (IRSA, an ECS
+task role, an instance profile) is what Athena sees. A connection saved through
+`POST /api/connections` (`type: athena`, with `region`, `database`, and
+optionally `workgroup` and `output_location`) must carry an access key pair in
+`user` and `password` (plus `session_token` for temporary credentials), because
+a saved connection must not be able to borrow the pod's identity. Scope a saved connection with a `schemas` list, as for the other
+engines; `schema=` is the `CONNECTION_STRINGS` form.
+
+**Permissions.** The identity needs `athena:StartQueryExecution`,
+`athena:GetQueryExecution`, `athena:GetQueryResults` and
+`athena:StopQueryExecution` on the workgroup, read access to the Glue Data
+Catalog and to the data in S3 (through IAM or Lake Formation). When the
+workgroup stores results in your own S3 bucket, it also needs read and write
+access to that location: Athena writes results there, and `GetQueryResults`
+reads them back with the caller's own `s3:GetObject`. A workgroup with
+Athena-managed query results needs no result bucket and no access to one.
+Query history additionally needs
+`athena:ListQueryExecutions` and `athena:BatchGetQueryExecution`; without them
+history is skipped and ingestion continues.
+
+**One connection per catalog name.** Generated SQL is routed to a connection by
+its catalog name, as for the other engines, so two connections cannot share
+one. Two AWS accounts or regions that both use the default `AwsDataCatalog`
+therefore cannot both be connected under that name: register the second
+account's Glue catalog in Athena as a data catalog with its own name, and
+point the second connection at that. A saved connection whose catalog name is
+already connected is rejected. Changing a saved connection's region re-ingests
+it, because the same catalog name is a different catalog there. Changing its
+access key does not, so do not use an edit to point a connection at another
+account's catalog: delete it, wait until its catalog is gone from the UI, and
+then create a new one. Deleting removes the ingested catalog in the background,
+and a connection recreated under the same name before that finishes can lose
+what it has just ingested.
+
+**Cost.** Athena bills by bytes scanned and has no per-query cap a client can
+set. Run the connection in a dedicated workgroup with a per-query data usage
+limit; a query over the limit is cancelled and that column is left unprofiled.
+The profiling sample (`SELECT ... LIMIT 1000`) is cheap, but the
+`SELECT DISTINCT` probes read whole columns, so consider turning off
+**Distinct Value Scanning** on large tables. A dedicated workgroup has no
+analyst queries in its own history, which is what `history_workgroup` is for.
+When the connection is limited to certain schemas, history keeps only queries
+run with one of them (or none) as the current database; a query run from any
+other database is left out even if it names an ingested table in full.
+
+**Query history.** Ingestion reads the recent successful `SELECT` statements of
+the connection's workgroup, or of the workgroups named with
+`history_workgroup`, and stores their text. In a shared workgroup that is other
+people's SQL, with the literal values they typed, and the schema and table
+filters do not narrow it. To leave history out, run the connection in a
+dedicated workgroup, or do not grant `athena:ListQueryExecutions`.
+
+Athena cannot list a workgroup's executions by time, so each ingestion reads
+the listing until it has 10,000 statements or has looked at 50,000 executions,
+whichever comes first. In a workgroup with a long history that is about 2,000
+API requests per workgroup. A dedicated workgroup keeps this short as well.
+
+**Large results.** A query's result is read up to `max_rows` rows; a longer one
+is cut there and a warning is logged. The limit is applied while reading, after
+Athena has run and billed the query, so it bounds memory and time, not cost.
+The statement timeout covers reading the result as well as running the query.
+Metadata queries are not cut.
+
+**Large catalogs.** Metadata is read from `information_schema`, which AWS
+recommends filtering when the Glue Data Catalog holds many databases. Set
+`schema=` on the URL, or `schemas` on a saved connection, rather than ingesting
+the whole catalog.
+
+#### Rolling back to a release without Athena
+
+A release without the Athena connector cannot load an `athena` connection, and
+one connection it cannot load leaves it with none at all. It also does not know
+that `session_token` is a secret, so it would return a saved one from
+`GET /api/connections`. Before downgrading:
+
+1. Delete every Athena connection saved through the API with
+   `DELETE /api/connections/{database_name}`. This also removes the catalog
+   ingested from it.
+2. Remove any `athena://` entries from `CONNECTION_STRINGS`.
 
 After upgrading again, recreate the connections and re-ingest them.
 

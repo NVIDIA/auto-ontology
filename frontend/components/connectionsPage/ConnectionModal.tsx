@@ -35,6 +35,7 @@ const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
 	ConnectionType.TRINO,
 	ConnectionType.FABRIC,
 	ConnectionType.ORACLE,
+	ConnectionType.ATHENA,
 ]);
 
 type FieldValues = Partial<Record<ConnectionFieldKey, string>>;
