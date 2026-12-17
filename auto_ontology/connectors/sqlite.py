@@ -68,12 +68,16 @@ def _is_busy_timeout_pragma(sql: str) -> bool:
     if "busy_timeout" not in sql.lower():
         return False
     try:
-        statement = sqlglot.parse_one(sql, dialect="sqlite")
+        statements = [
+            stmt
+            for stmt in sqlglot.parse(sql, dialect="sqlite")
+            if stmt is not None and not isinstance(stmt, exp.Semicolon)
+        ]
     except sqlglot.errors.SqlglotError:
         return False  # Leave SQL errors to SQLite.
-    if not isinstance(statement, exp.Pragma):
+    if len(statements) != 1 or not isinstance(statements[0], exp.Pragma):
         return False
-    target = statement.this
+    target = statements[0].this
     if isinstance(target, exp.EQ):
         target = target.left
     return target.name.lower() == "busy_timeout"
@@ -82,12 +86,13 @@ def _is_busy_timeout_pragma(sql: str) -> bool:
 class SQLiteStatementCompletedLate(StatementTimeout):
     """SQLite finished the statement before the client detected the timeout."""
 
-    def __init__(self, timeout_s: float) -> None:
+    def __init__(self, timeout_s: float, result: pd.DataFrame) -> None:
         super().__init__(
             timeout_s,
             f"SQLite statement completed after the {timeout_s:g}s deadline. "
             "Its effects may persist. Check before retrying.",
         )
+        self.result = result
 
 
 class SQLiteDatabase(SQLDatabase):
@@ -162,7 +167,7 @@ class SQLiteDatabase(SQLDatabase):
         not call it while waiting for a lock, so also cap the busy timeout on
         this thread's connection for the duration of the statement. A timeout
         detected after execution raises :class:`SQLiteStatementCompletedLate`
-        instead of reporting cancellation. It does not roll back changes.
+        with the completed result. It does not roll back changes.
         """
         if timeout_s is None:
             return self._execute(sql, parameters)
@@ -172,16 +177,16 @@ class SQLiteDatabase(SQLDatabase):
         busy_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
         remaining_ms = max(0, math.ceil((deadline - time.monotonic()) * 1000))
         cap_busy = remaining_ms < busy_ms and not _is_busy_timeout_pragma(sql)
-        if cap_busy:
-            conn.execute(f"PRAGMA busy_timeout = {remaining_ms}")
         try:
+            if cap_busy:
+                conn.execute(f"PRAGMA busy_timeout = {remaining_ms}")
             conn.set_progress_handler(
                 lambda: int(time.monotonic() >= deadline), _PROGRESS_INTERVAL
             )
             result = self._execute(sql, parameters)
             # A short query can finish after a lock wait without a progress callback.
             if time.monotonic() >= deadline:
-                raise SQLiteStatementCompletedLate(timeout_s)
+                raise SQLiteStatementCompletedLate(timeout_s, result)
             return result
         except sqlite3.OperationalError as exc:
             if (

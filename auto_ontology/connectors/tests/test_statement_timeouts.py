@@ -131,10 +131,10 @@ def test_sqlite_timed_busy_timeout_pragma_uses_the_connection_setting(
     sqlite_db: SQLiteDatabase,
 ) -> None:
     sqlite_db.execute("PRAGMA busy_timeout = 5000")
-    result = sqlite_db.execute("PRAGMA busy_timeout", timeout_s=1)
+    result = sqlite_db.execute("; PRAGMA busy_timeout; -- read", timeout_s=1)
     assert result.iloc[0, 0] == 5000
 
-    sqlite_db.execute("/* configure */ PRAGMA main.busy_timeout(1000)", timeout_s=1)
+    sqlite_db.execute("; /* configure */ PRAGMA main.busy_timeout(1000)", timeout_s=1)
     assert sqlite_db.execute("PRAGMA busy_timeout").iloc[0, 0] == 1000
 
 
@@ -162,10 +162,11 @@ def test_sqlite_distinguishes_a_completed_write_from_cancellation(
 ) -> None:
     sqlite_db.execute("CREATE TABLE events (value INTEGER)")
     sqlite_db._conn.create_function("pause", 1, time.sleep)
-    with pytest.raises(SQLiteStatementCompletedLate, match="completed"):
+    with pytest.raises(SQLiteStatementCompletedLate, match="completed") as exc:
         sqlite_db.execute(
             "INSERT INTO events VALUES (pause(0.05)) RETURNING rowid", timeout_s=0.01
         )
+    assert exc.value.result.iloc[0, 0] == 1
     assert sqlite_db.execute("SELECT count(*) FROM events").iloc[0, 0] == 1
 
 
