@@ -63,6 +63,7 @@ class MySQLDatabase(SQLDatabase):
     """Concrete :class:`SQLDatabase` backed by ``mysql-connector-python``."""
 
     supports_statement_timeout = True
+    supports_read_only = True
 
     def __init__(self, connection_string: str) -> None:
         self._connection_string = connection_string
@@ -119,12 +120,20 @@ class MySQLDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        read_only: bool = False,
     ) -> pd.DataFrame:
         """Run *sql*; with *timeout_s*, the server stops it after that long.
 
         The cap is a session variable, and each call owns its connection, so it
         never outlives the statement. MySQL applies ``max_execution_time`` to
         read-only ``SELECT`` only, which is all the agent issues.
+
+        With *read_only*, the statement runs inside ``START TRANSACTION READ
+        ONLY``, so the server refuses writes — including writes from a stored
+        function invoked by a view or query, against both transactional and
+        nontransactional permanent tables — and rejects changing transaction
+        characteristics while active. Closing the connection at the end of the
+        call ends the transaction cleanly.
 
         Raises:
             StatementTimeout: the server stopped the statement at the cap.
@@ -136,6 +145,8 @@ class MySQLDatabase(SQLDatabase):
             try:
                 if timeout_s is not None:
                     self._set_statement_timeout(cursor, timeout_s)
+                if read_only:
+                    cursor.execute("START TRANSACTION READ ONLY")
                 cursor.execute(sql, parameters)
                 if cursor.description is None:
                     return pd.DataFrame()

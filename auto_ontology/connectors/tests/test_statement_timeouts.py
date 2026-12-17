@@ -438,6 +438,63 @@ def test_mysql_without_timeout_sends_no_setting(monkeypatch: MonkeyPatch) -> Non
     assert cursor.executed == [("SELECT 1", None)]
 
 
+def test_mysql_advertises_read_only_support() -> None:
+    assert MySQLDatabase.supports_read_only is True
+
+
+def test_mysql_read_only_is_set_with_the_timeout_before_the_query(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    database, cursor = _fake_mysql(monkeypatch)
+
+    database.execute("SELECT 1", timeout_s=1.5, read_only=True)
+
+    assert cursor.executed == [
+        ("SET SESSION max_execution_time = %s", (1500,)),
+        ("START TRANSACTION READ ONLY", None),
+        ("SELECT 1", None),
+    ]
+
+
+def test_mysql_read_only_without_timeout_starts_a_read_only_transaction(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    database, cursor = _fake_mysql(monkeypatch)
+
+    database.execute("SELECT 1", read_only=True)
+
+    assert cursor.executed == [
+        ("START TRANSACTION READ ONLY", None),
+        ("SELECT 1", None),
+    ]
+
+
+def test_mysql_read_only_failure_prevents_running_the_query(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Fail closed: never run the query if starting a READ ONLY transaction fails."""
+    database, cursor = _fake_mysql(monkeypatch)
+    error = mysql.connector.Error(msg="Read-only transaction unsupported", errno=1064)
+
+    def _fail_read_only(sql: str, params: Any = None) -> None:
+        cursor.attempted.append(sql)
+        if sql == "START TRANSACTION READ ONLY":
+            raise error
+        cursor.executed.append((sql, params))
+
+    monkeypatch.setattr(cursor, "execute", _fail_read_only)
+
+    with pytest.raises(mysql.connector.Error) as caught:
+        database.execute("SELECT 1", timeout_s=30, read_only=True)
+
+    assert caught.value is error
+    assert cursor.attempted == [
+        "SET SESSION max_execution_time = %s",
+        "START TRANSACTION READ ONLY",
+    ]
+    assert cursor.executed == [("SET SESSION max_execution_time = %s", (30000,))]
+
+
 # ----------------------------------------------------------------------
 # Snowflake
 # ----------------------------------------------------------------------
@@ -771,6 +828,19 @@ def test_mysql_other_errors_are_left_alone(monkeypatch: MonkeyPatch) -> None:
 
     with pytest.raises(mysql.connector.Error):
         database.execute("SELECT 1", timeout_s=30)
+
+
+def test_mysql_read_only_violation_is_not_relabelled_as_timeout(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION (1792) propagates unchanged."""
+    database = _mysql_failing_with(monkeypatch, 1792)
+
+    with pytest.raises(mysql.connector.Error) as caught:
+        database.execute("SELECT write_func()", timeout_s=30, read_only=True)
+
+    assert not isinstance(caught.value, StatementTimeout)
+    assert caught.value.errno == 1792
 
 
 @pytest.mark.parametrize(("errno", "expected"), [(630, StatementTimeout), (2003, None)])
