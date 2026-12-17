@@ -161,7 +161,10 @@ point the second connection at that. A saved connection whose catalog name is
 already connected is rejected. Changing a saved connection's region re-ingests
 it, because the same catalog name is a different catalog there. Changing its
 access key does not, so do not use an edit to point a connection at another
-account's catalog: delete it and create a new one.
+account's catalog: delete it, wait until its catalog is gone from the UI, and
+then create a new one. Deleting removes the ingested catalog in the background,
+and a connection recreated under the same name before that finishes can lose
+what it has just ingested.
 
 **Cost.** Athena bills by bytes scanned and has no per-query cap a client can
 set. Run the connection in a dedicated workgroup with a per-query data usage

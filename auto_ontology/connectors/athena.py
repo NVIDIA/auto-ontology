@@ -1023,6 +1023,10 @@ class AthenaDatabase(SQLDatabase):
             if not ids:
                 continue
             batch = client.batch_get_query_execution(QueryExecutionIds=ids)
+            # Counted as listed, not as returned: an execution Athena hands
+            # back unprocessed cost a request all the same, and a run of such
+            # batches must still reach the scan limit.
+            examined += len(ids)
             # Athena lists executions newest first in practice, but the API
             # does not promise it. So one old execution does not end the walk;
             # a whole page with nothing recent on it does. Without that stop a
@@ -1032,7 +1036,6 @@ class AthenaDatabase(SQLDatabase):
             executions = batch.get("QueryExecutions", [])
             past_window = bool(executions)
             for execution in executions:
-                examined += 1
                 submitted = execution.get("Status", {}).get("SubmissionDateTime")
                 if submitted is not None and submitted < oldest_submission:
                     continue

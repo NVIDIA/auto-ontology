@@ -1551,6 +1551,34 @@ def test_a_busy_workgroup_does_not_use_up_the_next_ones_allowance(
     ]
 
 
+def test_unprocessed_batches_still_count_toward_the_scan_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch handed back unprocessed does not end the walk, so it has to
+    count: otherwise a run of them would be walked without any bound."""
+    monkeypatch.setattr(athena, "_QUERY_HISTORY_SCAN_LIMIT", 4)
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+    fake.history = {"primary": [["h0", "h1"], ["h2", "h3"], ["h4", "h5"]]}
+
+    def unprocessed(QueryExecutionIds: list[str]) -> dict[str, Any]:  # noqa: N803
+        fake.batches.append(list(QueryExecutionIds))
+        return {
+            "QueryExecutions": [],
+            "UnprocessedQueryExecutionIds": [
+                {"QueryExecutionId": name} for name in QueryExecutionIds
+            ],
+        }
+
+    fake.batch_get_query_execution = unprocessed  # type: ignore[method-assign]
+
+    frame = database.get_queries(hours=24)
+
+    # Four listed executions is the limit; the third page is never fetched.
+    assert fake.batches == [["h0", "h1"], ["h2", "h3"]]
+    assert frame.empty
+
+
 def test_history_that_cannot_be_read_does_not_fail_ingestion() -> None:
     database = AthenaDatabase(URL)
     fake = _wire(database)
