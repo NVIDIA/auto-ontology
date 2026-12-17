@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 import pandas as pd
+import pytest
 
 from auto_ontology.retrieval.text_to_sql.visualization.chart_specs import (
     build_chart_spec,
@@ -219,6 +220,28 @@ def test_ranking_truncation_sorts_by_magnitude() -> None:
     values = [row["sales"] for row in spec["data"]]
     assert values == sorted(values, reverse=True)
     assert values[0] == 69
+
+
+@pytest.mark.parametrize("plot_type", ["hbar", "delta"])
+def test_horizontal_bars_with_the_value_named_x_still_chart(plot_type: str) -> None:
+    """Horizontal bars draw the value along the screen's x axis, so models often
+    name the value column x. The spec's x is the category for every chart type."""
+    df = pd.DataFrame(
+        {"product_name": ["p1", "p2", "p3"], "units_sold": [165441, 47572, 39675]}
+    )
+    spec = build_chart_spec(
+        df, _plot(plot_type=plot_type, x="units_sold", y="product_name")
+    )
+
+    assert spec is not None
+    assert spec["x"]["key"] == "product_name"
+    assert spec["series"][0]["key"] == "units_sold"
+    assert spec["y"]["label"] == "units_sold"
+    assert spec["data"] == [
+        {"product_name": "p1", "units_sold": 165441},
+        {"product_name": "p2", "units_sold": 47572},
+        {"product_name": "p3", "units_sold": 39675},
+    ]
 
 
 def test_time_series_truncation_keeps_a_contiguous_recent_window() -> None:
