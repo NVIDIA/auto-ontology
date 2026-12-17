@@ -13,6 +13,7 @@ that against a real index, so the second is known to test something.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 
 import psycopg
 import pytest
@@ -24,7 +25,7 @@ _THEIRS = 200
 
 
 @pytest.fixture
-def collection():
+def collection() -> Iterator[str]:
     """A small HNSW-indexed collection: theirs near the query, mine far."""
     name = f"probe_{uuid.uuid4().hex[:8]}"
     try:
@@ -86,7 +87,7 @@ def _store(name: str) -> PostgresVDB:
     )
 
 
-def test_a_filtered_index_search_misses_the_slice(collection) -> None:
+def test_a_filtered_index_search_misses_the_slice(collection: str) -> None:
     # One candidate, and no scanning on for more: whichever row the graph
     # walk lands on, it is one of theirs, so the filter leaves nothing.
     query = (
@@ -106,7 +107,7 @@ def test_a_filtered_index_search_misses_the_slice(collection) -> None:
             assert cur.fetchall() == [], plan
 
 
-def test_the_slice_is_searched_exactly(collection) -> None:
+def test_the_slice_is_searched_exactly(collection: str) -> None:
     hits = _store(collection).retrieval_within(
         [1.0, 0.0, 0.0],
         {("mem", "m")},
@@ -124,7 +125,7 @@ def test_the_slice_is_searched_exactly(collection) -> None:
     assert hits[0]["_distance"] == pytest.approx(0.4, abs=1e-3)
 
 
-def test_a_pair_is_matched_on_both_its_halves(collection) -> None:
+def test_a_pair_is_matched_on_both_its_halves(collection: str) -> None:
     hits = _store(collection).retrieval_within(
         [1.0, 0.0, 0.0],
         {("other", "m"), ("mem", "nobody")},
@@ -136,7 +137,7 @@ def test_a_pair_is_matched_on_both_its_halves(collection) -> None:
     assert [hit["text"] for hit in hits] == ["mine elsewhere"]
 
 
-def test_top_k_caps_the_hits(collection) -> None:
+def test_top_k_caps_the_hits(collection: str) -> None:
     hits = _store(collection).retrieval_within(
         [1.0, 0.0, 0.0],
         {("mem", "m")},
