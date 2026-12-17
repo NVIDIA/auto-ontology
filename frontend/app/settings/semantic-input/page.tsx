@@ -215,7 +215,7 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 
 	return (
 		<SettingsSection
-			title="Glossary Definition"
+			title="Enrichment"
 			hint="Define definitions for your account, department, or database context"
 			action={
 				<Button
@@ -231,7 +231,7 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 			}
 		>
 			{loading ? (
-				<div role="status" aria-label="Loading glossary definitions">
+				<div role="status" aria-label="Loading enrichments">
 					<SkeletonTable columns={3} rows={5} />
 				</div>
 			) : hasAcronyms ? (
@@ -244,7 +244,7 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 			) : (
 				<EmptyState
 					variant={EmptyStateVariant.Inline}
-					title="No Glossary Definitions Created Yet"
+					title="No Enrichments Created Yet"
 					icon={IconName.ChatBubble}
 					className={TABLE_CARD_CONTAINER_CLASSNAME}
 				/>
@@ -254,7 +254,7 @@ const AcronymsSection = ({ onLoaded }: { onLoaded: () => void }) => {
 				open={modalOpen}
 				onClose={handleClose}
 				icon={IconName.ChatBubble}
-				title={isEditing ? 'Edit Glossary Definition' : 'Add Glossary Definition'}
+				title={isEditing ? 'Edit Enrichment' : 'Add Enrichment'}
 				submitLabel={isEditing ? 'Save' : 'Add'}
 				onSubmit={handleSubmit}
 				canSubmit={Boolean(canSubmit)}
