@@ -17,7 +17,7 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator
@@ -41,7 +41,7 @@ from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
 from auto_ontology.connectors.registry import CONNECTOR_REGISTRY
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
-from auto_ontology.connectors.sqlite import SQLiteDatabase
+from auto_ontology.connectors.sqlite import SQLiteDatabase, SQLiteStatementCompletedLate
 from auto_ontology.connectors.trino import TrinoDatabase
 
 # A query that never finishes on its own: SQLite and DuckDB both evaluate the
@@ -108,6 +108,66 @@ def test_sqlite_handler_does_not_outlive_the_statement(
 
 def test_sqlite_fast_query_is_unaffected(sqlite_db: SQLiteDatabase) -> None:
     assert sqlite_db.execute("SELECT 1 AS v", timeout_s=5)["v"].iloc[0] == 1
+
+
+def test_sqlite_lock_wait_respects_deadline_and_restores_timeout(
+    sqlite_db: SQLiteDatabase, tmp_path: Path
+) -> None:
+    sqlite_db.execute("PRAGMA busy_timeout = 2000")
+    with closing(sqlite3.connect(tmp_path / "t.sqlite")) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+        started = time.monotonic()
+        with pytest.raises(StatementTimeout):
+            sqlite_db.execute(
+                "SELECT * FROM sqlite_master /* PRAGMA busy_timeout */", timeout_s=0.1
+            )
+        assert time.monotonic() - started < 1
+
+    assert sqlite_db.execute("PRAGMA busy_timeout").iloc[0, 0] == 2000
+    assert sqlite_db.execute("SELECT count(*) FROM sqlite_master").iloc[0, 0] == 0
+
+
+def test_sqlite_timed_busy_timeout_pragma_uses_the_connection_setting(
+    sqlite_db: SQLiteDatabase,
+) -> None:
+    sqlite_db.execute("PRAGMA busy_timeout = 5000")
+    result = sqlite_db.execute("; PRAGMA busy_timeout; -- read", timeout_s=1)
+    assert result.iloc[0, 0] == 5000
+
+    sqlite_db.execute("; /* configure */ PRAGMA main.busy_timeout(1000)", timeout_s=1)
+    assert sqlite_db.execute("PRAGMA busy_timeout").iloc[0, 0] == 1000
+
+
+def test_sqlite_preserves_shorter_lock_timeout(
+    sqlite_db: SQLiteDatabase, tmp_path: Path
+) -> None:
+    sqlite_db.execute("PRAGMA busy_timeout = 0")
+    with closing(sqlite3.connect(tmp_path / "t.sqlite")) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            sqlite_db.execute("SELECT * FROM sqlite_master", timeout_s=1)
+    assert sqlite_db.execute("PRAGMA busy_timeout").iloc[0, 0] == 0
+
+
+def test_sqlite_rejects_late_result_between_progress_checks(
+    sqlite_db: SQLiteDatabase,
+) -> None:
+    sqlite_db._conn.create_function("pause", 1, time.sleep)
+    with pytest.raises(StatementTimeout):
+        sqlite_db.execute("SELECT pause(0.05)", timeout_s=0.01)
+
+
+def test_sqlite_distinguishes_a_completed_write_from_cancellation(
+    sqlite_db: SQLiteDatabase,
+) -> None:
+    sqlite_db.execute("CREATE TABLE events (value INTEGER)")
+    sqlite_db._conn.create_function("pause", 1, time.sleep)
+    with pytest.raises(SQLiteStatementCompletedLate, match="completed") as exc:
+        sqlite_db.execute(
+            "INSERT INTO events VALUES (pause(0.05)) RETURNING rowid", timeout_s=0.01
+        )
+    assert exc.value.result.iloc[0, 0] == 1
+    assert sqlite_db.execute("SELECT count(*) FROM events").iloc[0, 0] == 1
 
 
 @pytest.fixture

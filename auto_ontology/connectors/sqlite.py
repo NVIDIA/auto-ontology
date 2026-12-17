@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 import threading
 import time
@@ -15,6 +16,8 @@ from typing import Optional
 from urllib.parse import unquote, urlparse
 
 import pandas as pd
+import sqlglot
+from sqlglot import exp
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
@@ -58,6 +61,38 @@ def _sqlite_path_from_connection_string(connection_string: str) -> Path:
             raise ValueError(f"Invalid SQLite connection string: {connection_string!r}")
         return Path(path)
     return Path(connection_string)
+
+
+def _is_busy_timeout_pragma(sql: str) -> bool:
+    """Do not mask a caller's read or overwrite their change to busy_timeout."""
+    if "busy_timeout" not in sql.lower():
+        return False
+    try:
+        statements = [
+            stmt
+            for stmt in sqlglot.parse(sql, dialect="sqlite")
+            if stmt is not None and not isinstance(stmt, exp.Semicolon)
+        ]
+    except sqlglot.errors.SqlglotError:
+        return False  # Leave SQL errors to SQLite.
+    if len(statements) != 1 or not isinstance(statements[0], exp.Pragma):
+        return False
+    target = statements[0].this
+    if isinstance(target, exp.EQ):
+        target = target.left
+    return target.name.lower() == "busy_timeout"
+
+
+class SQLiteStatementCompletedLate(StatementTimeout):
+    """SQLite finished the statement before the client detected the timeout."""
+
+    def __init__(self, timeout_s: float, result: pd.DataFrame) -> None:
+        super().__init__(
+            timeout_s,
+            f"SQLite statement completed after the {timeout_s:g}s deadline. "
+            "Its effects may persist. Check before retrying.",
+        )
+        self.result = result
 
 
 class SQLiteDatabase(SQLDatabase):
@@ -126,28 +161,44 @@ class SQLiteDatabase(SQLDatabase):
         *,
         timeout_s: float | None = None,
     ) -> pd.DataFrame:
-        """Run *sql*; with *timeout_s*, abort it and raise :class:`StatementTimeout`.
+        """Run *sql* with an optional deadline.
 
-        SQLite has no statement timeout, so a progress handler checks the clock
-        every few thousand VM instructions and aborts once the deadline passes.
-        Connections are per thread, so the handler only ever sees this call.
+        The progress handler checks the clock during VM execution. SQLite does
+        not call it while waiting for a lock, so also cap the busy timeout on
+        this thread's connection for the duration of the statement. A timeout
+        detected after execution raises :class:`SQLiteStatementCompletedLate`
+        with the completed result. It does not roll back changes.
         """
         if timeout_s is None:
             return self._execute(sql, parameters)
 
         conn = self._conn
         deadline = time.monotonic() + timeout_s
-        conn.set_progress_handler(
-            lambda: int(time.monotonic() > deadline), _PROGRESS_INTERVAL
-        )
+        busy_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        remaining_ms = max(0, math.ceil((deadline - time.monotonic()) * 1000))
+        cap_busy = remaining_ms < busy_ms and not _is_busy_timeout_pragma(sql)
         try:
-            return self._execute(sql, parameters)
+            if cap_busy:
+                conn.execute(f"PRAGMA busy_timeout = {remaining_ms}")
+            conn.set_progress_handler(
+                lambda: int(time.monotonic() >= deadline), _PROGRESS_INTERVAL
+            )
+            result = self._execute(sql, parameters)
+            # A short query can finish after a lock wait without a progress callback.
+            if time.monotonic() >= deadline:
+                raise SQLiteStatementCompletedLate(timeout_s, result)
+            return result
         except sqlite3.OperationalError as exc:
-            if time.monotonic() > deadline and "interrupted" in str(exc):
+            if (
+                exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_INTERRUPT)
+                and time.monotonic() >= deadline
+            ):
                 raise StatementTimeout(timeout_s) from exc
             raise
         finally:
             conn.set_progress_handler(None, 0)
+            if cap_busy:
+                conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
 
     def _execute(self, sql: str, parameters: Optional[list]) -> pd.DataFrame:
         cur = self._conn.execute(sql, parameters or [])
