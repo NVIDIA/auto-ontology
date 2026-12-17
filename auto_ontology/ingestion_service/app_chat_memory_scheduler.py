@@ -19,7 +19,9 @@ origin ``app`` level with them:
   chat, is deleted, turns, graph and vectors. This runs with the flag off too:
   turning collection off must not keep the memory of a chat its user deleted.
   Gone is asked of the chats themselves, never inferred from a short list of
-  answers, and an app with no chats at all forgets nothing.
+  answers. An app with no chats is not taken for a wrong or restored
+  database: it cannot be told from one whose last chat was deleted, whose
+  memory must go.
 
 The graph is built by :class:`ConversationGraphScheduler` from the rows this
 leaves ``ingested``, as an upload's is. Nothing is kept here between passes:
@@ -39,7 +41,6 @@ from typing import Any
 from auto_ontology.conversations.sources.app import (
     APP_PREFIX,
     AppChatSource,
-    any_app_chat,
     chat_owners,
     list_answered_chats,
 )
@@ -135,15 +136,6 @@ def sync_app_chat_memory(
         for key, row in rows.items()
         if key not in present or row.get("uploaded_by") not in (None, present[key])
     }
-    if unlisted and not present and not any_app_chat():
-        # No chat at all is far likelier a read of the wrong or a restored
-        # database than every user deleting every chat; wiping all app memory
-        # on it could not be undone.
-        logger.warning(
-            "app-chat-memory: the app has no chats; not forgetting %d chat(s)",
-            len(unlisted),
-        )
-        unlisted = {}
     # A chat missing from the list may only have no answer naming a database:
     # forgotten is only one gone from the app, or now another user's.
     owners = chat_owners(row["conversation_id"] for row in unlisted.values())

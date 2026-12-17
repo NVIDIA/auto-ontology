@@ -7845,7 +7845,7 @@
     },
     "/api/conversation-uploads": {
       "get": {
-        "description": "List uploaded conversations, newest first, with their status.",
+        "description": "List uploaded conversations, newest first, with their status.\n\nApp chats' memory is listed only to the user who had each chat.",
         "operationId": "list_conversation_uploads_api_conversation_uploads_get",
         "responses": {
           "200": {
@@ -7933,7 +7933,7 @@
     },
     "/api/conversation-uploads/{upload_id}": {
       "delete": {
-        "description": "Delete an uploaded conversation with its turns, graph and vectors.\n\nWhen it was the last thing in a scope created for it, the scope's database\nis deleted too, and ``scope_removed`` says so. A failed delete keeps the\nupload, so deleting it again retries.",
+        "description": "Delete an uploaded conversation with its turns, graph and vectors.\n\nWhen it was the last thing in a scope created for it, the scope's database\nis deleted too, and ``scope_removed`` says so. A failed delete keeps the\nupload, so deleting it again retries. Another user's app chat memory is\nnot found: it goes when its chat is deleted.",
         "operationId": "delete_conversation_upload_api_conversation_uploads__upload_id__delete",
         "parameters": [
           {
@@ -7983,7 +7983,7 @@
         ]
       },
       "get": {
-        "description": "Read one uploaded conversation and its status.",
+        "description": "Read one uploaded conversation and its status.\n\nAnother user's app chat memory is not found.",
         "operationId": "get_conversation_upload_api_conversation_uploads__upload_id__get",
         "parameters": [
           {
@@ -8029,7 +8029,7 @@
     },
     "/api/conversation-uploads/{upload_id}/rebuild": {
       "post": {
-        "description": "Build an uploaded conversation's graph again, in the background.\n\nFor a build that failed, or a graph to refresh. Returns the upload back in\nstatus ``ingested``, waiting for its build; one already waiting is\nreturned as it is. A graph already built keeps answering until the new\none replaces it. An upload whose ingest failed has no turns to build from\nand must be uploaded again.",
+        "description": "Build an uploaded conversation's graph again, in the background.\n\nFor a build that failed, or a graph to refresh. Returns the upload back in\nstatus ``ingested``, waiting for its build; one already waiting is\nreturned as it is. A graph already built keeps answering until the new\none replaces it. An upload whose ingest failed has no turns to build from\nand must be uploaded again. Another user's app chat memory is not found.",
         "operationId": "rebuild_conversation_graph_api_conversation_uploads__upload_id__rebuild_post",
         "parameters": [
           {

@@ -939,6 +939,28 @@ def test_a_request_meeting_a_long_delete_is_told_it_is_busy(
     assert dal.get_upload(upload["id"])["uploaded_at"] == held["uploaded_at"]
 
 
+def test_a_reserve_meeting_a_delete_not_yet_committed_is_told_it_is_busy(
+    scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its inserts would wait on the rows being deleted, not only its lock."""
+    monkeypatch.setattr(dal, "_LOCK_WAIT_MS", 200)
+    upload = _ingested(scope)
+    held = dal.hold_for_delete(upload["id"])
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        with dal.holding_delete(held) as still_held:
+            assert still_held
+            assert dal.delete_upload(held).scope_removed
+            replacing = other.submit(
+                _started, scope, file_name="new.json", replace=True
+            )
+            with pytest.raises(dal.UploadConflictError) as caught:
+                replacing.result(timeout=10)
+            assert caught.value.in_progress
+
+    assert _database_id(scope) is None
+
+
 def test_a_delete_whose_hold_was_taken_over_holds_nothing(scope: str) -> None:
     upload = _ingested(scope)
     held = _backdate(

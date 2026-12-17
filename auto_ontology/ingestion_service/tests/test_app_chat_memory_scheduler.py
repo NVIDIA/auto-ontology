@@ -70,8 +70,7 @@ class _World:
     ) -> None:
         self.replaced_rows = replaced_rows
         #: Chats in the app beyond the listed ones: without answers naming a
-        #: database, so not listed. By default another user's, so the app is
-        #: never empty.
+        #: database, so not listed.
         self.unlisted_chats = (
             {"app:elsewhere": "user-elsewhere"}
             if unlisted_chats is None
@@ -95,9 +94,6 @@ class _World:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(mod, "list_answered_chats", self.list_chats)
         monkeypatch.setattr(mod, "chat_owners", self.chat_owners)
-        monkeypatch.setattr(
-            mod, "any_app_chat", lambda: bool(self.chats or self.unlisted_chats)
-        )
         monkeypatch.setattr(mod.uploads_dal, "list_uploads", lambda: self.rows)
         monkeypatch.setattr(mod.uploads_dal, "find_database_name", self.find)
         monkeypatch.setattr(
@@ -324,15 +320,15 @@ def test_a_row_replaced_since_it_was_read_is_not_forgotten(
     assert world.forgotten == []
 
 
-def test_with_no_chat_in_the_app_nothing_is_forgotten(
+def test_the_last_chat_in_the_app_deleted_is_forgotten(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An empty read -- a restored or wrong database -- must not wipe memory."""
+    """An app with no chats left still forgets: its last chat was deleted."""
     world = _World([], [_row("c1", at=_QUIET)], unlisted_chats={})
     world.install(monkeypatch)
 
-    assert _sync() == mod.SyncResult()
-    assert world.forgotten == []
+    assert _sync() == mod.SyncResult(forgotten=1)
+    assert world.forgotten == ["row-c1"]
 
 
 def test_a_chat_still_in_the_app_but_not_listed_is_kept(

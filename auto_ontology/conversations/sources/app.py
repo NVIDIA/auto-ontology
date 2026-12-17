@@ -45,7 +45,6 @@ __all__ = [
     "APP_PREFIX",
     "AnsweredChat",
     "AppChatSource",
-    "any_app_chat",
     "chat_owners",
     "list_answered_chats",
     "turns_from_app_messages",
@@ -207,12 +206,6 @@ def chat_owners(conversation_ids: Iterable[str]) -> dict[str, str]:
         (list(uuids),),
     )
     return {uuids[row["id"]]: str(row["user_id"]) for row in rows}
-
-
-def any_app_chat() -> bool:
-    """Whether the app has any chat at all."""
-    rows = _read(f"SELECT EXISTS (SELECT 1 FROM {FRONTEND_SCHEMA}.conversations)", ())
-    return bool(rows and next(iter(rows[0].values())))
 
 
 class AppChatSource(ConversationSource):

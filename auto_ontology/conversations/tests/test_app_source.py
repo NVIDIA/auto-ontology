@@ -286,15 +286,6 @@ def test_chat_owners_of_no_app_chat_reads_nothing(
     assert app.chat_owners(["launch_plan"]) == {}
 
 
-@pytest.mark.parametrize("found", [True, False])
-def test_any_app_chat_asks_whether_a_chat_exists(
-    monkeypatch: pytest.MonkeyPatch, found: bool
-) -> None:
-    monkeypatch.setattr(app, "_read", lambda *_a: [{"exists": found}])
-
-    assert app.any_app_chat() is found
-
-
 def test_an_answer_under_another_spelling_of_the_database_is_its_turn() -> None:
     turns = turns_from_app_messages(
         [_user("how many orders?"), _answer("42", "Sales")], database_name="sales"

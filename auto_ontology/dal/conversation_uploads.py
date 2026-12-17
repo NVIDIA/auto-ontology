@@ -307,7 +307,24 @@ def _reserve(
     replace: bool,
 ) -> StartedUpload | None:
     """One try at :func:`start_upload`; ``None`` when a delete removed the row."""
+    # Not bounded: a reset of the scope is waited out, however long it takes.
     wait_for_reset(database_name)
+    try:
+        with _bounded_lock_waits():
+            return _take_row(database_name, conversation_id, values, replace=replace)
+    except _LockWaitExceeded:
+        raise UploadConflictError(
+            database_name, conversation_id, in_progress=True
+        ) from None
+
+
+def _take_row(
+    database_name: str,
+    conversation_id: str,
+    values: Mapping[str, Any],
+    *,
+    replace: bool,
+) -> StartedUpload | None:
     store().query_write(
         insert(s.catalog_database)
         .values(name=database_name)
@@ -330,12 +347,7 @@ def _reserve(
         upload_id = str(inserted[0]["id"])
         replacing = _has_turns(database_id, conversation_id)
     else:
-        try:
-            existing = _lock_upload(database_id, conversation_id)
-        except _LockWaitExceeded:
-            raise UploadConflictError(
-                database_name, conversation_id, in_progress=True
-            ) from None
+        existing = _lock_upload(database_id, conversation_id)
         if existing is None:
             return None
         upload_id = str(existing["id"])
@@ -471,18 +483,21 @@ class _LockWaitExceeded(Exception):
     """Another transaction kept the row locked longer than :data:`LOCK_WAIT`."""
 
 
-def _wait_for_lock(query: Any) -> list[dict[str, Any]]:
-    """Run the locking *query*, waiting at most :data:`LOCK_WAIT` for the row.
+@contextmanager
+def _bounded_lock_waits() -> Iterator[None]:
+    """Wait at most :data:`LOCK_WAIT` on any lock for the rest of the transaction.
 
-    A delete holds its row while it clears vectors in another store; a request
-    meeting it is told the transcript is busy rather than held for that long.
-    The limit is the transaction's, which ends at the first statement it stops.
+    A delete holds its row while it clears vectors in another store, then
+    deletes it before committing; a request meeting it -- at the row's lock,
+    or at an insert of the key being deleted -- is told the transcript is
+    busy rather than held for that long. A wait cut short ends the
+    transaction, so nothing after it in the block runs.
     """
     store().query_write(
         select(func.set_config("lock_timeout", f"{_LOCK_WAIT_MS}ms", True))
     )
     try:
-        return store().query_read(query)
+        yield
     except OperationalError as exc:
         if getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE:
             raise _LockWaitExceeded from exc
@@ -490,7 +505,7 @@ def _wait_for_lock(query: Any) -> list[dict[str, Any]]:
 
 
 def _lock_upload(database_id: str, conversation_id: str) -> dict[str, Any] | None:
-    rows = _wait_for_lock(
+    rows = store().query_read(
         select(*_ATTEMPT)
         .where(
             s.conversation_upload.c.database_id == database_id,
@@ -823,11 +838,12 @@ def hold_for_delete(
 def _hold_for_delete(
     upload_id: str, attempt: Mapping[str, Any] | None
 ) -> dict[str, Any] | None:
-    rows = _wait_for_lock(
-        _select_uploads()
-        .where(s.conversation_upload.c.id == upload_id)
-        .with_for_update(of=s.conversation_upload)
-    )
+    with _bounded_lock_waits():
+        rows = store().query_read(
+            _select_uploads()
+            .where(s.conversation_upload.c.id == upload_id)
+            .with_for_update(of=s.conversation_upload)
+        )
     if not rows:
         return None
     if attempt is not None and (

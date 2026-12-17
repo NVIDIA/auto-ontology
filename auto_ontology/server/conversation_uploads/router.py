@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 
 from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.dal.owners import EditSubject
+from auto_ontology.dal.schema import ConversationOrigin
 from auto_ontology.server.conversation_uploads import service
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.server.models import ConversationUploadConflict
@@ -49,6 +50,27 @@ _CONFLICT_CODES: dict[type[Exception], str] = {
 #: The schedulers' bookkeeping, which the DAL rows carry and clients have no
 #: use for.
 _INTERNAL = frozenset({"build_heartbeat_at", "build_claimed_at", "source_version"})
+
+
+def _visible(upload: Mapping[str, Any], request: Request) -> bool:
+    """Whether the caller may see and manage *upload*.
+
+    An uploaded file is any upload manager's. An app chat's memory is private
+    to the user who had the chat: managing uploads is not a say over someone
+    else's chats, and deleting the chat is what removes its memory.
+    """
+    if upload.get("origin") != ConversationOrigin.APP.value:
+        return True
+    user = resolve_internal_user(request, required=False)
+    return user is not None and upload.get("uploaded_by") == user
+
+
+def _found(upload_id: str, request: Request) -> Mapping[str, Any]:
+    """*upload_id*'s upload if the caller may see it; 404 otherwise, as if absent."""
+    upload = uploads_dal.get_upload(upload_id)
+    if upload is None or not _visible(upload, request):
+        raise HTTPException(status_code=404, detail="Upload not found")
+    return upload
 
 
 def _public(upload: Mapping[str, Any]) -> dict[str, Any]:
@@ -161,9 +183,12 @@ def upload_conversation(
 
 @router.get("/conversation-uploads", response_model=ConversationUploadListResponse)
 def list_conversation_uploads(request: Request) -> dict[str, Any]:
-    """List uploaded conversations, newest first, with their status."""
+    """List uploaded conversations, newest first, with their status.
+
+    App chats' memory is listed only to the user who had each chat.
+    """
     enforce_edit(request, _READ)
-    uploads = uploads_dal.list_uploads()
+    uploads = [u for u in uploads_dal.list_uploads() if _visible(u, request)]
     return {"data": [_public(upload) for upload in uploads], "count": len(uploads)}
 
 
@@ -173,12 +198,12 @@ def list_conversation_uploads(request: Request) -> dict[str, Any]:
     responses={404: {"description": "No such upload"}},
 )
 def get_conversation_upload(request: Request, upload_id: str) -> dict[str, Any]:
-    """Read one uploaded conversation and its status."""
+    """Read one uploaded conversation and its status.
+
+    Another user's app chat memory is not found.
+    """
     enforce_edit(request, _READ)
-    upload = uploads_dal.get_upload(upload_id)
-    if upload is None:
-        raise HTTPException(status_code=404, detail="Upload not found")
-    return {"data": _public(upload)}
+    return {"data": _public(_found(upload_id, request))}
 
 
 @router.post(
@@ -202,9 +227,10 @@ def rebuild_conversation_graph(request: Request, upload_id: str) -> dict[str, An
     status ``ingested``, waiting for its build; one already waiting is
     returned as it is. A graph already built keeps answering until the new
     one replaces it. An upload whose ingest failed has no turns to build from
-    and must be uploaded again.
+    and must be uploaded again. Another user's app chat memory is not found.
     """
     enforce_edit(request, _MANAGE)
+    _found(upload_id, request)
     try:
         upload = service.rebuild_conversation_graph(upload_id)
     except (service.UploadInProgressError, service.NotBuildableError) as exc:
@@ -230,9 +256,11 @@ def delete_conversation_upload(request: Request, upload_id: str) -> dict[str, An
 
     When it was the last thing in a scope created for it, the scope's database
     is deleted too, and ``scope_removed`` says so. A failed delete keeps the
-    upload, so deleting it again retries.
+    upload, so deleting it again retries. Another user's app chat memory is
+    not found: it goes when its chat is deleted.
     """
     enforce_edit(request, _MANAGE)
+    _found(upload_id, request)
     try:
         deleted = service.delete_conversation_upload(upload_id)
     except service.UploadInProgressError as exc:
