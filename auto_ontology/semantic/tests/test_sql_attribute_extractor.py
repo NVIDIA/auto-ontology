@@ -465,6 +465,11 @@ def test_prompt_tells_the_model_to_avoid_integer_division(
     # is a Postgres type error the rewrite guard cannot undo.
     assert "day offsets" in calls[0][0].content
     assert "must stay an integer" in calls[0][0].content
+    # Whole-unit quotients need an explicit spelling: a bare integer
+    # ratio is treated as fractional, so the model must write an
+    # integer CAST (with NULLIF, so a zero divisor cannot error) when
+    # truncation is the intent.
+    assert "CAST(a / NULLIF(b, 0) AS INTEGER)" in calls[0][0].content
 
 
 def test_rewrite_preserves_postgres_json_and_types(
@@ -980,9 +985,10 @@ def test_rewrite_only_enters_known_value_positions(
 def test_rewrite_preserves_quoted_column_identity(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    # "Price" is a DATE and price is NUMERIC: the quoted reference must
-    # not resolve through the numeric column, and the unquoted one is
-    # ambiguous, so neither division is rewritten.
+    # "Price" is a DATE and price is NUMERIC. On Postgres the quoted
+    # reference binds the DATE, so it is left as written; the unquoted
+    # reference folds to the stored price, so it is numeric and the
+    # ratio rewrites, exactly as Postgres binds it.
     columns = [
         *_INT_COLUMNS,
         {"name": "Price", "data_type": "date"},
@@ -992,10 +998,33 @@ def test_rewrite_preserves_quoted_column_identity(
         "SELECT price + h / ab AS x FROM sales.batting",
     ]
 
-    assert (
-        _run_expressions(monkeypatch, expressions, columns, dialect="postgres")
-        == expressions
-    )
+    assert _run_expressions(monkeypatch, expressions, columns, dialect="postgres") == [
+        expressions[0],
+        "SELECT price + 1.0 * h / ab AS x FROM sales.batting",
+    ]
+
+
+def test_unquoted_postgres_column_never_binds_a_quoted_catalog_name(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # The catalog has only "Price" NUMERIC, so unquoted price binds a
+    # joined table's column on Postgres, never the Term's "Price":
+    # typing it numeric could promote a date + integer to the invalid
+    # date + numeric. SQLite folds quoted names too, so there the
+    # same reference does resolve and rewrites.
+    columns = [
+        {"name": "h", "data_type": "INTEGER"},
+        {"name": "ab", "data_type": "INTEGER"},
+        {"name": "Price", "data_type": "numeric"},
+    ]
+    expression = "SELECT price + h / ab AS x FROM sales.batting"
+
+    assert _run_expressions(monkeypatch, [expression], columns, dialect="postgres") == [
+        expression
+    ]
+    assert _run_expressions(monkeypatch, [expression], columns, dialect="sqlite") == [
+        "SELECT price + 1.0 * h / ab AS x FROM sales.batting"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1263,8 +1292,6 @@ def test_qualifier_identity_follows_dialect_case_rules(
         "SELECT (w / 10) * (5 * 2) AS x FROM sales.batting",
         "SELECT (w / 10) * -10 AS x FROM sales.batting",
         "SELECT (h / ab) * w AS x FROM sales.batting",
-        "SELECT SUM(MAX(h / ab - w / ab)) OVER () AS x, id FROM batting",
-        "SELECT MAX(h / ab - w / ab) AS x, SUM(id) AS id FROM batting HAVING id = 1",
     ],
     ids=[
         "bucketing",
@@ -1275,8 +1302,6 @@ def test_qualifier_identity_follows_dialect_case_rules(
         "bucketing-split-literal",
         "bucketing-negative-literal",
         "ratio-times-column",
-        "max-inside-window-sum",
-        "having-alias-shadow",
     ],
 )
 def test_intentional_truncation_idioms_are_left_as_written(
@@ -1292,14 +1317,24 @@ def test_intentional_truncation_idioms_are_left_as_written(
     [
         "SELECT MAX(h / ab) + ab AS ab FROM batting",
         "SELECT MAX(h / ab) AS x, SUM(id) OVER () AS y FROM batting",
+        "SELECT SUM(MAX(h / ab - w / ab)) OVER () AS x, id FROM batting",
+        "SELECT MAX(h / ab - w / ab) AS x, SUM(id) AS id FROM batting HAVING id = 1",
     ],
-    ids=["alias-shadowed-bare-column", "window-over-aggregate"],
+    ids=[
+        "alias-shadowed-bare-column",
+        "window-over-aggregate",
+        "max-inside-window-sum",
+        "having-alias-shadow",
+    ],
 )
-def test_sqlite_min_max_bare_reference_gaps(
-    monkeypatch: MonkeyPatch, expression: str
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres"])
+def test_min_max_bare_reference_gaps(
+    monkeypatch: MonkeyPatch, expression: str, dialect: str
 ) -> None:
+    # The bare-column row choice is SQLite's, but MIN/MAX arguments
+    # are never entered on either engine, so pin both.
     columns = [*_INT_COLUMNS, {"name": "id", "data_type": "INTEGER"}]
-    assert _run_expressions(monkeypatch, [expression], columns, dialect="sqlite") == [
+    assert _run_expressions(monkeypatch, [expression], columns, dialect=dialect) == [
         expression
     ]
 
@@ -1331,4 +1366,114 @@ def test_percentage_ratio_still_rewrites(monkeypatch: MonkeyPatch) -> None:
     ) == [
         "SELECT 100 * (1.0 * h / ab) AS x FROM sales.batting",
         "SELECT 1.0 * (MAX(h)) / ab AS x FROM sales.batting",
+    ]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT ABS(h / ab), w FROM sales.batting ORDER BY abs, w LIMIT 1",
+        "SELECT ROUND(h / ab, 2), COUNT(*) AS n FROM sales.batting GROUP BY round",
+    ],
+    ids=["implicit-abs-order-by", "implicit-round-group-by"],
+)
+def test_unaliased_projections_are_left_as_written(
+    monkeypatch: MonkeyPatch, expression: str
+) -> None:
+    # An unaliased output gets an engine-chosen name (abs, round,
+    # ?column?, or the expression text on SQLite) that ORDER BY and
+    # GROUP BY can reference, so promoting it can change which row a
+    # LIMIT keeps; modelling those names is not worth it.
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
+        expression
+    ]
+
+
+def test_unaliased_ratio_without_sort_or_group_still_rewrites(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # The prompt does not require an alias (the metric name is its
+    # own field), so an unaliased ratio with no clause that could
+    # reference its implicit output name is the #1111 shape itself
+    # and must still rewrite.
+    assert _run_expressions(
+        monkeypatch, ["SELECT h / ab FROM sales.batting"], dialect="postgres"
+    ) == ["SELECT 1.0 * h / ab FROM sales.batting"]
+
+
+def test_bare_ratio_expression_still_rewrites(monkeypatch: MonkeyPatch) -> None:
+    # A bare expression is not a SELECT projection, so it has no
+    # output name another clause could reference.
+    assert _run_expressions(monkeypatch, ["h / NULLIF(ab, 0)"], dialect="postgres") == [
+        "1.0 * h / NULLIF(ab, 0)"
+    ]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "sqlite"])
+def test_explicit_whole_unit_quotient_is_left_as_written(
+    monkeypatch: MonkeyPatch, dialect: str
+) -> None:
+    # A bare integer ratio is treated as fractional (that is #1111);
+    # whole-unit intent is spelled FLOOR or an integer CAST, and both
+    # spellings are kept exactly as written.
+    expressions = [
+        'SELECT FLOOR(h / NULLIF(ab, 0)) AS "Complete Packs" FROM sales.batting',
+        'SELECT CAST(h / ab AS INTEGER) AS "Complete Packs" FROM sales.batting',
+    ]
+
+    assert _run_expressions(monkeypatch, expressions, dialect=dialect) == expressions
+
+
+def test_nested_coalesce_classification_is_linear(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # any()+all() over COALESCE operands rechecked the nested first
+    # operand at every level: exponential in the nesting depth. Each
+    # operand is classified once now.
+    original = extractor._is_integer_expression
+    calls = 0
+
+    def counting(*args: Any, **kwargs: Any) -> bool:
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(extractor, "_is_integer_expression", counting)
+
+    counts = []
+    for depth in (25, 50):
+        inner = "ab"
+        for _ in range(depth):
+            inner = f"COALESCE({inner}, 1)"
+        expression = f"SELECT h / {inner} AS x FROM sales.batting"
+        calls = 0
+        assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
+            f"SELECT 1.0 * h / {inner} AS x FROM sales.batting"
+        ]
+        counts.append(calls)
+
+    # Linear in the depth, not exponential: doubling the depth must
+    # not much more than double the classification calls.
+    assert counts[1] < 2.5 * counts[0]
+
+    # A COALESCE of only NULLs is not an integer numerator.
+    nulls = "SELECT COALESCE(NULL, NULL) / ab AS x FROM sales.batting"
+    assert _run_expressions(monkeypatch, [nulls], dialect="postgres") == [nulls]
+
+
+def test_predicate_division_in_case_blocks_product_known_gap(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # Known coverage gap, not intentional truncation: the product
+    # guard scans every division, including one in a CASE condition
+    # it would never rewrite, so a literal divisor there matching the
+    # multiplier blocks the whole product. That only loses a rewrite
+    # (the SQL stays as written); fixing it needs the guard's scan to
+    # share the walker's scope, which is a follow-up.
+    expression = (
+        "SELECT (CASE WHEN w / 100 > l THEN h / ab ELSE 0 END) * 100 "
+        "AS x FROM sales.batting"
+    )
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
+        expression
     ]

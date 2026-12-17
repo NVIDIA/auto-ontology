@@ -97,7 +97,10 @@ _INTEGER_DIVISION_RULE = """\
     truncates integer / integer, so a bare ratio comes out as 0. Do NOT
     add 1.0 anywhere a result must stay an integer: day offsets added to
     a date, bucket sizes, counts, positions, or function arguments that
-    take an integer.
+    take an integer. A bare integer ratio is treated as fractional, so
+    when an integer / integer quotient must be a whole number
+    (complete packs, full
+    weeks), spell it CAST(a / NULLIF(b, 0) AS INTEGER).
 """
 
 _SYSTEM_EXAMPLES = """
@@ -376,22 +379,23 @@ def _column_resolver(
     (under the dialect's case rules) is the Term table or an alias bound
     to it, so a joined table's columns are never typed through this
     table's catalog: on Postgres a quoted ``"B"`` alias does not match an
-    unquoted ``b`` naming another table, while SQLite folds both. A
-    quoted column name matches the catalog exactly on Postgres and folds
-    on SQLite; an unquoted one folds, and is unknown when the folded
-    candidates disagree in type (``"Price" DATE`` beside ``price
-    NUMERIC``).
+    unquoted ``b`` naming another table, while SQLite folds both.
+    Column identity goes through the same key: catalog names are
+    stored names, so on Postgres an unquoted ``price`` binds the
+    stored ``price`` and never a quoted ``"Price"`` (it may bind a
+    joined table's column instead), a quoted name matches exactly,
+    and SQLite folds both. A key whose catalog rows disagree in type
+    is unknown.
     """
-    exact: dict[str, set[str]] = {}
-    folded: dict[str, set[str]] = {}
+    by_key: dict[str, set[str]] = {}
     for col in columns:
         name = col.get("name")
         data_type = col.get("data_type")
         if not name or not isinstance(data_type, str):
             continue
-        exact.setdefault(name, set()).add(data_type.strip().lower())
-        folded.setdefault(name.lower(), set()).add(data_type.strip().lower())
-    sqlite = bool(dialect) and dialect.lower() == "sqlite"
+        by_key.setdefault(_catalog_key(name, dialect), set()).add(
+            data_type.strip().lower()
+        )
 
     def resolve(node: exp.Column) -> str | None:
         table_id = node.args.get("table")
@@ -405,12 +409,7 @@ def _column_resolver(
             or _identifier_key(db_id, dialect) != _catalog_key(schema_name, dialect)
         ):
             return None
-        quoted = node.this.args.get("quoted")
-        types = (
-            exact.get(node.name)
-            if quoted and not sqlite
-            else folded.get(node.name.lower())
-        )
+        types = by_key.get(_identifier_key(node.this, dialect))
         if not types or len(types) != 1:
             return None
         return next(iter(types))
@@ -445,14 +444,16 @@ def _is_integer_expression(
     if isinstance(node, exp.Nullif):
         return _is_integer_expression(node.this, resolve, dialect)
     if isinstance(node, exp.Coalesce):
-        operands = [node.this, *node.expressions]
-        return any(
-            _is_integer_expression(o, resolve, dialect) for o in operands
-        ) and all(
-            isinstance(o.unnest(), exp.Null)
-            or _is_integer_expression(o, resolve, dialect)
-            for o in operands
-        )
+        # One pass: any()+all() rechecked a nested first operand at
+        # every level, exponential in the nesting depth.
+        saw_integer = False
+        for operand in [node.this, *node.expressions]:
+            if isinstance(operand.unnest(), exp.Null):
+                continue
+            if not _is_integer_expression(operand, resolve, dialect):
+                return False
+            saw_integer = True
+        return saw_integer
     if isinstance(node, exp.Case):
         results = [branch.args.get("true") for branch in node.args.get("ifs") or []]
         if node.args.get("default") is not None:
@@ -508,10 +509,14 @@ def _is_numeric_expression(
     if isinstance(node, (exp.Nullif, exp.Min, exp.Max, exp.Sum, exp.Avg)):
         return _is_numeric_expression(node.this, resolve, dialect)
     if isinstance(node, exp.Coalesce):
-        operands = [node.this, *node.expressions]
-        return any(
-            _is_numeric_expression(o, resolve, dialect) for o in operands
-        ) and all(_numeric_or_null(o, resolve, dialect) for o in operands)
+        saw_numeric = False
+        for operand in [node.this, *node.expressions]:
+            if isinstance(operand.unnest(), exp.Null):
+                continue
+            if not _is_numeric_expression(operand, resolve, dialect):
+                return False
+            saw_numeric = True
+        return saw_numeric
     if isinstance(node, exp.Case):
         results = [b.args.get("true") for b in node.args.get("ifs") or []]
         if node.args.get("default") is not None:
@@ -756,8 +761,13 @@ def _fractional_divisions_in_projection(
     whose GROUP BY or ORDER BY contains a division or an ordinal, since
     rewriting the projection could then change grouping, row selection
     or expression matching. A projection whose alias is referenced from
-    another clause is left alone for the same reason. WHERE, JOIN ON and
-    HAVING predicates are never entered.
+    another clause is left alone for the same reason. A projection
+    with no explicit alias is left alone only when GROUP BY, ORDER BY
+    or HAVING could reference its engine-chosen output name (``abs``,
+    ``round``, ``?column?``, the expression text on SQLite), since
+    modelling those names is not worth it; with no such clause an
+    unaliased ratio still rewrites, as #1111 needs. WHERE, JOIN ON
+    and HAVING predicates are never entered.
     """
     if type(query) is not exp.Select:
         if isinstance(query, exp.Query):
@@ -872,11 +882,15 @@ def _fractional_divisions_in_projection(
 
     resolve = _column_resolver(columns, qualifiers, schema_name, dialect)
     rewritten = False
+    implicit_names_reachable = any(
+        query.args.get(key) is not None for key in ("group", "order", "having")
+    )
     for projection in query.args.get("expressions") or []:
-        if isinstance(projection, exp.Alias):
-            alias = projection.args.get("alias")
-            if alias is not None and alias.name.lower() in outside_aliases:
-                continue
+        if implicit_names_reachable and not isinstance(projection, exp.Alias):
+            continue
+        alias = projection.args.get("alias")
+        if alias is not None and alias.name.lower() in outside_aliases:
+            continue
         rewritten |= _fractional_divisions(projection, resolve, dialect)
     return rewritten
 
