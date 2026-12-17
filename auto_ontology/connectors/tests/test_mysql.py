@@ -122,6 +122,78 @@ def test_execute_preserves_duplicate_column_values(
     assert result.values.tolist() == [[1, 100, "Ada", "first order"]]
 
 
+def test_get_columns_returns_boolean_is_nullable(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """get_columns must hand back booleans, not information_schema's text.
+
+    MySQL documents IS_NULLABLE as varchar(3) holding 'YES'/'NO'; both
+    strings are truthy, so selecting it bare marks every column nullable.
+    The fake cursor below simulates the server evaluating the SELECT: the
+    bare column comes back as text, the ``IS_NULLABLE = 'YES'`` comparison
+    as booleans — the same conversion Snowflake, Databricks, BigQuery and
+    DuckDB already use.
+    """
+    nullable_description = [
+        ("table_schema",),
+        ("table_name",),
+        ("column_name",),
+        ("data_type",),
+        ("is_nullable",),
+        ("ordinal_position",),
+    ]
+    string_rows = [
+        ("beaver", "t", "id", "int", "NO", 1),
+        ("beaver", "t", "name", "varchar", "YES", 2),
+    ]
+    boolean_rows = [
+        ("beaver", "t", "id", "int", False, 1),
+        ("beaver", "t", "name", "varchar", True, 2),
+    ]
+
+    class NullableCursor:
+        description = nullable_description
+
+        def __init__(self) -> None:
+            self.executed: str | None = None
+
+        def execute(self, statement: str, parameters: Any = None) -> None:
+            self.executed = statement
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            if self.executed and "IS_NULLABLE = 'YES'" in self.executed:
+                return boolean_rows
+            return string_rows
+
+        def close(self) -> None:
+            pass
+
+    class NullableConnection:
+        def __init__(self) -> None:
+            self.cursor_instance = NullableCursor()
+
+        def cursor(self, *, dictionary: bool = False) -> NullableCursor:
+            assert not dictionary
+            return self.cursor_instance
+
+        def ping(self, *, reconnect: bool = False) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mysql.mysql.connector.connect",
+        lambda **_kwargs: NullableConnection(),
+    )
+
+    database = MySQLDatabase(_connection_string())
+    columns = database.get_columns()
+
+    assert columns["is_nullable"].tolist() == [False, True]
+    assert columns["is_nullable"].dtype == bool
+
+
 def _live_connection() -> dict[str, Any]:
     # Opt in explicitly so pytest never dials a real server just because MYSQL_*
     # happens to be exported in the shell.
