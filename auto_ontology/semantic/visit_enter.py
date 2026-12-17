@@ -37,6 +37,7 @@ from auto_ontology.dal.datasources import (
 )
 from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.dal.session import write_transaction
+from auto_ontology.dal.sql_attributes import find_attr_by_expression
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_TABLE
 from auto_ontology.semantic.date_format import infer_date_format, is_date_type
@@ -1621,6 +1622,22 @@ def _extract_sql_attributes_for_table(
     created_names: list[str] = []
 
     for proposal in proposals:
+        as_proposed = getattr(proposal, "_as_proposed", None)
+        if as_proposed:
+            legacy = find_attr_by_expression(
+                term_id=term_id, expression=as_proposed, exclude_id=None
+            )
+            if legacy is not None:
+                # The stored attribute already carries this formula in
+                # its truncating form. Skip rather than duplicate it
+                # under a new name or update it implicitly.
+                logger.info(
+                    "SqlAttribute %r already stored as %r; skipping rewritten"
+                    " duplicate",
+                    proposal.name,
+                    legacy["name"],
+                )
+                continue
         try:
             row = create_sql_attribute(
                 name=proposal.name,

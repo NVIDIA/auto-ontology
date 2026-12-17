@@ -323,3 +323,50 @@ def test_the_terms_own_description_reaches_the_prompt(
     assert seen == [
         {"name": "Order", "description": "A customer order", "dialect": None}
     ]
+
+
+def test_legacy_integer_formula_is_not_duplicated_on_recompile(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # A stored legacy h / ab must block the rewritten proposal under a new
+    # name, exactly as it blocked the identical formula before the rewrite;
+    # the legacy row itself is not updated implicitly.
+    from auto_ontology.semantic.models import SqlAttributeProposal
+
+    proposal = SqlAttributeProposal(
+        question="q",
+        name="New Average",
+        description="d",
+        expression="SELECT 1.0 * h / ab AS x FROM sales.batting",
+    )
+    proposal._as_proposed = "SELECT h / ab AS x FROM sales.batting"
+    created: list[Any] = []
+    monkeypatch.setattr(
+        visit_enter, "extract_sql_attributes", lambda *_a, **_k: [proposal]
+    )
+    monkeypatch.setattr(
+        visit_enter,
+        "find_attr_by_expression",
+        lambda **kw: (
+            {"id": "a1", "name": "Legacy Average"}
+            if "1.0" not in kw["expression"]
+            else None
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        visit_enter,
+        "create_sql_attribute",
+        lambda **kw: created.append(kw) or {"name": kw["name"]},
+    )
+
+    names = visit_enter._extract_sql_attributes_for_table(
+        TABLE,
+        [{"name": "h"}, {"name": "ab"}],
+        "sales",
+        {"id": "t1", "name": "Order", "description": ""},
+        "mydb",
+    )
+
+    assert names == []
+    assert created == []

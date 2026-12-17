@@ -313,36 +313,69 @@ _INTEGER_TYPE = re.compile(
 )
 
 
+# SQLite NUMERIC affinity: NUMERIC/DECIMAL/NUMBER with any precision or
+# scale stores whole values as integers, so h / ab still truncates there
+# (Lahman-style count columns). On Postgres the same spellings are true
+# decimals and divide fractionally, scale 0 included.
+_SQLITE_NUMERIC_AFFINITY = re.compile(
+    r"^(?:numeric|decimal|number)(?:\s*\(\s*\d+\s*(?:,\s*\d+\s*)?\))?$",
+    re.IGNORECASE,
+)
+_NUMERIC_FAMILY = re.compile(r"^(?:numeric|decimal|number)\b", re.IGNORECASE)
+
+
 def _is_integer_type(data_type: Any, dialect: str | None = None) -> bool:
     if not isinstance(data_type, str):
         return False
-    if _INTEGER_TYPE.match(data_type.strip()):
-        return True
-    # SQLite NUMERIC affinity stores whole values as integers, so a plain
-    # NUMERIC count column (Lahman-style) still truncates integer division.
-    # On Postgres NUMERIC is a true decimal and divides fractionally.
-    return (
-        bool(dialect)
-        and dialect.lower() == "sqlite"
-        and bool(
-            re.match(r"^(?:numeric|decimal|number)$", data_type.strip(), re.IGNORECASE)
+    stripped = data_type.strip()
+    if dialect and dialect.lower() == "sqlite":
+        return bool(
+            _INTEGER_TYPE.match(stripped) or _SQLITE_NUMERIC_AFFINITY.match(stripped)
         )
-    )
+    if dialect and dialect.lower() == "postgres" and _NUMERIC_FAMILY.match(stripped):
+        return False
+    return bool(_INTEGER_TYPE.match(stripped))
+
+
+def _identifier_key(identifier: exp.Identifier, dialect: str | None) -> str:
+    """An identifier's identity under *dialect*'s case rules.
+
+    Postgres folds unquoted names and keeps quoted names exact; SQLite
+    folds both. Catalog names are stored names, so they key as quoted.
+    """
+    if dialect:
+        try:
+            return (
+                sqlglot.dialects.Dialect.get_or_raise(dialect)
+                .normalize_identifier(identifier.copy())
+                .name
+            )
+        except Exception:  # noqa: BLE001 - unknown dialect: exact identity
+            pass
+    return identifier.name if identifier.args.get("quoted") else identifier.name.lower()
+
+
+def _catalog_key(name: str, dialect: str | None) -> str:
+    return _identifier_key(exp.to_identifier(name, quoted=True), dialect)
 
 
 def _column_resolver(
     columns: list[dict[str, Any]],
-    allowed_qualifiers: set[str],
+    qualifier_keys: set[str],
     schema_name: str | None = None,
+    dialect: str | None = None,
 ) -> Any:
     """Resolve a column reference to its catalog data type, or None.
 
-    A quoted reference matches the catalog name exactly; an unquoted one
-    folds case, and is unknown when the folded candidates disagree in
-    type (``"Price" DATE`` beside ``price NUMERIC``). A qualified
-    reference is only known when its qualifier is the Term table or an
-    alias bound to it, so a joined table's columns are never typed
-    through this table's catalog.
+    A qualified reference is only known when its qualifier's identity
+    (under the dialect's case rules) is the Term table or an alias bound
+    to it, so a joined table's columns are never typed through this
+    table's catalog: on Postgres a quoted ``"B"`` alias does not match an
+    unquoted ``b`` naming another table, while SQLite folds both. A
+    quoted column name matches the catalog exactly on Postgres and folds
+    on SQLite; an unquoted one folds, and is unknown when the folded
+    candidates disagree in type (``"Price" DATE`` beside ``price
+    NUMERIC``).
     """
     exact: dict[str, set[str]] = {}
     folded: dict[str, set[str]] = {}
@@ -353,26 +386,26 @@ def _column_resolver(
             continue
         exact.setdefault(name, set()).add(data_type.strip().lower())
         folded.setdefault(name.lower(), set()).add(data_type.strip().lower())
+    sqlite = bool(dialect) and dialect.lower() == "sqlite"
 
     def resolve(node: exp.Column) -> str | None:
         table_id = node.args.get("table")
-        if table_id is not None:
-            if table_id.args.get("quoted"):
-                if node.table not in allowed_qualifiers:
-                    return None
-            elif node.table.lower() not in {q.lower() for q in allowed_qualifiers}:
-                return None
+        if table_id is not None and _identifier_key(table_id, dialect) not in (
+            qualifier_keys
+        ):
+            return None
         db_id = node.args.get("db")
-        if db_id is not None:
-            if not schema_name:
-                return None
-            if db_id.args.get("quoted"):
-                if node.db != schema_name:
-                    return None
-            elif node.db.lower() != schema_name.lower():
-                return None
+        if db_id is not None and (
+            not schema_name
+            or _identifier_key(db_id, dialect) != _catalog_key(schema_name, dialect)
+        ):
+            return None
         quoted = node.this.args.get("quoted")
-        types = exact.get(node.name) if quoted else folded.get(node.name.lower())
+        types = (
+            exact.get(node.name)
+            if quoted and not sqlite
+            else folded.get(node.name.lower())
+        )
         if not types or len(types) != 1:
             return None
         return next(iter(types))
@@ -398,7 +431,9 @@ def _is_integer_expression(
         return node.this is not None and _is_integer_expression(
             node.this, resolve, dialect
         )
-    if isinstance(node, (exp.Add, exp.Sub, exp.Mul, exp.Mod)):
+    # A truncating integer / integer is itself an integer, so a divisor
+    # built from one still makes the outer division integer / integer.
+    if isinstance(node, (exp.Add, exp.Sub, exp.Mul, exp.Mod, exp.Div)):
         return _is_integer_expression(
             node.this, resolve, dialect
         ) and _is_integer_expression(node.expression, resolve, dialect)
@@ -540,30 +575,50 @@ _VALUE_THIS = (
 
 
 def _fractional_divisions(
-    node: exp.Expression, resolve: Any, dialect: str | None = None
+    node: exp.Expression,
+    resolve: Any,
+    dialect: str | None = None,
+    skip_min_max: bool = False,
 ) -> bool:
     """Rewrite integer / integer in a known value position, in place.
 
-    Only positions known to accept any numeric result are entered.
-    Arithmetic sides are entered only when the other side is provably
-    numeric, so a date offset keeps its truncating semantics. Children
-    first, so a nested division's numerator is already fractional when
-    the outer division is considered.
+    Only positions known to accept any numeric result are entered, and
+    only slots whose value flows to the output without branching on it:
+    a divisor is never entered, because rewriting a nested ratio there
+    could zero it and turn a result into an error or NULL, and ordinary
+    SQLite MIN/MAX arguments are skipped when a bare column can depend
+    on the chosen row (*skip_min_max*). Arithmetic sides are entered
+    only when the other side is provably numeric, so a date offset
+    keeps its truncating semantics. Children first, so a nested
+    division's numerator is already fractional when the outer division
+    is considered.
     """
     if type(node) in _VALUE_THIS:
+        if skip_min_max and type(node) in (exp.Min, exp.Max):
+            return False
         return node.this is not None and _fractional_divisions(
-            node.this, resolve, dialect
+            node.this,
+            resolve,
+            dialect,
+            # A window aggregate picks no row, so its argument rewrites.
+            skip_min_max and type(node) is not exp.Window,
         )
     if type(node) is exp.Cast:
         if node.to and _is_fractional_type(node.to.sql()):
-            return _fractional_divisions(node.this, resolve, dialect)
+            return _fractional_divisions(node.this, resolve, dialect, skip_min_max)
         return False
     if type(node) in (exp.Add, exp.Sub, exp.Mul, exp.Div):
         rewritten = False
         if _numeric_or_null(node.expression, resolve, dialect):
-            rewritten |= _fractional_divisions(node.this, resolve, dialect)
-        if _numeric_or_null(node.this, resolve, dialect):
-            rewritten |= _fractional_divisions(node.expression, resolve, dialect)
+            rewritten |= _fractional_divisions(
+                node.this, resolve, dialect, skip_min_max
+            )
+        # Never enter a divisor: its value decides NULL/error, not just
+        # the output value.
+        if type(node) is not exp.Div and _numeric_or_null(node.this, resolve, dialect):
+            rewritten |= _fractional_divisions(
+                node.expression, resolve, dialect, skip_min_max
+            )
         if (
             type(node) is exp.Div
             and _is_integer_expression(node.this, resolve, dialect)
@@ -588,7 +643,7 @@ def _fractional_divisions(
             return False
         rewritten = False
         for operand in operands:
-            rewritten |= _fractional_divisions(operand, resolve, dialect)
+            rewritten |= _fractional_divisions(operand, resolve, dialect, skip_min_max)
         return rewritten
     if type(node) is exp.Case:
         # The operand and WHEN conditions are predicates; only the branch
@@ -602,7 +657,7 @@ def _fractional_divisions(
             return False
         rewritten = False
         for result in results:
-            rewritten |= _fractional_divisions(result, resolve, dialect)
+            rewritten |= _fractional_divisions(result, resolve, dialect, skip_min_max)
         return rewritten
     if type(node) is exp.If:
         results = [node.args.get(key) for key in ("true", "false")]
@@ -613,9 +668,44 @@ def _fractional_divisions(
             return False
         rewritten = False
         for result in results:
-            rewritten |= _fractional_divisions(result, resolve, dialect)
+            rewritten |= _fractional_divisions(result, resolve, dialect, skip_min_max)
         return rewritten
     return False
+
+
+def _has_bare_reference(query: exp.Select) -> bool:
+    """Whether a projection/HAVING/ORDER BY value can depend on the row
+    SQLite picks for a MIN/MAX aggregate: a ``*`` or a column outside any
+    ordinary aggregate, other than a GROUP BY key or a projection alias.
+    """
+    group = query.args.get("group")
+    group_keys = {e.sql() for e in group.expressions} if group is not None else set()
+    aliases = {
+        projection.args["alias"].name.lower()
+        for projection in query.args.get("expressions") or []
+        if isinstance(projection, exp.Alias) and projection.args.get("alias")
+    }
+
+    def bare(node: exp.Expression, in_aggregate: bool) -> bool:
+        if node.sql() in group_keys:
+            return False
+        if isinstance(node, exp.Star):
+            return True
+        if isinstance(node, exp.Column):
+            return not in_aggregate and not (
+                not node.table and node.name.lower() in aliases
+            )
+        # A window aggregate picks no row; its columns are per-row values.
+        child_aggregate = in_aggregate or isinstance(node, (exp.AggFunc, exp.Window))
+        return any(
+            bare(child, child_aggregate)
+            for child in node.iter_expressions()
+            if isinstance(child, exp.Expression)
+        )
+
+    parts = list(query.args.get("expressions") or [])
+    parts.extend(query.args[key] for key in ("having", "order") if query.args.get(key))
+    return any(bare(part, False) for part in parts)
 
 
 def _fractional_divisions_in_projection(
@@ -638,9 +728,11 @@ def _fractional_divisions_in_projection(
     if type(query) is not exp.Select:
         if isinstance(query, exp.Query):
             return False
-        qualifiers = {table_name} if table_name else set()
+        qualifiers = {_catalog_key(table_name, dialect)} if table_name else set()
         return _fractional_divisions(
-            query, _column_resolver(columns, qualifiers, schema_name), dialect
+            query,
+            _column_resolver(columns, qualifiers, schema_name, dialect),
+            dialect,
         )
 
     if query.args.get("distinct") or query.args.get("with_"):
@@ -668,34 +760,47 @@ def _fractional_divisions_in_projection(
         join.this for join in query.args.get("joins") or [] if join.this is not None
     )
     qualifiers: set[str] = set()
-    if any(join.args.get("pivots") for join in query.args.get("joins") or []):
+    if any(
+        join.args.get("pivots")
+        or join.args.get("using")
+        or (join.args.get("method") or "").upper() == "NATURAL"
+        for join in query.args.get("joins") or []
+    ):
+        # USING/NATURAL merge columns across sources, so a reference may
+        # bind to the joined table's column, not the Term catalog's.
         return False
     for source in sources:
         if type(source) is not exp.Table or source.args.get("pivots"):
             return False
+        alias = source.args.get("alias")
+        if not isinstance(source.this, exp.Identifier) or (
+            alias is not None and alias.args.get("columns")
+        ):
+            # A table function, or a positional column rename list such
+            # as AS b(unused, price, h, ab): references bind by position,
+            # not by catalog name.
+            return False
         if not table_name:
             continue
-        name_id = source.this
-        name_matches = (
-            source.name == table_name
-            if name_id is not None and name_id.args.get("quoted")
-            else source.name.lower() == table_name.lower()
+        name_matches = _identifier_key(source.this, dialect) == _catalog_key(
+            table_name, dialect
         )
         db_id = source.args.get("db")
         if db_id is not None:
-            if not schema_name:
-                name_matches = False
-            elif db_id.args.get("quoted"):
-                name_matches = name_matches and source.db == schema_name
-            else:
-                name_matches = name_matches and source.db.lower() == schema_name.lower()
+            name_matches = (
+                name_matches
+                and bool(schema_name)
+                and (
+                    _identifier_key(db_id, dialect)
+                    == _catalog_key(schema_name or "", dialect)
+                )
+            )
         if name_matches:
-            alias = source.args.get("alias")
-            if alias is not None and alias.name:
+            if alias is not None and alias.this is not None:
                 # An alias hides the table name as a qualifier.
-                qualifiers.add(alias.name)
+                qualifiers.add(_identifier_key(alias.this, dialect))
             else:
-                qualifiers.add(source.name)
+                qualifiers.add(_identifier_key(source.this, dialect))
     if sources and table_name and not qualifiers:
         # The Term table is not a source, so its column types prove
         # nothing about this query's columns.
@@ -731,14 +836,17 @@ def _fractional_divisions_in_projection(
         if not column.table
     }
 
-    resolve = _column_resolver(columns, qualifiers, schema_name)
+    resolve = _column_resolver(columns, qualifiers, schema_name, dialect)
+    skip_min_max = (
+        bool(dialect) and dialect.lower() == "sqlite" and _has_bare_reference(query)
+    )
     rewritten = False
     for projection in query.args.get("expressions") or []:
         if isinstance(projection, exp.Alias):
             alias = projection.args.get("alias")
             if alias is not None and alias.name.lower() in outside_aliases:
                 continue
-        rewritten |= _fractional_divisions(projection, resolve, dialect)
+        rewritten |= _fractional_divisions(projection, resolve, dialect, skip_min_max)
     return rewritten
 
 
@@ -855,13 +963,20 @@ def extract_sql_attributes(
             proposal.expression, columns, dialect, table_name, schema_name
         )
         if rewritten != proposal.expression:
+            as_proposed = proposal.expression
             proposal = proposal.model_copy(update={"expression": rewritten})
+            # Identity covers both texts: a stored legacy attribute with
+            # the as-proposed formula blocks this proposal on recompile,
+            # exactly as it did before the rewrite existed.
+            proposal._as_proposed = as_proposed
 
-        normalized = sql_equivalence_key(proposal.expression)
-        if normalized in seen_expressions:
+        keys = {sql_equivalence_key(proposal.expression)}
+        if proposal._as_proposed:
+            keys.add(sql_equivalence_key(proposal._as_proposed))
+        if keys & seen_expressions:
             logger.debug("Dropping duplicate proposal %r", proposal.name)
             continue
-        seen_expressions.add(normalized)
+        seen_expressions |= keys
 
         accepted.append(proposal)
 

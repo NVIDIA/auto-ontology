@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 
 @dataclass
@@ -306,6 +306,11 @@ class SqlAttributeProposal(BaseModel):
     """LLM output: one derived business metric built from table columns."""
 
     model_config = ConfigDict(extra="forbid")
+
+    # The formula as the model proposed it, before the integer-division
+    # rewrite; duplicate detection checks both texts. Private, so it
+    # stays out of the LLM schema.
+    _as_proposed: str | None = PrivateAttr(None)
 
     question: str = Field(
         ...,

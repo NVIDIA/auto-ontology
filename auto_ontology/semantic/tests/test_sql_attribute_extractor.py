@@ -1119,3 +1119,117 @@ def test_filtered_count_ratio_is_rewritten(monkeypatch: MonkeyPatch) -> None:
     assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
         "SELECT 1.0 * (COUNT(*) FILTER(WHERE w > 0)) / COUNT(*) AS x FROM sales.batting"
     ]
+
+
+def test_sqlite_scaled_decimal_affinity_columns_are_rewritten(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # SQLite DECIMAL(10,2) has NUMERIC affinity and stores whole values as
+    # integers, so h / ab truncates there; Postgres decimal does not.
+    columns = [
+        {"name": "h", "data_type": "DECIMAL(10,2)"},
+        {"name": "ab", "data_type": "decimal ( 10 , 2 )"},
+    ]
+    expression = "SELECT h / ab AS x FROM sales.batting"
+
+    assert _run_expressions(monkeypatch, [expression], columns, dialect="sqlite") == [
+        "SELECT 1.0 * h / ab AS x FROM sales.batting"
+    ]
+    assert _run_expressions(monkeypatch, [expression], columns, dialect="postgres") == [
+        expression
+    ]
+
+
+def test_division_inside_a_divisor_is_left_as_written(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    # Rewriting w / l could zero the outer divisor (ab - 2 * (w / l)) and
+    # turn a result into an error/NULL; only the outer numerator promotes.
+    expression = "SELECT h / (ab - 2 * (w / l)) AS x FROM sales.batting"
+
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
+        "SELECT 1.0 * h / (ab - 2 * (w / l)) AS x FROM sales.batting"
+    ]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT b.price + b.h / b.ab AS x FROM sales.batting AS b"
+        "(unused, price, h, ab)",
+        "SELECT h / ab AS x FROM sales.batting "
+        "JOIN sales.teams AS t(h) ON t.w = batting.w",
+        "SELECT w / ab AS x FROM sales.batting JOIN sales.teams USING (w)",
+    ],
+    ids=["alias-column-list", "join-alias-column-list", "using-join"],
+)
+def test_rebinding_sources_are_left_as_written(
+    monkeypatch: MonkeyPatch, expression: str
+) -> None:
+    assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
+        expression
+    ]
+
+
+@pytest.mark.parametrize(
+    ("expression", "dialect", "expected"),
+    [
+        (
+            "SELECT MAX(h / ab - w / ab) AS x, id FROM batting",
+            "sqlite",
+            "SELECT MAX(h / ab - w / ab) AS x, id FROM batting",
+        ),
+        (
+            "SELECT MAX(h / ab) AS x FROM batting",
+            "sqlite",
+            "SELECT MAX(1.0 * h / ab) AS x FROM batting",
+        ),
+        (
+            "SELECT MAX(h / ab) OVER () AS x, id FROM batting",
+            "sqlite",
+            "SELECT MAX(1.0 * h / ab) OVER () AS x, id FROM batting",
+        ),
+        (
+            "SELECT MAX(h / ab) AS x, w FROM batting GROUP BY w",
+            "sqlite",
+            "SELECT MAX(1.0 * h / ab) AS x, w FROM batting GROUP BY w",
+        ),
+    ],
+    ids=["bare-column", "aggregate-only", "window", "group-key"],
+)
+def test_sqlite_min_max_bare_columns_are_preserved(
+    monkeypatch: MonkeyPatch, expression: str, dialect: str, expected: str
+) -> None:
+    columns = [*_INT_COLUMNS, {"name": "id", "data_type": "INTEGER"}]
+    assert _run_expressions(monkeypatch, [expression], columns, dialect=dialect) == [
+        expected
+    ]
+
+
+@pytest.mark.parametrize(
+    ("expression", "dialect", "expected"),
+    [
+        (
+            'SELECT b.h / b.ab AS x FROM sales.batting AS "B" '
+            'JOIN sales.teams AS b ON b.w = "B".w',
+            "postgres",
+            'SELECT b.h / b.ab AS x FROM sales.batting AS "B" '
+            'JOIN sales.teams AS b ON b.w = "B".w',
+        ),
+        (
+            'SELECT b.h / b.ab AS x FROM sales.batting AS "B"',
+            "sqlite",
+            'SELECT 1.0 * b.h / b.ab AS x FROM sales.batting AS "B"',
+        ),
+        (
+            'SELECT "H" / "AB" AS x FROM sales.batting',
+            "sqlite",
+            'SELECT 1.0 * "H" / "AB" AS x FROM sales.batting',
+        ),
+    ],
+    ids=["postgres-quoted-alias", "sqlite-quoted-alias", "sqlite-quoted-columns"],
+)
+def test_qualifier_identity_follows_dialect_case_rules(
+    monkeypatch: MonkeyPatch, expression: str, dialect: str, expected: str
+) -> None:
+    assert _run_expressions(monkeypatch, [expression], dialect=dialect) == [expected]
