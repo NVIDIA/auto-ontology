@@ -65,6 +65,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -572,6 +573,41 @@ class ClickHouseDatabase(SQLDatabase):
         """The ``WHERE`` condition restricting introspection to the bound database."""
         return f"{column} = {_quoted_literal(self._database_name)}"
 
+    def _introspect_with_comment(
+        self, build: Callable[[str], str], columns: list[str]
+    ) -> pd.DataFrame:
+        """Run a metadata query that selects ``{comment} AS description``.
+
+        *build* receives the expression to read the comment from and returns
+        the statement. ``system.tables.comment`` and ``system.columns.comment``
+        were both added after the releases this connector was first written
+        against, so an older server rejects the column by name. Rather than
+        pin a version, the statement is retried with a ``NULL`` literal: a
+        server that cannot hold comments has none to read, and that is what
+        the catalog stores. An empty ``comment`` reads as ``NULL`` for the same
+        reason, so every connector agrees that "no comment" is missing, not
+        an empty string.
+
+        Returns a frame with exactly *columns*, shaped even when it is empty.
+        """
+        for expression in ("nullIf(comment, '')", "NULL"):
+            try:
+                frame = self._introspect(build(expression))
+            except ClickHouseError as error:
+                # Only an absent column is a reason to retry, for the same
+                # reason as in :meth:`get_views`.
+                if not _is_unknown_column(error):
+                    raise
+                logger.debug(
+                    "ClickHouse does not expose a comment column; reading none",
+                    exc_info=True,
+                )
+                continue
+            if frame.empty:
+                return pd.DataFrame(columns=columns)
+            return frame[columns]
+        raise AssertionError("unreachable: the fallback literal always exists")
+
     def get_tables(self) -> pd.DataFrame:
         """Return the bound database's tables, with views classified by engine.
 
@@ -580,32 +616,39 @@ class ClickHouseDatabase(SQLDatabase):
         survives -- ``information_schema.tables`` collapses both to ``VIEW``.
         Temporary tables are excluded: they belong to a session that is not
         this one, so they are gone by the time anything queries them.
+
+        ``comment`` holds the ``COMMENT`` given at ``CREATE`` time -- for a
+        view exactly as for a table -- and is returned as ``description``, so
+        the database's own documentation reaches compilation.
         """
+        columns = ["table_schema", "table_name", "table_type", "description"]
         view_engines = ", ".join(
             _quoted_literal(name) for name in sorted(_VIEW_ENGINES)
         )
-        frame = self._introspect(f"""
-            SELECT
-                database AS table_schema,
-                name AS table_name,
-                multiIf(
-                    engine = {_quoted_literal(_MATERIALIZED_VIEW_ENGINE)},
-                        {_quoted_literal(str(TableTypes.MATERIALIZED_VIEW))},
-                    engine IN ({view_engines}),
-                        {_quoted_literal(str(TableTypes.VIEW))},
-                    {_quoted_literal(str(TableTypes.BASE_TABLE))}
-                ) AS table_type
-            FROM system.tables
-            WHERE {self._database_predicate()}
-              AND NOT is_temporary
-            ORDER BY table_schema, table_name
-        """)
-        if frame.empty:
-            return pd.DataFrame(columns=["table_schema", "table_name", "table_type"])
-        return frame
+
+        def select(comment: str) -> str:
+            return f"""
+                SELECT
+                    database AS table_schema,
+                    name AS table_name,
+                    multiIf(
+                        engine = {_quoted_literal(_MATERIALIZED_VIEW_ENGINE)},
+                            {_quoted_literal(str(TableTypes.MATERIALIZED_VIEW))},
+                        engine IN ({view_engines}),
+                            {_quoted_literal(str(TableTypes.VIEW))},
+                        {_quoted_literal(str(TableTypes.BASE_TABLE))}
+                    ) AS table_type,
+                    {comment} AS description
+                FROM system.tables
+                WHERE {self._database_predicate()}
+                  AND NOT is_temporary
+                ORDER BY table_schema, table_name
+            """
+
+        return self._introspect_with_comment(select, columns)
 
     def get_columns(self) -> pd.DataFrame:
-        """Return the bound database's columns.
+        """Return the bound database's columns, each with its comment.
 
         Nullability is derived from the type annotation rather than selected:
         ClickHouse encodes it in the type (``Nullable(String)``) and its
@@ -613,18 +656,18 @@ class ClickHouseDatabase(SQLDatabase):
         ``UInt8`` and a ``'YES'``/``'NO'`` string across versions, so reading
         the type is both stabler and the only source that survives a
         ``LowCardinality`` wrapper.
+
+        ``system.columns.comment`` is returned as ``description``; see
+        :meth:`_introspect_with_comment` for a server without that column.
         """
-        frame = self._introspect(f"""
-            SELECT
-                database AS table_schema,
-                table AS table_name,
-                name AS column_name,
-                type AS data_type,
-                position AS ordinal_position
-            FROM system.columns
-            WHERE {self._database_predicate()}
-            ORDER BY table_schema, table_name, ordinal_position
-        """)
+        selected = [
+            "table_schema",
+            "table_name",
+            "column_name",
+            "data_type",
+            "ordinal_position",
+            "description",
+        ]
         columns = [
             "table_schema",
             "table_name",
@@ -632,14 +675,31 @@ class ClickHouseDatabase(SQLDatabase):
             "data_type",
             "is_nullable",
             "ordinal_position",
+            "description",
         ]
+
+        def select(comment: str) -> str:
+            return f"""
+                SELECT
+                    database AS table_schema,
+                    table AS table_name,
+                    name AS column_name,
+                    type AS data_type,
+                    position AS ordinal_position,
+                    {comment} AS description
+                FROM system.columns
+                WHERE {self._database_predicate()}
+                ORDER BY table_schema, table_name, ordinal_position
+            """
+
+        frame = self._introspect_with_comment(select, selected)
         if frame.empty:
             return pd.DataFrame(columns=columns)
         # Built with ``astype(bool)`` so the column is a real bool dtype rather
         # than an object column of Python bools; see ``test_nullability.py``.
         frame["is_nullable"] = frame["data_type"].map(_is_nullable).astype(bool)
         # Reindexed rather than returned as-is: ``is_nullable`` was appended
-        # above, so without this it trails ``ordinal_position``.
+        # above, so without this it trails ``description``.
         return frame[columns]
 
     def get_views(self) -> pd.DataFrame:
