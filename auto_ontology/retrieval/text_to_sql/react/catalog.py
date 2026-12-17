@@ -822,19 +822,39 @@ def _anchor_column_id(table: dict) -> str | None:
     return columns[0].get("id") if columns else None
 
 
-def _dialect(ctx: ToolContext, database_name: str | None) -> str:
-    """The sqlglot dialect of *database_name*'s connector; generic when unknown."""
+def _connector(ctx: ToolContext, database_name: str | None) -> object | None:
+    """*database_name*'s connector, the first one when no name is given."""
     for connector in ctx.connectors:
         if (
             not database_name
             or getattr(connector, "database_name", None) == database_name
         ):
-            return getattr(connector, "dialect", None) or ""
-    return ""
+            return connector
+    return None
+
+
+def _dialect(ctx: ToolContext, database_name: str | None) -> str:
+    """The sqlglot dialect of *database_name*'s connector; generic when unknown."""
+    return getattr(_connector(ctx, database_name), "dialect", None) or ""
+
+
+def _text_cast_type(ctx: ToolContext, database_name: str | None) -> str:
+    """The type *database_name*'s connector compares text as; ``TEXT`` when
+    unknown. Oracle's spelling of TEXT, CLOB, cannot be compared with ``=``."""
+    cast_type = getattr(_connector(ctx, database_name), "text_cast_type", None)
+    if not isinstance(cast_type, str) or not cast_type:
+        return "TEXT"
+    return cast_type
 
 
 def _join_operand(
-    column: str, data_type: str, other_type: str, *, trim: bool, dialect: str
+    column: str,
+    data_type: str,
+    other_type: str,
+    *,
+    trim: bool,
+    dialect: str,
+    cast_type: str = "TEXT",
 ) -> str:
     """*column* as one side of a join compares it, the way ``resolve_semantic_fks``
     confirmed the edge.
@@ -845,15 +865,15 @@ def _join_operand(
     the catalog does not know may be text, so it is trimmed too.
     """
     if data_type and not is_string_type(data_type) and is_string_type(other_type):
-        return exp.Cast(this=exp.var(column), to=exp.DataType.build("TEXT")).sql(
-            dialect=dialect
-        )
+        # Parsed without a dialect, as in ``semantic_fk._compared``: reading
+        # TEXT as ClickHouse would drop the Nullable() of its rendered cast.
+        return exp.cast(exp.var(column), cast_type).sql(dialect=dialect)
     if trim and (not data_type or is_string_type(data_type)):
         return f"TRIM({column})"
     return column
 
 
-def _hop_text(hop: dict, dialect: str = "") -> str:
+def _hop_text(hop: dict, dialect: str = "", cast_type: str = "TEXT") -> str:
     """One join crossing; marked ``/* unverified */`` when its edge was found
     by a method the data does not back. The mark is a SQL comment so a
     condition copied into a query still runs. A hop with no method is not
@@ -872,6 +892,7 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
         target_type,
         trim=trim,
         dialect=dialect,
+        cast_type=cast_type,
     )
     target = _join_operand(
         f"{right}.{hop.get('target_column')}",
@@ -879,6 +900,7 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
         source_type,
         trim=trim,
         dialect=dialect,
+        cast_type=cast_type,
     )
     method = hop.get("method")
     if method is not None and not semantic_fk_is_data_backed(method):
@@ -956,9 +978,11 @@ def _join_lines(
             ctx.joined_pairs.add(pair)
             ctx.deferred_join_pairs.pop(pair, None)
             continue
-        dialect = _dialect(ctx, table.get("database_name") or ctx.database_name)
+        database_name = table.get("database_name") or ctx.database_name
+        dialect = _dialect(ctx, database_name)
+        cast_type = _text_cast_type(ctx, database_name)
         line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
-            _hop_text(h, dialect) for h in hops
+            _hop_text(h, dialect, cast_type) for h in hops
         )
         lines.append(_JoinRoute(pair, line, hops))
     return lines
