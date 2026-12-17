@@ -227,7 +227,13 @@ def test_connection(
             raise ValueError("A connection's database name cannot be changed")
         stored_type = str(stored.get("type") or "").strip()
         incoming_type = str(connection.get("type") or "").strip()
-        if incoming_type and stored_type and incoming_type != stored_type:
+        # Case is not a change: ``build_connection_string`` lower-cases the
+        # type, so "Postgres" and "postgres" are one driver.
+        if (
+            incoming_type
+            and stored_type
+            and incoming_type.lower() != stored_type.lower()
+        ):
             raise ValueError("A connection's type cannot be changed")
         connection = _with_stored_secrets(
             {**connection, "type": stored_type or incoming_type}, stored
@@ -351,7 +357,7 @@ def update_connection(
 
     stored_type = str(stored.get("type") or "").strip()
     incoming_type = str(connection.get("type") or "").strip()
-    if incoming_type and stored_type and incoming_type != stored_type:
+    if incoming_type and stored_type and incoming_type.lower() != stored_type.lower():
         raise ValueError("A connection's type cannot be changed")
 
     updated = _with_stored_secrets(

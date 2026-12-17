@@ -803,6 +803,50 @@ def test_replacement_test_rejects_type_change_before_reusing_secrets(
     create_connector.assert_not_called()
 
 
+def test_replacement_test_reads_the_type_without_regard_to_case() -> None:
+    """``build_connection_string`` lower-cases the type, so a stored "Postgres"
+    re-tested as "postgres" is the same driver, not a change of one."""
+    stored = {
+        "type": "Postgres",
+        "host": "db.example.com",
+        "port": "5432",
+        "user": "reader",
+        "password": "secret",
+        "database": "database",
+    }
+    incoming = {**stored, "type": "postgres", "password": ""}
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "build_connection_string", return_value="unused"
+        ) as build,
+        patch.object(service, "create_connector", return_value=_StubConnector([])),
+    ):
+        assert service.test_connection(incoming, replacing="database") == []
+    tested = build.call_args.args[0]
+    # The stored spelling is the one kept, as on update.
+    assert tested["type"] == "Postgres"
+    assert tested["password"] == "secret"
+
+
+def test_update_connection_reads_the_type_without_regard_to_case() -> None:
+    stored = {**_snowflake_connection(), "type": "Snowflake"}
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="database",
+            connection={**_snowflake_connection(), "type": "snowflake", "password": ""},
+        )
+
+    updated = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert updated["type"] == "Snowflake"
+
+
 def test_replacement_test_inherits_type_and_accepts_a_new_host() -> None:
     stored = _databricks_connection()
     incoming = {**stored, "host": "other.databricks.com", "password": ""}
