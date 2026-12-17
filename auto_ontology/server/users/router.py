@@ -151,6 +151,8 @@ def list_owners(request: Request) -> dict:
     list.
     """
     caller_id = resolve_internal_user(request, required=False)
+    if not caller_id:
+        raise HTTPException(status_code=401, detail="Authenticated user required")
     directory = dal.list_users_and_groups()
     owners: list[dict[str, Any]] = []
     for user in directory["users"]:
