@@ -12,6 +12,12 @@ can supply the shared endpoint/key/model for all of them. Each field also falls
 back to its legacy pre-triplet env var name (``NVIDIA_API_KEY`` / ``BASE_URL`` /
 ``MODEL_NAME``) for backward compatibility.
 
+The chat triplets (``REASONING``, ``NON_REASONING``) also accept an optional
+``CLIENT`` field (``openai`` / ``nvidia``), resolved the same way. It has no
+legacy name and no built-in default, so it resolves to ``""`` when unset —
+which is what tells the caller to fall back to its own rule (for chat clients,
+the model-name prefix rule in ``llm_invoke._build_client``).
+
 When even ``DEFAULT_MODELS_<FIELD>`` is unset, a built-in default is used. There
 are two sets — one for ``sk-`` inference-api keys and one for ``nvapi-``
 integrate/build.nvidia.com keys — and the set is chosen from the API key that
