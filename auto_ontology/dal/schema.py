@@ -1055,6 +1055,23 @@ column_attribute = Table(
     # expression rewrite that leaves every tagged column) clears this so a
     # later tag can still propagate.
     Column("pii_processed", Boolean, nullable=False, server_default=text("false")),
+    # This attribute's search vectors may describe stale ownership: a
+    # scoped replacement removed its in-scope owner links while an outside
+    # owner kept it live, or its anchor moved onto a surviving owner and
+    # the replacement rows are not written yet. Set in the import
+    # transaction and cleared
+    # only after a semantic embedding flush writes the replacement rows.
+    # The marker is the only bound on repair: every replacing import that
+    # embeds queues every pending attribute that still has an owner,
+    # however the document references it and whichever database owns it.
+    # Document scope limits writes and deletes, not embedding inputs;
+    # the egress boundary is the deployment's configured endpoint.
+    Column(
+        "embedding_repair_pending",
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+    ),
     *_edited(),
     _imported_id(),
     # The 5-part merge key, exactly as merge_column_attribute matches on.
@@ -1198,7 +1215,9 @@ column__semantic_fk = Table(
     #                    meaning_judged (values matched by coincidence, so
     #                    the model judged names and descriptions alone) |
     #                    extension_key (the model judged the table an
-    #                    extension of the target's, and its key was demoted)
+    #                    extension of the target's, and its key was demoted) |
+    #                    reviewed (a person confirmed the link, or added it,
+    #                    in curation; it ranks above every method above)
     #   containment      share of the FK's comparable values found in the key
     #   vector_distance  retriever distance of the chosen vector-search hit
     #   join_verified    TRUE when joining the two columns returned a row;
@@ -1206,15 +1225,24 @@ column__semantic_fk = Table(
     #                    an edge is not stored)
     #   rationale        the model's stated reason for its pick, or for its
     #                    judgement under meaning_judged and extension_key
+    #
+    # `reviewed_by` and `reviewed_at` say who confirmed a `reviewed` edge and
+    # when, and are NULL for every other edge. `reviewed_by` is a Better Auth
+    # user id, NULL when the confirmation carried no identity. Compilation
+    # never rewrites an existing edge's evidence, and export and import carry
+    # both, so a review survives all three; an import marks no edge reviewed
+    # unless the model file says so explicitly.
     Column("method", Text, nullable=True),
     Column("containment", Float, nullable=True),
     Column("vector_distance", Float, nullable=True),
     Column("join_verified", Boolean, nullable=True),
     Column("rationale", Text, nullable=True),
+    Column("reviewed_by", Text, nullable=True),
+    Column("reviewed_at", DateTime(timezone=True), nullable=True),
     CheckConstraint(
         "method IS NULL OR method IN "
         "('declared', 'llm_pick', 'value_confirmed', 'value_match', "
-        "'meaning_judged', 'extension_key')",
+        "'meaning_judged', 'extension_key', 'reviewed')",
         name="method_value",
     ),
 )

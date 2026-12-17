@@ -133,7 +133,9 @@ def resolve_table_filter(
     """A predicate restricting *column_ref* to the tables *zone_ids* can see.
 
     *column_ref* is a SQLAlchemy column — ``catalog_table.c.id``,
-    ``column_attribute.c.table_id`` — and the result goes to ``.where()``.
+    ``catalog_table.c.id`` — and the result goes to ``.where()``.
+    ColumnAttributes scope through ``attribute_placement`` instead: their
+    stored anchor can be stale during a blocked handoff.
 
     ``zone_ids is None`` yields ``None``: no filter, full catalog. An **empty
     list** yields a predicate matching nothing, because "scoped to no zones" has

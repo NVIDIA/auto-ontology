@@ -7,9 +7,11 @@
     "record_created": "(table: 'Table', analysis_id: 'str', created_by: 'str | None') -> 'None'",
     "record_edited": "(table: 'Table', analysis_id: 'str', modified_by: 'str | None') -> 'None'"
   },
+  "attribute_placement": {},
   "attributes": {
     "SemanticFkEvidence": "class(object)",
     "column_participates_in_semantic_fk": "(col_id: 'str') -> 'bool'",
+    "confirm_semantic_fk": "(src_column_id: 'str', tgt_attr_id: 'str', *, reviewed_by: 'str | None' = None) -> 'bool'",
     "delete_column_attributes": "(column_id: 'str', attribute_ids: 'list[str]') -> 'list[str]'",
     "demote_extension_key": "(column_id: 'str', attribute_ids: 'list[str]', parent_attribute_id: 'str', *, rationale: 'str | None' = None) -> 'list[str]'",
     "fetch_attr_column_contexts": "(attr_ids: 'list[str]', *, database_name: 'str | None') -> 'dict[str, dict]'",

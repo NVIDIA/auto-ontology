@@ -44,6 +44,11 @@ from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.catalog.constants import Edges, Labels
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.attribute_placement import (
+    _effective_source_column,
+    _effective_table_id,
+    _effective_table_in,
+)
 from auto_ontology.dal.attributes import fetch_column_attribute_columns_map
 from auto_ontology.dal.datasources import fetch_col_table_contexts
 from auto_ontology.dal.session import store, write_transaction
@@ -308,7 +313,7 @@ def _attribute_counts(
     column_visible = None
     sql_visible = None
     if table_ids is not None:
-        column_visible = s.column_attribute.c.table_id.in_(table_ids)
+        column_visible = _effective_table_in(table_ids)
         sql_visible = ~(
             select(literal(1))
             .select_from(
@@ -356,7 +361,7 @@ def term_certification_expr(
     and a Term with no attributes is decided by them alone.
 
     When *table_ids* is given, each attribute count applies the same visibility
-    rule as the endpoint that lists those attributes — plain ``table_id``
+    rule as the endpoint that lists those attributes — effective-table
     membership for ColumnAttribute, all-or-nothing over the tables a
     SqlAttribute's SQL touches — so the badge never reflects an attribute the
     caller is not allowed to see.
@@ -1517,10 +1522,12 @@ def fetch_column_attribute_embedding_contexts_by_column_id(
 
 
 def _column_attribute_scope(term_id: str, zone_ids: list[str] | None):
-    """A ColumnAttribute is owned by exactly one table, via ``attr.table_id``.
+    """A ColumnAttribute's effective table decides membership.
 
-    So a plain membership filter is enough here — no all-or-nothing check, which
-    is a genuine difference from the Term rule and not an oversight.
+    The stored anchor can be stale during a blocked handoff, so placement
+    follows the live owner (see ``attribute_placement``). One effective
+    table, so no all-or-nothing check — a genuine difference from the
+    Term rule and not an oversight.
     """
     conditions = [
         s.column_attribute.c.source == SEMANTIC_SOURCE,
@@ -1529,7 +1536,7 @@ def _column_attribute_scope(term_id: str, zone_ids: list[str] | None):
     ]
     table_ids = _scope_table_ids(zone_ids)
     if table_ids is not None:
-        conditions.append(s.column_attribute.c.table_id.in_(table_ids))
+        conditions.append(_effective_table_in(table_ids))
     return conditions
 
 
@@ -1555,7 +1562,7 @@ def fetch_column_attribute_counts(
     )
     table_ids = _scope_table_ids(zone_ids, data_ids_by_zone)
     if table_ids is not None:
-        statement = statement.where(s.column_attribute.c.table_id.in_(table_ids))
+        statement = statement.where(_effective_table_in(table_ids))
     if term_ids is not None:
         statement = statement.where(
             s.column_attribute__term.c.term_id.in_(list(term_ids))
@@ -1603,9 +1610,9 @@ def fetch_column_attributes_by_term_id(
             s.column_attribute.c.name,
             s.column_attribute.c.description,
             s.column_attribute.c.term_name,
-            s.column_attribute.c.source_column,
+            _effective_source_column().label("source_column"),
             s.column_attribute.c.datatype,
-            s.column_attribute.c.table_id,
+            _effective_table_id().label("table_id"),
             sample_values.label("sample_values"),
             column_review_status().label("review_status"),
             s.column_attribute.c.created,

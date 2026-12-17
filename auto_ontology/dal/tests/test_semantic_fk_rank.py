@@ -11,8 +11,9 @@ import pytest
 from auto_ontology.dal.attributes import semantic_fk_is_data_backed, semantic_fk_rank
 
 
-def test_methods_rank_from_declared_to_unknown() -> None:
+def test_methods_rank_from_reviewed_to_unknown() -> None:
     ranked = [
+        ("reviewed", None, None, None),
         ("declared", None, None, None),
         ("extension_key", None, None, None),
         ("value_confirmed", 0.95, 0.4, True),
@@ -45,6 +46,7 @@ def test_an_unknown_method_ranks_with_no_method() -> None:
 @pytest.mark.parametrize(
     ("method", "data_backed"),
     [
+        ("reviewed", True),
         ("declared", True),
         ("extension_key", True),
         ("value_confirmed", True),

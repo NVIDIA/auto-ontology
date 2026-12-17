@@ -322,6 +322,97 @@ def test_a_column_attribute_goes_with_its_table(world) -> None:
     assert _exists(s.column_attribute, theirs)
 
 
+def test_reset_follows_effective_owner_for_stale_anchor(world) -> None:
+    """Resetting the retired anchor's database must not delete an
+    attribute whose live owner is in the surviving database."""
+    _, make = world
+    retired, surviving = make("retired"), make("surviving")
+    attr = retired.column_attribute("order-id")
+    _link(s.column__has_attribute, column_id=surviving.column, attribute_id=attr)
+
+    r.delete_semantic_layer(retired.name)
+    assert _exists(s.column_attribute, attr)
+
+    r.delete_semantic_layer(surviving.name)
+    assert not _exists(s.column_attribute, attr)
+
+
+def test_a_shared_column_attribute_survives_a_reset(world) -> None:
+    """Containment, not the representative anchor: an attribute with a
+    live owner in another database is that database's data too, even
+    when its settled anchor is in the database being reset. Deleting it
+    would cascade the outside owner link and its review."""
+    _, make = world
+    shop, warehouse = make("shop"), make("warehouse")
+    attr = shop.column_attribute("order-id")
+    _link(s.column__has_attribute, column_id=shop.column, attribute_id=attr)
+    _link(s.column__has_attribute, column_id=warehouse.column, attribute_id=attr)
+    _link(s.column_attribute_review, attribute_id=attr)
+    _link(
+        s.column_attribute_review_binding,
+        attribute_id=attr,
+        column_id=warehouse.column,
+        database_id=warehouse.id,
+        database_name=warehouse.name,
+        schema_id=warehouse.schema,
+        table_id=warehouse.table,
+        table_name="orders",
+        column_name="id",
+    )
+
+    r.delete_semantic_layer(shop.name)
+
+    assert _exists(s.column_attribute, attr)
+    assert store().query_read(
+        select(s.column__has_attribute.c.column_id).where(
+            s.column__has_attribute.c.attribute_id == attr,
+            s.column__has_attribute.c.column_id == warehouse.column,
+        )
+    )
+    assert store().query_read(
+        select(s.column_attribute_review.c.attribute_id).where(
+            s.column_attribute_review.c.attribute_id == attr
+        )
+    )
+
+
+def test_a_stale_shared_column_attribute_survives_a_reset(world) -> None:
+    """The stale-anchor form: effective placement picks the lowest-id
+    live owner, but reset must not delete through that representative
+    while another live owner sits in a different database."""
+    _, make = world
+    retired, first, second = make("retired"), make("first"), make("second")
+    attr = retired.column_attribute("order-id")
+    _link(s.column__has_attribute, column_id=first.column, attribute_id=attr)
+    _link(s.column__has_attribute, column_id=second.column, attribute_id=attr)
+    lowest, other = (first, second) if first.column < second.column else (second, first)
+
+    r.delete_semantic_layer(lowest.name)
+
+    assert _exists(s.column_attribute, attr)
+    assert store().query_read(
+        select(s.column__has_attribute.c.column_id).where(
+            s.column__has_attribute.c.attribute_id == attr,
+            s.column__has_attribute.c.column_id == other.column,
+        )
+    )
+
+
+def test_an_attribute_owned_only_inside_goes_despite_an_outside_anchor(
+    world,
+) -> None:
+    """The control: every live owner inside the reset database deletes
+    the attribute, wherever its stale anchor sits."""
+    _, make = world
+    shop, warehouse = make("shop"), make("warehouse")
+    attr = warehouse.column_attribute("order-id")
+    _link(s.column__has_attribute, column_id=shop.column, attribute_id=attr)
+
+    r.delete_semantic_layer(shop.name)
+
+    assert not _exists(s.column_attribute, attr)
+
+
 # --------------------------------------------------------------------------
 # the scoped gap, preserved
 # --------------------------------------------------------------------------
