@@ -26,7 +26,6 @@ from sqlglot.dialects import DIALECTS
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.odbc import (
-    ODBCCatalogError,
     ODBCConfigurationError,
     ODBCDatabase,
     _dialect_for,
@@ -1096,15 +1095,15 @@ def test_a_key_into_another_catalog_is_skipped(fake: SimpleNamespace) -> None:
     assert set(fks["referenced_table"]) == {"Customers"}
 
 
-def test_a_driver_refusing_a_string_attribute_leaves_the_catalog_unswitched(
+def test_a_pyodbc_refusing_a_string_attribute_cannot_select_a_catalog(
     fake: SimpleNamespace, monkeypatch: MonkeyPatch
 ) -> None:
     def old_pyodbc(attr: int, value: Any) -> None:
         raise TypeError("an integer is required")
 
     monkeypatch.setattr(fake.conn, "set_attr", old_pyodbc)
-    db = ODBCDatabase(URL + "&catalog=Other")
-    assert db.qualify("demo", "T") == '"Other"."demo"."T"'
+    with pytest.raises(ValueError, match="cannot work in catalog 'Other'"):
+        ODBCDatabase(URL + "&catalog=Other")
 
 
 @pytest.fixture
@@ -1418,9 +1417,11 @@ def test_the_statement_timeout_is_restored_if_the_cursor_cannot_be_created(
 
 
 def test_the_only_listed_catalog_is_covered_when_the_bound_name_is_not_one(
-    fake: SimpleNamespace,
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
 ) -> None:
     # The SQLite driver: SQL_DATABASE_NAME is the file, the only catalog "main".
+    # It refuses the switch; chosen, not asked for, "main" is not refused.
+    _refuse_switch(monkeypatch)
     fake.conn.info[16] = "/data/x.db"
     fake.conn.catalogs = ["main"]
     fake.conn.catalog["tables"] = [("main", None, "Album", "TABLE", None)]
@@ -1833,22 +1834,34 @@ def _refuse_switch(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(FakeConnection, "set_attr", refuse)
 
 
-def test_a_catalog_sql_cannot_address_is_refused(
-    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+# SQL_CATALOG_USAGE: 0, no catalog names in DML; 17, DML allowed. Either way
+# catalog functions may answer for the bound catalog (Virtuoso's
+# SQLForeignKeys does), so a catalog the driver will not switch to is refused.
+@pytest.mark.parametrize("usage", [0, 17])
+def test_a_catalog_the_driver_will_not_switch_to_is_refused(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, usage: int
 ) -> None:
     _refuse_switch(monkeypatch)
-    fake.conn.info[92] = 0  # SQL_CATALOG_USAGE: no catalog names in DML
+    fake.conn.info[92] = usage
     with pytest.raises(ValueError, match="cannot work in catalog 'Other'"):
         ODBCDatabase(f"{URL}&catalog=Other")
     assert fake.conn.closed
 
 
-def test_a_refused_switch_is_fine_when_names_carry_the_catalog(
+def test_a_catalog_the_driver_does_not_list_is_refused_on_connect(
+    fake: SimpleNamespace,
+) -> None:
+    # Virtuoso switches to any name, so the list is what catches a typo.
+    with pytest.raises(ValueError, match="'Nope' was not found. Available: "):
+        ODBCDatabase(f"{URL}&catalog=Nope")
+    assert fake.conn.closed
+
+
+def test_the_bound_catalog_needs_no_switch(
     fake: SimpleNamespace, monkeypatch: MonkeyPatch
 ) -> None:
-    _refuse_switch(monkeypatch)  # SQL_CATALOG_USAGE stays 17: DML allowed
-    db = ODBCDatabase(f"{URL}&catalog=Other")
-    assert db.qualify("demo", "T") == '"Other"."demo"."T"'
+    _refuse_switch(monkeypatch)
+    assert ODBCDatabase(f"{URL}&catalog=Demo")._catalog == "Demo"
 
 
 def test_a_typed_catalog_takes_the_drivers_spelling(fake: SimpleNamespace) -> None:
@@ -2115,6 +2128,7 @@ def _cancel_held_until_joined(monkeypatch: MonkeyPatch) -> SimpleNamespace:
         release=_threading.Event(),
         done=_threading.Event(),
         seen=[],
+        timed_out=False,
     )
 
     class Timer(_threading.Timer):
@@ -2124,8 +2138,12 @@ def _cancel_held_until_joined(monkeypatch: MonkeyPatch) -> SimpleNamespace:
 
     def held_cancel(self: FakeCursor) -> None:
         state.started.set()
-        state.release.wait(5)
-        state.done.set()
+        # Only a join, close or rollback releases it; a timeout would let the
+        # cancel finish on its own, so it fails the test instead.
+        if state.release.wait(5):
+            state.done.set()
+        else:
+            state.timed_out = True
 
     def fails_once_cancel_starts(self: FakeCursor, sql: str, *p: Any) -> FakeCursor:
         assert state.started.wait(5), "cancel timer did not fire"
@@ -2160,6 +2178,7 @@ def test_the_cursor_is_closed_only_after_a_running_cancel_returns(
     with pytest.raises(StatementTimeout):
         db.execute("SELECT slow", timeout_s=0.05)
     assert state.seen == [("close", True)]
+    assert not state.timed_out
 
 
 def test_the_rollback_waits_for_a_running_cancel(
@@ -2171,6 +2190,7 @@ def test_the_rollback_waits_for_a_running_cancel(
     with pytest.raises(StatementTimeout):
         db.execute("SELECT slow", timeout_s=0.05)
     assert state.seen == [("rollback", True), ("close", True)]
+    assert not state.timed_out
 
 
 def test_a_timeout_refused_at_cursor_creation_falls_back_to_sqlcancel(
@@ -2249,28 +2269,6 @@ def _in_catalog(conn: Any, catalog: str) -> None:
         (catalog,) + tuple(row[1:4]) + (catalog,) + tuple(row[5:])
         for row in conn.catalog["foreignKeys"]
     ]
-
-
-def test_no_foreign_keys_after_a_refused_switch_are_not_reported_as_none(
-    fake: SimpleNamespace, monkeypatch: MonkeyPatch
-) -> None:
-    _populate(fake.conn)
-    _in_catalog(fake.conn, "Other")
-    fake.conn.catalog["foreignKeys"] = []  # what Virtuoso answers off-catalog
-    _refuse_switch(monkeypatch)
-    db = ODBCDatabase(f"{URL}&catalog=Other")
-    with pytest.raises(ODBCCatalogError, match="stored ones are kept"):
-        db.get_fks()
-
-
-def test_foreign_keys_found_after_a_refused_switch_are_reported(
-    fake: SimpleNamespace, monkeypatch: MonkeyPatch
-) -> None:
-    _populate(fake.conn)
-    _in_catalog(fake.conn, "Other")
-    _refuse_switch(monkeypatch)
-    fks = ODBCDatabase(f"{URL}&catalog=Other").get_fks()
-    assert set(fks["referenced_table"]) == {"Customers"}
 
 
 def test_no_foreign_keys_in_the_current_catalog_are_none(

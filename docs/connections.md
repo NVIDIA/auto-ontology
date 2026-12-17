@@ -269,7 +269,7 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 | Parameter | Meaning |
 |---|---|
 | `dsn`, `filedsn` or `driver` | Exactly one is required. `filedsn` and `driver` must be approved by the deployment; see "Approving drivers and File DSNs". |
-| `catalog` | The catalog (qualifier) this connection covers. If omitted, the driver's default (`SQL_DATABASE_NAME`). If the driver lists catalogs and that name is not one of them, its only catalog is used (SQLite: `main`; the driver reports the file's path), and with several the connection asks for `catalog=`. |
+| `catalog` | The catalog (qualifier) this connection covers. If omitted, the driver's default (`SQL_DATABASE_NAME`). If the driver lists catalogs and that name is not one of them, its only catalog is used (SQLite: `main`; the driver reports the file's path), and with several the connection asks for `catalog=`. A `catalog` the driver does not list, or will not make the current one (`SQL_ATTR_CURRENT_CATALOG`), is refused: for the latter, use a DSN bound to it. Both are found when the connection is saved, which connects once. |
 | `dialect` | A sqlglot dialect name, overriding the one inferred from the engine. An unknown name (e.g. `postgresql` for `postgres`) is refused when the connection is saved. |
 | `metadata_database` | The connection's name for routing. The UI sets it from "Connection Name". |
 | `login_timeout` | Whole seconds; default 30, 0 for no limit. |
@@ -320,7 +320,9 @@ Prod's password to `other.example`. Each driver names its host setting different
 be complete. Attributes on a DSN connection are therefore refused unless the operator
 lists them in `ODBC_DSN_ATTRIBUTES`; list only ones that cannot redirect the
 connection, such as Virtuoso's `WideAsUTF16`. `driver=` connections may set any
-attribute: they carry their own endpoint and credentials.
+attribute: they carry their own endpoint and credentials. For the same reason, an edit
+that changes the DSN, File DSN, driver or attributes does not reuse the stored
+password: leave it blank and the save is refused until it is typed again.
 
 The check runs when a connection is saved and again before every
 connect, in the API and the ingestion runtime alike, so set these the same way in
@@ -503,11 +505,9 @@ skipped, and CI does not install the extra.
 - **Foreign keys can depend on the current catalog.** Virtuoso's `SQLForeignKeys`
   finds nothing for a table outside the session's current catalog, so the connector
   sets `SQL_ATTR_CURRENT_CATALOG` when `catalog` differs from the driver's default.
-  A driver that refuses the attribute may report no foreign keys outside its
-  default catalog. When the switch is refused and no foreign keys are found, the
-  connector cannot tell "none" from that, so ingestion fails with an error rather
-  than clear the stored keys; use a DSN bound to that catalog. Keys are fetched per
-  table, which is slow on very large catalogs.
+  A driver that refuses the attribute could answer for its default catalog instead,
+  so such a `catalog` is refused when the connection is saved; use a DSN bound to
+  that catalog. Keys are fetched per table, which is slow on very large catalogs.
 - **A schema in the allowlist that does not exist is ignored**, and ingests nothing.
   The UI's single-schema field is checked when you test the connection.
 - **Linked tables whose source is down.** Metadata is listed (Virtuoso attached

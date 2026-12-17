@@ -36,7 +36,7 @@ deployment without the `odbc` extra still loads every other connector, and a mis
 | Connector | `auto_ontology/connectors/odbc.py` |
 | Register `"odbc": ODBCDatabase`; add to the tuple of connectors that take a `schemas` allowlist | `auto_ontology/connectors/registry.py` |
 | Build an `odbc://` URL from a connection form | `auto_ontology/connectors/connection_string_factory.py` (the `odbc` branch) |
-| Required-field validation for the type | `auto_ontology/server/connections/service.py` (`_validate_required_fields`, alongside `fabric`) |
+| Required-field validation for the type | `auto_ontology/server/connections/service.py` (`_validate_required_fields`, alongside `fabric`; `_check_odbc_connects` connects once on save; `_with_stored_secrets` reuses the stored password only for the same `_odbc_target`) |
 | Optional dependency | `pyproject.toml` (`odbc = ["pyodbc>=5.5.0"]`, added with `uv add`; 5.5 is the first with `Connection.decimal_mode`, see `_set_decimal_mode`) |
 | Tests | `auto_ontology/connectors/tests/test_odbc.py` |
 | Frontend type, fields, icon, schema picker | `frontend/…/enums/connection.ts`, `types/connection.ts`, `common/icons/svg/odbc.svg`, `Icon.tsx`, `ConnectionTypeStep.tsx`, `ConnectionModal.tsx` |
@@ -158,11 +158,8 @@ position**, which the standard fixes. The position comments in the code (`0 cat,
   afresh, and a listing older than `_TABLES_LISTING_TTL_S` (60 s) is read again, so a
   long-lived connection never answers from an old list.
 - **Foreign keys** are kept only when both ends are in the covered catalog; a key into
-  another catalog could otherwise attach to a same-named local table. If the switch to
-  the covered catalog was refused (`_catalog_not_current`) and no key is found,
-  `get_fks` raises `ODBCCatalogError` instead of returning an empty frame: some drivers
-  return no keys outside the current catalog, and an empty frame would make the shared
-  writer delete the stored ones.
+  another catalog could otherwise attach to a same-named local table. They are read
+  only with the covered catalog current: see the catalog rules below.
 - **`SQLGetInfo`** values a driver does not support fall back to a default and are logged
   at debug level with their info key; errors other than driver errors are raised.
 
@@ -206,9 +203,14 @@ qualifiers), add one connection per catalog.
 - A `catalog=` given in the URL takes the driver's own spelling from its catalog list
   (`_listed_spelling`): an exact match wins, then a single match ignoring case, since
   quoted names are case-sensitive on most engines; a name matching several catalogs
-  that differ only by case is refused. If the driver refuses to switch to it and does not
-  allow catalog names in DML, the connection is refused: bare names would resolve in the
-  bound catalog while the metadata came from the requested one.
+  that differ only by case is refused, and so is one the list does not have (Virtuoso
+  switches to any name without complaint). If the driver refuses to make it the current
+  catalog, the connection is refused, whether or not DML takes catalog names: catalog
+  functions may then answer for the bound catalog (Virtuoso's `SQLForeignKeys` returns
+  nothing outside the current one, which ingestion would read as "no keys" and clear
+  the stored ones). A catalog the connector chose itself is not refused: it is the only
+  one listed and names the bound database (SQLite's `main`). The connections service
+  connects once on save (`_check_odbc_connects`), so these refusals show in the form.
 - Every catalog call is scoped to the covered catalog (`_catalog_args`), because an
   unscoped `SQLTables` returns only the bound catalog and would hide the rest of a
   multi-catalog engine without saying so.
@@ -352,7 +354,7 @@ one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`), as described i
    `_UNSUPPORTED_SQLSTATES` rather than swallowing errors.
 4. If foreign keys disappear outside the default catalog, the driver probably resolves
    relative to the current catalog; `_switch_catalog` covers that when the driver accepts
-   attribute 109, and `get_fks` refuses to report "no keys" when it does not.
+   attribute 109, and `_setup` refuses an explicit catalog when it does not.
 5. Add a fake-driver test for the quirk. Do not add backend-specific branches to the live
    tests.
 

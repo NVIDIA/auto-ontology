@@ -312,10 +312,6 @@ class ODBCConfigurationError(RuntimeError):
     """The driver manager is not set up for this pyodbc; the message says how."""
 
 
-class ODBCCatalogError(RuntimeError):
-    """A catalog read whose answer cannot be trusted; nothing is reported."""
-
-
 _IODBC_HINT = (
     "ODBC connection failed (SQLSTATE {state}). This pyodbc was built with a "
     "4-byte SQLWCHAR, as when linked against iODBC, which speaks UTF-16 to "
@@ -779,19 +775,17 @@ class ODBCDatabase(SQLDatabase):
         self._catalog_in_names = bool(
             self._catalog and isinstance(usage, int) and usage & _SQL_CU_DML_STATEMENTS
         )
-        # Whether the covered catalog is not the session's current one: some
-        # drivers then return no foreign keys for it (see get_fks).
-        self._catalog_not_current = False
         if self._catalog and not self._same_catalog(self._catalog, self._bound_catalog):
-            switched = self._switch_catalog()
-            self._catalog_not_current = not switched
-            if settings["catalog"] and not switched and not self._catalog_in_names:
-                # Bare names would resolve in the bound catalog: metadata from
-                # one catalog, statements run against another.
+            if not self._switch_catalog() and settings["catalog"]:
+                # Catalog functions may then answer for the bound catalog, not
+                # this one: Virtuoso's SQLForeignKeys returns nothing for a table
+                # outside the current catalog, and ingestion would take that as
+                # "no keys" and clear the stored ones. Without catalog names in
+                # DML, bare names would resolve in the bound catalog too.
                 raise ValueError(
                     f"The ODBC driver cannot work in catalog {self._catalog!r}: it "
-                    "refuses to switch to it and does not allow catalog names in "
-                    "statements. Use a DSN bound to that catalog instead"
+                    "refuses to make it the current catalog. Use a DSN bound to "
+                    "that catalog instead"
                 )
         # Engines without schemas (MySQL, for one) report SQL_SCHEMA_USAGE 0
         # and a NULL TABLE_SCHEM. Their tables are shown under the catalog's
@@ -887,8 +881,9 @@ class ODBCDatabase(SQLDatabase):
         must become the listed ``Demo``. An exact match wins: a driver may list
         catalogs that differ only by case, and ``demo`` must not land on ``Demo``
         when ``demo`` exists. Several matches and no exact one are refused
-        (ValueError) rather than guessed. Unlisted names are kept as typed;
-        :meth:`get_schemas` reports a catalog that does not exist.
+        (ValueError) rather than guessed, and so is a name the list does not
+        have: some drivers (Virtuoso's) switch to any name without complaint.
+        A driver that lists nothing keeps the name as typed.
         """
         listed = self._listed_catalogs
         if catalog in listed:
@@ -900,6 +895,11 @@ class ODBCDatabase(SQLDatabase):
                 "by case ("
                 + ", ".join(sorted(matches))
                 + "). Give its exact spelling in catalog="
+            )
+        if not matches and listed:
+            raise ValueError(
+                f"Catalog {catalog!r} was not found. Available: "
+                + ", ".join(sorted(listed, key=str.casefold))
             )
         return matches[0] if matches else catalog
 
@@ -955,10 +955,11 @@ class ODBCDatabase(SQLDatabase):
         Some drivers resolve catalog functions relative to the current catalog:
         Virtuoso's ``SQLForeignKeys`` returns nothing for a table outside it, even
         when asked for that table by catalog name. The standard attribute also
-        makes bare names resolve there. A refusal is logged and returned: where
-        names carry the catalog only such lookups are affected, and where they
-        cannot, :meth:`_setup` refuses the connection. A catalog that does not
-        exist is reported by :meth:`get_schemas`.
+        makes bare names resolve there. A refusal is logged and returned, and
+        :meth:`_setup` then refuses a catalog given with ``catalog=``; one it
+        chose itself (the only catalog listed, as SQLite's ``main``) names the
+        bound database. A catalog that does not exist is reported by
+        :meth:`get_schemas`.
         """
         try:
             self.conn.set_attr(_SQL_ATTR_CURRENT_CATALOG, self._catalog)
@@ -1598,8 +1599,7 @@ class ODBCDatabase(SQLDatabase):
     def get_fks(self) -> pd.DataFrame:
         """Foreign keys from ``SQLForeignKeys``, one call per base table."""
         out = []
-        tables = self._base_tables()
-        for schema, name, physical in tables:
+        for schema, name, physical in self._base_tables():
             for row in self._catalog_rows(
                 "foreignKeys",
                 foreignTable=name,
@@ -1623,18 +1623,6 @@ class ODBCDatabase(SQLDatabase):
                         _text(row[3]),
                     )
                 )
-        if not out and self._catalog_not_current and tables:
-            # Some drivers (Virtuoso's, for one) return no foreign keys for a
-            # table outside the current catalog, even when asked by catalog
-            # name. With the switch refused, "none" cannot be told from that,
-            # and an empty answer would clear the keys ingestion has stored.
-            raise ODBCCatalogError(
-                f"The ODBC driver refused to make {self._catalog!r} the current "
-                "catalog and reported no foreign keys in it, which some drivers "
-                "do for any catalog but the current one. Foreign keys were not "
-                "read, so the stored ones are kept: use a DSN bound to that "
-                "catalog"
-            )
         return pd.DataFrame(out, columns=_FK_COLUMNS)
 
     # ------------------------------------------------------------------

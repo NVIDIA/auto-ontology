@@ -812,3 +812,103 @@ def test_oracle_explicit_schema_with_single_schema_is_accepted(
             assert "schema" not in stored
             assert stored["schemas"] == ["HR"]
             trigger_ingest.assert_called_once()
+
+
+def _odbc_connection(**changes: object) -> dict[str, object]:
+    return {
+        "type": "odbc",
+        "driver": "OpenLink Generic Unicode Driver",
+        "attributes": "Host=db.example.com\nPort=5000",
+        "user": "dba",
+        "password": "secret",
+        "database": "database",
+        **changes,
+    }
+
+
+@pytest.fixture(autouse=True)
+def _approved_odbc_drivers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "ODBC_ALLOWED_DRIVERS", "OpenLink Generic Unicode Driver,Another Driver"
+    )
+
+
+class _ClosingConnector:
+    closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _update_odbc(stored: dict[str, object], incoming: dict[str, object]) -> object:
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+        patch.object(service, "create_connector", return_value=_ClosingConnector()),
+    ):
+        service.update_connection(database_name="database", connection=incoming)
+    return json.loads(insert_connection.call_args.kwargs["connection"])
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"attributes": "Host=elsewhere.example.com\nPort=5000"},
+        {"driver": "Another Driver"},
+        {"driver": "", "dsn": "Other"},
+    ],
+)
+def test_an_odbc_edit_to_another_target_does_not_reuse_the_password(
+    changes: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError, match="password is not reused"):
+        _update_odbc(_odbc_connection(), _odbc_connection(password="", **changes))
+
+
+def test_an_odbc_edit_to_another_target_takes_a_typed_password() -> None:
+    incoming = _odbc_connection(
+        password="typed", attributes="Host=elsewhere.example.com\nPort=5000"
+    )
+    assert _update_odbc(_odbc_connection(), incoming)["password"] == "typed"
+
+
+def test_an_odbc_edit_to_the_same_target_keeps_the_stored_password() -> None:
+    # Same attributes, reordered and with the names in another case.
+    incoming = _odbc_connection(
+        password="", attributes="port=5000\n\nHOST=db.example.com"
+    )
+    assert _update_odbc(_odbc_connection(), incoming)["password"] == "secret"
+
+
+def test_an_odbc_connection_is_connected_once_before_it_is_saved() -> None:
+    connector = _ClosingConnector()
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+        patch.object(service, "create_connector", return_value=connector) as create,
+    ):
+        service.create_connection(connection=_odbc_connection())
+    assert create.call_args.args[0].startswith("odbc://")
+    assert connector.closed
+    insert_connection.assert_called_once()
+
+
+def test_an_odbc_connection_that_cannot_connect_is_not_saved() -> None:
+    refused = ValueError("The ODBC driver cannot work in catalog 'Other'")
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+        patch.object(service, "create_connector", side_effect=refused),
+    ):
+        with pytest.raises(ValueError, match="cannot work in catalog"):
+            service.create_connection(connection=_odbc_connection(catalog="Other"))
+    insert_connection.assert_not_called()
+    trigger_ingest.assert_not_called()
