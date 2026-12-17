@@ -45,7 +45,12 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
 
     setattr("fetch_schema_ids_for_database", lambda _: ["s1"])
     setattr("fetch_tables_for_schema", lambda _: TABLES)
-    setattr("fetch_all_terms", lambda: TERMS)
+    setattr(
+        "fetch_all_terms",
+        lambda *, term_ids=None: [
+            t for t in TERMS if term_ids is None or t["id"] in term_ids
+        ],
+    )
     setattr(
         "fetch_term_table_pairs",
         lambda database_name=None, term_ids=None: [
@@ -127,6 +132,25 @@ def test_an_empty_query_on_terms_lists_this_databases_terms(ctx: ToolContext) ->
     assert information(ctx, "", ["term"]) == (
         "TERM Customer — A buyer.\nTERM Order — A purchase. (also: Sale)"
     )
+
+
+def test_render_hits_bounds_both_term_lookups_to_the_search_results(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    terms = Mock(wraps=info_module.fetch_all_terms)
+    pairs = Mock(wraps=info_module.fetch_term_table_pairs)
+    monkeypatch.setattr(info_module, "fetch_all_terms", terms)
+    monkeypatch.setattr(info_module, "fetch_term_table_pairs", pairs)
+    ids = ["t1", "t3", "stale"]
+    hits = [{"id": tid, "label": "Term"} for tid in [*ids, "t1"]]
+    rendered = info_module.render_hits(ctx, "order", hits)
+    terms.assert_called_once_with(term_ids=ids)
+    pairs.assert_any_call(database_name="shop", term_ids=ids)
+    assert all(call.kwargs.get("term_ids") for call in pairs.call_args_list)
+    assert rendered.count("TERM Order — A purchase. (also: Sale)") == 1
+    assert "Patient" not in rendered
 
 
 def test_a_term_is_shown_with_its_tables_attributes_and_definitions(
