@@ -436,3 +436,17 @@ def test_native_number_and_zero_padded_text_remain_distinct_categories() -> None
         {"zip_code": "2134", "orders": 8},
         {"zip_code": "02134", "orders": 5},
     ]
+
+
+def test_infinite_values_do_not_crash_result_cleaning() -> None:
+    """A float column can hold infinity (Postgres does); cleaning it for a
+    chart must keep the value, not raise OverflowError converting to int."""
+    df = _parsed(
+        [
+            {"category": "A", "total": float("inf")},
+            {"category": "B", "total": 1.5},
+            {"category": "C", "total": float("-inf")},
+        ]
+    )
+
+    assert df["total"].tolist() == [float("inf"), 1.5, float("-inf")]
