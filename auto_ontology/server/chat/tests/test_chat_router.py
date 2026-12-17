@@ -626,16 +626,14 @@ def test_router_waits_within_acquire_timeout_and_succeeds(
     pool = WarmPool(max_workers=1, acquire_timeout=1.0)
     monkeypatch.setattr(router, "get_pool", lambda: pool)
 
-    def release_soon() -> None:
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and not (
-            created and created[0].started.is_set()
-        ):
-            time.sleep(0.01)
-        time.sleep(0.05)
-        gate.set()
+    second_waiting = threading.Event()
+    real_wait = pool._cond.wait
 
-    threading.Thread(target=release_soon, daemon=True).start()
+    def signal_capacity_wait(*args: Any, **kwargs: Any) -> bool:
+        second_waiting.set()
+        return real_wait(*args, **kwargs)
+
+    monkeypatch.setattr(pool._cond, "wait", signal_capacity_wait)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         try:
@@ -647,9 +645,14 @@ def test_router_waits_within_acquire_timeout_and_succeeds(
                 created and created[0].started.is_set()
             ):
                 time.sleep(0.01)
+            assert created and created[0].started.is_set()
+
             f2 = executor.submit(
                 chat_client.post, "/api/chat/completions", json={"question": "second"}
             )
+            assert second_waiting.wait(timeout=2.0)
+            gate.set()
+
             r1 = f1.result(timeout=5.0)
             r2 = f2.result(timeout=5.0)
         finally:
@@ -2284,4 +2287,251 @@ async def test_pump_setup_failure_after_submit_preserves_cleanup_when_all_execut
         assert router._active_slots == {}
     finally:
         pool.shutdown()
+        router._active_slots.clear()
+
+
+@pytest.mark.asyncio
+async def test_chat_cancel_waits_for_pump_owned_release_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop must wait for an already-owned ``_release()`` before reporting cancelled."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    class _DummyRequest:
+        headers: dict[str, str] = {}
+
+    # 1) Pump enters _release() first after Stop sets slot.cancelled; Stop must
+    #    wait until pool.replace() finishes so a follow-up acquire with cap=1
+    #    and timeout=0 immediately succeeds instead of 503.
+    kill_gate = threading.Event()
+    w1 = _StreamWorker(serial=1, kill_gate=kill_gate)
+    w_next = _StreamWorker(serial=2)
+    q1 = [w1, w_next]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q1.pop(0))
+    pool1 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool1)
+
+    conv_id = uuid.uuid4()
+    lease1 = pool1.acquire_lease()
+    slot1 = router._Slot(
+        key=f"user-1:{conv_id}",
+        worker=lease1.worker,
+        lease=lease1,
+        pool=pool1,
+        user_id="user-1",
+        conversation_id=conv_id,
+        analytics_id="a1",
+        question="q1",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    slot1.client_alive.set()
+    router._active_slots[slot1.key] = slot1
+
+    # Simulate the pump thread winning _release() right after chat_cancel sets
+    # slot.cancelled under _slot_lock (before chat_cancel dispatches _release).
+    pump_release_thread: list[threading.Thread] = []
+
+    def wake_pump_before_stop_release() -> None:
+        t = threading.Thread(target=router._release, args=(slot1,), daemon=True)
+        pump_release_thread.append(t)
+        t.start()
+        assert w1.kill_started.wait(timeout=2.0)
+
+    slot1.cancel_callbacks.append(wake_pump_before_stop_release)
+
+    cancel_task = asyncio.create_task(
+        router.chat_cancel(conv_id, _DummyRequest())  # type: ignore[arg-type]
+    )
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not w1.kill_started.is_set():
+            await asyncio.sleep(0.01)
+        assert w1.kill_started.is_set()
+
+        # Give chat_cancel several event-loop turns: it MUST stay pending while
+        # pump's pool.replace() is still retiring the worker.
+        for _ in range(5):
+            await asyncio.sleep(0.01)
+            assert not cancel_task.done()
+        assert pool1.active_count == 1
+
+        # Once retirement finishes, chat_cancel reports cancelled and the single
+        # pool slot is immediately available for the next request.
+        kill_gate.set()
+        res = await asyncio.wait_for(cancel_task, timeout=2.0)
+        assert res == {"cancelled": True}
+        assert w1.kill_calls == 1
+        assert w1.is_alive() is False
+        assert pool1.active_count == 0
+        next_lease = pool1.acquire_lease(timeout=0.0)
+        assert next_lease.worker is w_next
+        pool1.return_alive(next_lease)
+    finally:
+        kill_gate.set()
+        for t in pump_release_thread:
+            t.join(timeout=2.0)
+        pool1.shutdown()
+        router._active_slots.clear()
+
+    # 2) If the owning _release()'s pool.replace() raises an error, completion
+    #    must still be signalled so Stop does not hang forever.
+    err_gate = threading.Event()
+    err_started = threading.Event()
+
+    class _ErrorKillWorker(_StreamWorker):
+        def kill(self) -> None:
+            self.kill_calls += 1
+            err_started.set()
+            err_gate.wait(timeout=5.0)
+            self._alive = False
+            raise OSError("transient kill failure")
+
+    w2 = _ErrorKillWorker(serial=10)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: w2)
+    pool2 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool2)
+
+    conv_id2 = uuid.uuid4()
+    lease2 = pool2.acquire_lease()
+    slot2 = router._Slot(
+        key=f"user-1:{conv_id2}",
+        worker=lease2.worker,
+        lease=lease2,
+        pool=pool2,
+        user_id="user-1",
+        conversation_id=conv_id2,
+        analytics_id="a2",
+        question="q2",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    slot2.client_alive.set()
+    router._active_slots[slot2.key] = slot2
+
+    owner_errors: list[BaseException] = []
+    owner_threads: list[threading.Thread] = []
+
+    def run_failing_owner() -> None:
+        try:
+            router._release(slot2)
+        except BaseException as exc:  # noqa: BLE001
+            owner_errors.append(exc)
+
+    def trigger_failing_owner() -> None:
+        t = threading.Thread(target=run_failing_owner, daemon=True)
+        owner_threads.append(t)
+        t.start()
+        assert err_started.wait(timeout=2.0)
+
+    slot2.cancel_callbacks.append(trigger_failing_owner)
+    cancel_task2 = asyncio.create_task(
+        router.chat_cancel(conv_id2, _DummyRequest())  # type: ignore[arg-type]
+    )
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not err_started.is_set():
+            await asyncio.sleep(0.01)
+        assert err_started.is_set()
+        for _ in range(3):
+            await asyncio.sleep(0.01)
+            assert not cancel_task2.done()
+
+        err_gate.set()
+        res2 = await asyncio.wait_for(cancel_task2, timeout=2.0)
+        assert res2 == {"cancelled": True}
+        for t in owner_threads:
+            t.join(timeout=2.0)
+        assert len(owner_errors) == 1
+        assert isinstance(owner_errors[0], OSError)
+        assert w2.kill_calls == 1
+        assert pool2.active_count == 0
+    finally:
+        err_gate.set()
+        for t in owner_threads:
+            t.join(timeout=2.0)
+        pool2.shutdown()
+        router._active_slots.clear()
+
+    # 3) A child that survives kill() must still count against the worker cap
+    #    after Stop finishes waiting for pool.replace().
+    surv_gate = threading.Event()
+    surv_started = threading.Event()
+
+    class _SurvivingKillWorker(_StreamWorker):
+        def __init__(self, serial: int) -> None:
+            super().__init__(serial=serial)
+            self.survive = True
+
+        def kill(self) -> None:
+            self.kill_calls += 1
+            surv_started.set()
+            surv_gate.wait(timeout=5.0)
+            if not self.survive:
+                self._alive = False
+
+    w3 = _SurvivingKillWorker(serial=20)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: w3)
+    pool3 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool3)
+
+    conv_id3 = uuid.uuid4()
+    lease3 = pool3.acquire_lease()
+    slot3 = router._Slot(
+        key=f"user-1:{conv_id3}",
+        worker=lease3.worker,
+        lease=lease3,
+        pool=pool3,
+        user_id="user-1",
+        conversation_id=conv_id3,
+        analytics_id="a3",
+        question="q3",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    slot3.client_alive.set()
+    router._active_slots[slot3.key] = slot3
+
+    surv_threads: list[threading.Thread] = []
+
+    def trigger_surviving_owner() -> None:
+        t = threading.Thread(target=router._release, args=(slot3,), daemon=True)
+        surv_threads.append(t)
+        t.start()
+        assert surv_started.wait(timeout=2.0)
+
+    slot3.cancel_callbacks.append(trigger_surviving_owner)
+    cancel_task3 = asyncio.create_task(
+        router.chat_cancel(conv_id3, _DummyRequest())  # type: ignore[arg-type]
+    )
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not surv_started.is_set():
+            await asyncio.sleep(0.01)
+        assert surv_started.is_set()
+        for _ in range(3):
+            await asyncio.sleep(0.01)
+            assert not cancel_task3.done()
+
+        surv_gate.set()
+        res3 = await asyncio.wait_for(cancel_task3, timeout=2.0)
+        assert res3 == {"cancelled": True}
+        assert w3.is_alive() is True
+        assert pool3.active_count == 1
+        with pytest.raises(worker_module.WorkerPoolExhaustedError):
+            pool3.acquire_lease(timeout=0.0)
+    finally:
+        w3.survive = False
+        w3._alive = False
+        surv_gate.set()
+        for t in surv_threads:
+            t.join(timeout=2.0)
+        pool3.shutdown()
         router._active_slots.clear()

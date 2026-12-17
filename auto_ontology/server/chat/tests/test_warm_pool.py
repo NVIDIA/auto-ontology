@@ -971,12 +971,23 @@ def test_refresh_coalesces_generations_and_preserves_single_standby_budget(
         assert len(created) == 1
 
         # Trigger 4 refreshes concurrently while gen 0 is blocked in kill_gate.
+        initial_gen = pool._standby_generation
         refresh_threads = [
             threading.Thread(target=pool.refresh, daemon=True) for _ in range(4)
         ]
         for t in refresh_threads:
             t.start()
-        time.sleep(0.08)
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with pool._cond:
+                gen = pool._standby_generation
+            if gen >= initial_gen + len(refresh_threads) and created[0].kill_calls >= 1:
+                break
+            time.sleep(0.005)
+        with pool._cond:
+            assert pool._standby_generation == initial_gen + len(refresh_threads)
+        assert created[0].kill_calls == 1
 
         # Budget is preserved: no replacement spawns before gen 0 has exited.
         assert len(created) == 1
@@ -2255,3 +2266,223 @@ def test_pool_recovers_stranded_retiring_slots_after_reaper_error(
         w_stubborn._alive_after_kill = False
         w_stubborn._alive = False
         pool4.shutdown(retry_timeout=0.0)
+
+
+def test_acquire_lease_checks_positive_deadline_on_first_pass_under_cond(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A positive timeout that expires before entering ``_cond`` must not reserve a free slot."""
+    _disable_background_spawn(monkeypatch)
+    w_zero = _StubWorker(serial=1)
+    q = [w_zero]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q.pop(0))
+
+    pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    cond_held = threading.Event()
+    release_cond = threading.Event()
+
+    def hold_cond() -> None:
+        with pool._cond:
+            cond_held.set()
+            release_cond.wait(timeout=2.0)
+
+    holder = threading.Thread(target=hold_cond, daemon=True)
+    holder.start()
+    assert cond_held.wait(timeout=2.0)
+
+    def release_after_expiry() -> None:
+        time.sleep(0.08)
+        release_cond.set()
+
+    releaser = threading.Thread(target=release_after_expiry, daemon=True)
+    releaser.start()
+    try:
+        # Pool has an available slot (active_count == 0 < 1), but acquiring
+        # _cond takes longer than the 0.03s positive admission deadline.
+        with pytest.raises(WorkerPoolExhaustedError):
+            pool.acquire_lease(timeout=0.03)
+        assert w_zero in q
+        assert pool.active_count == 0
+
+        # Zero-timeout path preserves a single immediate capacity check.
+        lease = pool.acquire_lease(timeout=0.0)
+        assert lease.worker is w_zero
+        assert pool.active_count == 1
+        pool.return_alive(lease)
+    finally:
+        release_cond.set()
+        holder.join(timeout=2.0)
+        releaser.join(timeout=2.0)
+        pool.shutdown(retry_timeout=0.0)
+
+
+def test_shutdown_accounts_for_unfinished_cold_and_standby_startups_and_retains_draining_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Shutdown must count unfinished cold/standby spawns separately and keep pool draining."""
+    monkeypatch.setattr(worker_module, "_pool", None)
+    monkeypatch.setattr(worker_module, "_draining_pools", [])
+    monkeypatch.setattr(worker_module, "_SHUTDOWN_STARTUP_WAIT_S", 0.03)
+
+    # 1) Cold-start constructor outlasts shutdown wait, then returns a child
+    #    whose initial kill fails: pool must stay in _draining_pools for retry.
+    cold_entered = threading.Event()
+    cold_gate = threading.Event()
+    cold_worker = _StubWorker(
+        serial=1,
+        kill_error=OSError("persistent EPERM"),
+        alive_on_kill_error=True,
+    )
+
+    def slow_cold_factory() -> _StubWorker:
+        cold_entered.set()
+        cold_gate.wait(timeout=5.0)
+        return cold_worker
+
+    _disable_background_spawn(monkeypatch)
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", slow_cold_factory)
+    pool1 = worker_module.get_pool()
+
+    cold_errors: list[BaseException] = []
+
+    def run_cold() -> None:
+        try:
+            pool1.acquire_lease(timeout=0.0)
+        except BaseException as exc:  # noqa: BLE001
+            cold_errors.append(exc)
+
+    cold_thread = threading.Thread(target=run_cold, daemon=True)
+    cold_thread.start()
+    assert cold_entered.wait(timeout=2.0)
+
+    try:
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=worker_module.__name__):
+            remaining1 = worker_module.shutdown_pool(retry_timeout=0.0)
+
+        assert remaining1 == 1
+        assert pool1 in worker_module._draining_pools
+        assert any(
+            "unfinished startup(s)" in rec.message
+            and "surviving child(ren)" not in rec.message
+            for rec in caplog.records
+        )
+
+        # Now constructor returns; its closed-branch kill fails, leaving the
+        # child in _retiring_workers without a reaper on the closed pool.
+        cold_gate.set()
+        cold_thread.join(timeout=2.0)
+        assert not cold_thread.is_alive()
+        assert len(cold_errors) == 1
+        assert isinstance(cold_errors[0], WorkerPoolExhaustedError)
+        assert cold_worker.is_alive() is True
+
+        # Follow-up shutdown_pool() sees 1 confirmed surviving child (not unfinished startup).
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=worker_module.__name__):
+            remaining2 = worker_module.shutdown_pool(retry_timeout=0.0)
+        assert remaining2 == 1
+        assert pool1 in worker_module._draining_pools
+        assert any(
+            "surviving child(ren)" in rec.message
+            and "unfinished startup(s)" not in rec.message
+            for rec in caplog.records
+        )
+
+        # Once termination succeeds, retry teardown kills, reaps, and drops the pool.
+        cold_worker._kill_error = None
+        assert worker_module.shutdown_pool(retry_timeout=0.0) == 0
+        assert cold_worker.is_alive() is False
+        assert worker_module._draining_pools == []
+    finally:
+        cold_worker._kill_error = None
+        cold_worker._alive = False
+        cold_gate.set()
+        cold_thread.join(timeout=2.0)
+        worker_module.shutdown_pool(retry_timeout=0.0)
+
+    # 2) Standby-spawn constructor outlasts shutdown wait (plus a confirmed survivor
+    #    on the same pool): both are counted and reported separately, without double-count.
+    monkeypatch.undo()
+    monkeypatch.setattr(worker_module, "_pool", None)
+    monkeypatch.setattr(worker_module, "_draining_pools", [])
+    monkeypatch.setattr(worker_module, "_SHUTDOWN_STARTUP_WAIT_S", 0.03)
+
+    standby_entered = threading.Event()
+    standby_gate = threading.Event()
+    standby_worker = _StubWorker(
+        serial=10,
+        kill_error=OSError("standby EPERM"),
+        alive_on_kill_error=True,
+    )
+    active_survivor = _StubWorker(
+        serial=11,
+        kill_error=OSError("active EPERM"),
+        alive_on_kill_error=True,
+    )
+    factory_lock = threading.Lock()
+    spawn_calls = 0
+
+    def mixed_factory() -> _StubWorker:
+        nonlocal spawn_calls
+        with factory_lock:
+            spawn_calls += 1
+            call_no = spawn_calls
+        if call_no == 1:
+            standby_entered.set()
+            standby_gate.wait(timeout=5.0)
+            return standby_worker
+        return active_survivor
+
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", mixed_factory)
+    pool2 = worker_module.get_pool()
+    assert standby_entered.wait(timeout=2.0)
+    pool2.acquire_lease(timeout=0.0)
+
+    try:
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=worker_module.__name__):
+            remaining_mixed = worker_module.shutdown_pool(retry_timeout=0.0)
+
+        assert remaining_mixed == 2
+        assert pool2 in worker_module._draining_pools
+        assert any(
+            "1 surviving child(ren)" in rec.message
+            and "1 unfinished startup(s)" in rec.message
+            for rec in caplog.records
+        )
+
+        # Unblock standby constructor: it registers into _standby_retiring and fails kill.
+        standby_gate.set()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and standby_worker.kill_calls == 0:
+            time.sleep(0.01)
+        assert standby_worker.kill_calls >= 1
+
+        # Next shutdown_pool() reports 2 confirmed survivors and 0 unfinished startups.
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=worker_module.__name__):
+            remaining_confirmed = worker_module.shutdown_pool(retry_timeout=0.0)
+        assert remaining_confirmed == 2
+        assert pool2 in worker_module._draining_pools
+        assert any(
+            "2 surviving child(ren)" in rec.message
+            and "unfinished startup(s)" not in rec.message
+            for rec in caplog.records
+        )
+
+        # Once errors clear, retry teardown cleans up both children and drops pool2.
+        standby_worker._kill_error = None
+        active_survivor._kill_error = None
+        assert worker_module.shutdown_pool(retry_timeout=0.0) == 0
+        assert standby_worker.is_alive() is False
+        assert active_survivor.is_alive() is False
+        assert worker_module._draining_pools == []
+    finally:
+        standby_worker._kill_error = None
+        standby_worker._alive = False
+        active_survivor._kill_error = None
+        active_survivor._alive = False
+        standby_gate.set()
+        worker_module.shutdown_pool(retry_timeout=0.0)

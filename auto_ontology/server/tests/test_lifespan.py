@@ -37,27 +37,88 @@ _NON_LIFESPAN_ROUTERS = (
 )
 
 
+_SERVER_PKG_MODULE = "auto_ontology.server"
+_SERVER_MAIN_MODULE = "auto_ontology.server.__main__"
+_MISSING = object()
+
+
 def _load_server_main(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Import ``auto_ontology.server.__main__``, stubbing unrelated routers only if optional drivers are absent."""
+    del monkeypatch  # Fallback restores pre-fallback import state explicitly.
+    prev_main = sys.modules.get(_SERVER_MAIN_MODULE, _MISSING)
+    server_pkg = sys.modules.get(_SERVER_PKG_MODULE)
+    prev_pkg_attr = (
+        getattr(server_pkg, "__main__", _MISSING)
+        if server_pkg is not None
+        else _MISSING
+    )
+
     try:
-        return importlib.import_module("auto_ontology.server.__main__")
+        return importlib.import_module(_SERVER_MAIN_MODULE)
     except ModuleNotFoundError:
         pass
 
-    monkeypatch.delitem(sys.modules, "auto_ontology.server.__main__", raising=False)
-    for mod_name in _NON_LIFESPAN_ROUTERS:
-        parent = mod_name.rsplit(".", 1)[0]
-        if parent not in sys.modules:
-            pkg = types.ModuleType(parent)
-            pkg.__path__ = []  # type: ignore[attr-defined]
-            monkeypatch.setitem(sys.modules, parent, pkg)
-        stub = types.ModuleType(mod_name)
-        stub.router = object()  # type: ignore[attr-defined]
-        monkeypatch.setitem(sys.modules, mod_name, stub)
+    saved_modules: dict[str, Any] = {}
+    saved_attrs: list[tuple[types.ModuleType, str, Any]] = []
+    seen_attr_keys: set[tuple[int, str]] = set()
 
-    module = importlib.import_module("auto_ontology.server.__main__")
-    monkeypatch.delitem(sys.modules, "auto_ontology.server.__main__", raising=False)
-    return module
+    def _record_attr(mod: types.ModuleType, attr: str) -> None:
+        key = (id(mod), attr)
+        if key not in seen_attr_keys:
+            seen_attr_keys.add(key)
+            saved_attrs.append((mod, attr, getattr(mod, attr, _MISSING)))
+
+    try:
+        sys.modules.pop(_SERVER_MAIN_MODULE, None)
+        current_server_pkg = sys.modules.get(_SERVER_PKG_MODULE)
+        if current_server_pkg is not None and hasattr(current_server_pkg, "__main__"):
+            delattr(current_server_pkg, "__main__")
+
+        for mod_name in _NON_LIFESPAN_ROUTERS:
+            parent_name, child_attr = mod_name.rsplit(".", 1)
+            if parent_name not in saved_modules:
+                saved_modules[parent_name] = sys.modules.get(parent_name, _MISSING)
+            parent_mod = sys.modules.get(parent_name)
+            if parent_mod is None:
+                grandparent_name, parent_attr = parent_name.rsplit(".", 1)
+                grandparent_mod = sys.modules.get(grandparent_name)
+                if grandparent_mod is not None:
+                    _record_attr(grandparent_mod, parent_attr)
+                pkg = types.ModuleType(parent_name)
+                pkg.__path__ = []  # type: ignore[attr-defined]
+                sys.modules[parent_name] = pkg
+            else:
+                _record_attr(parent_mod, child_attr)
+            if mod_name not in saved_modules:
+                saved_modules[mod_name] = sys.modules.get(mod_name, _MISSING)
+            stub = types.ModuleType(mod_name)
+            stub.router = object()  # type: ignore[attr-defined]
+            sys.modules[mod_name] = stub
+
+        return importlib.import_module(_SERVER_MAIN_MODULE)
+    finally:
+        for mod_name, prev in saved_modules.items():
+            if prev is _MISSING:
+                sys.modules.pop(mod_name, None)
+            else:
+                sys.modules[mod_name] = prev
+        for owner_mod, attr_name, prev_attr in saved_attrs:
+            if prev_attr is _MISSING:
+                if hasattr(owner_mod, attr_name):
+                    delattr(owner_mod, attr_name)
+            else:
+                setattr(owner_mod, attr_name, prev_attr)
+        if prev_main is _MISSING:
+            sys.modules.pop(_SERVER_MAIN_MODULE, None)
+        else:
+            sys.modules[_SERVER_MAIN_MODULE] = prev_main
+        restored_pkg = sys.modules.get(_SERVER_PKG_MODULE)
+        if restored_pkg is not None:
+            if prev_pkg_attr is _MISSING:
+                if hasattr(restored_pkg, "__main__"):
+                    delattr(restored_pkg, "__main__")
+            else:
+                setattr(restored_pkg, "__main__", prev_pkg_attr)
 
 
 @pytest.mark.asyncio
@@ -164,3 +225,68 @@ async def test_lifespan_closes_store_and_disposes_engine_when_shutdown_pool_rais
             pass
 
     assert calls == ["shutdown_pool", "close_store", "dispose_engine"]
+
+
+def test_load_server_main_fallback_restores_pre_fallback_import_state() -> None:
+    """Fallback loading must not restore a stub-bound ``__main__`` on monkeypatch teardown."""
+    server_pkg = importlib.import_module("auto_ontology.server")
+    had_main = "auto_ontology.server.__main__" in sys.modules
+    prev_main = sys.modules.get("auto_ontology.server.__main__")
+    had_attr = hasattr(server_pkg, "__main__")
+    prev_attr = getattr(server_pkg, "__main__", None)
+    real_import_module = importlib.import_module
+
+    try:
+        sys.modules.pop("auto_ontology.server.__main__", None)
+        if hasattr(server_pkg, "__main__"):
+            delattr(server_pkg, "__main__")
+
+        # 1) Fallback path: first import fails with missing optional driver,
+        #    triggering stubbed import. After monkeypatch.undo(), neither
+        #    sys.modules nor auto_ontology.server.__main__ may hold the stub module.
+        inner_mp = pytest.MonkeyPatch()
+        failed_once = False
+
+        def fail_first_import(name: str, package: str | None = None) -> Any:
+            nonlocal failed_once
+            if name == "auto_ontology.server.__main__" and not failed_once:
+                failed_once = True
+                raise ModuleNotFoundError("No module named 'optional_driver'")
+            return real_import_module(name, package)
+
+        inner_mp.setattr(importlib, "import_module", fail_first_import)
+        try:
+            stub_mod = _load_server_main(inner_mp)
+            assert stub_mod is not None
+            assert "auto_ontology.server.__main__" not in sys.modules
+            assert not hasattr(server_pkg, "__main__")
+        finally:
+            inner_mp.undo()
+
+        # Critical check: teardown undo() must NOT re-insert the stub-bound module!
+        assert "auto_ontology.server.__main__" not in sys.modules
+        assert not hasattr(server_pkg, "__main__")
+
+        # 2) Normal import path: leaves cached module and package attribute untouched.
+        sentinel = types.ModuleType("auto_ontology.server.__main__")
+        sys.modules["auto_ontology.server.__main__"] = sentinel
+        setattr(server_pkg, "__main__", sentinel)
+        normal_mp = pytest.MonkeyPatch()
+        try:
+            loaded = _load_server_main(normal_mp)
+            assert loaded is sentinel
+            assert sys.modules.get("auto_ontology.server.__main__") is sentinel
+            assert getattr(server_pkg, "__main__", None) is sentinel
+        finally:
+            normal_mp.undo()
+        assert sys.modules.get("auto_ontology.server.__main__") is sentinel
+        assert getattr(server_pkg, "__main__", None) is sentinel
+    finally:
+        if had_main:
+            sys.modules["auto_ontology.server.__main__"] = prev_main  # type: ignore[assignment]
+        else:
+            sys.modules.pop("auto_ontology.server.__main__", None)
+        if had_attr:
+            setattr(server_pkg, "__main__", prev_attr)
+        elif hasattr(server_pkg, "__main__"):
+            delattr(server_pkg, "__main__")

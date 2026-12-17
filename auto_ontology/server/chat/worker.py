@@ -726,6 +726,12 @@ class WarmPool:
         # alongside ``_active_leases`` so live worker processes never exceed
         # ``max_workers``.
         self._starting = 0
+        # Pre-registration cold-start and standby-spawn counters: track
+        # reserved startups whose child subprocess has not yet been registered
+        # in ``_starting_*_workers`` or ``_*_retiring`` so ``shutdown()`` never
+        # drops a pool while an unregistered child is still starting.
+        self._unregistered_starts = 0
+        self._unregistered_standby_spawns = 0
         # Subprocesses currently waiting on readiness, tracked immediately on
         # construction so ``shutdown()`` and ``refresh()`` can terminate them.
         self._starting_acquire_workers: dict[int, PrewarmedWorker] = {}
@@ -1123,6 +1129,7 @@ class WarmPool:
                 return
             generation = self._standby_generation
             self._standby_spawning = True
+            self._unregistered_standby_spawns += 1
             self._standby_pending = False
 
         try:
@@ -1134,12 +1141,13 @@ class WarmPool:
         except BaseException:
             with self._cond:
                 self._standby_spawning = False
+                self._unregistered_standby_spawns -= 1
                 self._cond.notify_all()
             raise
 
     def _run_standby_spawn(self, generation: int) -> None:
         try:
-            self._spawn_sync(generation)
+            self._spawn_sync(generation, _reserved_unregistered=True)
         finally:
             respawn = False
             with self._cond:
@@ -1158,23 +1166,42 @@ class WarmPool:
             if respawn:
                 self._spawn_async()
 
-    def _spawn_sync(self, generation: int | None = None) -> None:
-        with self._cond:
-            if self._closed:
-                return
-            if generation is None:
-                generation = self._standby_generation
-            if generation != self._standby_generation:
-                return
+    def _spawn_sync(
+        self,
+        generation: int | None = None,
+        *,
+        _reserved_unregistered: bool = False,
+    ) -> None:
+        reserved = _reserved_unregistered
+        try:
+            with self._cond:
+                if self._closed:
+                    return
+                if generation is None:
+                    generation = self._standby_generation
+                if generation != self._standby_generation:
+                    return
+                if not reserved:
+                    self._unregistered_standby_spawns += 1
+                    reserved = True
 
-        worker = PrewarmedWorker()
-        with self._cond:
-            if self._closed or generation != self._standby_generation:
-                self._standby_retiring[id(worker)] = worker
-                obsolete = True
-            else:
-                self._starting_standby_workers[id(worker)] = worker
-                obsolete = False
+            worker = PrewarmedWorker()
+            with self._cond:
+                if reserved:
+                    self._unregistered_standby_spawns -= 1
+                    reserved = False
+                if self._closed or generation != self._standby_generation:
+                    self._standby_retiring[id(worker)] = worker
+                    obsolete = True
+                else:
+                    self._starting_standby_workers[id(worker)] = worker
+                    obsolete = False
+                self._cond.notify_all()
+        finally:
+            if reserved:
+                with self._cond:
+                    self._unregistered_standby_spawns -= 1
+                    self._cond.notify_all()
 
         if obsolete:
             try:
@@ -1250,48 +1277,56 @@ class WarmPool:
     def _finish_acquire_from_reserved_slot(
         self, standby: PrewarmedWorker | None
     ) -> WorkerLease:
-        """Complete an acquire that already incremented ``_starting``."""
-        if standby is not None and not _is_worker_exited(standby):
-            with self._cond:
-                self._starting -= 1
-                if self._closed:
-                    self._retiring_workers[id(standby)] = standby
-                    self._cond.notify_all()
-                    closed_during_start = True
-                else:
-                    lease = self._register_lease_locked(standby)
-                    closed_during_start = False
-            if closed_during_start:
-                try:
-                    self._retire_worker(standby, spawn_standby=False)
-                except Exception:  # noqa: BLE001
-                    logger.exception("Failed to kill standby worker after shutdown")
-                raise WorkerPoolExhaustedError("Chat worker pool is shut down")
-            return lease
-
-        if standby is not None:
-            try:
-                standby.kill()
-            except Exception:  # noqa: BLE001
-                logger.warning("Failed to clean up dead standby chat worker")
-
+        """Complete an acquire that already incremented ``_starting`` and ``_unregistered_starts``."""
+        unregistered = True
         try:
-            worker = PrewarmedWorker()
-        except BaseException:
-            with self._cond:
-                self._starting -= 1
-                self._cond.notify_all()
-            raise
+            if standby is not None and not _is_worker_exited(standby):
+                with self._cond:
+                    self._starting -= 1
+                    self._unregistered_starts -= 1
+                    unregistered = False
+                    if self._closed:
+                        self._retiring_workers[id(standby)] = standby
+                        self._cond.notify_all()
+                        closed_during_start = True
+                    else:
+                        lease = self._register_lease_locked(standby)
+                        self._cond.notify_all()
+                        closed_during_start = False
+                if closed_during_start:
+                    try:
+                        self._retire_worker(standby, spawn_standby=False)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("Failed to kill standby worker after shutdown")
+                    raise WorkerPoolExhaustedError("Chat worker pool is shut down")
+                return lease
 
-        with self._cond:
-            if self._closed:
-                self._starting -= 1
-                self._retiring_workers[id(worker)] = worker
-                self._cond.notify_all()
-                closed_before_ready = True
-            else:
-                self._starting_acquire_workers[id(worker)] = worker
-                closed_before_ready = False
+            if standby is not None:
+                try:
+                    standby.kill()
+                except Exception:  # noqa: BLE001
+                    logger.warning("Failed to clean up dead standby chat worker")
+
+            worker = PrewarmedWorker()
+            with self._cond:
+                self._unregistered_starts -= 1
+                unregistered = False
+                if self._closed:
+                    self._starting -= 1
+                    self._retiring_workers[id(worker)] = worker
+                    self._cond.notify_all()
+                    closed_before_ready = True
+                else:
+                    self._starting_acquire_workers[id(worker)] = worker
+                    self._cond.notify_all()
+                    closed_before_ready = False
+        except BaseException:
+            if unregistered:
+                with self._cond:
+                    self._starting -= 1
+                    self._unregistered_starts -= 1
+                    self._cond.notify_all()
+            raise
 
         if closed_before_ready:
             try:
@@ -1446,7 +1481,6 @@ class WarmPool:
         )
         deadline = None if wait_timeout == 0 else time.monotonic() + wait_timeout
         standby: PrewarmedWorker | None = None
-        waited = False
         reap_delay = _REAP_POLL_INITIAL_S
         kick_reaper_after_reserve = False
 
@@ -1457,7 +1491,7 @@ class WarmPool:
             with self._cond:
                 while not self._closed:
                     self._reap_exited_retiring_locked()
-                    if waited and deadline is not None and time.monotonic() >= deadline:
+                    if deadline is not None and time.monotonic() >= deadline:
                         need_reaper_restart = (
                             self._reaper_needed and not self._reaper_running
                         )
@@ -1486,7 +1520,6 @@ class WarmPool:
                         need_reaper_restart = True
                         inline_reap = list(self._retiring_workers.values())
                         break
-                    waited = True
                     self._cond.wait(timeout=min(remaining, threading.TIMEOUT_MAX))
 
                 if exhausted:
@@ -1501,6 +1534,7 @@ class WarmPool:
                         self._standby = None
                     # Reserve the capacity slot atomically before spawning outside the lock.
                     self._starting += 1
+                    self._unregistered_starts += 1
                     kick_reaper_after_reserve = (
                         self._reaper_needed and not self._reaper_running
                     )
@@ -1512,7 +1546,6 @@ class WarmPool:
                 raise WorkerPoolExhaustedError(max_workers=self._max_workers)
 
             if inline_reap is not None:
-                waited = True
                 if self._try_ensure_reaper(
                     context="while waiting for chat worker capacity"
                 ):
@@ -1639,6 +1672,7 @@ class WarmPool:
                             standby_gen = self._standby_generation
                             self._standby = None
                         self._starting += 1
+                        self._unregistered_starts += 1
                         break
 
                     # The preempted child has not exited yet. Reap any unrelated
@@ -1659,6 +1693,7 @@ class WarmPool:
                             standby_gen = self._standby_generation
                             self._standby = None
                         self._starting += 1
+                        self._unregistered_starts += 1
                         break
 
                     if deadline is None:
@@ -1727,6 +1762,7 @@ class WarmPool:
                 retire_standby: PrewarmedWorker | None = None
                 with self._cond:
                     self._starting -= 1
+                    self._unregistered_starts -= 1
                     if standby is not None and not _is_worker_exited(standby):
                         if (
                             not self._closed
@@ -1857,8 +1893,9 @@ class WarmPool:
 
         Completes immediately once all children exit. If any child survives the
         initial kill pass (or finishes spawning while closing), retries killing
-        survivors within a bounded *retry_timeout* budget and returns the number
-        of remaining live children still tracked for retry.
+        survivors within a bounded *retry_timeout* budget and returns the total
+        count of confirmed surviving children plus unfinished cold-start and
+        standby-spawn operations still tracked for retry.
         """
         retry_budget = (
             _SHUTDOWN_RETRY_BUDGET_S
@@ -1906,7 +1943,12 @@ class WarmPool:
         with self._cond:
             self._reap_exited_retiring_locked()
             self._reap_exited_standby_retiring_locked()
-            while self._starting > 0 or self._standby_spawning:
+            while (
+                self._starting > 0
+                or self._standby_spawning
+                or self._unregistered_starts > 0
+                or self._unregistered_standby_spawns > 0
+            ):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
@@ -1953,15 +1995,34 @@ class WarmPool:
         with self._cond:
             self._reap_exited_retiring_locked()
             self._reap_exited_standby_retiring_locked()
-            survivors = len(self._retiring_workers) + len(self._standby_retiring)
+            confirmed_survivors = len(self._retiring_workers) + len(
+                self._standby_retiring
+            )
+            unfinished_startups = (
+                self._unregistered_starts + self._unregistered_standby_spawns
+            )
+            unresolved = confirmed_survivors + unfinished_startups
 
-        if survivors:
+        if confirmed_survivors and unfinished_startups:
+            logger.warning(
+                "Chat worker pool shutdown completed with %d surviving child(ren) "
+                "and %d unfinished startup(s) still tracked for retry",
+                confirmed_survivors,
+                unfinished_startups,
+            )
+        elif confirmed_survivors:
             logger.warning(
                 "Chat worker pool shutdown completed with %d surviving child(ren) "
                 "still tracked for retry",
-                survivors,
+                confirmed_survivors,
             )
-        return survivors
+        elif unfinished_startups:
+            logger.warning(
+                "Chat worker pool shutdown completed with %d unfinished startup(s) "
+                "still tracked for retry",
+                unfinished_startups,
+            )
+        return unresolved
 
 
 _pool: WarmPool | None = None
@@ -1982,10 +2043,11 @@ def get_pool() -> WarmPool:
 def shutdown_pool(*, retry_timeout: float | None = None) -> int:
     """Shut down the module-level pool and retry any previously surviving pools.
 
-    Retains pools with surviving children in ``_draining_pools`` so a follow-up
-    teardown attempt can still terminate them rather than dropping ownership.
-    Returns the total number of children still alive after the bounded retry
-    budget.
+    Retains pools with surviving children or unfinished startups in
+    ``_draining_pools`` so a follow-up teardown attempt can still terminate
+    unresolved children rather than dropping ownership. Returns the total
+    count of confirmed surviving children plus unfinished startups still
+    tracked for retry after the bounded retry budget.
     """
     validated_retry_timeout = (
         None
