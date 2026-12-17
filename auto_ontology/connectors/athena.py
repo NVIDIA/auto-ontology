@@ -1,4 +1,5 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026, Skanda
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 """Amazon Athena connector implementing Auto Ontology's SQLDatabase ABC.
