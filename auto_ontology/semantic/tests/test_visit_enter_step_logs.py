@@ -311,6 +311,7 @@ def test_the_terms_own_description_reaches_the_prompt(
         return []
 
     monkeypatch.setattr(visit_enter, "extract_sql_attributes", _extract)
+    monkeypatch.setattr(visit_enter, "_resolve_connector", lambda _name: None)
 
     visit_enter._extract_sql_attributes_for_table(
         {**TABLE, "description": "Raw order rows"},
@@ -344,16 +345,14 @@ def test_legacy_integer_formula_is_not_duplicated_on_recompile(
     monkeypatch.setattr(
         visit_enter, "extract_sql_attributes", lambda *_a, **_k: [proposal]
     )
-    monkeypatch.setattr(
-        visit_enter,
-        "find_attr_by_expression",
-        lambda **kw: (
-            {"id": "a1", "name": "Legacy Average"}
-            if "1.0" not in kw["expression"]
-            else None
-        ),
-        raising=False,
-    )
+    monkeypatch.setattr(visit_enter, "_resolve_connector", lambda _name: None)
+    lookups: list[dict[str, Any]] = []
+
+    def _find(**kw: Any) -> dict[str, str]:
+        lookups.append(kw)
+        return {"id": "a1", "name": "Legacy Average"}
+
+    monkeypatch.setattr(visit_enter, "find_attr_by_expression", _find)
     monkeypatch.setattr(
         visit_enter,
         "create_sql_attribute",
@@ -370,3 +369,10 @@ def test_legacy_integer_formula_is_not_duplicated_on_recompile(
 
     assert names == []
     assert created == []
+    assert lookups == [
+        {
+            "term_id": "t1",
+            "expression": "SELECT h / ab AS x FROM sales.batting",
+            "exclude_id": None,
+        }
+    ]

@@ -430,7 +430,12 @@ def test_fractional_or_unknown_division_is_left_as_written(
     assert _run_expressions(monkeypatch, [expression]) == [expression]
 
 
-def test_rewrite_collapses_duplicates(monkeypatch: MonkeyPatch) -> None:
+def test_rewrite_keeps_both_spellings_for_the_catalog(monkeypatch: MonkeyPatch) -> None:
+    # Dedupe is on the as-proposed text, as before the rewrite: if the
+    # first proposal cannot be stored (name conflict, legacy preflight),
+    # the explicitly fractional second one must still reach the catalog,
+    # which rejects it as an expression duplicate only if the first
+    # was actually created.
     expressions = _run_expressions(
         monkeypatch,
         [
@@ -439,7 +444,10 @@ def test_rewrite_collapses_duplicates(monkeypatch: MonkeyPatch) -> None:
         ],
     )
 
-    assert expressions == ["SELECT 1.0 * h / ab AS x FROM sales.batting"]
+    assert expressions == [
+        "SELECT 1.0 * h / ab AS x FROM sales.batting",
+        "SELECT 1.0 * h / ab AS x FROM sales.batting",
+    ]
 
 
 def test_prompt_tells_the_model_to_avoid_integer_division(
@@ -453,6 +461,10 @@ def test_prompt_tells_the_model_to_avoid_integer_division(
 
     assert "truncate" in calls[0][0].content
     assert "integer / integer" in calls[0][0].content
+    # Scoped to fractional ratios: a model-written 1.0 * in a date offset
+    # is a Postgres type error the rewrite guard cannot undo.
+    assert "day offsets" in calls[0][0].content
+    assert "must stay an integer" in calls[0][0].content
 
 
 def test_rewrite_preserves_postgres_json_and_types(
@@ -749,7 +761,9 @@ def test_rewrite_preserves_type_and_set_semantics(
     assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [expected]
 
 
-def test_rewrite_deduplicates_prompt_spelling(monkeypatch: MonkeyPatch) -> None:
+def test_rewrite_keeps_prompt_spelling_for_the_catalog(
+    monkeypatch: MonkeyPatch,
+) -> None:
     expressions = _run_expressions(
         monkeypatch,
         [
@@ -758,7 +772,10 @@ def test_rewrite_deduplicates_prompt_spelling(monkeypatch: MonkeyPatch) -> None:
         ],
     )
 
-    assert expressions == ["SELECT 1.0 * h / ab AS x FROM sales.batting"]
+    assert expressions == [
+        "SELECT 1.0 * h / ab AS x FROM sales.batting",
+        "SELECT 1.0 * h / ab AS x FROM sales.batting",
+    ]
 
 
 def test_date_offset_division_is_left_as_written(
@@ -1182,22 +1199,22 @@ def test_rebinding_sources_are_left_as_written(
         (
             "SELECT MAX(h / ab) AS x FROM batting",
             "sqlite",
-            "SELECT MAX(1.0 * h / ab) AS x FROM batting",
+            "SELECT MAX(h / ab) AS x FROM batting",
         ),
         (
             "SELECT MAX(h / ab) OVER () AS x, id FROM batting",
             "sqlite",
-            "SELECT MAX(1.0 * h / ab) OVER () AS x, id FROM batting",
+            "SELECT MAX(h / ab) OVER () AS x, id FROM batting",
         ),
         (
             "SELECT MAX(h / ab) AS x, w FROM batting GROUP BY w",
             "sqlite",
-            "SELECT MAX(1.0 * h / ab) AS x, w FROM batting GROUP BY w",
+            "SELECT MAX(h / ab) AS x, w FROM batting GROUP BY w",
         ),
     ],
     ids=["bare-column", "aggregate-only", "window", "group-key"],
 )
-def test_sqlite_min_max_bare_columns_are_preserved(
+def test_min_max_arguments_are_left_as_written(
     monkeypatch: MonkeyPatch, expression: str, dialect: str, expected: str
 ) -> None:
     columns = [*_INT_COLUMNS, {"name": "id", "data_type": "INTEGER"}]
@@ -1240,8 +1257,27 @@ def test_qualifier_identity_follows_dialect_case_rules(
     [
         "SELECT (w / 10) * 10 AS x FROM sales.batting",
         "SELECT h - (h / ab) * ab AS x FROM sales.batting",
+        "SELECT (b.h / b.ab) * ab AS x FROM sales.batting AS b",
+        "SELECT 2 * (h / ab) * ab AS x FROM sales.batting",
+        "SELECT (w / 10) * 10.0 AS x FROM sales.batting",
+        "SELECT (w / 10) * (5 * 2) AS x FROM sales.batting",
+        "SELECT (w / 10) * -10 AS x FROM sales.batting",
+        "SELECT (h / ab) * w AS x FROM sales.batting",
+        "SELECT SUM(MAX(h / ab - w / ab)) OVER () AS x, id FROM batting",
+        "SELECT MAX(h / ab - w / ab) AS x, SUM(id) AS id FROM batting HAVING id = 1",
     ],
-    ids=["bucketing", "remainder-idiom"],
+    ids=[
+        "bucketing",
+        "remainder-idiom",
+        "bucketing-two-spellings",
+        "bucketing-scaled",
+        "bucketing-decimal-literal",
+        "bucketing-split-literal",
+        "bucketing-negative-literal",
+        "ratio-times-column",
+        "max-inside-window-sum",
+        "having-alias-shadow",
+    ],
 )
 def test_intentional_truncation_idioms_are_left_as_written(
     monkeypatch: MonkeyPatch, expression: str
@@ -1268,11 +1304,12 @@ def test_sqlite_min_max_bare_reference_gaps(
     ]
 
 
-def test_sqlite_max_beside_count_still_rewrites(monkeypatch: MonkeyPatch) -> None:
+def test_sqlite_max_beside_count_is_left_as_written(monkeypatch: MonkeyPatch) -> None:
+    # MIN/MAX arguments are never entered: the prompt already tells the
+    # model to produce row-level expressions, and ordinary MIN/MAX can
+    # choose which row bare columns come from on SQLite.
     expression = "SELECT MAX(h / ab) AS x, COUNT(*) AS n FROM batting"
-    assert _run_expressions(monkeypatch, [expression], dialect="sqlite") == [
-        "SELECT MAX(1.0 * h / ab) AS x, COUNT(*) AS n FROM batting"
-    ]
+    assert _run_expressions(monkeypatch, [expression], dialect="sqlite") == [expression]
 
 
 def test_percentage_ratio_still_rewrites(monkeypatch: MonkeyPatch) -> None:
@@ -1281,4 +1318,17 @@ def test_percentage_ratio_still_rewrites(monkeypatch: MonkeyPatch) -> None:
     expression = "SELECT w / NULLIF(w + l, 0) * 100 AS x FROM sales.batting"
     assert _run_expressions(monkeypatch, [expression], dialect="postgres") == [
         "SELECT 1.0 * w / NULLIF(w + l, 0) * 100 AS x FROM sales.batting"
+    ]
+    # Literal on the left, and a ratio wrapping an aggregate: MIN/MAX
+    # arguments are never entered, but MAX(h) / ab still promotes.
+    assert _run_expressions(
+        monkeypatch,
+        [
+            "SELECT 100 * (h / ab) AS x FROM sales.batting",
+            "SELECT MAX(h) / ab AS x FROM sales.batting",
+        ],
+        dialect="postgres",
+    ) == [
+        "SELECT 100 * (1.0 * h / ab) AS x FROM sales.batting",
+        "SELECT 1.0 * (MAX(h)) / ab AS x FROM sales.batting",
     ]

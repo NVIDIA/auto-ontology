@@ -91,9 +91,13 @@ to be specific.
 # SQLite): on engines with decimal scale rules such as Trino, 1.0 *
 # numerator can round the ratio instead of making it fractional.
 _INTEGER_DIVISION_RULE = """\
-12. When a metric divides one integer column by another, multiply the numerator
-    by 1.0 (e.g. 1.0 * hits / NULLIF(atbats, 0)). This engine truncates
-    integer / integer to an integer, so a bare ratio comes out as 0.
+12. When a metric is a ratio, rate or share of two integer columns whose
+    true value is fractional (e.g. hits per at-bat), multiply that ratio's
+    numerator by 1.0 (e.g. 1.0 * hits / NULLIF(atbats, 0)); this engine
+    truncates integer / integer, so a bare ratio comes out as 0. Do NOT
+    add 1.0 anywhere a result must stay an integer: day offsets added to
+    a date, bucket sizes, counts, positions, or function arguments that
+    take an integer.
 """
 
 _SYSTEM_EXAMPLES = """
@@ -344,14 +348,15 @@ def _identifier_key(identifier: exp.Identifier, dialect: str | None) -> str:
     folds both. Catalog names are stored names, so they key as quoted.
     """
     if dialect:
-        try:
-            return (
-                sqlglot.dialects.Dialect.get_or_raise(dialect)
-                .normalize_identifier(identifier.copy())
-                .name
-            )
-        except Exception:  # noqa: BLE001 - unknown dialect: exact identity
-            pass
+        # Only postgres/sqlite reach here (gated by the caller), so a
+        # normalization failure is a bug: let it reach the rewrite's
+        # outer handler, which returns the expression unchanged, rather
+        # than silently matching names under fallback case rules.
+        return (
+            sqlglot.dialects.Dialect.get_or_raise(dialect)
+            .normalize_identifier(identifier.copy())
+            .name
+        )
     return identifier.name if identifier.args.get("quoted") else identifier.name.lower()
 
 
@@ -557,7 +562,10 @@ def _is_fractional_type(data_type: str) -> bool:
 # default-deny: a node type that is not listed here (or handled below) is
 # never entered, so integer-only arguments (NTILE, ROUND decimals, LAG
 # offsets), comparison operands (NULLIF, predicates), bitwise operands
-# and unknown functions keep the SQL exactly as written. Exact type
+# and unknown functions keep the SQL exactly as written. MIN/MAX are
+# absent on purpose: an ordinary MIN/MAX can choose which row bare
+# columns come from (SQLite), and the prompt already asks for row-level
+# expressions, so their arguments are never entered. Exact type
 # matching keeps subclasses such as TryCast from inheriting permission.
 _VALUE_THIS = (
     exp.Alias,
@@ -566,89 +574,120 @@ _VALUE_THIS = (
     exp.Abs,
     exp.Sum,
     exp.Avg,
-    exp.Min,
-    exp.Max,
     exp.Window,
     exp.Filter,
     exp.Round,
 )
 
 
+def _literal_number(node: exp.Expression) -> Decimal | None:
+    """A numeric literal's exact value, through parentheses and unary minus."""
+    node = node.unnest()
+    sign = Decimal(1)
+    if isinstance(node, exp.Neg):
+        sign = Decimal(-1)
+        node = node.this.unnest()
+    if isinstance(node, exp.Literal) and not node.is_string:
+        try:
+            return sign * Decimal(node.this)
+        except InvalidOperation:
+            return None
+    return None
+
+
+def _product_entry_allowed(
+    node: exp.Expression, side: exp.Expression, other: exp.Expression
+) -> bool:
+    """Whether a product side containing a division may be entered.
+
+    A quotient multiplied by a column again is the bucketing /
+    remainder idiom ((h / ab) * ab, in any spelling): truncation is
+    intended, and deciding sameness by comparing divisor text or
+    resolved identity turns this guard into an equivalence prover.
+    So a product side is entered only when every factor of the other
+    operand is a numeric literal, and neither a factor nor their
+    product matches a literal divisor in the side (sign aside):
+    ratio * 100 (a percentage) rewrites, (w / 10) * 10.0, (w / 10) *
+    (5 * 2) and ratio * column stay as written, exactly as they did
+    before this rewrite existed. Contrived spellings that split the
+    multiplier across chain levels ((w / 10) * 5 * 2) still rewrite;
+    they are not plausible model output and chasing them is how this
+    guard grows back into an equivalence prover.
+    """
+    if type(node) is not exp.Mul:
+        return True
+    divisions = list(side.find_all(exp.Div))
+    if not divisions:
+        return True
+    factors: list[exp.Expression] = []
+
+    def flatten(factor: exp.Expression) -> None:
+        factor = factor.unnest()
+        if type(factor) is exp.Mul:
+            flatten(factor.this)
+            flatten(factor.expression)
+        else:
+            factors.append(factor)
+
+    flatten(other)
+    literal_divisors = {
+        value
+        for division in divisions
+        if (value := _literal_number(division.expression)) is not None
+    }
+    values = [_literal_number(factor) for factor in factors]
+    if any(value is None for value in values):
+        return False
+    product = Decimal(1)
+    for value in values:
+        product *= value  # type: ignore[operator]
+    return all(
+        abs(value) not in {abs(divisor) for divisor in literal_divisors}  # type: ignore[arg-type]
+        for value in [*values, product]
+    )
+
+
 def _fractional_divisions(
     node: exp.Expression,
     resolve: Any,
     dialect: str | None = None,
-    skip_min_max: bool = False,
 ) -> bool:
     """Rewrite integer / integer in a known value position, in place.
 
     Only positions known to accept any numeric result are entered, and
     only slots whose value flows to the output without branching on it:
     a divisor is never entered, because rewriting a nested ratio there
-    could zero it and turn a result into an error or NULL, and ordinary
-    SQLite MIN/MAX arguments are skipped when a bare column can depend
-    on the chosen row (*skip_min_max*). Arithmetic sides are entered
-    only when the other side is provably numeric, so a date offset
-    keeps its truncating semantics. Children first, so a nested
+    could zero it and turn a result into an error or NULL. Arithmetic
+    sides are entered only when the other side is provably numeric, so
+    a date offset keeps its truncating semantics, and a product side
+    only when every other factor is a numeric literal (see
+    :func:`_product_entry_allowed`). Children first, so a nested
     division's numerator is already fractional when the outer division
     is considered.
     """
     if type(node) in _VALUE_THIS:
-        if skip_min_max and type(node) in (exp.Min, exp.Max):
-            return False
-        if type(node) in (exp.Min, exp.Max) and node.expressions:
-            # Scalar min/max: every operand is a value position.
-            rewritten = False
-            for operand in [node.this, *node.expressions]:
-                if operand is not None:
-                    rewritten |= _fractional_divisions(
-                        operand, resolve, dialect, skip_min_max
-                    )
-            return rewritten
         return node.this is not None and _fractional_divisions(
-            node.this,
-            resolve,
-            dialect,
-            # A window aggregate picks no row, so its argument rewrites.
-            skip_min_max and type(node) is not exp.Window,
+            node.this, resolve, dialect
         )
     if type(node) is exp.Cast:
         if node.to and _is_fractional_type(node.to.sql()):
-            return _fractional_divisions(node.this, resolve, dialect, skip_min_max)
+            return _fractional_divisions(node.this, resolve, dialect)
         return False
     if type(node) in (exp.Add, exp.Sub, exp.Mul, exp.Div):
         rewritten = False
 
-        # A quotient multiplied by its own divisor again is the
-        # bucketing / remainder idiom ((yearid / 10) * 10): truncation
-        # is intended. A percentage (ratio * 100) has a different
-        # multiplier and still rewrites.
-        def _enter(side: exp.Expression, other: exp.Expression) -> bool:
-            quotient = side.unnest()
-            if isinstance(quotient, exp.Neg):
-                quotient = quotient.this.unnest()
-            return not (
-                type(node) is exp.Mul
-                and isinstance(quotient, exp.Div)
-                and quotient.expression.unnest().sql() == other.unnest().sql()
-            )
-
-        if _numeric_or_null(node.expression, resolve, dialect) and _enter(
-            node.this, node.expression
-        ):
-            rewritten |= _fractional_divisions(
-                node.this, resolve, dialect, skip_min_max
-            )
+        if _numeric_or_null(
+            node.expression, resolve, dialect
+        ) and _product_entry_allowed(node, node.this, node.expression):
+            rewritten |= _fractional_divisions(node.this, resolve, dialect)
         # Never enter a divisor: its value decides NULL/error, not just
         # the output value.
         if (
             type(node) is not exp.Div
             and _numeric_or_null(node.this, resolve, dialect)
-            and _enter(node.expression, node.this)
+            and _product_entry_allowed(node, node.expression, node.this)
         ):
-            rewritten |= _fractional_divisions(
-                node.expression, resolve, dialect, skip_min_max
-            )
+            rewritten |= _fractional_divisions(node.expression, resolve, dialect)
         if (
             type(node) is exp.Div
             and _is_integer_expression(node.this, resolve, dialect)
@@ -656,8 +695,8 @@ def _fractional_divisions(
         ):
             numerator = node.this.copy()
             if isinstance(numerator.unnest(), exp.Column):
-                # Bare column, matching the prompt's spelling, so the two
-                # proposals deduplicate instead of both surviving.
+                # Bare column, matching the prompt's spelling, so the
+                # catalog's expression conflict recognises the pair.
                 numerator = numerator.unnest().copy()
             elif not isinstance(numerator, exp.Paren):
                 numerator = exp.Paren(this=numerator)
@@ -673,7 +712,7 @@ def _fractional_divisions(
             return False
         rewritten = False
         for operand in operands:
-            rewritten |= _fractional_divisions(operand, resolve, dialect, skip_min_max)
+            rewritten |= _fractional_divisions(operand, resolve, dialect)
         return rewritten
     if type(node) is exp.Case:
         # The operand and WHEN conditions are predicates; only the branch
@@ -687,7 +726,7 @@ def _fractional_divisions(
             return False
         rewritten = False
         for result in results:
-            rewritten |= _fractional_divisions(result, resolve, dialect, skip_min_max)
+            rewritten |= _fractional_divisions(result, resolve, dialect)
         return rewritten
     if type(node) is exp.If:
         results = [node.args.get(key) for key in ("true", "false")]
@@ -698,63 +737,9 @@ def _fractional_divisions(
             return False
         rewritten = False
         for result in results:
-            rewritten |= _fractional_divisions(result, resolve, dialect, skip_min_max)
+            rewritten |= _fractional_divisions(result, resolve, dialect)
         return rewritten
     return False
-
-
-def _has_bare_reference(query: exp.Select) -> bool:
-    """Whether a projection/HAVING/ORDER BY value can depend on the row
-    SQLite picks for a MIN/MAX aggregate: a ``*`` or a column outside any
-    ordinary aggregate, other than a GROUP BY key or a projection alias.
-    """
-    group = query.args.get("group")
-    group_keys = {e.sql() for e in group.expressions} if group is not None else set()
-    aliases = {
-        projection.args["alias"].name.lower()
-        for projection in query.args.get("expressions") or []
-        if isinstance(projection, exp.Alias) and projection.args.get("alias")
-    }
-
-    def bare(
-        node: exp.Expression, in_aggregate: bool, alias_ok: bool, in_window: bool
-    ) -> bool:
-        if node.sql() in group_keys:
-            return False
-        if isinstance(node, exp.Star):
-            return not in_aggregate
-        if isinstance(node, exp.Column):
-            # Alias references bind only in HAVING/ORDER BY; in the
-            # projection list the name is the table column.
-            return not in_aggregate and not (
-                alias_ok and not node.table and node.name.lower() in aliases
-            )
-        # A window runs after aggregation, so its bare columns still come
-        # from the row an ordinary MIN/MAX picked; only an aggregate
-        # argument is exempt.
-        child_aggregate = in_aggregate or (
-            isinstance(node, exp.AggFunc) and not in_window
-        )
-        return any(
-            bare(
-                child,
-                False if isinstance(node, exp.Window) else child_aggregate,
-                alias_ok,
-                in_window or isinstance(node, exp.Window),
-            )
-            for child in node.iter_expressions()
-            if isinstance(child, exp.Expression)
-        )
-
-    if any(
-        bare(part, False, False, False) for part in query.args.get("expressions") or []
-    ):
-        return True
-    return any(
-        bare(query.args[key], False, True, False)
-        for key in ("having", "order")
-        if query.args.get(key)
-    )
 
 
 def _fractional_divisions_in_projection(
@@ -886,16 +871,13 @@ def _fractional_divisions_in_projection(
     }
 
     resolve = _column_resolver(columns, qualifiers, schema_name, dialect)
-    skip_min_max = (
-        bool(dialect) and dialect.lower() == "sqlite" and _has_bare_reference(query)
-    )
     rewritten = False
     for projection in query.args.get("expressions") or []:
         if isinstance(projection, exp.Alias):
             alias = projection.args.get("alias")
             if alias is not None and alias.name.lower() in outside_aliases:
                 continue
-        rewritten |= _fractional_divisions(projection, resolve, dialect, skip_min_max)
+        rewritten |= _fractional_divisions(projection, resolve, dialect)
     return rewritten
 
 
@@ -1008,24 +990,27 @@ def extract_sql_attributes(
             logger.debug("Dropping proposal %r: %s", proposal.name, reason)
             continue
 
+        # Dedupe on the as-proposed text, exactly as before the rewrite
+        # existed. Two spellings that rewrite to the same SQL both reach
+        # persistence in order: the catalog's expression conflict drops
+        # the second only if the first was actually created, so a name
+        # conflict or the legacy preflight cannot lose the metric.
+        key = sql_equivalence_key(proposal.expression)
+        if key in seen_expressions:
+            logger.debug("Dropping duplicate proposal %r", proposal.name)
+            continue
+        seen_expressions.add(key)
+
         rewritten = _rewrite_integer_division(
             proposal.expression, columns, dialect, table_name, schema_name
         )
         if rewritten != proposal.expression:
             as_proposed = proposal.expression
             proposal = proposal.model_copy(update={"expression": rewritten})
-            # Identity covers both texts: a stored legacy attribute with
-            # the as-proposed formula blocks this proposal on recompile,
-            # exactly as it did before the rewrite existed.
+            # A stored legacy attribute with the as-proposed formula
+            # blocks this proposal on recompile, exactly as it did
+            # before the rewrite existed.
             proposal._as_proposed = as_proposed
-
-        keys = {sql_equivalence_key(proposal.expression)}
-        if proposal._as_proposed:
-            keys.add(sql_equivalence_key(proposal._as_proposed))
-        if keys & seen_expressions:
-            logger.debug("Dropping duplicate proposal %r", proposal.name)
-            continue
-        seen_expressions |= keys
 
         accepted.append(proposal)
 
