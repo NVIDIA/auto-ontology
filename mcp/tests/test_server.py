@@ -93,6 +93,79 @@ def test_ask_question_reports_a_structured_answer() -> None:
     assert set(ask.outputSchema["properties"]) >= {"answer", "sql", "rows"}
 
 
+@pytest.mark.parametrize(
+    ("compact", "status_code"), [(None, 200), (False, 200), (True, 200), (True, 404)]
+)
+def test_term_columns_compact_response(
+    compact: bool | None, status_code: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = {
+        "created": "2026-01-01T00:00:00Z",
+        "modified": "2026-01-02T00:00:00Z",
+        "created_by": "alice",
+        "modified_by": "bob",
+    }
+    bindings = {
+        "id": "a1",
+        "name": "Customer ID",
+        "description": "The customer key",
+        "certified": True,
+        "primary_column": {"column_name": "customer_id", "table_name": "customer"},
+        "referenced_columns": [{"column_name": "customer_id", "table_name": "orders"}],
+    }
+    full = {"data": [{**bindings, **audit}], "count": 1, "total": 3}
+    captured = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        if status_code == 404:
+            return httpx.Response(404, json={"detail": "Term not found"})
+        return httpx.Response(200, json=full)
+
+    monkeypatch.setattr(server, "auto_ontology_access_token", lambda: "caller-token")
+    monkeypatch.setattr(
+        server,
+        "build_client",
+        lambda settings: httpx.AsyncClient(
+            base_url=settings.api_url,
+            auth=CallerAuth(),
+            transport=httpx.MockTransport(handle),
+        ),
+    )
+    mcp, http = build_server(_settings())
+
+    async def run() -> Any:
+        async with http, Client(mcp) as session:
+            tool = next(
+                t for t in await session.list_tools() if t.name == "get_term_columns"
+            )
+            properties = tool.inputSchema["properties"]
+            assert set(properties) == {"term_id", "skip", "limit", "compact"}
+            assert properties["compact"]["default"] is False
+            args = {"term_id": "term-1", "skip": 1, "limit": 1}
+            if compact is not None:
+                args["compact"] = compact
+            return await session.call_tool(
+                "get_term_columns", args, raise_on_error=False
+            )
+
+    result = asyncio.run(run())
+    if status_code == 404:
+        assert result.is_error
+        assert "404" in result.content[0].text
+        assert "Term not found" in result.content[0].text
+    else:
+        assert not result.is_error
+        expected = {**full, "data": [bindings]} if compact else full
+        assert result.structured_content == expected
+        assert json.loads(result.content[0].text) == expected
+    [request] = captured
+    assert request.method == "GET"
+    assert request.url.path == "/api/terms/term-1/column-attributes"
+    assert dict(request.url.params) == {"skip": "1", "limit": "1"}
+    assert request.headers["authorization"] == "Bearer caller-token"
+
+
 def test_handshake_advertises_the_auto_ontology_version() -> None:
     # Not FastMCP's, which is what gets reported if the version is left unset
     # and reads as a Auto Ontology version in a client's server list.
