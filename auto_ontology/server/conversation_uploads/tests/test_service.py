@@ -450,6 +450,7 @@ def test_a_file_in_several_scopes_is_refused_without_one_named(
         }
     )
     store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda *_a, **_k: 2)
 
     with pytest.raises(service.AmbiguousScopeError, match="'ops', 'sales'"):
         _upload(replace=True)
