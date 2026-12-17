@@ -54,20 +54,6 @@ const ExpandButton = ({ onClick, ariaLabel }: { onClick: () => void; ariaLabel: 
 		data-side-panel-toggle
 		className={TOGGLE_CLASS}
 	>
-		<img
-			src="/side-panel/collapse-right-light.svg"
-			alt=""
-			width={24}
-			height={24}
-			className="size-6 dark:hidden"
-		/>
-		<img
-			src="/side-panel/collapse-right-dark.svg"
-			alt=""
-			width={24}
-			height={24}
-			className="hidden size-6 dark:block"
-		/>
 		<Icon name={IconName.CollapseRight} className="size-6" aria-hidden />
 	</button>
 );
