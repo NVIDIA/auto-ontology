@@ -785,3 +785,33 @@ def test_membership_lookup_warns_without_refusing_submit(ctx: ToolContext) -> No
         unique=frozenset({"item"}), repeats=frozenset({"gid"})
     )
     assert not check(sql)  # A normal lookup chain can repeat the outward key.
+
+
+def test_missing_bridge_profile_preserves_other_refusals(
+    monkeypatch: pytest.MonkeyPatch, ctx: ToolContext, profiles: dict[str, KeyProfile]
+) -> None:
+    catalog = FakeCatalog(
+        {**TABLES, "members": ["supplier_id", "gid"], "groups": ["id"]}
+    )
+    requested = []
+
+    def lookup(table: str, _schema: str | None) -> KeyProfile | None:
+        requested.append(table)
+        if table == "members":
+            raise RuntimeError("bridge profile unavailable")
+        if table == "groups":
+            return KeyProfile(unique=frozenset({"id"}))
+        return profiles.get(table)
+
+    monkeypatch.setattr(fanout, "key_profiles", lambda *_: lookup)
+    sql = (
+        "SELECT SUM(s.rate) FROM suppliers s "
+        "JOIN members m ON m.supplier_id = s.id JOIN groups g ON g.id = m.gid "
+        "UNION ALL SELECT SUM(s.rate) FROM suppliers s JOIN asn a ON a.supplier_id = s.id"
+    )
+    statement = sqlglot.parse_one(sql, read="sqlite")
+    findings = fanout.safe_find_fanouts(statement, catalog, ctx, None)
+    assert "members" in requested
+    assert [f.detail for f in findings] == ["asn"]
+    assert fanout.submit_refusal(ctx, findings, sql)
+    assert fanout.submit_refusal(ctx, findings, sql) is None

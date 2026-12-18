@@ -214,7 +214,12 @@ class _ScopeCheck:
                 key = self._repeating_key(alias, source, filtered[alias])
                 advisory = False
                 if not key and len(self.keys[alias]) == 2:
-                    key = self._bridge_key(alias, measured, filtered)
+                    try:
+                        key = self._bridge_key(alias, measured, filtered)
+                    except Exception:  # noqa: BLE001
+                        # An optional lookup must not discard other findings.
+                        logger.debug("fanout: bridge hint unavailable", exc_info=True)
+                        continue
                     advisory = key is not None
                 if key:
                     found.append(
