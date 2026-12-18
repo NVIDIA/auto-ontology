@@ -733,3 +733,55 @@ def test_the_draft_submitted_for_the_model_is_not_refused(ctx: ToolContext) -> N
 
     assert result.reason == "submitted_draft"
     assert result.submission.sql == GROUPED_OWNER_SUM
+
+
+def test_membership_lookup_warns_without_refusing_submit(ctx: ToolContext) -> None:
+    catalog = FakeCatalog(
+        {"lines": ["item", "qty"], "members": ["item", "gid"], "groups": ["id", "name"]}
+    )
+    profiles = {
+        "lines": KeyProfile(unique=frozenset({"item"})),
+        "members": KeyProfile(pk=("item", "gid"), repeats=frozenset({"item", "gid"})),
+        "groups": KeyProfile(unique=frozenset({"id", "name"})),
+    }
+
+    def check(query: str) -> list[fanout.Fanout]:
+        return fanout.find_fanouts(
+            sqlglot.parse_one(query, read="sqlite"),
+            catalog,
+            lambda table, schema: profiles.get(table),
+        )
+
+    sql = (
+        "SELECT SUM(l.qty) FROM lines l JOIN members m ON m.item = l.item "
+        "JOIN groups g ON g.id = m.gid WHERE g.name IN ('A', 'B')"
+    )
+    exists = (
+        "SELECT SUM(l.qty) FROM lines l WHERE EXISTS "
+        "(SELECT 1 FROM members m JOIN groups g ON g.id = m.gid "
+        "WHERE m.item = l.item AND g.name IN ('A', 'B'))"
+    )
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript("""
+            CREATE TABLE lines(item INTEGER PRIMARY KEY, qty INTEGER);
+            CREATE TABLE members(item INTEGER, gid INTEGER, PRIMARY KEY(item,gid));
+            CREATE TABLE groups(id INTEGER PRIMARY KEY, name TEXT UNIQUE);
+            INSERT INTO lines VALUES (1,10),(2,5);
+            INSERT INTO members VALUES (1,1),(1,2),(2,1);
+            INSERT INTO groups VALUES (1,'A'),(2,'B');
+        """)
+        assert conn.execute(sql).fetchone() == (25,)
+        assert conn.execute(exists).fetchone() == (15,)
+    findings = check(sql)
+    assert [(f.detail, f.key) for f in findings] == [("members", "item")]
+    assert "per matching" in fanout.run_sql_hint(findings, 1000)
+    assert fanout.submit_refusal(ctx, findings, sql) is None
+    assert not ctx.fanout_refused
+    assert not check(exists)
+    assert not check(sql.replace("IN ('A', 'B')", "= 'A'"))
+    assert not check(sql + " AND g.id = l.item")
+    assert not check(sql.replace("l.qty", "m.item"))
+    profiles["members"] = KeyProfile(
+        unique=frozenset({"item"}), repeats=frozenset({"gid"})
+    )
+    assert not check(sql)  # A normal lookup chain can repeat the outward key.
