@@ -113,7 +113,31 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         user = _require(connection, "user")
         password = _require(connection, "password")
         database = _require(connection, "database")
-        port = str(connection.get("port") or "").strip() or DEFAULT_REDSHIFT_PORT
+        raw_port = connection.get("port")
+        port = (
+            str("" if raw_port is None else raw_port).strip() or DEFAULT_REDSHIFT_PORT
+        )
+        # Host and port go into the URL unencoded, as for Oracle above: a '/',
+        # '?' or '#' in either could start a query string ahead of the sslmode
+        # appended below, which would then be read as part of another value.
+        # The values aren't echoed: a URL pasted into the host field carries
+        # its password.
+        if not (port.isascii() and port.isdigit()):
+            raise ValueError("Redshift port must be a number")
+        if not 0 < int(port) < 65536:
+            raise ValueError("Redshift port must be between 1 and 65535")
+        if any(char in "/?#@" or char.isspace() for char in host):
+            raise ValueError(
+                "Redshift host must be a host name or IP address, "
+                "with no '/', '?', '#', '@' or spaces"
+            )
+        if ":" in host and not host.startswith("["):
+            try:
+                host = f"[{ipaddress.IPv6Address(host)}]"
+            except ValueError:
+                raise ValueError(
+                    "Redshift host must be a host name or IP address"
+                ) from None
         url = f"redshift://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
         # Always explicit, so the stored URL says how the server is checked.
         # verify-full checks the certificate and host name against the system

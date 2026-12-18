@@ -21,6 +21,7 @@ import psycopg
 import pytest
 
 from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.catalog.extract import create_dataframe
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.postgres import PostgresDatabase
@@ -169,6 +170,50 @@ def test_redshift_connection_string_rejects_an_unknown_ssl_mode() -> None:
                 "ssl_mode": "disable",
             }
         )
+
+
+@pytest.mark.parametrize(
+    ("host", "port"),
+    [
+        ("cluster:5439/dev?sslmode=disable&application_name=", ""),
+        ("cluster#frag", ""),
+        ("user@cluster", ""),
+        ("clu ster", ""),
+        ("cluster", "5439?sslmode=disable&x="),
+        ("cluster", "0"),
+        ("cluster", "70000"),
+    ],
+)
+def test_redshift_connection_string_rejects_url_delimiters(
+    host: str, port: str
+) -> None:
+    # A '/', '?' or '#' in host or port would push the appended sslmode into
+    # another parameter and let the URL turn TLS off.
+    with pytest.raises(ValueError, match="Redshift (host|port)"):
+        build_connection_string(
+            {
+                "type": "redshift",
+                "host": host,
+                "port": port,
+                "user": "u",
+                "password": "p",
+                "database": "dev",
+            }
+        )
+
+
+def test_redshift_connection_string_brackets_an_ipv6_host() -> None:
+    result = build_connection_string(
+        {
+            "type": "redshift",
+            "host": "::1",
+            "user": "u",
+            "password": "p",
+            "database": "dev",
+        }
+    )
+
+    assert result == "redshift://u:p@[::1]:5439/dev?sslmode=require"
 
 
 def test_redshift_connection_string_does_not_offer_verify_ca() -> None:
@@ -329,6 +374,52 @@ def test_redshift_tables_leave_out_unresolved_late_binding_views() -> None:
     assert set(described["table_name"]) == {"t", "lbv"}
     # svv_columns is read once per extraction and reused by get_columns.
     assert sum("FROM svv_columns" in sql for sql, _, _ in recorder.sent) == 1
+
+
+class _Connector(RedshiftDatabase):
+    """A Redshift connector that answers each statement by what it reads."""
+
+    def __init__(self) -> None:  # no pool
+        self._database_name = "dev"
+
+    def execute(self, sql: str, parameters: Any = None, **kwargs: Any) -> pd.DataFrame:
+        flat = _flat(sql)
+        if "FROM svv_columns" in flat:
+            return _svv_rows(("s", "lbv", "id", "bigint", None, 1))
+        if "relkind = 'v'" in flat and "NOT EXISTS" in flat:
+            return _views(("s", "lbv"), ("s", "gone"))
+        if "FROM pg_attribute" in flat:
+            return _attribute_rows(("s", "t", "a", "integer", False))
+        if "information_schema.views" in flat:
+            return pd.DataFrame(
+                [("s", "lbv", "select 1"), ("s", "gone", "select 2")],
+                columns=["table_schema", "table_name", "view_definition"],
+            )
+        if "FROM pg_class" in flat:
+            return pd.DataFrame(
+                [
+                    ("s", "t", TableTypes.BASE_TABLE),
+                    ("s", "lbv", TableTypes.VIEW),
+                    ("s", "gone", TableTypes.VIEW),
+                ],
+                columns=["table_schema", "table_name", "table_type"],
+            )
+        if "FROM sys_query_history" in flat:
+            return pd.DataFrame(columns=["end_time", "query_text"])
+        if "pg_constraint" in flat:
+            return pd.DataFrame()
+        raise AssertionError(f"unexpected statement: {flat[:120]}")
+
+
+def test_redshift_extraction_survives_an_unresolved_late_binding_view() -> None:
+    # A healthy table and a resolvable view next to a view svv_columns cannot
+    # resolve: the extraction goes through, without the unresolved view in
+    # any frame, instead of create_dataframe refusing the connection.
+    tables, columns, views, *_ = create_dataframe(_Connector())
+
+    assert list(tables["table_name"]) == ["t", "lbv"]
+    assert set(columns["table_name"]) == {"t", "lbv"}
+    assert list(views["table_name"]) == ["lbv"]
 
 
 def test_redshift_skips_svv_columns_without_late_binding_views() -> None:
