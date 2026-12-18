@@ -815,3 +815,21 @@ def test_missing_bridge_profile_preserves_other_refusals(
     assert [f.detail for f in findings] == ["asn"]
     assert fanout.submit_refusal(ctx, findings, sql)
     assert fanout.submit_refusal(ctx, findings, sql) is None
+
+
+def test_bridge_hints_never_displace_a_single_key_finding(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    (definite,) = _fanouts(GROUPED_OWNER_SUM, profiles)
+    bridges = [
+        fanout.Fanout(
+            f"SUM(l.qty{i})", ("lines",), "members", "m", "item", advisory=True
+        )
+        for i in range(5)
+    ]
+    mixed = [*bridges, definite]
+    assert fanout.run_sql_hint(mixed, 100) == fanout.run_sql_hint([definite], 100)
+    notes = fanout.run_sql_hint(mixed, 5000)
+    assert notes.startswith(fanout.run_sql_hint([definite], 5000))
+    assert bridges[0].describe() in notes
+    assert bridges[-1].describe() not in notes

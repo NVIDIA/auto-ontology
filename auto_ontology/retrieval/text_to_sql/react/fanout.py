@@ -597,8 +597,10 @@ def run_sql_hint(fanouts: list[Fanout], limit: int) -> str:
     """A note of at most *limit* chars for ``run_sql``'s result; it only warns."""
     if not config.fanout_check_enabled() or not fanouts or limit < 2:
         return ""
+    # Give existing findings priority before applying either display limit.
+    fanouts = sorted(fanouts, key=lambda finding: finding.advisory)
     title = "a join repeats the rows an aggregate adds up"
-    if any(f.advisory for f in fanouts):
+    if fanouts[0].advisory:
         title = "check whether the join should count multiple matches"
     hint = f"\n\nNote: {title}:\n- {_listed(fanouts)}"
     return hint if len(hint) <= limit else hint[: limit - 1] + "…"
