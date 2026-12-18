@@ -315,6 +315,24 @@ class RedshiftDatabase(PostgresDatabase):
         readable = getattr(self, "_late_bound_readable", set())
         return {key for key in readable if key not in described}
 
+    def get_views(self) -> pd.DataFrame:
+        """View definitions, as :meth:`PostgresDatabase.get_views`.
+
+        ``information_schema.views`` lists every view, so the late-binding views
+        :meth:`get_tables` leaves out (no columns anywhere) are left out here
+        too: :func:`auto_ontology.catalog.extract.create_dataframe` refuses a
+        listed relation without columns.
+        """
+        views = super().get_views()
+        unresolved = self._unresolved_late_binding_views()
+        if views.empty or not unresolved:
+            return views
+        keep = [
+            key not in unresolved
+            for key in zip(views["table_schema"], views["table_name"])
+        ]
+        return views[keep].reset_index(drop=True)
+
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """Recent successful ``SELECT`` statements from ``sys_query_history``.
 
