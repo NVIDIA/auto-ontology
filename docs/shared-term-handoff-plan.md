@@ -51,8 +51,26 @@ A workflow checkpoint can hold the reference. Keep pending query rows and
 unreleased totals out of the checkpoint. Otherwise, a second agent could
 recover a value from an intermediate step after the release check withheld
 it. On resume, resolve the reference under the receiving principal's current
-permissions. If a search index suggests a Term, look up its approved revision
-before using the suggested definition.
+permissions. If a search index suggests a Term, resolve it against the
+approval record for the requested scope and time.
+
+## When the search index falls behind
+
+An order has two lines. The item on the 10-unit line belongs to both groups.
+The item on the 5-unit line belongs to one. Revision 7 counts each line once
+(15 units). Revision 8 credits each matching group (25 units). Keep the order
+fixed and delay the index update after approving revision 8.
+
+| Request | Index points to | Approved for this request | Expected result |
+| --- | --- | --- | --- |
+| Current, just after approval | 7 | 8 | Resolve 8 and compute 25, or hold the answer. |
+| Current, after the index catches up | 8 | 8 | Compute 25. |
+| Explicitly as of revision 7, with access and the original data | 8 | 7 | Compute 15 using the retained definition. |
+| Same historical request after access is revoked | 8 | None | Withhold the result. |
+
+During the delay, the latest indexed entry is already out of date. After the
+update, filtering for the latest entry would hide a retained definition that
+the reader may still use.
 
 ## Two writers, two readers
 
@@ -85,7 +103,8 @@ against the approved records without asking a model to grade its own output.
 | Two conflicting approvals based on revision 7 | At most one advances the head. Both proposals remain inspectable. |
 | A retry arrives after authorization was revoked | No previous result is disclosed. |
 | Access is revoked between computing a total and recording its release | The release is blocked. Resuming from an intermediate checkpoint cannot recover the total. |
-| A search index still lists a superseded definition | The current request uses the approved revision or stops if it cannot be resolved. |
+| Pause index updates, approve revision 8, then resume updates | While access stays fixed, the historical request can use 7 before and after catch-up. The current request must never use 7. |
+| Refresh the order lines while retaining the same approved definition | A current request can use a fresh query. If the old data is unavailable, report that the historical total cannot be reproduced. |
 | An agent switches departments but the numeric answer happens to match | The old scope cannot authorize the new use. |
 | A definition advances during generation | A current request is rechecked. An authorized historical request can still identify revision 7. |
 
