@@ -36,6 +36,15 @@ export type PostgresConnectionParams = {
 	schemas?: string[];
 };
 
+export type RedshiftConnectionParams = {
+	type: ConnectionType.REDSHIFT;
+	host: string;
+	port: string;
+	user: string;
+	password: string;
+	database: string;
+};
+
 export type MySqlConnectionParams = {
 	type: ConnectionType.MYSQL;
 	host: string;
@@ -149,6 +158,7 @@ export type TableFilterParams = {
 export type ConnectionParams = (
 	| DatabricksConnectionParams
 	| PostgresConnectionParams
+	| RedshiftConnectionParams
 	| MySqlConnectionParams
 	| OracleConnectionParams
 	| SnowflakeConnectionParams
