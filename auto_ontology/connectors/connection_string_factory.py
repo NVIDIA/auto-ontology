@@ -114,9 +114,19 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         password = _require(connection, "password")
         database = _require(connection, "database")
         port = str(connection.get("port") or "").strip() or DEFAULT_REDSHIFT_PORT
-        return (
-            f"redshift://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
-        )
+        url = f"redshift://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
+        # Always explicit, so the stored URL says how the server is checked.
+        # verify-full checks the certificate against the system CA store,
+        # which holds the Amazon roots Redshift certificates chain to.
+        ssl_mode = str(connection.get("ssl_mode") or "").strip().lower() or "require"
+        if ssl_mode not in ("require", "verify-ca", "verify-full"):
+            raise ValueError(
+                "Redshift SSL mode must be require, verify-ca or verify-full"
+            )
+        url += f"?sslmode={ssl_mode}"
+        if ssl_mode != "require":
+            url += "&sslrootcert=system"
+        return url
 
     if conn_type == "mysql":
         host = _require(connection, "host").rstrip("/")

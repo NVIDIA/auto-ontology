@@ -199,18 +199,23 @@ failures still fail ingestion.
 ### Amazon Redshift
 
 `redshift://user:password@host:5439/database`, for a provisioned cluster or a
-Serverless workgroup endpoint. Other query parameters go to libpq unchanged,
-for example `?sslmode=require`. The connector is the Postgres one with
-Redshift's differences:
+Serverless workgroup endpoint. Other query parameters go to libpq unchanged.
+Without `sslmode` the connection uses `sslmode=require` (encrypted, certificate
+not checked); set `?sslmode=verify-full&sslrootcert=system` to check the
+certificate and host name against the system CA store, or pick the SSL mode in
+the connection form. `verify-full` needs the cluster endpoint as the host: a
+private IP or VPC endpoint fails the host-name check. The connector is the
+Postgres one with Redshift's differences:
 
 - SQL is generated and checked as the `redshift` dialect, and the agent gets
   Redshift-specific rules (no `FILTER`, `DISTINCT ON` or `STRING_AGG`; integer
   `AVG` and division truncate).
 - Late-binding views (`WITH NO SCHEMA BINDING`) have no columns in
   `pg_attribute`; their columns are read from `svv_columns`. A view whose
-  source is gone or unreadable is catalogued without columns.
+  source is gone or unreadable is left out of the catalog.
 - Query history comes from `sys_query_history`: successful `SELECT` statements
-  of the last 24 hours, newest first, at most 10,000. The user sees only its
+  run in the connected database in the last 24 hours, newest first, at most
+  10,000. The user sees only its
   own queries unless it has the `sys:monitor` role or is a superuser.
 - Primary and foreign keys are read as declared. Redshift does not enforce
   them, so they are only as accurate as the DDL.
