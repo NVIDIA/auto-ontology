@@ -116,15 +116,15 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         port = str(connection.get("port") or "").strip() or DEFAULT_REDSHIFT_PORT
         url = f"redshift://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
         # Always explicit, so the stored URL says how the server is checked.
-        # verify-full checks the certificate against the system CA store,
-        # which holds the Amazon roots Redshift certificates chain to.
+        # verify-full checks the certificate and host name against the system
+        # CA store, which holds the Amazon roots Redshift certificates chain
+        # to. verify-ca is not offered: libpq accepts sslrootcert=system only
+        # with verify-full, and a bundled CA file is more than a form field.
         ssl_mode = str(connection.get("ssl_mode") or "").strip().lower() or "require"
-        if ssl_mode not in ("require", "verify-ca", "verify-full"):
-            raise ValueError(
-                "Redshift SSL mode must be require, verify-ca or verify-full"
-            )
+        if ssl_mode not in ("require", "verify-full"):
+            raise ValueError("Redshift SSL mode must be require or verify-full")
         url += f"?sslmode={ssl_mode}"
-        if ssl_mode != "require":
+        if ssl_mode == "verify-full":
             url += "&sslrootcert=system"
         return url
 

@@ -56,6 +56,7 @@ export type ConnectionFieldKey =
 	| 'truststore_password'
 	| 'ssl_ca_file'
 	| 'ssl_server_cert_dn'
+	| 'ssl_mode'
 	| 'schema'
 	| 'http_scheme'
 	| 'sso_federation'
@@ -178,7 +179,6 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			defaultValue: 'require',
 			options: [
 				{ value: 'require', label: 'Require (encrypted)' },
-				{ value: 'verify-ca', label: 'Verify CA' },
 				{ value: 'verify-full', label: 'Verify full (CA and host name)' },
 			],
 			hint: 'Verify full needs the cluster endpoint as Host; a private IP or VPC endpoint fails host-name checks.',

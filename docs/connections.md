@@ -204,7 +204,8 @@ Serverless workgroup endpoint. Other query parameters go to libpq unchanged.
 Without `sslmode` the connection uses `sslmode=require` (encrypted, certificate
 not checked); set `?sslmode=verify-full&sslrootcert=system` to check the
 certificate and host name against the system CA store, or pick the SSL mode in
-the connection form. `verify-full` needs the cluster endpoint as the host: a
+the connection form (Require or Verify full; libpq accepts `sslrootcert=system`
+only with `verify-full`). `verify-full` needs the cluster endpoint as the host: a
 private IP or VPC endpoint fails the host-name check. The connector is the
 Postgres one with Redshift's differences:
 
