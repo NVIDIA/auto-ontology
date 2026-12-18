@@ -85,6 +85,75 @@ def test_tls_credentials_and_ca_bundle_round_trip(connect: Mock) -> None:
     assert connect.return_value._http_session.verify == "/certs/Custom CA.pem"
 
 
+@pytest.mark.parametrize(
+    ("host", "port", "http_scheme", "expected_port", "expected_scheme"),
+    [
+        ("https://cluster.example", "9443", "", 9443, "https"),
+        ("https://cluster.example:9443", "", "", 9443, "https"),
+        ("HTTPS://cluster.example:9443", "", "", 9443, "https"),
+        ("HtTp://cluster.example:8443", "", "", 8443, "http"),
+        ("https://cluster.example:9443", "8443", "", 8443, "https"),
+        ("http://cluster.example:9443", "", "https", 9443, "https"),
+        ("https://cluster.example:9443", "", "http", 9443, "http"),
+        ("http://cluster.example", "8443", "", 8443, "http"),
+        ("cluster.example", "9443", "", 9443, "http"),
+        ("cluster.example", "8443", "", 8443, "https"),
+    ],
+)
+def test_pasted_endpoint_scheme_and_port(
+    connect: Mock,
+    host: str,
+    port: str,
+    http_scheme: str,
+    expected_port: int,
+    expected_scheme: str,
+) -> None:
+    url = build_connection_string(
+        {
+            "type": "presto",
+            "host": host,
+            "port": port,
+            "http_scheme": http_scheme,
+            "user": "analyst",
+            "database": "memory",
+        }
+    )
+    PrestoDatabase(url).ping()
+    kwargs = connect.call_args.kwargs
+    assert kwargs["host"] == "cluster.example"
+    assert kwargs["port"] == expected_port
+    assert kwargs["http_scheme"] == expected_scheme
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "https://user@cluster.example",
+        "https://cluster.example/path",
+        "https://cluster.example?verify_ssl=false",
+    ],
+)
+def test_pasted_endpoint_rejects_credentials_and_options(host: str) -> None:
+    with pytest.raises(ValueError, match="endpoint without credentials or URL options"):
+        build_connection_string(
+            {"type": "presto", "host": host, "user": "analyst", "database": "memory"}
+        )
+
+
+def test_pasted_http_endpoint_cannot_use_password() -> None:
+    url = build_connection_string(
+        {
+            "type": "presto",
+            "host": "http://cluster.example:8080",
+            "user": "analyst",
+            "password": "secret",
+            "database": "memory",
+        }
+    )
+    with pytest.raises(ValueError, match="requires HTTPS"):
+        PrestoDatabase(url)
+
+
 def test_tls_is_inferred_for_passwords(connect: Mock) -> None:
     PrestoDatabase("presto://analyst:pw@cluster.example/memory").ping()
     assert connect.call_args.kwargs["http_scheme"] == "https"
@@ -131,8 +200,16 @@ def test_verify_ssl_parses_explicit_booleans(
     assert connect.return_value._http_session.verify is expected
 
 
-@pytest.mark.parametrize("value", ["ture", "", "%20"])
-@pytest.mark.parametrize("scheme", ["trino", "presto"])
+@pytest.mark.parametrize(
+    ("scheme", "value"),
+    [
+        ("trino", "ture"),
+        ("trino", "%20"),
+        ("presto", "ture"),
+        ("presto", ""),
+        ("presto", "%20"),
+    ],
+)
 def test_invalid_verify_ssl_is_rejected(scheme: str, value: str) -> None:
     with pytest.raises(ValueError, match="verify_ssl must be true or false"):
         create_connector(
