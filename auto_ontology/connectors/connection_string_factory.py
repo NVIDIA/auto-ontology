@@ -15,7 +15,7 @@ import base64
 import ipaddress
 import re
 from typing import Any, Mapping
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 DEFAULT_POSTGRES_PORT = "5432"
 DEFAULT_MYSQL_PORT = "3306"
@@ -77,6 +77,43 @@ def _fabric_endpoint(connection: Mapping[str, Any]) -> tuple[str, str]:
     explicit = connection.get("port")
     port = "" if explicit is None else str(explicit).strip()
     return host, _fabric_port(port) if port else pasted_port or DEFAULT_FABRIC_PORT
+
+
+def _presto_endpoint(connection: Mapping[str, Any]) -> tuple[str, str, str]:
+    """Parse a bare or pasted endpoint without accepting connector URL options."""
+    authority = _require(connection, "host")
+    scheme = ""
+    if authority.lower().startswith(("https://", "http://")):
+        scheme, authority = authority.split("://", 1)
+        scheme = scheme.lower()
+
+    # Only an authority may be interpolated into the connector URL. A path,
+    # query or fragment could otherwise inject TLS options or hide our own.
+    endpoint = re.fullmatch(
+        r"(?P<host>\[[0-9a-fA-F:.]+\]|[\w.-]+)(?::(?P<port>[0-9]+))?",
+        authority.rstrip("/"),
+    )
+    if endpoint is None:
+        raise ValueError(
+            "PrestoDB host must be an endpoint without credentials or URL options"
+        )
+    host = endpoint["host"]
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            raise ValueError("PrestoDB host must be a valid IPv6 address") from None
+
+    pasted_port = endpoint["port"] or ""
+    explicit = connection.get("port")
+    port = "" if explicit is None else str(explicit).strip()
+    for candidate in (pasted_port, port):
+        if candidate and (
+            not re.fullmatch(r"[0-9]{1,5}", candidate)
+            or not 1 <= int(candidate) <= 65535
+        ):
+            raise ValueError("PrestoDB port must be an integer between 1 and 65535")
+    return host, port or pasted_port or DEFAULT_TRINO_PORT, scheme
 
 
 def _encode_private_key(pem: str) -> str:
@@ -256,35 +293,16 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         )
 
     if conn_type in ("trino", "presto"):
-        host = _require(connection, "host").rstrip("/")
-        scheme_from_host = ""
-        port_from_host = ""
-        if conn_type == "presto" and host.lower().startswith(("https://", "http://")):
-            endpoint = urlsplit(host)
-            hostname = endpoint.hostname
-            if (
-                not hostname
-                or endpoint.username is not None
-                or endpoint.path
-                or endpoint.query
-                or endpoint.fragment
-            ):
-                raise ValueError(
-                    "PrestoDB host must be an endpoint without credentials or URL options"
-                )
-            scheme_from_host = endpoint.scheme
-            host = f"[{hostname}]" if ":" in hostname else hostname
-            if endpoint.port is not None:
-                port_from_host = str(endpoint.port)
-        elif host.startswith(("https://", "http://")):
-            host = host.split("://", 1)[1]
+        if conn_type == "presto":
+            host, port, scheme_from_host = _presto_endpoint(connection)
+        else:
+            host = _require(connection, "host").rstrip("/")
+            if host.startswith(("https://", "http://")):
+                host = host.split("://", 1)[1]
+            port = str(connection.get("port") or "").strip() or DEFAULT_TRINO_PORT
+            scheme_from_host = ""
         user = _require(connection, "user")
         catalog = _require(connection, "database")
-        port = (
-            str(connection.get("port") or "").strip()
-            or port_from_host
-            or DEFAULT_TRINO_PORT
-        )
 
         # The password is optional: an unauthenticated cluster -- the usual shape
         # for a development Trino -- takes the username as a plain identity label

@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import duckdb
 import pytest
 from prestodb import dbapi
-from requests import Session
+from requests import Response, Session
 from requests.adapters import HTTPAdapter
 from requests.exceptions import InvalidSchema
 
@@ -98,6 +98,8 @@ def test_tls_credentials_and_ca_bundle_round_trip(connect: Mock) -> None:
         ("http://cluster.example", "8443", "", 8443, "http"),
         ("cluster.example", "9443", "", 9443, "http"),
         ("cluster.example", "8443", "", 8443, "https"),
+        ("cluster.example:9443", "", "", 9443, "http"),
+        ("cluster.example:9443", "8443", "", 8443, "https"),
     ],
 )
 def test_pasted_endpoint_scheme_and_port(
@@ -126,17 +128,75 @@ def test_pasted_endpoint_scheme_and_port(
 
 
 @pytest.mark.parametrize(
+    ("host", "statement_url"),
+    [
+        ("https://cluster.example:9443", "https://cluster.example:9443/v1/statement"),
+        ("https://127.0.0.1:9443", "https://127.0.0.1:9443/v1/statement"),
+        ("https://[::1]:9443", "https://[::1]:9443/v1/statement"),
+        ("[2001:db8::1]:8080", "http://[2001:db8::1]:8080/v1/statement"),
+    ],
+)
+def test_driver_builds_statement_url(
+    monkeypatch: pytest.MonkeyPatch, host: str, statement_url: str
+) -> None:
+    # Use the real DB-API driver's request construction, intercepting only I/O.
+    response = Response()
+    response.status_code = 200
+    response._content = b'{"id":"query","stats":{},"infoUri":""}'  # noqa: SLF001
+    transport = Mock(return_value=response)
+    monkeypatch.setattr(HTTPAdapter, "send", transport)
+    url = build_connection_string(
+        {"type": "presto", "host": host, "user": "analyst", "database": "memory"}
+    )
+    connector = PrestoDatabase(url)
+    try:
+        connector.execute("SELECT 1")
+    finally:
+        connector.close()
+    transport.assert_called_once()
+    request = transport.call_args.args[0]
+    assert request.method == "POST"
+    assert request.url == statement_url
+
+
+@pytest.mark.parametrize(
     "host",
     [
         "https://user@cluster.example",
         "https://cluster.example/path",
         "https://cluster.example?verify_ssl=false",
+        "cluster.example:9443/memory?verify_ssl=false&probe=",
+        "cluster.example?verify_ssl=false",
+        "cluster.example/path",
+        "cluster.example#fragment",
+        "user@cluster.example",
+        "cluster.example\\path",
+        "cluster.example%3fverify_ssl=false",
+        "cluster.\nexample",
+        "https://cluster.example?",
+        "[::1]junk",
     ],
 )
 def test_pasted_endpoint_rejects_credentials_and_options(host: str) -> None:
     with pytest.raises(ValueError, match="endpoint without credentials or URL options"):
         build_connection_string(
             {"type": "presto", "host": host, "user": "analyst", "database": "memory"}
+        )
+
+
+@pytest.mark.parametrize(
+    "port", ["9443/memory?verify_ssl=false&probe=", "9443?", "-1", "0", 0, "65536"]
+)
+def test_structured_port_rejects_invalid_values(port: str | int) -> None:
+    with pytest.raises(ValueError, match="PrestoDB port"):
+        build_connection_string(
+            {
+                "type": "presto",
+                "host": "cluster.example",
+                "port": port,
+                "user": "analyst",
+                "database": "memory",
+            }
         )
 
 
