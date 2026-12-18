@@ -28,10 +28,11 @@ def _format_history(history: Sequence[Mapping[str, str | None]]) -> str:
         context = ""
         if turn.get("database_context") == "different":
             context = (
-                "This turn used a different database. Keep the subject and time "
-                "when relevant, but recheck metric definitions and filters in the "
-                "selected database. Do not carry them over implicitly. Preserve "
-                "explicit comparisons or corrections.\n"
+                "This turn used a different database. Keep the relevant subject "
+                "and time. Leave its metric definitions and filters out of the "
+                "rewrite unless the user explicitly asks to reuse, correct or "
+                "compare them. Let the answering agent recheck them against the "
+                "selected database.\n"
             )
         block = (
             f"Turn {index}\n{context}"

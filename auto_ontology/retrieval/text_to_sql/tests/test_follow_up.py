@@ -80,3 +80,27 @@ def test_only_cross_database_turns_carry_a_rewrite_caution() -> None:
     assert "different database" not in current
     assert current == follow_up._format_history(_HISTORY).removeprefix("Turn 1")
     assert "Final SQL:" in old
+
+
+def test_switch_keeps_an_explicit_comparison_in_the_rewrite_prompt(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from typing import Any
+
+    question = "Compare that July total with Finance, excluding refunds this time."
+    history = [{**_HISTORY[0], "database_context": "different"}]
+    prompts: list[str] = []
+
+    def capture(_llm: Any, messages: list[Any], _model: Any) -> SimpleNamespace:
+        prompts.append(messages[0].content)
+        return SimpleNamespace(is_follow_up=True, standalone_question=question)
+
+    monkeypatch.setattr(follow_up, "invoke_with_structured_output", capture)
+    assert follow_up.resolve_follow_up(
+        question=question, history=history, llm=object()
+    ) == (True, question)
+    (prompt,) = prompts
+    assert question in prompt
+    assert "Show revenue for July" in prompt
+    assert "unless the user explicitly" in prompt
+    assert "compare" in prompt
