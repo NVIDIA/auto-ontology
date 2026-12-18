@@ -677,31 +677,58 @@ def test_partial_result_fails_the_statement() -> None:
 
 
 @pytest.mark.parametrize(
-    "flags",
+    ("flags", "named"),
     [
-        {"partialResult": True, "numGroupsLimitReached": True},
-        {"maxRowsInJoinReached": True},
-        {"maxRowsInWindowReached": True},
+        ({"maxRowsInJoinReached": True}, "maxRowsInJoinReached"),
+        (
+            {"partialResult": True, "maxRowsInWindowReached": True},
+            "maxRowsInWindowReached",
+        ),
+        (
+            {"partialResult": True, "maxRowsInDistinctReached": True},
+            "maxRowsInDistinctReached",
+        ),
+        (
+            {"partialResult": True, "earlyTerminationReasons": ["TIMEOUT"]},
+            "earlyTerminationReasons",
+        ),
+        # The group limit plus another limit: the other one still fails it.
+        (
+            {
+                "partialResult": True,
+                "numGroupsLimitReached": True,
+                "maxRowsInJoinReached": True,
+            },
+            "maxRowsInJoinReached",
+        ),
     ],
 )
-def test_limit_flags_fail_the_statement(flags: dict[str, bool]) -> None:
+def test_limit_flags_fail_the_statement(flags: dict[str, Any], named: str) -> None:
     db, cluster = _database()
     body = _result([("n", "LONG")], [[1]])
     body.update(flags)
     cluster.queue(body)
     with pytest.raises(PinotError, match="partial result") as error:
         db.execute("SELECT n, COUNT(*) FROM t GROUP BY n")
-    for flag in flags.keys() - {"numGroupsLimitReached"}:
-        assert flag in str(error.value)
+    assert named in str(error.value)
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [
+        # Pinot sets partialResult for the group limit too.
+        {"partialResult": True, "numGroupsLimitReached": True},
+        # Pinot 1.0 single-stage: only the group-limit flag.
+        {"numGroupsLimitReached": True},
+    ],
+)
 def test_group_limit_returns_the_rows_with_a_warning(
-    caplog: pytest.LogCaptureFixture,
+    flags: dict[str, bool], caplog: pytest.LogCaptureFixture
 ) -> None:
     """The groups Pinot kept are usable, and rewriting the SQL rarely helps."""
     db, cluster = _database()
     body = _result([("city", "STRING"), ("n", "LONG")], [["a", 3], ["b", 2]])
-    body["numGroupsLimitReached"] = True
+    body.update(flags)
     cluster.queue(body)
     sql = "SELECT city, COUNT(*) FROM trips WHERE city <> 'secret' GROUP BY city"
     frame = db.execute(sql)

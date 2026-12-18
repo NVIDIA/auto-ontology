@@ -184,11 +184,18 @@ _FK_COLUMNS = [
 _VIEW_COLUMNS = ["table_schema", "table_name", "view_definition"]
 
 
-# Flags in a broker response that mean the rows are incomplete.
-_PARTIAL_RESULT_FLAGS = (
-    "partialResult",
+# Limits that cut a result short, by their flag in a broker response. Pinot
+# sets partialResult when any of these, numGroupsLimitReached, an early
+# termination or an exception applies (BrokerResponseNative and
+# BrokerResponseNativeV2.isPartialResult), so partialResult alone does not say
+# which one it was.
+_LIMIT_FLAGS = (
     "maxRowsInJoinReached",
     "maxRowsInWindowReached",
+    "maxRowsInDistinctReached",
+    "maxRowsWithoutChangeInDistinctReached",
+    "maxExecutionTimeInDistinctReached",
+    "mseLiteLeafStageLimitReached",
 )
 
 
@@ -601,18 +608,24 @@ class PinotDatabase(SQLDatabase):
             )
 
         # Pinot answers HTTP 200 with no exception when it cuts a result short,
-        # and the rows are then a prefix of the real answer.
-        reached = [flag for flag in _PARTIAL_RESULT_FLAGS if body.get(flag) is True]
-        if reached:
+        # and the rows are then a prefix of the real answer. Exceptions were
+        # ruled out above, so a partialResult with numGroupsLimitReached and no
+        # other limit is the group limit alone.
+        reached = [flag for flag in _LIMIT_FLAGS if body.get(flag) is True]
+        if body.get("earlyTerminationReasons"):
+            reached.append("earlyTerminationReasons")
+        groups_limited = body.get("numGroupsLimitReached") is True
+        if reached or (body.get("partialResult") is True and not groups_limited):
             raise PinotError(
-                f"Pinot returned a partial result ({', '.join(reached)}): a join, "
-                "window or aggregation hit a configured row or group limit. "
-                "Narrow the query or add filters."
+                f"Pinot returned a partial result "
+                f"({', '.join(reached or ['partialResult'])}): a join, window, "
+                "distinct or aggregation hit a configured limit. Narrow the query "
+                "or add filters."
             )
         # A GROUP BY past numGroupsLimit stops adding new groups but keeps the
         # ones it has, which is usually what a high-cardinality question wants.
         # The rows are returned; the groups past the limit are not in them.
-        if body.get("numGroupsLimitReached") is True:
+        if groups_limited:
             logger.warning(
                 "Pinot reached numGroupsLimit; groups past the limit are missing "
                 "from the result and counts may be low. %s",
