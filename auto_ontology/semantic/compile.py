@@ -26,6 +26,7 @@ from auto_ontology.semantic.pipeline import (
     TableCompilationError,
     compile_semantic_layer,
 )
+from auto_ontology.semantic.visit_enter import _sampling_breaker
 from auto_ontology.utils.llm_invoke import limit_inflight
 
 logger = logging.getLogger(__name__)
@@ -72,7 +73,12 @@ def run_semantic_compilation(
     compile.
     """
     with limit_inflight(SEMANTIC_LLM_MAX_INFLIGHT):
-        return _run_semantic_compilation(database_name, domain_summary=domain_summary)
+        try:
+            return _run_semantic_compilation(
+                database_name, domain_summary=domain_summary
+            )
+        finally:
+            _sampling_breaker.report_probes(database_name)
 
 
 def _run_semantic_compilation(

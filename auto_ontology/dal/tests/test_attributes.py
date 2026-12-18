@@ -1303,6 +1303,86 @@ def test_unlinked_carries_the_columns_stored_distinct_values(world) -> None:
     assert row["schema_name"] == "public"
 
 
+def test_key_probe_only_replaces_evidence_after_a_successful_read(world: World) -> None:
+    from unittest.mock import MagicMock, patch
+
+    import pandas as pd
+    from auto_ontology.semantic import semantic_fk, visit_enter
+
+    database = f"{world.prefix}-shopdb"
+    table_id = world.table("orders")
+    for pos, name in enumerate("abcdefgh", 1):
+        world.column(
+            "orders",
+            name,
+            pos,
+            is_unique=True,
+            distinct_values="[777]",
+            sample_values="[42]",
+        )
+    target = world.attribute("g", owner="orders.g")
+    connector = MagicMock(dialect="postgres", database_name=database)
+    connector.qualify.return_value = "public.orders"
+    connector.execute.side_effect = [
+        pd.DataFrame({"id": [1]}),
+        pd.DataFrame(),
+        TimeoutError("cancelled"),
+        pd.DataFrame({"id": [4]}),
+        pd.DataFrame({"id": [5]}),
+    ]
+    with patch.object(
+        visit_enter, "_sampling_breaker", visit_enter._SamplingCircuitBreaker()
+    ):
+        visit_enter._store_key_distinct_values(
+            {"id": table_id, "schema_name": "public", "name": "orders"},
+            connector,
+            set("abcdefg"),
+        )
+        keys = semantic_fk._KeyIndex(database, connector)
+        assert keys.values(target) == [777]
+    assert connector.execute.call_count == 5
+    rows = {r["name"]: r for r in a.find_unlinked_fk_columns(database)}
+    assert rows["a"]["distinct_values"] == "[1]"
+    assert rows["b"]["distinct_values"] is None  # successful empty read
+    assert rows["c"]["distinct_values"] == "[777]"  # timed out
+    assert rows["f"]["distinct_values"] == "[777]"  # budget exhausted
+    assert rows["h"]["distinct_values"] == "[777]"  # not requested
+    assert all(r["sample_values"] == "[42]" for r in rows.values())
+
+
+def test_skipped_source_probe_does_not_promote_a_bad_fk_pick(world: World) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from auto_ontology.semantic import semantic_fk as fk, visit_enter
+
+    database = f"{world.prefix}-shopdb"
+    table_id = world.table("orders")
+    world.column("orders", "customer_ref", distinct_values="[1001, 1002, 1003]")
+    customers = world.table("customers")
+    world.column("customers", "id", distinct_values="[1001]", is_unique=True)
+    target = world.attribute("customer", owner="customers.id")
+    connector = MagicMock(dialect="postgres", database_name=database)
+    connector.qualify.return_value = "public.orders"
+    connector.execute.side_effect = TimeoutError("cancelled")
+    hit = {"metadata": {"id": target, "table_id": customers}}
+    with (
+        patch.object(
+            visit_enter, "_sampling_breaker", visit_enter._SamplingCircuitBreaker()
+        ),
+        patch.object(fk, "_vector_hits", return_value=[hit]),
+        patch.object(fk, "_llm_pick_hit", return_value=target),
+    ):
+        visit_enter._store_key_distinct_values(
+            {"id": table_id, "schema_name": "public", "name": "orders"},
+            connector,
+            {"customer_ref"},
+        )
+        (source,) = a.find_unlinked_fk_columns(database)
+        keys = fk._KeyIndex(database, connector)
+        assert fk._resolve_via_vdb(source, MagicMock(), database, keys) is None
+        connector.execute.assert_called_once()
+
+
 def _mark_not_useful(column: str, world: World) -> None:
     store().query_write(
         s.catalog_column.update()
@@ -1435,6 +1515,30 @@ def _keyed_table(world, name: str, pk: list[str] | None = None) -> str:
     _link(s.table__term, table_id=world.tables[name], term_id=term_id)
     _link(s.column_attribute__term, attribute_id=attribute_id, term_id=term_id)
     return world.tables[name]
+
+
+@pytest.mark.parametrize("skipped", ["clients", "crm_accounts"])
+def test_skipped_key_keeps_value_only_parent_in_shortlist(
+    world: World, skipped: str
+) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from auto_ontology.semantic import extension_tables, visit_enter
+
+    database = f"{world.prefix}-shopdb"
+    for name in ("clients", "crm_accounts"):
+        table_id = _keyed_table(world, name)
+        d.store_column_distinct_values(table_id, {"id": ["ACC-001", "ACC-002"]})
+    with patch.object(
+        visit_enter, "probe_ascending_distinct_values", return_value=None
+    ):
+        visit_enter._store_key_distinct_values(
+            {"id": world.tables[skipped], "name": skipped}, MagicMock(), {"id"}
+        )
+    rows = a.fetch_extension_candidates(database)
+    child = next(r for r in rows if r["table_name"] == "crm_accounts")
+    parents = extension_tables.shortlist_parents(child, rows, {})
+    assert [r["table_name"] for r in parents] == ["clients"]
 
 
 def test_extension_candidates_are_single_key_tables_with_a_term(world) -> None:
