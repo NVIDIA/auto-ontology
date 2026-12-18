@@ -458,7 +458,7 @@ def test_a_prediction_episode_ignores_sql_shaping_inputs(ctx: ToolContext) -> No
     assert not ctx.value_anchors_shown
 
 
-@pytest.mark.parametrize("dialect", ["mysql", "sqlite", "oracle", "fabric"])
+@pytest.mark.parametrize("dialect", ["mysql", "sqlite", "oracle", "fabric", "redshift"])
 def test_dialect_rules_reach_the_model(ctx: ToolContext, dialect: str) -> None:
     model = ScriptedModel([_reply(call("submit", "1", sql=FINAL_SQL, response="x"))])
 
