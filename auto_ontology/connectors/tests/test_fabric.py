@@ -10,8 +10,11 @@ when ``AUTO_ONTOLOGY_FABRIC_TEST_URL`` names a real endpoint.
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import os
+import re
 import struct
 import sys
 from types import SimpleNamespace
@@ -101,10 +104,15 @@ class FakeDriver:
         self.connections: list[FakeConnection] = []
         self.executed: list[tuple[str, Any, int]] = []
         self.respond: Responder = lambda _sql: (["value"], [(1,)])
-        self.module = SimpleNamespace(Error=FakeError, connect=self.connect)
+        # pyodbc's own default is pooling on.
+        self.module = SimpleNamespace(
+            Error=FakeError, connect=self.connect, pooling=True
+        )
+        self.pooling_at_connect: list[bool] = []
 
     def connect(self, connection_string: str, **kwargs: Any) -> FakeConnection:
         self.connects.append((connection_string, kwargs))
+        self.pooling_at_connect.append(self.module.pooling)
         connection = FakeConnection(self)
         self.connections.append(connection)
         return connection
@@ -217,6 +225,240 @@ def test_odbc_string_for_token_carries_no_credentials() -> None:
     assert "Authentication" not in odbc
     assert "UID" not in odbc
     assert "secret" not in odbc
+
+
+# ----------------------------------------------------------------------
+# auth=default: azure-identity's DefaultAzureCredential, no secret in the URL
+# ----------------------------------------------------------------------
+
+
+class FakeDefaultCredential:
+    """Stands in for azure.identity.DefaultAzureCredential; records each call."""
+
+    instances: list["FakeDefaultCredential"] = []
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.requests: list[tuple[tuple[str, ...], dict[str, Any]]] = []
+        FakeDefaultCredential.instances.append(self)
+
+    # The token the next get_token call returns; a test may swap it.
+    token = "user-token"
+
+    def get_token(self, *scopes: str, **kwargs: Any) -> SimpleNamespace:
+        self.requests.append((scopes, kwargs))
+        return SimpleNamespace(token=FakeDefaultCredential.token)
+
+    def close(self) -> None:
+        pass
+
+
+def _refuse_secret_credential(**_kwargs: Any) -> None:
+    raise AssertionError("auth=default must not build a ClientSecretCredential")
+
+
+@pytest.fixture
+def default_credential(monkeypatch: MonkeyPatch) -> type[FakeDefaultCredential]:
+    FakeDefaultCredential.instances = []
+    monkeypatch.setattr(FakeDefaultCredential, "token", "user-token")
+    module = SimpleNamespace(
+        DefaultAzureCredential=FakeDefaultCredential,
+        ClientSecretCredential=_refuse_secret_credential,
+    )
+    # The fabric extra may be absent: stand in for the ``azure`` package too.
+    parent = SimpleNamespace(identity=module)
+    monkeypatch.setitem(sys.modules, "azure", parent)
+    monkeypatch.setitem(sys.modules, "azure.identity", module)
+    return FakeDefaultCredential
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"fabric://@{HOST}/sales_wh?auth=default",
+        f"fabric://{HOST}/sales_wh?auth=DEFAULT",
+    ],
+)
+def test_parse_default_auth_needs_no_service_principal(url: str) -> None:
+    settings = _parse_connection_string(url)
+
+    assert settings["auth"] == "default"
+    assert settings["client_id"] == ""
+    assert settings["secret"] == ""
+    assert settings["tenant_id"] is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"fabric://client:secret@{HOST}/db?auth=default",
+        f"fabric://client@{HOST}/db?auth=default",
+        f"fabric://:secret@{HOST}/db?auth=default",
+    ],
+)
+def test_parse_default_auth_refuses_credentials_in_the_url(url: str) -> None:
+    # A client id or secret next to auth=default is ambiguous: the identity
+    # would come from the environment, not from what the URL names.
+    with pytest.raises(ValueError, match="auth=default takes no client id or secret"):
+        _parse_connection_string(url)
+
+
+def test_odbc_string_for_default_carries_no_credentials() -> None:
+    odbc = _odbc_connection_string(
+        _parse_connection_string(f"fabric://{HOST}/db?auth=default")
+    )
+
+    assert "Authentication" not in odbc
+    assert "UID" not in odbc
+    assert "PWD" not in odbc
+
+
+def test_default_auth_connects_with_the_ambient_identity_token(
+    driver: FakeDriver, default_credential: type[FakeDefaultCredential]
+) -> None:
+    database = FabricDatabase(f"fabric://{HOST}/sales_wh?auth=default")
+
+    database.execute("SELECT 1 AS value")
+
+    (credential,) = default_credential.instances
+    # A server must never open a browser to sign in.
+    assert credential.kwargs == {"exclude_interactive_browser_credential": True}
+    assert credential.requests == [(("https://database.windows.net/.default",), {})]
+    (_odbc, kwargs) = driver.connects[0]
+    assert kwargs["attrs_before"] == {1256: _token_struct("user-token")}
+
+
+def test_token_modes_give_each_identity_its_own_odbc_string() -> None:
+    # unixODBC keys its pool on the connection string alone, not on the access
+    # token, and odbcinst.ini can turn pooling on whatever pyodbc asks. A
+    # pooled session must therefore never match a connection meant for another
+    # identity.
+    def odbc(url: str) -> str:
+        return _odbc_connection_string(_parse_connection_string(url))
+
+    token_a = odbc(f"fabric://client-a:secret-1@{HOST}/db?tenant_id=tenant-1")
+    identities = [
+        token_a,
+        odbc(f"fabric://client-b:secret-1@{HOST}/db?tenant_id=tenant-1"),
+        odbc(f"fabric://client-a:secret-1@{HOST}/db?tenant_id=tenant-2"),
+        odbc(f"fabric://{HOST}/db?auth=default"),
+    ]
+
+    assert len(set(identities)) == len(identities)
+    for string in identities:
+        # A hashed application name: neither the client nor the tenant shows.
+        assert re.search(r"APP=\{auto-ontology/(token|default)/[0-9a-f]{16}\};", string)
+        assert not re.search(r"client-|tenant-|secret-", string)
+    # The same identity keeps one string, so pooling still reuses its sessions,
+    # and a new secret for the same principal does not change it.
+    assert odbc(f"fabric://client-a:secret-2@{HOST}/db?tenant_id=tenant-1") == token_a
+
+
+OID_1 = "11111111-1111-1111-1111-111111111111"
+OID_2 = "22222222-2222-2222-2222-222222222222"
+TID_1 = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+TID_2 = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+
+def _entra_token(**claims: str) -> str:
+    """An unsigned JWT with *claims*: the connector reads claims, never verifies."""
+
+    def part(data: dict[str, str]) -> str:
+        raw = json.dumps(data).encode()
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    return f"{part({'alg': 'none'})}.{part(claims)}.signature"
+
+
+def _open_default_connection(token: str, driver: FakeDriver) -> str:
+    FakeDefaultCredential.token = token
+    FabricDatabase(f"fabric://{HOST}/sales_wh?auth=default").execute(
+        "SELECT 1 AS value"
+    )
+    return driver.connects[-1][0]
+
+
+def test_default_auth_keys_the_pool_on_the_principal_the_token_names(
+    driver: FakeDriver, default_credential: type[FakeDefaultCredential]
+) -> None:
+    # DefaultAzureCredential can resolve to another account later in the same
+    # process (a source appears or goes away), so the pool key must follow the
+    # principal actually signed in, not only the configuration.
+    first = _open_default_connection(_entra_token(oid=OID_1, tid=TID_1), driver)
+    # A renewed token for the same account: other claims differ, key does not.
+    renewed = _open_default_connection(
+        _entra_token(oid=OID_1.upper(), tid=TID_1, exp="1767225600"), driver
+    )
+    other = _open_default_connection(_entra_token(oid=OID_2, tid=TID_1), driver)
+    other_tenant = _open_default_connection(_entra_token(oid=OID_1, tid=TID_2), driver)
+
+    assert first == renewed
+    assert len({first, other, other_tenant}) == 3
+    assert not re.search(r"1111|2222|aaaa|bbbb", first + other + other_tenant)
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "not-a-jwt",
+        # Two segments, not a JWT.
+        _entra_token(oid=OID_1, tid=TID_1).rsplit(".", 1)[0],
+        # A character outside base64url in the payload.
+        _entra_token(oid=OID_1, tid=TID_1).replace(".", ".*", 1),
+        _entra_token(tid=TID_1),
+        _entra_token(oid="not-a-guid", tid=TID_1),
+        _entra_token(oid=OID_1, tid=TID_1).split(".")[0] + ".W10.signature",
+    ],
+)
+def test_default_auth_never_shares_a_session_it_cannot_attribute(
+    driver: FakeDriver, default_credential: type[FakeDefaultCredential], token: str
+) -> None:
+    # A token without readable GUID oid and tid claims gets a key of its own,
+    # so its session is never handed to another connection, even the same token.
+    first = _open_default_connection(token, driver)
+    second = _open_default_connection(token, driver)
+
+    assert first != second
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"fabric://{HOST}/sales_wh?auth=default",
+        f"fabric://c:s@{HOST}/sales_wh?tenant_id=t",
+        f"fabric://c:s@{HOST}/sales_wh?auth=service_principal",
+    ],
+)
+def test_pyodbc_is_not_asked_to_pool_before_the_first_connection(
+    driver: FakeDriver, monkeypatch: MonkeyPatch, url: str
+) -> None:
+    # A second layer under the per-identity connection string: pyodbc's own
+    # default would ask the driver manager to pool (unixODBC 2.3.12+ honours it).
+    # It cannot turn off pooling that odbcinst.ini enables.
+    module = SimpleNamespace(
+        DefaultAzureCredential=FakeDefaultCredential,
+        ClientSecretCredential=FakeDefaultCredential,
+    )
+    monkeypatch.setitem(sys.modules, "azure", SimpleNamespace(identity=module))
+    monkeypatch.setitem(sys.modules, "azure.identity", module)
+
+    FabricDatabase(url).execute("SELECT 1 AS value")
+
+    assert driver.pooling_at_connect == [False]
+
+
+def test_default_auth_refuses_a_tenant_in_the_url() -> None:
+    # A managed identity cannot honour a tenant, so a tenant in the URL could
+    # be silently ignored; the environment names it instead.
+    with pytest.raises(ValueError, match="auth=default takes no tenant_id"):
+        _parse_connection_string(f"fabric://{HOST}/db?auth=default&tenant_id=t-1")
+
+
+def test_unsupported_auth_is_not_echoed() -> None:
+    with pytest.raises(ValueError, match="Unsupported Fabric auth") as raised:
+        _parse_connection_string(f"fabric://c:s@{HOST}/db?auth=pasted-secret")
+
+    assert "pasted-secret" not in str(raised.value)
 
 
 def test_build_connection_string() -> None:
@@ -426,6 +668,54 @@ def test_build_connection_string_token_auth_needs_a_tenant(
                 **flags,
             }
         )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"auth": "default"},
+        {"tenant_id": "t&auth=default"},
+        {"database": "db?auth=default"},
+    ],
+)
+def test_structured_connection_cannot_choose_the_ambient_identity(
+    overrides: dict[str, Any],
+) -> None:
+    # auth=default lends the runtime's own Azure identity. Only the operator's
+    # CONNECTION_STRINGS may choose it, never a connection added through the API.
+    connection = {
+        "type": "fabric",
+        "host": HOST,
+        "user": "c",
+        "password": "s",
+        "database": "db",
+        "tenant_id": "t",
+        **overrides,
+    }
+    url = build_connection_string(connection)
+
+    settings = _parse_connection_string(url)
+    assert settings["auth"] == "token"
+    assert parse_qs(urlparse(url).query)["auth"] == ["token"]
+    # Smuggled text stays inside its own field.
+    assert settings["tenant_id"] == connection["tenant_id"]
+    assert settings["database"] == connection["database"]
+
+
+@pytest.mark.parametrize("missing", ["user", "password"])
+def test_structured_connection_still_requires_a_service_principal(missing: str) -> None:
+    connection = {
+        "type": "fabric",
+        "host": HOST,
+        "user": "c",
+        "password": "s",
+        "database": "db",
+        "tenant_id": "t",
+    }
+    del connection[missing]
+
+    with pytest.raises(ValueError, match=missing):
+        build_connection_string(connection)
 
 
 # ----------------------------------------------------------------------

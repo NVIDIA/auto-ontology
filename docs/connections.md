@@ -150,8 +150,9 @@ schemas. The connector preserves the names returned by Fabric.
 
 #### Authentication
 
-Fabric accepts Microsoft Entra ID identities. Both modes use a service principal
-with a client ID and secret.
+Fabric accepts Microsoft Entra ID identities. `auth=token` and
+`auth=service_principal` use a service principal with a client ID and secret;
+`auth=default` uses the identity of the environment the connector runs in.
 
 - `auth=token` is the default. The connector obtains an Entra token through
   `azure-identity` and passes it to ODBC. This mode requires `tenant_id`.
@@ -163,12 +164,54 @@ with a client ID and secret.
 For structured API connections, `token_auth` defaults to `true`. Set it to
 `false` to use driver sign-in.
 
+`auth=default` takes no client ID or secret in the URL; a URL that has them is
+rejected. `azure-identity`'s `DefaultAzureCredential` supplies the token, so the
+connection reads with that identity's own Fabric permissions:
+
+- in Azure, a managed identity or workload identity, with no secret stored;
+- the `AZURE_TENANT_ID` / `AZURE_CLIENT_ID` / `AZURE_CLIENT_SECRET` variables
+  of the API and ingestion runtimes;
+- on a developer machine where the backend runs outside a container, the
+  account signed in with `az login`.
+
+In a Docker or server deployment this is the runtime's identity, not the
+identity of the person using the web UI. `DefaultAzureCredential` tries these
+sources in turn; to pin one, so that a missing setting fails instead of
+falling through to another identity, set `AZURE_TOKEN_CREDENTIALS` (for example
+`ManagedIdentityCredential`). The URL takes no `tenant_id` in this mode: set the
+tenant in the environment (`AZURE_TENANT_ID`, or `az login --tenant`). The
+browser sign-in is excluded, so a server never waits on an interactive prompt.
+Only the operator can choose it, through `CONNECTION_STRINGS`: the UI and the
+connections API build service-principal URLs, so a user who can add a
+connection cannot borrow the runtime's identity.
+
+If ODBC connection pooling is on (`[ODBC] Pooling=Yes` in `odbcinst.ini`), the
+driver manager matches pooled sessions by connection string, not by access
+token. The connector therefore adds an application name to every token-based
+connection, hashed from the mode, client ID, tenant, and the tenant and object
+ID that the access token was issued to. Every new connection, reconnects
+included, takes its key from the token it just fetched, so a pooled session is
+reused only by the same account, even if `DefaultAzureCredential` later
+resolves to another one. A connection that is already open keeps its session
+until it is closed. A token whose account cannot be read gets a key of its own
+and is never shared. The application name shows the mode; the IDs in it are
+hashed.
+The connector also stops pyodbc from requesting pooling. That setting is
+process-wide and takes effect only if no other code in the process has opened a
+pyodbc connection first.
+
+```text
+fabric://<workspace>.datawarehouse.fabric.microsoft.com[:1433]/<warehouse_or_lakehouse>?auth=default
+```
+
 #### Permissions
 
-Give the service principal the Viewer workspace role, or share the warehouse or
+Give the connecting identity (the service principal, or for `auth=default` the
+managed identity or user) the Viewer workspace role, or share the warehouse or
 lakehouse with it and grant ReadData access through the SQL endpoint. Grant
-`SELECT` on any objects restricted by T-SQL permissions. A Fabric administrator
-must enable service-principal access in the tenant settings.
+`SELECT` on any objects restricted by T-SQL permissions. For a service principal
+or managed identity, a Fabric administrator must enable service-principal access
+in the tenant settings.
 
 Reading view SQL requires `VIEW DEFINITION` on the view or an enclosing scope.
 Read access alone does not expose `sys.sql_modules.definition`. See Microsoft's
