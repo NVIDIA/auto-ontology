@@ -20,7 +20,11 @@ Properties of the engine that shape this connector:
   the connector fetches a service-principal token through azure-identity and
   hands it to the driver as a pre-connect attribute; ``tenant_id`` is required.
   Explicit ``auth=service_principal`` lets the ODBC driver sign in itself
-  (``Authentication=ActiveDirectoryServicePrincipal``).
+  (``Authentication=ActiveDirectoryServicePrincipal``). ``auth=default`` takes
+  no credentials in the URL: azure-identity's ``DefaultAzureCredential``
+  supplies the token from the environment (``AZURE_*`` variables, workload or
+  managed identity, or a developer's ``az login``), so the connection runs
+  with that identity's own Fabric permissions.
 * **Query history is opt-in.** ``include_query_history=true`` enables Query
   Insights ingestion, which can expose other users' SQL and literal values.
 * **Constraints are metadata only.** A Warehouse accepts primary and foreign
@@ -40,6 +44,7 @@ Example
 ::
 
     CONNECTION_STRINGS=fabric://<client_id>:<secret>@<workspace>.datawarehouse.fabric.microsoft.com/<database>?tenant_id=<tenant>
+    CONNECTION_STRINGS=fabric://<workspace>.datawarehouse.fabric.microsoft.com/<database>?auth=default
 """
 
 from __future__ import annotations
@@ -71,7 +76,8 @@ DEFAULT_LOGIN_TIMEOUT_S = 30
 
 AUTH_SERVICE_PRINCIPAL = "service_principal"
 AUTH_TOKEN = "token"
-_AUTH_MODES = frozenset({AUTH_SERVICE_PRINCIPAL, AUTH_TOKEN})
+AUTH_DEFAULT = "default"
+_AUTH_MODES = frozenset({AUTH_SERVICE_PRINCIPAL, AUTH_TOKEN, AUTH_DEFAULT})
 
 # Entra scope for Azure SQL-family endpoints, Fabric's included.
 TOKEN_SCOPE = "https://database.windows.net/.default"
@@ -166,9 +172,13 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     Expected format::
 
         fabric://CLIENT_ID:SECRET@HOST[:1433]/DATABASE[?tenant_id=...&auth=...]
+        fabric://HOST[:1433]/DATABASE?auth=default
 
-    ``auth`` is ``token`` (the default; needs ``tenant_id``) or
-    ``service_principal`` (the ODBC driver signs in). Query history is disabled
+    ``auth`` is ``token`` (the default; needs ``tenant_id``),
+    ``service_principal`` (the ODBC driver signs in) or ``default`` (the
+    ambient azure-identity credential; no client id, secret or ``tenant_id``
+    in the URL, since a managed identity cannot honour a tenant; the
+    environment chooses it). Query history is disabled
     unless ``include_query_history=true`` is supplied.
     ``driver`` and ``login_timeout`` override the ODBC driver name and the
     seconds allowed to establish a connection.
@@ -179,9 +189,24 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     if not parsed.hostname:
         raise ValueError("Fabric connection string is missing the SQL endpoint host")
 
+    query = parse_qs(parsed.query)
+    auth = (_first(query, "auth") or AUTH_TOKEN).lower()
+    if auth not in _AUTH_MODES:
+        # The value is not echoed: a secret pasted into the wrong field would
+        # otherwise reach the logs.
+        raise ValueError(
+            "Unsupported Fabric auth (use service_principal, token or default)"
+        )
+
     client_id = unquote(parsed.username or "")
     secret = unquote(parsed.password or "")
-    if not client_id or not secret:
+    if auth == AUTH_DEFAULT:
+        if client_id or secret:
+            raise ValueError(
+                "Fabric auth=default takes no client id or secret: the identity "
+                "comes from the environment (use auth=token for a service principal)"
+            )
+    elif not client_id or not secret:
         raise ValueError(
             "Fabric connection string requires a service principal, e.g. "
             "fabric://<client_id>:<secret>@<workspace>.datawarehouse.fabric"
@@ -195,15 +220,14 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
             "as its path"
         )
 
-    query = parse_qs(parsed.query)
-    auth = (_first(query, "auth") or AUTH_TOKEN).lower()
-    if auth not in _AUTH_MODES:
-        raise ValueError(
-            f"Unsupported Fabric auth {auth!r} (use service_principal or token)"
-        )
     tenant_id = _first(query, "tenant_id")
     if auth == AUTH_TOKEN and not tenant_id:
         raise ValueError("Fabric auth=token requires tenant_id")
+    if auth == AUTH_DEFAULT and tenant_id:
+        raise ValueError(
+            "Fabric auth=default takes no tenant_id: set the tenant in the "
+            "environment (AZURE_TENANT_ID, or az login --tenant)"
+        )
 
     login_timeout = _first(query, "login_timeout")
     return {
@@ -389,7 +413,10 @@ class FabricDatabase(SQLDatabase):
     Parameters
     ----------
     connection_string:
-        ``fabric://client_id:secret@<workspace>.datawarehouse.fabric.microsoft.com/<database>?tenant_id=<tenant>``
+        ``fabric://client_id:secret@<workspace>.datawarehouse.fabric.microsoft.com/<database>?tenant_id=<tenant>``,
+        or ``fabric://<workspace>.datawarehouse.fabric.microsoft.com/<database>?auth=default``
+        for the ambient identity. See :func:`_parse_connection_string` for the
+        authentication modes.
     schemas:
         Optional ingestion allowlist. Empty or ``None`` means every schema
         except the system ones. See :func:`_resolve_schema_allowlist` for how
@@ -426,19 +453,27 @@ class FabricDatabase(SQLDatabase):
     def _access_token(self) -> bytes:
         """Fetch an Entra token for the endpoint; azure-identity caches and renews it."""
         if self._credential is None:
-            try:
-                from azure.identity import ClientSecretCredential
-            except ImportError as exc:
-                raise ImportError(
-                    "Fabric auth=token needs azure-identity: install the 'fabric' "
-                    "extra (uv sync --extra fabric)"
-                ) from exc
-            self._credential = ClientSecretCredential(
-                tenant_id=str(self._settings["tenant_id"]),
-                client_id=str(self._settings["client_id"]),
-                client_secret=str(self._settings["secret"]),
-            )
+            self._credential = self._new_credential()
         return _token_struct(self._credential.get_token(TOKEN_SCOPE).token)
+
+    def _new_credential(self) -> Any:
+        try:
+            from azure import identity
+        except ImportError as exc:
+            raise ImportError(
+                f"Fabric auth={self._settings['auth']} needs azure-identity: install "
+                "the 'fabric' extra (uv sync --extra fabric)"
+            ) from exc
+        if self._settings["auth"] == AUTH_DEFAULT:
+            # A server must never open a browser to sign in.
+            return identity.DefaultAzureCredential(
+                exclude_interactive_browser_credential=True
+            )
+        return identity.ClientSecretCredential(
+            tenant_id=str(self._settings["tenant_id"]),
+            client_id=str(self._settings["client_id"]),
+            client_secret=str(self._settings["secret"]),
+        )
 
     def _open(self) -> Any:
         pyodbc = _import_pyodbc()
@@ -446,7 +481,7 @@ class FabricDatabase(SQLDatabase):
             "autocommit": True,
             "timeout": self._settings["login_timeout"] or DEFAULT_LOGIN_TIMEOUT_S,
         }
-        if self._settings["auth"] == AUTH_TOKEN:
+        if self._settings["auth"] in (AUTH_TOKEN, AUTH_DEFAULT):
             kwargs["attrs_before"] = {SQL_COPT_SS_ACCESS_TOKEN: self._access_token()}
         connection = pyodbc.connect(_odbc_connection_string(self._settings), **kwargs)
         logger.info(

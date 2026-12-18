@@ -219,6 +219,116 @@ def test_odbc_string_for_token_carries_no_credentials() -> None:
     assert "secret" not in odbc
 
 
+# ----------------------------------------------------------------------
+# auth=default: azure-identity's DefaultAzureCredential, no secret in the URL
+# ----------------------------------------------------------------------
+
+
+class FakeDefaultCredential:
+    """Stands in for azure.identity.DefaultAzureCredential; records each call."""
+
+    instances: list["FakeDefaultCredential"] = []
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.requests: list[tuple[tuple[str, ...], dict[str, Any]]] = []
+        FakeDefaultCredential.instances.append(self)
+
+    def get_token(self, *scopes: str, **kwargs: Any) -> SimpleNamespace:
+        self.requests.append((scopes, kwargs))
+        return SimpleNamespace(token="user-token")
+
+    def close(self) -> None:
+        pass
+
+
+def _refuse_secret_credential(**_kwargs: Any) -> None:
+    raise AssertionError("auth=default must not build a ClientSecretCredential")
+
+
+@pytest.fixture
+def default_credential(monkeypatch: MonkeyPatch) -> type[FakeDefaultCredential]:
+    FakeDefaultCredential.instances = []
+    module = SimpleNamespace(
+        DefaultAzureCredential=FakeDefaultCredential,
+        ClientSecretCredential=_refuse_secret_credential,
+    )
+    # The fabric extra may be absent: stand in for the ``azure`` package too.
+    parent = SimpleNamespace(identity=module)
+    monkeypatch.setitem(sys.modules, "azure", parent)
+    monkeypatch.setitem(sys.modules, "azure.identity", module)
+    return FakeDefaultCredential
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"fabric://@{HOST}/sales_wh?auth=default",
+        f"fabric://{HOST}/sales_wh?auth=DEFAULT",
+    ],
+)
+def test_parse_default_auth_needs_no_service_principal(url: str) -> None:
+    settings = _parse_connection_string(url)
+
+    assert settings["auth"] == "default"
+    assert settings["client_id"] == ""
+    assert settings["secret"] == ""
+    assert settings["tenant_id"] is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"fabric://client:secret@{HOST}/db?auth=default",
+        f"fabric://client@{HOST}/db?auth=default",
+    ],
+)
+def test_parse_default_auth_refuses_credentials_in_the_url(url: str) -> None:
+    # A client id or secret next to auth=default is ambiguous: the identity
+    # would come from the environment, not from what the URL names.
+    with pytest.raises(ValueError, match="auth=default takes no client id or secret"):
+        _parse_connection_string(url)
+
+
+def test_odbc_string_for_default_carries_no_credentials() -> None:
+    odbc = _odbc_connection_string(
+        _parse_connection_string(f"fabric://{HOST}/db?auth=default")
+    )
+
+    assert "Authentication" not in odbc
+    assert "UID" not in odbc
+    assert "PWD" not in odbc
+
+
+def test_default_auth_connects_with_the_ambient_identity_token(
+    driver: FakeDriver, default_credential: type[FakeDefaultCredential]
+) -> None:
+    database = FabricDatabase(f"fabric://{HOST}/sales_wh?auth=default")
+
+    database.execute("SELECT 1 AS value")
+
+    (credential,) = default_credential.instances
+    # A server must never open a browser to sign in.
+    assert credential.kwargs == {"exclude_interactive_browser_credential": True}
+    assert credential.requests == [(("https://database.windows.net/.default",), {})]
+    (_odbc, kwargs) = driver.connects[0]
+    assert kwargs["attrs_before"] == {1256: _token_struct("user-token")}
+
+
+def test_default_auth_refuses_a_tenant_in_the_url() -> None:
+    # A managed identity cannot honour a tenant, so a tenant in the URL could
+    # be silently ignored; the environment names it instead.
+    with pytest.raises(ValueError, match="auth=default takes no tenant_id"):
+        _parse_connection_string(f"fabric://{HOST}/db?auth=default&tenant_id=t-1")
+
+
+def test_unsupported_auth_is_not_echoed() -> None:
+    with pytest.raises(ValueError, match="Unsupported Fabric auth") as raised:
+        _parse_connection_string(f"fabric://c:s@{HOST}/db?auth=pasted-secret")
+
+    assert "pasted-secret" not in str(raised.value)
+
+
 def test_build_connection_string() -> None:
     url = build_connection_string(
         {
@@ -426,6 +536,54 @@ def test_build_connection_string_token_auth_needs_a_tenant(
                 **flags,
             }
         )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"auth": "default"},
+        {"tenant_id": "t&auth=default"},
+        {"database": "db?auth=default"},
+    ],
+)
+def test_structured_connection_cannot_choose_the_ambient_identity(
+    overrides: dict[str, Any],
+) -> None:
+    # auth=default lends the runtime's own Azure identity. Only the operator's
+    # CONNECTION_STRINGS may choose it, never a connection added through the API.
+    connection = {
+        "type": "fabric",
+        "host": HOST,
+        "user": "c",
+        "password": "s",
+        "database": "db",
+        "tenant_id": "t",
+        **overrides,
+    }
+    url = build_connection_string(connection)
+
+    settings = _parse_connection_string(url)
+    assert settings["auth"] == "token"
+    assert parse_qs(urlparse(url).query)["auth"] == ["token"]
+    # Smuggled text stays inside its own field.
+    assert settings["tenant_id"] == connection["tenant_id"]
+    assert settings["database"] == connection["database"]
+
+
+@pytest.mark.parametrize("missing", ["user", "password"])
+def test_structured_connection_still_requires_a_service_principal(missing: str) -> None:
+    connection = {
+        "type": "fabric",
+        "host": HOST,
+        "user": "c",
+        "password": "s",
+        "database": "db",
+        "tenant_id": "t",
+    }
+    del connection[missing]
+
+    with pytest.raises(ValueError, match=missing):
+        build_connection_string(connection)
 
 
 # ----------------------------------------------------------------------
