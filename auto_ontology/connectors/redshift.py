@@ -53,7 +53,7 @@ _SCHEMES = ("redshift", "redshift+psycopg")
 # endpoint). ``verify-full`` is not the default because a cluster reached
 # through a private IP or VPC endpoint presents a certificate for its public
 # name, and the connection would fail before anything else could be checked.
-SSL_MODES = ("require", "verify-ca", "verify-full")
+SSL_MODES = ("require", "verify-full")
 DEFAULT_SSL_MODE = "require"
 
 
@@ -125,10 +125,10 @@ class RedshiftDatabase(PostgresDatabase):
               AND c.relkind IN ('r', 'v', 'm')
               AND has_table_privilege(c.oid, 'SELECT')"""
 
-    # Readable views with no rows in pg_attribute: late-binding views
-    # (``WITH NO SCHEMA BINDING``). Used as a derived table by both
-    # :meth:`get_tables` and :meth:`get_columns`, so the two agree on which of
-    # them are catalogued.
+    # Views with no rows in pg_attribute: late-binding views (``WITH NO SCHEMA
+    # BINDING``). Kept free of leader-node-only functions such as
+    # has_table_privilege, because it is also joined to svv_columns, which runs
+    # on the compute nodes; Redshift rejects a statement that mixes the two.
     _late_binding_views = """
             SELECT n.nspname AS table_schema, c.relname AS table_name
             FROM pg_class c
@@ -136,7 +136,6 @@ class RedshiftDatabase(PostgresDatabase):
             WHERE c.relkind = 'v'
               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
               AND n.nspname NOT LIKE 'pg\\_%'
-              AND has_table_privilege(c.oid, 'SELECT')
               AND NOT EXISTS (
                   SELECT 1 FROM pg_attribute a
                   WHERE a.attrelid = c.oid AND a.attnum > 0
@@ -224,17 +223,35 @@ class RedshiftDatabase(PostgresDatabase):
             return frame
         return pd.concat([frame, late_bound], ignore_index=True)
 
+    def _readable_late_binding_views(
+        self, timeout_s: float | None = None
+    ) -> set[tuple[str, str]]:
+        """Late-binding views the user can ``SELECT`` from, as (schema, name).
+
+        A catalog-only statement, so ``has_table_privilege`` runs on the leader
+        node with nothing else.
+        """
+        views = self.execute(
+            self._late_binding_views
+            + "\n              AND has_table_privilege(c.oid, 'SELECT')",
+            timeout_s=timeout_s,
+        )
+        if views.empty:
+            return set()
+        return set(zip(views["table_schema"], views["table_name"]))
+
     def _late_binding_view_columns(
         self, timeout_s: float | None = None
     ) -> pd.DataFrame:
         """Columns of readable views that have none in ``pg_attribute``.
 
-        One statement: ``svv_columns`` joined to the late-binding views on
-        schema and name as separate values, so a dot inside a quoted name
-        cannot match another relation, and no array parameter is sent (Redshift
-        has no array type). Cached for the connector's lifetime, because
-        :meth:`get_tables` needs the same answer and ``svv_columns`` is slow on
-        a large cluster (about 20 s for some 650 views on ~11k tables);
+        Two statements, because ``has_table_privilege`` (leader node only) and
+        ``svv_columns`` (compute nodes) cannot share one: the readable views
+        come from the catalog first, then ``svv_columns`` is joined to the
+        late-binding views on schema and name as separate values, with no
+        parameter, and its rows are kept only for the readable ones. Cached,
+        because :meth:`get_tables` needs the same answer and ``svv_columns`` is
+        slow on a large cluster (about 35 s for some 700 views on ~11k tables);
         :meth:`get_tables` clears it at the start of each extraction.
         """
         columns = [
@@ -248,27 +265,35 @@ class RedshiftDatabase(PostgresDatabase):
         cached = getattr(self, "_late_bound_cache", None)
         if cached is not None:
             return cached.copy()
-        found = self.execute(
-            f"""
-            SELECT
-                s.table_schema,
-                s.table_name,
-                s.column_name,
-                s.data_type,
-                s.is_nullable,
-                s.ordinal_position
-            FROM svv_columns s
-            JOIN ({self._late_binding_views}
-            ) v
-              ON v.table_schema = s.table_schema
-             AND v.table_name = s.table_name
-            ORDER BY s.table_schema, s.table_name, s.ordinal_position
-            """,
-            timeout_s=timeout_s,
-        )
+        readable = self._readable_late_binding_views(timeout_s)
+        found = pd.DataFrame(columns=columns)
+        if readable:
+            found = self.execute(
+                f"""
+                SELECT
+                    s.table_schema,
+                    s.table_name,
+                    s.column_name,
+                    s.data_type,
+                    s.is_nullable,
+                    s.ordinal_position
+                FROM svv_columns s
+                JOIN ({self._late_binding_views}
+                ) v
+                  ON v.table_schema = s.table_schema
+                 AND v.table_name = s.table_name
+                ORDER BY s.table_schema, s.table_name, s.ordinal_position
+                """,
+                timeout_s=timeout_s,
+            )
         if found.empty:
             found = pd.DataFrame(columns=columns)
         else:
+            keep = [
+                key in readable
+                for key in zip(found["table_schema"], found["table_name"])
+            ]
+            found = found[keep].reset_index(drop=True)
             # svv_columns reports nullability as 'YES'/'NO', or NULL for a
             # late-binding view, where it cannot know; unknown is treated as
             # nullable, the safe reading for predicates.
@@ -280,20 +305,15 @@ class RedshiftDatabase(PostgresDatabase):
             )
             found = found[columns]
         self._late_bound_cache = found
+        self._late_bound_readable = readable
         return found.copy()
 
     def _unresolved_late_binding_views(self) -> set[tuple[str, str]]:
-        """Late-binding views that ``svv_columns`` returns no columns for."""
-        views = self.execute(self._late_binding_views)
-        if views.empty:
-            return set()
+        """Readable late-binding views that ``svv_columns`` returns no columns for."""
         resolved = self._late_binding_view_columns()
         described = set(zip(resolved["table_schema"], resolved["table_name"]))
-        return {
-            key
-            for key in zip(views["table_schema"], views["table_name"])
-            if key not in described
-        }
+        readable = getattr(self, "_late_bound_readable", set())
+        return {key for key in readable if key not in described}
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """Recent successful ``SELECT`` statements from ``sys_query_history``.

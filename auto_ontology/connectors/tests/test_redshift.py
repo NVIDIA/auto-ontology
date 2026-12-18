@@ -171,6 +171,21 @@ def test_redshift_connection_string_rejects_an_unknown_ssl_mode() -> None:
         )
 
 
+def test_redshift_connection_string_does_not_offer_verify_ca() -> None:
+    # libpq rejects sslrootcert=system with verify-ca.
+    with pytest.raises(ValueError, match="SSL mode"):
+        build_connection_string(
+            {
+                "type": "redshift",
+                "host": "h",
+                "user": "u",
+                "password": "p",
+                "database": "dev",
+                "ssl_mode": "verify-ca",
+            }
+        )
+
+
 # ----------------------------------------------------------------------------
 # Catalog
 # ----------------------------------------------------------------------------
@@ -227,7 +242,7 @@ def test_redshift_ordinal_position_without_window() -> None:
             ("s", "t", "d", "date", True),
             ("s", "u", "x", "bigint", True),
         ),
-        _svv_rows(),
+        _no_late_binding_views(),
     )
 
     frame = recorder.connector.get_columns(timeout_s=30)
@@ -248,33 +263,44 @@ def test_redshift_ordinal_position_without_window() -> None:
     ]
 
 
+def _views(*keys: tuple[str, str]) -> pd.DataFrame:
+    return pd.DataFrame(list(keys), columns=["table_schema", "table_name"])
+
+
 def test_redshift_late_binding_view_columns() -> None:
     recorder = _Recorder(
         _attribute_rows(("s", "t", "a", "integer", False)),
+        _views(("s", "lbv")),
         _svv_rows(
             ("s", "lbv", "id", "bigint", None, 1),
             ("s", "lbv", "code", "character varying", "NO", 2),
+            # Not readable by this user: svv_columns still lists it.
+            ("s", "secret", "x", "integer", None, 1),
         ),
     )
 
     frame = recorder.connector.get_columns()
 
-    lookup_sql, parameters, _ = recorder.sent[1]
-    # One statement: svv_columns joined to the late-binding views on schema and
-    # name as separate values, with no array parameter.
+    readable_sql, lookup_sql = recorder.sent[1][0], recorder.sent[2][0]
+    # The privilege check runs in a catalog-only statement...
+    assert "has_table_privilege(c.oid, 'SELECT')" in readable_sql
+    assert "svv_columns" not in readable_sql
+    # ...and the svv_columns statement has no leader-node-only function and no
+    # parameter; it joins on schema and name as separate values.
     assert "FROM svv_columns s JOIN (" in lookup_sql
+    assert "has_table_privilege" not in lookup_sql
     assert "v.table_schema = s.table_schema AND v.table_name = s.table_name" in (
         lookup_sql
     )
-    assert "relkind = 'v'" in lookup_sql and "NOT EXISTS" in lookup_sql
     assert "ANY(" not in lookup_sql.upper()
-    assert parameters is None
+    assert recorder.sent[2][1] is None
 
     lbv = frame[frame["table_name"] == "lbv"]
     assert list(lbv["column_name"]) == ["id", "code"]
     assert list(lbv["ordinal_position"]) == [1, 2]
     # Unknown nullability is read as nullable; 'NO' as not null.
     assert list(lbv["is_nullable"]) == [True, False]
+    assert "secret" not in set(frame["table_name"])
     assert list(frame[frame["table_name"] == "t"]["column_name"]) == ["a"]
 
 
@@ -289,9 +315,7 @@ def test_redshift_tables_leave_out_unresolved_late_binding_views() -> None:
     )
     recorder = _Recorder(
         tables,
-        pd.DataFrame(
-            [("s", "lbv"), ("s", "gone")], columns=["table_schema", "table_name"]
-        ),
+        _views(("s", "lbv"), ("s", "gone")),
         _svv_rows(("s", "lbv", "id", "bigint", None, 1)),
         _attribute_rows(("s", "t", "a", "integer", False)),
     )
@@ -307,14 +331,15 @@ def test_redshift_tables_leave_out_unresolved_late_binding_views() -> None:
     assert sum("FROM svv_columns" in sql for sql, _, _ in recorder.sent) == 1
 
 
-def test_redshift_skips_nothing_without_late_binding_views() -> None:
+def test_redshift_skips_svv_columns_without_late_binding_views() -> None:
     recorder = _Recorder(
-        _attribute_rows(("s", "t", "a", "integer", False)), _svv_rows()
+        _attribute_rows(("s", "t", "a", "integer", False)), _no_late_binding_views()
     )
 
     frame = recorder.connector.get_columns()
 
     assert list(frame["table_name"]) == ["t"]
+    assert all("svv_columns" not in sql for sql, _, _ in recorder.sent)
 
 
 def test_redshift_query_history_reads_sys_query_history() -> None:
