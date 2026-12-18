@@ -115,7 +115,9 @@ def _parse_catalog_url(
     # mean the client must not attach a BasicAuthentication handler.
     password = unquote(parsed.password) if parsed.password else None
 
-    query = parse_qs(parsed.query, keep_blank_values=True)
+    # Trino historically ignored blank query options. PrestoDB retains them
+    # so an explicitly blank verify_ssl value is rejected.
+    query = parse_qs(parsed.query, keep_blank_values=scheme == "presto")
     catalog = unquote(parsed.path.lstrip("/")) or _first(query, "catalog") or ""
     if not catalog:
         raise ValueError(

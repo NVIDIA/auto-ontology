@@ -170,6 +170,17 @@ def test_unknown_http_scheme_is_rejected() -> None:
         _parse_connection_string(f"trino://analyst@{HOST}:8080/hive?http_scheme=ftp")
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [("verify_ssl=", True), ("verify_ssl=&verify_ssl=false", False)],
+)
+def test_blank_verify_ssl_keeps_existing_trino_url_behavior(
+    query: str, expected: bool
+) -> None:
+    settings = _parse_connection_string(f"trino://analyst@{HOST}:8080/hive?{query}")
+    assert settings["verify_ssl"] is expected
+
+
 def test_catalog_is_required() -> None:
     with pytest.raises(ValueError, match="catalog"):
         _parse_connection_string(f"trino://analyst@{HOST}:8080")

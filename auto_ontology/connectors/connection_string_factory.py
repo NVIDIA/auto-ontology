@@ -15,7 +15,7 @@ import base64
 import ipaddress
 import re
 from typing import Any, Mapping
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 DEFAULT_POSTGRES_PORT = "5432"
 DEFAULT_MYSQL_PORT = "3306"
@@ -257,11 +257,34 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
 
     if conn_type in ("trino", "presto"):
         host = _require(connection, "host").rstrip("/")
-        if host.startswith(("https://", "http://")):
+        scheme_from_host = ""
+        port_from_host = ""
+        if conn_type == "presto" and host.lower().startswith(("https://", "http://")):
+            endpoint = urlsplit(host)
+            hostname = endpoint.hostname
+            if (
+                not hostname
+                or endpoint.username is not None
+                or endpoint.path
+                or endpoint.query
+                or endpoint.fragment
+            ):
+                raise ValueError(
+                    "PrestoDB host must be an endpoint without credentials or URL options"
+                )
+            scheme_from_host = endpoint.scheme
+            host = f"[{hostname}]" if ":" in hostname else hostname
+            if endpoint.port is not None:
+                port_from_host = str(endpoint.port)
+        elif host.startswith(("https://", "http://")):
             host = host.split("://", 1)[1]
         user = _require(connection, "user")
         catalog = _require(connection, "database")
-        port = str(connection.get("port") or "").strip() or DEFAULT_TRINO_PORT
+        port = (
+            str(connection.get("port") or "").strip()
+            or port_from_host
+            or DEFAULT_TRINO_PORT
+        )
 
         # The password is optional: an unauthenticated cluster -- the usual shape
         # for a development Trino -- takes the username as a plain identity label
@@ -274,9 +297,11 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         schema = str(connection.get("schema") or "").strip()
         if schema:
             params.append(f"schema={_enc(schema)}")
-        # Left to the connector when unset: it picks https for a password or a
-        # TLS port, http otherwise. See ``auto_ontology.connectors.presto_family``.
-        http_scheme = str(connection.get("http_scheme") or "").strip().lower()
+        # An explicit form value wins over a pasted PrestoDB endpoint's scheme.
+        # Otherwise the connector infers TLS from the password or port.
+        http_scheme = (
+            str(connection.get("http_scheme") or "").strip().lower() or scheme_from_host
+        )
         if http_scheme:
             params.append(f"http_scheme={_enc(http_scheme)}")
 
