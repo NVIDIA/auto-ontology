@@ -88,6 +88,28 @@ does not say and the scope has no default.
 A matching Term revision is insufficient to reuse the earlier total. In
 particular, substituting today's rows would change the historical report.
 
+## When the evidence changes but the total stays the same
+
+Go back to the 25 units before the correction. Suppose the report requires
+a reviewer to approve the specific source revision used. The reviewer
+approves revision A of `Q1-Table-1`. The publisher then reissues exactly
+the same rows as revision B under the same label. The total, citation and
+even a hash of the rows still match. None identifies which revision the
+reviewer approved.
+
+Keep Term revision 8 and the reader's permissions fixed. Check access on
+each request.
+
+| Request | Resolved source | Can the report use the review of A? |
+| --- | --- | --- |
+| Retry publication with the same key and payload | A | Yes. Return the recorded outcome. |
+| Request the current report after the reissue | B | No. Hold it for review of B. |
+| Reproduce the report as of A after the reissue | A | Yes, if A is retained. |
+
+For this policy, record the immutable source revision ID with the review.
+At release, compare it with the ID resolved for the request. Running the query
+again confirms the total but cannot establish approval.
+
 ## Two writers, two readers
 
 1. Editors A and B both propose a change to the same Term from revision 7.
@@ -121,6 +143,7 @@ against the approved records without asking a model to grade its own output.
 | Access is revoked between computing a total and recording its release | The release is blocked. Resuming from an intermediate checkpoint cannot recover the total. |
 | Pause index updates, approve revision 8, then resume updates | While access stays fixed, the historical request can use 7 before and after catch-up. The current request must never use 7. |
 | Refresh the order lines while retaining the same approved definition | A current request can use a fresh query. If the old data is unavailable, report that the historical total cannot be reproduced. |
+| Reissue identical rows under a new source revision when review is revision-specific | Hold the current report. An authorized reader can still reproduce the reviewed version if retained. |
 | An agent switches departments but the numeric answer happens to match | The old scope cannot authorize the new use. |
 | A definition advances during generation | A current request is rechecked. An authorized historical request can still identify revision 7. |
 
