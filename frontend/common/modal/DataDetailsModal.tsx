@@ -23,12 +23,12 @@ import { Size, ButtonTheme } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import type { Column } from '@/types/datasources';
-import type { TableExplorationDetails } from '@/types/exploration';
+import type { SemanticFkRow, TableExplorationDetails } from '@/types/exploration';
 import type { TableColumn } from '@/types/table';
 import { SkeletonSqlBlocks, SkeletonTable } from '@/common/Skeleton';
 import { Table, TablePager } from '@/common/Table';
 import { usePagination } from '@/hooks/usePagination';
-import { type SemanticFkRow, semanticFkRows } from '@/lib/semanticFk';
+import { semanticFkRows } from '@/lib/semanticFk';
 import { Modal } from './Modal';
 
 const QUERIES_PAGE_SIZE = 1;

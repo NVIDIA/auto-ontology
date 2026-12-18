@@ -1,30 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 workdd
 // SPDX-License-Identifier: Apache-2.0
 
-import type { TableSemanticFk } from '@/types/exploration';
-
-/** Whether a semantic FK leaves the table being viewed or reaches it. */
-export type SemanticFkDirection = 'outgoing' | 'incoming';
-
-/** One row of the table-detail Semantic FKs list, ready to render. */
-export type SemanticFkRow = {
-	key: string;
-	direction: SemanticFkDirection;
-	/** `schema.table.column` on this table's side. */
-	here: string;
-	/** `schema.table.column` on the other table's side. */
-	there: string;
-	method: string;
-	/** Plain-language meaning of `method`, for a tooltip. */
-	methodHint: string;
-	dataBacked: boolean;
-	containment: string;
-	distance: string;
-	joinVerified: string;
-	rationale: string | null;
-	/** Edges compile left out of join routes, e.g. a self-reference. */
-	usedInJoinPaths: boolean;
-};
+import type { SemanticFkDirection, SemanticFkRow, TableSemanticFk } from '@/types/exploration';
 
 const METHOD_HINTS: Record<string, string> = {
 	declared: 'A foreign key constraint in the database.',
@@ -79,7 +56,7 @@ export const semanticFkRows = (tableId: string, fks: TableSemanticFk[]): Semanti
 		);
 		const method = fk.method ?? 'unknown';
 		return {
-			key: `${fk.source_column_id}|${fk.column_attribute_id}`,
+			key: `${fk.source_column_id}|${fk.column_attribute_id}|${fk.target_column_id}`,
 			direction,
 			here: direction === 'outgoing' ? source : target,
 			there: direction === 'outgoing' ? target : source,

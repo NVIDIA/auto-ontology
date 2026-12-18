@@ -110,6 +110,14 @@ describe('semanticFkRows', () => {
 	});
 });
 
+it('keys an edge to each column that owns the attribute apart', () => {
+	const rows = semanticFkRows('orders', [
+		fk(),
+		fk({ target_column_id: 'customers_archive.id', target_table_name: 'customers_archive' }),
+	]);
+	expect(new Set(rows.map((row) => row.key)).size).toBe(2);
+});
+
 describe('formatters', () => {
 	it('rounds containment to a whole percent', () => {
 		expect(formatContainment(0.984)).toBe('98%');
