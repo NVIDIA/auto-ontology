@@ -33,6 +33,7 @@ const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
 	ConnectionType.SNOWFLAKE,
 	ConnectionType.KYUUBI,
 	ConnectionType.TRINO,
+	ConnectionType.PRESTO,
 	ConnectionType.FABRIC,
 	ConnectionType.ORACLE,
 ]);

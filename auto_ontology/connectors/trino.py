@@ -51,152 +51,29 @@ import threading
 import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Iterator, Optional
-from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
-from auto_ontology.catalog.constants import TableTypes
-from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
+from auto_ontology.connectors.base import StatementTimeout
+from auto_ontology.connectors.presto_family import (
+    PrestoFamilyDatabase,
+    _VIEW_SCHEMA,
+    _parse_catalog_url,
+    _qualified as _qualified,
+    _quoted_identifier as _quoted_identifier,
+    _quoted_literal as _quoted_literal,
+    _result_frame,
+)
 
 if TYPE_CHECKING:
     from trino.dbapi import Connection
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_PORT = 8080
-DEFAULT_SOURCE = "auto-ontology"
-
-# Ports that are TLS by convention. 8080 (the Trino default) and everything else
-# is assumed to be cleartext unless the URL says otherwise.
-_TLS_PORTS = frozenset({443, 8443})
-
-# Trino's own metadata schema, present in every catalog and never worth ingesting.
-_SYSTEM_SCHEMA = "information_schema"
-
-# Session property capping a query's wall clock, queueing included.
 _RUN_TIME_PROPERTY = "query_max_run_time"
-
-_TABLE_SCHEMA = ["table_schema", "table_name", "table_type"]
-
-_COLUMN_SCHEMA = [
-    "table_schema",
-    "table_name",
-    "column_name",
-    "data_type",
-    "is_nullable",
-    "ordinal_position",
-]
-
-_VIEW_SCHEMA = ["table_schema", "table_name", "view_definition"]
-
-_PK_SCHEMA = ["table_schema", "table_name", "column_name", "ordinal_position"]
-
-_FK_SCHEMA = [
-    "table_schema",
-    "table_name",
-    "column_name",
-    "referenced_schema",
-    "referenced_table",
-    "referenced_column",
-]
-
-
-def _quoted_identifier(name: str) -> str:
-    """Return an ANSI double-quoted identifier.
-
-    Trino folds unquoted identifiers to lower case and rejects any that contain a
-    space or a reserved word, so every generated statement quotes its identifiers
-    -- a catalog named ``my catalog`` or a table named ``order`` is otherwise a
-    syntax error rather than a lookup failure.
-    """
-    return '"' + name.replace('"', '""') + '"'
-
-
-def _qualified(*parts: str) -> str:
-    """Return a double-quoted dotted reference, e.g. ``"hive"."default"."t"``."""
-    return ".".join(_quoted_identifier(part) for part in parts)
-
-
-def _quoted_literal(value: str) -> str:
-    """Return a single-quoted SQL string literal."""
-    return "'" + value.replace("'", "''") + "'"
-
-
-def _first(query: dict[str, list[str]], key: str) -> str | None:
-    """Return the first value for *key*, URL-decoded, or ``None``."""
-    value = query.get(key, [None])[0]
-    return unquote(value) if value else None
-
-
-def _is_true(value: str | None, default: bool = True) -> bool:
-    if value is None:
-        return default
-    return value.strip().lower() in ("1", "true", "yes", "on")
 
 
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
-    """Parse a Trino URL into the settings this connector needs.
-
-    Expected format::
-
-        trino://USER[:PASSWORD]@HOST[:8080]/CATALOG[?schema=...&http_scheme=...&source=...]
-
-    The password is optional: an unauthenticated cluster takes the username as a
-    plain identity label, so ``trino://analyst@host:8080/hive`` is valid.
-    """
-    parsed = urlparse(connection_string)
-    if parsed.scheme.split("+", 1)[0].lower() != "trino":
-        raise ValueError(f"Not a Trino URL: {connection_string}")
-    if not parsed.hostname:
-        raise ValueError(
-            f"Invalid Trino connection string (missing host): {connection_string}"
-        )
-
-    username = unquote(parsed.username or "")
-    if not username:
-        raise ValueError(
-            "Trino connection string requires a username, e.g. "
-            "trino://analyst@trino.example.com:8080/hive"
-        )
-
-    # Distinguish "no password" (unauthenticated) from an empty one: urlparse
-    # reports ``None`` for ``user@host`` and ``""`` for ``user:@host``, and both
-    # mean the client must not attach a BasicAuthentication handler.
-    password = unquote(parsed.password) if parsed.password else None
-
-    query = parse_qs(parsed.query)
-    catalog = unquote(parsed.path.lstrip("/")) or _first(query, "catalog") or ""
-    if not catalog:
-        raise ValueError(
-            "Trino connection string requires a catalog, e.g. "
-            "trino://analyst@trino.example.com:8080/hive"
-        )
-
-    port = parsed.port or DEFAULT_PORT
-
-    http_scheme = (_first(query, "http_scheme") or "").strip().lower()
-    if http_scheme and http_scheme not in ("http", "https"):
-        raise ValueError(
-            f"Unsupported Trino http_scheme: {http_scheme!r} (use http or https)"
-        )
-    if not http_scheme:
-        # The Trino client refuses to send basic credentials over cleartext, so a
-        # password implies TLS; otherwise only the conventional TLS ports do.
-        http_scheme = "https" if (password or port in _TLS_PORTS) else "http"
-
-    return {
-        "host": parsed.hostname,
-        "port": port,
-        "catalog": catalog,
-        "username": username,
-        "password": password,
-        "schema": _first(query, "schema"),
-        "http_scheme": http_scheme,
-        "source": _first(query, "source") or DEFAULT_SOURCE,
-        "verify_ssl": _is_true(_first(query, "verify_ssl"), default=True),
-    }
-
-
-_INTEGER_TYPES = frozenset({"tinyint", "smallint", "integer", "bigint"})
+    return _parse_catalog_url(connection_string, "trino", "Trino")
 
 
 def _run(cursor: Any, sql: str, parameters: Optional[list]) -> pd.DataFrame:
@@ -205,24 +82,10 @@ def _run(cursor: Any, sql: str, parameters: Optional[list]) -> pd.DataFrame:
         cursor.execute(sql, parameters)
     else:
         cursor.execute(sql)
-    rows = cursor.fetchall()
-    description = cursor.description
-    if description is None:
-        return pd.DataFrame()
-    columns = [str(desc[0]) for desc in description]
-    frame = pd.DataFrame(rows, columns=columns)
-    dtypes = frame.dtypes
-    # pandas turns an integer column that holds a NULL into float64, which
-    # rounds ids above 2**53 and shows the NULL as NaN.
-    for position, desc in enumerate(description):
-        is_integer = str(desc[1]).lower() in _INTEGER_TYPES
-        if is_integer and dtypes.iloc[position] == "float64":
-            values = [row[position] for row in rows]
-            frame.isetitem(position, pd.Series(values, dtype=object))
-    return frame
+    return _result_frame(cursor.fetchall(), cursor.description)
 
 
-class TrinoDatabase(SQLDatabase):
+class TrinoDatabase(PrestoFamilyDatabase):
     """Concrete :class:`SQLDatabase` backed by Trino over its HTTP protocol.
 
     Parameters
@@ -236,6 +99,7 @@ class TrinoDatabase(SQLDatabase):
         separate filter.
     """
 
+    _engine_name = "Trino"
     supports_statement_timeout = True
 
     def __init__(
@@ -243,24 +107,7 @@ class TrinoDatabase(SQLDatabase):
         connection_string: str,
         schemas: list[str] | None = None,
     ) -> None:
-        self._settings = _parse_connection_string(connection_string)
-        self._catalog = str(self._settings["catalog"])
-
-        allowlist = [s for s in (schemas or []) if s and s.strip()]
-        pinned = self._settings["schema"]
-        if not allowlist and pinned:
-            allowlist = [str(pinned)]
-        # Compared case-insensitively: Trino lower-cases unquoted identifiers, so
-        # a user typing "Public" must still match the schema named "public".
-        self._schema_names: list[str] = sorted({s.strip() for s in allowlist})
-        self._schema_filter: set[str] | None = (
-            {s.casefold() for s in self._schema_names} if self._schema_names else None
-        )
-        if self._schema_filter:
-            logger.info(
-                "Trino ingestion restricted to schemas: %s", sorted(self._schema_filter)
-            )
-
+        super().__init__(_parse_connection_string(connection_string), schemas)
         self._lock = threading.RLock()
         self._connection: "Connection | None" = None
         # Cleared the first time the cluster refuses _RUN_TIME_PROPERTY.
@@ -348,29 +195,6 @@ class TrinoDatabase(SQLDatabase):
         """
         return "trino"
 
-    @property
-    def database_name(self) -> str:
-        return self._catalog
-
-    def qualify(self, schema: Optional[str], table: str) -> str:
-        """Prepend the bound catalog: Trino names are ``catalog.schema.table``.
-
-        A connection binds one catalog, and a bare ``schema.table`` resolves
-        against the session default instead -- so the base two-level default
-        would point profiling probes at the wrong catalog.
-
-        Raises:
-            ValueError: *schema* is missing. A two-part name is read as
-                ``schema.table``, so emitting ``catalog.table`` would put the
-                catalog in the schema position and quietly resolve elsewhere.
-        """
-        if not schema:
-            raise ValueError(
-                f"Trino requires a schema to qualify {table!r} "
-                f"in catalog {self._catalog!r}"
-            )
-        return _qualified(self._catalog, schema, table)
-
     # ------------------------------------------------------------------
     # Execution
     # ------------------------------------------------------------------
@@ -441,93 +265,6 @@ class TrinoDatabase(SQLDatabase):
             finally:
                 session.properties = previous
 
-    # ------------------------------------------------------------------
-    # Schema introspection
-    # ------------------------------------------------------------------
-
-    def _information_schema(self, relation: str) -> str:
-        """Return the quoted reference to one ``information_schema`` relation."""
-        return _qualified(self._catalog, _SYSTEM_SCHEMA, relation)
-
-    def _schema_condition(self, column: str = "table_schema") -> str:
-        """The ``WHERE`` condition selecting which schemas to introspect.
-
-        The allowlist is pushed to the server: ``information_schema`` on a
-        federated catalog is a live scan of the underlying system's metadata, so
-        filtering after the fact would still pay for every schema.
-        """
-        if not self._schema_names:
-            return f"{column} <> {_quoted_literal(_SYSTEM_SCHEMA)}"
-        names = ", ".join(_quoted_literal(name) for name in self._schema_names)
-        return f"{column} IN ({names})"
-
-    def _filter_by_schema(self, frame: pd.DataFrame) -> pd.DataFrame:
-        """Drop rows outside the allowlist, matching schema names case-insensitively.
-
-        The server-side predicate matches exactly; this second pass catches an
-        allowlist entry whose casing differs from the catalog's.
-        """
-        if (
-            self._schema_filter is None
-            or frame.empty
-            or "table_schema" not in frame.columns
-        ):
-            return frame
-        keep = (
-            frame["table_schema"].astype(str).str.casefold().isin(self._schema_filter)
-        )
-        return frame.loc[keep].reset_index(drop=True)
-
-    def get_schemas(self) -> list[str]:
-        """List the catalog's schemas.
-
-        Used by the connection UI to let the user pick which schemas to ingest,
-        and by the connection test — it runs a real query, so it proves the
-        endpoint, the credentials and the catalog all work.
-        """
-        frame = self.execute(
-            f"SELECT schema_name FROM {self._information_schema('schemata')} "
-            f"WHERE schema_name <> {_quoted_literal(_SYSTEM_SCHEMA)} "
-            "ORDER BY schema_name"
-        )
-        if frame.empty:
-            return []
-        return [str(name) for name in frame.iloc[:, 0].tolist()]
-
-    def get_tables(self) -> pd.DataFrame:
-        frame = self.execute(f"""
-            SELECT
-                table_schema,
-                table_name,
-                CASE table_type
-                    WHEN 'VIEW' THEN '{TableTypes.VIEW}'
-                    ELSE '{TableTypes.BASE_TABLE}'
-                END AS table_type
-            FROM {self._information_schema("tables")}
-            WHERE {self._schema_condition()}
-            ORDER BY table_schema, table_name
-        """)
-        if frame.empty:
-            return pd.DataFrame(columns=_TABLE_SCHEMA)
-        return self._filter_by_schema(frame)
-
-    def get_columns(self) -> pd.DataFrame:
-        frame = self.execute(f"""
-            SELECT
-                table_schema,
-                table_name,
-                column_name,
-                data_type,
-                is_nullable,
-                ordinal_position
-            FROM {self._information_schema("columns")}
-            WHERE {self._schema_condition()}
-            ORDER BY table_schema, table_name, ordinal_position
-        """)
-        if frame.empty:
-            return pd.DataFrame(columns=_COLUMN_SCHEMA)
-        return self._filter_by_schema(frame)
-
     def get_views(self) -> pd.DataFrame:
         """Return view definitions, or nothing when the catalog has no view support.
 
@@ -537,15 +274,7 @@ class TrinoDatabase(SQLDatabase):
         error — the catalog simply has no views.
         """
         try:
-            frame = self.execute(f"""
-                SELECT
-                    table_schema,
-                    table_name,
-                    view_definition
-                FROM {self._information_schema("views")}
-                WHERE {self._schema_condition()}
-                ORDER BY table_schema, table_name
-            """)
+            return super().get_views()
         except Exception:
             logger.debug(
                 "Trino catalog %s does not expose information_schema.views",
@@ -553,34 +282,6 @@ class TrinoDatabase(SQLDatabase):
                 exc_info=True,
             )
             return pd.DataFrame(columns=_VIEW_SCHEMA)
-        if frame.empty:
-            return pd.DataFrame(columns=_VIEW_SCHEMA)
-        return self._filter_by_schema(frame)
-
-    def get_queries(self, hours: int = 24) -> pd.DataFrame:
-        """Trino's query history lives in the coordinator, not in SQL, so this is empty.
-
-        ``system.runtime.queries`` holds only what is still resident on the
-        coordinator (minutes, not hours) and is unreadable without cluster-admin
-        privileges, so it is not a usable history source.
-        """
-        return pd.DataFrame(columns=["end_time", "query_text"])
-
-    def get_pks(self) -> pd.DataFrame:
-        """Trino declares no primary keys, so this is always empty."""
-        return pd.DataFrame(columns=_PK_SCHEMA)
-
-    def get_fks(self) -> pd.DataFrame:
-        """Trino declares no foreign keys, so this is always empty."""
-        return pd.DataFrame(columns=_FK_SCHEMA)
-
-    # ------------------------------------------------------------------
-    # Lifecycle
-    # ------------------------------------------------------------------
-
-    def ping(self) -> None:
-        """Verify the endpoint, the credentials, and that the catalog is readable."""
-        self.execute(f"SELECT 1 FROM {self._information_schema('schemata')} LIMIT 1")
 
     def close(self) -> None:
         with self._lock:

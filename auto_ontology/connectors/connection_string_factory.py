@@ -79,6 +79,43 @@ def _fabric_endpoint(connection: Mapping[str, Any]) -> tuple[str, str]:
     return host, _fabric_port(port) if port else pasted_port or DEFAULT_FABRIC_PORT
 
 
+def _presto_endpoint(connection: Mapping[str, Any]) -> tuple[str, str, str]:
+    """Parse a bare or pasted endpoint without accepting connector URL options."""
+    authority = _require(connection, "host")
+    scheme = ""
+    if authority.lower().startswith(("https://", "http://")):
+        scheme, authority = authority.split("://", 1)
+        scheme = scheme.lower()
+
+    # Only an authority may be interpolated into the connector URL. A path,
+    # query or fragment could otherwise inject TLS options or hide our own.
+    endpoint = re.fullmatch(
+        r"(?P<host>\[[0-9a-fA-F:.]+\]|[\w.-]+)(?::(?P<port>[0-9]+))?",
+        authority.rstrip("/"),
+    )
+    if endpoint is None:
+        raise ValueError(
+            "PrestoDB host must be an endpoint without credentials or URL options"
+        )
+    host = endpoint["host"]
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            raise ValueError("PrestoDB host must be a valid IPv6 address") from None
+
+    pasted_port = endpoint["port"] or ""
+    explicit = connection.get("port")
+    port = "" if explicit is None else str(explicit).strip()
+    for candidate in (pasted_port, port):
+        if candidate and (
+            not re.fullmatch(r"[0-9]{1,5}", candidate)
+            or not 1 <= int(candidate) <= 65535
+        ):
+            raise ValueError("PrestoDB port must be an integer between 1 and 65535")
+    return host, port or pasted_port or DEFAULT_TRINO_PORT, scheme
+
+
 def _encode_private_key(pem: str) -> str:
     """Return URL-safe base64 for a PEM private key.
 
@@ -255,13 +292,17 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             f"?{'&'.join(params)}"
         )
 
-    if conn_type == "trino":
-        host = _require(connection, "host").rstrip("/")
-        if host.startswith(("https://", "http://")):
-            host = host.split("://", 1)[1]
+    if conn_type in ("trino", "presto"):
+        if conn_type == "presto":
+            host, port, scheme_from_host = _presto_endpoint(connection)
+        else:
+            host = _require(connection, "host").rstrip("/")
+            if host.startswith(("https://", "http://")):
+                host = host.split("://", 1)[1]
+            port = str(connection.get("port") or "").strip() or DEFAULT_TRINO_PORT
+            scheme_from_host = ""
         user = _require(connection, "user")
         catalog = _require(connection, "database")
-        port = str(connection.get("port") or "").strip() or DEFAULT_TRINO_PORT
 
         # The password is optional: an unauthenticated cluster -- the usual shape
         # for a development Trino -- takes the username as a plain identity label
@@ -274,13 +315,20 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         schema = str(connection.get("schema") or "").strip()
         if schema:
             params.append(f"schema={_enc(schema)}")
-        # Left to the connector when unset: it picks https for a password or a
-        # TLS port, http otherwise. See ``auto_ontology.connectors.trino``.
-        http_scheme = str(connection.get("http_scheme") or "").strip().lower()
+        # An explicit form value wins over a pasted PrestoDB endpoint's scheme.
+        # Otherwise the connector infers TLS from the password or port.
+        http_scheme = (
+            str(connection.get("http_scheme") or "").strip().lower() or scheme_from_host
+        )
         if http_scheme:
             params.append(f"http_scheme={_enc(http_scheme)}")
 
-        url = f"trino://{credentials}@{host}:{port}/{_enc(catalog)}"
+        if conn_type == "presto":
+            ca_bundle = str(connection.get("ssl_ca_file") or "").strip()
+            if ca_bundle:
+                params.append(f"ca_bundle={_enc(ca_bundle)}")
+
+        url = f"{conn_type}://{credentials}@{host}:{port}/{_enc(catalog)}"
         if params:
             url += f"?{'&'.join(params)}"
         return url

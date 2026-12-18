@@ -249,6 +249,9 @@ def _validate_required_fields(connection: dict[str, Any]) -> None:
         build_connection_string(connection)
     elif conn_type == "oracle":
         validate_oracle_schemas(schema_filter(connection))
+    elif conn_type == "presto":
+        # Construction checks the effective transport without opening a session.
+        create_connector(build_connection_string(connection)).close()
 
 
 def create_connection(
