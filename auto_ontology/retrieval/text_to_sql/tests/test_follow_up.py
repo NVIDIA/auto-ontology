@@ -69,3 +69,14 @@ def test_resolver_failure_falls_back_to_original(monkeypatch: MonkeyPatch) -> No
     assert follow_up.resolve_follow_up(
         question="What about August?", history=_HISTORY, llm=object()
     ) == (False, "What about August?")
+
+
+def test_only_cross_database_turns_carry_a_rewrite_caution() -> None:
+    previous = {**_HISTORY[0], "database_context": "different"}
+    mixed = follow_up._format_history([previous, _HISTORY[0]])
+    old, current = mixed.split("Turn 2")
+    assert "different database" in old
+    assert "recheck" in old
+    assert "different database" not in current
+    assert current == follow_up._format_history(_HISTORY).removeprefix("Turn 1")
+    assert "Final SQL:" in old

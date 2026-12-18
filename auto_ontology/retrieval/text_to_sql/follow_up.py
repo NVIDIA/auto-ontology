@@ -25,8 +25,16 @@ def _format_history(history: Sequence[Mapping[str, str | None]]) -> str:
     blocks: list[str] = []
     for index, turn in enumerate(history, start=1):
         sql = (turn.get("sql_code") or "").strip()
+        context = ""
+        if turn.get("database_context") == "different":
+            context = (
+                "This turn used a different database. Keep the subject and time "
+                "when relevant, but recheck metric definitions and filters in the "
+                "selected database. Do not carry them over implicitly. Preserve "
+                "explicit comparisons or corrections.\n"
+            )
         block = (
-            f"Turn {index}\n"
+            f"Turn {index}\n{context}"
             f"User: {(turn.get('question') or '').strip()}\n"
             f"Assistant: {(turn.get('response') or '').strip()}"
         )
