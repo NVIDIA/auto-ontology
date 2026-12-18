@@ -14,6 +14,7 @@ from auto_ontology.connectors.heavydb import HeavyDBDatabase
 from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
+from auto_ontology.connectors.pinot import PinotDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
 from auto_ontology.connectors.registry import (
     get_connectors,
@@ -34,6 +35,7 @@ __all__ = [
     "KyuubiDatabase",
     "MySQLDatabase",
     "OracleDatabase",
+    "PinotDatabase",
     "PostgresDatabase",
     "SnowflakeDatabase",
     "SQLiteDatabase",

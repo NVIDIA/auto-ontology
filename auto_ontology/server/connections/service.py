@@ -188,7 +188,7 @@ def test_connection(
     itself, and blank credentials are filled from the stored ones so the test
     exercises exactly what the update would save.
     """
-    database_name = str(connection.get("database") or "").strip()
+    database_name = _connection_name(connection)
     if not database_name:
         raise ValueError("Database name is required")
 
@@ -242,13 +242,32 @@ def test_connection(
         connector.close()
 
 
+def _connection_name(connection: dict[str, Any]) -> str:
+    """The name a connection is stored and looked up under, trimmed.
+
+    Pinot's database is optional and means ``default`` when blank, as it does
+    in the connection string, so a Pinot connection is named that too.
+    """
+    name = str(connection.get("database") or "").strip()
+    if not name and str(connection.get("type") or "").strip().lower() == "pinot":
+        return "default"
+    return name
+
+
 def _validate_required_fields(connection: dict[str, Any]) -> None:
     """Reject invalid connection settings before testing or persisting."""
-    conn_type = str(connection.get("type") or "").strip().lower()
-    if conn_type == "fabric":
+    connection_type = str(connection.get("type") or "").strip().lower()
+    if connection_type == "fabric":
         build_connection_string(connection)
-    elif conn_type == "oracle":
+    elif connection_type == "oracle":
         validate_oracle_schemas(schema_filter(connection))
+    elif connection_type == "pinot":
+        # The factory accepts some settings the connector refuses, such as a
+        # token with an http:// controller, so parse them the way a load
+        # would. The constructor only parses; it opens no client.
+        from auto_ontology.connectors.pinot import PinotDatabase
+
+        PinotDatabase(build_connection_string(connection))
 
 
 def create_connection(
@@ -262,9 +281,12 @@ def create_connection(
     # truth for what gets ingested, so drop it.
     connection = {key: value for key, value in connection.items() if key != "schema"}
 
-    database_name = str(connection.get("database"))
+    # Stored trimmed, the way the connectors and the duplicate check read it,
+    # so " sales " can't be saved beside "sales".
+    database_name = _connection_name(connection)
     if not database_name:
         raise ValueError("Database name is required")
+    connection["database"] = database_name
 
     # Raises InvalidTableFilterError (a ValueError) -> 422, rather than storing
     # a pattern that can never be honoured.
