@@ -47,11 +47,22 @@ QUERY_HISTORY_LIMIT = 10_000
 _SCHEMES = ("redshift", "redshift+psycopg")
 
 
-def to_libpq_url(connection_string: str) -> str:
-    """``redshift://…`` as the ``postgresql://…`` URL libpq accepts, with UTF8.
+# TLS modes the connection form offers. libpq's own default, ``prefer``, falls
+# back to plaintext and never checks the certificate, so a Redshift URL that
+# names no ``sslmode`` gets ``require`` instead (Redshift accepts TLS on every
+# endpoint). ``verify-full`` is not the default because a cluster reached
+# through a private IP or VPC endpoint presents a certificate for its public
+# name, and the connection would fail before anything else could be checked.
+SSL_MODES = ("require", "verify-ca", "verify-full")
+DEFAULT_SSL_MODE = "require"
 
-    An explicit ``client_encoding`` is kept; anything else in the query string
-    is passed through unchanged.
+
+def to_libpq_url(connection_string: str) -> str:
+    """``redshift://…`` as the ``postgresql://…`` URL libpq accepts.
+
+    Adds ``client_encoding=UTF8`` and ``sslmode=require`` unless the URL sets
+    them; anything else in the query string (``sslrootcert``, ``sslmode``,
+    ...) is passed through unchanged.
     """
     parts = urlsplit(connection_string)
     scheme = parts.scheme.lower()
@@ -61,8 +72,11 @@ def to_libpq_url(connection_string: str) -> str:
             "expected redshift://USER:PASSWORD@HOST:5439/DBNAME"
         )
     query = parse_qsl(parts.query, keep_blank_values=True)
-    if not any(name == "client_encoding" for name, _ in query):
+    names = {name for name, _ in query}
+    if "client_encoding" not in names:
         query.append(("client_encoding", "UTF8"))
+    if "sslmode" not in names:
+        query.append(("sslmode", DEFAULT_SSL_MODE))
     return urlunsplit(parts._replace(scheme="postgresql", query=urlencode(query)))
 
 
@@ -73,7 +87,9 @@ class RedshiftDatabase(PostgresDatabase):
     ----------
     connection_string:
         ``redshift://USER:PASSWORD@HOST:5439/DBNAME``. Query parameters are
-        passed to libpq as they are, for example ``sslmode=require``.
+        passed to libpq as they are, for example
+        ``sslmode=verify-full&sslrootcert=system``; without ``sslmode`` the
+        connection uses ``require``.
     """
 
     def __init__(self, connection_string: str) -> None:
@@ -109,13 +125,34 @@ class RedshiftDatabase(PostgresDatabase):
               AND c.relkind IN ('r', 'v', 'm')
               AND has_table_privilege(c.oid, 'SELECT')"""
 
+    # Readable views with no rows in pg_attribute: late-binding views
+    # (``WITH NO SCHEMA BINDING``). Used as a derived table by both
+    # :meth:`get_tables` and :meth:`get_columns`, so the two agree on which of
+    # them are catalogued.
+    _late_binding_views = """
+            SELECT n.nspname AS table_schema, c.relname AS table_name
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind = 'v'
+              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg\\_%'
+              AND has_table_privilege(c.oid, 'SELECT')
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_attribute a
+                  WHERE a.attrelid = c.oid AND a.attnum > 0
+              )"""
+
     def get_tables(self) -> pd.DataFrame:
-        """Every relation the user can query, one row each.
+        """Every relation the user can query and describe, one row each.
 
         As :meth:`PostgresDatabase.get_tables`, without ``relispartition``,
-        which Redshift's ``pg_class`` does not have.
+        which Redshift's ``pg_class`` does not have. A late-binding view that
+        ``svv_columns`` cannot resolve either (its source is gone, or the user
+        cannot read it) is left out, because it has no columns to catalogue
+        and :func:`auto_ontology.catalog.extract.create_dataframe` refuses a
+        listed relation without columns.
         """
-        return self.execute(f"""
+        tables = self.execute(f"""
             SELECT
                 n.nspname   AS table_schema,
                 c.relname   AS table_name,
@@ -130,6 +167,22 @@ class RedshiftDatabase(PostgresDatabase):
               AND n.nspname NOT LIKE 'pg\\_%'{self._relation_filter}
             ORDER BY n.nspname, c.relname
         """)
+        # get_tables starts every extraction (create_dataframe), so the
+        # svv_columns answer is refreshed here and reused by get_columns.
+        self._late_bound_cache = None
+        unresolved = self._unresolved_late_binding_views()
+        if tables.empty or not unresolved:
+            return tables
+        keys = list(zip(tables["table_schema"], tables["table_name"]))
+        keep = [key not in unresolved for key in keys]
+        dropped = len(keys) - sum(keep)
+        if dropped:
+            logger.info(
+                "%d late-binding view(s) left out: svv_columns cannot resolve "
+                "their columns (source dropped or not readable)",
+                dropped,
+            )
+        return tables[keep].reset_index(drop=True)
 
     def get_columns(self, timeout_s: float | None = None) -> pd.DataFrame:
         """Columns for every relation :meth:`get_tables` returns.
@@ -142,10 +195,7 @@ class RedshiftDatabase(PostgresDatabase):
           in ``attnum`` order, so dropped columns leave no gaps, as before.
         * A late-binding view has no rows in ``pg_attribute``. Its columns come
           from ``svv_columns``, which resolves them by reading the view's
-          definition; only views with no columns are looked up there, because
-          ``svv_columns`` is slow on a large cluster. A view it cannot resolve
-          either (its source is gone, or the user cannot read it) keeps no
-          columns.
+          definition.
         """
         frame = self.execute(
             f"""
@@ -174,8 +224,19 @@ class RedshiftDatabase(PostgresDatabase):
             return frame
         return pd.concat([frame, late_bound], ignore_index=True)
 
-    def _late_binding_view_columns(self, timeout_s: float | None) -> pd.DataFrame:
-        """Columns of readable views that have none in ``pg_attribute``."""
+    def _late_binding_view_columns(
+        self, timeout_s: float | None = None
+    ) -> pd.DataFrame:
+        """Columns of readable views that have none in ``pg_attribute``.
+
+        One statement: ``svv_columns`` joined to the late-binding views on
+        schema and name as separate values, so a dot inside a quoted name
+        cannot match another relation, and no array parameter is sent (Redshift
+        has no array type). Cached for the connector's lifetime, because
+        :meth:`get_tables` needs the same answer and ``svv_columns`` is slow on
+        a large cluster (about 20 s for some 650 views on ~11k tables);
+        :meth:`get_tables` clears it at the start of each extraction.
+        """
         columns = [
             "table_schema",
             "table_name",
@@ -184,71 +245,65 @@ class RedshiftDatabase(PostgresDatabase):
             "is_nullable",
             "ordinal_position",
         ]
-        views = self.execute(
-            """
-            SELECT n.nspname AS table_schema, c.relname AS table_name
-            FROM pg_class c
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind = 'v'
-              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND n.nspname NOT LIKE 'pg\\_%'
-              AND has_table_privilege(c.oid, 'SELECT')
-              AND NOT EXISTS (
-                  SELECT 1 FROM pg_attribute a
-                  WHERE a.attrelid = c.oid AND a.attnum > 0
-              )
-        """,
-            timeout_s=timeout_s,
-        )
-        if views.empty:
-            return pd.DataFrame(columns=columns)
-        names = [f"{s}.{t}" for s, t in zip(views["table_schema"], views["table_name"])]
+        cached = getattr(self, "_late_bound_cache", None)
+        if cached is not None:
+            return cached.copy()
         found = self.execute(
-            """
+            f"""
             SELECT
-                table_schema,
-                table_name,
-                column_name,
-                data_type,
-                is_nullable,
-                ordinal_position
-            FROM svv_columns
-            WHERE table_schema = ANY(%s)
-              AND table_schema || '.' || table_name = ANY(%s)
-            ORDER BY table_schema, table_name, ordinal_position
+                s.table_schema,
+                s.table_name,
+                s.column_name,
+                s.data_type,
+                s.is_nullable,
+                s.ordinal_position
+            FROM svv_columns s
+            JOIN ({self._late_binding_views}
+            ) v
+              ON v.table_schema = s.table_schema
+             AND v.table_name = s.table_name
+            ORDER BY s.table_schema, s.table_name, s.ordinal_position
             """,
-            [sorted(set(views["table_schema"])), names],
             timeout_s=timeout_s,
         )
-        missing = (
-            len(views)
-            - found[["table_schema", "table_name"]].drop_duplicates().shape[0]
-        )
-        if missing:
-            logger.debug(
-                "%d late-binding view(s) have no columns in svv_columns either; "
-                "they are catalogued without columns",
-                missing,
-            )
         if found.empty:
-            return pd.DataFrame(columns=columns)
-        # svv_columns reports nullability as 'YES'/'NO', or NULL for a
-        # late-binding view, where it cannot know; unknown is treated as
-        # nullable, the safe reading for predicates.
-        found["is_nullable"] = found["is_nullable"].map(
-            lambda value: str(value).upper() != "NO"
-        )
-        found["ordinal_position"] = (
-            found.groupby(["table_schema", "table_name"], sort=False).cumcount() + 1
-        )
-        return found[columns]
+            found = pd.DataFrame(columns=columns)
+        else:
+            # svv_columns reports nullability as 'YES'/'NO', or NULL for a
+            # late-binding view, where it cannot know; unknown is treated as
+            # nullable, the safe reading for predicates.
+            found["is_nullable"] = found["is_nullable"].map(
+                lambda value: str(value).upper() != "NO"
+            )
+            found["ordinal_position"] = (
+                found.groupby(["table_schema", "table_name"], sort=False).cumcount() + 1
+            )
+            found = found[columns]
+        self._late_bound_cache = found
+        return found.copy()
+
+    def _unresolved_late_binding_views(self) -> set[tuple[str, str]]:
+        """Late-binding views that ``svv_columns`` returns no columns for."""
+        views = self.execute(self._late_binding_views)
+        if views.empty:
+            return set()
+        resolved = self._late_binding_view_columns()
+        described = set(zip(resolved["table_schema"], resolved["table_name"]))
+        return {
+            key
+            for key in zip(views["table_schema"], views["table_name"])
+            if key not in described
+        }
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """Recent successful ``SELECT`` statements from ``sys_query_history``.
 
-        ``query_text`` there is cut at 4,000 characters, which is enough for the
-        join hints extracted from it. At most :data:`QUERY_HISTORY_LIMIT` rows,
-        newest first. Catalog lookups are left out.
+        Only statements run in the connected database: the rows carry no
+        database of their own once read, and a join run elsewhere would be
+        parsed against this database's schemas. ``query_text`` there is cut at
+        4,000 characters, which is enough for the join hints extracted from it.
+        At most :data:`QUERY_HISTORY_LIMIT` rows, newest first. Catalog lookups
+        are left out.
         """
         try:
             return self.execute(
@@ -257,7 +312,8 @@ class RedshiftDatabase(PostgresDatabase):
                     end_time   AS end_time,
                     query_text AS query_text
                 FROM sys_query_history
-                WHERE query_type = 'SELECT'
+                WHERE database_name = %s
+                  AND query_type = 'SELECT'
                   AND status = 'success'
                   AND end_time >= dateadd(hour, -%s, getdate())
                   AND query_text NOT ILIKE '%%pg_catalog%%'
@@ -266,7 +322,7 @@ class RedshiftDatabase(PostgresDatabase):
                 ORDER BY end_time DESC
                 LIMIT {QUERY_HISTORY_LIMIT}
                 """,
-                [int(hours)],
+                [self.database_name, int(hours)],
             )
         except psycopg.Error:
             return pd.DataFrame(columns=["end_time", "query_text"])

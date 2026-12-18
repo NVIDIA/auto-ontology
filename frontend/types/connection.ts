@@ -41,6 +41,8 @@ export type RedshiftConnectionParams = {
 	user: string;
 	password: string;
 	database: string;
+	/** require (default), verify-ca or verify-full. */
+	ssl_mode?: 'require' | 'verify-ca' | 'verify-full';
 };
 
 export type MySqlConnectionParams = {

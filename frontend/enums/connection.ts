@@ -172,6 +172,17 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 		{ key: 'user', label: 'User' },
 		{ key: 'password', label: 'Password', secret: true },
 		{ key: 'database', label: 'Database', placeholder: 'dev' },
+		{
+			key: 'ssl_mode',
+			label: 'SSL Mode',
+			defaultValue: 'require',
+			options: [
+				{ value: 'require', label: 'Require (encrypted)' },
+				{ value: 'verify-ca', label: 'Verify CA' },
+				{ value: 'verify-full', label: 'Verify full (CA and host name)' },
+			],
+			hint: 'Verify full needs the cluster endpoint as Host; a private IP or VPC endpoint fails host-name checks.',
+		},
 	],
 	[ConnectionType.MYSQL]: [
 		{ key: 'host', label: 'Host', placeholder: 'localhost' },
