@@ -72,6 +72,22 @@ During the delay, the latest indexed entry is already out of date. After the
 update, filtering for the latest entry would hide a retained definition that
 the reader may still use.
 
+## When the order changes but the Term stays the same
+
+Now correct the second line from 5 units to 7. Revision 8 still counts the
+first line twice. A reader asking for “the total under revision 8” could
+mean either 25 or 27 units. Ask which order snapshot to use if the request
+does not say and the scope has no default.
+
+| Request | Calculation | Expected result |
+| --- | --- | --- |
+| Current total under revision 8 | 10 × 2 + 7 | 27 units |
+| Reproduce the earlier report under revision 8 | 10 × 2 + 5 | 25 units if the original rows are retained and accessible |
+| Reproduce that report after the original rows expire | No source snapshot | Say the earlier total cannot be reproduced |
+
+A matching Term revision is insufficient to reuse the earlier total. In
+particular, substituting today's rows would change the historical report.
+
 ## Two writers, two readers
 
 1. Editors A and B both propose a change to the same Term from revision 7.
