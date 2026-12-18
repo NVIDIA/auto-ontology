@@ -12,6 +12,7 @@ export enum ConnectionType {
 	HEAVYDB = 'heavydb',
 	KYUUBI = 'kyuubi',
 	TRINO = 'trino',
+	PRESTO = 'presto',
 	CLICKHOUSE = 'clickhouse',
 	BIGQUERY = 'bigquery',
 	FABRIC = 'fabric',
@@ -26,6 +27,7 @@ export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.HEAVYDB]: 'HeavyDB',
 	[ConnectionType.KYUUBI]: 'Apache Kyuubi',
 	[ConnectionType.TRINO]: 'Trino',
+	[ConnectionType.PRESTO]: 'PrestoDB',
 	[ConnectionType.CLICKHOUSE]: 'ClickHouse',
 	[ConnectionType.BIGQUERY]: 'BigQuery',
 	[ConnectionType.FABRIC]: 'Microsoft Fabric',
@@ -110,6 +112,32 @@ export type ConnectionField = {
 export const CONNECTION_EITHER_FIELDS: Partial<Record<ConnectionType, ConnectionFieldKey[]>> = {
 	[ConnectionType.SNOWFLAKE]: ['password', 'private_key'],
 };
+
+const prestoFamilyFields = (host: string): ConnectionField[] => [
+	{ key: 'host', label: 'Host', placeholder: host },
+	{ key: 'port', label: 'Port', placeholder: '8080', optional: true },
+	{
+		key: 'user',
+		label: 'User',
+		placeholder: 'analyst',
+		hint: 'On an unauthenticated cluster this is only the identity recorded against the query.',
+	},
+	{
+		key: 'password',
+		label: 'Password',
+		secret: true,
+		optional: true,
+		hint: 'Leave empty for an unauthenticated cluster. A password switches the connection to HTTPS, which is required for password authentication.',
+	},
+	{ key: 'database', label: 'Catalog', placeholder: 'hive' },
+	{
+		key: 'schema',
+		label: 'Schema',
+		placeholder: 'Leave Empty to Choose from a List',
+		hint: 'Ingest only this schema. Leave empty to pick schemas from a list instead.',
+		optional: true,
+	},
+];
 
 /** Form fields rendered per connector type. `database` is the connection identity. */
 export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
@@ -268,28 +296,21 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			optional: true,
 		},
 	],
-	[ConnectionType.TRINO]: [
-		{ key: 'host', label: 'Host', placeholder: 'trino.example.com' },
-		{ key: 'port', label: 'Port', placeholder: '8080', optional: true },
+	[ConnectionType.TRINO]: prestoFamilyFields('trino.example.com'),
+	[ConnectionType.PRESTO]: [
+		...prestoFamilyFields('presto.example.com'),
 		{
-			key: 'user',
-			label: 'User',
-			placeholder: 'analyst',
-			hint: 'On an unauthenticated cluster this is only the identity Trino records against the query.',
-		},
-		{
-			key: 'password',
-			label: 'Password',
-			secret: true,
+			key: 'http_scheme',
+			label: 'HTTP Scheme',
+			placeholder: 'http or https',
+			hint: 'Leave empty to infer HTTPS from a password or port 443 or 8443.',
 			optional: true,
-			hint: 'Leave empty for an unauthenticated cluster. A password switches the connection to HTTPS, which Trino requires before it will accept one.',
 		},
-		{ key: 'database', label: 'Catalog', placeholder: 'hive' },
 		{
-			key: 'schema',
-			label: 'Schema',
-			placeholder: 'Leave Empty to Choose from a List',
-			hint: 'Ingest only this schema. Leave empty to pick schemas from a list instead.',
+			key: 'ssl_ca_file',
+			label: 'TLS CA Bundle',
+			placeholder: '/path/to/ca.pem',
+			hint: 'Optional path to a PEM CA bundle on the Auto Ontology server.',
 			optional: true,
 		},
 	],
