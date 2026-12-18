@@ -23,16 +23,20 @@ import { Size, ButtonTheme } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import type { Column } from '@/types/datasources';
-import type { TableExplorationDetails } from '@/types/exploration';
+import type { SemanticFkRow, TableExplorationDetails } from '@/types/exploration';
 import type { TableColumn } from '@/types/table';
 import { SkeletonSqlBlocks, SkeletonTable } from '@/common/Skeleton';
 import { Table, TablePager } from '@/common/Table';
 import { usePagination } from '@/hooks/usePagination';
+import { semanticFkRows } from '@/lib/semanticFk';
 import { Modal } from './Modal';
 
 const QUERIES_PAGE_SIZE = 1;
 
-export type DataDetailsType = 'columns' | 'queries' | 'terms';
+export type DataDetailsType = 'columns' | 'queries' | 'terms' | 'semanticFks';
+
+/** The server lists at most this many semantic FKs for one table (`_MAX_TABLE_SEMANTIC_FKS`). */
+const SEMANTIC_FKS_CAP = 100;
 
 /** Minimal data-object reference — decoupled from any specific page's node shape. */
 export type DataDetailsModalTarget = {
@@ -48,13 +52,14 @@ type DataDetailsModalProps = {
 	onClose: () => void;
 };
 
-/** Generic modal for a Table/View's columns, SQL queries, or related Terms. */
+/** Generic modal for a Table/View's columns, SQL queries, related Terms, or semantic FKs. */
 export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProps) => {
 	const [columns, setColumns] = useState<Column[]>([]);
 	const [details, setDetails] = useState<TableExplorationDetails>({
 		queries: [],
 		terms: [],
 		terms_total: 0,
+		semantic_fks: [],
 	});
 	const [columnsTotal, setColumnsTotal] = useState(0);
 	// Certification and tags of the listed Terms, which the exploration details do not carry.
@@ -167,14 +172,26 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 		};
 	}, [type, details.terms, termMeta]);
 
-	const title = type === 'columns' ? 'Columns' : type === 'queries' ? 'SQL Queries' : 'Terms';
+	const title =
+		type === 'columns'
+			? 'Columns'
+			: type === 'queries'
+				? 'SQL Queries'
+				: type === 'semanticFks'
+					? 'Semantic FKs'
+					: 'Terms';
+
+	const fkRows: SemanticFkRow[] =
+		target == null ? [] : semanticFkRows(target.id, details.semantic_fks ?? []);
 
 	const titleCount =
 		type === 'columns'
 			? columnsTotal
 			: type === 'queries'
 				? details.queries.length
-				: details.terms_total;
+				: type === 'semanticFks'
+					? fkRows.length
+					: details.terms_total;
 
 	const tableColumns: TableColumn<Column>[] = [
 		{
@@ -262,7 +279,121 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 		},
 	];
 
+	const semanticFkColumns: TableColumn<SemanticFkRow>[] = [
+		{
+			key: 'direction',
+			header: '',
+			width: 'w-10',
+			headerClassName: 'px-0!',
+			className: 'px-0! text-center',
+			cell: (row) => (
+				<Hint
+					text={
+						row.direction === 'outgoing'
+							? 'References another column'
+							: 'Referenced by another column'
+					}
+				>
+					<span aria-label={row.direction === 'outgoing' ? 'Outgoing' : 'Incoming'}>
+						{row.direction === 'outgoing' ? '→' : '←'}
+					</span>
+				</Hint>
+			),
+		},
+		{
+			key: 'link',
+			header: 'Columns',
+			cell: (row) => (
+				<span>
+					<span className="font-medium text-heading">{row.here}</span>
+					{row.direction === 'outgoing' ? ' → ' : ' ← '}
+					{row.there}
+					{!row.usedInJoinPaths && (
+						<span className="ml-2 text-xs text-secondary">
+							(not used in join paths)
+						</span>
+					)}
+					{row.rationale != null && (
+						<span className="mt-0.5 block text-xs text-secondary">{row.rationale}</span>
+					)}
+				</span>
+			),
+			title: (row) => `${row.here} ${row.direction === 'outgoing' ? '→' : '←'} ${row.there}`,
+		},
+		{
+			key: 'method',
+			header: 'Method',
+			width: 'w-40',
+			cell: (row) => (
+				<Hint text={row.methodHint}>
+					<code className="rounded bg-surface-code px-1.5 py-0.5 text-xs text-action-text">
+						{row.method}
+					</code>
+				</Hint>
+			),
+		},
+		{
+			key: 'backed',
+			header: 'Data',
+			width: 'w-28',
+			cell: (row) =>
+				row.dataBacked ? (
+					<span className="rounded px-1.5 py-0.5 text-xs bg-success-bg text-success">
+						Verified
+					</span>
+				) : (
+					<Hint text="The data does not back this edge; join routes over it are marked unverified.">
+						<span className="rounded px-1.5 py-0.5 text-xs bg-warning-bg text-warning">
+							Unverified
+						</span>
+					</Hint>
+				),
+		},
+		{
+			key: 'containment',
+			header: 'Containment',
+			width: 'w-28',
+			headerClassName: 'text-right',
+			className: 'text-right tabular-nums',
+			cell: (row) => row.containment,
+		},
+		{
+			key: 'distance',
+			header: 'Distance',
+			width: 'w-24',
+			headerClassName: 'text-right',
+			className: 'text-right tabular-nums',
+			cell: (row) => row.distance,
+		},
+		{
+			key: 'join',
+			header: 'Join returns rows',
+			width: 'w-36',
+			headerClassName: 'text-center',
+			className: 'text-center',
+			cell: (row) => row.joinVerified,
+		},
+	];
+
 	const renderTable = () => {
+		if (type === 'semanticFks') {
+			return (
+				<>
+					<Table
+						columns={semanticFkColumns}
+						rows={fkRows}
+						rowKey={(row) => row.key}
+						emptyMessage="No Semantic FKs"
+					/>
+					{fkRows.length >= SEMANTIC_FKS_CAP && (
+						<p className="mt-2 text-xs text-secondary">
+							Showing the first {SEMANTIC_FKS_CAP}, outgoing first.
+						</p>
+					)}
+				</>
+			);
+		}
+
 		if (type === 'columns') {
 			return (
 				<Table
@@ -326,6 +457,8 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 	// the placeholder follows whichever one is about to appear.
 	const renderSkeleton = () => {
 		if (type === 'queries') return <SkeletonSqlBlocks />;
+		if (type === 'semanticFks')
+			return <SkeletonTable columns={semanticFkColumns.length} rows={5} />;
 		return type === 'columns' ? (
 			<SkeletonTable columns={tableColumns.length} rows={columnsPage.pageRowCount} />
 		) : (
@@ -338,7 +471,7 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 			? columnsPage.pagination
 			: type === 'terms'
 				? termsPage.pagination
-				: details.queries.length > 0
+				: type === 'queries' && details.queries.length > 0
 					? queriesPage.pagination
 					: null;
 
@@ -356,7 +489,9 @@ export const DataDetailsModal = ({ target, type, onClose }: DataDetailsModalProp
 								? IconName.Column
 								: type === 'terms'
 									? IconName.Terms
-									: IconName.CodeBracket
+									: type === 'semanticFks'
+										? IconName.Connection
+										: IconName.CodeBracket
 						}
 						className="h-6 w-6 shrink-0 text-body"
 					/>
