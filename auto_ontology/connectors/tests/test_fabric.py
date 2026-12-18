@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import struct
 import sys
 from types import SimpleNamespace
@@ -101,10 +102,15 @@ class FakeDriver:
         self.connections: list[FakeConnection] = []
         self.executed: list[tuple[str, Any, int]] = []
         self.respond: Responder = lambda _sql: (["value"], [(1,)])
-        self.module = SimpleNamespace(Error=FakeError, connect=self.connect)
+        # pyodbc's own default is pooling on.
+        self.module = SimpleNamespace(
+            Error=FakeError, connect=self.connect, pooling=True
+        )
+        self.pooling_at_connect: list[bool] = []
 
     def connect(self, connection_string: str, **kwargs: Any) -> FakeConnection:
         self.connects.append((connection_string, kwargs))
+        self.pooling_at_connect.append(self.module.pooling)
         connection = FakeConnection(self)
         self.connections.append(connection)
         return connection
@@ -281,6 +287,7 @@ def test_parse_default_auth_needs_no_service_principal(url: str) -> None:
     [
         f"fabric://client:secret@{HOST}/db?auth=default",
         f"fabric://client@{HOST}/db?auth=default",
+        f"fabric://:secret@{HOST}/db?auth=default",
     ],
 )
 def test_parse_default_auth_refuses_credentials_in_the_url(url: str) -> None:
@@ -313,6 +320,58 @@ def test_default_auth_connects_with_the_ambient_identity_token(
     assert credential.requests == [(("https://database.windows.net/.default",), {})]
     (_odbc, kwargs) = driver.connects[0]
     assert kwargs["attrs_before"] == {1256: _token_struct("user-token")}
+
+
+def test_token_modes_give_each_identity_its_own_odbc_string() -> None:
+    # unixODBC keys its pool on the connection string alone, not on the access
+    # token, and odbcinst.ini can turn pooling on whatever pyodbc asks. A
+    # pooled session must therefore never match a connection meant for another
+    # identity.
+    def odbc(url: str) -> str:
+        return _odbc_connection_string(_parse_connection_string(url))
+
+    token_a = odbc(f"fabric://client-a:secret-1@{HOST}/db?tenant_id=tenant-1")
+    identities = [
+        token_a,
+        odbc(f"fabric://client-b:secret-1@{HOST}/db?tenant_id=tenant-1"),
+        odbc(f"fabric://client-a:secret-1@{HOST}/db?tenant_id=tenant-2"),
+        odbc(f"fabric://{HOST}/db?auth=default"),
+    ]
+
+    assert len(set(identities)) == len(identities)
+    for string in identities:
+        # A hashed application name: neither the client nor the tenant shows.
+        assert re.search(r"APP=\{auto-ontology/(token|default)/[0-9a-f]{16}\};", string)
+        assert not re.search(r"client-|tenant-|secret-", string)
+    # The same identity keeps one string, so pooling still reuses its sessions,
+    # and a new secret for the same principal does not change it.
+    assert odbc(f"fabric://client-a:secret-2@{HOST}/db?tenant_id=tenant-1") == token_a
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"fabric://{HOST}/sales_wh?auth=default",
+        f"fabric://c:s@{HOST}/sales_wh?tenant_id=t",
+        f"fabric://c:s@{HOST}/sales_wh?auth=service_principal",
+    ],
+)
+def test_pyodbc_is_not_asked_to_pool_before_the_first_connection(
+    driver: FakeDriver, monkeypatch: MonkeyPatch, url: str
+) -> None:
+    # A second layer under the per-identity connection string: pyodbc's own
+    # default would ask the driver manager to pool (unixODBC 2.3.12+ honours it).
+    # It cannot turn off pooling that odbcinst.ini enables.
+    module = SimpleNamespace(
+        DefaultAzureCredential=FakeDefaultCredential,
+        ClientSecretCredential=FakeDefaultCredential,
+    )
+    monkeypatch.setitem(sys.modules, "azure", SimpleNamespace(identity=module))
+    monkeypatch.setitem(sys.modules, "azure.identity", module)
+
+    FabricDatabase(url).execute("SELECT 1 AS value")
+
+    assert driver.pooling_at_connect == [False]
 
 
 def test_default_auth_refuses_a_tenant_in_the_url() -> None:

@@ -49,6 +49,7 @@ Example
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import re
@@ -265,7 +266,26 @@ def _odbc_connection_string(settings: dict[str, Any]) -> str:
             f"UID={_odbc_value(settings['client_id'])}",
             f"PWD={_odbc_value(settings['secret'])}",
         ]
+    else:
+        parts.append(f"APP={_odbc_value(_pool_identity(settings))}")
     return ";".join(parts) + ";"
+
+
+def _pool_identity(settings: dict[str, Any]) -> str:
+    """Name the token's identity in the connection string, so pools keep it apart.
+
+    unixODBC keys its connection pool on the connection string alone, not on
+    the ``SQL_COPT_SS_ACCESS_TOKEN`` pre-connect attribute, and ``odbcinst.ini``
+    can turn pooling on whatever pyodbc asks. Without this, every token mode
+    builds the same string for one endpoint, and a pooled session opened as
+    one identity could serve a connection meant for another. The client and
+    tenant IDs are hashed, so the application name shows neither.
+    """
+    identity = "\0".join(
+        (settings["auth"], settings["client_id"], settings["tenant_id"] or "")
+    )
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+    return f"auto-ontology/{settings['auth']}/{digest}"
 
 
 def _token_struct(token: str) -> bytes:
@@ -283,6 +303,12 @@ def _import_pyodbc() -> Any:
             "SQL Server: install the 'fabric' extra (uv sync --extra fabric) and "
             "the msodbcsql18 system package"
         ) from exc
+    # Second layer under _pool_identity: stop pyodbc from asking the driver
+    # manager to pool (unixODBC 2.3.12+ honours that request). The flag cannot
+    # turn off pooling that odbcinst.ini enables, and pyodbc reads it only
+    # when it opens its first connection; every connection here comes through
+    # this function first.
+    pyodbc.pooling = False
     return pyodbc
 
 

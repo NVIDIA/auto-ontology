@@ -180,10 +180,21 @@ sources in turn; to pin one, so that a missing setting fails instead of
 falling through to another identity, set `AZURE_TOKEN_CREDENTIALS` (for example
 `ManagedIdentityCredential`). The URL takes no `tenant_id` in this mode: set the
 tenant in the environment (`AZURE_TENANT_ID`, or `az login --tenant`). The
-browser sign-in is excluded, so a server never waits on
-an interactive prompt. Only the operator can choose it, through
-`CONNECTION_STRINGS`: the UI and the connections API build service-principal
-URLs, so a user who can add a connection cannot borrow the runtime's identity.
+browser sign-in is excluded, so a server never waits on an interactive prompt.
+Only the operator can choose it, through `CONNECTION_STRINGS`: the UI and the
+connections API build service-principal URLs, so a user who can add a
+connection cannot borrow the runtime's identity.
+
+If ODBC connection pooling is on (`[ODBC] Pooling=Yes` in `odbcinst.ini`), the
+driver manager matches pooled sessions by connection string, not by access
+token. The connector therefore adds an application name derived from the mode,
+client ID and tenant (hashed) to every token-based connection, so each
+configured service principal and the runtime credential get their own pool
+key. The key cannot see which account the runtime credential resolves to:
+restart the API and ingestion processes after changing that identity (for
+example after `az login` as another user). The connector also stops pyodbc from
+requesting pooling. That setting is process-wide and takes effect only if no
+other code in the process has opened a pyodbc connection first.
 
 ```text
 fabric://<workspace>.datawarehouse.fabric.microsoft.com[:1433]/<warehouse_or_lakehouse>?auth=default
@@ -194,8 +205,9 @@ fabric://<workspace>.datawarehouse.fabric.microsoft.com[:1433]/<warehouse_or_lak
 Give the connecting identity (the service principal, or for `auth=default` the
 managed identity or user) the Viewer workspace role, or share the warehouse or
 lakehouse with it and grant ReadData access through the SQL endpoint. Grant
-`SELECT` on any objects restricted by T-SQL permissions. A Fabric administrator
-must enable service-principal access in the tenant settings.
+`SELECT` on any objects restricted by T-SQL permissions. For a service principal
+or managed identity, a Fabric administrator must enable service-principal access
+in the tenant settings.
 
 Reading view SQL requires `VIEW DEFINITION` on the view or an enclosing scope.
 Read access alone does not expose `sys.sql_modules.definition`. See Microsoft's
