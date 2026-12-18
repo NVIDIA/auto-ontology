@@ -5,22 +5,36 @@
 'use client';
 
 import { TextInput, Textarea } from '@/common/Input';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
 
-import { Button, SelectButton } from '@/common/Button';
-import { EmptyState } from '@/common/EmptyState';
-import { Size, ButtonTheme, SelectButtonTheme } from '@/enums/button';
-import { EmptyStateVariant } from '@/enums/emptyState';
+import { Button } from '@/common/Button';
+import { FilterMenu } from '@/common/FilterMenu';
+import { OwnerLabel } from '@/common/OwnerLabel';
+import { SortMenu, TOOLBAR_BUTTON } from '@/common/SortMenu';
+import { Tabs } from '@/common/Tabs';
+import { AnalysisActionsMenu } from './AnalysisActionsMenu';
+import { AnalysisEmptyState } from './AnalysisEmptyState';
+import { AnalysisLoadingSkeleton } from './AnalysisLoadingSkeleton';
+import { AnalysisTable } from './AnalysisTable';
+import { Toast } from '@/common/Toast';
+import { ToastVariant } from '@/enums/toast';
+import { NoResults } from '@/common/EmptyState';
+import { Size, ButtonTheme } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
 import { InfiniteScroll } from '@/common/InfiniteScroll';
-import { PopoverMenu } from '@/common/PopoverMenu';
 import { InputsSearch } from '@/common/InputsSearch';
-import { SkeletonCard } from '@/common/Skeleton';
-import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
-import { SqlBlock, SqlEditor } from '@/common/SqlBlock';
+import { ConfirmModal, ModalCreateNewItem, type ModalMessage } from '@/common/modal';
+import { SqlCodeCard, SqlCodeEditor } from '@/common/SqlCodeCard';
+import { formatSql } from '@/lib/sql';
 import { Text } from '@/common/Text';
+import { PageTitle } from '@/common/PageTitle';
 import { TextVariant } from '@/enums/text';
+import { findOwner } from '@/lib/owners';
+import { ownerQueries } from '@/lib/queries/owners';
+import type { AnalysisItem } from '@/types/analysis';
+import type { SortDirection } from '@/types/sortMenu';
 import { analyses } from '@/api/analyses';
 import { pqlAnalyses } from '@/api/pqlAnalyses';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
@@ -35,33 +49,39 @@ export type AnalysisViewProps = {
 
 type AnalysisMode = 'sql' | 'pql';
 
-// Normalized item so the SQL and PQL variants share one rendering/edit path.
-type AnalysisItem = {
-	id: string;
-	name: string;
-	description: string;
-	code: string;
+type AnalysisSortKey = 'name' | 'created_by';
+
+const SORT_OPTIONS: { key: AnalysisSortKey; label: string }[] = [
+	{ key: 'name', label: 'Name' },
+	{ key: 'created_by', label: 'Created By' },
+];
+
+type AuditFields = {
+	created_by?: string | null;
+	created?: string | null;
+	modified?: string | null;
+};
+
+// A row nobody has edited shows when it was created.
+const auditOf = (a: AuditFields) => ({
+	createdBy: a.created_by ?? null,
+	modified: a.modified ?? a.created ?? null,
+});
+
+// The server words a duplicate for a log; the footer says it plainly.
+const friendlyFailure = (message: string | null, mode: AnalysisMode): string | null => {
+	if (message == null) return null;
+	if (/already uses name/i.test(message)) return 'Name Already Exists';
+	if (/already used by/i.test(message))
+		return `${MODE_LABEL[mode]} code is already saved as analysis`;
+	return message;
 };
 
 const FIELD_LABEL_CLASSNAME = 'mb-1.5 block text-sm font-semibold text-heading';
 
 const MODE_LABEL: Record<AnalysisMode, string> = { sql: 'SQL', pql: 'PQL' };
-const SKELETON_CARD_HEIGHT = 184;
-const SKELETON_CARD_GAP = 16;
-const LOADING_AREA_RESERVED_HEIGHT = 112;
-const MAX_LOADING_SKELETON_COUNT = 4;
-
-const getLoadingSkeletonCount = () =>
-	Math.max(
-		1,
-		Math.min(
-			MAX_LOADING_SKELETON_COUNT,
-			Math.floor(
-				(window.innerHeight - LOADING_AREA_RESERVED_HEIGHT + SKELETON_CARD_GAP) /
-					(SKELETON_CARD_HEIGHT + SKELETON_CARD_GAP),
-			),
-		),
-	);
+// Shared so an unloaded owner directory keeps one identity across renders.
+const NO_OWNERS: never[] = [];
 
 export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: AnalysisViewProps) => {
 	const searchParams = useSearchParams();
@@ -87,8 +107,20 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	const setMode = (next: AnalysisMode) => setTabOverride(next);
 	const [searchQuery, setSearchQuery] = useState('');
 	const debouncedSearchQuery = useDebouncedValue(searchQuery.trim(), 1000);
-	const [hasLoaded, setHasLoaded] = useState(false);
-	const [loadingSkeletonCount, setLoadingSkeletonCount] = useState(3);
+	const [viewMode, setViewMode] = useState<'card' | 'table'>('card');
+	const [sortBy, setSortBy] = useState<AnalysisSortKey>('name');
+	const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
+	const [creatorFilter, setCreatorFilter] = useState<string[]>([]);
+	const { data: owners = NO_OWNERS } = useQuery(ownerQueries.all());
+	const creatorOptions = useMemo(
+		() =>
+			owners
+				// Only a person creates an analysis, so groups are not offered.
+				.filter((owner) => owner.kind === 'user')
+				.map((owner) => ({ value: owner.id, label: owner.name, owner }))
+				.sort((a, b) => a.label.localeCompare(b.label)),
+		[owners],
+	);
 
 	const [modalOpen, setModalOpen] = useState(false);
 	const [editingId, setEditingId] = useState<string | null>(null);
@@ -98,11 +130,13 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	const [submitting, setSubmitting] = useState(false);
 	const [submitError, setSubmitError] = useState<string | null>(null);
 	const [validating, setValidating] = useState(false);
-	const [validationMessage, setValidationMessage] = useState<string | null>(null);
-	// SQL requires an explicit validation pass before saving; PQL does not
-	// (it is validated against the prediction graph at predict time).
-	const [sqlValidated, setSqlValidated] = useState(false);
+	const [sqlValidation, setSqlValidation] = useState<{
+		code: string;
+		valid: boolean;
+		message: ModalMessage | null;
+	} | null>(null);
 
+	const [createdToast, setCreatedToast] = useState<string | null>(null);
 	const [deletingItem, setDeletingItem] = useState<AnalysisItem | null>(null);
 	const [deleting, setDeleting] = useState(false);
 	const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -110,50 +144,44 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	const isEditing = editingId !== null;
 	const isPql = mode === 'pql';
 
-	useEffect(() => {
-		const updateLoadingSkeletonCount = () => setLoadingSkeletonCount(getLoadingSkeletonCount());
-
-		updateLoadingSkeletonCount();
-		window.addEventListener('resize', updateLoadingSkeletonCount);
-
-		return () => window.removeEventListener('resize', updateLoadingSkeletonCount);
-	}, []);
-
 	const fetchAnalysesPage = useCallback(
 		async (skip: number, limit: number) => {
 			const params = {
 				...(debouncedSearchQuery ? { query: debouncedSearchQuery } : {}),
+				sortBy,
+				descending: sortDirection === 'desc',
+				filterCreatorIds: creatorFilter,
 				skip,
 				limit,
 			};
 			if (isPql) {
 				const res = await pqlAnalyses.list(params);
 				if (res.error) return { error: res.message ?? 'Failed to load PQL analyses' };
-				setHasLoaded(true);
 				return {
 					items: (res.data ?? []).map((a) => ({
 						id: a.id,
 						name: a.name,
 						description: a.description,
 						code: a.pql,
+						...auditOf(a),
 					})),
 					total: res.total ?? 0,
 				};
 			}
 			const res = await analyses.list(params);
 			if (res.error) return { error: res.message ?? 'Failed to load custom analyses' };
-			setHasLoaded(true);
 			return {
 				items: (res.data ?? []).map((a) => ({
 					id: a.id,
 					name: a.name,
 					description: a.description,
 					code: a.sql,
+					...auditOf(a),
 				})),
 				total: res.total ?? 0,
 			};
 		},
-		[debouncedSearchQuery, isPql],
+		[debouncedSearchQuery, isPql, sortBy, sortDirection, creatorFilter],
 	);
 
 	const {
@@ -193,8 +221,7 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 		setDescription('');
 		setCode('');
 		setSubmitError(null);
-		setValidationMessage(null);
-		setSqlValidated(false);
+		setSqlValidation(null);
 		setModalOpen(true);
 	};
 
@@ -202,25 +229,23 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 		setEditingId(item.id);
 		setName(item.name);
 		setDescription(item.description);
+		// Existing SQL is already validated. Preserve the stored text when editing metadata.
 		setCode(item.code);
 		setSubmitError(null);
-		setValidationMessage(null);
-		setSqlValidated(true);
+		setSqlValidation(isPql ? null : { code: item.code, valid: true, message: null });
 		setModalOpen(true);
 	};
 
 	const handleCodeChange = (value: string) => {
 		setCode(value);
-		setSqlValidated(false);
-		setValidationMessage(null);
+		setSqlValidation(null);
 	};
 
 	const handleClose = () => {
 		if (submitting || validating) return;
 		setModalOpen(false);
 		setSubmitError(null);
-		setValidationMessage(null);
-		setSqlValidated(false);
+		setSqlValidation(null);
 	};
 
 	const openDeleteModal = (item: AnalysisItem) => {
@@ -255,11 +280,16 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	const trimmedName = name.trim();
 	const trimmedDescription = description.trim();
 	const trimmedCode = code.trim();
+	// A response from a pending validation never authorizes a different query.
+	const currentValidation = sqlValidation?.code === code ? sqlValidation : null;
+	const sqlValidated = currentValidation?.valid === true;
 
 	const canSubmit =
 		!submitting &&
+		!validating &&
 		trimmedName.length > 0 &&
-		trimmedDescription.length > 0 &&
+		// A SQL analysis may go without a description; a PQL one is retrieved by its question text.
+		(!isPql || trimmedDescription.length > 0) &&
 		trimmedCode.length > 0 &&
 		// PQL has no client-side validation gate; SQL must be validated first.
 		(isPql || sqlValidated);
@@ -267,17 +297,23 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 	const handleValidateSql = async () => {
 		if (trimmedCode.length === 0) return;
 		setValidating(true);
-		setValidationMessage(null);
-		setSqlValidated(false);
-		const res = await analyses.validate(trimmedCode);
+		setSqlValidation(null);
+		const res = await analyses.validate(code);
 		setValidating(false);
 		if (res.error) {
-			setValidationMessage(res.message ?? 'SQL validation failed');
+			setSqlValidation({
+				code,
+				valid: false,
+				message: { label: 'SQL Invalid:', text: res.message || undefined },
+			});
 			return;
 		}
-		const isValid = res.data.valid === true;
-		setSqlValidated(isValid);
-		setValidationMessage(isValid ? 'SQL is valid.' : 'SQL validation failed');
+		const valid = res.data.valid === true;
+		setSqlValidation({
+			code,
+			valid,
+			message: valid ? 'SQL Is Valid' : { label: 'SQL Invalid' },
+		});
 	};
 
 	const handleSubmit = async () => {
@@ -299,33 +335,35 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 					? await pqlAnalyses.update(editingId, payload)
 					: await pqlAnalyses.create(payload);
 			if (res.error) {
-				failure = res.message ?? null;
+				failure = friendlyFailure(res.message ?? null, mode);
 			} else {
 				savedItem = {
 					id: res.data.id,
 					name: res.data.name,
 					description: res.data.description,
 					code: res.data.pql,
+					...auditOf(res.data),
 				};
 			}
 		} else {
 			const payload = {
 				name: trimmedName,
 				description: trimmedDescription,
-				sql: trimmedCode,
+				sql: code,
 			};
 			const res =
 				editingId !== null
 					? await analyses.update(editingId, payload)
 					: await analyses.create(payload);
 			if (res.error) {
-				failure = res.message ?? null;
+				failure = friendlyFailure(res.message ?? null, mode);
 			} else {
 				savedItem = {
 					id: res.data.id,
 					name: res.data.name,
 					description: res.data.description,
 					code: res.data.sql,
+					...auditOf(res.data),
 				};
 			}
 		}
@@ -353,75 +391,105 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 		} else {
 			setItems((prev) => prev.map((a) => (a.id === editingId ? saved : a)));
 		}
+		if (editingId === null)
+			setCreatedToast(`${MODE_LABEL[mode]} analysis created successfully`);
 		setModalOpen(false);
 	};
 
 	return (
 		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
-			<header className="flex items-center gap-3 border-b border-divider px-6 py-4">
-				<Icon name={IconName.Analyses} className="h-6 w-6 text-body" />
-				<h1 className="text-xl font-semibold text-heading">
-					{isPql ? 'PQL Analyses' : 'Custom Analyses'}
-				</h1>
-				{customAnalysisEnabled && pqlAnalysisEnabled && (
-					<div className="ml-4 flex items-center gap-1 rounded-lg bg-surface-header p-1">
-						<SelectButton
-							theme={SelectButtonTheme.Switcher}
-							selected={mode === 'sql'}
-							onClick={() => setMode('sql')}
-						>
-							SQL
-						</SelectButton>
-						<SelectButton
-							theme={SelectButtonTheme.Switcher}
-							selected={mode === 'pql'}
-							onClick={() => setMode('pql')}
-						>
-							PQL
-						</SelectButton>
-					</div>
-				)}
-				<div className="ml-auto">
-					<Button
-						theme={ButtonTheme.Primary}
-						size={Size.REGULAR}
-						onClick={openCreateModal}
-						iconPosition="left"
-						shadow
-					>
-						<Icon name={IconName.Plus} className="h-6 w-6" />
-						Create New {MODE_LABEL[mode]} Analysis
-					</Button>
-				</div>
-			</header>
-
 			<InfiniteScroll
-				className="flex-1 px-6 py-6"
+				className="flex-1 bg-surface-system px-10 pt-10 pb-6"
 				onLoadMore={loadMore}
 				isLoading={isLoadingMore}
 				hasMore={hasMore}
 				error={items.length > 0 ? error : null}
 			>
-				{hasLoaded && (
+				<PageTitle icon={IconName.Analyses} className="mb-5">
+					Analyses
+				</PageTitle>
+				<div className="mb-5 flex items-center gap-2">
 					<InputsSearch
 						value={searchQuery}
 						onChange={setSearchQuery}
 						placeholder={`Search ${MODE_LABEL[mode]} Analyses…`}
 						aria-label={`Search ${MODE_LABEL[mode]} analyses`}
-						className="mb-6 w-full"
+						className="min-w-0 flex-1"
+					/>
+					<div className="flex shrink-0 items-center gap-2">
+						<FilterMenu
+							groups={[
+								{ key: 'creatorIds', label: 'Created By', options: creatorOptions },
+							]}
+							selected={{ creatorIds: creatorFilter }}
+							onChange={(_, values) => setCreatorFilter(values)}
+							onReset={() => setCreatorFilter([])}
+						/>
+						<SortMenu
+							bordered
+							options={SORT_OPTIONS}
+							sortBy={sortBy}
+							direction={sortDirection}
+							onChange={(nextSortBy, nextDirection) => {
+								setSortBy(nextSortBy);
+								setSortDirection(nextDirection);
+							}}
+						/>
+						<button
+							type="button"
+							onClick={() => setViewMode(viewMode === 'card' ? 'table' : 'card')}
+							aria-label={
+								viewMode === 'card' ? 'Switch to table view' : 'Switch to card view'
+							}
+							className={`inline-flex items-center justify-center transition-colors ${TOOLBAR_BUTTON}`}
+						>
+							<Icon
+								name={viewMode === 'card' ? IconName.ViewList : IconName.ViewCard}
+								className="h-6 w-6"
+							/>
+						</button>
+						{/* Analyses are created from the SQL tab only. */}
+						{!isPql && (
+							<Button
+								theme={ButtonTheme.Primary}
+								size={Size.REGULAR}
+								onClick={openCreateModal}
+								iconPosition="left"
+								shadow
+							>
+								<Icon name={IconName.Analyses} className="h-6 w-6" />
+								Create New SQL Analysis
+							</Button>
+						)}
+					</div>
+				</div>
+
+				{customAnalysisEnabled && pqlAnalysisEnabled && (
+					<Tabs
+						className="mb-6 border-b-4 border-divider [&_[role=tab]]:-mb-1"
+						aria-label="Analysis type"
+						selected={mode}
+						onSelect={setMode}
+						tabs={[
+							{
+								id: 'sql',
+								label: 'SQL',
+								icon: <Icon name={IconName.SystemQuery} className="h-6 w-6" />,
+							},
+							{
+								id: 'pql',
+								label: 'PQL',
+								icon: <Icon name={IconName.SystemAnalysis} className="h-6 w-6" />,
+							},
+						]}
 					/>
 				)}
 
 				{loading && (
-					<div
-						className="flex min-h-[calc(100dvh-7rem)] flex-col gap-4"
-						role="status"
-						aria-label={`Loading ${MODE_LABEL[mode]} analyses`}
-					>
-						{Array.from({ length: loadingSkeletonCount }).map((_, index) => (
-							<SkeletonCard key={index} rows={4} />
-						))}
-					</div>
+					<AnalysisLoadingSkeleton
+						view={viewMode}
+						label={`Loading ${MODE_LABEL[mode]} analyses`}
+					/>
 				)}
 
 				{!loading && error != null && items.length === 0 && (
@@ -449,102 +517,112 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				)}
 
 				{!loading && error == null && items.length === 0 && (
-					<EmptyState
-						variant={EmptyStateVariant.Borderless}
-						title={
-							debouncedSearchQuery
-								? `No ${MODE_LABEL[mode]} Analyses Match Your Search`
-								: `No ${MODE_LABEL[mode]} Analyses Created Yet`
-						}
+					<div className="flex min-h-[calc(100dvh-14rem)] flex-col">
+						{debouncedSearchQuery || creatorFilter.length > 0 ? (
+							<NoResults
+								className="flex-1"
+								message={
+									debouncedSearchQuery
+										? `'${debouncedSearchQuery}' Analysis Not Found`
+										: 'No Analyses Match The Filters'
+								}
+							/>
+						) : (
+							<AnalysisEmptyState
+								title={
+									isPql
+										? 'No PQL Analyses Added Yet'
+										: 'No SQL Analyses Created Yet'
+								}
+								// PQL analyses are not made from here, so its tab offers neither text nor button.
+								description={
+									isPql
+										? undefined
+										: 'Save a verified SQL query to reuse when answering questions about your data.'
+								}
+								onCreate={isPql ? undefined : openCreateModal}
+								createLabel="Create New SQL Analysis"
+							/>
+						)}
+					</div>
+				)}
+
+				{!loading && items.length > 0 && viewMode === 'table' && (
+					<AnalysisTable
+						items={items}
+						owners={owners}
+						codeLabel={MODE_LABEL[mode]}
+						onEdit={openEditModal}
+						onDelete={openDeleteModal}
 					/>
 				)}
 
-				{!loading && items.length > 0 && (
+				{!loading && items.length > 0 && viewMode === 'card' && (
 					<ul className="flex flex-col gap-4">
-						{items.map((a) => (
-							<li
-								key={a.id}
-								id={`analysis-${a.id}`}
-								className={`rounded-2xl border bg-surface-default p-5 shadow-sm ${
-									a.id === focusId
-										? 'border-action ring-2 ring-action/30 dark:border-action'
-										: 'border-divider'
-								}`}
-							>
-								<div className="flex items-start justify-between gap-3">
-									<div className="flex min-w-0 flex-1 items-center gap-2">
-										<Icon
-											name={IconName.Analyses}
-											className="h-6 w-6 shrink-0 text-body"
-										/>
-										<Text
-											as="h2"
-											text={a.name}
-											variant={TextVariant.CardTitle}
-											fill
-										/>
+						{items.map((a) => {
+							const creator = findOwner(owners, a.createdBy);
+							return (
+								<li
+									key={a.id}
+									id={`analysis-${a.id}`}
+									className={`rounded-2xl border bg-surface-default p-5 ${
+										a.id === focusId
+											? 'border-action ring-2 ring-action/30 dark:border-action'
+											: 'border-divider'
+									}`}
+								>
+									<div className="flex items-center justify-between gap-3">
+										<div className="flex min-w-0 flex-1 items-center gap-2">
+											<Icon
+												name={IconName.Analyses}
+												className="h-6 w-6 shrink-0 text-body"
+											/>
+											<Text
+												as="h2"
+												text={a.name}
+												variant={TextVariant.PageTitle}
+												fill
+											/>
+										</div>
+										<div className="flex shrink-0 items-center gap-3">
+											<span className="flex items-center gap-2">
+												<span className="text-sm text-secondary">
+													Created by
+												</span>
+												<OwnerLabel owner={creator} />
+											</span>
+											<AnalysisActionsMenu
+												name={a.name}
+												onEdit={() => openEditModal(a)}
+												onDelete={() => openDeleteModal(a)}
+											/>
+										</div>
 									</div>
-									<PopoverMenu
-										className="shrink-0"
-										items={[
-											{
-												label: 'Edit',
-												icon: (
-													<Icon
-														name={IconName.Pencil}
-														className="h-6 w-6"
-													/>
-												),
-												onClick: () => openEditModal(a),
-											},
-											{
-												label: 'Delete',
-												icon: (
-													<Icon
-														name={IconName.Trash}
-														className="h-6 w-6"
-													/>
-												),
-												onClick: () => openDeleteModal(a),
-												danger: true,
-											},
-										]}
-										trigger={({ toggle }) => (
-											<Button
-												theme={ButtonTheme.IconNeutral}
-												size={Size.SMALL}
-												iconOnly
-												type="button"
-												onClick={toggle}
-												aria-label={`Actions for ${a.name}`}
-											>
-												<Icon
-													name={IconName.DotsVertical}
-													className="h-6 w-6"
-												/>
-											</Button>
-										)}
-									/>
-								</div>
-								{a.description.trim() !== '' && (
 									<div className="mt-2">
-										<Text
-											as="p"
-											text={a.description}
-											lines={3}
-											variant={TextVariant.Body}
-										/>
+										{a.description.trim() !== '' ? (
+											<Text
+												as="p"
+												text={a.description}
+												lines={3}
+												variant={TextVariant.Body}
+											/>
+										) : (
+											<p className="text-sm text-secondary">
+												No Description Added
+											</p>
+										)}
 									</div>
-								)}
-								{a.code.trim() !== '' && (
-									<SqlBlock
-										sql={a.code}
-										label={MODE_LABEL[mode]}
-										className="mt-4"
-									/>
-								)}
-							</li>
-						))}
+									{a.code.trim() !== '' && (
+										<SqlCodeCard
+											code={a.code}
+											displayCode={isPql ? a.code : formatSql(a.code)}
+											title={`${MODE_LABEL[mode]} Code`}
+											className="mt-4"
+										/>
+									)}
+								</li>
+							);
+						})}
 					</ul>
 				)}
 			</InfiniteScroll>
@@ -560,18 +638,25 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				submitLabel={submitting ? 'Saving…' : 'Save'}
 				onSubmit={handleSubmit}
 				canSubmit={canSubmit}
+				error={submitError ?? (sqlValidated ? null : currentValidation?.message)}
+				success={sqlValidated ? currentValidation?.message : null}
 				secondaryAction={
 					isPql
 						? undefined
 						: {
 								label: validating ? 'Validating…' : 'Validate SQL',
 								onClick: handleValidateSql,
-								disabled: trimmedCode.length === 0 || validating,
+								disabled: trimmedCode.length === 0 || validating || submitting,
 							}
 				}
 			>
 				<div>
-					<label className={FIELD_LABEL_CLASSNAME}>Name</label>
+					<label className={FIELD_LABEL_CLASSNAME}>
+						Name
+						<span aria-hidden className="ml-0.5 text-error-text">
+							*
+						</span>
+					</label>
 					<TextInput
 						type="text"
 						value={name}
@@ -581,7 +666,14 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				</div>
 
 				<div>
-					<label className={FIELD_LABEL_CLASSNAME}>Description</label>
+					<label className={FIELD_LABEL_CLASSNAME}>
+						Description
+						{isPql && (
+							<span aria-hidden className="ml-0.5 text-error-text">
+								*
+							</span>
+						)}
+					</label>
 					<Textarea
 						value={description}
 						onChange={(e) => setDescription(e.target.value)}
@@ -591,26 +683,21 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				</div>
 
 				<div>
-					<SqlEditor
+					<SqlCodeEditor
 						value={code}
 						onChange={handleCodeChange}
-						label={MODE_LABEL[mode]}
+						title={`${MODE_LABEL[mode]} Code`}
 						placeholder={isPql ? 'PREDICT ...' : 'SELECT ...'}
 					/>
 				</div>
-
-				{validationMessage != null && (
-					<p className="rounded-lg border border-divider bg-surface-header px-3 py-2 text-sm text-body">
-						{validationMessage}
-					</p>
-				)}
-
-				{submitError != null && (
-					<p className="rounded-lg border border-error-bg bg-error-bg px-3 py-2 text-sm text-error-text dark:border-error-bg dark:bg-error-bg">
-						{submitError}
-					</p>
-				)}
 			</ModalCreateNewItem>
+
+			<Toast
+				open={createdToast !== null}
+				message={createdToast ?? ''}
+				variant={ToastVariant.Success}
+				onClose={() => setCreatedToast(null)}
+			/>
 
 			<ConfirmModal
 				open={deletingItem !== null}
@@ -619,8 +706,9 @@ export const AnalysisView = ({ customAnalysisEnabled, pqlAnalysisEnabled }: Anal
 				title={`Delete ${MODE_LABEL[mode]} Analysis`}
 				message={
 					<>
-						Are you sure you want to delete <strong>{deletingItem?.name}</strong>? This
-						action cannot be undone.
+						Are you sure you want to delete{' '}
+						<strong>&apos;{deletingItem?.name}&apos;</strong>? This action cannot be
+						undone.
 					</>
 				}
 				confirming={deleting}

@@ -176,7 +176,7 @@ def build_client(settings: Settings) -> httpx.AsyncClient:
     request, so a single client can serve callers with different identities.
     """
     return httpx.AsyncClient(
-        base_url=settings.api_url,
+        base_url=settings.upstream_url,
         auth=CallerAuth(),
         timeout=settings.timeout_s,
         # An agent harness may fan out across several tools at once.
@@ -215,7 +215,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, httpx.AsyncClient]:
     logger.info(
         "Auto Ontology MCP server built against %s (spec: %s). Callers sign in against "
         "that Auto Ontology deployment; this server holds no credentials.",
-        settings.api_url,
+        settings.upstream_url,
         settings.spec_path,
     )
     return mcp, client

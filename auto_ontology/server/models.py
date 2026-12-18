@@ -50,6 +50,7 @@ __all__ = [
     "ForeignKeyRef",
     "GlobalSearchBreadcrumb",
     "GlobalSearchItem",
+    "GlobalSearchTag",
     "GraphLink",
     "IdRef",
     "NodeUpdateResult",
@@ -155,6 +156,13 @@ class GlobalSearchBreadcrumb(ApiModel):
     id: str | None = None
 
 
+class GlobalSearchTag(ApiModel):
+    """A tag on a hit, for the chips on its card."""
+
+    id: str
+    name: str
+
+
 class GlobalSearchItem(ApiModel):
     """One global-search hit: identity plus optional certified/parent path.
 
@@ -168,9 +176,21 @@ class GlobalSearchItem(ApiModel):
     table_type: str | None = None
     description: str | None = None
     certified: bool | str | None = None
+    certification_status: Literal["certified", "partial", "pending", "error"] | None = (
+        Field(
+            default=None,
+            description=(
+                "Effective certification, using the same states as the search filter. "
+                "Only terms can be partial; only an incompatible attribute review is an error."
+            ),
+        )
+    )
     parent_id: str | None = None
     breadcrumbs: list[GlobalSearchBreadcrumb] = Field(default_factory=list)
     synonyms: list[str] = Field(default_factory=list)
+    modified: str | None = None
+    owner_id: str | None = None
+    tags: list[GlobalSearchTag] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -299,6 +319,9 @@ class SchemaSummary(ApiModel):
     owner_id: str | None = None
     # When the schema was added to the catalog; None for schemas that predate it.
     created: datetime | None = None
+    # A schema's page is built from the database's list, as a table's is from
+    # the schema's, so its chips travel with the row.
+    tags: list[TagChip] = Field(default_factory=list)
 
 
 class DatabaseSummary(ApiModel):
@@ -402,16 +425,16 @@ class Tag(ApiModel):
 
 
 class TagTargetType(StrEnum):
-    """Which of the five things a tag points at.
+    """Which of the six things a tag points at.
 
     Used on both sides of tagging: it is the ``type`` of a :class:`TagItem` a
     tag's page reads, and the ``type`` the attach and detach routes validate
     against — which is what makes an unknown kind a 422 from FastAPI's own
-    validation, listing the five it does accept.
+    validation, listing the six it does accept.
 
-    The five strings are also the keys ``auto_ontology.dal.tags`` resolves to a
+    The six strings are also the keys ``auto_ontology.dal.tags`` resolves to a
     ``tag_target`` column, and they are spelled out here rather than imported
-    from it: this module is the shape of the API, and pulling a five-string
+    from it: this module is the shape of the API, and pulling a six-string
     vocabulary out of the DAL made every importer of it load SQLAlchemy and the
     whole table metadata too. ``auto_ontology/server/tests/test_tag_target_type.py`` is
     what keeps the two spellings identical, since a kind the DAL has no column
@@ -419,6 +442,7 @@ class TagTargetType(StrEnum):
     """
 
     TERM = "term"
+    SCHEMA = "schema"
     TABLE = "table"
     COLUMN = "column"
     COLUMN_ATTRIBUTE = "column_attribute"
@@ -437,9 +461,9 @@ class TagItemRule(ApiModel):
 
 
 class TagItem(ApiModel):
-    """One object carrying a tag, whichever of the five kinds it is.
+    """One object carrying a tag, whichever of the six kinds it is.
 
-    ``type`` is what tells them apart, as :class:`TagTargetType` spells the five.
+    ``type`` is what tells them apart, as :class:`TagTargetType` spells the six.
 
     ``path`` says where the object sits — ``database.schema`` for a Table,
     ``database.schema.table`` for a Column, and the owning Term for either kind
@@ -556,7 +580,8 @@ class ConversationUpload(ApiModel):
     ``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already
     means turn search answers from it, and ``error`` says why a ``failed`` one
     stopped. ``uploaded_by`` is the uploader's user id from the gateway header,
-    null when the request carried none.
+    null when the request carried none. ``origin`` is ``upload`` for a file, or
+    ``app`` for a chat from the app remembered by the ingestion service.
     """
 
     id: str
@@ -570,6 +595,7 @@ class ConversationUpload(ApiModel):
     uploaded_by: str | None = None
     uploaded_at: datetime
     graph_built_at: datetime | None = None
+    origin: str = "upload"
 
 
 class DeletedConversationUpload(ApiModel):
@@ -590,11 +616,15 @@ class ConversationUploadConflict(ApiModel):
     ``code`` is for a caller deciding what to offer: only ``exists`` is one that
     uploading again with ``replace=true`` gets past. ``in_progress`` passes once
     the ingest, build or delete ends, and ``lost`` means the upload was replaced,
-    deleted or reset while it ingested.
+    deleted or reset while it ingested. ``owned`` means the requested
+    ``conversation_id`` is another user's transcript, which no one else may
+    replace; another id gets past it. ``ambiguous`` means no scope was named
+    and the uploader has this file in several; naming one, or deleting the
+    copies not wanted, gets past it.
     """
 
     detail: str
-    code: Literal["exists", "in_progress", "lost"]
+    code: Literal["exists", "in_progress", "lost", "owned", "ambiguous"]
 
 
 # ---------------------------------------------------------------------------
@@ -758,6 +788,11 @@ class CustomAnalysis(ApiModel):
     name: str | None = None
     description: str | None = None
     sql: str | None = None
+    owner_id: str | None = None
+    created: datetime | None = None
+    modified: datetime | None = None
+    created_by: str | None = None
+    modified_by: str | None = None
 
 
 class SqlValidationResult(ApiModel):
@@ -774,6 +809,11 @@ class PqlAnalysis(ApiModel):
     name: str | None = None
     description: str | None = None
     pql: str | None = None
+    owner_id: str | None = None
+    created: datetime | None = None
+    modified: datetime | None = None
+    created_by: str | None = None
+    modified_by: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -837,10 +877,11 @@ class DataGraphNode(ApiModel):
 
 
 class DataExplorationGraph(ApiModel):
-    """``{nodes, links}`` for the data layer, in one response."""
+    """Nodes and links for the data layer, with truncation metadata."""
 
     nodes: list[DataGraphNode] = Field(default_factory=list)
     links: list[ExplorationEdge] = Field(default_factory=list)
+    has_more_nodes: bool = False
 
 
 class GraphLink(ApiModel):
@@ -870,10 +911,11 @@ class SemanticGraphNode(ApiModel):
 
 
 class SemanticExplorationGraph(ApiModel):
-    """``{nodes, links}`` for the semantic layer, in one response."""
+    """Nodes and links for the semantic layer, with truncation metadata."""
 
     nodes: list[SemanticGraphNode] = Field(default_factory=list)
     links: list[GraphLink] = Field(default_factory=list)
+    has_more_nodes: bool = False
 
 
 class TableSqlQuery(ApiModel):
@@ -997,6 +1039,7 @@ class ColumnExplorationAttribute(ApiModel):
     name: str | None = None
     description: str | None = None
     relationship_type: str | None = None
+    term_id: str | None = None
 
 
 class ColumnExplorationForeignKeyColumn(ApiModel):

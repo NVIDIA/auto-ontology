@@ -48,9 +48,11 @@ import {
 } from './tags-path';
 import { initials } from '@/lib/initials';
 import { Hint } from '@/common/Hint';
+import { TOOLBAR_BUTTON } from '@/common/SortMenu';
 
 const TYPE_LABELS: Record<TagItemType, string> = {
 	[TagItemType.Term]: 'Term',
+	[TagItemType.Schema]: 'Schema',
 	[TagItemType.Table]: 'Table',
 	[TagItemType.Column]: 'Column',
 	[TagItemType.ColumnAttribute]: 'Column Attribute',
@@ -62,6 +64,7 @@ const TYPE_LABELS: Record<TagItemType, string> = {
 // that changed its mark between the two screens would read as another kind.
 const TYPE_ICONS: Record<TagItemType, IconName> = {
 	[TagItemType.Term]: IconName.Terms,
+	[TagItemType.Schema]: IconName.Schema,
 	[TagItemType.Table]: IconName.Table,
 	[TagItemType.Column]: IconName.Column,
 	[TagItemType.ColumnAttribute]: IconName.Attributes,
@@ -452,6 +455,16 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 			>
 				<div className="flex w-full flex-1 flex-col gap-5">
 					<div className="flex items-center gap-2">
+						<Hint text="Go back to Tags page">
+							<button
+								type="button"
+								onClick={() => router.push(TAGS_PATH)}
+								aria-label="Go back to Tags page"
+								className={`inline-flex shrink-0 items-center justify-center transition-colors ${TOOLBAR_BUTTON}`}
+							>
+								<Icon name={IconName.ChevronDoubleLeft} className="h-6 w-6" />
+							</button>
+						</Hint>
 						<Icon name={IconName.Tag} className="h-6 w-6 shrink-0 text-body" />
 						{tag == null ? (
 							<SkeletonBlock className="h-5 w-48" />
@@ -472,7 +485,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 										/>
 									</div>
 								) : (
-									<h1 className="min-w-0 truncate text-xl font-semibold text-heading">
+									<h1 className="-mb-1 min-w-0 truncate pb-1 text-xl leading-7 font-semibold text-heading">
 										{tag.name}
 									</h1>
 								)}
@@ -480,7 +493,7 @@ export const TagDetailView = ({ tagId }: TagDetailViewProps) => {
 						)}
 					</div>
 
-					<div className="flex items-center gap-3">
+					<div className="flex items-center gap-2">
 						<InputsSearch
 							value={query}
 							onChange={setQuery}

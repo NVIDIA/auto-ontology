@@ -110,7 +110,11 @@ export const RelationshipsModal = ({
 										? IconName.Terms
 										: catalogNodeInfo[row.nodeType].icon
 								}
-								className="h-6 w-6 text-body"
+								className={`h-6 w-6 ${
+									row.layer === ExplorationLayer.Semantic
+										? 'text-objv-term'
+										: 'text-body'
+								}`}
 							/>
 						</span>
 					</Hint>
@@ -197,6 +201,7 @@ export const RelationshipsModal = ({
 	const related = node?.layer === ExplorationLayer.Semantic ? 'Related Terms' : 'Related Tables';
 	return (
 		<Modal
+			docked
 			open={node != null}
 			onClose={onClose}
 			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
@@ -219,7 +224,7 @@ export const RelationshipsModal = ({
 					<Icon name={IconName.CloseX} className="h-6 w-6" aria-hidden />
 				</Button>
 			</header>
-			<div className="max-h-[70dvh] overflow-y-auto bg-surface-system p-4">
+			<div className="max-h-[45dvh] overflow-y-auto bg-surface-system p-4">
 				{loading ? (
 					<div role="status" aria-label={`Loading ${related.toLowerCase()}`}>
 						<SkeletonTable columns={columns.length} rows={pageRowCount} />

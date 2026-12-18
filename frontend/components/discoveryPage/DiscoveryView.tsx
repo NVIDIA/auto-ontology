@@ -4,34 +4,44 @@
 
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { rulesApi } from '@/api/rules';
 import {
 	globalSearchCountsFromResponse,
 	globalSearchItemsFromResponse,
 	searchApi,
 } from '@/api/search';
-import { Placeholders } from '@/assets/images/placeholders';
-import { BackPanelLayout } from '@/common/BackPanelLayout';
 import { Button } from '@/common/Button';
-import { EmptyState } from '@/common/EmptyState';
-import { isTaggableSearchHit } from '@/common/globalSearchMeta';
-import { GlobalSearchResults, GlobalSearchResultsSkeleton } from '@/common/GlobalSearchResults';
+import { EmptyState, NoResults } from '@/common/EmptyState';
+import {
+	isTaggableSearchHit,
+	SEARCH_TYPE_LABEL,
+	searchObjectTypeFromHit,
+} from '@/common/globalSearchMeta';
+import {
+	GlobalSearchResults,
+	GlobalSearchResultsSkeleton,
+	globalSearchItemKey,
+} from '@/common/GlobalSearchResults';
+import { QuickView } from './QuickView';
 import {
 	GlobalSearchTabs,
 	GlobalSearchTabsSkeleton,
 	isSearchObjectType,
 	totalGlobalSearchCount,
 } from '@/common/GlobalSearchTabs';
-import { Icon, IconName } from '@/common/icons';
+import { PageTitle } from '@/common/PageTitle';
 import { RuleTagPopover } from '@/common/RuleTagPopover';
+import { Popover } from '@/common/Popover';
+import { PopoverAlign } from '@/enums/popover';
+import { Icon, IconName } from '@/common/icons';
+import { SortMenu } from '@/common/SortMenu';
 import { Toast } from '@/common/Toast';
 import { ToastVariant } from '@/enums/toast';
 import { InputsSearch } from '@/common/InputsSearch';
 import { DEFAULT_DISCOVERY_FILTERS } from '@/constants/discovery';
 import {
 	GLOBAL_SEARCH_ALL_TAB,
-	GLOBAL_SEARCH_LIST_LIMIT,
 	GLOBAL_SEARCH_MIN_QUERY_LENGTH,
 	UNTAGGED_TAG_FILTER,
 } from '@/constants/search';
@@ -39,10 +49,63 @@ import { ButtonTheme, Size } from '@/enums/button';
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { TextMatchOption, type SearchObjectType } from '@/enums/search';
 import { notifyRulesChanged } from '@/hooks/useRulesChanged';
-import type { DiscoveryFilters, DiscoverySearch } from '@/types/discovery';
+import type {
+	DiscoveryFilters,
+	DiscoverySearch,
+	DiscoverySortKey,
+	SavedDiscovery,
+} from '@/types/discovery';
+import type { SortDirection } from '@/types/sortMenu';
 import type { RuleTagDraft } from '@/types/rules';
-import type { GlobalSearchItem, GlobalSearchRequest } from '@/types/search';
-import { DiscoveryFiltersPanel, discoveryFiltersMatchNothing } from './DiscoveryFiltersPanel';
+import type {
+	CertificationFilter,
+	DataTypeFilter,
+	GlobalSearchItem,
+	GlobalSearchRequest,
+} from '@/types/search';
+import {
+	DiscoveryFiltersPanel,
+	changedDiscoveryFilterCount,
+	discoveryFiltersMatchNothing,
+	discoveryFiltersNarrow,
+} from './DiscoveryFiltersPanel';
+
+const SORT_OPTIONS: { key: DiscoverySortKey; label: string }[] = [
+	{ key: 'type', label: 'Type' },
+	{ key: 'name', label: 'Name' },
+	{ key: 'modified', label: 'Last Modified' },
+];
+
+/**
+ * The loaded results in the order chosen: by kind (Term, Table, …) or name, or by last edit.
+ * They re-order the list without another request, which is why they only reach the hits already
+ * loaded. A hit with no edit
+ * time sorts after every one that has one, in either direction.
+ */
+const sortItems = (
+	items: GlobalSearchItem[],
+	sortBy: DiscoverySortKey,
+	direction: SortDirection,
+): GlobalSearchItem[] => {
+	const sign = direction === 'asc' ? 1 : -1;
+	return [...items].sort((a, b) => {
+		if (sortBy === 'type') {
+			return (
+				sign *
+					SEARCH_TYPE_LABEL[searchObjectTypeFromHit(a)].localeCompare(
+						SEARCH_TYPE_LABEL[searchObjectTypeFromHit(b)],
+					) || (a.name ?? '').localeCompare(b.name ?? '')
+			);
+		}
+		if (sortBy === 'name') return sign * (a.name ?? '').localeCompare(b.name ?? '');
+		const left = a.modified ?? null;
+		const right = b.modified ?? null;
+		if (left === null || right === null) {
+			return left === right ? 0 : left === null ? 1 : -1;
+		}
+		return sign * left.localeCompare(right);
+	});
+};
 
 /**
  * The request behind one tab of results, and behind a rule saved from it.
@@ -54,7 +117,8 @@ import { DiscoveryFiltersPanel, discoveryFiltersMatchNothing } from './Discovery
  */
 const discoveryRequest = (search: DiscoverySearch, tabId: string): GlobalSearchRequest => {
 	const tabbed = tabId !== GLOBAL_SEARCH_ALL_TAB && isSearchObjectType(tabId);
-	const { objects, description, tags, data } = search.filters;
+	const f = search.filters;
+	const { objects, description, tags, data } = f;
 
 	return {
 		search_term: search.term,
@@ -65,6 +129,7 @@ const discoveryRequest = (search: DiscoverySearch, tabId: string): GlobalSearchR
 			// agree: it is what the top bar's dialog sends, and the two have to
 			// answer the same query with the same results.
 			synonyms: true,
+			tag_names: f.tagNames,
 			// Null is "no narrowing" on both sides, and the request spells that
 			// as an omitted field. An *empty* selection never reaches here —
 			// the backend reads an empty list as every kind, the opposite of
@@ -73,6 +138,16 @@ const discoveryRequest = (search: DiscoverySearch, tabId: string): GlobalSearchR
 			objects: tabbed ? [tabId] : (objects ?? undefined),
 			tags: tags ?? undefined,
 			data: data ?? undefined,
+			// Every one of these is omitted at its default, so an untouched
+			// panel sends exactly what it did before they existed — and a rule
+			// saved from it stores no filter the person never set.
+			owners: f.owners ?? undefined,
+			modified: f.modified ?? undefined,
+			documentation: f.documentation ?? undefined,
+			data_types: (f.dataTypes as DataTypeFilter[] | null) ?? undefined,
+			columns_count: f.columnsCount ?? undefined,
+			certification: (f.certification as CertificationFilter[] | null) ?? undefined,
+			attributes_count: f.attributesCount ?? undefined,
 		},
 	};
 };
@@ -85,6 +160,8 @@ type DiscoveryResultsProps = {
 	descriptionSearched: boolean;
 	error: string | null;
 	onRetry: () => void;
+	onSelect: (item: GlobalSearchItem) => void;
+	selectedKey: string | null;
 };
 
 const DiscoveryResults = ({
@@ -95,8 +172,10 @@ const DiscoveryResults = ({
 	descriptionSearched,
 	error,
 	onRetry,
+	onSelect,
+	selectedKey,
 }: DiscoveryResultsProps) => {
-	if (loading) return <GlobalSearchResultsSkeleton />;
+	if (loading) return <GlobalSearchResultsSkeleton className="px-5 pt-1 pb-5" />;
 
 	if (error !== null) {
 		return (
@@ -118,19 +197,25 @@ const DiscoveryResults = ({
 				query={query}
 				descriptionSearched={descriptionSearched}
 				onNavigate={() => {}}
+				showGoTo
+				onSelect={onSelect}
+				selectedKey={selectedKey}
+				className="px-5 pt-1 pb-5"
 			/>
 		);
 	}
 
+	// The design's animated search illustration, captioned for the two ways of
+	// arriving at it: before any search, and after one that found nothing.
 	return (
-		<EmptyState
-			variant={EmptyStateVariant.Borderless}
-			illustration={<Placeholders.NoResults />}
-			title={searched ? 'No Results Match Your Search' : 'Search Auto Ontology'}
-			description={
+		<NoResults
+			className="h-full pb-0!"
+			message={
 				searched
-					? "Don't give up, search harder!"
-					: 'Find terms, attributes, analyses and catalog objects by name, description or synonym.'
+					? query.trim() === ''
+						? 'We’re sorry, we couldn’t find results matching these filters'
+						: `We’re sorry, we couldn’t find results for your search “${query}”`
+					: 'Search data objects, semantic objects, tags, your items, # and more...'
 			}
 		/>
 	);
@@ -149,6 +234,10 @@ const openingSearch = (term: string): DiscoverySearch | null => {
 	if (trimmed.length < GLOBAL_SEARCH_MIN_QUERY_LENGTH) return null;
 	return { term: trimmed, filters: DEFAULT_DISCOVERY_FILTERS };
 };
+
+const SEARCH_DEBOUNCE_MS = 350;
+
+let savedDiscovery: SavedDiscovery | null = null;
 
 export type DiscoveryViewProps = {
 	/**
@@ -169,14 +258,14 @@ export type DiscoveryViewProps = {
  * Discovery: the global search as a page of its own, with the filters it
  * accepts beside it.
  *
- * Searches on Apply rather than on a debounce, which is what the filters buy:
- * a person narrowing several of them would otherwise have every intermediate
- * combination run as a query, and a rule saved from the results would be
- * saved over whichever one happened to land last.
+ * Searches as the term is typed or a filter is changed, after a short pause so
+ * that every keystroke or tick of a filter is not a query of its own; the X in
+ * the field (or emptying it) goes back to the empty page at once. Enter runs
+ * the search without waiting.
  *
- * An `initialQuery` is the one search that runs without Apply, because it was
- * already applied elsewhere: arriving with results is the point of coming here
- * from the dialog. It is applied in the initial state rather than by an effect,
+ * An `initialQuery` is searched on arrival, because it was already searched
+ * elsewhere: arriving with results is the point of coming here from the
+ * dialog. It is applied in the initial state rather than by an effect,
  * so there is no first paint with the term in the field and nothing beneath it.
  */
 export const DiscoveryView = ({
@@ -184,20 +273,62 @@ export const DiscoveryView = ({
 	handoverId = '',
 	hiddenSearchTypes = [],
 }: DiscoveryViewProps) => {
-	const [query, setQuery] = useState(initialQuery);
-	const [filters, setFilters] = useState<DiscoveryFilters>(DEFAULT_DISCOVERY_FILTERS);
-	const [applied, setApplied] = useState<DiscoverySearch | null>(() =>
-		openingSearch(initialQuery),
+	// A search handed over (`?q=`) is a new one; without it the page comes back as it was left.
+	const [restored] = useState<SavedDiscovery | null>(() =>
+		initialQuery.trim() === '' ? savedDiscovery : null,
 	);
-	const [selectedTab, setSelectedTab] = useState<string>(GLOBAL_SEARCH_ALL_TAB);
+	// The field comes back with the term the restored results were run for, not with text typed
+	// after it that never searched.
+	const [query, setQuery] = useState(
+		restored != null ? (restored.applied?.term ?? restored.query) : initialQuery,
+	);
+	const [filters, setFilters] = useState<DiscoveryFilters>(
+		restored?.filters ?? DEFAULT_DISCOVERY_FILTERS,
+	);
+	const [applied, setApplied] = useState<DiscoverySearch | null>(() =>
+		restored != null ? restored.applied : openingSearch(initialQuery),
+	);
+	/**
+	 * The filters the last search ran with, which `applied` cannot say once the
+	 * term is emptied and it goes null. Typing searches with these rather than
+	 * with the panel's, so filters set but not yet applied stay out of it.
+	 */
+	const [committed, setCommitted] = useState<DiscoveryFilters>(
+		restored?.committed ?? DEFAULT_DISCOVERY_FILTERS,
+	);
+	const [selectedTab, setSelectedTab] = useState<string>(
+		restored?.selectedTab ?? GLOBAL_SEARCH_ALL_TAB,
+	);
+	// Whether the results have scrolled, which draws the line beneath the search and tabs as on the other pages.
+	const [resultsScrolled, setResultsScrolled] = useState(false);
+	const [sortBy, setSortBy] = useState<DiscoverySortKey>(restored?.sortBy ?? 'name');
+	const [sortDirection, setSortDirection] = useState<SortDirection>(
+		restored?.sortDirection ?? 'asc',
+	);
+	useEffect(() => {
+		savedDiscovery = {
+			query,
+			filters,
+			applied,
+			committed,
+			selectedTab,
+			sortBy,
+			sortDirection,
+		};
+	}, [query, filters, applied, committed, selectedTab, sortBy, sortDirection]);
 	const [items, setItems] = useState<GlobalSearchItem[]>([]);
 	const [counts, setCounts] = useState<Record<string, number>>({});
 	const [listError, setListError] = useState<string | null>(null);
 	/**
-	 * Bumped by every Apply and every retry, so that re-running the search a
+	 * Bumped by every search and every retry, so that re-running the search a
 	 * second time over an unchanged term and unchanged filters still counts as a
 	 * new search rather than as the one already answered.
 	 */
+	// The result whose Quick View is open, kept as the item itself and the search it came from: moving
+	// between the tabs reloads the list, and the panel stays up through that.
+	const [selected, setSelected] = useState<{ item: GlobalSearchItem; epoch: number } | null>(
+		null,
+	);
 	const [epoch, setEpoch] = useState(0);
 	const [answeredKey, setAnsweredKey] = useState('');
 	const [countedKey, setCountedKey] = useState('');
@@ -264,11 +395,13 @@ export const DiscoveryView = ({
 		return () => abort.abort();
 	}, [applied, appliedMatchesNothing, countsKey]);
 
-	const trimmedQuery = query.trim();
-	// The term is the only thing Apply waits on. A filter that excludes
-	// everything is a search like any other and runs like one — it just has a
-	// knowable answer, which `appliedMatchesNothing` gives without asking.
-	const canSearch = trimmedQuery.length >= GLOBAL_SEARCH_MIN_QUERY_LENGTH;
+	const searchTimer = useRef<number | null>(null);
+	const cancelPendingSearch = () => {
+		if (searchTimer.current === null) return;
+		window.clearTimeout(searchTimer.current);
+		searchTimer.current = null;
+	};
+	useEffect(() => cancelPendingSearch, []);
 
 	const clearResults = () => {
 		setItems([]);
@@ -278,21 +411,60 @@ export const DiscoveryView = ({
 		setCountedKey('');
 		setCountsFailed(false);
 		setSelectedTab(GLOBAL_SEARCH_ALL_TAB);
+		// A cleared search has no results left for an open Quick View to belong to.
+		setSelected(null);
 	};
 
-	const runSearch = () => {
-		if (!canSearch) return;
+	// The term is the only thing a search waits on. A filter that excludes
+	// everything is a search like any other and runs like one — it just has a
+	// knowable answer, which `appliedMatchesNothing` gives without asking.
+	const runSearch = (term: string, nextFilters: DiscoveryFilters) => {
+		cancelPendingSearch();
+		setCommitted(nextFilters);
+		const trimmed = term.trim();
 		clearResults();
+		// No text is a search of its own when a filter narrows it: the filters
+		// alone say what to bring back. One character is neither.
+		const browsing = trimmed === '' && discoveryFiltersNarrow(nextFilters);
+		if (!browsing && trimmed.length < GLOBAL_SEARCH_MIN_QUERY_LENGTH) {
+			setApplied(null);
+			return;
+		}
 		setEpoch((value) => value + 1);
-		setApplied({ term: trimmedQuery, filters });
+		setApplied({ term: trimmed, filters: nextFilters });
 	};
 
-	const resetAll = () => {
-		setQuery('');
-		setFilters(DEFAULT_DISCOVERY_FILTERS);
-		clearResults();
-		setApplied(null);
+	// Typing and filtering search after a pause; an emptied field is the empty
+	// page straight away, which is what the X is for.
+	const scheduleSearch = (term: string, nextFilters: DiscoveryFilters) => {
+		cancelPendingSearch();
+		if (term === '') {
+			runSearch('', nextFilters);
+			return;
+		}
+		searchTimer.current = window.setTimeout(
+			() => runSearch(term, nextFilters),
+			SEARCH_DEBOUNCE_MS,
+		);
 	};
+
+	const handleQueryChange = (value: string) => {
+		setQuery(value);
+		scheduleSearch(value, committed);
+	};
+
+	// Editing the filters only changes the panel; Apply is what searches.
+	const handleFiltersChange = (next: DiscoveryFilters) => setFilters(next);
+
+	const handleFiltersApply = () => runSearch(query, filters);
+
+	const handleFiltersReset = () => {
+		setFilters(DEFAULT_DISCOVERY_FILTERS);
+		runSearch(query, DEFAULT_DISCOVERY_FILTERS);
+	};
+
+	// Whether the panel holds filters the results on screen were not run with.
+	const filtersDirty = JSON.stringify(filters) !== JSON.stringify(committed);
 
 	/**
 	 * Take over a `?q=` that arrived while this page was already on screen.
@@ -326,10 +498,15 @@ export const DiscoveryView = ({
 		const timer = window.setTimeout(() => setRuleCreated(false), 8000);
 		return () => window.clearTimeout(timer);
 	}, [ruleCreated]);
+	// A search still waiting on its pause belongs to the term a hand-over replaces; left to fire it
+	// would overwrite the new search with the old term. (A ref cannot be touched while rendering; a layout effect
+	// runs during the commit, before any timer can fire, which a passive effect does not guarantee.)
+	useLayoutEffect(() => cancelPendingSearch(), [handedOver]);
 	if (handover !== handedOver) {
 		setHandedOver(handover);
 		setQuery(initialQuery);
 		setFilters(DEFAULT_DISCOVERY_FILTERS);
+		setCommitted(DEFAULT_DISCOVERY_FILTERS);
 		clearResults();
 		setEpoch((value) => value + 1);
 		setApplied(openingSearch(initialQuery));
@@ -344,6 +521,7 @@ export const DiscoveryView = ({
 	 */
 	const handleCreateRule = async (draft: RuleTagDraft): Promise<string | null> => {
 		if (applied === null) return 'Run a search before saving a rule.';
+		if (applied.term === '') return 'Enter a search term to save a rule.';
 		if (applied.filters.tags?.includes(UNTAGGED_TAG_FILTER) === true) {
 			return 'A search for untagged objects cannot be saved as a rule.';
 		}
@@ -366,11 +544,15 @@ export const DiscoveryView = ({
 	 * A rule replays its search on every pass, so one that tags what carries no
 	 * tag stops matching the moment it has run: the next pass finds nothing,
 	 * takes its own labels back, and the objects it tagged are untagged again.
-	 * The backend refuses it with a 400; this hides the button rather than
+	 * The backend refuses it with a 400; this disables the button rather than
 	 * letting somebody fill a rule in and be told at the end.
 	 */
 	const untaggedSearch = applied?.filters.tags?.includes(UNTAGGED_TAG_FILTER) ?? false;
 
+	const sortedItems = useMemo(
+		() => sortItems(items, sortBy, sortDirection),
+		[items, sortBy, sortDirection],
+	);
 	const hasCounts = totalGlobalSearchCount(counts) > 0;
 	const tabTotal =
 		selectedTab === GLOBAL_SEARCH_ALL_TAB
@@ -380,145 +562,191 @@ export const DiscoveryView = ({
 	// see `RuleTagPopover`, which shows the two apart when they differ.
 	const matchedCount = tabTotal > 0 ? tabTotal : items.length;
 	const taggableCount = items.filter(isTaggableSearchHit).length;
-	// Not while loading: after a tab change `items` is still the previous tab's
-	// until the answer lands, while `tabTotal` already reads the new one, and
-	// the two together would describe a list that is not on screen.
-	const showLimitBanner =
-		!loading &&
-		items.length > 0 &&
-		(items.length >= GLOBAL_SEARCH_LIST_LIMIT || tabTotal > GLOBAL_SEARCH_LIST_LIMIT);
+	// A new search closes the panel (the result belongs to the old one); another tab of the same
+	// search does not, so the item is the list's current copy when it has one and the held one when
+	// the list is still loading or the tab does not show it.
+	const selectedKey = selected === null ? null : globalSearchItemKey(selected.item);
+	const quickViewItem =
+		selected === null || selected.epoch !== epoch
+			? null
+			: (sortedItems.find((item) => globalSearchItemKey(item) === selectedKey) ??
+				selected.item);
 
 	return (
-		<div className="flex h-full w-full flex-col bg-surface-default dark:bg-surface-system">
-			<header className="flex shrink-0 items-center gap-3 border-b border-divider px-6 py-4">
-				<Icon name={IconName.Discovery} className="h-6 w-6 text-body" />
-				<h1 className="text-xl font-semibold text-heading">Discovery</h1>
-			</header>
-			<div className="flex min-h-0 flex-1">
-				<BackPanelLayout
-					panelAriaLabel="Discovery filters"
-					expandAriaLabel="Expand filters"
-					collapseAriaLabel="Collapse filters"
-					panel={
-						<DiscoveryFiltersPanel
-							filters={filters}
-							onChange={setFilters}
-							onReset={() => setFilters(DEFAULT_DISCOVERY_FILTERS)}
-							hiddenTypes={hiddenSearchTypes}
-						/>
-					}
-				>
-					<main className="flex min-h-0 flex-1 flex-col">
-						{/* A form so that Enter in the field applies the search, which is
-						    the only reason it is one — every control inside it that is not
-						    Apply is a `type="button"`. */}
-						<form
-							onSubmit={(event) => {
-								event.preventDefault();
-								runSearch();
-							}}
-							className="flex shrink-0 items-center gap-2 border-b border-divider px-6 py-3"
-						>
-							<InputsSearch
-								value={query}
-								onChange={setQuery}
-								placeholder="Search…"
-								aria-label="Search Auto Ontology"
-								autoFocus
-								className="min-w-0 flex-1"
-							/>
-							<Button type="submit" disabled={!canSearch}>
-								Apply
-							</Button>
-							{applied !== null && (
-								<Button
-									theme={ButtonTheme.Outline}
-									type="button"
-									onClick={resetAll}
-								>
-									Reset
-								</Button>
-							)}
-							{/* A rule tags whatever the current search matched, so it can
+		<div className="flex h-full w-full flex-col bg-surface-system">
+			<div className="flex min-h-0 min-w-0 flex-1">
+				<main className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-system">
+					<div className="flex shrink-0 items-center justify-between gap-3 px-10 pt-10 pb-5">
+						<PageTitle icon={IconName.Discovery}>Discovery</PageTitle>
+						{/* A rule tags whatever the current search matched, so it can
 							    only be offered once the search has matched something — and
 							    once the list in hand is the answer to the tab selected: during
 							    a tab change `items` is still the previous tab's, so the counts
 							    shown would belong to one list and the rule to another. */}
-							{!loading &&
-								items.length > 0 &&
-								(untaggedSearch ? (
-									<p className="shrink-0 text-xs text-secondary">
-										A search for untagged objects cannot be saved as a rule
-									</p>
-								) : taggableCount === 0 ? (
-									<p className="shrink-0 text-xs text-secondary">
-										These results cannot carry tags, so a rule cannot be saved
-										from them
-									</p>
-								) : (
-									<RuleTagPopover
-										itemsCount={taggableCount}
-										matchedCount={matchedCount}
-										onSubmit={handleCreateRule}
-									/>
-								))}
-						</form>
-						{applied !== null &&
-							(hasCounts || loading || countsLoading || countsFailed) && (
-								<div className="shrink-0 border-b border-divider px-4 pt-2">
-									{hasCounts ? (
-										<GlobalSearchTabs
-											counts={counts}
-											selected={selectedTab}
-											onSelect={setSelectedTab}
-										/>
-									) : countsFailed && !countsLoading ? (
-										<div className="flex items-center gap-2 px-2 pb-2 text-sm text-secondary">
-											<span>Result counts are unavailable.</span>
-											<Button
-												theme={ButtonTheme.Minimal}
-												size={Size.SMALL}
-												type="button"
-												onClick={() => {
-													setCountsFailed(false);
-													setCountsAttempt((value) => value + 1);
-												}}
-											>
-												Try Again
-											</Button>
-										</div>
-									) : (
-										<GlobalSearchTabsSkeleton />
-									)}
-								</div>
-							)}
-						{showLimitBanner && (
-							<p className="shrink-0 px-6 py-2 text-sm text-secondary">
-								Viewing the top {GLOBAL_SEARCH_LIST_LIMIT} results. Try filtering
-								for more accurate results.
-							</p>
+						{!loading && items.length > 0 && (
+							<RuleTagPopover
+								itemsCount={taggableCount}
+								matchedCount={matchedCount}
+								listedCount={items.length}
+								onSubmit={handleCreateRule}
+								disabledReason={
+									untaggedSearch
+										? 'A search for untagged objects cannot be saved as a rule'
+										: applied?.term === ''
+											? 'Enter a search term to save a rule'
+											: taggableCount === 0
+												? 'These results cannot carry tags, so a rule cannot be saved from them'
+												: undefined
+								}
+							/>
 						)}
-						<div className="min-h-0 flex-1 overflow-y-auto px-3" aria-busy={loading}>
-							<DiscoveryResults
-								loading={loading}
-								searched={applied !== null}
-								items={items}
-								query={applied?.term ?? ''}
-								// Read from the applied search rather than
-								// from the panel, like the query beside it:
-								// changing the toggle without applying it
-								// must not restyle the results already on
-								// screen, which came from the old one.
-								descriptionSearched={applied?.filters.description ?? false}
-								error={listError}
-								onRetry={() => {
-									clearResults();
-									setEpoch((value) => value + 1);
+					</div>
+					{/* A form so that Enter in the field searches without waiting for the
+						    pause, which is the only reason it is one — every control inside
+						    it is a `type="button"`. */}
+					<form
+						onSubmit={(event) => {
+							event.preventDefault();
+							runSearch(query, filters);
+						}}
+						className="flex shrink-0 items-center gap-2 px-10 pb-5"
+					>
+						<InputsSearch
+							value={query}
+							onChange={handleQueryChange}
+							placeholder="Search…"
+							aria-label="Search Auto Ontology"
+							autoFocus
+							className="min-w-0 flex-1"
+						/>
+
+						{/* Only once there is a list to order: during a tab change `items`
+							    is still the previous tab's, so it waits for the answer. */}
+						{!loading && items.length > 0 && (
+							<SortMenu
+								bordered
+								options={SORT_OPTIONS}
+								sortBy={sortBy}
+								direction={sortDirection}
+								onChange={(nextSortBy, nextDirection) => {
+									setSortBy(nextSortBy);
+									setSortDirection(nextDirection);
 								}}
 							/>
-						</div>
-					</main>
-				</BackPanelLayout>
+						)}
+						{/* The filters open as a pop-up at the far right of the search row, wherever the buttons before it appear, as
+							    Exploration's settings do from its corner. */}
+						<Popover
+							align={PopoverAlign.Right}
+							ignorePress={(target) =>
+								target instanceof Element &&
+								target.closest('[data-popover-panel]') !== null
+							}
+							panelClassName="w-[376px] overflow-hidden !border-0 !shadow-menu"
+							trigger={({ open, toggle }) => (
+								<button
+									type="button"
+									onClick={toggle}
+									aria-haspopup="dialog"
+									aria-expanded={open}
+									aria-label="Advanced Filters"
+									className="flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-divider bg-surface-default pr-[15px] pl-[7px] text-sm text-body transition-colors hover:border-action-selected hover:bg-action-light-hover hover:text-action-text"
+								>
+									<Icon
+										name={
+											changedDiscoveryFilterCount(filters) > 0
+												? IconName.FilterFilled
+												: IconName.Filter
+										}
+										className="h-6 w-6 shrink-0"
+										aria-hidden
+									/>
+									Advanced Filters
+								</button>
+							)}
+						>
+							{({ close }) => (
+								<div className="h-[min(860px,calc(var(--popover-room)-40px))]">
+									<DiscoveryFiltersPanel
+										filters={filters}
+										onChange={handleFiltersChange}
+										onReset={handleFiltersReset}
+										onApply={() => {
+											handleFiltersApply();
+											close();
+										}}
+										dirty={filtersDirty}
+										hiddenTypes={hiddenSearchTypes}
+									/>
+								</div>
+							)}
+						</Popover>
+					</form>
+					{applied !== null &&
+						(hasCounts || loading || countsLoading || countsFailed) && (
+							<div className="shrink-0 pr-10 pb-5 pl-8">
+								{hasCounts ? (
+									<GlobalSearchTabs
+										counts={counts}
+										selected={selectedTab}
+										onSelect={setSelectedTab}
+									/>
+								) : countsFailed && !countsLoading ? (
+									<div className="flex items-center gap-2 px-2 pb-2 text-sm text-secondary">
+										<span>Result counts are unavailable.</span>
+										<Button
+											theme={ButtonTheme.Minimal}
+											size={Size.SMALL}
+											type="button"
+											onClick={() => {
+												setCountsFailed(false);
+												setCountsAttempt((value) => value + 1);
+											}}
+										>
+											Try Again
+										</Button>
+									</div>
+								) : (
+									<GlobalSearchTabsSkeleton />
+								)}
+							</div>
+						)}
+					<div
+						className={`min-h-0 flex-1 scroll-pt-1 overflow-y-auto border-t px-5 ${resultsScrolled ? 'border-divider' : 'border-transparent'}`}
+						onScroll={(event) => setResultsScrolled(event.currentTarget.scrollTop > 0)}
+						aria-busy={loading}
+					>
+						<DiscoveryResults
+							loading={loading}
+							searched={applied !== null}
+							items={sortedItems}
+							query={applied?.term ?? ''}
+							// Read from the applied search rather than
+							// from the panel, like the query beside it:
+							// changing the toggle without applying it
+							// must not restyle the results already on
+							// screen, which came from the old one.
+							descriptionSearched={applied?.filters.description ?? false}
+							error={listError}
+							onRetry={() => {
+								clearResults();
+								setEpoch((value) => value + 1);
+							}}
+							onSelect={(item) => setSelected({ item, epoch })}
+							selectedKey={quickViewItem === null ? null : selectedKey}
+						/>
+					</div>
+				</main>
+				{quickViewItem !== null && (
+					<div className="relative z-10 h-full w-[400px] shrink-0 border-l border-divider shadow-menu">
+						<QuickView
+							key={globalSearchItemKey(quickViewItem)}
+							item={quickViewItem}
+							onClose={() => setSelected(null)}
+							onNavigate={() => {}}
+						/>
+					</div>
+				)}
 			</div>
 			<Toast
 				open={ruleCreated}

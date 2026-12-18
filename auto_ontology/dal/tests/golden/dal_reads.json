@@ -2841,15 +2841,25 @@
     "custom_analyses.get_custom_analysis_by_id": "<analysis:Top rented films>",
     "custom_analyses.list_custom_analyses[admin]": [
       {
+        "created": "<redacted>",
+        "created_by": null,
         "description": "Films ordered by rental count.",
         "id": "<analysis:Top rented films>",
+        "modified": null,
+        "modified_by": null,
         "name": "Top rented films",
+        "owner_id": null,
         "sql": "SELECT f.title, count(r.rental_id) AS rentals FROM rental r JOIN inventory i ON i.inventory_id = r.inventory_id JOIN film f ON f.film_id = i.film_id GROUP BY f.title ORDER BY rentals DESC"
       },
       {
+        "created": "<redacted>",
+        "created_by": null,
         "description": "Payment totals per staff member.",
         "id": "<analysis:Revenue by staff>",
+        "modified": null,
+        "modified_by": null,
         "name": "Revenue by staff",
+        "owner_id": null,
         "sql": "SELECT staff_id, sum(amount) AS revenue FROM payment GROUP BY staff_id"
       }
     ],
@@ -3351,6 +3361,7 @@
       "label": "Table",
       "name": "film",
       "owner_id": null,
+      "partition_columns": null,
       "pk": [
         "film_id"
       ],
@@ -3368,6 +3379,7 @@
       "label": "Table",
       "name": "film",
       "owner_id": null,
+      "partition_columns": null,
       "pk": [
         "film_id"
       ],
@@ -3387,7 +3399,8 @@
           "id": "<schema:pagila.analytics>",
           "owner_id": null,
           "schema_name": "analytics",
-          "tables_count": 3
+          "tables_count": 3,
+          "tags": []
         },
         {
           "created": "<redacted>",
@@ -3395,7 +3408,8 @@
           "id": "<schema:pagila.public>",
           "owner_id": null,
           "schema_name": "public",
-          "tables_count": 23
+          "tables_count": 23,
+          "tags": []
         }
       ],
       "schemas_count": 2
@@ -4212,6 +4226,7 @@
         "id": "<table:pagila.public.rental>",
         "label": "Table",
         "name": "rental",
+        "partition_columns": null,
         "pk": [
           "rental_id"
         ],
@@ -4422,6 +4437,7 @@
         "id": "<table:pagila.public.film>",
         "label": "Table",
         "name": "film",
+        "partition_columns": null,
         "pk": [
           "film_id"
         ],
@@ -5298,6 +5314,7 @@
       }
     ],
     "exploration.fetch_data_exploration_graph[admin]": {
+      "has_more_nodes": false,
       "links": [
         {
           "foreign_keys": [],
@@ -6472,10 +6489,12 @@
       ]
     },
     "exploration.fetch_data_exploration_graph[none]": {
+      "has_more_nodes": false,
       "links": [],
       "nodes": []
     },
     "exploration.fetch_data_exploration_graph[scoped]": {
+      "has_more_nodes": false,
       "links": [
         {
           "foreign_keys": [
@@ -6628,6 +6647,7 @@
       "total": 0
     },
     "exploration.fetch_semantic_exploration_graph[admin]": {
+      "has_more_nodes": false,
       "links": [
         {
           "relationship_types": [
@@ -6730,10 +6750,12 @@
       ]
     },
     "exploration.fetch_semantic_exploration_graph[none]": {
+      "has_more_nodes": false,
       "links": [],
       "nodes": []
     },
     "exploration.fetch_semantic_exploration_graph[scoped]": {
+      "has_more_nodes": false,
       "links": [],
       "nodes": [
         {
@@ -6913,9 +6935,14 @@
     "pql_analyses.get_pql_analysis_by_id": "<pql:Customer churn>",
     "pql_analyses.list_pql_analyses": [
       {
+        "created": "<redacted>",
+        "created_by": null,
         "description": "Predict which customers stop renting.",
         "id": "<pql:Customer churn>",
+        "modified": null,
+        "modified_by": null,
         "name": "Customer churn",
+        "owner_id": null,
         "pql": "PREDICT COUNT(rental.*, 30, days) = 0 FOR EACH customer.customer_id"
       }
     ],

@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.oracle import validate_oracle_schemas
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
     CONNECTOR_REGISTRY,
@@ -216,6 +217,7 @@ def test_connection(
     # at the form. Left to ingestion it would be logged and skipped, and the
     # tables they meant to exclude would be ingested anyway.
     from_connection(connection)
+    _validate_required_fields(connection)
 
     connection_string = build_connection_string(connection)
     connector = create_connector(connection_string)
@@ -253,10 +255,12 @@ def _connection_name(connection: dict[str, Any]) -> str:
 
 
 def _validate_required_fields(connection: dict[str, Any]) -> None:
-    """Reject invalid Fabric or Pinot settings before they can break the registry load."""
+    """Reject invalid connection settings before testing or persisting."""
     connection_type = str(connection.get("type") or "").strip().lower()
     if connection_type == "fabric":
         build_connection_string(connection)
+    elif connection_type == "oracle":
+        validate_oracle_schemas(schema_filter(connection))
     elif connection_type == "pinot":
         # The factory accepts some settings the connector refuses, such as a
         # token with an http:// controller, so parse them the way a load

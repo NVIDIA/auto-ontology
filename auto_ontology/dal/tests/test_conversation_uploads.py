@@ -32,8 +32,8 @@ import os
 import threading
 import uuid
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -90,6 +90,8 @@ def _started(
         size_bytes=values.get("size_bytes", 10),
         uploaded_by=values.get("uploaded_by", "admin-1"),
         replace=replace,
+        origin=values.get("origin", "upload"),
+        source_version=values.get("source_version"),
     )
 
 
@@ -129,6 +131,7 @@ def _add_turn(scope: str, conversation_id: str, index: int = 0) -> None:
         s.conversation.insert().values(
             database_id=_database_id(scope),
             conversation_id=conversation_id,
+            source="chat",
             turn_index=index,
             question="q",
             answer="a",
@@ -157,6 +160,18 @@ def _add_graph(scope: str, conversation_id: str) -> None:
     store().query_write(
         s.conversation_edge.insert().values(
             source_id=ids[0], target_id=ids[1], type="knowledge", role="uses"
+        )
+    )
+
+
+def _add_note(scope: str, conversation_id: str) -> None:
+    store().query_write(
+        s.conversation_digest.insert().values(
+            database_id=_database_id(scope),
+            conversation_id=conversation_id,
+            first_turn=0,
+            last_turn=0,
+            note="[0] User said something.",
         )
     )
 
@@ -214,19 +229,72 @@ def test_a_replace_takes_over_the_row_and_describes_the_new_file(
     first = _start(scope, file_name="old.json", size_bytes=10)
     dal.fail_upload(first, error="embedding failed")
 
-    started = _started(
-        scope, file_name="new.json", size_bytes=99, uploaded_by="admin-2", replace=True
-    )
+    started = _started(scope, file_name="new.json", size_bytes=99, replace=True)
     second = started.upload
 
     assert started.replacing
     assert second["id"] == first["id"]
     assert second["file_name"] == "new.json"
     assert second["size_bytes"] == 99
-    assert second["uploaded_by"] == "admin-2"
+    assert second["uploaded_by"] == "admin-1"
     assert second["status"] == "ingesting"
     assert second["error"] is None
     assert second["uploaded_at"] > first["uploaded_at"]
+
+
+def test_another_users_transcript_is_refused_even_with_replace(scope: str) -> None:
+    """Taking the row over would hand the new uploader the owner's memory."""
+    first = _ingested(scope)
+
+    with pytest.raises(dal.UploadConflictError) as caught:
+        _started(scope, file_name="new.json", uploaded_by="admin-2", replace=True)
+
+    assert caught.value.owned_by_another
+    assert dal.get_upload(first["id"]) == first
+
+
+def test_a_transcript_with_no_owner_is_claimed_by_a_replace(scope: str) -> None:
+    first = dal.finish_ingest(_start(scope, uploaded_by=None), turns=1)
+    assert first is not None
+
+    started = _started(scope, uploaded_by="admin-2", replace=True)
+
+    assert started.upload["id"] == first["id"]
+    assert started.upload["uploaded_by"] == "admin-2"
+
+
+def test_transcript_owners_names_who_holds_each_id(scope: str) -> None:
+    _start(scope, "mine")
+    _start(scope, "nobodys", uploaded_by=None)
+
+    assert dal.transcript_owners(scope, ["mine", "nobodys", "free"]) == {
+        "mine": "admin-1",
+        "nobodys": None,
+    }
+    assert dal.transcript_owners(f"{scope}-other", ["mine"]) == {}
+    assert dal.transcript_owners(scope, []) == {}
+
+
+def test_uploader_files_names_the_uploaders_files_and_where_they_are(
+    scope: str,
+) -> None:
+    _start(scope, "mine", file_name="Mine.json")
+    _start(scope, "theirs", uploaded_by="admin-2")
+    _start(scope, "app:chat", origin="app")
+    _start(f"{scope}-b", "mine", file_name="Mine.json")
+    mine = [
+        {"database_name": scope, "conversation_id": "mine", "file_name": "Mine.json"},
+        {
+            "database_name": f"{scope}-b",
+            "conversation_id": "mine",
+            "file_name": "Mine.json",
+        },
+    ]
+
+    assert dal.uploader_files("admin-1", ["mine", "theirs"]) == mine
+    assert dal.uploader_files("admin-1", ["mine"], database_name=scope) == mine[:1]
+    assert dal.uploader_files("admin-1", ["theirs", "app:chat"]) == []
+    assert dal.uploader_files("admin-1", []) == []
 
 
 def test_a_new_transcript_is_not_a_replacement(scope: str) -> None:
@@ -591,6 +659,8 @@ def test_dropping_a_graph_leaves_other_transcripts_and_the_turns(scope: str) -> 
     _add_turn(scope, "c1")
     _add_graph(scope, "c1")
     _add_graph(scope, "c2")
+    _add_note(scope, "c1")
+    _add_note(scope, "c2")
 
     assert dal.delete_conversation_graph(scope, "c1") == 2
 
@@ -598,6 +668,78 @@ def test_dropping_a_graph_leaves_other_transcripts_and_the_turns(scope: str) -> 
     assert _count(s.conversation_node, scope, "c2") == 2
     assert _edges(scope) == 1
     assert _count(s.conversation, scope, "c1") == 1
+    assert _count(s.conversation_digest, scope, "c1") == 0
+    assert _count(s.conversation_digest, scope, "c2") == 1
+
+
+# -- notes --------------------------------------------------------------------
+
+
+def _note(conversation_id: str, first: int = 0, level: int = 0) -> Any:
+    from auto_ontology.conversations.semantic.digest import Digest
+
+    return Digest(conversation_id, 0, first, first, None, "[0] new", level=level)
+
+
+def test_writing_one_conversations_notes_leaves_the_others(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "c1")
+    _add_note(scope, "c2")
+
+    digest._store(_database_id(scope), scope, [_note("c1", 5), _note("c1", 9, 1)])
+
+    assert _count(s.conversation_digest, scope, "c1") == 2
+    assert _count(s.conversation_digest, scope, "c2") == 1
+
+
+def test_levels_from_one_up_keep_the_notes_on_turns(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "c1")
+    database_id = _database_id(scope)
+    digest._store(database_id, scope, [_note("c1", 0, 1)], from_level=1)
+    digest._store(database_id, scope, [], from_level=1, everything=True)
+
+    assert _count(s.conversation_digest, scope, "c1") == 1
+
+
+def test_a_full_rebuild_clears_conversations_it_has_no_notes_for(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "gone")
+
+    digest._store(_database_id(scope), scope, [_note("c1")], everything=True)
+
+    assert _count(s.conversation_digest, scope, "gone") == 0
+    assert _count(s.conversation_digest, scope, "c1") == 1
+
+
+def test_a_superseded_build_writes_no_notes(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    _add_note(scope, "c1")
+
+    wrote = digest._store(
+        _database_id(scope), scope, [_note("c1", 5)], still_ours=lambda: False
+    )
+
+    assert wrote is False
+    assert _count(s.conversation_digest, scope, "c1") == 1
+
+
+def test_notes_are_not_written_to_a_database_renamed_meanwhile(scope: str) -> None:
+    from auto_ontology.conversations.semantic import digest
+
+    _start(scope, "c1")
+    database_id = _database_id(scope)
+
+    with pytest.raises(ValueError, match="renamed or replaced"):
+        digest._store(database_id, f"{scope}_other", [_note("c1")])
 
 
 # -- delete -------------------------------------------------------------------
@@ -623,15 +765,19 @@ def test_a_scope_with_another_transcript_is_kept(scope: str) -> None:
     upload = _ingested(scope, "c1")
     _add_turn(scope, "c1")
     _add_graph(scope, "c1")
+    _add_note(scope, "c1")
     _add_turn(scope, "c2")
+    _add_note(scope, "c2")
 
     deleted = _delete(upload["id"])
 
     assert deleted is not None and not deleted.scope_removed
     assert _count(s.conversation, scope, "c1") == 0
     assert _count(s.conversation_node, scope, "c1") == 0
+    assert _count(s.conversation_digest, scope, "c1") == 0
     assert _edges(scope) == 0
     assert _count(s.conversation, scope, "c2") == 1
+    assert _count(s.conversation_digest, scope, "c2") == 1
 
 
 def test_a_database_with_a_schema_is_kept(scope: str) -> None:
@@ -746,6 +892,120 @@ def test_a_hold_taken_over_after_its_lease_deletes_nothing(scope: str) -> None:
     assert _count(s.conversation, scope, "c1") == 1
 
 
+def test_a_replacement_waits_while_a_delete_clears_the_transcript(scope: str) -> None:
+    """Even past its lease, the hold is not taken over while the vectors are
+    being cleared: those would otherwise be the replacement's."""
+    upload = _ingested(scope)
+    held = _backdate(
+        dal.hold_for_delete(upload["id"]), dal.DELETE_LEASE + timedelta(minutes=1)
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        with dal.holding_delete(held) as still_held:
+            assert still_held
+            replacing = other.submit(
+                _started, scope, file_name="new.json", replace=True
+            )
+            assert not wait([replacing], timeout=1).done
+            assert dal.delete_upload(held) is not None
+        assert replacing.result(timeout=10).upload["file_name"] == "new.json"
+
+
+def test_a_request_meeting_a_long_delete_is_told_it_is_busy(
+    scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not held for as long as the vectors take: a busy transcript is a 409."""
+    monkeypatch.setattr(dal, "_LOCK_WAIT_MS", 200)
+    upload = _ingested(scope)
+    held = _backdate(
+        dal.hold_for_delete(upload["id"]), dal.DELETE_LEASE + timedelta(minutes=1)
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        with dal.holding_delete(held) as still_held:
+            assert still_held
+            replacing = other.submit(
+                _started, scope, file_name="new.json", replace=True
+            )
+            with pytest.raises(dal.UploadConflictError) as caught:
+                replacing.result(timeout=10)
+            assert caught.value.in_progress
+            deleting = other.submit(dal.hold_for_delete, upload["id"])
+            with pytest.raises(dal.UploadConflictError) as caught:
+                deleting.result(timeout=10)
+            assert caught.value.in_progress
+            assert caught.value.conversation_id == "c1"
+
+    assert dal.get_upload(upload["id"])["uploaded_at"] == held["uploaded_at"]
+
+
+def test_a_reserve_meeting_a_delete_not_yet_committed_is_told_it_is_busy(
+    scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its inserts would wait on the rows being deleted, not only its lock."""
+    monkeypatch.setattr(dal, "_LOCK_WAIT_MS", 200)
+    upload = _ingested(scope)
+    held = dal.hold_for_delete(upload["id"])
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        with dal.holding_delete(held) as still_held:
+            assert still_held
+            assert dal.delete_upload(held).scope_removed
+            replacing = other.submit(
+                _started, scope, file_name="new.json", replace=True
+            )
+            with pytest.raises(dal.UploadConflictError) as caught:
+                replacing.result(timeout=10)
+            assert caught.value.in_progress
+
+    assert _database_id(scope) is None
+
+
+def test_a_delete_whose_hold_was_taken_over_holds_nothing(scope: str) -> None:
+    upload = _ingested(scope)
+    held = _backdate(
+        dal.hold_for_delete(upload["id"]), dal.DELETE_LEASE + timedelta(minutes=1)
+    )
+    replacement = _started(scope, file_name="new.json", replace=True).upload
+
+    with dal.holding_delete(held) as still_held:
+        assert not still_held
+    assert dal.get_upload(replacement["id"]) == replacement
+
+
+_READ = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    "version", [_READ, _READ + timedelta(seconds=1), None], ids=str
+)
+def test_a_copy_as_new_as_the_one_held_is_written(
+    scope: str, version: datetime | None
+) -> None:
+    dal.finish_ingest(_start(scope, origin="app", source_version=_READ), turns=1)
+
+    again = _started(scope, origin="app", replace=True, source_version=version)
+
+    assert again.upload["source_version"] == version
+
+
+def test_an_older_copy_than_the_one_held_is_refused(scope: str) -> None:
+    """A pass that read the chat before the last one wrote it must not undo it."""
+    held = dal.finish_ingest(_start(scope, origin="app", source_version=_READ), turns=1)
+
+    with pytest.raises(dal.UploadConflictError) as caught:
+        _started(
+            scope,
+            origin="app",
+            replace=True,
+            source_version=_READ - timedelta(seconds=1),
+        )
+
+    assert caught.value.superseded
+    assert not caught.value.in_progress
+    assert dal.get_upload(held["id"]) == held
+
+
 def test_a_failed_delete_leaves_a_row_that_can_be_deleted_again(scope: str) -> None:
     upload = _ingested(scope)
     held = dal.hold_for_delete(upload["id"])
@@ -782,3 +1042,24 @@ def test_a_row_deleted_between_the_conflict_and_the_lock_is_reserved_again(
 
     assert len(calls) == 2
     assert started.upload["file_name"] == "new.json"
+
+
+def test_an_upload_records_where_it_came_from(scope: str) -> None:
+    file = _start(scope, "c1")
+    chat = dal.start_upload(
+        database_name=scope,
+        conversation_id="app:c2",
+        file_name="Orders",
+        size_bytes=10,
+        uploaded_by=None,
+        replace=False,
+        origin="app",
+    ).upload
+
+    assert (file["origin"], chat["origin"]) == ("upload", "app")
+    assert {
+        row["origin"] for row in dal.list_uploads() if row["database_name"] == scope
+    } == {
+        "upload",
+        "app",
+    }

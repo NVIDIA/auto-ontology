@@ -20,6 +20,8 @@ const openPopovers: symbol[] = [];
 const GAP = 4;
 // The least space a panel keeps from the window's left and right edges.
 const EDGE_MARGIN = 8;
+// The least height worth scrolling a panel in when it is squeezed beside its anchor.
+const MIN_SCROLL_HEIGHT = 120;
 
 type PanelPosition = {
 	top?: number;
@@ -27,6 +29,8 @@ type PanelPosition = {
 	left?: number;
 	right?: number;
 	width?: number;
+	maxHeight?: number;
+	overflowY?: 'auto';
 };
 
 type PopoverProps = {
@@ -58,7 +62,13 @@ type PopoverProps = {
 	 * Where the panel opens relative to its trigger. Defaults to below it; `auto`
 	 * opens below unless the panel does not fit there and there is more room above.
 	 */
-	placement?: 'below' | 'above' | 'auto';
+	placement?: 'below' | 'above' | 'auto' | 'side';
+	/**
+	 * For `side`: the element the panel opens beside, found from the trigger. The panel
+	 * sits at its right edge when it is in the left half of the window, and at its left
+	 * edge otherwise, so it never covers it. Defaults to the trigger itself.
+	 */
+	sideAnchor?: (trigger: HTMLElement) => HTMLElement | null;
 	/**
 	 * Whether a press on *target* is on something that manages the panel itself —
 	 * a second surface that opens it on click — and so should not count as a press
@@ -96,6 +106,7 @@ export const Popover = ({
 	restoreFocus = menu,
 	disabled = false,
 	placement = 'below',
+	sideAnchor,
 	ignorePress,
 	onOpenChange,
 }: PopoverProps) => {
@@ -184,6 +195,8 @@ export const Popover = ({
 		// panel's own scroll, which has to be left alone.
 		const handleScroll = (e: Event) => {
 			if (panelRef.current?.contains(e.target as Node)) return;
+			// A panel opened from this one (a dropdown inside a pop-up) scrolls on its own.
+			if ((e.target as Element).closest?.('[data-popover-panel]')) return;
 			close();
 		};
 		document.addEventListener('mousedown', handleMouseDown);
@@ -225,21 +238,63 @@ export const Popover = ({
 		items[next].focus({ preventScroll: true });
 	};
 
-	// For `auto`: once the panel is on screen and its height is known, hang it above
-	// the trigger when it would run off the bottom and the top has more room.
+	// The trigger's box, read when the panel opens.
 	const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
+	// The page can move the trigger while the panel is open (a banner appearing above it): the
+	// panel follows by the same distance instead of being left covering what moved.
+	useEffect(() => {
+		if (!open || placement === 'side' || openedBy == null) return;
+		let frame = 0;
+		let lastTop = openedBy.getBoundingClientRect().top;
+		const follow = () => {
+			const rect = openedBy.getBoundingClientRect();
+			const delta = rect.top - lastTop;
+			if (Math.abs(delta) > 0.5) {
+				lastTop = rect.top;
+				// The sizing effect works from the trigger's current box, and from a height limit
+				// measured again at the new spot.
+				setTriggerRect(rect);
+				setPosition((current) => {
+					if (current == null) return current;
+					const rest = { ...current, maxHeight: undefined, overflowY: undefined };
+					if (rest.top != null) return { ...rest, top: rest.top + delta };
+					if (rest.bottom != null) return { ...rest, bottom: rest.bottom - delta };
+					return current;
+				});
+			}
+			frame = window.requestAnimationFrame(follow);
+		};
+		frame = window.requestAnimationFrame(follow);
+		return () => window.cancelAnimationFrame(frame);
+	}, [open, placement, openedBy]);
+	// For `side`: the anchor's box, read when the panel opens.
+	const [sideBox, setSideBox] = useState<DOMRect | null>(null);
+	// Keeps the panel inside the window's bottom edge, whatever opened it. One that does not fit
+	// where it was put hangs the other side of its trigger when that has more room (`auto` and
+	// `below`), and one that fits on neither side takes the room it has and scrolls.
 	useLayoutEffect(() => {
 		const rect = triggerRect;
 		const panel = panelRef.current;
-		if (placement !== 'auto' || position?.top == null || rect == null || panel == null) return;
-		const below = window.innerHeight - rect.bottom - GAP;
-		const above = rect.top - GAP;
-		if (panel.offsetHeight > below && above > below) {
-			setPosition({
-				...position,
-				top: undefined,
-				bottom: window.innerHeight - rect.top + GAP,
-			});
+		if (placement === 'side' || position == null || rect == null || panel == null) return;
+		if (position.maxHeight != null) return;
+		const natural = Math.max(panel.offsetHeight, panel.scrollHeight);
+		if (position.top != null) {
+			const room = window.innerHeight - EDGE_MARGIN - position.top;
+			if (natural <= room) return;
+			const above = rect.top - GAP - EDGE_MARGIN;
+			if (above > room) {
+				setPosition({
+					...position,
+					top: undefined,
+					bottom: window.innerHeight - rect.top + GAP,
+					...(natural > above ? { maxHeight: above, overflowY: 'auto' as const } : {}),
+				});
+			} else {
+				setPosition({ ...position, maxHeight: room, overflowY: 'auto' });
+			}
+		} else if (position.bottom != null) {
+			const room = window.innerHeight - EDGE_MARGIN - position.bottom;
+			if (natural > room) setPosition({ ...position, maxHeight: room, overflowY: 'auto' });
 		}
 	}, [placement, position, triggerRect]);
 
@@ -258,6 +313,86 @@ export const Popover = ({
 		}
 	}, [position]);
 
+	// For `side`: the panel goes on the side of its anchor that has room for it; with room on
+	// neither, it hangs below the trigger like any other popover, so it never covers its anchor.
+	// It is placed again whenever its size changes (a search that narrows or widens its list),
+	// and kept inside the window's bottom edge.
+	const isOpen = position != null;
+	useLayoutEffect(() => {
+		const panel = panelRef.current;
+		if (placement !== 'side' || !isOpen || panel == null) return;
+		const place = () => {
+			const box = sideBox;
+			const trigger = triggerRect;
+			if (box == null || trigger == null) return;
+			const { width, height } = panel.getBoundingClientRect();
+			const roomRight = window.innerWidth - box.right - GAP - EDGE_MARGIN;
+			const roomLeft = box.left - GAP - EDGE_MARGIN;
+			const preferRight = box.left + box.width / 2 < window.innerWidth / 2;
+			// A panel taller than the window takes the whole height and scrolls, so its lower
+			// rows stay reachable when it sits beside the anchor.
+			const limit = window.innerHeight - 2 * EDGE_MARGIN;
+			// scrollHeight leaves the border out and the measured height does not, so add it
+			// back; otherwise a panel at the limit would flip its own constraint on and off.
+			const natural = Math.max(
+				height,
+				panel.scrollHeight + (panel.offsetHeight - panel.clientHeight),
+			);
+			const fit: Pick<PanelPosition, 'maxHeight' | 'overflowY'> =
+				natural > limit ? { maxHeight: limit, overflowY: 'auto' } : {};
+			const top = Math.max(
+				EDGE_MARGIN,
+				Math.min(box.top, window.innerHeight - EDGE_MARGIN - Math.min(natural, limit)),
+			);
+			let next: PanelPosition;
+			if (preferRight ? roomRight >= width : roomLeft >= width) {
+				next = preferRight
+					? { top, left: box.right + GAP, ...fit }
+					: { top, right: window.innerWidth - box.left + GAP, ...fit };
+			} else if (preferRight ? roomLeft >= width : roomRight >= width) {
+				next = preferRight
+					? { top, right: window.innerWidth - box.left + GAP, ...fit }
+					: { top, left: box.right + GAP, ...fit };
+			} else {
+				// Neither side fits: below the anchor, else above it. When the panel is taller than
+				// either gap it takes the larger one and scrolls. With no usable gap at all it is
+				// pinned inside the window and may cover the anchor, which cannot be avoided.
+				const below = window.innerHeight - EDGE_MARGIN - (box.bottom + GAP);
+				const above = box.top - GAP - EDGE_MARGIN;
+				const right = window.innerWidth - trigger.right;
+				if (natural <= below) {
+					next = { top: box.bottom + GAP, right };
+				} else if (natural <= above) {
+					next = { top: box.top - GAP - natural, right };
+				} else if (Math.max(below, above) >= MIN_SCROLL_HEIGHT) {
+					next =
+						below >= above
+							? { top: box.bottom + GAP, right, maxHeight: below, overflowY: 'auto' }
+							: { top: EDGE_MARGIN, right, maxHeight: above, overflowY: 'auto' };
+				} else {
+					next = {
+						top: EDGE_MARGIN,
+						right,
+						maxHeight: window.innerHeight - 2 * EDGE_MARGIN,
+						overflowY: 'auto',
+					};
+				}
+			}
+			setPosition((current) =>
+				current != null &&
+				current.top === next.top &&
+				current.left === next.left &&
+				current.right === next.right &&
+				current.maxHeight === next.maxHeight
+					? current
+					: next,
+			);
+		};
+		const observer = new ResizeObserver(place);
+		observer.observe(panel);
+		return () => observer.disconnect();
+	}, [placement, isOpen, sideBox, triggerRect]);
+
 	// A panel that is open when the popover is disabled closes.
 	const [wasDisabled, setWasDisabled] = useState(disabled);
 	if (disabled !== wasDisabled) {
@@ -269,10 +404,19 @@ export const Popover = ({
 		e.stopPropagation();
 		if (disabled) return;
 		setTrigger(e.currentTarget as HTMLElement);
-		const rect = e.currentTarget.getBoundingClientRect();
+		const target = e.currentTarget as HTMLElement;
+		const rect = target.getBoundingClientRect();
+		// Read now: the event's `currentTarget` is cleared by the time the updater below runs.
+		const box = (sideAnchor?.(target) ?? target).getBoundingClientRect();
 		setTriggerRect(rect);
+		setSideBox(placement === 'side' ? box : null);
 		setPosition((prev) => {
 			if (prev != null) return null;
+			if (placement === 'side') {
+				return box.left + box.width / 2 < window.innerWidth / 2
+					? { top: box.top, left: box.right + GAP }
+					: { top: box.top, right: window.innerWidth - box.left + GAP };
+			}
 			// Above the trigger the panel hangs from its bottom edge, so it grows upward.
 			const vertical =
 				placement === 'above'
@@ -293,7 +437,17 @@ export const Popover = ({
 				createPortal(
 					<div
 						ref={panelRef}
-						style={position}
+						data-popover-panel
+						// `--popover-room` is the height from the panel's top edge to the window's bottom
+						// edge, for content that sizes itself to the room it has: calc(var(--popover-room) - 40px).
+						style={{
+							...position,
+							...(position.top != null
+								? ({
+										'--popover-room': `${window.innerHeight - position.top}px`,
+									} as React.CSSProperties)
+								: {}),
+						}}
 						onKeyDown={menu ? handleMenuKeyDown : undefined}
 						className={`fixed z-[1000] ${surfaceClassName} ${panelClassName}`}
 					>

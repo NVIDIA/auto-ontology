@@ -5,32 +5,11 @@
 import { ConversationUploadStatus } from '@/enums/conversationUploads';
 import type { ConversationUpload } from '@/types/conversationUploads';
 
-export type FileSortField = 'name' | 'scope' | 'status' | 'size' | 'uploadedBy' | 'uploadedAt';
+export type FileSortField = 'name' | 'status' | 'size' | 'uploadedBy' | 'uploadedAt';
 
 /** What an upload's uploader renders as; no account reads as the rest of the app's authors do. */
 export const uploaderName = (upload: ConversationUpload): string =>
 	upload.uploaded_by_user?.name || upload.uploaded_by_user?.email || 'Auto Generated';
-
-const MAX_SCOPE_CHARS = 63;
-
-/**
- * The scope name the backend makes of a value (`name_from` in the upload
- * service), so the name offered for a new scope is the one it will get.
- */
-export const scopeName = (value: string): string =>
-	value
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '_')
-		.replace(/^_+|_+$/g, '')
-		.slice(0, MAX_SCOPE_CHARS)
-		.replace(/_+$/, '');
-
-/** The file's name without its folder or extension: the backend's default scope. */
-export const fileStem = (fileName: string): string => {
-	const base = fileName.split(/[\\/]/).pop() ?? fileName;
-	const dot = base.lastIndexOf('.');
-	return dot > 0 ? base.slice(0, dot) : base;
-};
 
 /** Its turns are in, so its graph can be built again: a ready one, or one whose build failed. */
 export const canRebuild = (upload: ConversationUpload): boolean =>

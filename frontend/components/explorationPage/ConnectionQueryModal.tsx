@@ -4,6 +4,7 @@
 
 'use client';
 
+import { HighlightedSql } from '@/common/HighlightedSql';
 import { useState, type ReactNode } from 'react';
 import NextLink from 'next/link';
 
@@ -15,12 +16,18 @@ import { catalogNodeInfo } from '@/components/dataPage/catalog-node-utils';
 import { Size, ButtonTheme } from '@/enums/button';
 import { ExplorationLayer } from '@/enums/exploration';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
-import type { ExplorationDataNode, ExplorationLink } from '@/types/exploration';
+import type {
+	ExplorationDataNode,
+	ExplorationLink,
+	ExplorationLinkPathHopDto,
+	ExplorationLinkPathNodeDto,
+} from '@/types/exploration';
+import { RelationshipDiagram } from './RelationshipModal';
 
 type ConnectionQueryModalProps = {
 	/** The clicked Data-layer link; null keeps the dialog closed. */
 	link: ExplorationLink | null;
-	/** The two tables the link joins (source first). */
+	/** The two tables the link joins, in graph order. */
 	tables: ExplorationDataNode[];
 	onClose: () => void;
 };
@@ -49,6 +56,56 @@ const Section = ({
 	</section>
 );
 
+/** The most foreign keys drawn as their own chain; the rest are listed under More Foreign Keys. */
+const MAX_FOREIGN_KEY_CHAINS = 3;
+
+const tablePathNode = (table: ExplorationDataNode): ExplorationLinkPathNodeDto => ({
+	id: table.id,
+	name: table.name,
+	type: 'table',
+	database_id: table.layer === ExplorationLayer.Data ? table.databaseId : null,
+	schema_id: table.layer === ExplorationLayer.Data ? table.schemaId : null,
+});
+
+/**
+ * The connection as the chains the Relationship pop-up draws: each foreign key as
+ * table -CONTAINS-> column -FOREIGN_KEY-> column <-CONTAINS- table, and the two tables with
+ * the join between them when the link joins in SQL (the only chain for a SQL-only link). A
+ * column has no page of its own here, so it carries no catalog ids and draws unlinked.
+ */
+const connectionChains = (
+	link: ExplorationLink,
+	source: ExplorationDataNode,
+	target: ExplorationDataNode,
+): ExplorationLinkPathHopDto[][] => {
+	const from = tablePathNode(source);
+	const to = tablePathNode(target);
+	const keys = link.foreignKeys ?? [];
+	const sqlChain: ExplorationLinkPathHopDto[] = [
+		{ source: from, relationship: 'JOINED_IN_QUERY', target: to },
+	];
+	if (keys.length === 0) return [sqlChain];
+	const foreignKeyChains = keys.slice(0, MAX_FOREIGN_KEY_CHAINS).map((key) => {
+		const sourceColumn = {
+			id: `${source.id}:${key.sourceColumn}`,
+			name: key.sourceColumn,
+			type: 'column',
+		};
+		const targetColumn = {
+			id: `${target.id}:${key.targetColumn}`,
+			name: key.targetColumn,
+			type: 'column',
+		};
+		return [
+			{ source: from, relationship: 'CONTAINS', target: sourceColumn },
+			{ source: sourceColumn, relationship: 'FOREIGN_KEY', target: targetColumn },
+			{ source: targetColumn, relationship: 'CONTAINED_IN', target: to },
+		];
+	});
+	// A connection can join in SQL as well as by foreign key; show both.
+	return (link.queries?.length ?? 0) > 0 ? [sqlChain, ...foreignKeyChains] : foreignKeyChains;
+};
+
 /**
  * The details behind a Data-layer connection (Figma "Exploration - Data - Lines
  * Relationships"): the SQL that joins the two tables, paged when there are several, and
@@ -64,12 +121,16 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 	const index = state.linkKey === linkKey ? state.index : 0;
 	const queries = link?.queries ?? [];
 	const sql = queries[index];
+	const sourceTable = tables.find(({ id }) => id === link?.source);
+	const targetTable = tables.find(({ id }) => id === link?.target);
 
 	return (
 		<Modal
 			open={link != null}
 			onClose={onClose}
-			className="w-full max-w-[1100px] overflow-hidden rounded-lg! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
+			dismissible
+			ariaLabel="Connection query"
+			className="w-full max-w-[1100px] overflow-hidden rounded-lg! outline-none! shadow-[0_6px_12px_var(--color-shadow-key),0_8px_24px_var(--color-shadow-ambient)]!"
 		>
 			<header className="flex items-center justify-between border-b border-[var(--color-menu-divider)] bg-surface-default px-4 py-3">
 				<div className="flex min-w-0 items-center gap-2">
@@ -123,6 +184,12 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 				</div>
 			</header>
 			<div className="flex max-h-[70dvh] flex-col gap-3 overflow-y-auto bg-surface-system p-4">
+				{link != null &&
+					sourceTable != null &&
+					targetTable != null &&
+					connectionChains(link, sourceTable, targetTable).map((hops, chainIndex) => (
+						<RelationshipDiagram key={chainIndex} hops={hops} />
+					))}
 				{sql != null && (
 					<Section
 						icon={IconName.CodeBracket}
@@ -134,14 +201,17 @@ export const ConnectionQueryModal = ({ link, tables, onClose }: ConnectionQueryM
 							/>
 						}
 					>
-						<pre className="rounded-lg bg-surface-code p-3 text-xs whitespace-pre-wrap wrap-anywhere text-action-text">
-							<code>{sql}</code>
+						<pre className="rounded-lg bg-surface-code p-3 text-sm whitespace-pre-wrap wrap-anywhere text-action-text">
+							<code>
+								<HighlightedSql code={sql} />
+							</code>
 						</pre>
 					</Section>
 				)}
-				{(link?.foreignKeys?.length ?? 0) > 0 && (
-					<Section icon={IconName.Column} title="Foreign Keys">
-						{link?.foreignKeys?.map((key) => (
+				{(link?.foreignKeys?.length ?? 0) > MAX_FOREIGN_KEY_CHAINS && (
+					// The chains above draw the first few keys; only the rest are listed.
+					<Section icon={IconName.Column} title="More Foreign Keys">
+						{link?.foreignKeys?.slice(MAX_FOREIGN_KEY_CHAINS).map((key) => (
 							<p
 								key={`${key.sourceColumn}:${key.targetColumn}`}
 								className="text-sm text-body"

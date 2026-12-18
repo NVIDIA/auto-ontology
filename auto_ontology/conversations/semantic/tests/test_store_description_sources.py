@@ -26,6 +26,7 @@ from auto_ontology.conversations.semantic.extract import (
     GraphDraft,
     NodeDraft,
 )
+from auto_ontology.conversations.store import EVERYONE
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
 
@@ -77,7 +78,9 @@ def test_description_sources_are_read_back_as_written(database_name: str) -> Non
         edges=[],
     )
 
-    rows = semantic_store.fetch_nodes(database_name, ids=list(ids.values()))
+    rows = semantic_store.fetch_nodes(
+        database_name, owner=EVERYONE, ids=list(ids.values())
+    )
     by_name = {row["name"]: row["description_sources"] for row in rows}
     assert by_name == {"hashing": sources, "undescribed": [], "older": None}
 

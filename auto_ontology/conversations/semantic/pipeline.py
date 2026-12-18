@@ -62,7 +62,7 @@ from auto_ontology.conversations.semantic.windows import (
     Window,
     build_windows,
 )
-from auto_ontology.conversations.store import fetch_turns
+from auto_ontology.conversations.store import EVERYONE, fetch_turns
 from auto_ontology.dal.conversation_uploads import BuildSupersededError
 from auto_ontology.dal.session import write_transaction
 
@@ -267,7 +267,9 @@ def populate_conversation_graph(
             "on" if check_against_turns else "off",
         )
 
-    turns = fetch_turns(database_name, spans=[(conversation_id, 0, 10**9)])
+    turns = fetch_turns(
+        database_name, owner=EVERYONE, spans=[(conversation_id, 0, 10**9)]
+    )
     if not turns:
         raise ValueError(
             f"conversation {conversation_id!r} has no turns in {database_name!r}: "
@@ -344,6 +346,7 @@ def populate_conversation_graph(
         found=f"{vectors} node vector(s), {paths} path vector(s)"
         + (f"; {' and '.join(index_failed)} not written" if index_failed else ""),
     )
+    _write_notes(database_name, conversation_id, ledger, still_ours)
     ledger.summarise()
 
     elapsed = time.monotonic() - started
@@ -375,6 +378,38 @@ def populate_conversation_graph(
         seconds=elapsed,
         index_failed=index_failed,
     )
+
+
+def _write_notes(
+    database_name: str,
+    conversation_id: str,
+    ledger: _Ledger,
+    still_ours: StillOurs | None,
+) -> None:
+    """Write the transcript's dated notes, read by the agent's ``notes`` tool.
+
+    Only while that tool is offered. A failure is logged rather than raised:
+    the graph is committed, and the notes can be built again on their own
+    with ``python -m auto_ontology.conversations.semantic.digest``.
+    """
+    from auto_ontology.conversations.semantic.digest import build_digests
+    from auto_ontology.infra.feature_flags import is_conversation_briefing_enabled
+
+    if not is_conversation_briefing_enabled():
+        return
+    try:
+        written = build_digests(
+            database_name, conversation_ids=[conversation_id], still_ours=still_ours
+        )
+    except Exception:
+        logger.exception(
+            "Could not write the notes of conversation %s -- the graph itself "
+            "is unaffected.",
+            conversation_id,
+        )
+        ledger.record("notes", found="not written")
+        return
+    ledger.record("notes", found=f"{written} note(s)")
 
 
 def _verify_extraction(
@@ -744,7 +779,9 @@ def _stale_vectors(
     """
     from auto_ontology.conversations.semantic.paths import path_rows
 
-    nodes = semantic_store.fetch_nodes(database_name, conversation_id=conversation_id)
+    nodes = semantic_store.fetch_nodes(
+        database_name, owner=EVERYONE, conversation_id=conversation_id
+    )
     if not nodes:
         return [], []
     ids = [str(row["id"]) for row in nodes]
@@ -1015,7 +1052,7 @@ def relate_conversation(*, database_name: str, conversation_id: str) -> int:
     nodes = [
         dict(row)
         for row in semantic_store.fetch_nodes(
-            database_name, conversation_id=conversation_id
+            database_name, owner=EVERYONE, conversation_id=conversation_id
         )
     ]
     statements = [row for row in nodes if list(row.get("kinds") or []) != ["object"]]
@@ -1243,7 +1280,7 @@ def _embed_paths(
 
     try:
         nodes = semantic_store.fetch_nodes(
-            database_name, conversation_id=conversation_id
+            database_name, owner=EVERYONE, conversation_id=conversation_id
         )
         edges = semantic_store.fetch_edges([str(row["id"]) for row in nodes])
         rows = path_rows(nodes, edges)

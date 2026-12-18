@@ -244,6 +244,11 @@ catalog_table = Table(
     # rather than a join table -- nothing ever queries "which tables have this
     # pk column", and a join table would make every read a second query.
     Column("pk", ARRAY(Text), nullable=True),
+    # Partition column names, as catalog ingestion last read them from the
+    # warehouse. NULL is "not settled" and an empty array "settled, not
+    # partitioned"; the two are kept apart on purpose. A text[] for the same
+    # reason as `pk`.
+    Column("partition_columns", ARRAY(Text), nullable=True),
     Column("table_type", Text, nullable=True),
     # Promoted by semantic compilation when a table's row grain is an
     # association between entity roles. Compilation deliberately never clears
@@ -433,6 +438,10 @@ conversation = Table(
     # no attributes of its own that a row here does not already carry, and a
     # parent table holding only a name would be a join for nothing.
     Column("conversation_id", Text, nullable=False),
+    # The format the transcript was read from: ``chat`` (role-tagged messages,
+    # BEAM and app uploads) or ``slack`` (a channel export). Here rather than on
+    # the database because one database can hold transcripts of both formats.
+    Column("source", Text, nullable=False),
     Column("turn_index", Integer, nullable=False),
     Column("session_index", Integer, nullable=True),
     Column("question", Text, nullable=False),
@@ -477,6 +486,17 @@ class ConversationUploadStatus(StrEnum):
     READY = "ready"
     FAILED = "failed"
     DELETING = "deleting"
+
+
+class ConversationOrigin(StrEnum):
+    """How a transcript came to be in memory.
+
+    ``upload`` is a file someone uploaded. ``app`` is a chat asked in the app,
+    remembered once it went quiet and forgotten when the chat is deleted.
+    """
+
+    UPLOAD = "upload"
+    APP = "app"
 
 
 #: One row per transcript uploaded through the app, beside the turns it wrote.
@@ -528,16 +548,81 @@ conversation_upload = Table(
     # while it still ran is claimed again with a new one, so the first build
     # can neither keep the second's lease alive nor record its outcome.
     Column("build_claimed_at", DateTime(timezone=True), nullable=True),
+    # An app chat's row is kept in step with the chat by the ingestion
+    # service, so the page can say which rows a person put there.
+    Column(
+        "origin",
+        Text,
+        nullable=False,
+        server_default=text(f"'{ConversationOrigin.UPLOAD.value}'"),
+    ),
+    # How new the source was when the turns were read: for an app chat, its
+    # last answer as seen before the read, so the turns hold at least that
+    # much. Null for an uploaded file, which has no newer version to compare.
+    # Compared, not timed: a write carrying an older version than the row's
+    # is refused, so a pass that read the chat and then stalled cannot replace
+    # the copy a later pass wrote.
+    Column("source_version", DateTime(timezone=True), nullable=True),
     CheckConstraint(
         "status IN ({})".format(
             ", ".join(f"'{status.value}'" for status in ConversationUploadStatus)
         ),
         name="status_value",
     ),
+    CheckConstraint(
+        "origin IN ({})".format(
+            ", ".join(f"'{origin.value}'" for origin in ConversationOrigin)
+        ),
+        name="origin_value",
+    ),
     UniqueConstraint(
         "database_id",
         "conversation_id",
         name="uq_conversation_upload_database_conversation",
+    ),
+)
+
+#: Dated notes on one span of a transcript's turns, written once at build time.
+#:
+#: The graph and the turn vectors answer a question about one thing; neither
+#: says what a conversation covered, because every route into them starts from
+#: a search. These rows are that overview: a model reads a span of turns in
+#: order and writes what happened in it, keeping the figures, names and dates.
+#: A span is a slice of one session -- a whole session is often longer than a
+#: model reads well -- so ``first_turn``/``last_turn`` say what each note covers
+#: and the turns stay one ``read_turn`` away from it. ``level`` 0 is a note on
+#: turns; a note at level *n* condenses consecutive notes at level *n - 1*,
+#: dated from ``time_anchor`` through ``until_anchor``.
+conversation_digest = Table(
+    "conversation_digest",
+    METADATA,
+    _id(),
+    Column(
+        "database_id",
+        Text,
+        ForeignKey(catalog_database.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("conversation_id", Text, nullable=False),
+    Column("session_index", Integer, nullable=True),
+    Column("first_turn", Integer, nullable=False),
+    Column("last_turn", Integer, nullable=False),
+    Column("time_anchor", Text, nullable=True),
+    Column("until_anchor", Text, nullable=True),
+    Column("level", Integer, nullable=False, server_default="0"),
+    Column("note", Text, nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    UniqueConstraint(
+        "database_id",
+        "conversation_id",
+        "level",
+        "first_turn",
+        name="uq_conversation_digest_database_conversation_level_turn",
     ),
 )
 
@@ -1276,6 +1361,9 @@ custom_analysis = Table(
     Column("name", Text, nullable=False, unique=True),
     Column("description", Text, nullable=True),
     _imported_id(),
+    # Whoever created the analysis owns it; the page filters and sorts on these.
+    _owner_id(),
+    *_edited(),
 )
 
 # HAS_SQL: CustomAnalysis -> Sql.
@@ -1306,6 +1394,8 @@ pql_analysis = Table(
     Column("description", Text, nullable=True),
     Column("pql", Text, nullable=True),
     _imported_id(),
+    _owner_id(),
+    *_edited(),
 )
 
 # Declared in auto_ontology/semantic/constants.py and referenced by reset.py's
@@ -1483,16 +1573,16 @@ tag = Table(
     Index("uq_tag_name_lower", text("lower(TRIM(BOTH FROM name))"), unique=True),
 )
 
-# TAGGED is polymorphic: a tag can label a Term, a Table, a Column, a
+# TAGGED is polymorphic: a tag can label a Term, a Schema, a Table, a Column, a
 # ColumnAttribute or a SqlAttribute. Same nullable-FKs-and-a-CHECK shape as
 # `zone_target`, and for the same reason -- a (kind, id) pair can carry no
 # foreign key, so deleting a column would leave a row pointing at nothing and
 # the tag's page would list objects that no longer exist. Here the cascade
 # removes the label with the thing it labelled.
 #
-# Databases and Schemas are deliberately absent. A tag is applied to the objects
-# a query names, and the two container tiers already reach their contents
-# through `zone_target`, which is what scopes access.
+# A Schema is taggable, so a whole namespace can carry a label. Databases are
+# still absent: the top container tier already reaches its contents through
+# `zone_target`, which is what scopes access.
 tag_target = Table(
     "tag_target",
     METADATA,
@@ -1502,6 +1592,12 @@ tag_target = Table(
         "term_id",
         Text,
         ForeignKey(term.c.id, ondelete="CASCADE"),
+        nullable=True,
+    ),
+    Column(
+        "schema_id",
+        Text,
+        ForeignKey(catalog_schema.c.id, ondelete="CASCADE"),
         nullable=True,
     ),
     Column(
@@ -1578,8 +1674,8 @@ tag_target = Table(
         nullable=True,
     ),
     CheckConstraint(
-        "num_nonnulls(term_id, table_id, column_id, column_attribute_id, "
-        "sql_attribute_id) = 1",
+        "num_nonnulls(term_id, schema_id, table_id, column_id, "
+        "column_attribute_id, sql_attribute_id) = 1",
         name="exactly_one_target",
     ),
     # One row per (tag, object), as one constraint per target column rather than
@@ -1593,6 +1689,7 @@ tag_target = Table(
     # is needed. The reverse read, "the tags on this object", leads with the
     # target column instead and is served by the indexes declared below.
     UniqueConstraint("tag_id", "term_id", name="uq_tag_target_tag_id_term_id"),
+    UniqueConstraint("tag_id", "schema_id", name="uq_tag_target_tag_id_schema_id"),
     UniqueConstraint("tag_id", "table_id", name="uq_tag_target_tag_id_table_id"),
     UniqueConstraint("tag_id", "column_id", name="uq_tag_target_tag_id_column_id"),
     UniqueConstraint(
@@ -1867,6 +1964,7 @@ Index("ix_user_group__member_user_id", user_group__member.c.user_id)
 # "The tags on this object", which every detail page asks for its own kind. The
 # unique constraints on tag_target lead with `tag_id` and so cannot serve it.
 Index("ix_tag_target_term_id", tag_target.c.term_id)
+Index("ix_tag_target_schema_id", tag_target.c.schema_id)
 Index("ix_tag_target_table_id", tag_target.c.table_id)
 Index("ix_tag_target_column_id", tag_target.c.column_id)
 Index("ix_tag_target_column_attribute_id", tag_target.c.column_attribute_id)

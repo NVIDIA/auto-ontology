@@ -60,6 +60,12 @@ def _tool_thought(call: dict[str, Any]) -> str:
         return f"Searching for: {args.get('query', '')}"
     if name == ToolName.READ_TURN:
         return f"Reading turn {args.get('turn', '')} of {args.get('conversation', '')}."
+    if name == ToolName.SUBJECTS:
+        return "Listing what the past conversations are about."
+    if name == ToolName.OUTLINE:
+        return "Outlining the past conversations in order."
+    if name == ToolName.NOTES:
+        return "Reading notes on the past conversations."
     if name == ToolName.RUN_SQL and str(args.get("final")).lower() != "true":
         return "Running a query to check the data."
     if name == ToolName.PREDICT:
@@ -104,6 +110,10 @@ class ReactSQLAgent(BaseAgent):
         ctx = ToolContext(
             connectors=list(state.get("connectors") or []),
             database_name=path_state.get("target_db"),
+            database_chosen=path_state.get(
+                "target_db_chosen", bool(path_state.get("target_db"))
+            ),
+            memory_owner=state.get("memory_owner"),
             numeric_type_alignment=bool(state.get("numeric_type_alignment")),
             calculation_answers=sources["calculation"],
             information_answers=sources["information"],
@@ -187,6 +197,11 @@ class ReactSQLAgent(BaseAgent):
             return {"decision": "unconstructable", "path_state": path_state}
 
         if submission.db_response is None:
+            # Nothing ran on a database the episode only defaulted to, and the
+            # answer may rest on another one's memory: naming it would file the
+            # answer there.
+            if not ctx.database_chosen:
+                path_state["target_db"] = None
             path_state["formatted_response"] = submission.response
             path_state["final_response"] = {
                 "response": submission.response,

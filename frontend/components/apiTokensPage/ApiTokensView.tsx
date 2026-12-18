@@ -10,6 +10,7 @@ import { apiTokensApi, type ApiToken } from '@/api/apiTokens';
 import type { ResponseWithError } from '@/api/types';
 import { Button, CopyButton } from '@/common/Button';
 import { formatDate } from '@/common/date';
+import { Hint } from '@/common/Hint';
 import { Icon, IconName } from '@/common/icons';
 import { ConfirmModal } from '@/common/modal';
 import { ModalCreateNewItem } from '@/common/modal/ModalCreateNewItem';
@@ -137,11 +138,15 @@ export const ApiTokensView = () => {
 			header: 'Token',
 			width: 'w-44',
 			nowrap: true,
-			cell: (token) => (
-				<code className="text-xs text-secondary">
-					{token.start ? `${token.start}…` : '—'}
-				</code>
-			),
+			// The key is only shown once, when it is created; the list keeps just its first characters.
+			cell: (token) =>
+				token.start ? (
+					<Hint text={`${token.start}… The full key is shown only when it is created.`}>
+						<code className="text-xs text-secondary">{token.start}…</code>
+					</Hint>
+				) : (
+					<code className="text-xs text-secondary">—</code>
+				),
 		},
 		{
 			key: 'created_at',

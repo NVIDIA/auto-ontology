@@ -6,7 +6,9 @@
 
 import { useState } from 'react';
 
+import { CertificationFileIcon, type CertificationIconFile } from '@/common/CertificationBadge';
 import { Icon, IconName } from '@/common/icons';
+import { MenuAllRow } from '@/common/MenuAllRow';
 import { InputsSearch } from '@/common/InputsSearch';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { Popover } from '@/common/Popover';
@@ -14,7 +16,14 @@ import { TOOLBAR_BUTTON } from '@/common/SortMenu';
 import type { Owner } from '@/types/owners';
 
 /** One choice in a filter group. */
-export type FilterOption = { value: string; label: string; owner?: Owner; icon?: IconName };
+export type FilterOption = {
+	value: string;
+	label: string;
+	owner?: Owner;
+	icon?: IconName;
+	/** A certification status icon drawn ahead of the label. */
+	certification?: CertificationIconFile;
+};
 
 /** One "Filter By" group: its label, its choices, and whether only one may be chosen. */
 export type FilterGroup = {
@@ -23,6 +32,8 @@ export type FilterGroup = {
 	options: FilterOption[];
 	/** Choosing an option replaces the current one instead of adding to it. */
 	single?: boolean;
+	/** Adds the design's "All …" row ("All Status") ahead of the options. */
+	allLabel?: string;
 };
 
 type FilterMenuProps = {
@@ -53,6 +64,7 @@ export const FilterDropdown = ({
 	single,
 	onChange,
 	searchable: forceSearchable = false,
+	allLabel,
 }: {
 	options: FilterOption[];
 	selected: string[];
@@ -60,6 +72,7 @@ export const FilterDropdown = ({
 	onChange: (values: string[]) => void;
 	/** Shows the "Filter By" header and search field whatever the list's length. */
 	searchable?: boolean;
+	allLabel?: string;
 }) => {
 	const [query, setQuery] = useState('');
 	// Stays visible while a query is applied, so a list that shrinks under it can still be cleared.
@@ -82,17 +95,23 @@ export const FilterDropdown = ({
 							</button>
 						)}
 					</div>
-					<div className="px-2 pb-1.5">
-						<InputsSearch
-							value={query}
-							onChange={setQuery}
-							aria-label="Search filter options"
-							className="w-full"
-						/>
-					</div>
+					<InputsSearch
+						borderless
+						value={query}
+						onChange={setQuery}
+						aria-label="Search filter options"
+						className="mb-1.5 w-full"
+					/>
 				</>
 			)}
 			<div role="menu" className="max-h-64 overflow-y-auto py-1.5">
+				{allLabel !== undefined && !single && needle === '' && (
+					<MenuAllRow
+						label={allLabel}
+						active={selected.length === 0}
+						onClick={() => onChange([])}
+					/>
+				)}
 				{shown.length === 0 ? (
 					<p className="py-1.5 pl-4 text-sm text-secondary">
 						{options.length === 0 ? 'Nothing to filter by' : 'No matches'}
@@ -119,6 +138,9 @@ export const FilterDropdown = ({
 								<OwnerLabel owner={option.owner} inheritColor />
 							) : (
 								<span className="flex min-w-0 items-center gap-1">
+									{option.certification != null && (
+										<CertificationFileIcon file={option.certification} />
+									)}
 									{option.icon != null && (
 										<Icon
 											name={option.icon}
@@ -228,6 +250,7 @@ export const FilterMenu = ({ groups, selected, onChange, onReset }: FilterMenuPr
 										options={group.options}
 										selected={chosen}
 										single={group.single ?? false}
+										allLabel={group.allLabel}
 										onChange={(values) => onChange(group.key, values)}
 									/>
 								)}

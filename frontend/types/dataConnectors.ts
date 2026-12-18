@@ -63,6 +63,8 @@ export type ToolbarIconButtonProps = {
 };
 
 export type CatalogToolbarProps = {
+	/** The page title shown above the search row, on the top-level list only. */
+	title?: { icon: IconName; label: string; back?: { href: string; label: string } };
 	query: string;
 	onQueryChange: (query: string) => void;
 	searchLabel: string;
@@ -70,6 +72,8 @@ export type CatalogToolbarProps = {
 	searchPlaceholder: string;
 	view: ConnectorView;
 	onViewChange: (view: ConnectorView) => void;
+	/** The sort-by button beside the search box, when the list can be sorted. */
+	sortControl?: ReactNode;
 	/** Shows the Download button when given. */
 	onDownload?: () => void;
 	downloadDisabled?: boolean;
@@ -83,10 +87,7 @@ export type DatabaseSchemasProps = {
 	database: Database;
 	owners: Owner[];
 	/** Saves one schema's edits; the Edit button shows only when this is given. */
-	onSaveSchema?: (
-		schemaId: string,
-		patch: SchemaEdit,
-	) => Promise<{ error?: boolean; message?: string }>;
+	onSaveSchema?: (schemaId: string, patch: SchemaEdit) => Promise<SchemaSaveResult>;
 	canEditSchema?: CanEditSchema;
 };
 
@@ -94,7 +95,18 @@ export type DatabaseSchemasProps = {
 export type CanEditSchema = (schema: Schema) => boolean;
 
 /** What edit mode can change on a schema. */
-export type SchemaEdit = { description?: string; owner_id?: string | null };
+export type SchemaEdit = {
+	description?: string;
+	owner_id?: string | null;
+	tags?: TagChip[];
+};
+
+export type SchemaSaveResult = {
+	error: boolean;
+	message?: string;
+	/** The last known server tags, including any writes that landed before a failure. */
+	tags?: TagChip[];
+};
 
 /** One schema as a read-only card. */
 export type SchemaCardProps = {
@@ -113,6 +125,12 @@ export type SchemaEditCardProps = {
 	onChange: (patch: SchemaEdit) => void;
 	/** True while a save is pending, so a change cannot slip in behind it. */
 	disabled: boolean;
+	/** Told when a new tag starts or finishes being created, so Save can wait for it. */
+	onCreatingTag?: (creating: boolean) => void;
+	/** A tag finished being created: append it to the schema's current draft. */
+	onTagCreated: (tag: TagChip) => void;
+	/** The current edit session, so a tag created for one that has ended is not staged. */
+	getSession: () => number;
 };
 
 /** The list layout: one row per schema, same fields as the card. */
@@ -162,6 +180,10 @@ export type SchemaTablesProps = {
 	onSaveTable?: (table: Table, edit: TableEdit) => Promise<TableSaveResult>;
 	/** Whether the signed-in user may edit this table; edit mode leaves the others read-only. */
 	canEditTable?: (table: Table) => boolean;
+	/** Saves the schema's own tags from edit mode; the schema's tags row is editable only when this is given. */
+	onSaveSchemaTags?: (schema: Schema, tags: TagChip[]) => Promise<SchemaSaveResult>;
+	/** Whether the signed-in user may edit the schema's own tags. */
+	canEditSchemaTags?: boolean;
 };
 
 export type StatBoxProps = { icon: IconName; label: string; children: ReactNode };
