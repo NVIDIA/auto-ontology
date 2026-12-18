@@ -101,6 +101,20 @@ def _pinot_port(value: str) -> str:
     return str(int(value))
 
 
+def _pinot_flag(connection: dict[str, Any], key: str) -> bool | None:
+    """A Pinot on/off setting: a real bool from the form, or a string form from
+    a hand-edited connection. None when unset or blank."""
+    value = connection.get(key)
+    if value is None or isinstance(value, bool):
+        return value
+    flag = str(value).strip().lower()
+    if not flag:
+        return None
+    if flag not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
+        raise ValueError(f"Pinot {key} must be a boolean")
+    return flag in ("1", "true", "yes", "on")
+
+
 def _pinot_broker(connection: Mapping[str, Any]) -> tuple[str, str, str]:
     """Split a pasted broker endpoint into its scheme, host and port.
 
@@ -365,8 +379,12 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         # Both credentials are optional: an open cluster takes none. A password
         # with no user is a bearer token -- the shape of a managed Pinot API key
         # -- and travels as ``token=`` rather than as basic auth.
+        # The password is sent as entered: a credential can legitimately begin
+        # or end with whitespace, and only a blank one means "none".
         user = str(connection.get("user") or "").strip()
-        password = str(connection.get("password") or "").strip()
+        password = str(connection.get("password") or "")
+        if not password.strip():
+            password = ""
         credentials = ""
         params = []
         if user and password:
@@ -407,18 +425,10 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         http_scheme = explicit_scheme or scheme_from_host
         if http_scheme:
             params.append(f"http_scheme={_enc(http_scheme)}")
-        # A real bool from the form; string forms from a hand-edited connection.
-        # Only "off" is written, since the connector defaults to on.
-        multistage = connection.get("multistage")
-        if isinstance(multistage, str) and not multistage.strip():
-            multistage = None
-        if multistage is not None and not isinstance(multistage, bool):
-            flag = str(multistage).strip().lower()
-            if flag not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
-                raise ValueError("Pinot multistage must be a boolean")
-            multistage = flag in ("1", "true", "yes", "on")
-        if multistage is False:
-            params.append("multistage=false")
+        # Both default to on in the connector, so only "off" is written.
+        for flag in ("multistage", "verify_ssl"):
+            if _pinot_flag(connection, flag) is False:
+                params.append(f"{flag}=false")
 
         url = f"pinot://{credentials}{host}:{port}/{_enc(database)}"
         if params:

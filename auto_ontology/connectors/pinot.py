@@ -68,6 +68,7 @@ Example
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
@@ -129,6 +130,14 @@ def _field_specs(schema: dict[str, Any]) -> list[dict[str, Any]]:
     is placed after the metrics and before the ``dateTimeFieldSpecs``, where
     Pinot lists it.
     """
+    # A schema moved off the legacy spec can list the same column in both
+    # places; it is one column, reported where the list-based spec puts it.
+    listed = {
+        field.get("name")
+        for key in _FIELD_SPEC_KEYS
+        for field in schema.get(key) or []
+        if isinstance(field, dict)
+    }
     specs: list[dict[str, Any]] = []
     for key in _FIELD_SPEC_KEYS:
         if key == "dateTimeFieldSpecs":
@@ -137,12 +146,21 @@ def _field_specs(schema: dict[str, Any]) -> list[dict[str, Any]]:
                 granularity = legacy.get("outgoingGranularitySpec") or legacy.get(
                     "incomingGranularitySpec"
                 )
-                if isinstance(granularity, dict):
+                if (
+                    isinstance(granularity, dict)
+                    and granularity.get("name") not in listed
+                ):
                     specs.append({**legacy, **granularity})
         specs.extend(
             field for field in schema.get(key) or [] if isinstance(field, dict)
         )
     return specs
+
+
+def _statement_label(sql: str) -> str:
+    """Identify *sql* in a log line without its literals, which can hold user data."""
+    digest = hashlib.sha256(sql.encode("utf-8")).hexdigest()[:12]
+    return f"Statement sha256:{digest} ({len(sql)} chars)"
 
 
 _TABLE_COLUMNS = ["table_schema", "table_name", "table_type"]
@@ -169,7 +187,6 @@ _VIEW_COLUMNS = ["table_schema", "table_name", "view_definition"]
 # Flags in a broker response that mean the rows are incomplete.
 _PARTIAL_RESULT_FLAGS = (
     "partialResult",
-    "numGroupsLimitReached",
     "maxRowsInJoinReached",
     "maxRowsInWindowReached",
 )
@@ -535,10 +552,14 @@ class PinotDatabase(SQLDatabase):
             )
         except httpx.ReadTimeout as error:
             # Connected and sent, then no answer: a slow statement, not an
-            # unreachable broker. Without a cap the client's own deadline is
-            # the limit that fired, so it is reported as that.
-            raise StatementTimeout.since(
-                DEFAULT_HTTP_TIMEOUT_S if timeout_s is None else timeout_s, started
+            # unreachable broker.
+            if timeout_s is not None:
+                raise StatementTimeout.since(timeout_s, started) from error
+            # No statement cap was set, so this is the client giving up, not
+            # a statement timeout.
+            raise PinotError(
+                f"Pinot broker did not answer within the client read timeout "
+                f"of {DEFAULT_HTTP_TIMEOUT_S:g}s"
             ) from error
         except httpx.HTTPError as error:
             # "could not connect" is a phrase ``db_errors`` classifies as
@@ -580,16 +601,22 @@ class PinotDatabase(SQLDatabase):
             )
 
         # Pinot answers HTTP 200 with no exception when it cuts a result short,
-        # and the rows are then a prefix of the real answer. The multi-stage
-        # engine sets partialResult; a single-stage GROUP BY past
-        # numGroupsLimit sets only numGroupsLimitReached, the one flag Pinot
-        # releases before partialResult (1.0 and earlier) report.
+        # and the rows are then a prefix of the real answer.
         reached = [flag for flag in _PARTIAL_RESULT_FLAGS if body.get(flag) is True]
         if reached:
             raise PinotError(
                 f"Pinot returned a partial result ({', '.join(reached)}): a join, "
                 "window or aggregation hit a configured row or group limit. "
                 "Narrow the query or add filters."
+            )
+        # A GROUP BY past numGroupsLimit stops adding new groups but keeps the
+        # ones it has, which is usually what a high-cardinality question wants.
+        # The rows are returned; the groups past the limit are not in them.
+        if body.get("numGroupsLimitReached") is True:
+            logger.warning(
+                "Pinot reached numGroupsLimit; groups past the limit are missing "
+                "from the result and counts may be low. %s",
+                _statement_label(sql),
             )
         return body
 
@@ -722,9 +749,9 @@ class PinotDatabase(SQLDatabase):
             logger.warning(
                 "Pinot single-stage engine may have truncated this result to its "
                 "implicit LIMIT %d; add an explicit LIMIT, or enable the "
-                "multi-stage engine on the connection. Statement: %s",
+                "multi-stage engine on the connection. %s",
                 _SINGLE_STAGE_IMPLICIT_LIMIT,
-                sql,
+                _statement_label(sql),
             )
         return _coerce_timestamps(pd.DataFrame(rows, columns=columns), columns, types)
 

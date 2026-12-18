@@ -125,12 +125,15 @@ connection with credentials uses https unless it sets `http_scheme=http`, and
 an `http://` controller is refused without that setting, because the
 controller receives the same credentials as the broker. Queries run on the
 multi-stage engine, which supports joins; add `multistage=false`, or turn off
-Multi-Stage Engine in the UI, for a cluster that does not run it. Upsert and
+Multi-Stage Engine in the UI, for a cluster that does not run it. For a
+cluster with a self-signed or private-CA certificate, add `verify_ssl=false`, or
+turn off Verify TLS Certificate in the UI. Upsert and
 dedup tables report their `primaryKeyColumns` as primary keys. Pinot has no foreign keys, views or
 query history. Nullability is read only from schemas that enable column-based
 null handling, and is unknown otherwise. A query the broker answers with any
 exception, or with a partial result, fails rather than returning the rows it
-got.
+got. A GROUP BY that reaches Pinot's `numGroupsLimit` returns its rows with a
+logged warning, since the groups past the limit are left out.
 
 ### Microsoft Fabric
 

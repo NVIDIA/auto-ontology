@@ -67,6 +67,7 @@ export type ConnectionFieldKey =
 	| 'token_auth'
 	| 'include_query_history'
 	| 'multistage'
+	| 'verify_ssl'
 	| 'table_allow_regex'
 	| 'table_deny_regex';
 
@@ -429,6 +430,14 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			optional: true,
 			boolean: true,
 			hint: 'Runs queries on the multi-stage engine, which supports joins. Turn off for a cluster that does not run it.',
+		},
+		{
+			key: 'verify_ssl',
+			label: 'Verify TLS Certificate',
+			defaultValue: 'true',
+			optional: true,
+			boolean: true,
+			hint: 'Checks the broker and controller certificates over https. Turn off only for a cluster with a self-signed or private-CA certificate you trust.',
 		},
 	],
 	[ConnectionType.FABRIC]: [

@@ -153,6 +153,27 @@ def test_factory_sends_user_and_password_as_basic_auth() -> None:
     assert settings["token"] is None
 
 
+@pytest.mark.parametrize("password", [" pw", "pw ", " tok en "])
+def test_factory_sends_a_password_as_entered(password: str) -> None:
+    """A credential can begin or end with whitespace; stripping it causes a 401."""
+    basic = _parse_connection_string(
+        build_connection_string(_connection(user="admin", password=password))
+    )
+    assert basic["password"] == password
+    token = _parse_connection_string(
+        build_connection_string(_connection(password=password))
+    )
+    assert token["token"] == password
+
+
+@pytest.mark.parametrize("password", ["", "   "])
+def test_factory_treats_a_blank_password_as_none(password: str) -> None:
+    url = build_connection_string(_connection(user="admin", password=password))
+    settings = _parse_connection_string(url)
+    assert settings["password"] is None
+    assert settings["token"] is None
+
+
 def test_factory_sends_a_password_without_a_user_as_a_token() -> None:
     url = build_connection_string(_connection(password="tok&en"))
     assert "@" not in url
@@ -297,6 +318,33 @@ def test_factory_leaves_multistage_on_by_default(value: object) -> None:
 def test_factory_rejects_a_non_boolean_multistage() -> None:
     with pytest.raises(ValueError, match="multistage must be a boolean"):
         build_connection_string(_connection(multistage="maybe"))
+
+
+@pytest.mark.parametrize("value", [False, "false", "0", "no", "off"])
+def test_factory_turns_certificate_checks_off(value: object) -> None:
+    """A self-signed or private-CA cluster can be connected from the UI."""
+    url = build_connection_string(_connection(verify_ssl=value))
+    assert url.endswith("?verify_ssl=false")
+    assert _parse_connection_string(url)["verify_ssl"] is False
+
+
+@pytest.mark.parametrize("value", [None, True, "true", "", "  "])
+def test_factory_checks_certificates_by_default(value: object) -> None:
+    url = build_connection_string(_connection(verify_ssl=value))
+    assert "verify_ssl" not in url
+    assert _parse_connection_string(url)["verify_ssl"] is True
+
+
+def test_factory_writes_both_flags_when_both_are_off() -> None:
+    url = build_connection_string(_connection(multistage=False, verify_ssl=False))
+    settings = _parse_connection_string(url)
+    assert settings["multistage"] is False
+    assert settings["verify_ssl"] is False
+
+
+def test_factory_rejects_a_non_boolean_verify_ssl() -> None:
+    with pytest.raises(ValueError, match="verify_ssl must be a boolean"):
+        build_connection_string(_connection(verify_ssl="sometimes"))
 
 
 @pytest.mark.parametrize(
@@ -631,8 +679,6 @@ def test_partial_result_fails_the_statement() -> None:
 @pytest.mark.parametrize(
     "flags",
     [
-        # Pinot 1.0 single-stage: no partialResult, only the group-limit flag.
-        {"numGroupsLimitReached": True},
         {"partialResult": True, "numGroupsLimitReached": True},
         {"maxRowsInJoinReached": True},
         {"maxRowsInWindowReached": True},
@@ -645,8 +691,24 @@ def test_limit_flags_fail_the_statement(flags: dict[str, bool]) -> None:
     cluster.queue(body)
     with pytest.raises(PinotError, match="partial result") as error:
         db.execute("SELECT n, COUNT(*) FROM t GROUP BY n")
-    for flag in flags:
+    for flag in flags.keys() - {"numGroupsLimitReached"}:
         assert flag in str(error.value)
+
+
+def test_group_limit_returns_the_rows_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The groups Pinot kept are usable, and rewriting the SQL rarely helps."""
+    db, cluster = _database()
+    body = _result([("city", "STRING"), ("n", "LONG")], [["a", 3], ["b", 2]])
+    body["numGroupsLimitReached"] = True
+    cluster.queue(body)
+    sql = "SELECT city, COUNT(*) FROM trips WHERE city <> 'secret' GROUP BY city"
+    frame = db.execute(sql)
+    assert frame["city"].tolist() == ["a", "b"]
+    warnings = [r for r in caplog.records if "numGroupsLimit" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "secret" not in warnings[0].getMessage()
 
 
 def test_complete_result_with_false_flags_is_returned() -> None:
@@ -690,16 +752,18 @@ def test_client_read_timeout_with_a_cap_is_a_statement_timeout() -> None:
         db.execute("SELECT 1", timeout_s=1)
 
 
-def test_uncapped_read_timeout_is_a_timeout_not_an_outage() -> None:
-    """A slow query must not be reported as an unreachable cluster."""
+def test_uncapped_read_timeout_is_a_client_timeout_not_an_outage() -> None:
+    """No statement cap was set, so it is not a StatementTimeout; a slow query
+    must not be reported as an unreachable cluster either."""
     db, _ = _database()
 
     def stall(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("stalled", request=request)
 
     db._client = httpx.Client(transport=httpx.MockTransport(stall))
-    with pytest.raises(StatementTimeout) as error:
+    with pytest.raises(PinotError, match="client read timeout") as error:
         db.execute("SELECT 1")
+    assert not isinstance(error.value, StatementTimeout)
     assert not is_infrastructure_error(str(error.value), "SELECT 1")
 
 
@@ -712,7 +776,10 @@ def test_single_stage_warns_on_a_possible_implicit_limit(
         db.execute(sql)
     warnings = [r for r in caplog.records if "implicit LIMIT" in r.getMessage()]
     assert len(warnings) == 1
-    assert warnings[0].getMessage().endswith("Statement: SELECT city FROM trips")
+    # The statement is identified, not logged: its literals can be user data.
+    message = warnings[0].getMessage()
+    assert "SELECT" not in message
+    assert message.endswith("chars)")
 
 
 def test_single_stage_keeps_rows_when_sqlglot_cannot_tokenize() -> None:
@@ -974,6 +1041,25 @@ def test_legacy_time_field_spec_is_a_column() -> None:
     assert frame["column_name"].tolist() == ["city", "fare", "days", "ts"]
     assert frame["data_type"].tolist() == ["STRING", "DOUBLE", "INT", "TIMESTAMP"]
     assert frame["ordinal_position"].tolist() == [1, 2, 3, 4]
+
+
+def test_time_column_in_both_specs_is_one_column() -> None:
+    db, cluster = _database()
+    cluster.tables = ["migrated"]
+    cluster.schemas["migrated"] = {
+        "schemaName": "migrated",
+        "dimensionFieldSpecs": [{"name": "city", "dataType": "STRING"}],
+        "timeFieldSpec": {
+            "incomingGranularitySpec": {"name": "ts", "dataType": "LONG"}
+        },
+        "dateTimeFieldSpecs": [{"name": "ts", "dataType": "TIMESTAMP"}],
+    }
+    frame = db.get_columns()
+    assert frame[["column_name", "data_type"]].values.tolist() == [
+        ["city", "STRING"],
+        ["ts", "TIMESTAMP"],
+    ]
+    assert frame["ordinal_position"].tolist() == [1, 2]
 
 
 def test_legacy_time_field_falls_back_to_incoming_spec() -> None:
