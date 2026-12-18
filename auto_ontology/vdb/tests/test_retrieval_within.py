@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
-from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 import psycopg
@@ -22,7 +21,7 @@ import pytest
 from langchain_core.documents import Document
 
 from auto_ontology.infra.postgres import get_postgres_connection_string
-from auto_ontology.vdb.postgres import PostgresVDB
+from auto_ontology.vdb.postgres import PostgresVDB, dispose_engine
 
 _THEIRS = 200
 
@@ -246,17 +245,34 @@ def test_failed_retry_keeps_first_hits_and_the_rest_of_the_batch(
     assert [[row["text"] for row in page] for page in hits] == [["first"], ["second"]]
 
 
-@pytest.mark.parametrize(
-    "configured, expected", [("0", "1s"), ("500ms", "500ms"), ("30s", "1s")]
-)
-def test_retry_caps_statement_time_without_raising_a_lower_limit(
-    search: tuple[PostgresVDB, Mock], configured: str, expected: str
+def test_a_busy_pool_cannot_be_bypassed_by_a_retry(
+    collection: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    vdb, _ = search
-    with psycopg.connect(get_postgres_connection_string()) as conn:
-        conn.execute("SELECT set_config('statement_timeout', %s, true)", (configured,))
-        # Keep the retry transaction open to inspect its local setting.
-        with patch.object(psycopg, "connect", return_value=nullcontext(conn)):
-            hits = vdb.retrieval([[1.0, 0.0, 0.0]], where={"database_name": "other"})
-        assert [hit["text"] for hit in hits[0]] == ["mine elsewhere"]
-        assert conn.execute("SHOW statement_timeout").fetchone() == (expected,)
+    monkeypatch.setenv("AUTO_ONTOLOGY_VDB_POOL_SIZE", "1")
+    monkeypatch.setenv("AUTO_ONTOLOGY_VDB_MAX_OVERFLOW", "0")
+    dispose_engine()
+    try:
+        vdb = _store(collection)
+        store = vdb._get_store()
+        assert store is not None
+        first = [(Document(page_content="first"), 0.25)]
+        monkeypatch.setattr(
+            store, "similarity_search_with_score_by_vector", Mock(return_value=first)
+        )
+
+        def lookup() -> list[str]:
+            page = vdb.retrieval(
+                [[1.0, 0.0, 0.0]], top_k=2, where={"database_name": "other"}
+            )[0]
+            return [hit["text"] for hit in page]
+
+        # Hold the only checkout through the retry, then return it and try again.
+        engine = vdb._get_engine()
+        held = engine._run_as_sync(engine._pool.connect().start())
+        try:
+            assert lookup() == ["first"]
+        finally:
+            engine._run_as_sync(held.close())
+        assert lookup() == ["mine elsewhere"]
+    finally:
+        dispose_engine()

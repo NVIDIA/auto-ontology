@@ -31,6 +31,7 @@ import psycopg
 from psycopg import sql
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
+from sqlalchemy import bindparam, column, func, select, table
 
 logger = logging.getLogger(__name__)
 
@@ -1309,31 +1310,40 @@ class PostgresVDB:
         """Recover rows lost when HNSW filters its candidates after the scan."""
         # Order by the same function langchain-postgres uses for scoring.
         # Only the distance operator (<=>) can drive an HNSW index scan.
-        statement = sql.SQL(
-            """
-            SELECT content, langchain_metadata, database_name, label,
-                   cosine_distance(embedding, %s) AS distance
-            FROM {table}
-            WHERE {filters} AND embedding IS NOT NULL
-            ORDER BY distance, langchain_id
-            LIMIT %s
-            """
-        ).format(
-            table=sql.Identifier(self.schema_name, self.collection_name),
-            filters=sql.SQL(" AND ").join(
-                sql.SQL("{} = %s").format(sql.Identifier(key)) for key in where
-            ),
+        t = table(
+            self.collection_name,
+            column("content"),
+            column("langchain_metadata"),
+            column(_DATABASE_METADATA_COLUMN),
+            column(_LABEL_METADATA_COLUMN),
+            column("embedding"),
+            column("langchain_id"),
+            schema=self.schema_name,
+        )
+        distance = func.cosine_distance(t.c.embedding, bindparam("query_vector"))
+        statement = (
+            select(
+                t.c.content,
+                t.c.langchain_metadata,
+                t.c.database_name,
+                t.c.label,
+                distance,
+            )
+            .where(t.c.embedding.is_not(None), *(t.c[k] == v for k, v in where.items()))
+            .order_by(distance, t.c.langchain_id)
+            .limit(top_k)
         )
         vector = "[" + ",".join(str(float(x)) for x in query) + "]"
-        with psycopg.connect(self.connection_string, connect_timeout=3) as conn:
-            # Cap the extra work without relaxing a shorter server timeout.
-            conn.execute(
-                "SELECT set_config('statement_timeout', "
-                "LEAST(1000, NULLIF(setting::int, 0))::text, true) "
-                "FROM pg_settings WHERE name = 'statement_timeout'"
-            )
-            rows = conn.execute(statement, (vector, *where.values(), top_k)).fetchall()
-        return self._format_hits(rows)
+        engine = self._get_engine()
+
+        async def fetch() -> list[dict]:
+            # Count both checkout and execution against the retry budget.
+            # The original search has already returned its connection.
+            async with asyncio.timeout(1), engine._pool.connect() as conn:
+                result = await conn.execute(statement, {"query_vector": vector})
+                return self._format_hits(result.tuples())
+
+        return engine._run_as_sync(fetch())
 
     def retrieval_within(
         self,
@@ -1405,7 +1415,7 @@ class PostgresVDB:
         return self._format_hits(rows)
 
     @staticmethod
-    def _format_hits(rows: list[tuple]) -> list[dict]:
+    def _format_hits(rows: Iterable[tuple]) -> list[dict]:
         return [
             {
                 "text": content,
