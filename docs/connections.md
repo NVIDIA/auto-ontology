@@ -187,14 +187,18 @@ connection cannot borrow the runtime's identity.
 
 If ODBC connection pooling is on (`[ODBC] Pooling=Yes` in `odbcinst.ini`), the
 driver manager matches pooled sessions by connection string, not by access
-token. The connector therefore adds an application name derived from the mode,
-client ID and tenant (hashed) to every token-based connection, so each
-configured service principal and the runtime credential get their own pool
-key. The key cannot see which account the runtime credential resolves to:
-restart the API and ingestion processes after changing that identity (for
-example after `az login` as another user). The connector also stops pyodbc from
-requesting pooling. That setting is process-wide and takes effect only if no
-other code in the process has opened a pyodbc connection first.
+token. The connector therefore adds an application name to every token-based
+connection, hashed from the mode, client ID, tenant, and the tenant and object
+ID that the access token was issued to. Every new connection, reconnects
+included, takes its key from the token it just fetched, so a pooled session is
+reused only by the same account, even if `DefaultAzureCredential` later
+resolves to another one. A connection that is already open keeps its session
+until it is closed. A token whose account cannot be read gets a key of its own
+and is never shared. The application name shows the mode; the IDs in it are
+hashed.
+The connector also stops pyodbc from requesting pooling. That setting is
+process-wide and takes effect only if no other code in the process has opened a
+pyodbc connection first.
 
 ```text
 fabric://<workspace>.datawarehouse.fabric.microsoft.com[:1433]/<warehouse_or_lakehouse>?auth=default

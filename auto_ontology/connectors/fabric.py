@@ -49,10 +49,13 @@ Example
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import logging
 import math
 import re
+import secrets
 import struct
 import threading
 import time
@@ -79,6 +82,11 @@ AUTH_SERVICE_PRINCIPAL = "service_principal"
 AUTH_TOKEN = "token"
 AUTH_DEFAULT = "default"
 _AUTH_MODES = frozenset({AUTH_SERVICE_PRINCIPAL, AUTH_TOKEN, AUTH_DEFAULT})
+
+# Pool keys read the tid and oid claims of an access token (see
+# _token_principal); a payload longer than this is not parsed.
+_MAX_TOKEN_PAYLOAD_CHARS = 16_384
+_GUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 # Entra scope for Azure SQL-family endpoints, Fabric's included.
 TOKEN_SCOPE = "https://database.windows.net/.default"
@@ -251,8 +259,14 @@ def _odbc_value(value: str) -> str:
     return "{" + value.replace("}", "}}") + "}"
 
 
-def _odbc_connection_string(settings: dict[str, Any]) -> str:
-    """Build the driver connection string; credentials only on the driver path."""
+def _odbc_connection_string(
+    settings: dict[str, Any], principal: str | None = None
+) -> str:
+    """Build the driver connection string; credentials only on the driver path.
+
+    *principal* names the account the access token was issued to (see
+    :func:`_token_principal`); it goes into the pool key of token modes.
+    """
     parts = [
         f"Driver={_odbc_value(settings['driver'])}",
         f"Server=tcp:{settings['host']},{settings['port']}",
@@ -267,25 +281,64 @@ def _odbc_connection_string(settings: dict[str, Any]) -> str:
             f"PWD={_odbc_value(settings['secret'])}",
         ]
     else:
-        parts.append(f"APP={_odbc_value(_pool_identity(settings))}")
+        parts.append(f"APP={_odbc_value(_pool_identity(settings, principal))}")
     return ";".join(parts) + ";"
 
 
-def _pool_identity(settings: dict[str, Any]) -> str:
+def _pool_identity(settings: dict[str, Any], principal: str | None = None) -> str:
     """Name the token's identity in the connection string, so pools keep it apart.
 
     unixODBC keys its connection pool on the connection string alone, not on
     the ``SQL_COPT_SS_ACCESS_TOKEN`` pre-connect attribute, and ``odbcinst.ini``
     can turn pooling on whatever pyodbc asks. Without this, every token mode
     builds the same string for one endpoint, and a pooled session opened as
-    one identity could serve a connection meant for another. The client and
-    tenant IDs are hashed, so the application name shows neither.
+    one identity could serve a connection meant for another. The value is
+    ``auto-ontology/<mode>/<hash>``: the mode shows, while the client ID,
+    tenant and the token's principal are hashed.
     """
     identity = "\0".join(
-        (settings["auth"], settings["client_id"], settings["tenant_id"] or "")
+        (
+            settings["auth"],
+            settings["client_id"],
+            settings["tenant_id"] or "",
+            principal or "",
+        )
     )
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
     return f"auto-ontology/{settings['auth']}/{digest}"
+
+
+def _token_principal(token: str) -> str:
+    """The tenant and object ID an Entra access token was issued to.
+
+    The claims are read, not verified: the endpoint verifies the token, and
+    this value only keys the connection pool. A token that is not a
+    three-part JWT with GUID ``tid`` and ``oid`` claims gets a random value,
+    so its session is never handed to another connection.
+    """
+    unattributed = f"unattributed:{secrets.token_hex(16)}"
+    segments = token.split(".")
+    if len(segments) != 3 or len(segments[1]) > _MAX_TOKEN_PAYLOAD_CHARS:
+        return unattributed
+    payload = segments[1]
+    try:
+        raw = base64.b64decode(
+            payload + "=" * (-len(payload) % 4), altchars=b"-_", validate=True
+        )
+        claims = json.loads(raw)
+    except (ValueError, RecursionError):
+        return unattributed
+    if not isinstance(claims, dict):
+        return unattributed
+    tenant, subject = claims.get("tid"), claims.get("oid")
+    if not (
+        isinstance(tenant, str)
+        and isinstance(subject, str)
+        and _GUID.fullmatch(tenant)
+        and _GUID.fullmatch(subject)
+    ):
+        return unattributed
+    return f"{tenant.lower()}/{subject.lower()}"
 
 
 def _token_struct(token: str) -> bytes:
@@ -476,11 +529,11 @@ class FabricDatabase(SQLDatabase):
     # Transport
     # ------------------------------------------------------------------
 
-    def _access_token(self) -> bytes:
-        """Fetch an Entra token for the endpoint; azure-identity caches and renews it."""
+    def _access_token(self) -> str:
+        """Fetch an Entra token for the endpoint with the reusable credential."""
         if self._credential is None:
             self._credential = self._new_credential()
-        return _token_struct(self._credential.get_token(TOKEN_SCOPE).token)
+        return str(self._credential.get_token(TOKEN_SCOPE).token)
 
     def _new_credential(self) -> Any:
         try:
@@ -507,9 +560,14 @@ class FabricDatabase(SQLDatabase):
             "autocommit": True,
             "timeout": self._settings["login_timeout"] or DEFAULT_LOGIN_TIMEOUT_S,
         }
+        principal = None
         if self._settings["auth"] in (AUTH_TOKEN, AUTH_DEFAULT):
-            kwargs["attrs_before"] = {SQL_COPT_SS_ACCESS_TOKEN: self._access_token()}
-        connection = pyodbc.connect(_odbc_connection_string(self._settings), **kwargs)
+            token = self._access_token()
+            principal = _token_principal(token)
+            kwargs["attrs_before"] = {SQL_COPT_SS_ACCESS_TOKEN: _token_struct(token)}
+        connection = pyodbc.connect(
+            _odbc_connection_string(self._settings, principal), **kwargs
+        )
         logger.info(
             "Opened Fabric connection to %s/%s (auth=%s)",
             self._settings["host"],

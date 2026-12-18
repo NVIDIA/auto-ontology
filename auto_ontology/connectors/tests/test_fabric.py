@@ -10,6 +10,8 @@ when ``AUTO_ONTOLOGY_FABRIC_TEST_URL`` names a real endpoint.
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import os
 import re
@@ -240,9 +242,12 @@ class FakeDefaultCredential:
         self.requests: list[tuple[tuple[str, ...], dict[str, Any]]] = []
         FakeDefaultCredential.instances.append(self)
 
+    # The token the next get_token call returns; a test may swap it.
+    token = "user-token"
+
     def get_token(self, *scopes: str, **kwargs: Any) -> SimpleNamespace:
         self.requests.append((scopes, kwargs))
-        return SimpleNamespace(token="user-token")
+        return SimpleNamespace(token=FakeDefaultCredential.token)
 
     def close(self) -> None:
         pass
@@ -255,6 +260,7 @@ def _refuse_secret_credential(**_kwargs: Any) -> None:
 @pytest.fixture
 def default_credential(monkeypatch: MonkeyPatch) -> type[FakeDefaultCredential]:
     FakeDefaultCredential.instances = []
+    monkeypatch.setattr(FakeDefaultCredential, "token", "user-token")
     module = SimpleNamespace(
         DefaultAzureCredential=FakeDefaultCredential,
         ClientSecretCredential=_refuse_secret_credential,
@@ -346,6 +352,73 @@ def test_token_modes_give_each_identity_its_own_odbc_string() -> None:
     # The same identity keeps one string, so pooling still reuses its sessions,
     # and a new secret for the same principal does not change it.
     assert odbc(f"fabric://client-a:secret-2@{HOST}/db?tenant_id=tenant-1") == token_a
+
+
+OID_1 = "11111111-1111-1111-1111-111111111111"
+OID_2 = "22222222-2222-2222-2222-222222222222"
+TID_1 = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+TID_2 = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+
+def _entra_token(**claims: str) -> str:
+    """An unsigned JWT with *claims*: the connector reads claims, never verifies."""
+
+    def part(data: dict[str, str]) -> str:
+        raw = json.dumps(data).encode()
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    return f"{part({'alg': 'none'})}.{part(claims)}.signature"
+
+
+def _open_default_connection(token: str, driver: FakeDriver) -> str:
+    FakeDefaultCredential.token = token
+    FabricDatabase(f"fabric://{HOST}/sales_wh?auth=default").execute(
+        "SELECT 1 AS value"
+    )
+    return driver.connects[-1][0]
+
+
+def test_default_auth_keys_the_pool_on_the_principal_the_token_names(
+    driver: FakeDriver, default_credential: type[FakeDefaultCredential]
+) -> None:
+    # DefaultAzureCredential can resolve to another account later in the same
+    # process (a source appears or goes away), so the pool key must follow the
+    # principal actually signed in, not only the configuration.
+    first = _open_default_connection(_entra_token(oid=OID_1, tid=TID_1), driver)
+    # A renewed token for the same account: other claims differ, key does not.
+    renewed = _open_default_connection(
+        _entra_token(oid=OID_1.upper(), tid=TID_1, exp="1767225600"), driver
+    )
+    other = _open_default_connection(_entra_token(oid=OID_2, tid=TID_1), driver)
+    other_tenant = _open_default_connection(_entra_token(oid=OID_1, tid=TID_2), driver)
+
+    assert first == renewed
+    assert len({first, other, other_tenant}) == 3
+    assert not re.search(r"1111|2222|aaaa|bbbb", first + other + other_tenant)
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "not-a-jwt",
+        # Two segments, not a JWT.
+        _entra_token(oid=OID_1, tid=TID_1).rsplit(".", 1)[0],
+        # A character outside base64url in the payload.
+        _entra_token(oid=OID_1, tid=TID_1).replace(".", ".*", 1),
+        _entra_token(tid=TID_1),
+        _entra_token(oid="not-a-guid", tid=TID_1),
+        _entra_token(oid=OID_1, tid=TID_1).split(".")[0] + ".W10.signature",
+    ],
+)
+def test_default_auth_never_shares_a_session_it_cannot_attribute(
+    driver: FakeDriver, default_credential: type[FakeDefaultCredential], token: str
+) -> None:
+    # A token without readable GUID oid and tid claims gets a key of its own,
+    # so its session is never handed to another connection, even the same token.
+    first = _open_default_connection(token, driver)
+    second = _open_default_connection(token, driver)
+
+    assert first != second
 
 
 @pytest.mark.parametrize(
