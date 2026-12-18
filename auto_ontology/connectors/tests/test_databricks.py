@@ -24,6 +24,7 @@ from auto_ontology.connectors.databricks import (
     DatabricksDatabase,
     _described_partitions,
     _DescribeLayoutError,
+    _indexed_partitions,
     _parse_connection_string,
 )
 
@@ -187,6 +188,11 @@ def test_live_databricks_connector_end_to_end() -> None:
     try:
         database.ping()
         assert database.execute("SELECT 1 AS value").iloc[0]["value"] == 1
+        ids = database.execute(
+            "SELECT CAST(9007199254740993 AS BIGINT) AS id "
+            "UNION ALL SELECT CAST(NULL AS BIGINT) AS id"
+        )["id"].tolist()
+        assert 9007199254740993 in ids and None in ids
         assert isinstance(database.get_schemas(), list)
 
         metadata_frames = [
@@ -1969,3 +1975,120 @@ def test_a_missing_column_error_about_another_column_is_not_this_column() -> Non
 
     assert not _says_column_missing(error, "partition_index")
     assert _says_column_missing(error, "other")
+
+
+def _execute_with(
+    monkeypatch: MonkeyPatch,
+    description: list[tuple[Any, ...]],
+    rows: list[tuple[Any, ...]],
+) -> pd.DataFrame:
+    """Run one statement on a fake cursor that reports *description* and *rows*."""
+
+    class FakeCursor:
+        def __init__(self) -> None:
+            self.description = description
+
+        def __enter__(self) -> "FakeCursor":
+            return self
+
+        def __exit__(self, *_exc: Any) -> None:
+            return None
+
+        def execute(self, _sql_text: str, _parameters: Any = None) -> None:
+            return None
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return rows
+
+    class FakeConnection:
+        def cursor(self) -> FakeCursor:
+            return FakeCursor()
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "auto_ontology.connectors.databricks.sql.connect",
+        lambda **_kwargs: FakeConnection(),
+    )
+    return DatabricksDatabase(_connection_string()).execute("SELECT id FROM t")
+
+
+def _column(name: str, type_code: str) -> tuple[Any, ...]:
+    # databricks-sql-connector: (name, type_code, display_size, internal_size,
+    # precision, scale, null_ok), with type_code a lowercase type name.
+    return (name, type_code, None, None, None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("type_code", "value"),
+    [
+        ("bigint", 2**53 + 1),
+        ("bigint", 2**63 - 1),
+        ("int", 2**31 - 1),
+        ("smallint", 32767),
+        ("tinyint", 127),
+    ],
+)
+def test_an_integer_column_with_a_null_keeps_exact_values(
+    monkeypatch: MonkeyPatch, type_code: str, value: int
+) -> None:
+    """pandas would read the column as float64, rounding ids above 2**53."""
+    frame = _execute_with(monkeypatch, [_column("id", type_code)], [(value,), (None,)])
+
+    assert frame["id"].dtype == "object"
+    assert frame["id"].tolist() == [value, None]
+    assert type(frame["id"].iloc[0]) is int
+
+
+@pytest.mark.parametrize(
+    ("rows", "dtype", "values"),
+    [
+        ([(1,), (2,)], "int64", [1, 2]),
+        ([(None,), (None,)], "object", [None, None]),
+        ([], "object", []),
+    ],
+    ids=["no-null", "all-null", "no-rows"],
+)
+def test_an_integer_column_without_a_mixed_null_keeps_its_dtype(
+    monkeypatch: MonkeyPatch,
+    rows: list[tuple[Any, ...]],
+    dtype: str,
+    values: list[Any],
+) -> None:
+    frame = _execute_with(monkeypatch, [_column("id", "bigint")], rows)
+
+    assert frame["id"].dtype == dtype
+    assert frame["id"].tolist() == values
+
+
+def test_only_the_integer_columns_are_rebuilt(monkeypatch: MonkeyPatch) -> None:
+    big = 2**53 + 1
+    description = [
+        _column("ratio", "double"),
+        _column("id", "bigint"),
+        _column("id", "int"),
+    ]
+    rows = [(0.5, big, 5), (None, None, None)]
+
+    frame = _execute_with(monkeypatch, description, rows)
+
+    assert frame.dtypes.tolist() == ["float64", "object", "object"]
+    assert frame.iloc[:, 1].tolist() == [big, None]
+    assert frame.iloc[:, 2].tolist() == [5, None]
+
+
+def test_partition_order_reads_an_object_partition_index() -> None:
+    """With a NULL in it, ``partition_index`` now arrives as Python ints and None."""
+    columns = pd.DataFrame(
+        {
+            "table_schema": ["s", "s", "s"],
+            "table_name": ["t", "t", "t"],
+            "column_name": ["a", "b", "c"],
+            "partition_index": pd.Series([None, 1, 0], dtype=object),
+        }
+    )
+
+    partitions = _indexed_partitions(columns)
+
+    assert partitions["partition_columns"].tolist() == [["c", "b"]]
