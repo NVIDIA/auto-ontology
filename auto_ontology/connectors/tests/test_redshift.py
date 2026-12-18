@@ -42,6 +42,7 @@ class _Recorder:
 
     def __init__(self, *answers: pd.DataFrame) -> None:
         self.connector = RedshiftDatabase.__new__(RedshiftDatabase)
+        self.connector._database_name = "dev"
         self.sent: list[tuple[str, Any, Any]] = []
         self._answers = list(answers)
         self.connector.execute = self._execute  # type: ignore[method-assign]
@@ -83,7 +84,26 @@ def test_redshift_requests_utf8_client_encoding() -> None:
 def test_redshift_keeps_an_explicit_client_encoding() -> None:
     url = to_libpq_url("redshift://u:p@h:5439/dev?client_encoding=LATIN1")
 
-    assert parse_qs(urlparse(url).query) == {"client_encoding": ["LATIN1"]}
+    assert parse_qs(urlparse(url).query) == {
+        "client_encoding": ["LATIN1"],
+        "sslmode": ["require"],
+    }
+
+
+def test_redshift_defaults_to_encrypted_connections() -> None:
+    url = to_libpq_url("redshift://u:p@h:5439/dev")
+
+    assert parse_qs(urlparse(url).query)["sslmode"] == ["require"]
+
+
+def test_redshift_keeps_an_explicit_ssl_mode() -> None:
+    url = to_libpq_url(
+        "redshift://u:p@h:5439/dev?sslmode=verify-full&sslrootcert=system"
+    )
+
+    query = parse_qs(urlparse(url).query)
+    assert query["sslmode"] == ["verify-full"]
+    assert query["sslrootcert"] == ["system"]
 
 
 def test_redshift_rejects_another_scheme() -> None:
@@ -102,7 +122,9 @@ def test_redshift_connection_string_from_the_form() -> None:
         }
     )
 
-    assert result == "redshift://svc:p%40ss%2Fword@cluster.example:5439/dev"
+    assert result == (
+        "redshift://svc:p%40ss%2Fword@cluster.example:5439/dev?sslmode=require"
+    )
 
 
 def test_redshift_connection_string_keeps_a_given_port() -> None:
@@ -117,7 +139,36 @@ def test_redshift_connection_string_keeps_a_given_port() -> None:
         }
     )
 
-    assert result == "redshift://u:p@h:5440/dev"
+    assert result == "redshift://u:p@h:5440/dev?sslmode=require"
+
+
+def test_redshift_connection_string_verifies_when_asked() -> None:
+    result = build_connection_string(
+        {
+            "type": "redshift",
+            "host": "h",
+            "user": "u",
+            "password": "p",
+            "database": "dev",
+            "ssl_mode": "verify-full",
+        }
+    )
+
+    assert result == "redshift://u:p@h:5439/dev?sslmode=verify-full&sslrootcert=system"
+
+
+def test_redshift_connection_string_rejects_an_unknown_ssl_mode() -> None:
+    with pytest.raises(ValueError, match="SSL mode"):
+        build_connection_string(
+            {
+                "type": "redshift",
+                "host": "h",
+                "user": "u",
+                "password": "p",
+                "database": "dev",
+                "ssl_mode": "disable",
+            }
+        )
 
 
 # ----------------------------------------------------------------------------
@@ -126,7 +177,7 @@ def test_redshift_connection_string_keeps_a_given_port() -> None:
 
 
 def test_redshift_tables_skip_relispartition() -> None:
-    recorder = _Recorder(pd.DataFrame())
+    recorder = _Recorder(pd.DataFrame(), _no_late_binding_views())
 
     recorder.connector.get_tables()
 
@@ -153,6 +204,20 @@ def _no_late_binding_views() -> pd.DataFrame:
     return pd.DataFrame(columns=["table_schema", "table_name"])
 
 
+def _svv_rows(*rows: tuple[str, str, str, str, Any, int]) -> pd.DataFrame:
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "table_schema",
+            "table_name",
+            "column_name",
+            "data_type",
+            "is_nullable",
+            "ordinal_position",
+        ],
+    )
+
+
 def test_redshift_ordinal_position_without_window() -> None:
     # attnum 1, 3, 4 (2 was dropped) arrive in attnum order; ordinals are 1..3.
     recorder = _Recorder(
@@ -162,7 +227,7 @@ def test_redshift_ordinal_position_without_window() -> None:
             ("s", "t", "d", "date", True),
             ("s", "u", "x", "bigint", True),
         ),
-        _no_late_binding_views(),
+        _svv_rows(),
     )
 
     frame = recorder.connector.get_columns(timeout_s=30)
@@ -186,53 +251,70 @@ def test_redshift_ordinal_position_without_window() -> None:
 def test_redshift_late_binding_view_columns() -> None:
     recorder = _Recorder(
         _attribute_rows(("s", "t", "a", "integer", False)),
-        pd.DataFrame(
-            [("s", "lbv"), ("s", "gone")], columns=["table_schema", "table_name"]
-        ),
-        pd.DataFrame(
-            [
-                ("s", "lbv", "id", "bigint", None, 1),
-                ("s", "lbv", "code", "character varying", "NO", 2),
-            ],
-            columns=[
-                "table_schema",
-                "table_name",
-                "column_name",
-                "data_type",
-                "is_nullable",
-                "ordinal_position",
-            ],
+        _svv_rows(
+            ("s", "lbv", "id", "bigint", None, 1),
+            ("s", "lbv", "code", "character varying", "NO", 2),
         ),
     )
 
     frame = recorder.connector.get_columns()
 
-    views_sql, lookup = recorder.sent[1], recorder.sent[2]
-    assert "relkind = 'v'" in views_sql[0]
-    assert "NOT EXISTS" in views_sql[0]
-    # Only the views missing columns are looked up, by schema and full name.
-    assert "FROM svv_columns" in lookup[0]
-    assert lookup[1] == [["s"], ["s.lbv", "s.gone"]]
+    lookup_sql, parameters, _ = recorder.sent[1]
+    # One statement: svv_columns joined to the late-binding views on schema and
+    # name as separate values, with no array parameter.
+    assert "FROM svv_columns s JOIN (" in lookup_sql
+    assert "v.table_schema = s.table_schema AND v.table_name = s.table_name" in (
+        lookup_sql
+    )
+    assert "relkind = 'v'" in lookup_sql and "NOT EXISTS" in lookup_sql
+    assert "ANY(" not in lookup_sql.upper()
+    assert parameters is None
 
     lbv = frame[frame["table_name"] == "lbv"]
     assert list(lbv["column_name"]) == ["id", "code"]
     assert list(lbv["ordinal_position"]) == [1, 2]
     # Unknown nullability is read as nullable; 'NO' as not null.
     assert list(lbv["is_nullable"]) == [True, False]
-    # A view svv_columns cannot resolve either keeps no columns, without error.
-    assert "gone" not in set(frame["table_name"])
     assert list(frame[frame["table_name"] == "t"]["column_name"]) == ["a"]
 
 
-def test_redshift_skips_svv_columns_without_late_binding_views() -> None:
+def test_redshift_tables_leave_out_unresolved_late_binding_views() -> None:
+    tables = pd.DataFrame(
+        [
+            ("s", "t", TableTypes.BASE_TABLE),
+            ("s", "lbv", TableTypes.VIEW),
+            ("s", "gone", TableTypes.VIEW),
+        ],
+        columns=["table_schema", "table_name", "table_type"],
+    )
     recorder = _Recorder(
-        _attribute_rows(("s", "t", "a", "integer", False)), _no_late_binding_views()
+        tables,
+        pd.DataFrame(
+            [("s", "lbv"), ("s", "gone")], columns=["table_schema", "table_name"]
+        ),
+        _svv_rows(("s", "lbv", "id", "bigint", None, 1)),
+        _attribute_rows(("s", "t", "a", "integer", False)),
     )
 
-    recorder.connector.get_columns()
+    listed = recorder.connector.get_tables()
+    described = recorder.connector.get_columns()
 
-    assert len(recorder.sent) == 2
-    assert all("svv_columns" not in sql for sql, _, _ in recorder.sent)
+    # "gone" has no columns anywhere, so it is not listed; listing it would
+    # make create_dataframe refuse the whole connection.
+    assert list(listed["table_name"]) == ["t", "lbv"]
+    assert set(described["table_name"]) == {"t", "lbv"}
+    # svv_columns is read once per extraction and reused by get_columns.
+    assert sum("FROM svv_columns" in sql for sql, _, _ in recorder.sent) == 1
+
+
+def test_redshift_skips_nothing_without_late_binding_views() -> None:
+    recorder = _Recorder(
+        _attribute_rows(("s", "t", "a", "integer", False)), _svv_rows()
+    )
+
+    frame = recorder.connector.get_columns()
+
+    assert list(frame["table_name"]) == ["t"]
 
 
 def test_redshift_query_history_reads_sys_query_history() -> None:
@@ -246,11 +328,14 @@ def test_redshift_query_history_reads_sys_query_history() -> None:
     assert "query_type = 'SELECT'" in sql and "status = 'success'" in sql
     assert "ORDER BY end_time DESC" in sql
     assert f"LIMIT {QUERY_HISTORY_LIMIT}" in sql
-    assert parameters == [6]
+    # Only the connected database's statements.
+    assert "database_name = %s" in sql
+    assert parameters == ["dev", 6]
 
 
 def test_redshift_query_history_failure_is_empty() -> None:
     connector = RedshiftDatabase.__new__(RedshiftDatabase)
+    connector._database_name = "dev"
 
     def _fail(*args: Any, **kwargs: Any) -> pd.DataFrame:
         raise psycopg.errors.InsufficientPrivilege("permission denied")
@@ -378,7 +463,8 @@ def test_redshift_dialect_rules() -> None:
     assert rules.startswith("**Amazon Redshift-specific")
     for must in (
         "LISTAGG",
-        "CASE WHEN",
+        "SUM(CASE WHEN cond THEN amount END)",
+        "DECIMAL(23,4)",
         "DISTINCT ON",
         "JSON_EXTRACT_PATH_TEXT",
         "DATEADD",
