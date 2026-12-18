@@ -2985,6 +2985,7 @@ def test_optional_probe_budget_is_per_table_and_kind(
             connector, f"raw.other{i}", "status", 25
         ) == [1, 2]
     _sampling_breaker.report_probes("nvdp")
+    assert "prior" in caplog.text and "unverified" in caplog.text
     assert "ascending" in caplog.text and "budget" in caplog.text
     assert "`raw`.`t`.extra" in caplog.text
     assert "raw.t.extra" in caplog.text and "sampled" in caplog.text

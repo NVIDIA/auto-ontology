@@ -398,7 +398,7 @@ class _SamplingCircuitBreaker:
                 reason,
                 "sampled values only"
                 if kind == "distinct"
-                else "key values unverified",
+                else "key values unverified this run, any prior list retained",
             )
 
     def reset(self, database_name: str) -> None:
@@ -720,8 +720,10 @@ def _store_key_distinct_values(
         probed = probe_ascending_distinct_values(
             connector, table.get("schema_name"), table["name"], column_name
         )
-        # A skipped or empty probe invalidates evidence from an earlier compile.
-        values[column_name] = probed or []
+        # A skipped read says nothing about the previous exact key list.
+        # Only a successful empty read can clear it.
+        if probed is not None:
+            values[column_name] = probed
     store_column_distinct_values(table["id"], values)
 
 

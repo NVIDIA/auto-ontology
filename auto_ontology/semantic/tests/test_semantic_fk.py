@@ -2161,6 +2161,32 @@ def test_only_requested_keys_use_remaining_probe_slots() -> None:
         assert connector.execute.call_count == store.call_count == 5
 
 
+def test_failed_key_write_is_retried_without_repeating_the_query() -> None:
+    from auto_ontology.semantic import visit_enter
+
+    connector = MagicMock(dialect="postgres", database_name="retry")
+    connector.qualify.return_value = "public.target_table"
+    connector.execute.return_value = pd.DataFrame({"id": [1]})
+    keys = _keys([_key_row("attr", "t", None)], connector)
+    with (
+        patch.object(
+            visit_enter, "_sampling_breaker", visit_enter._SamplingCircuitBreaker()
+        ),
+        patch.object(
+            semantic_fk,
+            "store_column_distinct_values",
+            side_effect=[RuntimeError("write failed"), None],
+        ) as store,
+    ):
+        with pytest.raises(RuntimeError, match="write failed"):
+            keys.values("attr")
+        assert keys.stored() == []
+        assert keys.values("attr") == keys.values("attr") == [1]
+        assert keys.stored()[0][1] == [1]
+        assert store.call_count == 2
+        connector.execute.assert_called_once()
+
+
 def test_concurrent_key_lookups_share_the_read_and_write() -> None:
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
