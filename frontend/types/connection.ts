@@ -34,6 +34,17 @@ export type PostgresConnectionParams = {
 	database: string;
 };
 
+export type RedshiftConnectionParams = {
+	type: ConnectionType.REDSHIFT;
+	host: string;
+	port: string;
+	user: string;
+	password: string;
+	database: string;
+	/** require (default) or verify-full. */
+	ssl_mode?: 'require' | 'verify-full';
+};
+
 export type MySqlConnectionParams = {
 	type: ConnectionType.MYSQL;
 	host: string;
@@ -125,6 +136,7 @@ export type TableFilterParams = {
 export type ConnectionParams = (
 	| DatabricksConnectionParams
 	| PostgresConnectionParams
+	| RedshiftConnectionParams
 	| MySqlConnectionParams
 	| OracleConnectionParams
 	| SnowflakeConnectionParams

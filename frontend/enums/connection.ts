@@ -6,6 +6,7 @@
 export enum ConnectionType {
 	DATABRICKS = 'databricks',
 	POSTGRESQL = 'postgresql',
+	REDSHIFT = 'redshift',
 	MYSQL = 'mysql',
 	ORACLE = 'oracle',
 	SNOWFLAKE = 'snowflake',
@@ -20,6 +21,7 @@ export enum ConnectionType {
 export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.DATABRICKS]: 'Databricks',
 	[ConnectionType.POSTGRESQL]: 'PostgreSQL',
+	[ConnectionType.REDSHIFT]: 'Amazon Redshift',
 	[ConnectionType.MYSQL]: 'MySQL',
 	[ConnectionType.ORACLE]: 'Oracle',
 	[ConnectionType.SNOWFLAKE]: 'Snowflake',
@@ -52,6 +54,7 @@ export type ConnectionFieldKey =
 	| 'truststore_password'
 	| 'ssl_ca_file'
 	| 'ssl_server_cert_dn'
+	| 'ssl_mode'
 	| 'schema'
 	| 'http_scheme'
 	| 'sso_federation'
@@ -148,6 +151,28 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 		{ key: 'user', label: 'User', placeholder: 'postgres' },
 		{ key: 'password', label: 'Password', secret: true },
 		{ key: 'database', label: 'Database', placeholder: 'my_database' },
+	],
+	[ConnectionType.REDSHIFT]: [
+		{
+			key: 'host',
+			label: 'Host',
+			placeholder: '<cluster>.<id>.<region>.redshift.amazonaws.com',
+			hint: 'The cluster or Serverless workgroup endpoint, without the port.',
+		},
+		{ key: 'port', label: 'Port', placeholder: '5439', optional: true },
+		{ key: 'user', label: 'User' },
+		{ key: 'password', label: 'Password', secret: true },
+		{ key: 'database', label: 'Database', placeholder: 'dev' },
+		{
+			key: 'ssl_mode',
+			label: 'SSL Mode',
+			defaultValue: 'require',
+			options: [
+				{ value: 'require', label: 'Require (encrypted)' },
+				{ value: 'verify-full', label: 'Verify full (CA and host name)' },
+			],
+			hint: 'Verify full needs the cluster endpoint as Host; a private IP or VPC endpoint fails host-name checks.',
+		},
 	],
 	[ConnectionType.MYSQL]: [
 		{ key: 'host', label: 'Host', placeholder: 'localhost' },
