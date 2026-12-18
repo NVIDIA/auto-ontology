@@ -106,9 +106,18 @@ def _build_state(payload: AgentRequest) -> AgentState:
     target_db = payload.get("target_db")
     initial_path_state["target_db_chosen"] = bool(target_db)
     if target_db:
-        initial_path_state["target_db"] = resolve_target_database_name(
-            target_db, connectors
-        )
+        if (
+            not connectors
+            and sources["conversation"]
+            and not (sources["calculation"] or sources["information"])
+        ):
+            # A transcript-only scope need not have a warehouse connector.
+            # The memory tools still enforce both this scope and its owner.
+            initial_path_state["target_db"] = target_db.strip()
+        else:
+            initial_path_state["target_db"] = resolve_target_database_name(
+                target_db, connectors
+            )
     elif len(connectors) == 1:
         connector_db = getattr(connectors[0], "database_name", None)
         if connector_db:
