@@ -255,7 +255,7 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             f"?{'&'.join(params)}"
         )
 
-    if conn_type == "trino":
+    if conn_type in ("trino", "presto"):
         host = _require(connection, "host").rstrip("/")
         if host.startswith(("https://", "http://")):
             host = host.split("://", 1)[1]
@@ -275,12 +275,17 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         if schema:
             params.append(f"schema={_enc(schema)}")
         # Left to the connector when unset: it picks https for a password or a
-        # TLS port, http otherwise. See ``auto_ontology.connectors.trino``.
+        # TLS port, http otherwise. See ``auto_ontology.connectors.presto_family``.
         http_scheme = str(connection.get("http_scheme") or "").strip().lower()
         if http_scheme:
             params.append(f"http_scheme={_enc(http_scheme)}")
 
-        url = f"trino://{credentials}@{host}:{port}/{_enc(catalog)}"
+        if conn_type == "presto":
+            ca_bundle = str(connection.get("ssl_ca_file") or "").strip()
+            if ca_bundle:
+                params.append(f"ca_bundle={_enc(ca_bundle)}")
+
+        url = f"{conn_type}://{credentials}@{host}:{port}/{_enc(catalog)}"
         if params:
             url += f"?{'&'.join(params)}"
         return url

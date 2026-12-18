@@ -1,0 +1,331 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, Rahul Singh.
+# SPDX-License-Identifier: Apache-2.0
+
+from unittest.mock import Mock
+
+import duckdb
+import pytest
+from prestodb import dbapi
+from requests import Session
+from requests.adapters import HTTPAdapter
+from requests.exceptions import InvalidSchema
+
+from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.connectors.base import StatementTimeout
+from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.presto import PrestoDatabase
+from auto_ontology.connectors.registry import create_connector
+from auto_ontology.server.connections import service
+
+_URL = "presto://analyst@cluster.example/memory?schema=analytics"
+
+
+@pytest.fixture
+def connect(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    connect = Mock()
+    monkeypatch.setattr(dbapi, "connect", connect)
+    cursor = connect.return_value.cursor.return_value
+    cursor.description = None
+    cursor.fetchall.return_value = []
+    return connect
+
+
+def test_registered_connector_uses_official_client(connect: Mock) -> None:
+    url = build_connection_string(
+        {
+            "type": "presto",
+            "host": "cluster.example",
+            "user": "analyst",
+            "database": "memory",
+            "schema": "analytics",
+        }
+    )
+    assert url == "presto://analyst@cluster.example:8080/memory?schema=analytics"
+    connector = create_connector(url)
+    assert isinstance(connector, PrestoDatabase)
+    assert connector.database_name == "memory"
+    assert connector.dialect == "presto"
+    assert connector.qualify("analytics", 'new "orders"') == (
+        '"memory"."analytics"."new ""orders"""'
+    )
+    connector.ping()
+    connect.assert_called_once_with(
+        host="cluster.example",
+        port=8080,
+        user="analyst",
+        catalog="memory",
+        schema="analytics",
+        http_scheme="http",
+        source="auto-ontology",
+        auth=None,
+        session_properties=None,
+    )
+    assert connect.return_value._http_session.verify is True
+
+
+def test_tls_credentials_and_ca_bundle_round_trip(connect: Mock) -> None:
+    url = build_connection_string(
+        {
+            "type": "presto",
+            "host": "cluster.example",
+            "port": "9443",
+            "user": "a+b",
+            "password": "p:55@%",
+            "database": "memory",
+            "http_scheme": "https",
+            "ssl_ca_file": "/certs/Custom CA.pem",
+        }
+    )
+    PrestoDatabase(url).ping()
+    kwargs = connect.call_args.kwargs
+    auth = kwargs["auth"]
+    assert kwargs["port"] == 9443
+    assert kwargs["http_scheme"] == "https"
+    assert (auth._username, auth._password) == ("a+b", "p:55@%")
+    assert connect.return_value._http_session.verify == "/certs/Custom CA.pem"
+
+
+def test_tls_is_inferred_for_passwords(connect: Mock) -> None:
+    PrestoDatabase("presto://analyst:pw@cluster.example/memory").ping()
+    assert connect.call_args.kwargs["http_scheme"] == "https"
+
+
+def test_cleartext_basic_auth_is_rejected(connect: Mock) -> None:
+    with pytest.raises(ValueError, match="requires HTTPS"):
+        PrestoDatabase("presto://analyst:pw@cluster.example/memory?http_scheme=http")
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE", "POST"])
+def test_https_session_blocks_http_at_dispatch(
+    connect: Mock, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    transport = Mock(side_effect=AssertionError("Request reached the transport"))
+    monkeypatch.setattr(HTTPAdapter, "send", transport)
+
+    with Session() as session:
+        connect.return_value._http_session = session
+        PrestoDatabase(_URL + "&http_scheme=https").ping()
+        with pytest.raises(InvalidSchema, match="refuse cleartext HTTP"):
+            session.request(method, "http://cluster.example")
+        transport.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("true", True),
+        ("YES", True),
+        ("1", True),
+        ("on", True),
+        ("false", False),
+        ("NO", False),
+        ("0", False),
+        ("off", False),
+    ],
+)
+def test_verify_ssl_parses_explicit_booleans(
+    connect: Mock, value: str, expected: bool
+) -> None:
+    PrestoDatabase(_URL + f"&http_scheme=https&verify_ssl={value}").ping()
+    assert connect.return_value._http_session.verify is expected
+
+
+@pytest.mark.parametrize("value", ["ture", "", "%20"])
+@pytest.mark.parametrize("scheme", ["trino", "presto"])
+def test_invalid_verify_ssl_is_rejected(scheme: str, value: str) -> None:
+    with pytest.raises(ValueError, match="verify_ssl must be true or false"):
+        create_connector(
+            f"{scheme}://analyst@cluster.example/memory?verify_ssl={value}"
+        )
+
+
+def test_ingestion_metadata_filters_and_empty_shapes(connect: Mock) -> None:
+    connector = create_connector(_URL, schemas=["ORDER'S"])
+    cursor = connect.return_value.cursor.return_value
+    schema_rows = Mock()
+    schema_rows.description = [("schema_name", "varchar")]
+    schema_rows.fetchall.return_value = [("order's",), ("excluded",)]
+    connect.return_value.cursor.side_effect = [schema_rows, cursor] * 3
+    assert connector.get_tables().columns.tolist() == [
+        "table_schema",
+        "table_name",
+        "table_type",
+    ]
+    assert connector.get_columns().columns.tolist() == [
+        "table_schema",
+        "table_name",
+        "column_name",
+        "data_type",
+        "is_nullable",
+        "ordinal_position",
+    ]
+    assert connector.get_views().columns.tolist() == [
+        "table_schema",
+        "table_name",
+        "view_definition",
+    ]
+    assert connector.get_pks().columns.tolist() == [
+        "table_schema",
+        "table_name",
+        "column_name",
+        "ordinal_position",
+    ]
+    assert connector.get_fks().columns.tolist() == [
+        "table_schema",
+        "table_name",
+        "column_name",
+        "referenced_schema",
+        "referenced_table",
+        "referenced_column",
+    ]
+    assert connector.get_queries().columns.tolist() == ["end_time", "query_text"]
+    assert connect.call_args.kwargs["schema"] == "ORDER'S"
+    for call in cursor.execute.call_args_list:
+        sql, _ = call.args
+        assert '"memory"."information_schema".' in sql
+        assert "WHERE table_schema IN ('order''s')" in sql
+
+
+def test_populated_metadata_classifies_views_and_normalizes_nullability(
+    connect: Mock,
+) -> None:
+    database = PrestoDatabase("presto://analyst@cluster.example/memory")
+    cursor = connect.return_value.cursor.return_value
+    with duckdb.connect() as fixture:
+        fixture.execute("""
+            CREATE TABLE table_metadata (
+                table_schema VARCHAR, table_name VARCHAR, table_type VARCHAR
+            );
+            INSERT INTO table_metadata VALUES
+                ('analytics', 'summary', 'MATERIALIZED VIEW'),
+                ('analytics', 'orders', 'BASE TABLE'),
+                ('analytics', 'projection', 'VIEW');
+            CREATE TABLE column_metadata (
+                table_schema VARCHAR, table_name VARCHAR, column_name VARCHAR,
+                data_type VARCHAR, is_nullable VARCHAR, ordinal_position INTEGER
+            );
+            INSERT INTO column_metadata VALUES
+                ('analytics', 'orders', 'id', 'bigint', 'NO', 1),
+                ('analytics', 'orders', 'note', 'varchar', 'YES', 2);
+        """)
+
+        def execute(sql: str, _parameters: object) -> None:
+            sql = sql.replace(
+                '"memory"."information_schema"."tables"', "table_metadata"
+            )
+            sql = sql.replace(
+                '"memory"."information_schema"."columns"', "column_metadata"
+            )
+            result = fixture.execute(sql)
+            cursor.description = result.description
+            cursor.fetchall.return_value = result.fetchall()
+
+        cursor.execute.side_effect = execute
+        assert database.get_tables().set_index("table_name")[
+            "table_type"
+        ].to_dict() == {
+            "orders": TableTypes.BASE_TABLE,
+            "projection": TableTypes.VIEW,
+            "summary": TableTypes.MATERIALIZED_VIEW,
+        }
+        columns = database.get_columns()
+        assert columns["is_nullable"].dtype.kind == "b"
+        assert columns["is_nullable"].tolist() == [False, True]
+
+
+@pytest.mark.parametrize(
+    ("type_code", "value"),
+    [
+        ("TINYINT", 7),
+        ("smallint", 256),
+        ("integer", 100000),
+        ("bigint", 9007199254740993),
+    ],
+)
+def test_result_keeps_nullable_integers_exact_and_passes_parameters(
+    connect: Mock, type_code: str, value: int
+) -> None:
+    cursor = connect.return_value.cursor.return_value
+    cursor.description = [
+        ("n", type_code),
+        ("n", "bigint"),
+        ("amount", "decimal(4,2)"),
+        ("fraction", "double"),
+    ]
+    cursor.fetchall.return_value = [(value, 1, "7.50", 1.5), (None, 2, None, None)]
+    connector = PrestoDatabase(_URL)
+    frame = connector.execute("SELECT ?", [1])
+    cursor.execute.assert_called_once_with("SELECT ?", [1])
+    assert frame.iloc[:, 0].dtype.kind == "O"
+    assert frame.iloc[:, 0].tolist() == [value, None]
+    assert frame.iloc[:, 1].tolist() == [1, 2]
+    assert frame.iloc[:, 2].tolist() == ["7.50", None]
+    assert frame.iloc[:, 3].dtype.kind == "f"
+
+
+@pytest.mark.parametrize("permitted", [True, False])
+def test_connection_validation_checks_statement_cap_permission(
+    connect: Mock, monkeypatch: pytest.MonkeyPatch, permitted: bool
+) -> None:
+    monkeypatch.setattr(service, "_database_already_connected", lambda _name: False)
+    cursor = connect.return_value.cursor.return_value
+    cursor.description = [("schema_name", "varchar")]
+    cursor.fetchall.return_value = [("analytics",)]
+    if not permitted:
+        error = RuntimeError("Cannot set system session property query_max_run_time")
+        error.error_name = "PERMISSION_DENIED"
+        cursor.execute.side_effect = error
+    config = {
+        "type": "presto",
+        "host": "cluster.example",
+        "user": "analyst",
+        "database": "memory",
+    }
+    if permitted:
+        assert service.test_connection(config) == ["analytics"]
+    else:
+        with pytest.raises(PermissionError, match="administrator to grant it"):
+            service.test_connection(config)
+    connect.assert_called_once()
+    assert connect.call_args.kwargs["session_properties"] == {
+        "query_max_run_time": "15s"
+    }
+    connect.return_value._http_session.close.assert_called_once()
+
+
+def test_statement_cap_is_scoped_and_failure_closes_the_session(connect: Mock) -> None:
+    capped, ordinary = Mock(), Mock()
+    connect.side_effect = [capped, ordinary]
+    timed_cursor = capped.cursor.return_value
+    error = RuntimeError("coordinator canceled query")
+    error.error_name = "EXCEEDED_TIME_LIMIT"
+    timed_cursor.fetchall.side_effect = error
+    ordinary.cursor.return_value.description = None
+    connector = PrestoDatabase(_URL)
+
+    with pytest.raises(StatementTimeout) as timeout:
+        connector.execute("SELECT slow", timeout_s=2)
+    assert timeout.value.__cause__ is error
+    assert connect.call_args.kwargs["session_properties"] == {
+        "query_max_run_time": "2s"
+    }
+    timed_cursor.cancel.assert_called_once()
+    timed_cursor.close.assert_called_once()
+    capped._http_session.close.assert_called_once()
+
+    connector.execute("SELECT 1")
+    connector.execute("SELECT 2")
+    assert connect.call_count == 2
+    assert connect.call_args.kwargs["session_properties"] is None
+    ordinary._http_session.close.assert_not_called()
+    connector.close()
+    ordinary._http_session.close.assert_called_once()
+
+
+def test_view_query_propagates_connector_errors(connect: Mock) -> None:
+    connector = PrestoDatabase("presto://analyst@cluster.example/memory")
+    cursor = connect.return_value.cursor.return_value
+    cursor.execute.side_effect = PermissionError("catalog access denied")
+    with pytest.raises(PermissionError, match="catalog access denied"):
+        connector.get_views()
