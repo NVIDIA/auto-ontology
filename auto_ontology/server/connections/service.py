@@ -474,6 +474,9 @@ def _validate_required_fields(connection: dict[str, Any]) -> None:
         from auto_ontology.connectors.odbc import validate_connection_string
 
         validate_connection_string(build_connection_string(connection))
+    elif conn_type == "presto":
+        # Construction checks the effective transport without opening a session.
+        create_connector(build_connection_string(connection)).close()
 
 
 def create_connection(

@@ -89,8 +89,12 @@ class PrestoDatabase(PrestoFamilyDatabase):
 
         settings = self._settings
         password = settings["password"]
+        host = settings["host"]
+        # The Presto driver interpolates host and port directly into its URL.
+        if ":" in host:
+            host = f"[{host}]"
         connection = connect(
-            host=settings["host"],
+            host=host,
             port=settings["port"],
             user=settings["username"],
             catalog=self._catalog,
