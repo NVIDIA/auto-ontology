@@ -1239,10 +1239,10 @@ class PostgresVDB:
 
         ``kwargs["where"]`` is a langchain-postgres filter dict
         (e.g. ``{"label": "CustomAnalysis", "database_name": "prod"}``)
-        applied to the declared metadata columns; passed straight through to
-        ``PGVectorStore.similarity_search_with_score_by_vector``.
-
-        Requires an ``embeddings`` instance from the constructor.
+        passed to ``PGVectorStore.similarity_search_with_score_by_vector``.
+        If the first pass returns fewer than ``top_k`` rows, retry once with
+        exact distances for equality on ``database_name`` and optionally
+        ``label``. A full result stays approximate.
         """
         store = self._get_store()
         if store is None:
@@ -1255,14 +1255,32 @@ class PostgresVDB:
         # level. The attributable number is the per-statement `vdb.sql` line.
         _started = time.perf_counter()
 
+        where = kwargs.get("where")
+        # Never drop a predicate the exact query cannot express.
+        can_retry = (
+            isinstance(where, dict)
+            and where.keys() <= {_DATABASE_METADATA_COLUMN, _LABEL_METADATA_COLUMN}
+            and all(isinstance(value, str) for value in where.values())
+            and bool(where.get(_DATABASE_METADATA_COLUMN))
+        )
         results: list[list[dict]] = []
         for query in queries:
             try:
                 hits = store.similarity_search_with_score_by_vector(
                     embedding=query,
-                    filter=kwargs.get("where", None),
+                    filter=where,
                     k=top_k,
                 )
+                if can_retry and len(hits) < top_k:
+                    try:
+                        # The retry has its own snapshot. Never merge the two.
+                        results.append(self._exact_database_hits(query, where, top_k))
+                        continue
+                    except Exception as exc:
+                        logger.warning(
+                            "Exact vector retry failed (%s), keeping initial hits",
+                            type(exc).__name__,
+                        )
                 results.append(
                     [
                         {
@@ -1284,6 +1302,38 @@ class PostgresVDB:
             _pool_status(self._get_engine()),
         )
         return results
+
+    def _exact_database_hits(
+        self, query: list[float], where: dict[str, str], top_k: int
+    ) -> list[dict]:
+        """Recover rows lost when HNSW filters its candidates after the scan."""
+        # Order by the same function langchain-postgres uses for scoring.
+        # Only the distance operator (<=>) can drive an HNSW index scan.
+        statement = sql.SQL(
+            """
+            SELECT content, langchain_metadata, database_name, label,
+                   cosine_distance(embedding, %s) AS distance
+            FROM {table}
+            WHERE {filters} AND embedding IS NOT NULL
+            ORDER BY distance, langchain_id
+            LIMIT %s
+            """
+        ).format(
+            table=sql.Identifier(self.schema_name, self.collection_name),
+            filters=sql.SQL(" AND ").join(
+                sql.SQL("{} = %s").format(sql.Identifier(key)) for key in where
+            ),
+        )
+        vector = "[" + ",".join(str(float(x)) for x in query) + "]"
+        with psycopg.connect(self.connection_string, connect_timeout=3) as conn:
+            # Cap the extra work without relaxing a shorter server timeout.
+            conn.execute(
+                "SELECT set_config('statement_timeout', "
+                "LEAST(1000, NULLIF(setting::int, 0))::text, true) "
+                "FROM pg_settings WHERE name = 'statement_timeout'"
+            )
+            rows = conn.execute(statement, (vector, *where.values(), top_k)).fetchall()
+        return self._format_hits(rows)
 
     def retrieval_within(
         self,
@@ -1352,6 +1402,10 @@ class PostgresVDB:
             logger.error(f"Error in retrieval_within: {e}")
             return []
 
+        return self._format_hits(rows)
+
+    @staticmethod
+    def _format_hits(rows: list[tuple]) -> list[dict]:
         return [
             {
                 "text": content,

@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""``PostgresVDB.retrieval_within`` finds a slice's rows the HNSW index misses.
+"""Database and conversation searches can recover rows the HNSW index misses.
 
 The case it exists for: many rows outside the slice sit nearer the query than
 any row inside it. The index hands only its ``hnsw.ef_search`` nearest to the
@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from contextlib import nullcontext
+from unittest.mock import Mock, patch
 
 import psycopg
 import pytest
+from langchain_core.documents import Document
 
 from auto_ontology.infra.postgres import get_postgres_connection_string
 from auto_ontology.vdb.postgres import PostgresVDB
@@ -25,8 +28,11 @@ _THEIRS = 200
 
 
 @pytest.fixture
-def collection() -> Iterator[str]:
+def collection(request: pytest.FixtureRequest) -> Iterator[str]:
     """A small HNSW-indexed collection: theirs near the query, mine far."""
+    vector_type = (
+        "halfvec" if getattr(request, "param", None) == "halfvec" else "vector"
+    )
     name = f"probe_{uuid.uuid4().hex[:8]}"
     try:
         conn = psycopg.connect(get_postgres_connection_string(), connect_timeout=3)
@@ -41,7 +47,7 @@ def collection() -> Iterator[str]:
                 f"CREATE TABLE vdb.{name} ("
                 "  langchain_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"
                 "  content text,"
-                "  embedding vector(3),"
+                f"  embedding {vector_type}(3),"
                 "  database_name varchar(100),"
                 "  label varchar(100),"
                 "  langchain_metadata jsonb)"
@@ -67,7 +73,7 @@ def collection() -> Iterator[str]:
                     ),
                 )
             cur.execute(
-                f"CREATE INDEX ON vdb.{name} USING hnsw (embedding vector_cosine_ops)"
+                f"CREATE INDEX ON vdb.{name} USING hnsw (embedding {vector_type}_cosine_ops)"
             )
         conn.commit()
     try:
@@ -84,6 +90,7 @@ def _store(name: str) -> PostgresVDB:
         connection_string=get_postgres_connection_string(),
         schema_name="vdb",
         collection_name=name,
+        vector_size=3,
     )
 
 
@@ -147,3 +154,109 @@ def test_top_k_caps_the_hits(collection: str) -> None:
     )
 
     assert [hit["text"] for hit in hits] == ["mine near"]
+
+
+@pytest.fixture
+def search(
+    collection: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[PostgresVDB, Mock]:
+    # Control just the first pass so the test doesn't depend on the planner
+    # choosing HNSW on a tiny table. The retry runs against real pgvector.
+    vdb = _store(collection)
+    store = vdb._get_store()
+    assert store is not None
+    first = Mock(return_value=[])
+    monkeypatch.setattr(store, "similarity_search_with_score_by_vector", first)
+    return vdb, first
+
+
+@pytest.mark.parametrize(
+    "collection, top_k", [("vector", 1), ("halfvec", 5)], indirect=["collection"]
+)
+def test_database_search_recovers_a_missed_label(
+    collection: str, search: tuple[PostgresVDB, Mock], top_k: int
+) -> None:
+    # The closer rows have the wrong label, the wrong database, or both.
+    with psycopg.connect(get_postgres_connection_string()) as conn:
+        conn.execute(
+            f"UPDATE vdb.{collection} SET label = 'Term' "
+            "WHERE langchain_metadata ->> 'conversation_id' = 'm'"
+        )
+    vdb, _ = search
+    hits = vdb.retrieval(
+        [[1.0, 0.0, 0.0]], top_k=top_k, where={"database_name": "mem", "label": "Term"}
+    )[0]
+    assert [hit["text"] for hit in hits] == ["mine near", "mine far"][:top_k]
+    assert hits[0]["metadata"] == {
+        "database_name": "mem",
+        "label": "Term",
+        "conversation_id": "m",
+    }
+    assert hits[0]["_distance"] == pytest.approx(0.4, abs=1e-3)
+
+
+def test_retry_replaces_partial_hits_even_when_now_empty(
+    search: tuple[PostgresVDB, Mock],
+) -> None:
+    vdb, first = search
+    first.return_value = [(Document(page_content="since removed"), 0.0)]
+    for database, expected in [("other", ["mine elsewhere"]), ("missing", [])]:
+        hits = vdb.retrieval(
+            [[1.0, 0.0, 0.0]], top_k=2, where={"database_name": database}
+        )[0]
+        assert [hit["text"] for hit in hits] == expected
+
+
+@pytest.mark.parametrize(
+    "where, top_k",
+    [
+        (None, 2),
+        ({"label": "Term"}, 2),
+        ({"database_name": "mem", "label": "Term"}, 1),
+        ({"database_name": "mem", "schema_name": "public"}, 2),
+        ({"database_name": "mem", "label": {"$in": ["Term"]}}, 2),
+    ],
+)
+def test_no_retry_for_full_or_unsupported_searches(
+    search: tuple[PostgresVDB, Mock], where: dict | None, top_k: int
+) -> None:
+    vdb, first = search
+    first.return_value = [(Document(page_content="first"), 0.25)]
+    with patch.object(vdb, "_exact_database_hits") as retry:
+        hits = vdb.retrieval([[1.0, 0.0, 0.0]], top_k=top_k, where=where)
+    retry.assert_not_called()
+    assert hits[0][0]["text"] == "first"
+
+
+def test_failed_retry_keeps_first_hits_and_the_rest_of_the_batch(
+    search: tuple[PostgresVDB, Mock],
+) -> None:
+    vdb, first = search
+    first.side_effect = [
+        [(Document(page_content="first"), 0.25)],
+        [(Document(page_content="second"), 0.5)],
+    ]
+    with patch.object(
+        vdb, "_exact_database_hits", side_effect=psycopg.errors.QueryCanceled()
+    ) as retry:
+        hits = vdb.retrieval(
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], top_k=2, where={"database_name": "mem"}
+        )
+    assert retry.call_count == 2
+    assert [[row["text"] for row in page] for page in hits] == [["first"], ["second"]]
+
+
+@pytest.mark.parametrize(
+    "configured, expected", [("0", "1s"), ("500ms", "500ms"), ("30s", "1s")]
+)
+def test_retry_caps_statement_time_without_raising_a_lower_limit(
+    search: tuple[PostgresVDB, Mock], configured: str, expected: str
+) -> None:
+    vdb, _ = search
+    with psycopg.connect(get_postgres_connection_string()) as conn:
+        conn.execute("SELECT set_config('statement_timeout', %s, true)", (configured,))
+        # Keep the retry transaction open to inspect its local setting.
+        with patch.object(psycopg, "connect", return_value=nullcontext(conn)):
+            hits = vdb.retrieval([[1.0, 0.0, 0.0]], where={"database_name": "other"})
+        assert [hit["text"] for hit in hits[0]] == ["mine elsewhere"]
+        assert conn.execute("SHOW statement_timeout").fetchone() == (expected,)
