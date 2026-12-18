@@ -893,6 +893,150 @@ def test_routes_sharing_their_weakest_edge_keep_the_better_supported_start(
     assert [hop["target_table"] for hop in hops] == [confirmed, "hub", "regions"]
 
 
+def _orders_reach_regions_two_ways(world) -> None:
+    """``orders`` reaches ``regions`` through ``left`` (confirmed) or ``right`` (guessed)."""
+    world.table("regions", pk=["id"])
+    world.column("regions", "id")
+    world.attribute("region-id", owner="regions.id")
+    world.table("orders")
+    for via in ("left", "right"):
+        world.table(via, pk=["id"])
+        world.column(via, "id", 1)
+        world.column(via, "region_id", 2)
+        world.attribute(f"{via}-id", owner=f"{via}.id")
+        world.column("orders", f"{via}_id")
+        world.references(f"orders.{via}_id", f"{via}-id", method="declared")
+    world.references(
+        "left.region_id",
+        "region-id",
+        method="value_confirmed",
+        containment=1.0,
+        join_verified=True,
+    )
+    world.references("right.region_id", "region-id", method="llm_pick")
+
+
+def test_equally_short_routes_are_listed_best_supported_first(world) -> None:
+    _orders_reach_regions_two_ways(world)
+    anchor, dest = world.columns["orders.left_id"], world.columns["regions.id"]
+
+    routes = a.find_join_paths(anchor, dest, 3)
+
+    assert [
+        [(hop["target_table"], hop["method"]) for hop in route] for route in routes
+    ] == [
+        [("left", "declared"), ("regions", "value_confirmed")],
+        [("right", "declared"), ("regions", "llm_pick")],
+    ]
+    assert routes[0] == a.find_join_path(anchor, dest)
+
+
+def test_one_route_is_find_join_paths_at_a_limit_of_one(world) -> None:
+    _orders_reach_regions_two_ways(world)
+    anchor, dest = world.columns["orders.left_id"], world.columns["regions.id"]
+
+    assert a.find_join_paths(anchor, dest, 1) == [a.find_join_path(anchor, dest)]
+
+
+def test_parallel_edges_are_alternatives_too(world) -> None:
+    """An order's billing and shipping customer: one table pair, two meanings."""
+    world.table("customers", pk=["id"])
+    world.column("customers", "id")
+    world.attribute("customer-id", owner="customers.id")
+    world.table("orders")
+    world.column("orders", "billing_id", 1)
+    world.column("orders", "shipping_id", 2)
+    world.references("orders.billing_id", "customer-id", method="declared")
+    world.references("orders.shipping_id", "customer-id", method="value_match")
+
+    routes = a.find_join_paths(
+        world.columns["orders.billing_id"], world.columns["customers.id"], 5
+    )
+
+    assert [[hop["source_column"] for hop in route] for route in routes] == [
+        ["billing_id"],
+        ["shipping_id"],
+    ]
+
+
+def test_a_longer_route_is_never_an_alternative(world) -> None:
+    """``orders`` reaches ``regions`` in two hops through ``left``; the three-hop
+    route through ``far`` and ``farther`` is not listed."""
+    world.table("regions", pk=["id"])
+    world.column("regions", "id")
+    world.attribute("region-id", owner="regions.id")
+    world.table("orders")
+    world.table("left", pk=["id"])
+    world.column("left", "id", 1)
+    world.column("left", "region_id", 2)
+    world.attribute("left-id", owner="left.id")
+    world.column("orders", "left_id")
+    world.references("orders.left_id", "left-id", method="declared")
+    world.references("left.region_id", "region-id", method="declared")
+    world.table("far", pk=["id"])
+    world.column("far", "id", 1)
+    world.column("far", "farther_id", 2)
+    world.attribute("far-id", owner="far.id")
+    world.table("farther", pk=["id"])
+    world.column("farther", "id", 1)
+    world.column("farther", "region_id", 2)
+    world.attribute("farther-id", owner="farther.id")
+    world.column("orders", "far_id")
+    world.references("orders.far_id", "far-id", method="declared")
+    world.references("far.farther_id", "farther-id", method="declared")
+    world.references("farther.region_id", "region-id", method="declared")
+
+    routes = a.find_join_paths(
+        world.columns["orders.left_id"], world.columns["regions.id"], 5
+    )
+
+    assert [[hop["target_table"] for hop in route] for route in routes] == [
+        ["left", "regions"]
+    ]
+
+
+def test_alternatives_stop_at_the_limit(world) -> None:
+    world.table("hub", pk=["id"])
+    world.column("hub", "id")
+    world.attribute("hub-id", owner="hub.id")
+    world.table("orders")
+    for i in range(6):
+        world.column("orders", f"hub{i}_id", i + 1)
+        world.references(f"orders.hub{i}_id", "hub-id", method="value_match")
+
+    routes = a.find_join_paths(
+        world.columns["orders.hub0_id"], world.columns["hub.id"], 3
+    )
+
+    assert len(routes) == 3
+    assert len({route[0]["source_column"] for route in routes}) == 3
+
+
+def test_find_join_paths_queries_the_edges_once(world) -> None:
+    _orders_reach_regions_two_ways(world)
+    calls = 0
+    original = a.store
+
+    def counting_store():
+        nonlocal calls
+        calls += 1
+        return original()
+
+    a.store = counting_store
+    try:
+        routes = a._find_table_join_routes(
+            world.tables["orders"],
+            world.tables["regions"],
+            world.databases["shopdb"],
+            5,
+        )
+    finally:
+        a.store = original
+
+    assert calls == 1
+    assert len(routes) == 2
+
+
 def test_find_table_join_hops_queries_once_regardless_of_fan_out(world) -> None:
     """The property that separates this from a recursive CTE.
 

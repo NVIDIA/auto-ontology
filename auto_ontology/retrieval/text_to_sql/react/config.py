@@ -103,6 +103,18 @@ def max_tables_per_retrieve() -> int:
     return _int_env("TEXT_TO_SQL_REACT_MAX_TABLES_PER_RETRIEVE", 6)
 
 
+def join_routes() -> int:
+    """Equally short join routes ``retrieve`` shows for one table pair, 1 to 5.
+
+    At 1, the default, it shows the best supported route only. Above 1 it lists
+    the other routes of the same length under it, best supported first: they
+    cross other columns and can mean something else, such as an order's
+    salesperson or its contact person, so the model picks the one the question
+    means. Only the first route is recorded for ``predict``.
+    """
+    return min(max(_int_env("TEXT_TO_SQL_REACT_JOIN_ROUTES", 1), 1), 5)
+
+
 def siblings_enabled() -> bool:
     """Whether ``retrieve`` names the near-copies of each table it shows.
 

@@ -59,6 +59,7 @@ from auto_ontology.catalog.constants import Labels
 from auto_ontology.dal.attributes import (
     fetch_attr_column_contexts,
     find_join_path,
+    find_join_paths,
     semantic_fk_is_data_backed,
 )
 from auto_ontology.dal.candidates import expand_info
@@ -930,6 +931,25 @@ class _JoinRoute(NamedTuple):
     hops: list[dict]
 
 
+#: Starts each equally short route listed under a pair's first one.
+_OTHER_ROUTE = "  or, as short but through other columns (it can mean something else): "
+
+
+def _join_routes(anchor: str | None, dest: str | None) -> list[list[dict]]:
+    """The routes ``retrieve`` shows for one pair, best supported first.
+
+    One route unless ``TEXT_TO_SQL_REACT_JOIN_ROUTES`` asks for more
+    (:func:`config.join_routes`).
+    """
+    if not anchor or not dest:
+        return []
+    limit = config.join_routes()
+    if limit > 1:
+        return find_join_paths(anchor, dest, limit)
+    hops = find_join_path(anchor, dest)
+    return [hops] if hops else []
+
+
 def _join_lines(
     ctx: ToolContext, new_tables: list[dict], table_ids: list[str]
 ) -> list[_JoinRoute]:
@@ -951,15 +971,20 @@ def _join_lines(
         table, other = candidates[pair]
         anchor = _anchor_column_id(table)
         dest = _anchor_column_id(other)
-        hops = find_join_path(anchor, dest) if anchor and dest else []
-        if not hops:
+        routes = _join_routes(anchor, dest)
+        if not routes:
             ctx.joined_pairs.add(pair)
             ctx.deferred_join_pairs.pop(pair, None)
             continue
+        hops = routes[0]
         dialect = _dialect(ctx, table.get("database_name") or ctx.database_name)
         line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
             _hop_text(h, dialect) for h in hops
         )
+        for alternative in routes[1:]:
+            line += f"\n{_OTHER_ROUTE}" + " → ".join(
+                _hop_text(h, dialect) for h in alternative
+            )
         lines.append(_JoinRoute(pair, line, hops))
     return lines
 
