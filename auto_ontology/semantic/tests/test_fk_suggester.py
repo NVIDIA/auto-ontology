@@ -402,3 +402,96 @@ def test_declared_keys_are_never_flagged_not_useful(
     result = suggest_potential_foreign_keys(table, ctx)
 
     assert result.not_useful_column_names == ["scryfall_id"]
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=FkAndPkResult(
+        fk_suggestions=[
+            PotentialFkSuggestion(column_name="raceId", rationale="names races"),
+            PotentialFkSuggestion(column_name="driverId", rationale="names drivers"),
+        ],
+        pk_column_names=[],
+        is_junction_table=False,
+        junction_table_rationale="One row per lap of a driver in a race.",
+    ),
+)
+def test_composite_primary_key_parts_can_be_suggested(
+    mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    """Each part of a composite key may reference another table (#1114)."""
+    table = {
+        "id": "lt",
+        "name": "lapTimes",
+        "schema_name": "main",
+        "pk": ["raceId", "driverId", "lap"],
+    }
+    ctx = {
+        "columns": [
+            {"name": "raceId", "data_type": "integer"},
+            {"name": "driverId", "data_type": "integer"},
+            {"name": "lap", "data_type": "integer"},
+            {"name": "milliseconds", "data_type": "integer"},
+        ],
+        "fks": [],
+    }
+
+    result = suggest_potential_foreign_keys(table, ctx)
+
+    assert [s.column_name for s in result.suggestions] == ["raceId", "driverId"]
+    prompt = mock_invoke.call_args.args[1][1].content
+    assert (
+        "Primary key columns (composite; a part may still be a foreign key): "
+        "driverId, lap, raceId" in prompt
+    )
+    candidates = prompt.split("Candidate columns:\n", 1)[1]
+    assert "raceId" in candidates and "lap" in candidates
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=FkAndPkResult(
+        fk_suggestions=[
+            PotentialFkSuggestion(column_name="customer_id", rationale="own key"),
+            PotentialFkSuggestion(column_name="region_id", rationale="names region"),
+        ],
+        pk_column_names=[],
+        is_junction_table=False,
+        junction_table_rationale="",
+    ),
+)
+def test_single_column_primary_key_is_still_not_a_candidate(
+    mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    table = {
+        "id": "c",
+        "name": "customer",
+        "schema_name": "main",
+        "pk": ["customer_id"],
+    }
+    ctx = {
+        "columns": [
+            {"name": "customer_id", "data_type": "integer"},
+            {"name": "region_id", "data_type": "integer"},
+            {"name": "name", "data_type": "text"},
+        ],
+        "fks": [],
+    }
+
+    result = suggest_potential_foreign_keys(table, ctx)
+
+    assert [s.column_name for s in result.suggestions] == ["region_id"]
+    prompt = mock_invoke.call_args.args[1][1].content
+    assert "Primary key columns (exclude from suggestions): customer_id" in prompt
+    candidates = prompt.split("Candidate columns:\n", 1)[1]
+    assert "customer_id" not in candidates
