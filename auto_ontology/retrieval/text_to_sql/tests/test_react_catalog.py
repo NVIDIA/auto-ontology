@@ -330,6 +330,27 @@ def test_equally_short_join_routes_are_listed_under_the_first(
     assert ctx.join_paths == [{"path": [_ORDER_TO_CUSTOMER]}]
 
 
+def test_a_table_only_an_alternative_route_crosses_is_in_view(
+    calls: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    through_contacts = [
+        {**_ORDER_TO_CUSTOMER, "target_schema": "crm", "target_table": "contacts"},
+        {**_ORDER_TO_CUSTOMER, "source_schema": "crm", "source_table": "contacts"},
+    ]
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_JOIN_ROUTES", "2")
+    monkeypatch.setattr(
+        tool,
+        "find_join_paths",
+        lambda *_args: [[_ORDER_TO_CUSTOMER], through_contacts],
+    )
+    ctx = _ctx()
+    tool.retrieve(ctx, "how is revenue calculated")
+    tool.retrieve(ctx, "customer status")
+
+    assert ctx.was_shown("crm", "contacts")
+    assert ctx.join_paths == [{"path": [_ORDER_TO_CUSTOMER]}]
+
+
 @pytest.mark.parametrize(
     ("value", "routes"), [("", 1), ("0", 1), ("2", 2), ("9", 5), ("many", 1)]
 )

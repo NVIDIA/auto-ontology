@@ -928,7 +928,10 @@ def _tables_in_view(sql: str | None) -> set[tuple[str | None, str | None]]:
 class _JoinRoute(NamedTuple):
     pair: frozenset[str]
     line: str
+    #: The first route, the one recorded for ``predict``.
     hops: list[dict]
+    #: The hops of every route the line shows, so each table on them is in view.
+    shown: list[dict]
 
 
 #: Starts each equally short route listed under a pair's first one.
@@ -985,7 +988,9 @@ def _join_lines(
             line += f"\n{_OTHER_ROUTE}" + " → ".join(
                 _hop_text(h, dialect) for h in alternative
             )
-        lines.append(_JoinRoute(pair, line, hops))
+        lines.append(
+            _JoinRoute(pair, line, hops, [hop for route in routes for hop in route])
+        )
     return lines
 
 
@@ -1145,7 +1150,7 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
     named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
     join_routes = _join_lines(ctx, new_tables, table_ids)
-    named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
+    named += [(route.line, _hop_tables(route.shown)) for route in join_routes]
     sibling_warnings = (
         sibling_lines(
             ctx,

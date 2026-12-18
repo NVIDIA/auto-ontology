@@ -1554,6 +1554,19 @@ def _find_table_join_routes(
         return [best] if best else []
     length = len(best)
 
+    # A column can reach the same owner column through several attributes, one
+    # row each. Those are one hop: keep its best supported row, so the walk
+    # below takes each hop once and every walk that reaches the destination
+    # lists a new route. Edges are sorted with the rank after the columns, so
+    # the first of each hop is its best.
+    distinct: dict[str, list[_TableEdge]] = {}
+    for table_id, edges in adjacency.items():
+        best_of_hop: dict[tuple[str, str, str], _TableEdge] = {}
+        for edge in edges:
+            best_of_hop.setdefault(edge[:3], edge)
+        distinct[table_id] = list(best_of_hop.values())
+    adjacency = distinct
+
     # Steps from the destination, over edges reversed, so the walk below only
     # takes edges that stay on some shortest route and never reaches a dead end.
     incoming: dict[str, list[str]] = defaultdict(list)
