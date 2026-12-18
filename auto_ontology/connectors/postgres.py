@@ -138,7 +138,9 @@ class PostgresDatabase(SQLDatabase):
         if read_only:
             settings.append(("transaction_read_only", "on"))
         if timeout_s is not None:
-            settings.append(("statement_timeout", f"{max(1, int(timeout_s * 1000))}ms"))
+            settings.append(
+                ("statement_timeout", self._statement_timeout_value(timeout_s))
+            )
         with self._pool.connection() as conn:
             if not settings:
                 return _fetch_frame(conn, sql, parameters)
@@ -156,9 +158,17 @@ class PostgresDatabase(SQLDatabase):
             except psycopg.errors.QueryCanceled as exc:
                 # QueryCanceled also covers pg_cancel_backend(); only the
                 # timeout we set is ours to relabel.
-                if timeout_s is None or "statement timeout" not in str(exc):
+                if timeout_s is None or not self._is_statement_timeout(exc):
                     raise
                 raise StatementTimeout.since(timeout_s, started) from exc
+
+    def _statement_timeout_value(self, timeout_s: float) -> str:
+        """The ``statement_timeout`` setting for a cap of *timeout_s* seconds."""
+        return f"{max(1, int(timeout_s * 1000))}ms"
+
+    def _is_statement_timeout(self, exc: psycopg.errors.QueryCanceled) -> bool:
+        """Whether *exc* is the server enforcing our ``statement_timeout``."""
+        return "statement timeout" in str(exc)
 
     # ------------------------------------------------------------------
     # Schema introspection
