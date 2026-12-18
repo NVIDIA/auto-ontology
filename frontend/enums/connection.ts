@@ -6,6 +6,7 @@
 export enum ConnectionType {
 	DATABRICKS = 'databricks',
 	POSTGRESQL = 'postgresql',
+	REDSHIFT = 'redshift',
 	MYSQL = 'mysql',
 	ORACLE = 'oracle',
 	SNOWFLAKE = 'snowflake',
@@ -20,6 +21,7 @@ export enum ConnectionType {
 export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.DATABRICKS]: 'Databricks',
 	[ConnectionType.POSTGRESQL]: 'PostgreSQL',
+	[ConnectionType.REDSHIFT]: 'Amazon Redshift',
 	[ConnectionType.MYSQL]: 'MySQL',
 	[ConnectionType.ORACLE]: 'Oracle',
 	[ConnectionType.SNOWFLAKE]: 'Snowflake',
@@ -148,6 +150,18 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 		{ key: 'user', label: 'User', placeholder: 'postgres' },
 		{ key: 'password', label: 'Password', secret: true },
 		{ key: 'database', label: 'Database', placeholder: 'my_database' },
+	],
+	[ConnectionType.REDSHIFT]: [
+		{
+			key: 'host',
+			label: 'Host',
+			placeholder: '<cluster>.<id>.<region>.redshift.amazonaws.com',
+			hint: 'The cluster or Serverless workgroup endpoint, without the port.',
+		},
+		{ key: 'port', label: 'Port', placeholder: '5439', optional: true },
+		{ key: 'user', label: 'User' },
+		{ key: 'password', label: 'Password', secret: true },
+		{ key: 'database', label: 'Database', placeholder: 'dev' },
 	],
 	[ConnectionType.MYSQL]: [
 		{ key: 'host', label: 'Host', placeholder: 'localhost' },
