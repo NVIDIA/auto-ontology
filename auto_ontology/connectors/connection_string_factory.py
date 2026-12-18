@@ -18,6 +18,7 @@ from typing import Any, Mapping
 from urllib.parse import quote
 
 DEFAULT_POSTGRES_PORT = "5432"
+DEFAULT_REDSHIFT_PORT = "5439"
 DEFAULT_MYSQL_PORT = "3306"
 DEFAULT_ORACLE_PORT = "1521"
 DEFAULT_HEAVYDB_PORT = "6274"
@@ -105,6 +106,16 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         port = str(connection.get("port") or "").strip() or DEFAULT_POSTGRES_PORT
         return (
             f"postgresql://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
+        )
+
+    if conn_type == "redshift":
+        host = _require(connection, "host").rstrip("/")
+        user = _require(connection, "user")
+        password = _require(connection, "password")
+        database = _require(connection, "database")
+        port = str(connection.get("port") or "").strip() or DEFAULT_REDSHIFT_PORT
+        return (
+            f"redshift://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
         )
 
     if conn_type == "mysql":

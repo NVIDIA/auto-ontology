@@ -27,6 +27,7 @@ from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.odbc import ODBCDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
+from auto_ontology.connectors.redshift import RedshiftDatabase
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
 from auto_ontology.connectors.sqlite import SQLiteDatabase
 from auto_ontology.connectors.trino import TrinoDatabase
@@ -49,6 +50,7 @@ logger = logging.getLogger(__name__)
 CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "postgres": PostgresDatabase,
     "postgresql": PostgresDatabase,
+    "redshift": RedshiftDatabase,
     "mysql": MySQLDatabase,
     "oracle": OracleDatabase,
     "databricks": DatabricksDatabase,
