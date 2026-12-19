@@ -29,7 +29,7 @@ this class changes is what Redshift does differently:
 from __future__ import annotations
 
 import logging
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import pandas as pd
 import psycopg
@@ -71,13 +71,18 @@ def to_libpq_url(connection_string: str) -> str:
             f"Not a Redshift connection string (scheme {parts.scheme!r}); "
             "expected redshift://USER:PASSWORD@HOST:5439/DBNAME"
         )
-    query = parse_qsl(parts.query, keep_blank_values=True)
-    names = {name for name, _ in query}
+    # The caller's query string is kept byte for byte and only appended to:
+    # re-encoding it would turn a percent-encoded space into '+', which libpq
+    # does not decode as a space (a certificate path would stop resolving).
+    # Names are only read here, to see what is already set.
+    names = {name for name, _ in parse_qsl(parts.query, keep_blank_values=True)}
+    added = []
     if "client_encoding" not in names:
-        query.append(("client_encoding", "UTF8"))
+        added.append("client_encoding=UTF8")
     if "sslmode" not in names:
-        query.append(("sslmode", DEFAULT_SSL_MODE))
-    return urlunsplit(parts._replace(scheme="postgresql", query=urlencode(query)))
+        added.append(f"sslmode={DEFAULT_SSL_MODE}")
+    query = "&".join(part for part in (parts.query, *added) if part)
+    return urlunsplit(parts._replace(scheme="postgresql", query=query))
 
 
 class RedshiftDatabase(PostgresDatabase):
