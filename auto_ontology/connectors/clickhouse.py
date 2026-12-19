@@ -306,14 +306,25 @@ def _coerce_datetimes(
     a min/max profile of a timestamp column compares text -- which happens to
     order correctly for ``YYYY-MM-DD`` and then silently does not for anything
     downstream that does date arithmetic.
+
+    A column with a value pandas cannot hold is left as text. ``Date32`` and
+    ``DateTime64`` reach 2299-12-31, past the last pandas timestamp in 2262,
+    and ``errors="coerce"`` would turn such a value -- often a "no end date"
+    sentinel -- into NaT, reporting a row that has a date as one without.
     """
     for column, column_type in zip(columns, types):
         if not _is_datetime(column_type):
             continue
+        values = frame[column]
         try:
-            frame[column] = pd.to_datetime(frame[column], errors="coerce", utc=True)
+            parsed = pd.to_datetime(values, errors="coerce", utc=True)
         except (TypeError, ValueError):
             logger.debug("Could not parse %r as a datetime column", column)
+            continue
+        if (parsed.isna() & values.notna()).any():
+            logger.debug("Left %r as text: a value is outside the pandas range", column)
+            continue
+        frame[column] = parsed
     return frame
 
 

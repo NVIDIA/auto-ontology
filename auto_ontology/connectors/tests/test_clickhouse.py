@@ -266,6 +266,25 @@ def test_execute_parses_datetime_columns() -> None:
     assert pd.api.types.is_datetime64_any_dtype(frame["day"])
 
 
+def test_execute_keeps_dates_past_the_pandas_range_instead_of_nulling_them() -> None:
+    """Date32 and DateTime64 reach 2299-12-31; pandas timestamps stop in 2262.
+
+    Coercing such a column turned the far-future value, a common "no end date"
+    sentinel, into NaT, so a row that had a date read as one without.
+    """
+    db, server = _database()
+    server.queue_rows(
+        [("valid_to", "Date32"), ("seen", "DateTime")],
+        [["2299-12-31", "2026-01-02 03:04:05"], ["2026-01-02", None]],
+    )
+
+    frame = db.execute("SELECT valid_to, seen FROM events")
+
+    assert frame["valid_to"].tolist() == ["2299-12-31", "2026-01-02"]
+    assert pd.api.types.is_datetime64_any_dtype(frame["seen"])
+    assert frame["seen"].isna().tolist() == [False, True]
+
+
 def test_execute_passes_a_statement_timeout_to_the_server() -> None:
     db, server = _database()
     server.queue_rows([("x", "UInt8")], [[1]])
