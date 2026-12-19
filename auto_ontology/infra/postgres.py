@@ -10,6 +10,7 @@ local Postgres URL from the same ``POSTGRES_*`` env vars via this helper.
 
 from __future__ import annotations
 
+import errno
 import os
 import socket
 from urllib.parse import quote
@@ -55,6 +56,12 @@ def get_postgres_connection_string() -> str:
 _UNREACHABLE_SQLSTATE_CLASSES = ("08",)
 _UNREACHABLE_SQLSTATES = frozenset({"53300", "57P01", "57P02", "57P03"})
 
+# A host with one address that can't be routed to: asyncio re-raises the socket
+# error itself, an OSError that isn't a ConnectionError subclass.
+_UNREACHABLE_ERRNOS = frozenset(
+    {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, errno.EHOSTDOWN}
+)
+
 
 def is_postgres_unreachable(exc: BaseException) -> bool:
     """Whether *exc* means Postgres can't be reached, not that one statement failed.
@@ -95,6 +102,8 @@ def _is_unreachable_error(exc: BaseException) -> bool:
     if getattr(exc, "connection_invalidated", False):
         return True
     if isinstance(exc, (ConnectionError, socket.gaierror)):
+        return True
+    if isinstance(exc, OSError) and exc.errno in _UNREACHABLE_ERRNOS:
         return True
     # asyncio's create_connection, trying each address of a host, raises a
     # bare OSError listing every failure.

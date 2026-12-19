@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import socket
 
 import asyncpg
@@ -42,6 +43,9 @@ def _wrapped(orig: BaseException) -> sqlalchemy.exc.DBAPIError:
             "Multiple exceptions: [Errno 61] Connect call failed ('::1', 5432), "
             "[Errno 61] Connect call failed ('127.0.0.1', 5432)"
         ),
+        # A host with one address: asyncio re-raises the socket error as is.
+        OSError(errno.ENETUNREACH, "Network is unreachable"),
+        OSError(errno.EHOSTUNREACH, "No route to host"),
     ],
     ids=lambda exc: type(exc).__name__,
 )
@@ -72,6 +76,7 @@ def test_the_cause_is_found_through_a_wrapping_exception() -> None:
         ValueError("bad LLM output"),
         FileNotFoundError(2, "No such file"),
         OSError("something else"),
+        OSError(errno.EACCES, "Permission denied"),
     ],
     ids=lambda exc: type(exc).__name__,
 )
