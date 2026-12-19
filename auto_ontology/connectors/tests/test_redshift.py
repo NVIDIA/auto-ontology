@@ -107,6 +107,18 @@ def test_redshift_keeps_an_explicit_ssl_mode() -> None:
     assert query["sslrootcert"] == ["system"]
 
 
+def test_redshift_passes_the_query_string_through_unchanged() -> None:
+    # A percent-encoded space must stay %20: libpq does not read '+' as a space.
+    url = to_libpq_url(
+        "redshift://u:p@h:5439/dev?sslmode=verify-full&sslrootcert=%2Fcerts%2Fmy%20ca.pem"
+    )
+
+    assert url == (
+        "postgresql://u:p@h:5439/dev"
+        "?sslmode=verify-full&sslrootcert=%2Fcerts%2Fmy%20ca.pem&client_encoding=UTF8"
+    )
+
+
 def test_redshift_rejects_another_scheme() -> None:
     with pytest.raises(ValueError, match="Not a Redshift connection string"):
         to_libpq_url("postgresql://u:p@h:5432/db")
