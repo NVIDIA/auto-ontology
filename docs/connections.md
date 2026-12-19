@@ -445,11 +445,24 @@ skipped, and CI does not install the extra.
 
 #### Caveats
 
-- **Tested against one DBMS.** The connector was verified against OpenLink Virtuoso
-  8.3 through its ODBC driver on macOS (arm64), with unixODBC 2.3.14 and iODBC
-  3.52.16, pyodbc 5.5.0. On both driver managers the same checks gave identical
-  results across 38 catalogs: tables, columns, primary and foreign keys, view
-  text, schemas, queries, timeouts. Other drivers are untested.
+- **What was tested.** All on macOS (arm64) with pyodbc 5.5.0:
+  - **[OpenLink Virtuoso 8.3](https://virtuoso.openlinksw.com/)**, through its own
+    ODBC driver, with unixODBC 2.3.14 and iODBC 3.52.16: the full live test suite. On both driver managers the same
+    checks gave identical results across 38 catalogs: tables, columns, primary and
+    foreign keys, view text, schemas, queries, decimals, timeouts.
+  - **SQLite**, through the OpenLink SQLite driver: connection, catalog and
+    qualified-name checks.
+  - **[Informix 11](https://www.openlinksw.com/drivers/informix/odbc/),
+    [Oracle 18](https://www.openlinksw.com/drivers/oracle/odbc/),
+    [SQL Server 2017](https://www.openlinksw.com/drivers/sql-server/odbc/),
+    [PostgreSQL 12](https://www.openlinksw.com/drivers/postgresql/odbc/) and
+    [MySQL 8.0](https://www.openlinksw.com/drivers/mysql/odbc/)**,
+    through OpenLink UDA Multi-Tier on iODBC: connection, catalog and
+    qualified-name checks. SQL Server, PostgreSQL and MySQL were also exercised for
+    dialect choice, statement timeouts and view text.
+
+  The full live suite has only been run against Virtuoso. Other drivers, including
+  each engine's own vendor driver, are untested.
 - **Not run through the ingestion pipeline.** Verification was at the connector
   level. The full ingest (catalog extraction into Postgres plus embeddings) was not
   run with this connector.

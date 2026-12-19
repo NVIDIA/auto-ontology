@@ -362,10 +362,12 @@ one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`), as described i
 ## 13. Known limits
 
 - Verified on macOS (arm64) with unixODBC 2.3.14, iODBC 3.52.16 and pyodbc 5.5.0: the live
-  tests against OpenLink Virtuoso 8.3 on both managers, with identical results across 38
-  catalogs, and connection, catalog and qualified-name checks against SQLite (OpenLink
-  SQLite driver) and, through OpenLink UDA Multi-Tier, Informix 11, Oracle 18, SQL Server
-  2017, PostgreSQL 12 and MySQL 8.0 on iODBC. Other drivers are untested.
+  tests against [OpenLink Virtuoso 8.3](https://virtuoso.openlinksw.com/) on both managers, with identical results
+  across 38 catalogs, and connection, catalog and qualified-name checks against SQLite
+  (OpenLink SQLite driver) and, through OpenLink UDA Multi-Tier on iODBC,
+  [Informix 11](https://www.openlinksw.com/drivers/informix/odbc/), [Oracle 18](https://www.openlinksw.com/drivers/oracle/odbc/),
+  [SQL Server 2017](https://www.openlinksw.com/drivers/sql-server/odbc/), [PostgreSQL 12](https://www.openlinksw.com/drivers/postgresql/odbc/)
+  and [MySQL 8.0](https://www.openlinksw.com/drivers/mysql/odbc/). Other drivers are untested.
 - The full ingestion into Postgres, with embeddings, was never run with this connector. The
   connector-level extraction (`extract_tabular_db_data`) was.
 - A System DSN lost the Virtuoso Unicode driver's `WideAsUTF16` option in the tests made;
