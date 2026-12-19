@@ -88,7 +88,7 @@ Microsoft's sample sales database. You need Docker with Compose v2,
    ```
 
 4. Open <http://localhost:3000> and sign in with `AUTO_ONTOLOGY_ADMIN_EMAIL` and
-   `AUTO_ONTOLOGY_ADMIN_PASSWORD` from `.env`. Go to **Settings → Semantic
+   `AUTO_ONTOLOGY_ADMIN_PASSWORD` from `.env`. Go to **Settings → Configurations → Semantic
    Compilation** and turn it on. Ingestion runs at startup; compilation starts
    immediately and reports **Semantic compilation is ready** when it finishes.
 
