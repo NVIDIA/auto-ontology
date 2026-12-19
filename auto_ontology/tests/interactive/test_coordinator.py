@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from auto_ontology.retrieval.interactive import clarify
 from auto_ontology.retrieval.interactive.coordinator import (
     _apply_debug_seed,
     _apply_follow_up_seed,
@@ -183,6 +184,66 @@ def test_format_user_clarifications_concatenates_usable_answers():
         "Question: Which status?\n"
         "Answer: Use completed, ignoring case."
     ) in evidence
+
+
+def test_simulator_fallback_is_kept_for_history_only() -> None:
+    session = _make_session()
+    session.clarify_history = [{"q": "Which year?", "a": "2024"}]
+    session._pending_question = "Which region?"
+    answer = "  I'm not sure I understand your question.  "
+    with (
+        patch("auto_ontology.retrieval.interactive.coordinator._get_fast_llm"),
+        patch("auto_ontology.retrieval.interactive.coordinator._get_llm"),
+        patch(
+            "auto_ontology.retrieval.interactive.coordinator.merge_clarification",
+            return_value="",
+        ) as merge,
+        patch(
+            "auto_ontology.retrieval.interactive.coordinator.detect_incomplete_formulas",
+            return_value=[],
+        ) as gaps,
+    ):
+        apply_user_answer(session, answer)
+
+    assert session._pending_question is None
+    assert session.clarify_history[-1] == {"q": "Which region?", "a": answer}
+    assert session.working_question == "test question"
+    assert "2024" in _format_user_clarifications(session)
+    assert "Which region?" not in _format_user_clarifications(session)
+    merge.assert_not_called()
+    gaps.assert_not_called()
+
+
+def test_simulator_fallback_is_an_unanswered_topic_in_the_next_prompt() -> None:
+    session = _make_session()
+    answer = "I'm not sure I understand your question."
+    session.clarify_history = [
+        {"q": "Which year?", "a": "2024"},
+        {"q": "Which region?", "a": answer},
+    ]
+    session._grounded_knowledge_for = session.working_question
+    session._semantic_context_for = session.working_question
+    with patch.object(clarify, "safe_invoke_text", return_value="PROCEED") as invoke:
+        clarify.should_clarify(session, llm=None)
+
+    prompt = invoke.call_args.args[1]
+    assert f"A: {answer} [UNANSWERED" in prompt
+    assert "- Which region?" in prompt
+    assert "- Which year?" not in prompt
+
+
+def test_simulator_fallback_is_superseded_by_a_later_reply() -> None:
+    history = [{"q": "Which region?", "a": "I'm not sure I understand your question."}]
+    assert clarify._last_answer_is_stuck(history)
+    history.append({"q": "Which year?", "a": "2024"})
+    assert not clarify._last_answer_is_stuck(history)
+
+
+def test_simulator_fallback_inside_a_longer_answer_is_not_the_sentinel() -> None:
+    session = _make_session()
+    answer = "I'm not sure I understand your question. Use the bill-to city."
+    session.clarify_history = [{"q": "Which city?", "a": answer}]
+    assert answer in _format_user_clarifications(session)
 
 
 def test_format_user_clarifications_excludes_unusable_answers():

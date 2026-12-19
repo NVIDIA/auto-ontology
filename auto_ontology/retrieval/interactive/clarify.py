@@ -119,11 +119,19 @@ def should_inject_default_sort(question: str) -> bool:
     return not bool(_SORT_DIRECTION.search(question))
 
 
+def _is_stuck_answer(answer: str) -> bool:
+    # The BIRD simulator returns this exact reply on failure. A longer
+    # response can still include an instruction, so match the whole reply.
+    if answer.strip() == "I'm not sure I understand your question.":
+        return True
+    lower = answer.lower()
+    return any(phrase in lower for phrase in _STUCK_PHRASES)
+
+
 def _last_answer_is_stuck(history: list[dict]) -> bool:
     if not history:
         return False
-    last_answer = history[-1].get("a", "").lower()
-    return any(phrase in last_answer for phrase in _STUCK_PHRASES)
+    return _is_stuck_answer(history[-1].get("a", ""))
 
 
 def _ground_working_question(session: "InteractiveSessionState") -> None:
@@ -177,17 +185,13 @@ def should_clarify(
 
     def _fmt_turn(h: dict) -> str:
         a = h["a"]
-        stuck = any(phrase in a.lower() for phrase in _STUCK_PHRASES)
+        stuck = _is_stuck_answer(a)
         label = " [UNANSWERED — user could not clarify]" if stuck else ""
         return f"Q: {h['q']}\nA: {a}{label}"
 
     history_text = "\n".join(_fmt_turn(h) for h in session.clarify_history) or "None"
 
-    unanswered = [
-        h["q"]
-        for h in session.clarify_history
-        if any(phrase in h["a"].lower() for phrase in _STUCK_PHRASES)
-    ]
+    unanswered = [h["q"] for h in session.clarify_history if _is_stuck_answer(h["a"])]
     unanswered_topics_text = (
         "\n".join(f"- {q}" for q in unanswered) if unanswered else "None"
     )

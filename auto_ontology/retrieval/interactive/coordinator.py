@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .clarify import (
     should_clarify,
     refresh_grounded_knowledge,
-    _STUCK_PHRASES,
+    _is_stuck_answer,
     should_inject_default_sort,
     _DEFAULT_SORT_HINT,
 )
@@ -191,7 +191,7 @@ def _format_user_clarifications(session: InteractiveSessionState) -> str:
     for turn in session.clarify_history:
         question = str(turn.get("q") or "").strip()
         answer = str(turn.get("a") or "").strip()
-        if not answer or any(phrase in answer.lower() for phrase in _STUCK_PHRASES):
+        if not answer or _is_stuck_answer(answer):
             continue
         number = len(clarifications) + 1
         clarifications.append(
@@ -741,9 +741,7 @@ def apply_user_answer(session: InteractiveSessionState, answer: str) -> None:
     if session._pending_question:
         session.clarify_history.append({"q": session._pending_question, "a": answer})
         session._pending_question = None
-    answer_lower = answer.lower()
-    user_could_not_answer = any(phrase in answer_lower for phrase in _STUCK_PHRASES)
-    if not user_could_not_answer and session.clarify_history:
+    if not _is_stuck_answer(answer) and session.clarify_history:
         last_turn = session.clarify_history[-1]
         relevant_knowledge = session._grounded_knowledge or ""
 
