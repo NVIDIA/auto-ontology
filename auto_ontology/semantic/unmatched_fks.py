@@ -94,7 +94,11 @@ def attach_unmatched_fk_columns(
                 domain_summary=domain_summary,
                 generate_descriptions=generate_descriptions,
             )
-        except Exception:
+        except Exception as exc:
+            # The table's re-embed re-raises an outage; skipping it here would
+            # report the stage as done without that table's vectors (#1016).
+            if is_postgres_unreachable(exc):
+                raise
             logger.exception(
                 "attach_unmatched_fk_columns: failed for table %s", table_id
             )

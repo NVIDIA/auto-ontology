@@ -19,7 +19,7 @@ import psycopg
 import pytest
 import sqlalchemy.exc
 
-from auto_ontology.semantic import deterministic
+from auto_ontology.semantic import deterministic, unmatched_fks
 
 
 def _too_many_clients() -> sqlalchemy.exc.OperationalError:
@@ -56,3 +56,28 @@ def test_a_refresh_that_cant_reach_the_vector_store_is_raised() -> None:
 
 def test_a_refresh_that_fails_for_another_reason_is_still_logged() -> None:
     assert _describe(RuntimeError("embedding endpoint returned 500")) == ["amt"]
+
+
+def _attach(table_error: BaseException) -> int:
+    with (
+        patch.object(
+            unmatched_fks,
+            "find_unlinked_fk_columns",
+            return_value=[
+                {"table_id": "t1", "name": "a"},
+                {"table_id": "t2", "name": "b"},
+            ],
+        ),
+        patch.object(unmatched_fks, "is_flag_enabled", return_value=False),
+        patch.object(unmatched_fks, "_attach_table", side_effect=[table_error, 1]),
+    ):
+        return unmatched_fks.attach_unmatched_fk_columns("db")
+
+
+def test_an_outage_fails_the_unmatched_fk_stage() -> None:
+    with pytest.raises(sqlalchemy.exc.OperationalError):
+        _attach(_too_many_clients())
+
+
+def test_another_table_error_is_skipped_by_the_unmatched_fk_stage() -> None:
+    assert _attach(ValueError("bad description")) == 1
