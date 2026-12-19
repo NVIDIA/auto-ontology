@@ -286,7 +286,12 @@ def import_model(
     embed: bool = True,
 ) -> dict[str, Any]:
     """Validate and apply a YAML model document in either supported format."""
-    payload = yaml.safe_load(yaml_text)
+    try:
+        payload = yaml.safe_load(yaml_text)
+    except yaml.YAMLError as exc:
+        # A ValueError, which the router answers with 422: the file is not one
+        # it can read, and a parser error escaping as a 500 says the server broke.
+        raise ValueError(f"The file is not valid YAML: {exc}") from exc
     if not isinstance(payload, dict):
         raise ValueError("YAML document must deserialize to a mapping")
     source_format = detect_model_format(payload)
