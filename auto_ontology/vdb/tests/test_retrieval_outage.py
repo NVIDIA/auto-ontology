@@ -6,13 +6,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import patch
 
 import asyncpg
 import pytest
 
-from auto_ontology.vdb.postgres import PostgresVDB
+from auto_ontology.vdb.postgres import PostgresVDB, dispose_engine
 
 
 class _FailingStore:
@@ -21,6 +22,14 @@ class _FailingStore:
 
     def similarity_search_with_score_by_vector(self, **kwargs: Any) -> list:
         raise self._exc
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_engine_left_behind() -> Iterator[None]:
+    """``retrieval`` builds the process-wide engine from this module's dummy
+    URL; later tests would reuse it."""
+    yield
+    dispose_engine()
 
 
 def _vdb() -> PostgresVDB:
