@@ -149,7 +149,6 @@ export const MultiSelectFilter = ({
 						allSelected={selected === null}
 						onBulk={() => onChange(selected === null ? [] : null)}
 						disabled={!ready}
-						roomy
 					/>
 					{searchPlaceholder !== undefined && (
 						<InputsSearch

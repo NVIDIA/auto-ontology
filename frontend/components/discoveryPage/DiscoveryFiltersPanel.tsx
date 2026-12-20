@@ -344,9 +344,7 @@ const ObjectsFilter = ({
 						allSelected={allSelected}
 						onBulk={() => onChange(allSelected ? [] : null)}
 					/>
-					<div className="py-1.5" role="separator">
-						<div className="h-px bg-(--color-menu-divider)" />
-					</div>
+					<div className="pt-1.5" />
 					{groups.map((group) => (
 						<div key={group.title} role="group" aria-label={group.title}>
 							<p className="py-1.5 pl-4 text-xs leading-[18px] text-secondary">
@@ -487,7 +485,6 @@ const TagsFilter = ({
 						allSelected={allSelected}
 						onBulk={() => onChange(allSelected ? [] : null)}
 						disabled={!ready}
-						roomy
 					/>
 					<InputsSearch
 						borderless

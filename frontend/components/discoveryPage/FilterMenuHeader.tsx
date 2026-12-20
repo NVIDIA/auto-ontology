@@ -15,21 +15,12 @@ export const FilterMenuHeader = ({
 	allSelected,
 	onBulk,
 	disabled = false,
-	roomy = false,
 }: {
 	allSelected: boolean;
 	onBulk: () => void;
 	disabled?: boolean;
-	/** Taller, on the grey header fill, with a hairline beneath: the header of a menu that goes straight on to a search field. */
-	roomy?: boolean;
 }) => (
-	<div
-		className={`flex items-center justify-between gap-5 px-4 text-sm leading-5 whitespace-nowrap ${
-			roomy
-				? 'border-b border-[var(--color-menu-divider)] bg-surface-header py-3'
-				: 'bg-surface-header pt-3 pb-1.5'
-		}`}
-	>
+	<div className="flex items-center justify-between gap-5 border-b border-[var(--color-menu-divider)] bg-surface-header px-4 py-3 text-sm leading-5 whitespace-nowrap">
 		<span className="text-secondary">Filter By</span>
 		<button
 			type="button"

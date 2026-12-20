@@ -192,7 +192,6 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 					<FilterMenuHeader
 						allSelected={selected === null}
 						onBulk={() => onChange(selected === null ? [] : null)}
-						roomy
 					/>
 					{/* "AO-IL Menu Items" search row: the field's own placeholder and
 					    icon, with a hairline under it. */}
