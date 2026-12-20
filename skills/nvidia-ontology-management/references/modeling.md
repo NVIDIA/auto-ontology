@@ -15,9 +15,17 @@ Publication, promotion, and rollback belong to
 
 Before proposing an edit, record representative business questions and the
 required population, measure, grouping, time range, comparison, and exclusions.
+Draw the questions from what end users ask, and have a domain expert verify
+each answer: they become the eval set for every later change.
+
 Use the exported physical catalog and approved source evidence for schemas,
 types, keys, nullability, time columns, and relationships. Names and small value
 samples are supporting evidence, not proof of identity or cardinality.
+
+Compiled terms, descriptions, and SQL attributes are a draft until an expert
+certifies them. Get business rules the schema doesn't capture, such as which
+customers count as active, from the user or a domain expert, and record who
+supplied each.
 
 Define each concept by business identity and population. Similar names or equal
 current row sets do not make two concepts equivalent. Every attribute needs an
@@ -82,6 +90,20 @@ reverse joins, missing mappings, stale versions, ambiguous periods, unit
 confusion, and intended empty populations. Verify that each scoped question is
 answerable without changing its material meaning.
 
+### Measure the change
+
+Run the eval set before and after each change and compare:
+
+- accuracy against the expert-verified answers;
+- the steps each answer took (`reasoning`);
+- questions the change fixed, and questions it broke.
+
+Report any broken question before publication. To compare with and without the
+ontology over a full question set, use
+[auto-ontology-eval](https://github.com/NVIDIA/auto-ontology-eval).
+
+### Hand off
+
 Deliver:
 
 - a versioned semantic specification;
@@ -89,6 +111,7 @@ Deliver:
 - relationship and measure contracts;
 - approved join paths;
 - positive and negative tests;
+- eval set results before and after the change;
 - unresolved model or product gaps.
 
 A successful SQL execution, import response, or non-empty answer does not
