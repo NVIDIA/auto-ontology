@@ -32,6 +32,7 @@ from auto_ontology.dal.schema_version import require_current_schema  # noqa: E40
 from auto_ontology.server.chat.router import router as chat_router  # noqa: E402
 from auto_ontology.server.chat.worker import get_pool, shutdown_pool  # noqa: E402
 from auto_ontology.server.connections.router import router as connections_router  # noqa: E402
+from auto_ontology.server.slack.router import router as slack_router  # noqa: E402
 from auto_ontology.server.conversation_uploads.router import (  # noqa: E402
     router as conversation_uploads_router,
 )
@@ -122,6 +123,7 @@ def create_app() -> FastAPI:
     app.include_router(
         conversation_uploads_router, prefix="/api", tags=["conversation-uploads"]
     )
+    app.include_router(slack_router, prefix="/api", tags=["slack"])
 
     return app
 

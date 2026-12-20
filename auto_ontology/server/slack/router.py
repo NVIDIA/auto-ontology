@@ -1,0 +1,308 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""HTTP routes for connecting Slack and choosing the channels learned from.
+
+Plain ``def`` handlers: the Slack calls and the store writes block, and FastAPI
+runs a plain handler on a worker thread.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from auto_ontology.conversations.slack_api import SlackAccessError, SlackAuthError
+from auto_ontology.dal import slack as slack_dal
+from auto_ontology.dal.owners import EditSubject
+from auto_ontology.infra.feature_flags import (
+    SLACK_CONVERSATION_ENABLED_KEY,
+    is_flag_enabled,
+)
+from auto_ontology.server.identity import resolve_internal_user
+from auto_ontology.server.ingestion.proxy import trigger_slack_sync
+from auto_ontology.server.owners import enforce_edit
+from auto_ontology.server.responses import (
+    SlackAvailableChannelListResponse,
+    SlackChannelSyncListResponse,
+    SlackChannelSyncResponse,
+    SlackConnectionCreatedResponse,
+    SlackConnectionListResponse,
+    SlackConnectionTestResponse,
+)
+from auto_ontology.server.slack import service
+
+router = APIRouter()
+
+#: What a workspace's channels teach chat is shared infrastructure, so these are
+#: an admin's: no owner group can grant them on one row.
+_MANAGE = EditSubject(permission="slackConnection:manage", owner_id=None)
+_READ = EditSubject(permission="slackConnection:read", owner_id=None)
+
+_NOT_FOUND = {404: {"description": "No such connection or channel"}}
+
+
+class CreateSlackConnection(BaseModel):
+    name: str = Field(description="A short name: lowercase letters, digits, - or _.")
+    token: str = Field(description="The Slack app's bot token (xoxb-...).")
+
+
+class ChooseSlackChannel(BaseModel):
+    connection_id: str
+    channel_id: str
+    database_name: str = Field(
+        description="The database to learn the channel into: existing, or a new name."
+    )
+
+
+class UpdateSlackChannel(BaseModel):
+    enabled: bool
+
+
+def _user(request: Request) -> str:
+    user = resolve_internal_user(request, required=True)
+    assert user is not None
+    return user
+
+
+def _public(channel: dict[str, Any]) -> dict[str, Any]:
+    """A channel row without the sync's watermark and bookkeeping."""
+    hidden = {"oldest_ts", "unreadable_since", "database_id"}
+    return {k: v for k, v in channel.items() if k not in hidden}
+
+
+def _list_chosen() -> list[dict[str, Any]]:
+    return slack_dal.list_channels()
+
+
+def _slack_errors(exc: Exception) -> HTTPException:
+    if isinstance(exc, SlackAuthError):
+        return HTTPException(status_code=502, detail=str(exc))
+    if isinstance(exc, service.SlackNotFoundError):
+        return HTTPException(status_code=404, detail=str(exc))
+    return HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post(
+    "/slack/connections",
+    status_code=201,
+    response_model=SlackConnectionCreatedResponse,
+    responses={
+        401: {"description": "No user named"},
+        409: {"description": "The name, or the workspace, is already connected"},
+        422: {"description": "The name or token is malformed"},
+        502: {"description": "Slack rejected the token"},
+    },
+)
+def create_slack_connection(
+    request: Request, body: CreateSlackConnection
+) -> dict[str, Any]:
+    """Connect a Slack workspace with its bot token.
+
+    The token is checked with Slack and kept in Vault; it is never returned.
+    ``token_stored`` is false when Vault is not configured.
+    """
+    enforce_edit(request, _MANAGE)
+    user = _user(request)
+    try:
+        connection, stored = service.create_connection(
+            name=body.name, token=body.token, created_by=user
+        )
+    except service.SlackConnectionExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (service.InvalidSlackRequestError, SlackAuthError) as exc:
+        raise _slack_errors(exc) from exc
+    return {
+        "data": {"connection": {**connection, "channels": 0}, "token_stored": stored}
+    }
+
+
+@router.get("/slack/connections", response_model=SlackConnectionListResponse)
+def list_slack_connections(request: Request) -> dict[str, Any]:
+    """List connected Slack workspaces."""
+    enforce_edit(request, _READ)
+    connections = service.list_connections()
+    return {"data": connections, "count": len(connections)}
+
+
+@router.post(
+    "/slack/connections/{connection_id}/test",
+    response_model=SlackConnectionTestResponse,
+    responses={**_NOT_FOUND, 502: {"description": "Slack rejected the stored token"}},
+)
+def test_slack_connection(request: Request, connection_id: str) -> dict[str, Any]:
+    """Check that the stored token still works."""
+    enforce_edit(request, _MANAGE)
+    try:
+        return {"data": service.test_connection(connection_id)}
+    except (service.SlackNotFoundError, SlackAuthError) as exc:
+        raise _slack_errors(exc) from exc
+
+
+@router.delete(
+    "/slack/connections/{connection_id}",
+    status_code=200,
+    responses={
+        **_NOT_FOUND,
+        409: {"description": "A channel's memory is being ingested, built or deleted"},
+        502: {"description": "A channel's vectors could not be cleared; kept"},
+    },
+)
+def delete_slack_connection(request: Request, connection_id: str) -> dict[str, Any]:
+    """Disconnect a workspace: forget what its channels taught, and its token."""
+    enforce_edit(request, _MANAGE)
+    _forget_guard(lambda: service.delete_connection(connection_id))
+    return {"data": {"deleted": True}}
+
+
+def _forget_guard(action: Any) -> None:
+    from auto_ontology.server.conversation_uploads import service as uploads
+
+    try:
+        action()
+    except service.SlackNotFoundError as exc:
+        raise _slack_errors(exc) from exc
+    except uploads.UploadInProgressError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except uploads.VectorCleanupError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.get(
+    "/slack/connections/{connection_id}/channels",
+    response_model=SlackAvailableChannelListResponse,
+    responses={**_NOT_FOUND, 502: {"description": "Slack rejected the stored token"}},
+)
+def list_available_slack_channels(
+    request: Request, connection_id: str
+) -> dict[str, Any]:
+    """List the channels the bot is in, marking those chosen for sync.
+
+    A bot reads only where it was invited, so a channel missing here needs
+    ``/invite`` in Slack first.
+    """
+    enforce_edit(request, _READ)
+    try:
+        channels = service.available_channels(connection_id)
+    except (service.SlackNotFoundError, SlackAuthError) as exc:
+        raise _slack_errors(exc) from exc
+    for channel in channels:
+        if channel["sync"] is not None:
+            channel["sync"] = _public(channel["sync"])
+    return {"data": channels, "count": len(channels)}
+
+
+@router.get("/slack/channels", response_model=SlackChannelSyncListResponse)
+def list_slack_channels(request: Request) -> dict[str, Any]:
+    """List the channels chosen for sync, with how each last ran."""
+    enforce_edit(request, _READ)
+    channels = [_public(c) for c in _list_chosen()]
+    return {"data": channels, "count": len(channels)}
+
+
+@router.post(
+    "/slack/channels",
+    status_code=201,
+    response_model=SlackChannelSyncResponse,
+    responses={
+        **_NOT_FOUND,
+        401: {"description": "No user named"},
+        422: {"description": "The bot is not in the channel"},
+        502: {"description": "Slack rejected the stored token"},
+    },
+)
+def choose_slack_channel(request: Request, body: ChooseSlackChannel) -> dict[str, Any]:
+    """Learn from a channel.
+
+    The caller owns what it teaches: chat recalls it for them alone. Choosing
+    a channel again keeps what it has synced.
+    """
+    enforce_edit(request, _MANAGE)
+    user = _user(request)
+    try:
+        channel = service.choose_channel(
+            connection_id=body.connection_id,
+            channel_id=body.channel_id,
+            database_name=body.database_name,
+            created_by=user,
+        )
+    except (
+        service.SlackNotFoundError,
+        service.InvalidSlackRequestError,
+        service.SlackChannelUnavailableError,
+        SlackAuthError,
+        SlackAccessError,
+    ) as exc:
+        raise _slack_errors(exc) from exc
+    return {"data": _public(channel)}
+
+
+@router.patch(
+    "/slack/channels/{channel_sync_id}",
+    response_model=SlackChannelSyncResponse,
+    responses=_NOT_FOUND,
+)
+def update_slack_channel(
+    request: Request, channel_sync_id: str, body: UpdateSlackChannel
+) -> dict[str, Any]:
+    """Turn a channel's sync on or off. What it has taught is kept."""
+    enforce_edit(request, _MANAGE)
+    try:
+        return {
+            "data": _public(service.set_channel_enabled(channel_sync_id, body.enabled))
+        }
+    except service.SlackNotFoundError as exc:
+        raise _slack_errors(exc) from exc
+
+
+@router.delete(
+    "/slack/channels/{channel_sync_id}",
+    status_code=200,
+    responses={
+        **_NOT_FOUND,
+        409: {
+            "description": "The channel's memory is being ingested, built or deleted"
+        },
+        502: {"description": "Its vectors could not be cleared; the channel is kept"},
+    },
+)
+def delete_slack_channel(request: Request, channel_sync_id: str) -> dict[str, Any]:
+    """Stop learning from a channel and forget what it taught."""
+    enforce_edit(request, _MANAGE)
+    _forget_guard(lambda: service.delete_channel(channel_sync_id))
+    return {"data": {"deleted": True}}
+
+
+@router.post(
+    "/slack/sync",
+    status_code=202,
+    responses={
+        409: {"description": "Learning from Slack channels is turned off"},
+        502: {"description": "The ingestion service could not be reached"},
+    },
+)
+def sync_slack(
+    request: Request,
+    channel: str | None = Query(
+        default=None, description="Only this channel sync's id; default every one."
+    ),
+    since: str | None = Query(
+        default=None,
+        description="Read history from this UTC date (YYYY-MM-DD) instead of the "
+        "default backfill; for a first sync of a longer past.",
+    ),
+) -> dict[str, Any]:
+    """Ask the ingestion service to sync now, instead of at its next pass."""
+    enforce_edit(request, _MANAGE)
+    if not is_flag_enabled(SLACK_CONVERSATION_ENABLED_KEY):
+        raise HTTPException(
+            status_code=409, detail="Learning from Slack channels is turned off"
+        )
+    if not trigger_slack_sync(channel=channel, since=since):
+        raise HTTPException(
+            status_code=502, detail="The ingestion service could not be reached"
+        )
+    return {"data": {"started": True}}

@@ -28,6 +28,11 @@ from auto_ontology.server.models import (
     ColumnAttributeExplorationDetails,
     ColumnExplorationDetails,
     ConversationUpload,
+    SlackAvailableChannel,
+    SlackChannelSync,
+    SlackConnection,
+    SlackConnectionCreated,
+    SlackConnectionTest,
     CustomAnalysis,
     DataExplorationGraph,
     DatabaseSummary,
@@ -81,6 +86,12 @@ __all__ = [
     "ConnectionResponse",
     "ConnectionTestResponse",
     "ConversationUploadListResponse",
+    "SlackAvailableChannelListResponse",
+    "SlackChannelSyncListResponse",
+    "SlackChannelSyncResponse",
+    "SlackConnectionCreatedResponse",
+    "SlackConnectionListResponse",
+    "SlackConnectionTestResponse",
     "ConversationUploadResponse",
     "CustomAnalysisPageResponse",
     "CustomAnalysisResponse",
@@ -326,6 +337,14 @@ RulePageResponse = PagedListResponse[Rule]
 ConversationUploadResponse = DataResponse[ConversationUpload]
 ConversationUploadListResponse = ListResponse[ConversationUpload]
 DeletedConversationUploadResponse = DataResponse[DeletedConversationUpload]
+
+# Slack
+SlackConnectionListResponse = ListResponse[SlackConnection]
+SlackConnectionCreatedResponse = DataResponse[SlackConnectionCreated]
+SlackConnectionTestResponse = DataResponse[SlackConnectionTest]
+SlackChannelSyncResponse = DataResponse[SlackChannelSync]
+SlackChannelSyncListResponse = ListResponse[SlackChannelSync]
+SlackAvailableChannelListResponse = ListResponse[SlackAvailableChannel]
 
 # Catalog
 DatabaseListResponse = ListResponse[DatabaseSummary]

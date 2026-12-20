@@ -1,0 +1,224 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Connecting a Slack workspace and choosing the channels learned from.
+
+A connection is a bot token and the workspace it belongs to; the token lives in
+Vault (:mod:`auto_ontology.conversations.slack_token`), never in the database.
+A chosen channel is a memory scope plus an owner: the ingestion service's sync
+reads the channel and writes its threads as one conversation recalled for the
+owner alone.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from typing import Any
+
+from auto_ontology.conversations import slack_token
+from auto_ontology.conversations.slack_api import (
+    SlackApiClient,
+    SlackAuthError,
+)
+from auto_ontology.conversations.sources.slack_api import conversation_id
+from auto_ontology.dal import conversation_uploads as uploads_dal
+from auto_ontology.dal import slack as slack_dal
+from auto_ontology.server.conversation_uploads import service as uploads_service
+
+SlackConnectionExistsError = slack_dal.SlackConnectionExistsError
+SlackAuthError = SlackAuthError
+
+_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+
+
+class InvalidSlackRequestError(ValueError):
+    """The request is not one that can be carried out (maps to 422)."""
+
+
+class SlackNotFoundError(LookupError):
+    """The connection or channel does not exist (maps to 404)."""
+
+
+class SlackChannelUnavailableError(RuntimeError):
+    """The bot is not in the channel, or it does not exist (maps to 422)."""
+
+
+def client_for(connection: Mapping[str, Any]) -> SlackApiClient:
+    """A client for *connection*, from its stored token."""
+    token = slack_token.read_token(str(connection["name"]))
+    if not token:
+        raise SlackAuthError("token_not_found")
+    return SlackApiClient(token)
+
+
+def create_connection(
+    *, name: str, token: str, created_by: str | None
+) -> tuple[dict[str, Any], bool]:
+    """Check *token* with Slack, keep it, and record the workspace.
+
+    Returns the connection and whether the token was stored in Vault; without
+    Vault it is not stored anywhere and the sync reads it from the environment.
+    """
+    name = name.strip().lower()
+    if not _NAME.match(name):
+        raise InvalidSlackRequestError(
+            "The name is 1-40 lowercase letters, digits, '-' or '_'"
+        )
+    token = token.strip()
+    if not token.startswith("xoxb-"):
+        raise InvalidSlackRequestError(
+            "Use the bot token of the Slack app (it starts with 'xoxb-')"
+        )
+    workspace = SlackApiClient(token).auth_test()
+    connection = slack_dal.add_connection(
+        name=name,
+        team_id=workspace.team_id,
+        team_name=workspace.team_name,
+        bot_user_id=workspace.bot_user_id,
+        workspace_url=workspace.url,
+        created_by=created_by,
+    )
+    try:
+        stored = slack_token.store_token(name, token)
+    except Exception:
+        slack_dal.delete_connection(str(connection["id"]))
+        raise
+    return connection, stored
+
+
+def _connection(connection_id: str) -> dict[str, Any]:
+    connection = slack_dal.get_connection(connection_id)
+    if connection is None:
+        raise SlackNotFoundError("Slack connection not found")
+    return connection
+
+
+def _channel(channel_sync_id: str) -> dict[str, Any]:
+    channel = slack_dal.get_channel(channel_sync_id)
+    if channel is None:
+        raise SlackNotFoundError("Slack channel not found")
+    return channel
+
+
+def get_connection(connection_id: str) -> dict[str, Any]:
+    return _connection(connection_id)
+
+
+def get_channel(channel_sync_id: str) -> dict[str, Any]:
+    return _channel(channel_sync_id)
+
+
+def list_connections() -> list[dict[str, Any]]:
+    """Connections with how many channels each syncs."""
+    counts: dict[str, int] = {}
+    for channel in slack_dal.list_channels():
+        key = str(channel["connection_id"])
+        counts[key] = counts.get(key, 0) + 1
+    return [
+        {**connection, "channels": counts.get(str(connection["id"]), 0)}
+        for connection in slack_dal.list_connections()
+    ]
+
+
+def test_connection(connection_id: str) -> dict[str, Any]:
+    """Check the stored token still works; returns what Slack says it is."""
+    connection = _connection(connection_id)
+    workspace = client_for(connection).auth_test()
+    return {
+        "team_id": workspace.team_id,
+        "team_name": workspace.team_name,
+        "bot_user_id": workspace.bot_user_id,
+    }
+
+
+def available_channels(connection_id: str) -> list[dict[str, Any]]:
+    """Channels the bot is in, each with its sync row when chosen."""
+    connection = _connection(connection_id)
+    chosen = {str(c["channel_id"]): c for c in slack_dal.list_channels(connection_id)}
+    return [
+        {
+            "channel_id": channel.id,
+            "channel_name": channel.name,
+            "is_private": channel.is_private,
+            "sync": chosen.get(channel.id),
+        }
+        for channel in client_for(connection).list_channels()
+    ]
+
+
+def choose_channel(
+    *,
+    connection_id: str,
+    channel_id: str,
+    database_name: str,
+    created_by: str,
+) -> dict[str, Any]:
+    """Learn from *channel_id*, into the scope *database_name*.
+
+    The channel must be one the bot is in: choosing another would only fail on
+    the first sync. The caller becomes its owner, the one who recalls it.
+    """
+    connection = _connection(connection_id)
+    name = database_name.strip()
+    if not name:
+        raise InvalidSlackRequestError("Name the database to learn the channel into")
+    found = next(
+        (c for c in client_for(connection).list_channels() if c.id == channel_id),
+        None,
+    )
+    if found is None:
+        raise SlackChannelUnavailableError(
+            "The bot is not in that channel: invite it with /invite, then choose "
+            "the channel again"
+        )
+    name = uploads_dal.find_database_name(name) or name
+    row = slack_dal.add_channel(
+        connection_id=connection_id,
+        channel_id=found.id,
+        channel_name=found.name,
+        is_private=found.is_private,
+        database_id=slack_dal.ensure_database(name),
+        created_by=created_by,
+    )
+    return _channel(str(row["id"]))
+
+
+def set_channel_enabled(channel_sync_id: str, enabled: bool) -> dict[str, Any]:
+    row = slack_dal.set_channel_enabled(channel_sync_id, enabled)
+    if row is None:
+        raise SlackNotFoundError("Slack channel not found")
+    return row
+
+
+def _forget(channel: Mapping[str, Any], team_id: str) -> None:
+    """Remove the memory a channel wrote: its turns, graph and vectors."""
+    wanted = conversation_id(team_id, str(channel["channel_id"]))
+    for upload in uploads_dal.list_uploads():
+        if (
+            upload["database_name"] == channel["database_name"]
+            and upload["conversation_id"] == wanted
+        ):
+            uploads_service.delete_conversation_upload(str(upload["id"]))
+
+
+def delete_channel(channel_sync_id: str) -> None:
+    """Stop learning from a channel and forget what it taught.
+
+    The memory goes first: a failed delete leaves the channel chosen, so
+    deleting again retries, rather than orphaning memory nothing lists.
+    """
+    channel = _channel(channel_sync_id)
+    connection = _connection(str(channel["connection_id"]))
+    _forget(channel, str(connection["team_id"]))
+    slack_dal.delete_channel(channel_sync_id)
+
+
+def delete_connection(connection_id: str) -> None:
+    """Remove a connection, its channels' memory, and its token."""
+    connection = _connection(connection_id)
+    for channel in slack_dal.list_channels(connection_id):
+        _forget(channel, str(connection["team_id"]))
+    slack_dal.delete_connection(connection_id)
+    slack_token.delete_token(str(connection["name"]))

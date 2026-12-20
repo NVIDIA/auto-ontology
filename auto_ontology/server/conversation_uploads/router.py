@@ -52,14 +52,21 @@ _CONFLICT_CODES: dict[type[Exception], str] = {
 _INTERNAL = frozenset({"build_heartbeat_at", "build_claimed_at", "source_version"})
 
 
+_PRIVATE_ORIGINS = frozenset(
+    {ConversationOrigin.APP.value, ConversationOrigin.SLACK.value}
+)
+
+
 def _visible(upload: Mapping[str, Any], request: Request) -> bool:
     """Whether the caller may see and manage *upload*.
 
     An uploaded file is any upload manager's. An app chat's memory is private
     to the user who had the chat: managing uploads is not a say over someone
-    else's chats, and deleting the chat is what removes its memory.
+    else's chats, and deleting the chat is what removes its memory. A Slack
+    channel's is private to the user who chose it; removing the channel is what
+    deletes it.
     """
-    if upload.get("origin") != ConversationOrigin.APP.value:
+    if upload.get("origin") not in _PRIVATE_ORIGINS:
         return True
     user = resolve_internal_user(request, required=False)
     return user is not None and upload.get("uploaded_by") == user
@@ -185,7 +192,7 @@ def upload_conversation(
 def list_conversation_uploads(request: Request) -> dict[str, Any]:
     """List uploaded conversations, newest first, with their status.
 
-    App chats' memory is listed only to the user who had each chat.
+    App chats' and Slack channels' memory is listed only to its owner.
     """
     enforce_edit(request, _READ)
     uploads = [u for u in uploads_dal.list_uploads() if _visible(u, request)]
