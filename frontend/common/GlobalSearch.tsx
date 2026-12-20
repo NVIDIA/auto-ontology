@@ -278,9 +278,9 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 	// A recent search fills the field; the dialog then searches it as it would anything typed.
 	const handleRecentSelect = (search: RecentSearch) => handleQueryChange(search.term);
 
-	// A result opened is the point at which a search proved useful, so that is what gets kept.
+	// Opening a result is the clearest sign the search was worth keeping, so it moves to the top.
 	const handleResultNavigate = () => {
-		addRecentSearch({ term: query, filters: null, summary: null });
+		addRecentSearch({ term: trimmedQuery, filters: null, summary: null });
 		handleClose();
 	};
 
@@ -316,7 +316,6 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 	 */
 	const handleAdvancedSearch = () => {
 		const term = query.trim();
-		addRecentSearch({ term, filters: null, summary: null });
 		handleClose();
 		router.push(
 			term.length >= GLOBAL_SEARCH_MIN_QUERY_LENGTH
@@ -331,6 +330,11 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 	const visibleError = searchSettled ? listError : null;
 	const showEmpty = searchSettled && visibleError === null && visibleItems.length === 0;
 	const showPlaceholder = !queryActive;
+	// A search is kept once it has found something, not on every pause while a word is typed.
+	const foundCount = visibleItems.length;
+	useEffect(() => {
+		if (foundCount > 0) addRecentSearch({ term: trimmedQuery, filters: null, summary: null });
+	}, [foundCount, trimmedQuery]);
 	const itemCounts = visibleItems.reduce<Record<string, number>>((acc, item) => {
 		const kind = searchObjectTypeFromHit(item);
 		acc[kind] = (acc[kind] ?? 0) + 1;

@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { rulesApi } from '@/api/rules';
 import {
 	globalSearchCountsFromResponse,
@@ -169,6 +169,8 @@ type DiscoveryResultsProps = {
 	/** Searches to offer before anything has been searched. */
 	recentSearches: readonly RecentSearch[];
 	onSelectRecent: (search: RecentSearch) => void;
+	/** A result's link was followed to its own page. */
+	onNavigate: () => void;
 };
 
 const DiscoveryResults = ({
@@ -183,6 +185,7 @@ const DiscoveryResults = ({
 	selectedKey,
 	recentSearches,
 	onSelectRecent,
+	onNavigate,
 }: DiscoveryResultsProps) => {
 	if (loading) return <GlobalSearchResultsSkeleton className="px-5 pt-1 pb-5" />;
 
@@ -205,7 +208,7 @@ const DiscoveryResults = ({
 				items={items}
 				query={query}
 				descriptionSearched={descriptionSearched}
-				onNavigate={() => {}}
+				onNavigate={onNavigate}
 				showGoTo
 				onSelect={onSelect}
 				selectedKey={selectedKey}
@@ -377,6 +380,20 @@ export const DiscoveryView = ({
 	// loading: no response will arrive to settle it.
 	const searchKey = applied === null ? '' : `${epoch}::${selectedTab}`;
 	const loading = applied !== null && !appliedMatchesNothing && answeredKey !== searchKey;
+	// A search is kept once it has found something, so the list holds searches worth running again
+	// and never the half-typed terms or the empty answers along the way.
+	const answeredCount = items.length;
+	const rememberApplied = useCallback(() => {
+		if (applied === null || applied.term === '') return;
+		addRecentSearch({
+			term: applied.term,
+			filters: discoveryFiltersNarrow(applied.filters) ? applied.filters : null,
+			summary: summarizeDiscoveryFilters(applied.filters),
+		});
+	}, [applied]);
+	useEffect(() => {
+		if (!loading && answeredCount > 0) rememberApplied();
+	}, [rememberApplied, loading, answeredCount]);
 	// Tracked apart from the list, which can land first: the tab strip has to
 	// stay up as a skeleton until the counts it is drawn from have answered.
 	const countsKey = applied === null ? '' : `${epoch}::${countsAttempt}`;
@@ -469,21 +486,11 @@ export const DiscoveryView = ({
 		);
 	};
 
-	// Kept when a person asks for the search (Enter, Apply, a recent one), not on the pause that
-	// follows each word typed, which would list every half-typed term.
-	const rememberSearch = (term: string, searchFilters: DiscoveryFilters) =>
-		addRecentSearch({
-			term,
-			filters: discoveryFiltersNarrow(searchFilters) ? searchFilters : null,
-			summary: summarizeDiscoveryFilters(searchFilters),
-		});
-
 	const handleRecentSelect = (search: RecentSearch) => {
 		const next = search.filters ?? DEFAULT_DISCOVERY_FILTERS;
 		setQuery(search.term);
 		setFilters(next);
 		runSearch(search.term, next);
-		rememberSearch(search.term, next);
 	};
 
 	const handleQueryChange = (value: string) => {
@@ -496,7 +503,6 @@ export const DiscoveryView = ({
 
 	const handleFiltersApply = () => {
 		runSearch(query, filters);
-		rememberSearch(query, filters);
 	};
 
 	const handleFiltersReset = () => {
@@ -649,7 +655,6 @@ export const DiscoveryView = ({
 						onSubmit={(event) => {
 							event.preventDefault();
 							runSearch(query, filters);
-							rememberSearch(query, filters);
 						}}
 						className="flex shrink-0 items-center gap-2 px-10 pb-5"
 					>
@@ -774,10 +779,14 @@ export const DiscoveryView = ({
 								clearResults();
 								setEpoch((value) => value + 1);
 							}}
-							onSelect={(item) => setSelected({ item, epoch })}
+							onSelect={(item) => {
+								rememberApplied();
+								setSelected({ item, epoch });
+							}}
 							selectedKey={quickViewItem === null ? null : selectedKey}
 							recentSearches={recentSearches}
 							onSelectRecent={handleRecentSelect}
+							onNavigate={rememberApplied}
 						/>
 					</div>
 				</main>
@@ -787,7 +796,7 @@ export const DiscoveryView = ({
 							key={globalSearchItemKey(quickViewItem)}
 							item={quickViewItem}
 							onClose={() => setSelected(null)}
-							onNavigate={() => {}}
+							onNavigate={rememberApplied}
 						/>
 					</div>
 				)}
