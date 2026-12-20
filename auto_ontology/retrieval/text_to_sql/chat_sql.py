@@ -24,6 +24,7 @@ import pandas as pd
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
+from sqlglot.tokens import TokenType
 
 from auto_ontology.infra.feature_flags import get_sql_query_timeout_seconds
 
@@ -88,6 +89,42 @@ _FALLBACK_WRITE_WORDS = re.compile(
 )
 
 
+# Keywords that start a write statement. sqlglot can fold a ``;``-less batch
+# (T-SQL ``SELECT 1 DELETE FROM t``) into one SELECT, so the token stream is
+# checked as well as the tree. As a function (``INSERT(...)``, ``REPLACE(...)``)
+# they are harmless and allowed.
+_WRITE_TOKENS = frozenset(
+    getattr(TokenType, name)
+    for name in (
+        "DELETE",
+        "INSERT",
+        "UPDATE",
+        "DROP",
+        "ALTER",
+        "CREATE",
+        "MERGE",
+        "TRUNCATE",
+        "REPLACE",
+        "GRANT",
+        "COMMAND",
+        "COPY",
+        "EXECUTE",
+    )
+    if hasattr(TokenType, name)
+)
+
+
+def _find_write_token(sql: str, dialect: str | None) -> str | None:
+    """Return the first write keyword in *sql*'s token stream, if any."""
+    tokens = sqlglot.tokenize(sql, read=dialect or None)
+    for token, following in zip(tokens, [*tokens[1:], None]):
+        if token.token_type in _WRITE_TOKENS and (
+            following is None or following.token_type != TokenType.L_PAREN
+        ):
+            return token.text.upper()
+    return None
+
+
 def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
     """Raise :class:`ReadOnlyViolation` unless *sql* is one read-only query.
 
@@ -103,6 +140,9 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
     """
     if not sql or not sql.strip().strip(";").strip():
         raise ReadOnlyViolation("Empty SQL statement.")
+    if "/*!" in sql:
+        # MySQL runs the body of a ``/*! ... */`` comment, but sqlglot drops it.
+        raise ReadOnlyViolation("MySQL executable comments (/*! ... */) are refused.")
     try:
         trees = [t for t in sqlglot.parse(sql, read=dialect or None) if t is not None]
     except SqlglotError:
@@ -122,6 +162,14 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
     if not isinstance(tree, _ROOTS):
         raise ReadOnlyViolation(
             f"Only read-only SELECT statements are allowed, got {type(tree).__name__}."
+        )
+    try:
+        keyword = _find_write_token(sql, dialect)
+    except SqlglotError:
+        keyword = None
+    if keyword is not None:
+        raise ReadOnlyViolation(
+            f"Read-only SELECT statements only; found {keyword} keyword."
         )
     bad = tree.find(*_WRITE_NODES)
     if bad is not None:

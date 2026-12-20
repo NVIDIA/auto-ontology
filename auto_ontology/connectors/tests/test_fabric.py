@@ -1423,3 +1423,8 @@ def test_empty_result_probe_uses_the_fabric_row_cap(
     assert f"TOP {min(cap, 10)} " in sent
     if cap == 1:
         assert sent == sql
+
+
+def test_a_semicolon_free_batch_with_a_write_is_refused() -> None:
+    with pytest.raises(ReadOnlyViolation):
+        prepare_read_only("SELECT 1\nDELETE FROM dbo.orders")

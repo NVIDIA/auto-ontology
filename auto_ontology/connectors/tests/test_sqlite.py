@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -315,7 +316,7 @@ def test_declared_types_are_kept_as_declared(
     }
 
 
-def test_read_only_blocks_writes_and_resets(tmp_path) -> None:
+def test_read_only_blocks_writes_and_resets(tmp_path: Path) -> None:
     db = _connector(tmp_path, "create table t(a); insert into t values (1);")
 
     with pytest.raises(sqlite3.OperationalError):
@@ -324,3 +325,13 @@ def test_read_only_blocks_writes_and_resets(tmp_path) -> None:
 
     db.execute("DELETE FROM t")
     assert len(db.execute("SELECT * FROM t")) == 0
+
+
+def test_read_only_keeps_a_query_only_setting_the_caller_made(tmp_path: Path) -> None:
+    db = _connector(tmp_path, "create table t(a); insert into t values (1);")
+    db.execute("PRAGMA query_only = ON")
+
+    db.execute("SELECT * FROM t", read_only=True)
+
+    with pytest.raises(sqlite3.OperationalError):
+        db.execute("DELETE FROM t")

@@ -320,6 +320,16 @@ def _has_limit_keyword(sql: str, dialect: str, tree: exp.Expression) -> bool:
     )
 
 
+# T-SQL lets statements follow each other with no ``;``, and sqlglot folds that
+# into one SELECT (``SELECT 1 DELETE FROM t``), so check the tokens too.
+_WRITE_KEYWORD_TOKENS = frozenset(
+    getattr(TokenType, name)
+    for name in ("DELETE", "INSERT", "UPDATE", "DROP", "ALTER", "CREATE", "MERGE")
+    + ("TRUNCATE", "GRANT", "COMMAND", "COPY", "EXECUTE")
+    if hasattr(TokenType, name)
+)
+
+
 def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
     """Validate one read-only T-SQL query and preserve its text and binding order.
 
@@ -342,6 +352,14 @@ def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
             "Fabric connector is read-only: only SELECT and WITH queries are "
             f"allowed, not {tree.key.upper()}"
         )
+    tokens = sqlglot.tokenize(sql, read=dialect)
+    for token, following in zip(tokens, [*tokens[1:], None]):
+        if token.token_type in _WRITE_KEYWORD_TOKENS and (
+            following is None or following.token_type != TokenType.L_PAREN
+        ):
+            raise ReadOnlyViolation(
+                f"Fabric connector is read-only: found {token.text.upper()} keyword"
+            )
     if _has_limit_keyword(sql, dialect, tree):
         raise ReadOnlyViolation(
             "Fabric does not support LIMIT; use SELECT TOP (n) or "

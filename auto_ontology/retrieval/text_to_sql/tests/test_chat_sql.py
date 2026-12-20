@@ -273,3 +273,25 @@ def test_a_refused_write_is_logged_as_a_warning(caplog: LogCaptureFixture) -> No
 
     assert "Refused" in caplog.text
     assert "Executing" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("sql", "dialect"),
+    [
+        ("SELECT 1\nDELETE FROM orders", "tsql"),
+        ("SELECT 1 DROP TABLE orders", "tsql"),
+        ("SELECT 1 /*!50000 INTO OUTFILE '/tmp/x' */", "mysql"),
+    ],
+)
+def test_batches_sqlglot_merges_and_executable_comments_are_refused(
+    sql: str, dialect: str
+) -> None:
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql(sql, dialect)
+
+
+def test_write_keywords_used_as_functions_or_names_pass() -> None:
+    assert_read_only_sql(
+        "SELECT insert('a', 1, 1, 'b'), replace(x, 'a', 'b') FROM t", "mysql"
+    )
+    assert_read_only_sql('SELECT update_count, "delete" FROM t', "postgres")
