@@ -24,6 +24,8 @@ import {
 	totalGlobalSearchCount,
 } from '@/common/GlobalSearchTabs';
 import { Modal } from '@/common/modal';
+import { RecentSearches } from '@/common/RecentSearches';
+import { addRecentSearch, useRecentSearches } from '@/lib/recentSearches';
 import { InputsSearch } from '@/common/InputsSearch';
 import {
 	GLOBAL_SEARCH_ALL_TAB,
@@ -33,7 +35,7 @@ import {
 import { EmptyStateVariant } from '@/enums/emptyState';
 import { TextMatchOption } from '@/enums/search';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
-import type { GlobalSearchItem, GlobalSearchRequest } from '@/types/search';
+import type { GlobalSearchItem, GlobalSearchRequest, RecentSearch } from '@/types/search';
 
 // The dialog has no toggles. Keep these defaults in sync with Discovery.
 const DEFAULT_SEARCH_FILTERS = { description: true, synonyms: true, tag_names: true } as const;
@@ -102,6 +104,8 @@ type GlobalSearchBodyProps = {
 	query: string;
 	showEmpty: boolean;
 	showPlaceholder: boolean;
+	recentSearches: readonly RecentSearch[];
+	onSelectRecent: (search: RecentSearch) => void;
 	error: string | null;
 	onRetry: () => void;
 	onNavigate: () => void;
@@ -115,6 +119,8 @@ const GlobalSearchBody = ({
 	query,
 	showEmpty,
 	showPlaceholder,
+	recentSearches,
+	onSelectRecent,
 	error,
 	onRetry,
 	onNavigate,
@@ -145,7 +151,11 @@ const GlobalSearchBody = ({
 				action={{ label: 'Try Again', onClick: onRetry }}
 			/>
 		) : null}
-		{showPlaceholder ? (
+		{showPlaceholder && recentSearches.length > 0 ? (
+			// Nothing typed yet, but there is history: the design's recent searches in place of the illustration.
+			<RecentSearches searches={recentSearches} onSelect={onSelectRecent} />
+		) : null}
+		{showPlaceholder && recentSearches.length === 0 ? (
 			// Nothing typed yet: the AO "Global Search" empty state, vertically centred.
 			<div className="flex h-full items-center justify-center py-[100px]">
 				<NoResults
@@ -182,6 +192,7 @@ export type GlobalSearchModalProps = {
  */
 export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => {
 	const router = useRouter();
+	const recentSearches = useRecentSearches();
 	const [query, setQuery] = useState('');
 	const [selectedTab, setSelectedTab] = useState(GLOBAL_SEARCH_ALL_TAB);
 	const [items, setItems] = useState<GlobalSearchItem[]>([]);
@@ -264,6 +275,15 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 		setSelectedTab(GLOBAL_SEARCH_ALL_TAB);
 	};
 
+	// A recent search fills the field; the dialog then searches it as it would anything typed.
+	const handleRecentSelect = (search: RecentSearch) => handleQueryChange(search.term);
+
+	// A result opened is the point at which a search proved useful, so that is what gets kept.
+	const handleResultNavigate = () => {
+		addRecentSearch({ term: query, filters: null, summary: null });
+		handleClose();
+	};
+
 	const handleClose = () => {
 		setQuery('');
 		setSelectedTab(GLOBAL_SEARCH_ALL_TAB);
@@ -296,6 +316,7 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 	 */
 	const handleAdvancedSearch = () => {
 		const term = query.trim();
+		addRecentSearch({ term, filters: null, summary: null });
 		handleClose();
 		router.push(
 			term.length >= GLOBAL_SEARCH_MIN_QUERY_LENGTH
@@ -372,9 +393,11 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 					query={trimmedQuery}
 					showEmpty={showEmpty}
 					showPlaceholder={showPlaceholder}
+					recentSearches={recentSearches}
+					onSelectRecent={handleRecentSelect}
 					error={visibleError}
 					onRetry={handleRetry}
-					onNavigate={handleClose}
+					onNavigate={handleResultNavigate}
 					afterBanner={showLimitBanner}
 				/>
 			</div>

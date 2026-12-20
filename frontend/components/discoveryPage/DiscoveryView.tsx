@@ -39,6 +39,8 @@ import { SortMenu } from '@/common/SortMenu';
 import { Toast } from '@/common/Toast';
 import { ToastVariant } from '@/enums/toast';
 import { InputsSearch } from '@/common/InputsSearch';
+import { RecentSearches } from '@/common/RecentSearches';
+import { addRecentSearch, useRecentSearches } from '@/lib/recentSearches';
 import { DEFAULT_DISCOVERY_FILTERS } from '@/constants/discovery';
 import {
 	GLOBAL_SEARCH_ALL_TAB,
@@ -58,6 +60,7 @@ import type {
 import type { SortDirection } from '@/types/sortMenu';
 import type { RuleTagDraft } from '@/types/rules';
 import type {
+	RecentSearch,
 	CertificationFilter,
 	DataTypeFilter,
 	GlobalSearchItem,
@@ -68,6 +71,7 @@ import {
 	changedDiscoveryFilterCount,
 	discoveryFiltersMatchNothing,
 	discoveryFiltersNarrow,
+	summarizeDiscoveryFilters,
 } from './DiscoveryFiltersPanel';
 
 const SORT_OPTIONS: { key: DiscoverySortKey; label: string }[] = [
@@ -162,6 +166,9 @@ type DiscoveryResultsProps = {
 	onRetry: () => void;
 	onSelect: (item: GlobalSearchItem) => void;
 	selectedKey: string | null;
+	/** Searches to offer before anything has been searched. */
+	recentSearches: readonly RecentSearch[];
+	onSelectRecent: (search: RecentSearch) => void;
 };
 
 const DiscoveryResults = ({
@@ -174,6 +181,8 @@ const DiscoveryResults = ({
 	onRetry,
 	onSelect,
 	selectedKey,
+	recentSearches,
+	onSelectRecent,
 }: DiscoveryResultsProps) => {
 	if (loading) return <GlobalSearchResultsSkeleton className="px-5 pt-1 pb-5" />;
 
@@ -201,6 +210,17 @@ const DiscoveryResults = ({
 				onSelect={onSelect}
 				selectedKey={selectedKey}
 				className="px-5 pt-1 pb-5"
+			/>
+		);
+	}
+
+	// Before any search the design offers the searches already run, as a card on the page.
+	if (!searched && recentSearches.length > 0) {
+		return (
+			<RecentSearches
+				searches={recentSearches}
+				onSelect={onSelectRecent}
+				className="my-1 rounded-lg border border-divider"
 			/>
 		);
 	}
@@ -316,6 +336,7 @@ export const DiscoveryView = ({
 			sortDirection,
 		};
 	}, [query, filters, applied, committed, selectedTab, sortBy, sortDirection]);
+	const recentSearches = useRecentSearches();
 	const [items, setItems] = useState<GlobalSearchItem[]>([]);
 	const [counts, setCounts] = useState<Record<string, number>>({});
 	const [listError, setListError] = useState<string | null>(null);
@@ -448,6 +469,23 @@ export const DiscoveryView = ({
 		);
 	};
 
+	// Kept when a person asks for the search (Enter, Apply, a recent one), not on the pause that
+	// follows each word typed, which would list every half-typed term.
+	const rememberSearch = (term: string, searchFilters: DiscoveryFilters) =>
+		addRecentSearch({
+			term,
+			filters: discoveryFiltersNarrow(searchFilters) ? searchFilters : null,
+			summary: summarizeDiscoveryFilters(searchFilters),
+		});
+
+	const handleRecentSelect = (search: RecentSearch) => {
+		const next = search.filters ?? DEFAULT_DISCOVERY_FILTERS;
+		setQuery(search.term);
+		setFilters(next);
+		runSearch(search.term, next);
+		rememberSearch(search.term, next);
+	};
+
 	const handleQueryChange = (value: string) => {
 		setQuery(value);
 		scheduleSearch(value, committed);
@@ -456,7 +494,10 @@ export const DiscoveryView = ({
 	// Editing the filters only changes the panel; Apply is what searches.
 	const handleFiltersChange = (next: DiscoveryFilters) => setFilters(next);
 
-	const handleFiltersApply = () => runSearch(query, filters);
+	const handleFiltersApply = () => {
+		runSearch(query, filters);
+		rememberSearch(query, filters);
+	};
 
 	const handleFiltersReset = () => {
 		setFilters(DEFAULT_DISCOVERY_FILTERS);
@@ -608,6 +649,7 @@ export const DiscoveryView = ({
 						onSubmit={(event) => {
 							event.preventDefault();
 							runSearch(query, filters);
+							rememberSearch(query, filters);
 						}}
 						className="flex shrink-0 items-center gap-2 px-10 pb-5"
 					>
@@ -734,6 +776,8 @@ export const DiscoveryView = ({
 							}}
 							onSelect={(item) => setSelected({ item, epoch })}
 							selectedKey={quickViewItem === null ? null : selectedKey}
+							recentSearches={recentSearches}
+							onSelectRecent={handleRecentSelect}
 						/>
 					</div>
 				</main>

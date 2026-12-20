@@ -79,6 +79,33 @@ export const changedDiscoveryFilterCount = (filters: DiscoveryFilters): number =
 };
 
 /**
+ * The "Filtered by: Objects; Tags" text a recent search shows for the filters
+ * it ran with, or null when none was changed.
+ *
+ * Names the panel's sections, as the design's tag does, not their values: a
+ * tag or owner is an id here, and the list has to stay readable without the
+ * vocabularies they are looked up in.
+ */
+export const summarizeDiscoveryFilters = (filters: DiscoveryFilters): string | null => {
+	const sections: [string, boolean][] = [
+		['Objects', filters.objects !== null],
+		['Tags', filters.tags !== null],
+		['Data', filters.data !== null],
+		['Owners', filters.owners !== null],
+		['Modified', filters.modified !== null],
+		['Documentation', filters.documentation !== null],
+		['Data Types', filters.dataTypes !== null],
+		['Columns Count', filters.columnsCount !== null],
+		['Certification', filters.certification !== null],
+		['Attributes Count', filters.attributesCount !== null],
+		['Search In Description', filters.description !== DEFAULT_DISCOVERY_FILTERS.description],
+		['Search In Tags', filters.tagNames !== DEFAULT_DISCOVERY_FILTERS.tagNames],
+	];
+	const names = sections.filter(([, changed]) => changed).map(([name]) => name);
+	return names.length > 0 ? `Filtered by: ${names.join('; ')}` : null;
+};
+
+/**
  * Whether any filter narrows which objects come back, as opposed to how the
  * text is matched (Search In Tags, Search In Description).
  *

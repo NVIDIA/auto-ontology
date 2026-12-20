@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { SearchObjectType } from '@/enums/search';
+import type { DiscoveryFilters } from '@/types/discovery';
 
 export type GlobalSearchBreadcrumb = {
 	name: string;
@@ -107,4 +108,19 @@ export type GlobalSearchRequest = {
 	search_term: string;
 	text_match_option?: string;
 	filters?: GlobalSearchFilters;
+};
+
+/**
+ * A search someone ran, kept so it can be run again from the "Recent searches"
+ * list.
+ *
+ * `filters` is what Discovery searched with, null for a search with none of
+ * its filters narrowed (the quick-search dialog has none). `summary` is the
+ * "Filtered by: …" text the list shows, worked out when the search is kept so
+ * the list needs nothing of Discovery's filter vocabulary to draw it.
+ */
+export type RecentSearch = {
+	term: string;
+	filters: DiscoveryFilters | null;
+	summary: string | null;
 };
