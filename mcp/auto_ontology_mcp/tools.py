@@ -123,17 +123,6 @@ CURATED: tuple[ToolSpec, ...] = (
             "well-supported joins and treat an unconfirmed model pick with care."
         ),
     ),
-    ToolSpec(
-        method="POST",
-        path="/api/question-entity-coverage",
-        name="check_answerable",
-        description=(
-            "Grade how well the semantic layer covers the entities in a "
-            "question, without running the full agent. A cheap pre-flight: "
-            "use it to decide whether Auto Ontology can answer something before paying "
-            "for ask_question, which is far slower and more expensive."
-        ),
-    ),
 )
 
 

@@ -30,7 +30,6 @@ from auto_ontology.retrieval.text_to_sql.react.provenance import custom_analyses
 from auto_ontology.retrieval.text_to_sql.react.run_sql import connector_for
 from auto_ontology.retrieval.text_to_sql.state import (
     AgentState,
-    get_question_for_processing,
     resolve_sources,
     get_standalone_question,
 )
@@ -114,7 +113,6 @@ class ReactSQLAgent(BaseAgent):
                 "target_db_chosen", bool(path_state.get("target_db"))
             ),
             memory_owner=state.get("memory_owner"),
-            numeric_type_alignment=bool(state.get("numeric_type_alignment")),
             calculation_answers=sources["calculation"],
             information_answers=sources["information"],
             conversation_answers=sources["conversation"],
@@ -125,18 +123,11 @@ class ReactSQLAgent(BaseAgent):
             incompatible_reviewed_sql=incompatible_reviewed_sql,
         )
         connector = connector_for(ctx)
-        # A connector that charges for queries says so through cost_status.
-        cost_status = getattr(connector, "cost_status", None)
-        if callable(cost_status):
-            ctx.cost_status = cost_status
-        can_run_queries = getattr(connector, "can_run_queries", None)
-        if callable(can_run_queries):
-            ctx.can_run_queries = can_run_queries
         dialect = getattr(connector, "dialect", None)
         result = run_episode(
             state.get("reasoning_llm") or state["llm"],
             ctx,
-            question=get_question_for_processing(state),
+            question=get_standalone_question(state),
             evidence=state.get("evidence"),
             dialect=dialect,
             mode=episode_mode(state.get("prediction_override")),
@@ -260,8 +251,4 @@ class ReactSQLAgent(BaseAgent):
         path_state["sql_response_from_db"] = submission.db_response.result
         path_state["custom_analyses_used"] = analyses_used
         path_state.setdefault("candidates", [])
-        if ctx.numeric_type_alignment:
-            path_state["result_numeric_kinds"] = submission.db_response.numeric_kinds
-            path_state["result_numeric_kinds_sql"] = submission.sql
-            path_state["result_values_digest"] = submission.db_response.values_digest
         return {"decision": "valid_sql", "path_state": path_state}

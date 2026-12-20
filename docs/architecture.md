@@ -18,7 +18,6 @@ two a step uses.
 - [Services](#services)
 - [Generate an ontology](#generate-an-ontology)
 - [Answer a question](#answer-a-question)
-- [Check answerability](#check-answerability)
 - [Settings](#settings)
 
 ## Services
@@ -182,8 +181,7 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 
 - The ontology lives in Postgres (terms, column attributes, SQL attributes,
   semantic foreign keys) with embeddings in pgvector.
-- Test the draft with real questions in Chat, or with `check_answerable` and
-  `ask_question` over MCP.
+- Test the draft with real questions in Chat, or with `ask_question` over MCP.
 - Refine terms, descriptions, SQL attributes, and relationships in the UI or
   through the REST API. Edits are re-embedded when saved, so the next question
   uses them, and the next compilation keeps them: it compiles only tables that
@@ -344,28 +342,11 @@ earlier result, and the repeat still counts against the tool budget.
 None of the ReAct tools are MCP tools. The MCP server's tools
 (`check_readiness`, `search_terms`, `get_term`, `get_term_columns`,
 `get_term_sql_attributes`, `get_sql_attribute`, `describe_table`,
-`check_answerable`, `ask_question`) call the public REST API from outside.
+`ask_question`) call the public REST API from outside.
 The ReAct tools run inside the backend and read the same catalog and ontology
 directly. `retrieve` covers what the term and table tools expose, and an MCP
 client reaches the ReAct agent through `ask_question`, which calls
 `POST /api/chat/completions`.
-
-## Check answerability
-
-`POST /api/question-entity-coverage`, exposed over MCP as `check_answerable`,
-grades how well the ontology covers a question without writing SQL
-(`auto_ontology/retrieval/entity_coverage/`):
-
-1. `REASONING` LLM: extract the entities the question names.
-2. `EMBED` + `REASONING` LLM: search pgvector for candidate column
-   attributes, SQL attributes, custom analyses, and the subject term, and keep
-   the ones a model judges relevant (`CandidateRetrievalAgent`).
-3. Deterministic: grade coverage as the share of entities with a candidate
-   within the distance threshold, or that exactly match a stored sample value
-   of a retrieved column (PII columns excluded).
-
-Chat doesn't call it. An agent calls it first and decides whether to ask the
-user to clarify.
 
 ## Settings
 

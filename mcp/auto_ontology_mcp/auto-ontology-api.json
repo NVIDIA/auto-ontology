@@ -6146,62 +6146,6 @@
         "x-auto-ontology-proxied": true
       }
     },
-    "/api/question-entity-coverage": {
-      "post": {
-        "description": "Grade how well the semantic layer covers the entities in a free-text\nquestion. Same retrieval capability as chat, so it is gated on\n`chat: ['use']`.",
-        "operationId": "post_api_question_entity_coverage",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EntityCoverageRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_EntityCoverageResult_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "description": "No authenticated caller could be resolved"
-          },
-          "403": {
-            "description": "The caller lacks the required permission"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Grade how well the semantic layer covers the entities in a free-text question.",
-        "tags": ["question-entity-coverage"],
-        "security": [
-          {
-            "ApiToken": []
-          }
-        ],
-        "x-auto-ontology-source": "frontend/app/api/question-entity-coverage/route.ts",
-        "x-auto-ontology-permissions": {
-          "chat": ["use"]
-        },
-        "x-auto-ontology-proxied": true
-      }
-    },
     "/api/rules": {
       "get": {
         "description": "rulesApi.getAll — list rules.\n\n`manage` rather than the `read` that guards the tag *list*: a rule names the\nsearch it replays, so the list of them describes the catalog the way a tag's\nown page does. The only screen that asks for it is Settings → Rules, and that\nwhole section is admin-only already.\n\n`withTagAuthors` despite the name: it resolves `created_by` / `modified_by` in\na `{ data }` envelope, and a rule stores those two columns for the same reason\na tag does — the accounts live in the `frontend` schema, which the backend has\nno model for. Unconditionally, without the `?authors=` the tag list gates it\nbehind: that param exists because the tag picker reads the vocabulary on every\nnavigation and throws the names away, and nothing reads rules but the one page\nthat shows an owner on every card.",
@@ -10667,17 +10611,6 @@
         "title": "DataResponse[dict[str, list[ZoneChip]]]",
         "type": "object"
       },
-      "DataResponse_EntityCoverageResult_": {
-        "additionalProperties": true,
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/EntityCoverageResult"
-          }
-        },
-        "required": ["data"],
-        "title": "DataResponse[EntityCoverageResult]",
-        "type": "object"
-      },
       "DataResponse_ExplorationLinkPath_": {
         "additionalProperties": true,
         "properties": {
@@ -10937,112 +10870,6 @@
         },
         "required": ["data"],
         "title": "DescriptionSuggestionResponse",
-        "type": "object"
-      },
-      "EntityCoverageCandidate": {
-        "additionalProperties": true,
-        "description": "One retrieved semantic candidate, ranked by vector distance.",
-        "properties": {
-          "attribute": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Attribute"
-          },
-          "id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Id"
-          },
-          "label": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Label"
-          },
-          "term": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Term"
-          }
-        },
-        "title": "EntityCoverageCandidate",
-        "type": "object"
-      },
-      "EntityCoverageRequest": {
-        "description": "Payload for the entity-coverage route.",
-        "properties": {
-          "max_distance": {
-            "default": 0.75,
-            "description": "Maximum L2 vector distance for a candidate to count (lower score = closer match).",
-            "exclusiveMinimum": 0,
-            "title": "Max Distance",
-            "type": "number"
-          },
-          "question": {
-            "minLength": 1,
-            "title": "Question",
-            "type": "string"
-          }
-        },
-        "required": ["question"],
-        "title": "EntityCoverageRequest",
-        "type": "object"
-      },
-      "EntityCoverageResult": {
-        "additionalProperties": true,
-        "description": "A 0–1 coverage grade with the candidates it was graded from.\n\n``uncovered_entities`` is only present when the flow was asked for it.",
-        "properties": {
-          "candidates": {
-            "items": {
-              "$ref": "#/components/schemas/EntityCoverageCandidate"
-            },
-            "title": "Candidates",
-            "type": "array"
-          },
-          "coverage": {
-            "title": "Coverage",
-            "type": "number"
-          },
-          "uncovered_entities": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Uncovered Entities"
-          }
-        },
-        "required": ["coverage"],
-        "title": "EntityCoverageResult",
         "type": "object"
       },
       "ExplorationEdge": {
