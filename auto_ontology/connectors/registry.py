@@ -343,23 +343,7 @@ def get_connectors() -> list[SQLDatabase]:
         loaded: list[SQLDatabase] = []
         seen_database_names: set[str] = set()
         for cs, schemas, table_filter in specs:
-            try:
-                connector = create_connector(
-                    cs, schemas=schemas, table_filter=table_filter
-                )
-            except ValueError:
-                # One misconfigured connection (e.g. an unrecognised
-                # verify_ssl) must not block the rest, so skip it and load
-                # the others, as resolve_database_names does. Only
-                # ValueError: a config error changes only via connection
-                # CRUD, which clears this cache, whereas a transient
-                # failure (database restarting) must keep raising so the
-                # next call retries instead of caching a partial list.
-                logger.warning(
-                    "Skipping misconfigured connection: %s",
-                    redact_connection_string(cs),
-                )
-                continue
+            connector = create_connector(cs, schemas=schemas, table_filter=table_filter)
             database_name = connector.database_name
             if database_name in seen_database_names:
                 logger.warning(
@@ -370,9 +354,5 @@ def get_connectors() -> list[SQLDatabase]:
                 )
             seen_database_names.add(database_name)
             loaded.append(connector)
-        if not loaded:
-            # Leave the cache unset so a later call retries once the
-            # configuration is fixed, as with no connections configured.
-            return []
         _connectors = loaded
     return list(_connectors)
