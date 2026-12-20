@@ -288,6 +288,8 @@ export const ExplorationSettings = ({
 			align={PopoverAlign.Right}
 			surfaceClassName="rounded-lg bg-[var(--color-menu-surface)] shadow-menu"
 			panelClassName="w-[350px] p-3"
+			// The filter dropdowns open as panels of their own, outside this one: a press in them is not a press outside.
+			ignorePress={(target) => !!(target as Element).closest?.('[data-popover-panel]')}
 			trigger={({ open, toggle }) => (
 				<button
 					type="button"
