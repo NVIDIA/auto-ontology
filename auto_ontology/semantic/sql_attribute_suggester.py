@@ -190,12 +190,23 @@ def _extract_expressions(sql_text: str) -> list[str]:
         seen.add(key)
         results.append(text)
 
+    def _add_comparisons(root: exp.Expression) -> None:
+        for node in root.walk(prune=lambda n: isinstance(n, exp.Not)):
+            if isinstance(node, exp.Not):
+                inner = node
+                while isinstance(inner, (exp.Not, exp.Paren)):
+                    inner = inner.this
+                if isinstance(inner, cmp_types) and not _is_pure_fk_eq(inner):
+                    _add(node)
+                elif isinstance(inner, (exp.And, exp.Or)):
+                    _add(node)
+            elif isinstance(node, cmp_types):
+                _add(node)
+
     # WHERE predicates — each individual comparison condition
     where = ast.find(exp.Where)
     if where:
-        for node in where.walk():
-            if isinstance(node, cmp_types):
-                _add(node)
+        _add_comparisons(where)
 
     # Aggregations, anonymous functions, CASE anywhere in the query
     for node in ast.walk():
@@ -213,9 +224,7 @@ def _extract_expressions(sql_text: str) -> list[str]:
         on = join.args.get("on")
         if on:
             _add(on)
-            for node in on.walk():
-                if isinstance(node, cmp_types):
-                    _add(node)
+            _add_comparisons(on)
 
     # UNION / INTERSECT / EXCEPT — capture the whole set-operation and each branch.
     for set_op in ast.find_all(exp.Union, exp.Intersect, exp.Except):
