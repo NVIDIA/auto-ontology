@@ -433,6 +433,22 @@ def untag_attributes_of_column(column_id: str, tag_id: str) -> None:
         )
     )
     with write_transaction():
+        # Lock the attributes first, in id order, so two transactions removing
+        # their columns' labels can't each see the other's label as still there
+        # and both leave the attribute tagged: the second waits, then sees the
+        # first's removal committed (#1176).
+        store().query_read(
+            select(s.column_attribute.c.id)
+            .where(
+                s.column_attribute.c.id.in_(
+                    select(s.column__has_attribute.c.attribute_id).where(
+                        s.column__has_attribute.c.column_id == column_id
+                    )
+                )
+            )
+            .order_by(s.column_attribute.c.id)
+            .with_for_update()
+        )
         column_attr_ids = [
             row["attribute_id"]
             for row in store().query_read(

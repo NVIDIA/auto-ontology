@@ -2386,7 +2386,7 @@ def test_untag_column_keeps_sql_pii_when_another_tagged_column_remains(
 
 
 def test_untag_column_keeps_column_attribute_pii_when_another_instance_is_tagged(
-    tagged, sql_query_cleanup
+    tagged: Tagged, sql_query_cleanup: list[str]
 ) -> None:
     """An attribute two columns are instances of stays PII while one is tagged."""
     sql_query_cleanup.append(_attach_attributes_to_column(tagged))
