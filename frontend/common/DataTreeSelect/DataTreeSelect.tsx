@@ -22,7 +22,7 @@ const treeRowClassName =
 // The design system's menu item: 32px, square, with the label and its icons
 // turning the action green on hover, for a tree that sits inside a dropdown.
 const menuRowClassName =
-	'group flex min-h-8 cursor-pointer items-center gap-1 pr-2 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text';
+	'group flex min-h-8 cursor-pointer select-none items-center gap-1 pr-2 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text';
 
 export type DataTreeSelectProps = {
 	databases: Database[];
