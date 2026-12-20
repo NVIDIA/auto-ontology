@@ -11,6 +11,11 @@ import { analyses } from '@/api/analyses';
 import { datasources } from '@/api/datasources';
 
 import { FilterDropdown, FilterPill, type FilterOption } from '@/common/FilterMenu';
+import {
+	MultiSelectFilter,
+	SingleSelectFilter,
+	type MultiOption,
+} from '@/components/discoveryPage/FilterControls';
 import { CERTIFICATION_LABEL } from '@/common/CertificationBadge';
 import { Tooltip } from '@nvidia/foundations-react-core';
 import { TOOLTIP_CLASS } from '@/common/Text';
@@ -170,6 +175,34 @@ const SettingSelect = ({
 	);
 };
 
+/** A filter row in Discovery's style: the label on the left, Discovery's select field and menu on the right. */
+const SettingField = ({
+	icon,
+	label,
+	children,
+}: {
+	icon: IconName;
+	label: string;
+	children: ReactNode;
+}) => (
+	<div className="flex min-h-11 items-center justify-between gap-2 px-2 py-1">
+		<span className="flex min-w-0 items-center gap-1 text-sm text-body">
+			<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
+			<span className="truncate">{label}</span>
+		</span>
+		<span className="flex w-[112px] shrink-0 justify-end">{children}</span>
+	</div>
+);
+
+/** Exploration holds "no filter" as an empty list, Discovery as null: this converts between the two. */
+const asDiscovery = (selected: string[]): string[] | null =>
+	selected.length === 0 ? null : selected;
+
+const CERTIFICATION_OPTIONS: MultiOption[] = Object.values(CertificationStatus).map((status) => ({
+	value: status,
+	label: CERTIFICATION_LABEL[status],
+}));
+
 const DATA_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'table', icon: IconName.Table, label: 'Tables' },
 	{ kind: 'view', icon: IconName.View, label: 'Views' },
@@ -274,40 +307,33 @@ export const ExplorationSettings = ({
 			{() => (
 				<div className="flex flex-col">
 					<SectionLabel action={resetButton}>Filter by</SectionLabel>
-					<SettingSelect
+					<SettingField
 						icon={IconName.Database}
 						label={isDataLayer ? 'Databases' : 'Data'}
-						isOpen={expanded === 'database'}
-						onToggle={() => setExpanded(expanded === 'database' ? null : 'database')}
-						options={databases.map((db) => ({
-							value: db.id,
-							label: db.name,
-							icon: db.icon,
-						}))}
-						selected={selectedDatabaseId == null ? [] : [selectedDatabaseId]}
-						single
-						onChange={(values) => onSelectedDatabaseIdChange(values[0] ?? null)}
-					/>
+					>
+						<SingleSelectFilter
+							label={isDataLayer ? 'Databases' : 'Data'}
+							value={selectedDatabaseId}
+							onChange={onSelectedDatabaseIdChange}
+							options={[
+								{ value: null, label: 'All' },
+								...databases.map((db) => ({ value: db.id, label: db.name })),
+							]}
+						/>
+					</SettingField>
 					{!isDataLayer && (
 						<>
-							<SettingSelect
-								icon={IconName.Certification}
-								label="Certification"
-								isOpen={expanded === 'certification'}
-								onToggle={() =>
-									setExpanded(
-										expanded === 'certification' ? null : 'certification',
-									)
-								}
-								allLabel="All Status"
-								options={Object.values(CertificationStatus).map((status) => ({
-									value: status,
-									label: CERTIFICATION_LABEL[status],
-									certification: status,
-								}))}
-								selected={selectedCertifications}
-								onChange={onSelectedCertificationsChange}
-							/>
+							<SettingField icon={IconName.Certification} label="Certification">
+								<MultiSelectFilter
+									label="Certification"
+									selected={asDiscovery(selectedCertifications)}
+									onChange={(next) => onSelectedCertificationsChange(next ?? [])}
+									options={CERTIFICATION_OPTIONS}
+									allLabel="All Status"
+									emptyText="No statuses"
+									panelClassName="w-[197px] overflow-hidden !border-0 !shadow-menu pb-1.5"
+								/>
+							</SettingField>
 						</>
 					)}
 					{isDataLayer && (
@@ -347,16 +373,17 @@ export const ExplorationSettings = ({
 							/>
 						</>
 					)}
-					<SettingSelect
-						icon={IconName.Tag}
-						label="Tags"
-						isOpen={expanded === 'tag'}
-						onToggle={() => setExpanded(expanded === 'tag' ? null : 'tag')}
-						options={tagList.map((tag) => ({ value: tag.id, label: tag.name }))}
-						selected={selectedTagIds}
-						searchable
-						onChange={onSelectedTagIdsChange}
-					/>
+					<SettingField icon={IconName.Tag} label="Tags">
+						<MultiSelectFilter
+							label="Tags"
+							selected={asDiscovery(selectedTagIds)}
+							onChange={(next) => onSelectedTagIdsChange(next ?? [])}
+							options={tagList.map((tag) => ({ value: tag.id, label: tag.name }))}
+							emptyText="No tags exist yet"
+							searchPlaceholder="Search tags…"
+							panelClassName="w-[220px] overflow-hidden !border-0 !shadow-menu pb-1.5"
+						/>
+					</SettingField>
 
 					<Divider />
 					<SectionLabel>Data to View</SectionLabel>
