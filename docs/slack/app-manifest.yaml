@@ -1,0 +1,23 @@
+# Slack app manifest for Auto Ontology's live Slack connector.
+# Slack admin console -> Create New App -> From a manifest -> paste this.
+# Read-only on purpose: no write scopes, and no im:/mpim: scopes, so direct
+# messages are never readable.
+display_information:
+  name: Auto Ontology
+  description: Reads chosen channels so chat can recall their discussions.
+features:
+  bot_user:
+    display_name: Auto Ontology
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      - channels:read
+      - channels:history
+      - groups:read
+      - groups:history
+      - users:read
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false
