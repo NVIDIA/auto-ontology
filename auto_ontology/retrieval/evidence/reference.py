@@ -28,8 +28,10 @@ submission check, or the citation format.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,72 @@ class Citations:
     unread: tuple[str, ...] = ()
     unseen: tuple[str, ...] = ()
     noted: tuple[str, ...] = ()
+
+
+def _str_list(raw: Any) -> list[str]:
+    """Return string entries from a list/tuple, ignoring bare strings and non-strings."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [str(item) for item in raw if isinstance(item, str)]
+
+
+def serialize_citations(
+    raw: Citations | Mapping[str, Any] | None,
+) -> dict[str, list[str]] | None:
+    """Convert checked citations into a sanitized JSON-ready receipt, or ``None``.
+
+    Allow-lists only the five reference buckets (``cited``, ``read``, ``noted``,
+    ``unread``, ``unseen``) so transcript contents or arbitrary extra fields
+    can never leak through. Fails closed toward lower-trust buckets
+    (``unseen`` > ``unread`` > ``noted`` > ``read``) and places any
+    unclassified entry from ``cited`` into ``unseen``, so a model-supplied or
+    unseen locator is never promoted to evidence.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, Citations):
+        mapping: Mapping[str, Any] = {
+            "cited": raw.cited,
+            "read": raw.read,
+            "noted": raw.noted,
+            "unread": raw.unread,
+            "unseen": raw.unseen,
+        }
+    elif isinstance(raw, Mapping):
+        mapping = raw
+    else:
+        return None
+
+    cited = _str_list(mapping.get("cited"))
+    if not cited:
+        return None
+
+    remaining = Counter(cited)
+
+    def _take(key: str) -> list[str]:
+        kept: list[str] = []
+        for item in _str_list(mapping.get(key)):
+            if remaining[item] > 0:
+                kept.append(item)
+                remaining[item] -= 1
+        return kept
+
+    unseen = _take("unseen")
+    unread = _take("unread")
+    noted = _take("noted")
+    read = _take("read")
+    for item in cited:
+        if remaining[item] > 0:
+            unseen.append(item)
+            remaining[item] -= 1
+
+    return {
+        "cited": cited,
+        "read": read,
+        "noted": noted,
+        "unread": unread,
+        "unseen": unseen,
+    }
 
 
 #: Reads one reference, within *scope* and *owner*, or returns ``None``.

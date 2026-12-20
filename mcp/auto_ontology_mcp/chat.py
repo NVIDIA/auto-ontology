@@ -21,6 +21,8 @@ and the rows without parsing prose.
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Mapping
 import json
 import logging
 from typing import Any
@@ -43,6 +45,50 @@ _SSE_DATA_PREFIX = "data:"
 _SSE_DONE = "[DONE]"
 
 
+class CheckedCitations(BaseModel):
+    """Checked conversation citations reported by the answering agent.
+
+    A receipt of what the answering agent saw for each conversation reference
+    it submitted, not verification of the claim itself. The four status lists
+    are disjoint and partition ``cited``.
+    """
+
+    cited: list[str] = Field(
+        default_factory=list,
+        description=(
+            "All conversation references submitted by the answering agent, in order."
+        ),
+    )
+    read: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Cited references whose full text (or the conversation note) reached "
+            "the answering agent."
+        ),
+    )
+    noted: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Cited turns named by a conversation note the answering agent read, "
+            "without opening the turn in full."
+        ),
+    )
+    unread: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Cited turns shown only as a preview or clipped excerpt, never read "
+            "in full."
+        ),
+    )
+    unseen: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Cited references never shown during the run, or strings that do not "
+            "match any shown reference."
+        ),
+    )
+
+
 class DataAnswer(BaseModel):
     """Structured result of one ``ask_question`` call."""
 
@@ -61,6 +107,61 @@ class DataAnswer(BaseModel):
     reasoning: str = Field(
         default="",
         description="What the agent did, one line per step it took.",
+    )
+    citations: CheckedCitations | None = Field(
+        default=None,
+        description=(
+            "Checked conversation citations submitted with the answer, "
+            "distinguishing read, note-derived, previewed (unread), and unseen "
+            "references. None when the answer cited no conversations."
+        ),
+    )
+
+
+def _str_list(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [str(item) for item in raw if isinstance(item, str)]
+
+
+def _parse_citations(raw: Any) -> CheckedCitations | None:
+    """Normalise checked conversation citations from a ``result`` answer payload.
+
+    Allow-lists only the five citation reference buckets (never transcript text
+    or arbitrary extra fields) and fails closed toward lower-trust buckets so
+    unseen or unclassified locators are never promoted to evidence.
+    """
+    if not isinstance(raw, Mapping):
+        return None
+    cited = _str_list(raw.get("cited"))
+    if not cited:
+        return None
+
+    remaining = Counter(cited)
+
+    def _take(key: str) -> list[str]:
+        kept: list[str] = []
+        for item in _str_list(raw.get(key)):
+            if remaining[item] > 0:
+                kept.append(item)
+                remaining[item] -= 1
+        return kept
+
+    unseen = _take("unseen")
+    unread = _take("unread")
+    noted = _take("noted")
+    read = _take("read")
+    for item in cited:
+        if remaining[item] > 0:
+            unseen.append(item)
+            remaining[item] -= 1
+
+    return CheckedCitations(
+        cited=cited,
+        read=read,
+        noted=noted,
+        unread=unread,
+        unseen=unseen,
     )
 
 
@@ -99,6 +200,7 @@ def _build_answer(payload: dict[str, Any]) -> DataAnswer:
         row_count=len(rows),
         truncated=len(rows) > MAX_ROWS,
         reasoning=str(payload.get("thoughts") or ""),
+        citations=_parse_citations(payload.get("citations")),
     )
 
 
@@ -219,7 +321,10 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
                             message=f"{label}: {thought}" if thought else str(label),
                         )
                     elif kind == "result":
-                        answer = _build_answer(event.get("answer") or {})
+                        raw_answer = event.get("answer")
+                        answer = _build_answer(
+                            raw_answer if isinstance(raw_answer, dict) else {}
+                        )
                     elif kind == "error":
                         raise ToolError(
                             f"Auto Ontology agent failed: {event.get('message') or 'unknown'}"
@@ -256,4 +361,4 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
         return answer
 
 
-__all__ = ["DataAnswer", "MAX_ROWS", "register"]
+__all__ = ["CheckedCitations", "DataAnswer", "MAX_ROWS", "register"]

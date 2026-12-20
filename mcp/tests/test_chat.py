@@ -355,3 +355,175 @@ def test_the_database_cannot_be_pinned_by_a_caller() -> None:
 
     with pytest.raises(ToolError):
         _call(_server(handler), {"question": "how many?", "target_db": "sales"})
+
+
+def test_forwards_checked_conversation_citations() -> None:
+    answer = {
+        "response": "The agreed cap is 4,800.",
+        "sql_code": "",
+        "citations": {
+            "cited": ["c1#14", "c1#33", "note", "c1#15", "c1#99"],
+            "read": ["c1#14", "note"],
+            "noted": ["c1#33"],
+            "unread": ["c1#15"],
+            "unseen": ["c1#99"],
+        },
+    }
+    mcp = _server(_stream(_sse({"type": "result", "answer": answer})))
+
+    result = _call(mcp, {"question": "What cap did we agree?"})
+
+    assert result.data.citations is not None
+    assert result.data.citations.cited == ["c1#14", "c1#33", "note", "c1#15", "c1#99"]
+    assert result.data.citations.read == ["c1#14", "note"]
+    assert result.data.citations.noted == ["c1#33"]
+    assert result.data.citations.unread == ["c1#15"]
+    assert result.data.citations.unseen == ["c1#99"]
+
+
+@pytest.mark.parametrize(
+    "raw_citations",
+    [
+        None,
+        {},
+        {"cited": [], "read": [], "noted": [], "unread": [], "unseen": []},
+        {"cited": [], "read": ["c1#14"]},
+        {"cited": "c1#14", "read": "c1#14"},
+        "c1#14",
+        ["c1#14"],
+    ],
+)
+def test_absent_empty_or_malformed_citations_yield_none(raw_citations: Any) -> None:
+    answer = dict(_ANSWER)
+    if raw_citations is not None:
+        answer["citations"] = raw_citations
+    mcp = _server(_stream(_sse({"type": "result", "answer": answer})))
+
+    result = _call(mcp, {"question": "q"})
+
+    assert result.data.citations is None
+
+
+def test_sanitizes_citations_without_transcript_text_or_promoting_unseen() -> None:
+    answer = {
+        "response": "The agreed cap is 4,800.",
+        "sql_code": "",
+        "citations": {
+            "cited": ["c1#14", "c1#99", "c1#15", {"text": "SECRET TURN"}],
+            "read": ["c1#14", "c1#99", "c1#fabricated"],
+            "noted": [],
+            "unread": ["c1#15"],
+            "unseen": ["c1#99"],
+            "text": "TOP SECRET TRANSCRIPT",
+            "excerpt": "ASKED: secret",
+        },
+    }
+    mcp = _server(_stream(_sse({"type": "result", "answer": answer})))
+
+    result = _call(mcp, {"question": "q"})
+
+    assert result.data.citations is not None
+    assert result.data.citations.cited == ["c1#14", "c1#99", "c1#15"]
+    assert result.data.citations.read == ["c1#14"]
+    assert result.data.citations.noted == []
+    assert result.data.citations.unread == ["c1#15"]
+    assert result.data.citations.unseen == ["c1#99"]
+    assert result.structured_content["citations"] == {
+        "cited": ["c1#14", "c1#99", "c1#15"],
+        "read": ["c1#14"],
+        "noted": [],
+        "unread": ["c1#15"],
+        "unseen": ["c1#99"],
+    }
+    assert "SECRET" not in json.dumps(result.structured_content)
+
+
+def test_unclassified_cited_locator_lands_in_unseen_not_evidence() -> None:
+    answer = {
+        "response": "Unbacked claim.",
+        "sql_code": "",
+        "citations": {"cited": ["c1#404"]},
+    }
+    mcp = _server(_stream(_sse({"type": "result", "answer": answer})))
+
+    result = _call(mcp, {"question": "q"})
+
+    assert result.data.citations is not None
+    assert result.data.citations.read == []
+    assert result.data.citations.noted == []
+    assert result.data.citations.unread == []
+    assert result.data.citations.unseen == ["c1#404"]
+
+
+def test_sequential_calls_do_not_carry_prior_citations_into_next_reply() -> None:
+    responses = iter(
+        [
+            _sse(
+                {
+                    "type": "result",
+                    "answer": {
+                        "response": "First.",
+                        "citations": {
+                            "cited": ["c1#14"],
+                            "read": ["c1#14"],
+                            "noted": [],
+                            "unread": [],
+                            "unseen": [],
+                        },
+                    },
+                }
+            ),
+            _sse({"type": "result", "answer": _ANSWER}),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=next(responses).encode(),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    mcp = _server(handler)
+
+    first = _call(mcp, {"question": "first?"})
+    second = _call(mcp, {"question": "second?"})
+
+    assert first.data.citations is not None
+    assert first.data.citations.read == ["c1#14"]
+    assert second.data.citations is None
+
+
+def test_error_after_result_raises_instead_of_returning_citations() -> None:
+    mcp = _server(
+        _stream(
+            _sse(
+                {
+                    "type": "result",
+                    "answer": {
+                        "response": "Partial.",
+                        "citations": {
+                            "cited": ["c1#14"],
+                            "read": ["c1#14"],
+                            "noted": [],
+                            "unread": [],
+                            "unseen": [],
+                        },
+                    },
+                },
+                {"type": "error", "message": "stream aborted"},
+            )
+        )
+    )
+
+    with pytest.raises(ToolError, match="stream aborted"):
+        _call(mcp, {"question": "q"})
+
+
+def test_non_dict_result_answer_degrades_cleanly_without_citations() -> None:
+    mcp = _server(_stream(_sse({"type": "result", "answer": "not-a-dict"})))
+
+    result = _call(mcp, {"question": "q"})
+
+    assert result.data.answer == ""
+    assert result.data.citations is None
