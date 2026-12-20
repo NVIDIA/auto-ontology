@@ -14,7 +14,7 @@ import { InputsSearch } from '@/common/InputsSearch';
 import { Popover } from '@/common/Popover';
 import { SelectButtonTheme } from '@/enums/button';
 import { PopoverAlign } from '@/enums/popover';
-import { FilterMenuHeader } from './FilterMenuHeader';
+import { FilterMenuHeader } from '@/common/FilterMenuHeader';
 import { mergeSchemasIntoDatabase } from '@/lib/data/datasource-tree-merge';
 import type { Database } from '@/types/datasources';
 

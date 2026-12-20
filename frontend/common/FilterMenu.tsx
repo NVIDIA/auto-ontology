@@ -9,6 +9,7 @@ import { useState } from 'react';
 import { CertificationFileIcon, type CertificationIconFile } from '@/common/CertificationBadge';
 import { Icon, IconName } from '@/common/icons';
 import { MenuAllRow } from '@/common/MenuAllRow';
+import { FilterMenuHeader } from '@/common/FilterMenuHeader';
 import { InputsSearch } from '@/common/InputsSearch';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { Popover } from '@/common/Popover';
@@ -79,34 +80,33 @@ export const FilterDropdown = ({
 	const searchable = forceSearchable || options.length > SEARCH_THRESHOLD || query !== '';
 	const needle = query.trim().toLowerCase();
 	const shown = needle ? options.filter((o) => o.label.toLowerCase().includes(needle)) : options;
+	const allSelected = options.length > 0 && selected.length === options.length;
 	return (
 		<div className="absolute top-full right-0 left-0 z-10 mt-1 rounded-lg bg-surface-default shadow-menu dark:bg-[var(--color-surface-default)]">
 			{searchable && (
 				<>
-					<div className="flex items-start justify-between rounded-t-lg border-b border-[var(--color-menu-divider)] bg-surface-header px-4 py-3 text-sm">
-						<span className="text-secondary">Filter By</span>
-						{!single && selected.length > 0 && (
-							<button
-								type="button"
-								onClick={() => onChange([])}
-								className={LINK_BUTTON}
-							>
-								Deselect All
-							</button>
-						)}
-					</div>
+					{single ? (
+						<div className="rounded-t-lg border-b border-[var(--color-menu-divider)] bg-surface-header px-4 py-3 text-sm leading-5 text-secondary">
+							Filter By
+						</div>
+					) : (
+						<FilterMenuHeader
+							allSelected={allSelected}
+							onBulk={() => onChange(allSelected ? [] : options.map((o) => o.value))}
+						/>
+					)}
 					<InputsSearch
 						borderless
 						value={query}
 						onChange={setQuery}
 						aria-label="Search filter options"
-						className="my-1.5 w-full"
+						className="mb-1.5 w-full"
 					/>
 				</>
 			)}
 			<div
 				role="menu"
-				className={`max-h-64 overflow-y-auto ${allLabel !== undefined && !single && needle === '' ? 'pb-1.5' : 'py-1.5'}`}
+				className={`max-h-64 overflow-y-auto ${searchable || (allLabel !== undefined && !single && needle === '') ? 'pb-1.5' : 'py-1.5'}`}
 			>
 				{allLabel !== undefined && !single && needle === '' && (
 					<MenuAllRow

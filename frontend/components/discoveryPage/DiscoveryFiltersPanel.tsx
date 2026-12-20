@@ -32,7 +32,7 @@ import {
 	selectionSummary,
 	type MultiOption,
 } from './FilterControls';
-import { FilterMenuHeader } from './FilterMenuHeader';
+import { FilterMenuHeader } from '@/common/FilterMenuHeader';
 
 export type DiscoveryFiltersPanelProps = {
 	/** The filters being edited, which are not yet the ones a search ran with. */

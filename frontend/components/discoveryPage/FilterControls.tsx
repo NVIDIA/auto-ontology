@@ -16,7 +16,7 @@ import { Radio } from '@/common/Radio';
 import { ButtonTheme, SelectButtonTheme, Size } from '@/enums/button';
 import { PopoverAlign } from '@/enums/popover';
 import type { CountFilter, CountFilterOp } from '@/types/search';
-import { FilterMenuHeader } from './FilterMenuHeader';
+import { FilterMenuHeader } from '@/common/FilterMenuHeader';
 
 /** What the closed select field says about a list selection. */
 export const selectionSummary = (selected: string[] | null): string => {
