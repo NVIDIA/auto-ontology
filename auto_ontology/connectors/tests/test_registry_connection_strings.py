@@ -96,3 +96,67 @@ def test_parse_connection_strings_accepts_commas_and_newlines() -> None:
         "clickhouse://localhost/second",
         "snowflake://account?database=third",
     ]
+
+
+def test_get_connectors_skips_a_connection_that_fails_to_load(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One bad verify_ssl must not block the other configured connections."""
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr("auto_ontology.dal.connections.list_connections", lambda: [])
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        "clickhouse://ch.example.com:8443/bad?verify_ssl=ture,"
+        "clickhouse://ch2.example.com:8443/good?verify_ssl=true",
+    )
+    monkeypatch.setattr(registry, "_connectors", None)
+    try:
+        with caplog.at_level(logging.WARNING):
+            connectors = registry.get_connectors()
+        cached = registry._connectors
+    finally:
+        monkeypatch.setattr(registry, "_connectors", None)
+
+    assert [connector.database_name for connector in connectors] == ["good"]
+    assert cached is not None
+    assert [connector.database_name for connector in cached] == ["good"]
+    assert "Skipping misconfigured connection" in caplog.text
+    assert "verify_ssl" in caplog.text
+
+
+def test_get_connectors_retries_when_every_connection_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An all-bad load is not cached, so fixing the config heals on retry."""
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr("auto_ontology.dal.connections.list_connections", lambda: [])
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        "clickhouse://ch.example.com:8443/bad?verify_ssl=ture",
+    )
+    monkeypatch.setattr(registry, "_connectors", None)
+    assert registry.get_connectors() == []
+    assert registry._connectors is None
+
+
+def test_get_connectors_does_not_cache_a_transient_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-config failure still raises uncached, so the next call retries."""
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr("auto_ontology.dal.connections.list_connections", lambda: [])
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS", "clickhouse://ch.example.com:8443/good?verify_ssl=true"
+    )
+    monkeypatch.setattr(registry, "_connectors", None)
+    with patch.object(
+        registry.ClickHouseDatabase,
+        "__init__",
+        side_effect=OSError("connection refused"),
+    ):
+        with pytest.raises(OSError, match="connection refused"):
+            registry.get_connectors()
+    assert registry._connectors is None

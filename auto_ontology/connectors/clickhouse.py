@@ -148,9 +148,14 @@ def _is_unknown_column(error: Exception) -> bool:
 
 
 def _first(query: dict[str, list[str]], key: str) -> str | None:
-    """Return the first value for *key*, URL-decoded, or ``None``."""
+    """Return the first value for *key*, or ``None``.
+
+    ``parse_qs`` has already percent-decoded the value once; decoding again
+    would let a double-encoded value such as ``verify_ssl=%2566alse`` slip
+    through as ``false``.
+    """
     value = query.get(key, [None])[0]
-    return unquote(value) if value else None
+    return value if value else None
 
 
 def _parse_verify_ssl(value: str | None, default: bool) -> bool:
