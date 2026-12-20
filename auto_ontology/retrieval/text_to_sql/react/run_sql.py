@@ -161,6 +161,17 @@ def _derived_names(statement: exp.Expression) -> set[str]:
     return names
 
 
+def _reads_uncataloged_rows(statement: exp.Expression) -> bool:
+    """Whether a FROM or JOIN reads a table function, ``UNNEST`` or ``VALUES``.
+
+    Their columns (``generate_series(1, 3) AS g(n)``, ``json_each(...)``'s
+    ``value``) are real but not in the catalog.
+    """
+    if any(not table.name for table in statement.find_all(exp.Table)):
+        return True
+    return statement.find(exp.Unnest, exp.Values) is not None
+
+
 def _suggest(name: str, options: list[str]) -> str:
     close = difflib.get_close_matches(name.lower(), [o.lower() for o in options], n=3)
     return f" (did you mean: {', '.join(close)}?)" if close else ""
@@ -186,12 +197,13 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
 
     Qualified columns are checked against the table their qualifier points at.
     An unqualified column is checked against every catalog table the query
-    reads, and only when the query has no CTE or subquery that could be
-    supplying it — a name that might be an inner query's output is not
+    reads, and only when the query has no CTE, subquery, table function,
+    ``UNNEST`` or ``VALUES`` that could be supplying it — a name that might be an inner query's output is not
     reported, because a false "unknown column" sends the model after a mistake
     it did not make.
     """
     derived = _derived_names(statement)
+    uncataloged = _reads_uncataloged_rows(statement)
     output_aliases = {a.alias.lower() for a in statement.find_all(exp.Alias) if a.alias}
 
     problems: list[str] = []
@@ -225,6 +237,7 @@ def find_unknown_names(statement: exp.Expression, catalog: CatalogNames) -> list
                 )
         elif (
             not derived
+            and not uncataloged
             and name.lower() not in output_aliases
             and tables
             and all(cols is not None for cols in tables.values())

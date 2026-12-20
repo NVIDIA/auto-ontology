@@ -60,6 +60,30 @@ def test_output_alias_and_cte_columns_are_not_reported() -> None:
 
 
 @pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT o.order_id, n FROM orders o, generate_series(1, 3) AS g(n)",
+        "SELECT o.order_id, value FROM orders o, jsonb_array_elements(o.amount)",
+        "SELECT c.customer_id, tag FROM customers c, "
+        "unnest(string_to_array(c.status, ',')) AS u(tag)",
+        "SELECT o.order_id, label FROM orders o "
+        "JOIN (VALUES (1, 'a')) AS v(id, label) ON v.id = o.order_id",
+    ],
+)
+def test_table_function_unnest_and_values_columns_are_not_reported(sql: str) -> None:
+    assert tool.check_sql(sql, "postgres", CATALOG).problems == []
+
+
+def test_unknown_column_is_still_reported_beside_a_table_function() -> None:
+    problems = tool.check_sql(
+        "SELECT o.ammount, n FROM orders o, generate_series(1, 3) AS g(n)",
+        "postgres",
+        CATALOG,
+    ).problems
+    assert problems == ["Unknown column: o.ammount (did you mean: amount?)"]
+
+
+@pytest.mark.parametrize(
     "sql, message",
     [
         ("DELETE FROM orders", "Only read queries"),
