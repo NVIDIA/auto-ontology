@@ -291,7 +291,7 @@ export const ExplorationSettings = ({
 		<Popover
 			align={PopoverAlign.Right}
 			surfaceClassName="rounded-lg bg-[var(--color-menu-surface)] shadow-menu"
-			panelClassName="w-[266px] p-3"
+			panelClassName="w-[300px] p-3"
 			trigger={({ open, toggle }) => (
 				<button
 					type="button"
