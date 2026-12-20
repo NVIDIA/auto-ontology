@@ -398,6 +398,9 @@ def _json_ready_sample(value: Any) -> Any:
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, Decimal):
+        # Postgres NUMERIC holds Infinity and NaN, which int() cannot take.
+        if not value.is_finite():
+            return str(value)
         return int(value) if value == value.to_integral_value() else float(value)
     if isinstance(value, (datetime, date, dt_time)):
         return value.isoformat()
