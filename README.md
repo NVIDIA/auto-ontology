@@ -293,10 +293,12 @@ flowchart LR
 
 Browser and API clients go through the web app on port 3000, and MCP clients
 through the MCP server on port 3003, which calls the same public API. Keep
-ports 3001 and 3002 on a private network: FastAPI trusts the user identity the
-frontend forwards in the `x-auto-ontology-user-id` header, and the ingestion
-service's endpoints (ingest, delete, reset, compile) have no authentication of
-their own.
+ports 3001 and 3002 on a private network anyway. The web app proves it is the
+gateway to both with a token derived from `AUTH_SECRET`, and each service
+answers 401 to a request without it; only the health probes are open. FastAPI
+still takes the caller's identity from the `x-auto-ontology-user-id` header the
+web app forwards, so every service must be started with the same `AUTH_SECRET`.
+A service started without one refuses to boot.
 
 Full pipeline detail, with tool-flow diagrams for generating an ontology and
 answering a question: [docs/architecture.md](./docs/architecture.md).
