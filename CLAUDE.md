@@ -21,6 +21,12 @@ Backend commands run from the repo root:
 | `uv run python -m auto_ontology.server` | Start FastAPI on :3001 without reload (what the container runs) |
 | `uv run python -m auto_ontology.ingestion_service` | Start the ingestion service on :3002 |
 
+**Backend tests: run `dev_tools/run_tests.sh [pytest args]` (or `make test ARGS=...`).** Plain
+`uv run pytest` fails without a database (`connection refused` / `KeyError: POSTGRES_USER`) and
+the Kumo tests need `--extra kumo`. The script starts a disposable Postgres on :5433, applies
+migrations and runs pytest; `dev_tools/run_tests.sh --down` removes it. Don't reset or reuse the
+dev `postgres` compose volume for tests.
+
 The app factory is `create_app()` in `auto_ontology/server/__main__.py` — there is no
 `auto_ontology/server/main.py`.
 
