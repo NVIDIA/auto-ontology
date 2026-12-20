@@ -83,7 +83,7 @@ export const FilterDropdown = ({
 		<div className="absolute top-full right-0 left-0 z-10 mt-1 rounded-lg bg-surface-default shadow-menu dark:bg-[var(--color-surface-default)]">
 			{searchable && (
 				<>
-					<div className="flex items-start justify-between py-1.5 pr-4 pl-4 text-sm">
+					<div className="flex items-start justify-between rounded-t-lg border-b border-[var(--color-menu-divider)] bg-surface-header px-4 py-3 text-sm">
 						<span className="text-secondary">Filter By</span>
 						{!single && selected.length > 0 && (
 							<button
@@ -100,7 +100,7 @@ export const FilterDropdown = ({
 						value={query}
 						onChange={setQuery}
 						aria-label="Search filter options"
-						className="mb-1.5 w-full"
+						className="my-1.5 w-full"
 					/>
 				</>
 			)}
