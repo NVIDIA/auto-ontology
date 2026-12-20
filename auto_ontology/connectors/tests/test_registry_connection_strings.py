@@ -438,3 +438,175 @@ def test_get_connectors_retry_start_failure_still_serves_the_cache(
     monkeypatch.setattr(registry, "_rejected_retry_after", 0.0)
     assert [c.database_name for c in registry.get_connectors()] == ["good"]
     assert len(jobs) == 1
+
+
+def test_connector_failure_never_logs_credentials_from_the_error_message(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A constructor error echoing the connection string must not log secrets.
+
+    Snowflake's missing-account error used to embed the raw string, so
+    the traceback logged by create_connector carried the password and
+    private key, on the first load and on every rejected retry.
+    """
+    connection_string = (
+        "snowflake://u:S3CRETPW@/?warehouse=WH&database=DB&private_key=PRIVKEYBLOB"
+    )
+    with caplog.at_level(logging.WARNING), pytest.raises(ValueError):
+        create_connector(connection_string)
+    assert "S3CRETPW" not in caplog.text
+    assert "PRIVKEYBLOB" not in caplog.text
+    assert connection_string not in caplog.text
+
+
+def test_redact_connection_string_never_raises() -> None:
+    """Redaction runs inside except blocks, so it must be total."""
+    redacted = redact_connection_string("postgresql://u:pw@[::1/db")
+    assert "pw" not in redacted
+
+
+def test_get_connectors_isolates_an_unparseable_connection_string(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A malformed CONNECTION_STRINGS entry must not lose the healthy ones.
+
+    The entry is rejected by the URL parser; the rejection warning
+    used to re-parse it for redaction, raise again, and fail the
+    whole cold load, closing the connectors already built.
+    """
+    from auto_ontology.connectors import registry
+
+    _reset_registry(monkeypatch)
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        "postgresql://u:pw@[::1/db,clickhouse://ch.example.com:8443/good",
+    )
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["good"]
+    assert rejected == 1
+
+
+def test_retry_stops_before_building_specs_after_an_invalidation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An obsolete retry must not connect to the former endpoint.
+
+    If Settings change while a retry is building one rejected
+    connection, the specs still queued belong to the old settings
+    and must not be attempted at all.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs = _reset_registry(monkeypatch)
+    monkeypatch.setattr(registry, "_REJECTED_RETRY_INTERVAL_S", 0.0)
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        "bogus://db.example/first,bogus://db.example/second,"
+        "clickhouse://ch.example.com:8443/good",
+    )
+    attempts: dict[str, int] = {}
+
+    def create(connection_string: str, **kwargs: object) -> object:
+        attempts[connection_string] = attempts.get(connection_string, 0) + 1
+        name = connection_string.rsplit("/", 1)[-1]
+        if name in ("first", "second") and attempts[connection_string] == 1:
+            raise ValueError("misconfigured")
+        if name == "first":
+            registry.invalidate_connectors_cache()
+        return _FakeConnector(name)
+
+    monkeypatch.setattr(registry, "create_connector", create)
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+    registry.get_connectors()
+    _drain(jobs)
+    assert attempts["bogus://db.example/second"] == 1
+
+
+def test_retry_throttle_runs_from_batch_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Successive attempts of one rejected connection stay an interval apart.
+
+    The deadline used to be set when the batch was scheduled, so a
+    spec attempted late in a slow batch could be retried almost
+    immediately by the next batch.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs = _reset_registry(monkeypatch)
+    clock = [1000.0]
+    monkeypatch.setattr(registry.time, "monotonic", lambda: clock[0])
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        "bogus://db.example/bad,clickhouse://ch.example.com:8443/good",
+    )
+
+    def slow_create(connection_string: str, **kwargs: object) -> object:
+        if "bad" in connection_string:
+            clock[0] += 50.0  # the attempt itself takes most of the interval
+            raise ValueError("misconfigured")
+        return _FakeConnector("good")
+
+    monkeypatch.setattr(registry, "create_connector", slow_create)
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+    # Cold load attempted at t=1000..1050; retry due at 1110.
+    clock[0] = 1110.0
+    registry.get_connectors()
+    assert len(jobs) == 1
+    _drain(jobs)  # attempt runs 1110..1160, still rejected
+    clock[0] = 1171.0  # 11s after completion, 61s after scheduling
+    registry.get_connectors()
+    assert jobs == []
+    clock[0] = 1221.0  # 61s after completion
+    registry.get_connectors()
+    assert len(jobs) == 1
+
+
+def test_obsolete_retry_closes_healed_connectors_outside_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Discarding a stale heal must not block readers of the cache."""
+    import threading
+
+    from auto_ontology.connectors import registry
+
+    jobs = _reset_registry(monkeypatch)
+    monkeypatch.setattr(registry, "_REJECTED_RETRY_INTERVAL_S", 0.0)
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        "bogus://db.example/heals,clickhouse://ch.example.com:8443/good",
+    )
+    lock_was_free: list[bool] = []
+
+    class _ClosingConnector(_FakeConnector):
+        def close(self) -> None:
+            acquired: list[bool] = []
+
+            def probe() -> None:
+                got = registry._connectors_lock.acquire(timeout=2)
+                acquired.append(got)
+                if got:
+                    registry._connectors_lock.release()
+
+            thread = threading.Thread(target=probe)
+            thread.start()
+            thread.join()
+            lock_was_free.append(acquired == [True])
+
+    attempts: dict[str, int] = {}
+
+    def create(connection_string: str, **kwargs: object) -> object:
+        attempts[connection_string] = attempts.get(connection_string, 0) + 1
+        name = connection_string.rsplit("/", 1)[-1]
+        if name == "heals" and attempts[connection_string] == 1:
+            raise ValueError("misconfigured")
+        if name == "heals":
+            registry.invalidate_connectors_cache()
+            return _ClosingConnector(name)
+        return _FakeConnector(name)
+
+    monkeypatch.setattr(registry, "create_connector", create)
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+    registry.get_connectors()
+    _drain(jobs)
+    assert lock_was_free == [True]

@@ -11,8 +11,9 @@ import os
 import re
 import threading
 import time
+import traceback
 from typing import Any, Mapping
-from urllib.parse import unquote_plus, urlparse
+from urllib.parse import unquote, unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
 from auto_ontology.connectors.base import SQLDatabase
@@ -143,14 +144,64 @@ def redact_connection_string(connection_string: str) -> str:
     than the password slot — a BigQuery service-account key, a Snowflake private
     key and its passphrase, a Kyuubi truststore password — are masked by name.
     """
-    base, question, query = connection_string.partition("?")
-    connection_string = base + question + _redact_query(query)
-    parsed = urlparse(connection_string)
-    if not parsed.password:
-        return connection_string
-    userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
-    username = userinfo.split(":", 1)[0]
-    return parsed._replace(netloc=f"{username}:***@{hostinfo}").geturl()
+    # Total by invariant: this runs inside except blocks, so it must
+    # never raise. A string the URL parser rejects (an unclosed IPv6
+    # bracket, say) cannot be split into secret and non-secret parts,
+    # so only its scheme is shown.
+    try:
+        base, question, query = connection_string.partition("?")
+        redacted = base + question + _redact_query(query)
+        parsed = urlparse(redacted)
+        if not parsed.password:
+            return redacted
+        userinfo, hostinfo = parsed.netloc.rsplit("@", 1)
+        username = userinfo.split(":", 1)[0]
+        return parsed._replace(netloc=f"{username}:***@{hostinfo}").geturl()
+    except Exception:
+        scheme = connection_string.partition("://")[0]
+        if scheme and all(c.isalnum() or c in "+-." for c in scheme):
+            return f"{scheme}://<unparseable>"
+        return "<unparseable connection string>"
+
+
+def _scrub(text: str, connection_string: str) -> str:
+    """Remove a connection string's secrets from *text* before logging.
+
+    Connector and driver errors can echo the raw string, password and
+    private key included, so a traceback is not safe to log as-is.
+    The whole string and each secret value in it, raw and decoded,
+    are masked. Total like redaction: it runs in except blocks.
+    """
+    try:
+        secrets = {connection_string}
+        parsed = urlparse(connection_string)
+        if parsed.password:
+            secrets.add(parsed.password)
+        for pair in parsed.query.split("&"):
+            name, separator, value = pair.partition("=")
+            if (
+                separator
+                and value
+                and (
+                    unquote_plus(name) == "truststore_data"
+                    or _SECRET_QUERY_NAME.search(unquote_plus(name))
+                )
+            ):
+                secrets.add(value)
+        text = text.replace(connection_string, "***")
+        for secret in sorted(secrets, key=len, reverse=True):
+            # A very short secret would mask half the traceback by
+            # substring; the whole-string mask above still covers an
+            # echoed connection string, which is the leak that matters.
+            if len(secret) >= 4:
+                text = (
+                    text.replace(secret, "***")
+                    .replace(unquote(secret), "***")
+                    .replace(unquote_plus(secret), "***")
+                )
+        return text
+    except Exception:
+        return "<error details withheld: could not scrub credentials>"
 
 
 def schema_filter(connection: Mapping[str, Any]) -> list[str] | None:
@@ -259,10 +310,15 @@ def create_connector(
             connector.table_filter = table_filter
         return connector
 
-    except Exception:
-        logger.exception(
-            "Failed to initialize connector for connection string: %s",
+    except Exception as exc:
+        # Not logger.exception: the traceback carries str(exc), and a
+        # connector or driver error can echo the raw connection
+        # string, credentials included. Scrub it first; the frames
+        # and the scrubbed message keep the failure diagnosable.
+        logger.error(
+            "Failed to initialize connector for connection string: %s\n%s",
             redact_connection_string(connection_string),
+            _scrub("".join(traceback.format_exception(exc)), connection_string),
         )
         raise
 
@@ -357,6 +413,14 @@ def _describe_spec(spec: _Spec) -> str:
     return f"database {(connection or {}).get('database')!r}"
 
 
+def _describe_error(spec: _Spec, exc: Exception) -> str:
+    """Type plus scrubbed message: the reason, without credentials."""
+    connection_string = spec[0]
+    if connection_string is None:
+        return type(exc).__name__
+    return f"{type(exc).__name__}: {_scrub(str(exc), connection_string)}"
+
+
 def _append_loaded(
     loaded: list[SQLDatabase],
     seen_database_names: set[str],
@@ -412,7 +476,16 @@ def _retry_rejected(snapshot: list[_Spec], generation: int, token: int) -> None:
     healed: list[tuple[SQLDatabase, str]] = []
     still_rejected: list[_Spec] = []
     try:
-        for spec in snapshot:
+        for position, spec in enumerate(snapshot):
+            if generation != _cache_generation or token != _retry_token:
+                # Settings changed while this retry was building: the
+                # specs still queued carry the former endpoint and
+                # credential, so do not connect with them at all. The
+                # merge below drops whatever already healed. A spec
+                # already building when the edit lands still finishes
+                # that one attempt; connectors offer no cancellation.
+                still_rejected.extend(snapshot[position:])
+                break
             if spec[0] is None:
                 # A stored connection whose string could not be built.
                 # Rebuilding from the same dict cannot heal it; editing
@@ -426,14 +499,12 @@ def _retry_rejected(snapshot: list[_Spec], generation: int, token: int) -> None:
             except Exception as exc:
                 if connector is not None:
                     _close_quietly(connector)
-                # The exception type, not its message: messages can echo
-                # the connection string, credentials included. The
-                # redacted target plus the type is enough to find the
-                # connection and the class of problem.
+                # The scrubbed reason, not the raw message: messages
+                # can echo the connection string, credentials included.
                 logger.warning(
                     "Skipping connection that failed to load: %s (%s)",
                     _describe_spec(spec),
-                    type(exc).__name__,
+                    _describe_error(spec, exc),
                 )
                 still_rejected.append(spec)
             else:
@@ -447,8 +518,13 @@ def _retry_rejected(snapshot: list[_Spec], generation: int, token: int) -> None:
         with _connectors_lock:
             if token == _retry_token:
                 _retry_in_progress = False
+                if generation == _cache_generation and _rejected_specs:
+                    _rejected_retry_after = (
+                        time.monotonic() + _REJECTED_RETRY_INTERVAL_S
+                    )
         return
 
+    to_close: list[SQLDatabase] = []
     with _connectors_lock:
         if token == _retry_token:
             _retry_in_progress = False
@@ -458,18 +534,32 @@ def _retry_rejected(snapshot: list[_Spec], generation: int, token: int) -> None:
             # connectors for connections that may no longer exist. The
             # next caller does the fresh load; a background job must
             # not do a first load for nobody.
-            for connector, _ in healed:
-                _close_quietly(connector)
-            return
-        seen_database_names = {connector.database_name for connector in _connectors}
-        for connector, database_name in healed:
-            _append_loaded(_connectors, seen_database_names, connector, database_name)
-        snapshot_ids = {id(spec) for spec in snapshot}
-        _rejected_specs = still_rejected + [
-            spec for spec in _rejected_specs if id(spec) not in snapshot_ids
-        ]
-        if not _rejected_specs:
-            _rejected_retry_after = 0.0
+            to_close = [connector for connector, _ in healed]
+        else:
+            seen_database_names = {connector.database_name for connector in _connectors}
+            for connector, database_name in healed:
+                _append_loaded(
+                    _connectors, seen_database_names, connector, database_name
+                )
+            snapshot_ids = {id(spec) for spec in snapshot}
+            _rejected_specs = still_rejected + [
+                spec for spec in _rejected_specs if id(spec) not in snapshot_ids
+            ]
+            # The interval runs from batch completion, not from when
+            # the batch was scheduled: a spec attempted late in a
+            # slow batch must still wait a full interval before its
+            # next attempt. Scheduling also sets a deadline, which is
+            # what keeps the throttle if the thread fails to start.
+            _rejected_retry_after = (
+                time.monotonic() + _REJECTED_RETRY_INTERVAL_S
+                if _rejected_specs
+                else 0.0
+            )
+    # Closing can tear down a pool and its sessions; do it after
+    # releasing the lock so readers of the replacement cache do not
+    # wait on an obsolete retry's cleanup.
+    for connector in to_close:
+        _close_quietly(connector)
 
 
 def _initial_load() -> tuple[list[SQLDatabase], int]:
@@ -509,7 +599,7 @@ def _initial_load() -> tuple[list[SQLDatabase], int]:
             logger.warning(
                 "Skipping misconfigured connection: %s (%s)",
                 _describe_spec(spec),
-                type(exc).__name__,
+                _describe_error(spec, exc),
             )
             rejected.append(spec)
             continue
@@ -542,7 +632,7 @@ def _initial_load() -> tuple[list[SQLDatabase], int]:
                 logger.warning(
                     "Skipping misconfigured connection: %s (%s)",
                     _describe_spec(spec),
-                    type(exc).__name__,
+                    _describe_error(spec, exc),
                 )
                 rejected.append(spec)
                 continue

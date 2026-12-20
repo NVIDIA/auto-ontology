@@ -194,11 +194,9 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     """
     parsed = urlparse(connection_string)
     if parsed.scheme.split("+", 1)[0].lower() != "kyuubi":
-        raise ValueError(f"Not a Kyuubi URL: {connection_string}")
+        raise ValueError("Not a Kyuubi URL")
     if not parsed.hostname:
-        raise ValueError(
-            f"Invalid Kyuubi connection string (missing host): {connection_string}"
-        )
+        raise ValueError("Invalid Kyuubi connection string (missing host)")
 
     username = unquote(parsed.username or "")
     if not username:
