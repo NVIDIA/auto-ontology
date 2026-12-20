@@ -10,7 +10,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { analyses } from '@/api/analyses';
 import { datasources } from '@/api/datasources';
 
-import { DataFilter } from '@/components/discoveryPage/DataFilter';
 import { CERTIFICATION_OPTIONS } from '@/components/discoveryPage/DiscoveryFiltersPanel';
 import { FilterDropdown, FilterPill, type FilterOption } from '@/common/FilterMenu';
 import { MultiSelectFilter } from '@/components/discoveryPage/FilterControls';
@@ -309,18 +308,25 @@ export const ExplorationSettings = ({
 						icon={IconName.Database}
 						label={isDataLayer ? 'Databases' : 'Data'}
 					>
-						<DataFilter
+						<MultiSelectFilter
+							label={isDataLayer ? 'Databases' : 'Data'}
 							selected={selectedDatabaseId == null ? null : [selectedDatabaseId]}
 							onChange={(next) => {
-								// The graph shows one database at a time: keep the one just ticked.
-								const ids = new Set(databases.map((db) => db.id));
-								const picked = (next ?? []).filter((id) => ids.has(id));
+								// The graph shows one database at a time, so of several ticked
+								// the one just ticked wins; ticking every database is "All".
+								const held = next ?? [];
 								onSelectedDatabaseIdChange(
-									picked.find((id) => id !== selectedDatabaseId) ??
-										picked[0] ??
-										null,
+									held.length === databases.length
+										? null
+										: (held.find((id) => id !== selectedDatabaseId) ??
+												held[0] ??
+												null),
 								);
 							}}
+							options={databases.map((db) => ({ value: db.id, label: db.name }))}
+							emptyText="No databases are connected"
+							searchPlaceholder="Search databases…"
+							panelClassName="w-[220px] overflow-hidden !border-0 !shadow-menu pb-1.5"
 						/>
 					</SettingField>
 					{!isDataLayer && (
