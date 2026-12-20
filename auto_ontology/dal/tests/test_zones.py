@@ -215,6 +215,50 @@ def test_renaming_a_zone_to_itself_is_allowed(catalog) -> None:
     assert updated["description"] == "edited"
 
 
+def test_moving_a_zone_beside_one_of_the_same_name_is_rejected(catalog) -> None:
+    """An items-only edit is checked too, or it reaches what create refuses.
+
+    The settings page sends only the fields that changed, so adding a database
+    to a zone arrives without a name.
+    """
+    create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db1"]],
+    )
+    other = create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db2"]],
+    )
+    with pytest.raises(ValueError):
+        update_zone(
+            zone_id=other["id"],
+            updates={},
+            item_ids=[catalog["db2"], catalog["db1.table"]],
+        )
+    assert [i["id"] for i in get_zone_by_id(other["id"])["items"]] == [catalog["db2"]]
+
+
+def test_clearing_a_zone_does_not_check_its_name_everywhere(catalog) -> None:
+    """With no items left there is no database to scope the name rule by."""
+    create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db1"]],
+    )
+    other = create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db2"]],
+    )
+    assert update_zone(zone_id=other["id"], updates={}, item_ids=[])["items"] == []
+
+
 # --------------------------------------------------------------------------
 # CRUD
 # --------------------------------------------------------------------------
