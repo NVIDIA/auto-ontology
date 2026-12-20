@@ -91,12 +91,12 @@ const columnDetail = (tableName: string, dataType: string | null | undefined): s
 const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
 
 /**
- * Loader timing. A reload faster than the delay never shows the loader (no flash); once
- * shown it stays at least the minimum (no flicker); a long load shows it throughout, and
- * its looping SVG text animation plays at its own readable pace.
+ * Loader timing. A reload faster than the delay never shows the loader (no flash). Once
+ * shown it stays at least the minimum: its text wipes in left to right (1.4s, in the SVG)
+ * and then stays readable. A long load shows it throughout.
  */
 const LOADER_DELAY_MS = 250;
-const LOADER_MIN_MS = 500;
+const LOADER_MIN_MS = 2000;
 
 /** The "View …" buttons open the full page in a new tab, so the graph keeps its place. */
 const openInNewTab = (href: string) => window.open(href, '_blank', 'noopener,noreferrer');
@@ -1625,7 +1625,9 @@ export const ExplorationView = () => {
 				/>
 			)}
 
-			{!loading && error == null && graph.nodes.length > 0 && (
+			{/* Mounts as soon as the data is in, under the loader, so the canvas is already drawn
+			    when the loader's hold ends instead of leaving a blank page while it starts up. */}
+			{!dataIsLoading && error == null && graph.nodes.length > 0 && (
 				<GraphCanvas
 					graph={graph}
 					activeNodeId={activeNodeId}
