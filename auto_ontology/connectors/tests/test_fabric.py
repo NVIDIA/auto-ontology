@@ -1428,3 +1428,8 @@ def test_empty_result_probe_uses_the_fabric_row_cap(
 def test_a_semicolon_free_batch_with_a_write_is_refused() -> None:
     with pytest.raises(ReadOnlyViolation):
         prepare_read_only("SELECT 1\nDELETE FROM dbo.orders")
+
+
+def test_merge_union_hint_is_not_a_write() -> None:
+    sql = "SELECT a FROM dbo.t UNION SELECT a FROM dbo.u OPTION (MERGE UNION)"
+    assert prepare_read_only(sql) == sql

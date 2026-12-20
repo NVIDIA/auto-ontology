@@ -89,6 +89,11 @@ _FALLBACK_WRITE_WORDS = re.compile(
 )
 
 
+# A ``/*!`` outside quotes (group 1); quoted text is matched only to skip it.
+_LITERAL_OR_EXECUTABLE_COMMENT = re.compile(
+    r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|(/\*!)"
+)
+
 # Keywords that start a write statement. sqlglot can fold a ``;``-less batch
 # (T-SQL ``SELECT 1 DELETE FROM t``) into one SELECT, so the token stream is
 # checked as well as the tree. As a function (``INSERT(...)``, ``REPLACE(...)``)
@@ -117,11 +122,18 @@ _WRITE_TOKENS = frozenset(
 def _find_write_token(sql: str, dialect: str | None) -> str | None:
     """Return the first write keyword in *sql*'s token stream, if any."""
     tokens = sqlglot.tokenize(sql, read=dialect or None)
-    for token, following in zip(tokens, [*tokens[1:], None]):
-        if token.token_type in _WRITE_TOKENS and (
-            following is None or following.token_type != TokenType.L_PAREN
+    for previous, token, following in zip([None, *tokens], tokens, [*tokens[1:], None]):
+        if token.token_type not in _WRITE_TOKENS:
+            continue
+        # ``AS update`` / ``t.update`` name something; ``INSERT(...)`` is a call.
+        if previous is not None and previous.token_type in (
+            TokenType.ALIAS,
+            TokenType.DOT,
         ):
-            return token.text.upper()
+            continue
+        if following is not None and following.token_type == TokenType.L_PAREN:
+            continue
+        return token.text.upper()
     return None
 
 
@@ -140,7 +152,7 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
     """
     if not sql or not sql.strip().strip(";").strip():
         raise ReadOnlyViolation("Empty SQL statement.")
-    if "/*!" in sql:
+    if any(m.group(1) for m in _LITERAL_OR_EXECUTABLE_COMMENT.finditer(sql)):
         # MySQL runs the body of a ``/*! ... */`` comment, but sqlglot drops it.
         raise ReadOnlyViolation("MySQL executable comments (/*! ... */) are refused.")
     try:

@@ -295,3 +295,9 @@ def test_write_keywords_used_as_functions_or_names_pass() -> None:
         "SELECT insert('a', 1, 1, 'b'), replace(x, 'a', 'b') FROM t", "mysql"
     )
     assert_read_only_sql('SELECT update_count, "delete" FROM t', "postgres")
+
+
+def test_aliases_and_quoted_markers_are_not_mistaken_for_writes() -> None:
+    assert_read_only_sql("SELECT 1 AS update", "postgres")
+    assert_read_only_sql("SELECT t.delete FROM t", "postgres")
+    assert_read_only_sql("SELECT '/*!' AS marker", "postgres")

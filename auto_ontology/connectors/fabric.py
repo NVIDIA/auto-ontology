@@ -353,13 +353,21 @@ def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
             f"allowed, not {tree.key.upper()}"
         )
     tokens = sqlglot.tokenize(sql, read=dialect)
-    for token, following in zip(tokens, [*tokens[1:], None]):
-        if token.token_type in _WRITE_KEYWORD_TOKENS and (
-            following is None or following.token_type != TokenType.L_PAREN
+    for previous, token, following in zip([None, *tokens], tokens, [*tokens[1:], None]):
+        if token.token_type not in _WRITE_KEYWORD_TOKENS:
+            continue
+        # An alias or qualified name, a function call, or ``OPTION (MERGE UNION)``.
+        if (
+            previous is not None
+            and previous.token_type in (TokenType.ALIAS, TokenType.DOT)
+        ) or (
+            following is not None
+            and following.token_type in (TokenType.L_PAREN, TokenType.UNION)
         ):
-            raise ReadOnlyViolation(
-                f"Fabric connector is read-only: found {token.text.upper()} keyword"
-            )
+            continue
+        raise ReadOnlyViolation(
+            f"Fabric connector is read-only: found {token.text.upper()} keyword"
+        )
     if _has_limit_keyword(sql, dialect, tree):
         raise ReadOnlyViolation(
             "Fabric does not support LIMIT; use SELECT TOP (n) or "
