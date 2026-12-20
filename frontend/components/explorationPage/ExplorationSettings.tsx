@@ -190,7 +190,7 @@ const SettingField = ({
 			<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
 			<span>{label}</span>
 		</span>
-		<span className="flex w-[150px] shrink-0 justify-end">{children}</span>
+		<span className="flex w-[140px] shrink-0 justify-end">{children}</span>
 	</div>
 );
 
@@ -291,7 +291,7 @@ export const ExplorationSettings = ({
 		<Popover
 			align={PopoverAlign.Right}
 			surfaceClassName="rounded-lg bg-[var(--color-menu-surface)] shadow-menu"
-			panelClassName="w-[300px] p-3"
+			panelClassName="w-[350px] p-3"
 			trigger={({ open, toggle }) => (
 				<button
 					type="button"
