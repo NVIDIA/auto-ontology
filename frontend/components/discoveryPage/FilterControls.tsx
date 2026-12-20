@@ -169,6 +169,8 @@ export const MultiSelectFilter = ({
 							label={allLabel}
 							active={selected === null}
 							onClick={() => onChange(null)}
+							clearLabel={allLabel.replace(/^All /, 'Remove All ')}
+							onClear={ready ? () => onChange([]) : undefined}
 						/>
 					)}
 					<div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable]">

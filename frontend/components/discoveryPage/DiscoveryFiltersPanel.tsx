@@ -496,6 +496,8 @@ const TagsFilter = ({
 						label="All Tags"
 						active={allSelected}
 						onClick={() => onChange(null)}
+						clearLabel="Remove All Tags"
+						onClear={ready ? () => onChange([]) : undefined}
 					/>
 					<div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable]">
 						{untaggedMatches && (

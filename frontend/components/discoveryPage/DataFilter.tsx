@@ -203,6 +203,8 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 						label="All Data"
 						active={selected === null}
 						onClick={() => onChange(null)}
+						clearLabel="Remove All Data"
+						onClear={() => onChange([])}
 					/>
 					{emptyMessage !== null ? (
 						<p className="px-2 py-3 text-center text-xs text-secondary">
