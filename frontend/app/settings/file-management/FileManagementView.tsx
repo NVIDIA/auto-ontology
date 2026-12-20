@@ -117,8 +117,9 @@ const deleteMessage = (upload: ConversationUpload): string =>
 export const FileManagementView = () => {
 	const queryClient = useQueryClient();
 	const uploadsQuery = useQuery(conversationUploadQueries.list());
-	// App chats are remembered by the ingestion service, not uploaded, so only files are listed.
-	const uploads = (uploadsQuery.data ?? []).filter((upload) => upload.origin !== 'app');
+	// App chats and Slack channels are remembered by the ingestion service, not uploaded
+	// (channels are managed under Slack), so only files are listed.
+	const uploads = (uploadsQuery.data ?? []).filter((upload) => upload.origin === 'upload');
 
 	const [uploadOpen, setUploadOpen] = useState(false);
 	const [confirmDelete, setConfirmDelete] = useState<ConversationUpload | null>(null);

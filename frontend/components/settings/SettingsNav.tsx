@@ -16,6 +16,11 @@ const CONNECTIONS_NAV_ITEM: NavItem = {
 	href: '/settings/connections',
 	icon: IconName.Connection,
 };
+const SLACK_NAV_ITEM: NavItem = {
+	label: 'Slack',
+	href: '/settings/slack',
+	icon: IconName.Connection,
+};
 const FILE_MANAGEMENT_NAV_ITEM: NavItem = {
 	label: 'File Management',
 	href: '/settings/file-management',
@@ -87,6 +92,7 @@ export const SettingsNav = ({ collapsed = false }: SettingsNavProps) => {
 			title: 'Content Setup',
 			items: [
 				CONNECTIONS_NAV_ITEM,
+				SLACK_NAV_ITEM,
 				FILE_MANAGEMENT_NAV_ITEM,
 				TAGS_NAV_ITEM,
 				SEMANTIC_INPUT_NAV_ITEM,
