@@ -190,7 +190,7 @@ const SettingField = ({
 			<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
 			<span>{label}</span>
 		</span>
-		<span className="flex min-w-0 flex-1 justify-end">{children}</span>
+		<span className="flex w-[150px] shrink-0 justify-end">{children}</span>
 	</div>
 );
 
