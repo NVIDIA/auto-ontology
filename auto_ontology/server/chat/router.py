@@ -276,7 +276,9 @@ class _Slot:
     # persistence can verify this turn is still current in Postgres.
     turn_id: str | None = None
     # Orphaned predecessor slot this pending replacement intends to preempt
-    # once its preemption task starts. Protected by ``_slot_lock``.
+    # once its preemption task starts, and while its retirement is still in
+    # progress. Cleared once ``preempting.release_done`` is set or the slot
+    # finishes/binds. Protected by ``_slot_lock``.
     preempting: _Slot | None = None
     # Event-loop wake callbacks invoked when ``chat_cancel`` cancels a pending
     # slot while it is awaiting pool admission or preemption. Protected by
@@ -537,26 +539,6 @@ def _schedule_cleanup_action(fn: Callable[..., Any], *args: Any, action: str) ->
 def _return_lease_on_cleanup(pool: WarmPool, lease: WorkerLease) -> None:
     """Return an abandoned lease off-loop (idempotent per lease)."""
     _schedule_cleanup_action(pool.return_alive, lease, action="lease return")
-
-
-def _replace_on_cleanup(
-    pool: WarmPool,
-    target: PrewarmedWorker | WorkerLease,
-    *,
-    done_event: threading.Event | None = None,
-) -> None:
-    """Retire an abandoned orphan off-loop (idempotent per lease)."""
-    if done_event is None:
-        _schedule_cleanup_action(pool.replace, target, action="orphan retirement")
-        return
-
-    def _run_replace() -> None:
-        try:
-            pool.replace(target)
-        finally:
-            done_event.set()
-
-    _schedule_cleanup_action(_run_replace, action="orphan retirement")
 
 
 async def _return_reclaimed_lease_and_signal(
@@ -844,6 +826,13 @@ async def _replace_and_acquire_worker(
     result_lease: WorkerLease | None = None
     started_evt = asyncio.Event()
 
+    def _mark_orphan_retired() -> None:
+        orphan.release_done.set()
+        if pending_slot is not None:
+            with _slot_lock:
+                if pending_slot.preempting is orphan:
+                    pending_slot.preempting = None
+
     def _run() -> WorkerLease:
         nonlocal started, orphan_claimed, abandoned, result_lease
         with _slot_lock:
@@ -875,8 +864,12 @@ async def _replace_and_acquire_worker(
                     orphan_claimed = True
                 else:
                     orphan_claimed = False
-                if pending_slot is not None and pending_slot.preempting is orphan:
-                    pending_slot.preempting = None
+                    if (
+                        pending_slot is not None
+                        and pending_slot.preempting is orphan
+                        and orphan.release_done.is_set()
+                    ):
+                        pending_slot.preempting = None
         try:
             loop.call_soon_threadsafe(started_evt.set)
         except RuntimeError:
@@ -890,15 +883,31 @@ async def _replace_and_acquire_worker(
                         orphan_target,
                         timeout=call_timeout,
                         cancel_event=cancel_event,
+                        on_retire_done=_mark_orphan_retired,
                     )
                 finally:
-                    orphan.release_done.set()
+                    _mark_orphan_retired()
             else:
-                _replace_on_cleanup(
-                    orphan_pool, orphan_target, done_event=orphan.release_done
-                )
+                # Retire directly on ``_preempt_executor`` (not ``_cleanup_executor``
+                # or the single-threaded ``_fallback_cleanup_worker``) so a
+                # concurrent Stop awaiting ``orphan.release_done`` on the cleanup
+                # path can never deadlock behind this retirement.
+                try:
+                    try:
+                        orphan_pool.replace(orphan_target)
+                    except Exception:  # noqa: BLE001 — preserve replacement acquire
+                        logger.exception(
+                            "Failed to retire preempted orphan on prior pool"
+                        )
+                finally:
+                    _mark_orphan_retired()
                 if cancel_event is not None and cancel_event.is_set():
                     raise _PendingSlotCancelledError()
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise WorkerPoolExhaustedError(max_workers=pool.max_workers)
+                    call_timeout = remaining
                 lease = pool.acquire_lease(timeout=call_timeout)
         else:
             if cancel_event is not None and cancel_event.is_set():
@@ -1614,11 +1623,11 @@ async def chat_cancel(conversation_id: UUID, request: Request) -> dict[str, bool
         callbacks = list(slot.cancel_callbacks)
         slot.cancel_callbacks.clear()
         preempted = slot.preempting
-        slot.preempting = None
         if preempted is not None and not preempted.release_done.is_set():
             if not preempted.released.is_set():
                 preempted.cancelled.set()
         else:
+            slot.preempting = None
             preempted = None
 
     for callback in callbacks:

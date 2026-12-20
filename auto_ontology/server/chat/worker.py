@@ -39,7 +39,7 @@ import os
 import threading
 import time
 from queue import Empty
-from typing import Any, Generator, Iterator
+from typing import Any, Callable, Generator, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -1594,12 +1594,15 @@ class WarmPool:
         *,
         timeout: float | None = None,
         cancel_event: threading.Event | None = None,
+        on_retire_done: Callable[[], None] | None = None,
     ) -> WorkerLease:
         """Retire *worker* and retain its slot for the replacement checkout.
 
         Used by orphan preemption so a single-worker pool cannot have its freed
         slot stolen by an unrelated request between retiring the orphaned run
-        and acquiring the replacement worker.
+        and acquiring the replacement worker. When *on_retire_done* is provided,
+        it is invoked once retiring/handoff of *worker* has completed (before
+        starting or acquiring the replacement child).
         """
         wait_timeout = (
             self._acquire_timeout
@@ -1607,6 +1610,17 @@ class WarmPool:
             else _validate_timeout(timeout, name="timeout")
         )
         deadline = None if wait_timeout == 0 else time.monotonic() + wait_timeout
+        retire_signalled = False
+
+        def _signal_retire_done() -> None:
+            nonlocal retire_signalled
+            if retire_signalled or on_retire_done is None:
+                return
+            retire_signalled = True
+            try:
+                on_retire_done()
+            except Exception:  # noqa: BLE001 — preserve slot ownership and teardown
+                logger.exception("Preempted chat worker retirement callback failed")
 
         with self._cond:
             if self._closed:
@@ -1620,6 +1634,7 @@ class WarmPool:
                 transfer_id = 0
 
         if old_worker is None:
+            _signal_retire_done()
             if cancel_event is not None and cancel_event.is_set():
                 raise WorkerPoolExhaustedError("Chat worker preemption was cancelled")
             if deadline is not None:
@@ -1790,6 +1805,7 @@ class WarmPool:
         else:
             self._try_ensure_reaper(context="after preemption slot transfer")
 
+        _signal_retire_done()
         return self._finish_acquire_from_reserved_slot(standby)
 
     @contextmanager

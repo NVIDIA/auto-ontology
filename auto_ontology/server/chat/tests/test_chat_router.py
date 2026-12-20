@@ -1571,18 +1571,18 @@ async def test_stop_during_preemption_cancels_pending_replacement_before_and_aft
         )
         assert await asyncio.to_thread(orphan_worker1.kill_started.wait, 2.0)
 
-        cancel_res = await router.chat_cancel(conv_id1, _DummyRequest())  # type: ignore[arg-type]
-        assert cancel_res == {"cancelled": True}
-
-        kill_gate.set()
+        cancel_task = asyncio.create_task(
+            router.chat_cancel(conv_id1, _DummyRequest())  # type: ignore[arg-type]
+        )
         resp = await asyncio.wait_for(preempt_task, timeout=2.0)
         assert resp.status_code == 200
         chunks = [chunk async for chunk in resp.body_iterator]
         assert chunks == ["data: [DONE]\n\n"]
+        assert not cancel_task.done()
 
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and pool1.active_count != 0:
-            await asyncio.sleep(0.01)
+        kill_gate.set()
+        cancel_res = await asyncio.wait_for(cancel_task, timeout=2.0)
+        assert cancel_res == {"cancelled": True}
 
         assert orphan_worker1.kill_calls == 1
         assert prepared_questions == []
@@ -2304,6 +2304,42 @@ async def test_chat_cancel_waits_for_pump_owned_release_completion(
     class _DummyRequest:
         headers: dict[str, str] = {}
 
+    class _TrackedEvent(threading.Event):
+        def __init__(self) -> None:
+            super().__init__()
+            self.wait_entered = threading.Event()
+
+        def wait(self, timeout: float | None = None) -> bool:
+            self.wait_entered.set()
+            return super().wait(timeout=timeout)
+
+    async def _await_release_wait_entered(
+        release_done: _TrackedEvent,
+        cancel_task: asyncio.Task[dict[str, bool]],
+        timeout: float = 2.0,
+    ) -> None:
+        wait_task = asyncio.create_task(
+            asyncio.to_thread(release_done.wait_entered.wait, timeout)
+        )
+        try:
+            done, _ = await asyncio.wait(
+                {wait_task, cancel_task},
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if cancel_task in done:
+                release_done.wait_entered.set()
+                raise AssertionError(
+                    "chat_cancel returned before waiting on release_done"
+                )
+            assert wait_task in done and wait_task.result() is True
+            await asyncio.sleep(0)
+            assert not cancel_task.done()
+        finally:
+            release_done.wait_entered.set()
+            if not wait_task.done():
+                await wait_task
+
     # 1) Pump enters _release() first after Stop sets slot.cancelled; Stop must
     #    wait until pool.replace() finishes so a follow-up acquire with cap=1
     #    and timeout=0 immediately succeeds instead of 503.
@@ -2317,6 +2353,7 @@ async def test_chat_cancel_waits_for_pump_owned_release_completion(
 
     conv_id = uuid.uuid4()
     lease1 = pool1.acquire_lease()
+    done1 = _TrackedEvent()
     slot1 = router._Slot(
         key=f"user-1:{conv_id}",
         worker=lease1.worker,
@@ -2329,6 +2366,7 @@ async def test_chat_cancel_waits_for_pump_owned_release_completion(
         client_alive=threading.Event(),
         cancelled=threading.Event(),
         released=threading.Event(),
+        release_done=done1,
     )
     slot1.client_alive.set()
     router._active_slots[slot1.key] = slot1
@@ -2349,16 +2387,11 @@ async def test_chat_cancel_waits_for_pump_owned_release_completion(
         router.chat_cancel(conv_id, _DummyRequest())  # type: ignore[arg-type]
     )
     try:
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and not w1.kill_started.is_set():
-            await asyncio.sleep(0.01)
-        assert w1.kill_started.is_set()
+        assert await asyncio.to_thread(w1.kill_started.wait, 2.0)
 
-        # Give chat_cancel several event-loop turns: it MUST stay pending while
-        # pump's pool.replace() is still retiring the worker.
-        for _ in range(5):
-            await asyncio.sleep(0.01)
-            assert not cancel_task.done()
+        # Wait deterministically until Stop's dispatched _release() enters
+        # slot1.release_done.wait(); if that wait were missing, this fails.
+        await _await_release_wait_entered(done1, cancel_task)
         assert pool1.active_count == 1
 
         # Once retirement finishes, chat_cancel reports cancelled and the single
@@ -2399,6 +2432,7 @@ async def test_chat_cancel_waits_for_pump_owned_release_completion(
 
     conv_id2 = uuid.uuid4()
     lease2 = pool2.acquire_lease()
+    done2 = _TrackedEvent()
     slot2 = router._Slot(
         key=f"user-1:{conv_id2}",
         worker=lease2.worker,
@@ -2411,6 +2445,7 @@ async def test_chat_cancel_waits_for_pump_owned_release_completion(
         client_alive=threading.Event(),
         cancelled=threading.Event(),
         released=threading.Event(),
+        release_done=done2,
     )
     slot2.client_alive.set()
     router._active_slots[slot2.key] = slot2
@@ -2435,13 +2470,8 @@ async def test_chat_cancel_waits_for_pump_owned_release_completion(
         router.chat_cancel(conv_id2, _DummyRequest())  # type: ignore[arg-type]
     )
     try:
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and not err_started.is_set():
-            await asyncio.sleep(0.01)
-        assert err_started.is_set()
-        for _ in range(3):
-            await asyncio.sleep(0.01)
-            assert not cancel_task2.done()
+        assert await asyncio.to_thread(err_started.wait, 2.0)
+        await _await_release_wait_entered(done2, cancel_task2)
 
         err_gate.set()
         res2 = await asyncio.wait_for(cancel_task2, timeout=2.0)
@@ -2483,6 +2513,7 @@ async def test_chat_cancel_waits_for_pump_owned_release_completion(
 
     conv_id3 = uuid.uuid4()
     lease3 = pool3.acquire_lease()
+    done3 = _TrackedEvent()
     slot3 = router._Slot(
         key=f"user-1:{conv_id3}",
         worker=lease3.worker,
@@ -2495,6 +2526,7 @@ async def test_chat_cancel_waits_for_pump_owned_release_completion(
         client_alive=threading.Event(),
         cancelled=threading.Event(),
         released=threading.Event(),
+        release_done=done3,
     )
     slot3.client_alive.set()
     router._active_slots[slot3.key] = slot3
@@ -2512,13 +2544,8 @@ async def test_chat_cancel_waits_for_pump_owned_release_completion(
         router.chat_cancel(conv_id3, _DummyRequest())  # type: ignore[arg-type]
     )
     try:
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and not surv_started.is_set():
-            await asyncio.sleep(0.01)
-        assert surv_started.is_set()
-        for _ in range(3):
-            await asyncio.sleep(0.01)
-            assert not cancel_task3.done()
+        assert await asyncio.to_thread(surv_started.wait, 2.0)
+        await _await_release_wait_entered(done3, cancel_task3)
 
         surv_gate.set()
         res3 = await asyncio.wait_for(cancel_task3, timeout=2.0)
@@ -2533,5 +2560,355 @@ async def test_chat_cancel_waits_for_pump_owned_release_completion(
         surv_gate.set()
         for t in surv_threads:
             t.join(timeout=2.0)
+        pool3.shutdown()
+        router._active_slots.clear()
+
+
+@pytest.mark.asyncio
+async def test_chat_cancel_waits_for_preemption_claimed_orphan_retirement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop must wait for an orphan that preemption already claimed without double-retiring."""
+    monkeypatch.setattr(WarmPool, "_spawn_async", lambda self: None)
+    monkeypatch.setattr(router, "semantic_layer_calculated", lambda: True)
+    monkeypatch.setattr(router, "_resolve_chat_target_db", lambda db: db)
+    monkeypatch.setattr(router, "_subject_token", lambda _req: None)
+    monkeypatch.setattr(router, "_build_charts_event", lambda *_args: None)
+    monkeypatch.setattr(
+        router, "resolve_internal_user", lambda _req, required=False: "user-1"
+    )
+    router._active_slots.clear()
+
+    class _DummyRequest:
+        headers: dict[str, str] = {_USER_HEADER: "user-1"}
+
+        async def is_disconnected(self) -> bool:
+            return False
+
+    class _TrackedEvent(threading.Event):
+        def __init__(self) -> None:
+            super().__init__()
+            self.wait_entered = threading.Event()
+            self.wait_count = 0
+
+        def wait(self, timeout: float | None = None) -> bool:
+            self.wait_count += 1
+            self.wait_entered.set()
+            return super().wait(timeout=timeout)
+
+    async def _await_orphan_wait_entered(
+        release_done: _TrackedEvent,
+        cancel_task: asyncio.Task[dict[str, bool]],
+        timeout: float = 2.0,
+    ) -> None:
+        wait_task = asyncio.create_task(
+            asyncio.to_thread(release_done.wait_entered.wait, timeout)
+        )
+        try:
+            done, _ = await asyncio.wait(
+                {wait_task, cancel_task},
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if cancel_task in done:
+                release_done.wait_entered.set()
+                raise AssertionError(
+                    "chat_cancel returned before waiting for preemption-claimed orphan"
+                )
+            assert wait_task in done and wait_task.result() is True
+            await asyncio.sleep(0)
+            assert not cancel_task.done()
+        finally:
+            release_done.wait_entered.set()
+            if not wait_task.done():
+                await wait_task
+
+    # 1) Same-pool preemption at max_workers=1: Stop arrives AFTER preemption
+    #    claimed the orphan and started killing it. Stop must wait for the
+    #    orphan's retirement to finish so an immediate follow-up acquire with
+    #    timeout=0 succeeds, and the orphan worker is only killed once.
+    kill_gate1 = threading.Event()
+    orphan_w1 = _StreamWorker(serial=1, kill_gate=kill_gate1)
+    next_w1 = _StreamWorker(serial=2)
+    q1 = [orphan_w1, next_w1]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q1.pop(0))
+    pool1 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool1)
+
+    conv_id1 = uuid.uuid4()
+    orphan_lease1 = pool1.acquire_lease()
+    orphan_done1 = _TrackedEvent()
+    orphan_slot1 = router._Slot(
+        key=f"user-1:{conv_id1}",
+        worker=orphan_lease1.worker,
+        lease=orphan_lease1,
+        pool=pool1,
+        user_id="user-1",
+        conversation_id=conv_id1,
+        analytics_id="a1",
+        question="old-1",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+        release_done=orphan_done1,
+    )
+    router._active_slots[orphan_slot1.key] = orphan_slot1
+
+    preempt_task1 = asyncio.create_task(
+        router.chat_completions(
+            router.ChatRequest(question="new-1", conversation_id=conv_id1),
+            _DummyRequest(),  # type: ignore[arg-type]
+        )
+    )
+    cancel_task1: asyncio.Task[dict[str, bool]] | None = None
+    try:
+        assert await asyncio.to_thread(orphan_w1.kill_started.wait, 2.0)
+        assert orphan_slot1.released.is_set()
+        assert not orphan_done1.is_set()
+
+        cancel_task1 = asyncio.create_task(
+            router.chat_cancel(conv_id1, _DummyRequest())  # type: ignore[arg-type]
+        )
+        await _await_orphan_wait_entered(orphan_done1, cancel_task1)
+        assert pool1.active_count == 1
+        assert orphan_w1.kill_calls == 1
+
+        kill_gate1.set()
+        cancel_res1 = await asyncio.wait_for(cancel_task1, timeout=2.0)
+        assert cancel_res1 == {"cancelled": True}
+
+        # Single pool slot must ALREADY be free immediately after Stop returns.
+        assert orphan_w1.kill_calls == 1
+        assert orphan_w1.is_alive() is False
+        assert pool1.active_count == 0
+        immediate_lease = pool1.acquire_lease(timeout=0.0)
+        assert immediate_lease.worker is next_w1
+        pool1.return_alive(immediate_lease)
+
+        resp1 = await asyncio.wait_for(preempt_task1, timeout=2.0)
+        assert resp1.status_code == 200
+        assert [c async for c in resp1.body_iterator] == ["data: [DONE]\n\n"]
+        assert router._active_slots == {}
+    finally:
+        kill_gate1.set()
+        if cancel_task1 is not None and not cancel_task1.done():
+            cancel_task1.cancel()
+            try:
+                await cancel_task1
+            except BaseException:
+                pass
+        if not preempt_task1.done():
+            preempt_task1.cancel()
+            try:
+                await preempt_task1
+            except BaseException:
+                pass
+        pool1.shutdown()
+        router._active_slots.clear()
+
+    # 2) Cross-pool preemption when _cleanup_executor falls back to the
+    #    single-threaded _fallback_cleanup_worker: Stop must wait for the
+    #    prior-pool orphan retirement without deadlocking or double-retiring.
+    kill_gate2 = threading.Event()
+    orphan_w2 = _StreamWorker(serial=10, kill_gate=kill_gate2)
+    next_w2 = _StreamWorker(serial=11)
+    q2 = [orphan_w2, next_w2]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q2.pop(0))
+    old_pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    new_pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: new_pool)
+
+    class _FailingCleanupExec:
+        def submit(self, *_a: Any, **_kw: Any) -> Any:
+            raise RuntimeError("cleanup executor unavailable")
+
+    orig_cleanup_executor = router._cleanup_executor
+    monkeypatch.setattr(router, "_cleanup_executor", _FailingCleanupExec())
+
+    conv_id2 = uuid.uuid4()
+    orphan_lease2 = old_pool.acquire_lease()
+    orphan_done2 = _TrackedEvent()
+    orphan_slot2 = router._Slot(
+        key=f"user-1:{conv_id2}",
+        worker=orphan_lease2.worker,
+        lease=orphan_lease2,
+        pool=old_pool,
+        user_id="user-1",
+        conversation_id=conv_id2,
+        analytics_id="a2",
+        question="old-2",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+        release_done=orphan_done2,
+    )
+    router._active_slots[orphan_slot2.key] = orphan_slot2
+
+    preempt_task2 = asyncio.create_task(
+        router.chat_completions(
+            router.ChatRequest(question="new-2", conversation_id=conv_id2),
+            _DummyRequest(),  # type: ignore[arg-type]
+        )
+    )
+    cancel_task2: asyncio.Task[dict[str, bool]] | None = None
+    try:
+        assert await asyncio.to_thread(orphan_w2.kill_started.wait, 2.0)
+        assert orphan_slot2.released.is_set()
+        assert not orphan_done2.is_set()
+
+        cancel_task2 = asyncio.create_task(
+            router.chat_cancel(conv_id2, _DummyRequest())  # type: ignore[arg-type]
+        )
+        await _await_orphan_wait_entered(orphan_done2, cancel_task2)
+        assert old_pool.active_count == 1
+        assert orphan_w2.kill_calls == 1
+
+        kill_gate2.set()
+        cancel_res2 = await asyncio.wait_for(cancel_task2, timeout=2.0)
+        assert cancel_res2 == {"cancelled": True}
+        assert orphan_w2.kill_calls == 1
+        assert orphan_w2.is_alive() is False
+        assert old_pool.active_count == 0
+        assert new_pool.active_count == 0
+
+        resp2 = await asyncio.wait_for(preempt_task2, timeout=2.0)
+        assert resp2.status_code == 200
+        assert [c async for c in resp2.body_iterator] == ["data: [DONE]\n\n"]
+        assert router._active_slots == {}
+    finally:
+        kill_gate2.set()
+        if cancel_task2 is not None and not cancel_task2.done():
+            cancel_task2.cancel()
+            try:
+                await cancel_task2
+            except BaseException:
+                pass
+        if not preempt_task2.done():
+            preempt_task2.cancel()
+            try:
+                await preempt_task2
+            except BaseException:
+                pass
+        monkeypatch.setattr(router, "_cleanup_executor", orig_cleanup_executor)
+        old_pool.shutdown()
+        new_pool.shutdown()
+        router._active_slots.clear()
+
+    # 3) Concurrent double-Stop while preemption is retiring the orphan:
+    #    neither Stop may return early, and the orphan worker is only killed once.
+    kill_gate3 = threading.Event()
+    orphan_w3 = _StreamWorker(serial=20, kill_gate=kill_gate3)
+    next_w3 = _StreamWorker(serial=21)
+    q3 = [orphan_w3, next_w3]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q3.pop(0))
+    pool3 = WarmPool(max_workers=1, acquire_timeout=0.0)
+    monkeypatch.setattr(router, "get_pool", lambda: pool3)
+
+    conv_id3 = uuid.uuid4()
+    orphan_lease3 = pool3.acquire_lease()
+    both_waiting = threading.Event()
+
+    class _CountingEvent(_TrackedEvent):
+        def wait(self, timeout: float | None = None) -> bool:
+            self.wait_count += 1
+            self.wait_entered.set()
+            if self.wait_count >= 2:
+                both_waiting.set()
+            return threading.Event.wait(self, timeout=timeout)
+
+    orphan_done3 = _CountingEvent()
+    orphan_slot3 = router._Slot(
+        key=f"user-1:{conv_id3}",
+        worker=orphan_lease3.worker,
+        lease=orphan_lease3,
+        pool=pool3,
+        user_id="user-1",
+        conversation_id=conv_id3,
+        analytics_id="a3",
+        question="old-3",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+        release_done=orphan_done3,
+    )
+    router._active_slots[orphan_slot3.key] = orphan_slot3
+
+    preempt_task3 = asyncio.create_task(
+        router.chat_completions(
+            router.ChatRequest(question="new-3", conversation_id=conv_id3),
+            _DummyRequest(),  # type: ignore[arg-type]
+        )
+    )
+    cancel_task3a: asyncio.Task[dict[str, bool]] | None = None
+    cancel_task3b: asyncio.Task[dict[str, bool]] | None = None
+    pending_release_gate = threading.Event()
+    real_release = router._release
+    try:
+        assert await asyncio.to_thread(orphan_w3.kill_started.wait, 2.0)
+        pending_slot3 = router._active_slots[orphan_slot3.key]
+        assert pending_slot3 is not orphan_slot3
+
+        def gated_release(slot_arg: router._Slot) -> None:
+            if slot_arg is pending_slot3:
+                pending_release_gate.wait(timeout=2.0)
+            real_release(slot_arg)
+
+        monkeypatch.setattr(router, "_release", gated_release)
+
+        # Create both Stop tasks back-to-back before yielding so both enter
+        # chat_cancel while pending_slot3 is still in _active_slots (before
+        # preempt_task3's wake callback removes it and while gated_release
+        # holds _release(pending_slot3)). Both must wait on orphan_done3.
+        cancel_task3a = asyncio.create_task(
+            router.chat_cancel(conv_id3, _DummyRequest())  # type: ignore[arg-type]
+        )
+        cancel_task3b = asyncio.create_task(
+            router.chat_cancel(conv_id3, _DummyRequest())  # type: ignore[arg-type]
+        )
+        both_wait_task = asyncio.create_task(asyncio.to_thread(both_waiting.wait, 2.0))
+        try:
+            done, _ = await asyncio.wait(
+                {both_wait_task, cancel_task3a, cancel_task3b},
+                timeout=2.0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if cancel_task3a in done or cancel_task3b in done:
+                both_waiting.set()
+                raise AssertionError(
+                    "a concurrent chat_cancel returned before orphan retirement completed"
+                )
+            assert both_wait_task in done and both_wait_task.result() is True
+        finally:
+            both_waiting.set()
+            if not both_wait_task.done():
+                await both_wait_task
+        pending_release_gate.set()
+        await asyncio.sleep(0)
+        assert not cancel_task3a.done()
+        assert not cancel_task3b.done()
+
+        kill_gate3.set()
+        res3a, res3b = await asyncio.wait_for(
+            asyncio.gather(cancel_task3a, cancel_task3b), timeout=2.0
+        )
+        assert res3a == {"cancelled": True}
+        assert res3b == {"cancelled": True}
+        assert orphan_w3.kill_calls == 1
+        assert pool3.active_count == 0
+
+        resp3 = await asyncio.wait_for(preempt_task3, timeout=2.0)
+        assert [c async for c in resp3.body_iterator] == ["data: [DONE]\n\n"]
+        assert router._active_slots == {}
+    finally:
+        pending_release_gate.set()
+        kill_gate3.set()
+        monkeypatch.setattr(router, "_release", real_release)
+        for t in (cancel_task3a, cancel_task3b, preempt_task3):
+            if t is not None and not t.done():
+                t.cancel()
+                try:
+                    await t
+                except BaseException:
+                    pass
         pool3.shutdown()
         router._active_slots.clear()

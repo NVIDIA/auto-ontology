@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import logging
 import sys
@@ -180,16 +181,45 @@ async def test_lifespan_runs_shutdown_pool_off_event_loop(
 
     with caplog.at_level(logging.ERROR, logger=server_main.logger.name):
         lifespan_task = asyncio.create_task(run_lifespan())
-        await entered.wait()
-        probe_task = asyncio.create_task(probe_loop())
-        release_lifespan.set()
+        entered_task = asyncio.create_task(entered.wait())
+        probe_task: asyncio.Task[None] | None = None
         try:
+            done, _ = await asyncio.wait(
+                {entered_task, lifespan_task},
+                timeout=3.0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if lifespan_task in done:
+                # Startup raised (or exited before yielding); propagate cleanly
+                # instead of hanging forever on ``entered.wait()``.
+                await lifespan_task
+                raise AssertionError(
+                    "lifespan exited before entering application context"
+                )
+            if entered_task not in done:
+                raise TimeoutError("Timed out waiting for lifespan startup")
+
+            probe_task = asyncio.create_task(probe_loop())
+            release_lifespan.set()
             await asyncio.wait_for(
                 asyncio.gather(lifespan_task, probe_task),
                 timeout=3.0,
             )
         finally:
             shutdown_gate.set()
+            release_lifespan.set()
+            if not entered_task.done():
+                entered_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await entered_task
+            if probe_task is not None and not probe_task.done():
+                probe_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await probe_task
+            if not lifespan_task.done():
+                lifespan_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await lifespan_task
 
     assert shutdown_thread_id is not None
     assert shutdown_thread_id != loop_thread_id

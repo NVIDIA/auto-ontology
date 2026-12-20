@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import logging
 import threading
 import time
+import types
 from typing import Any
 
 import pytest
@@ -2153,6 +2154,49 @@ def test_pool_recovers_stranded_retiring_slots_after_reaper_error(
         orphan1._alive = False
         pool1.shutdown(retry_timeout=0.0)
 
+    # 1b) Zero-timeout exhausted acquire_lease(timeout=0.0) also restarts the
+    #     reaper outside _cond before raising WorkerPoolExhaustedError.
+    orphan1b = _StubWorker(serial=5, alive_after_kill=True)
+    replacement1b = _StubWorker(serial=6)
+    q1b = [orphan1b, replacement1b]
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q1b.pop(0))
+
+    pool1b = WarmPool(max_workers=1, acquire_timeout=0.0)
+    real_ensure_reaper1b = pool1b._ensure_reaper
+    fail_once1b = {"fail": True}
+
+    def flaky_reaper1b() -> None:
+        if fail_once1b["fail"]:
+            fail_once1b["fail"] = False
+            raise RuntimeError("transient thread limit")
+        real_ensure_reaper1b()
+
+    monkeypatch.setattr(pool1b, "_ensure_reaper", flaky_reaper1b)
+    try:
+        lease1b = pool1b.acquire_lease()
+        with pytest.raises(WorkerPoolExhaustedError):
+            pool1b.replace_and_acquire_lease(lease1b, timeout=0.0)
+        assert pool1b.active_count == 1
+        assert pool1b._reaper_running is False
+
+        # Immediate timeout=0.0 acquire raises WorkerPoolExhaustedError AND
+        # restarts the background reaper outside _cond so orphan1b gets reaped.
+        orphan1b._alive_after_kill = False
+        with pytest.raises(WorkerPoolExhaustedError):
+            pool1b.acquire_lease(timeout=0.0)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and pool1b.active_count != 0:
+            time.sleep(0.02)
+        assert orphan1b.is_alive() is False
+        assert pool1b.active_count == 0
+        recovered1b = pool1b.acquire_lease(timeout=0.0)
+        assert recovered1b.worker is replacement1b
+        pool1b.return_alive(recovered1b)
+    finally:
+        orphan1b._alive_after_kill = False
+        orphan1b._alive = False
+        pool1b.shutdown(retry_timeout=0.0)
+
     # 2) need_reaper_after_slot path fails _ensure_reaper once; next pool call
     #    restarts reaper and reaps the stranded retiring orphan.
     orphan2 = _StubWorker(serial=10, alive_after_kill=True)
@@ -2277,12 +2321,35 @@ def test_acquire_lease_checks_positive_deadline_on_first_pass_under_cond(
     q = [w_zero]
     monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: q.pop(0))
 
+    fake_now = [100.0]
+    monkeypatch.setattr(
+        worker_module,
+        "time",
+        types.SimpleNamespace(monotonic=lambda: fake_now[0]),
+    )
+
     pool = WarmPool(max_workers=1, acquire_timeout=0.0)
+    real_cond = pool._cond
     cond_held = threading.Event()
     release_cond = threading.Event()
+    acquire_entering_cond = threading.Event()
+
+    class _SignallingCondition:
+        def __init__(self, inner: threading.Condition) -> None:
+            self._inner = inner
+
+        def __enter__(self) -> bool:
+            acquire_entering_cond.set()
+            return self._inner.__enter__()
+
+        def __exit__(self, *args: Any) -> None:
+            return self._inner.__exit__(*args)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
 
     def hold_cond() -> None:
-        with pool._cond:
+        with real_cond:
             cond_held.set()
             release_cond.wait(timeout=2.0)
 
@@ -2290,27 +2357,37 @@ def test_acquire_lease_checks_positive_deadline_on_first_pass_under_cond(
     holder.start()
     assert cond_held.wait(timeout=2.0)
 
-    def release_after_expiry() -> None:
-        time.sleep(0.08)
+    # Intercept acquire_lease entering _cond (after setting deadline = now + 0.03),
+    # then advance the fake clock past that deadline before releasing real_cond.
+    pool._cond = _SignallingCondition(real_cond)  # type: ignore[assignment]
+
+    def advance_clock_and_release() -> None:
+        if acquire_entering_cond.wait(timeout=2.0):
+            fake_now[0] = 100.05
         release_cond.set()
 
-    releaser = threading.Thread(target=release_after_expiry, daemon=True)
+    releaser = threading.Thread(target=advance_clock_and_release, daemon=True)
     releaser.start()
     try:
-        # Pool has an available slot (active_count == 0 < 1), but acquiring
-        # _cond takes longer than the 0.03s positive admission deadline.
+        # Pool has an available slot (active_count == 0 < 1), but the clock
+        # expires past the 0.03s positive admission deadline before _cond is
+        # acquired.
         with pytest.raises(WorkerPoolExhaustedError):
             pool.acquire_lease(timeout=0.03)
+        assert acquire_entering_cond.is_set()
+        assert fake_now[0] == 100.05
         assert w_zero in q
         assert pool.active_count == 0
 
         # Zero-timeout path preserves a single immediate capacity check.
+        pool._cond = real_cond
         lease = pool.acquire_lease(timeout=0.0)
         assert lease.worker is w_zero
         assert pool.active_count == 1
         pool.return_alive(lease)
     finally:
         release_cond.set()
+        pool._cond = real_cond
         holder.join(timeout=2.0)
         releaser.join(timeout=2.0)
         pool.shutdown(retry_timeout=0.0)
