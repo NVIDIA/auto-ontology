@@ -21,9 +21,10 @@ export const MenuAllRow = ({
 	active: boolean;
 	onClick: () => void;
 	/**
-	 * With these, the row becomes the way to empty the list while everything is
-	 * ticked: "Remove All Tags" instead of a chosen "All Tags", which would only
-	 * say what the ticks beneath it already show.
+	 * With these, the row is a bulk link instead of a chosen option: `label`
+	 * ("Select All") while something is unticked, `clearLabel` ("Deselect All")
+	 * while everything is ticked. Either way the ticks beneath already say what
+	 * is selected, so the row carries no tint or check of its own.
 	 */
 	clearLabel?: string;
 	onClear?: () => void;
@@ -37,7 +38,7 @@ export const MenuAllRow = ({
 				aria-checked={clearing ? undefined : active}
 				onClick={clearing ? onClear : onClick}
 				className={`flex w-full cursor-pointer items-center justify-between py-1 pr-2 pl-4 text-left text-sm leading-5 whitespace-nowrap transition-colors ${
-					clearing
+					clearLabel !== undefined
 						? 'text-link hover:bg-action-light-hover hover:text-link-hover'
 						: active
 							? 'bg-action-selected text-action-text'
@@ -45,7 +46,7 @@ export const MenuAllRow = ({
 				}`}
 			>
 				{clearing ? clearLabel : label}
-				{active && !clearing && (
+				{active && clearLabel === undefined && (
 					<Icon name={IconName.Checked} className="h-6 w-6 shrink-0" />
 				)}
 			</button>

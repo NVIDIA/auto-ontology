@@ -166,10 +166,10 @@ export const MultiSelectFilter = ({
 					)}
 					{allLabel !== undefined && (
 						<MenuAllRow
-							label={allLabel}
+							label="Select All"
 							active={selected === null}
 							onClick={() => onChange(null)}
-							clearLabel={allLabel.replace(/^All /, 'Remove All ')}
+							clearLabel="Deselect All"
 							onClear={ready ? () => onChange([]) : undefined}
 						/>
 					)}

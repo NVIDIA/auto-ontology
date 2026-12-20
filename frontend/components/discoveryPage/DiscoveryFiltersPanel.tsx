@@ -493,10 +493,10 @@ const TagsFilter = ({
 						className="mb-1.5 w-full"
 					/>
 					<MenuAllRow
-						label="All Tags"
+						label="Select All"
 						active={allSelected}
 						onClick={() => onChange(null)}
-						clearLabel="Remove All Tags"
+						clearLabel="Deselect All"
 						onClear={ready ? () => onChange([]) : undefined}
 					/>
 					<div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable]">

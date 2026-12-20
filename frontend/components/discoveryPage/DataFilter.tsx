@@ -200,10 +200,10 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 						className="mb-1.5 w-full"
 					/>
 					<MenuAllRow
-						label="All Data"
+						label="Select All"
 						active={selected === null}
 						onClick={() => onChange(null)}
-						clearLabel="Remove All Data"
+						clearLabel="Deselect All"
 						onClear={() => onChange([])}
 					/>
 					{emptyMessage !== null ? (
