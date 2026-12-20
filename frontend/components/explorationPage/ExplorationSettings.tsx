@@ -10,9 +10,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { analyses } from '@/api/analyses';
 import { datasources } from '@/api/datasources';
 
+import { DataFilter } from '@/components/discoveryPage/DataFilter';
 import { CERTIFICATION_OPTIONS } from '@/components/discoveryPage/DiscoveryFiltersPanel';
 import { FilterDropdown, FilterPill, type FilterOption } from '@/common/FilterMenu';
-import { MultiSelectFilter, SingleSelectFilter } from '@/components/discoveryPage/FilterControls';
+import { MultiSelectFilter } from '@/components/discoveryPage/FilterControls';
 import { Tooltip } from '@nvidia/foundations-react-core';
 import { TOOLTIP_CLASS } from '@/common/Text';
 import { Icon, IconName } from '@/common/icons';
@@ -306,14 +307,18 @@ export const ExplorationSettings = ({
 						icon={IconName.Database}
 						label={isDataLayer ? 'Databases' : 'Data'}
 					>
-						<SingleSelectFilter
-							label={isDataLayer ? 'Databases' : 'Data'}
-							value={selectedDatabaseId}
-							onChange={onSelectedDatabaseIdChange}
-							options={[
-								{ value: null, label: 'All' },
-								...databases.map((db) => ({ value: db.id, label: db.name })),
-							]}
+						<DataFilter
+							selected={selectedDatabaseId == null ? null : [selectedDatabaseId]}
+							onChange={(next) => {
+								// The graph shows one database at a time: keep the one just ticked.
+								const ids = new Set(databases.map((db) => db.id));
+								const picked = (next ?? []).filter((id) => ids.has(id));
+								onSelectedDatabaseIdChange(
+									picked.find((id) => id !== selectedDatabaseId) ??
+										picked[0] ??
+										null,
+								);
+							}}
 						/>
 					</SettingField>
 					{!isDataLayer && (
