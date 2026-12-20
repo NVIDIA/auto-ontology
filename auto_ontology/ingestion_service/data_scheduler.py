@@ -21,7 +21,7 @@ import time
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
-    get_connectors,
+    get_connectors_and_rejected_count,
     invalidate_connectors_cache,
 )
 from auto_ontology.infra.feature_flags import is_flag_enabled
@@ -50,8 +50,14 @@ class DataScheduler(IntervalScheduler):
         # returned connectors carry each connection's schema allowlist and are
         # owned by the cache (run_ingest must not close them).
         invalidate_connectors_cache()
-        connectors = get_connectors()
-        if not connectors:
+        # Connections rejected at load time (misconfigured, so skipped by
+        # get_connectors) were not refreshed by this pass. Count them as
+        # failed from the start, or the tally below reports success over
+        # a partial set and an all-rejected pass reads as no connections
+        # configured. The cache was just invalidated and the pair is
+        # read together, so this count is this pass's, not a stale one.
+        connectors, rejected = get_connectors_and_rejected_count()
+        if not connectors and not rejected:
             logger.info(
                 "ingest: no connections configured. "
                 "Add a connection in Settings → Connections or set "
@@ -59,9 +65,11 @@ class DataScheduler(IntervalScheduler):
             )
             return
 
-        logger.info("ingest: starting (%s connection(s))", len(connectors))
+        total = len(connectors) + rejected
+        logger.info("ingest: starting (%s connection(s))", total)
         started = time.monotonic()
-        succeeded = failed = 0
+        succeeded = 0
+        failed = rejected
         for connector in connectors:
             database_name = getattr(connector, "database_name", "?")
             try:
@@ -91,7 +99,7 @@ class DataScheduler(IntervalScheduler):
                 "ingest: finished with errors — %d of %d connection(s) succeeded, "
                 "%d failed in %.1fs",
                 succeeded,
-                len(connectors),
+                total,
                 failed,
                 elapsed,
             )

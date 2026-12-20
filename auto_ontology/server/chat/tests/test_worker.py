@@ -33,6 +33,7 @@ def _run_loop(
     connector_batches: list[list[str]],
     *,
     evidence: str | None = None,
+    rejected: int = 0,
 ) -> dict:
     """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
 
@@ -64,6 +65,10 @@ def _run_loop(
         return iter(())
 
     monkeypatch.setattr("auto_ontology.connectors.get_connectors", fake_get_connectors)
+    monkeypatch.setattr(
+        "auto_ontology.connectors.rejected_connection_count",
+        lambda: rejected,
+    )
     monkeypatch.setattr(
         "auto_ontology.utils.get_data_objects_retriever", lambda: "data"
     )
@@ -317,3 +322,21 @@ def test_standby_that_fails_to_start_is_not_kept(monkeypatch: MonkeyPatch) -> No
     pool._spawn_sync()
 
     assert pool._standby is None
+
+
+def test_worker_reresolves_while_a_connection_is_rejected(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A partial boot snapshot must heal once the rejected connection loads.
+
+    Regression shape: one connection was misconfigured at boot, so the
+    worker cached the rest and never looked again; the restored
+    connection stayed missing until the pod restarted.
+    """
+    payload = _run_loop(
+        monkeypatch,
+        connector_batches=[["boot-connector"], ["boot-connector", "healed"]],
+        rejected=1,
+    )
+
+    assert payload["connectors"] == ["boot-connector", "healed"]

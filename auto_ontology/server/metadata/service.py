@@ -25,7 +25,9 @@ from auto_ontology.retrieval.entity_coverage.state import (
     EntityCoveragePayload,
 )
 from auto_ontology.server.chat.settings_dal import fetch_acronyms, fetch_custom_prompts
-from auto_ontology.connectors.registry import get_connectors
+from auto_ontology.connectors.registry import (
+    get_connectors_and_rejected_count,
+)
 from auto_ontology.utils.retriever import (
     get_data_objects_retriever,
     get_semantic_objects_retriever,
@@ -47,9 +49,22 @@ def _build_coverage_payload(
     max_distance: float = DEFAULT_MAX_DISTANCE,
 ) -> EntityCoveragePayload:
     """Assemble the payload for the entity-coverage pipeline."""
-    connectors = get_connectors()
+    connectors, rejected = get_connectors_and_rejected_count()
     if not connectors:
+        if rejected:
+            raise PredictionFlowError(
+                "Every configured database connection was rejected as "
+                "misconfigured; check the connection settings and the "
+                "server log."
+            )
         raise PredictionFlowError("No database connection is configured.")
+    if rejected:
+        logger.warning(
+            "Entity coverage is computed over %d loaded connection(s); "
+            "%d configured connection(s) were rejected as misconfigured",
+            len(connectors),
+            rejected,
+        )
     custom_prompts = fetch_custom_prompts()
     return {
         "question": question,

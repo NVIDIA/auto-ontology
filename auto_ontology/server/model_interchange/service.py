@@ -103,6 +103,10 @@ def _dialect_by_database_name() -> dict[str, str]:
     to every database, and one that cannot be reached would otherwise fail the
     whole export. The dialect is informational in an export, so when that
     happens the saved connection settings are used for every database instead.
+    The same saved-settings loop below covers a connection that
+    ``get_connectors`` rejected as misconfigured: it is absent from the
+    live list, so its dialect comes from the saved type, exactly as it
+    did when the rejection raised and the fallback ran for everyone.
     """
     dialects: dict[str, str] = {}
     try:

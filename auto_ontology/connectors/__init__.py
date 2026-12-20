@@ -17,7 +17,9 @@ from auto_ontology.connectors.oracle import OracleDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
 from auto_ontology.connectors.registry import (
     get_connectors,
+    get_connectors_and_rejected_count,
     invalidate_connectors_cache,
+    rejected_connection_count,
 )
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
 from auto_ontology.connectors.sqlite import SQLiteDatabase
@@ -39,5 +41,7 @@ __all__ = [
     "SQLiteDatabase",
     "TrinoDatabase",
     "get_connectors",
+    "get_connectors_and_rejected_count",
     "invalidate_connectors_cache",
+    "rejected_connection_count",
 ]

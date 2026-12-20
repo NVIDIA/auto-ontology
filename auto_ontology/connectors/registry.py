@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
+import time
 from typing import Any, Mapping
 from urllib.parse import unquote_plus, urlparse
 
@@ -63,6 +65,31 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
 }
 
 _connectors: list[SQLDatabase] | None = None
+
+# One configured connection, ready to build: (connection_string,
+# schema_allowlist, table_filter, stored_connection). The string is None
+# only for a stored connection whose string could not be built. Building
+# is deterministic on the stored dict, so those are not retried; they
+# heal when the connection is edited, which invalidates this cache.
+_Spec = tuple[str | None, list[str] | None, TableFilter, Mapping[str, Any] | None]
+
+# Connections rejected with ValueError at load time. They are remembered,
+# not forgotten: a rejection can be recoverable (an Oracle ssl_ca file
+# temporarily unreadable raises ValueError, then the file comes back), so
+# get_connectors retries just these, at most once per interval, instead
+# of caching a partial list as if it were complete. The interval bounds
+# the cost and the log noise of a permanently misconfigured connection,
+# which would otherwise be rebuilt on every call.
+_rejected_specs: list[_Spec] = []
+_rejected_retry_after: float = 0.0
+_REJECTED_RETRY_INTERVAL_S = 60.0
+_connectors_lock = threading.RLock()
+# Bumped whenever the cache is replaced or invalidated, so a rejected
+# retry that built connectors outside the lock can tell whether its
+# results still belong to the current cache before merging them.
+_cache_generation = 0
+_retry_in_progress = False
+_retry_token = 0
 
 
 def parse_connection_strings(raw: str) -> list[str]:
@@ -159,14 +186,39 @@ def _table_filter(connection: dict) -> TableFilter:
 
 def invalidate_connectors_cache() -> None:
     """Drop cached connectors so the next :func:`get_connectors` reloads."""
-    global _connectors
-    if _connectors is not None:
-        for connector in _connectors:
-            try:
-                connector.close()
-            except Exception:
-                logger.exception("Failed to close connector during cache invalidation")
-    _connectors = None
+    global _connectors, _rejected_specs, _rejected_retry_after, _cache_generation
+    global _retry_in_progress, _retry_token
+    with _connectors_lock:
+        _cache_generation += 1
+        # A retry still building for the old cache must not block
+        # retries for the new one; the generation check drops its
+        # results when it finishes, and the token stops it clearing a
+        # newer retry's in-progress flag.
+        _retry_in_progress = False
+        _retry_token += 1
+        if _connectors is not None:
+            for connector in _connectors:
+                try:
+                    connector.close()
+                except Exception:
+                    logger.exception(
+                        "Failed to close connector during cache invalidation"
+                    )
+        _connectors = None
+        _rejected_specs = []
+        _rejected_retry_after = 0.0
+
+
+def rejected_connection_count() -> int:
+    """How many configured connections were rejected at load time.
+
+    These are configured but not loaded, so a caller reporting on a pass
+    over the loaded connectors (the ingest scheduler) can count them as
+    failed instead of reporting success over a partial set, and an
+    all-rejected load is not mistaken for no connections configured.
+    """
+    with _connectors_lock:
+        return len(_rejected_specs)
 
 
 def create_connector(
@@ -294,6 +346,264 @@ def get_connectors_for_subject_token(
     return loaded
 
 
+def _load_spec(spec: _Spec) -> SQLDatabase:
+    """Build one connector from *spec*.
+
+    Only called for specs with a connection string: a stored
+    connection whose string could not be built is rejected without a
+    construction attempt and is not retried.
+    """
+    connection_string, schemas, table_filter, _ = spec
+    if connection_string is None:
+        raise ValueError("Connection spec has no connection string")
+    return create_connector(
+        connection_string, schemas=schemas, table_filter=table_filter
+    )
+
+
+def _describe_spec(spec: _Spec) -> str:
+    """Name a spec for a log line without leaking its credentials."""
+    connection_string, _, _, connection = spec
+    if connection_string is not None:
+        return redact_connection_string(connection_string)
+    return f"database {(connection or {}).get('database')!r}"
+
+
+def _append_loaded(
+    loaded: list[SQLDatabase],
+    seen_database_names: set[str],
+    connector: SQLDatabase,
+    database_name: str,
+) -> None:
+    if database_name in seen_database_names:
+        logger.warning(
+            "Duplicate connector database_name %r — NeMo routes SQL by "
+            "database_name, so only one connector per name can be used. "
+            "Set metadata_database on the connection string to disambiguate.",
+            database_name,
+        )
+    seen_database_names.add(database_name)
+    loaded.append(connector)
+
+
+def _close_quietly(connector: SQLDatabase) -> None:
+    try:
+        connector.close()
+    except Exception:
+        logger.exception("Failed to close connector after a load failure")
+
+
+def _retry_rejected(
+    snapshot: list[_Spec], generation: int, token: int
+) -> tuple[list[SQLDatabase], int]:
+    """Retry rejected connections, building outside the lock.
+
+    The caller has marked the retry in progress and set the next retry
+    time. Successes join the cache, so the good connectors are not
+    rebuilt; a healed connector is appended after the ones that loaded
+    first, not in configuration order.
+
+    This is best-effort: the caller can already be served from cache,
+    and a populated cache never raised before this retry existed, so a
+    failure here (still misconfigured, or a transient error such as an
+    unreachable host once the CA file is back) is logged, the
+    connection stays rejected for the next interval, and the cached
+    connectors are returned. Only the first, uncached load propagates
+    transient errors.
+    """
+    global _rejected_specs, _rejected_retry_after, _retry_in_progress
+    healed: list[tuple[SQLDatabase, str]] = []
+    still_rejected: list[_Spec] = []
+    try:
+        for spec in snapshot:
+            if spec[0] is None:
+                # A stored connection whose string could not be built.
+                # Rebuilding from the same dict cannot heal it; editing
+                # the connection invalidates the cache instead.
+                still_rejected.append(spec)
+                continue
+            connector: SQLDatabase | None = None
+            try:
+                connector = _load_spec(spec)
+                database_name = connector.database_name
+            except Exception as exc:
+                if connector is not None:
+                    _close_quietly(connector)
+                # The exception type, not its message: messages can echo
+                # the connection string, credentials included. The
+                # redacted target plus the type is enough to find the
+                # connection and the class of problem; create_connector
+                # already logs the full failure once at first load.
+                logger.warning(
+                    "Skipping connection that failed to load: %s (%s)",
+                    _describe_spec(spec),
+                    type(exc).__name__,
+                )
+                still_rejected.append(spec)
+            else:
+                healed.append((connector, database_name))
+    except BaseException:
+        for connector, _ in healed:
+            _close_quietly(connector)
+        with _connectors_lock:
+            if token == _retry_token:
+                _retry_in_progress = False
+        raise
+
+    with _connectors_lock:
+        if token == _retry_token:
+            _retry_in_progress = False
+        if generation != _cache_generation or _connectors is None:
+            # Invalidated or reloaded while building: these results
+            # belong to the old cache, so drop them rather than merge
+            # connectors for connections that may no longer exist.
+            for connector, _ in healed:
+                _close_quietly(connector)
+            if _connectors is None:
+                # Invalidated and not yet reloaded. Returning ([], 0)
+                # here would read as no connections configured, which
+                # is the misreading this module exists to prevent, so
+                # load afresh and answer from the new cache.
+                return _initial_load()
+            return list(_connectors), len(_rejected_specs)
+        seen_database_names = {connector.database_name for connector in _connectors}
+        for connector, database_name in healed:
+            _append_loaded(_connectors, seen_database_names, connector, database_name)
+        snapshot_ids = {id(spec) for spec in snapshot}
+        _rejected_specs = still_rejected + [
+            spec for spec in _rejected_specs if id(spec) not in snapshot_ids
+        ]
+        if not _rejected_specs:
+            _rejected_retry_after = 0.0
+        return list(_connectors), len(_rejected_specs)
+
+
+def _initial_load() -> tuple[list[SQLDatabase], int]:
+    """Load every configured connection; the caller holds the lock."""
+    global _connectors, _rejected_specs, _rejected_retry_after, _cache_generation
+    from auto_ontology.dal.connections import list_connections
+
+    # Each spec is (connection_string, schema_allowlist, table_filter,
+    # stored_connection). The schema filter is honoured only during
+    # ingestion introspection (Databricks, Snowflake, Kyuubi, Trino,
+    # BigQuery, Fabric, and Oracle); it is inert for retrieval, which
+    # executes SQL rather than introspecting. The table filter is
+    # likewise ingestion-only, but applies to every connector.
+    try:
+        connections = list_connections()
+    except Exception:
+        logger.exception("Failed to load connection strings from the catalog")
+        connections = []
+    specs: list[_Spec] = []
+    rejected: list[_Spec] = []
+    for conn in connections:
+        try:
+            # Building a spec is pure and local, so any failure here is
+            # this connection's configuration, not a transient error.
+            spec: _Spec = (
+                build_connection_string(conn),
+                schema_filter(conn),
+                _table_filter(conn),
+                None,
+            )
+        except Exception as exc:
+            # Isolate this stored connection like a construction
+            # failure below. Falling through to CONNECTION_STRINGS
+            # here would silently swap the configured catalog for
+            # whatever the environment holds.
+            spec = (None, None, TableFilter(), conn)
+            logger.warning(
+                "Skipping misconfigured connection: %s (%s)",
+                _describe_spec(spec),
+                type(exc).__name__,
+            )
+            rejected.append(spec)
+            continue
+        specs.append(spec)
+    if not specs and not rejected:
+        # CONNECTION_STRINGS carries no connection dict, so an env-configured
+        # connection cannot express a table filter.
+        raw = os.environ.get("CONNECTION_STRINGS", "")
+        specs = [
+            (connection_string, None, TableFilter(), None)
+            for connection_string in parse_connection_strings(raw)
+        ]
+    if not specs and not rejected:
+        logger.warning(
+            "No connections configured. Add CONNECTION_STRINGS to your .env "
+            "or create a connection in Settings → Connections."
+        )
+        return [], 0
+
+    loaded: list[SQLDatabase] = []
+    seen_database_names: set[str] = set()
+    try:
+        for spec in specs:
+            connector = None
+            try:
+                connector = _load_spec(spec)
+                database_name = connector.database_name
+            except ValueError as exc:
+                if connector is not None:
+                    _close_quietly(connector)
+                logger.warning(
+                    "Skipping misconfigured connection: %s (%s)",
+                    _describe_spec(spec),
+                    type(exc).__name__,
+                )
+                rejected.append(spec)
+                continue
+            except BaseException:
+                if connector is not None:
+                    _close_quietly(connector)
+                raise
+            _append_loaded(loaded, seen_database_names, connector, database_name)
+    except BaseException:
+        # Transient failure: cache nothing, and do not leak the
+        # connectors this attempt already built.
+        for connector in loaded:
+            _close_quietly(connector)
+        raise
+    _connectors = loaded
+    _rejected_specs = rejected
+    _rejected_retry_after = (
+        time.monotonic() + _REJECTED_RETRY_INTERVAL_S if rejected else 0.0
+    )
+    _cache_generation += 1
+    return list(_connectors), len(rejected)
+
+
+def get_connectors_and_rejected_count() -> tuple[list[SQLDatabase], int]:
+    """Cached connectors plus how many configured connections were rejected.
+
+    The pair is read together, for callers that report on a pass over
+    the loaded connectors and must count the rejected ones as failed
+    rather than report success over a partial set.
+    """
+    global _rejected_retry_after, _retry_in_progress, _retry_token
+    with _connectors_lock:
+        if _connectors is None:
+            # The first load builds under the lock, so concurrent
+            # callers wait for one load instead of each building every
+            # connector. Construction is parsing plus, for some
+            # connectors, pool or file setup; the rejected retry below
+            # is the recurring path and builds outside the lock.
+            return _initial_load()
+        if (
+            not _rejected_specs
+            or _retry_in_progress
+            or time.monotonic() < _rejected_retry_after
+        ):
+            return list(_connectors), len(_rejected_specs)
+        _retry_in_progress = True
+        _retry_token += 1
+        token = _retry_token
+        _rejected_retry_after = time.monotonic() + _REJECTED_RETRY_INTERVAL_S
+        snapshot = list(_rejected_specs)
+        generation = _cache_generation
+    return _retry_rejected(snapshot, generation, token)
+
+
 def get_connectors() -> list[SQLDatabase]:
     """Return cached connectors for all configured connections.
 
@@ -303,56 +613,27 @@ def get_connectors() -> list[SQLDatabase]:
     Each connector's ``database_name`` must therefore be unique across the
     returned list — use ``metadata_database`` on Snowflake URLs (or distinct
     physical databases) when wiring multiple connections.
+
+    A connection that is misconfigured (construction raises
+    ``ValueError``: an unrecognised option, an unsupported scheme, a CA
+    file that cannot be loaded) is skipped with a warning instead of
+    blocking every other connection, as ``resolve_database_names``
+    already does for the semantic scheduler. It is not silently
+    accepted either: the bad value still fails, the connection stays
+    out, and :func:`rejected_connection_count` reports it. A rejected
+    construction is retried on later calls, at most once per
+    ``_REJECTED_RETRY_INTERVAL_S``, because some rejections heal on
+    their own (the CA file comes back) and a cached partial list must
+    not become a permanent omission. A stored connection whose string
+    cannot be built is not retried: building is deterministic on the
+    stored dict, and editing the connection invalidates this cache
+    (and respawns the chat workers). On the first load, a construction
+    error that is not ``ValueError`` is treated as transient: it
+    propagates and nothing is cached, so the next call retries the
+    whole load. On a rejected retry, errors are logged and the cache
+    is served, so a call that could already be answered never starts
+    failing, unless the cache was invalidated meanwhile, in which
+    case the call is a first load and behaves like one.
     """
-    global _connectors
-    if _connectors is None:
-        from auto_ontology.dal.connections import list_connections
-
-        # Each spec is (connection_string, schema_allowlist, table_filter). The
-        # schema filter is honoured only during ingestion introspection
-        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Fabric, and Oracle); it is
-        # inert for retrieval, which executes SQL rather than introspecting. The table filter is
-        # likewise ingestion-only, but applies to every connector.
-        try:
-            specs: list[tuple[str, list[str] | None, TableFilter]] = [
-                (
-                    build_connection_string(conn),
-                    schema_filter(conn),
-                    _table_filter(conn),
-                )
-                for conn in list_connections()
-            ]
-        except Exception:
-            logger.exception("Failed to load connection strings from the catalog")
-            specs = []
-        if not specs:
-            # CONNECTION_STRINGS carries no connection dict, so an env-configured
-            # connection cannot express a table filter.
-            raw = os.environ.get("CONNECTION_STRINGS", "")
-            specs = [
-                (connection_string, None, TableFilter())
-                for connection_string in parse_connection_strings(raw)
-            ]
-        if not specs:
-            logger.warning(
-                "No connections configured. Add CONNECTION_STRINGS to your .env "
-                "or create a connection in Settings → Connections."
-            )
-            return []
-
-        loaded: list[SQLDatabase] = []
-        seen_database_names: set[str] = set()
-        for cs, schemas, table_filter in specs:
-            connector = create_connector(cs, schemas=schemas, table_filter=table_filter)
-            database_name = connector.database_name
-            if database_name in seen_database_names:
-                logger.warning(
-                    "Duplicate connector database_name %r — NeMo routes SQL by "
-                    "database_name, so only one connector per name can be used. "
-                    "Set metadata_database on the connection string to disambiguate.",
-                    database_name,
-                )
-            seen_database_names.add(database_name)
-            loaded.append(connector)
-        _connectors = loaded
-    return list(_connectors)
+    connectors, _ = get_connectors_and_rejected_count()
+    return connectors

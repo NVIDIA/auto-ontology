@@ -82,7 +82,10 @@ def _worker_loop(
         )
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
 
-        from auto_ontology.connectors import get_connectors
+        from auto_ontology.connectors import (
+            get_connectors,
+            rejected_connection_count,
+        )
         from auto_ontology.utils.llm_invoke import (
             get_llm_client,
             get_non_reasoning_llm_client,
@@ -149,15 +152,18 @@ def _worker_loop(
             # subprocess booted, or the first connection created afterwards —
             # the snapshot would stay empty for the life of the process and
             # every question would fail with "missing required 'connectors'"
-            # until the pod restarted. Re-resolve lazily so the worker heals
-            # itself; get_connectors() caches a non-empty result and only
-            # retries while there is nothing to cache, so this costs nothing
-            # on the normal path.
+            # until the pod restarted. The same applies to a partial
+            # snapshot: a connection rejected at boot (say its CA file was
+            # briefly unreadable) stays missing from this list even after
+            # get_connectors() retries it and it heals. Re-resolve lazily
+            # in both cases so the worker heals itself; get_connectors()
+            # serves the cache and throttles rejected retries, so this
+            # costs nothing on the normal path.
             #
             # This has to run BEFORE ``ask_connectors`` is bound: binding first
             # would capture the stale empty list, and rebinding ``connectors``
             # here would not update it, leaving the healing ineffective.
-            if not connectors:
+            if not connectors or rejected_connection_count():
                 connectors = get_connectors()
 
             # Per-user Databricks auth trades the prewarmed connectors for ones

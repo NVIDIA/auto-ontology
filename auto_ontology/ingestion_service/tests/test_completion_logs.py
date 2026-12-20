@@ -271,11 +271,14 @@ def _patch_data_scheduler(
     run: Any,
     *,
     semantic_enabled: bool = False,
+    rejected: int = 0,
 ) -> list[bool]:
     import auto_ontology.ingestion_service.data_scheduler as mod
 
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda: connectors)
+    monkeypatch.setattr(
+        mod, "get_connectors_and_rejected_count", lambda: (connectors, rejected)
+    )
     monkeypatch.setattr(mod, "run_ingest", run)
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)
@@ -394,12 +397,18 @@ def _patch_semantic_scheduler(
     databases: list[str],
     run: Any,
     rules: Any = None,
+    *,
+    rejected: int = 0,
 ) -> list[bool]:
     """Neutralise the pass's dependencies, and report whether rules ran."""
     import auto_ontology.ingestion_service.semantic_scheduler as mod
 
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
-    monkeypatch.setattr(mod, "resolve_database_names", lambda: databases)
+    monkeypatch.setattr(
+        mod,
+        "resolve_database_names_and_rejected_count",
+        lambda: (databases, rejected),
+    )
     monkeypatch.setattr(mod, "run_semantic_compilation", run)
 
     async def _record_propagation(_label: str) -> None:
@@ -648,3 +657,125 @@ def test_a_failure_to_re_apply_does_not_fail_the_compilation(
     text = _messages(caplog)
     assert "could not re-apply tagging rules" in text
     assert "semantic: finished successfully — 1 database(s)" in text
+
+
+def test_data_scheduler_counts_a_rejected_connection_as_failed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A connection rejected at load was not refreshed; say so in the tally."""
+    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: None, rejected=1)
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(DataScheduler()._run_once())
+
+    text = _messages(caplog)
+    assert "finished successfully" not in text
+    assert "finished with errors — 1 of 2 connection(s) succeeded, 1 failed" in text
+
+
+def test_data_scheduler_all_rejected_is_not_no_connections(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every connection rejected is a failed pass, not an empty configuration."""
+    ran: list[str] = []
+    rules_ran = _patch_data_scheduler(
+        monkeypatch, [], lambda c: ran.append(c.database_name), rejected=2
+    )
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(DataScheduler()._run_once())
+
+    text = _messages(caplog)
+    assert ran == []
+    # The pass still replays the tagging rules over the existing
+    # catalog, as a pass with loaded connections does.
+    assert rules_ran == [True]
+    assert "no connections configured" not in text
+    assert "finished successfully" not in text
+    assert "finished with errors — 0 of 2 connection(s) succeeded, 2 failed" in text
+
+
+def test_semantic_scheduler_counts_a_rejected_connection_as_failed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A connection rejected at resolve time was not compiled; say so."""
+    _patch_semantic_scheduler(monkeypatch, ["pagila"], lambda db: 7, rejected=1)
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(SemanticScheduler()._run_once())
+
+    text = _messages(caplog)
+    assert "finished successfully" not in text
+    assert "finished with errors — 1 of 2 database(s) succeeded, 1 failed" in text
+
+
+def test_semantic_scheduler_all_rejected_is_not_no_connections(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every connection rejected is a failed pass, not an empty configuration."""
+    import auto_ontology.ingestion_service.semantic_scheduler as mod
+    from auto_ontology.dal.schema import RUN_FAILED
+
+    _patch_semantic_scheduler(monkeypatch, [], lambda db: 7, rejected=2)
+    finished: list[tuple[int | None, str | None]] = []
+    monkeypatch.setattr(mod, "record_run_start", lambda: 7)
+    monkeypatch.setattr(
+        mod,
+        "record_run_finish",
+        lambda run_id, outcome: finished.append((run_id, outcome)),
+    )
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(SemanticScheduler()._run_once())
+
+    text = _messages(caplog)
+    assert finished == [(7, RUN_FAILED)]
+    assert "no connections configured" not in text
+    assert "finished successfully" not in text
+    assert "finished with errors — 0 of 2 database(s) succeeded, 2 failed" in text
+
+
+def test_resolve_database_names_counts_each_kind_of_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Build failures, open failures and nameless connectors all count."""
+    import auto_ontology.ingestion_service.connections as mod
+
+    monkeypatch.delenv("CONNECTION_STRINGS", raising=False)
+    monkeypatch.setattr(
+        mod,
+        "list_connections",
+        lambda: [
+            {"database": "unbuildable"},
+            {"database": "unopenable"},
+            {"database": "nameless"},
+            {"database": "good"},
+        ],
+    )
+
+    def build(connection: dict) -> str:
+        if connection["database"] == "unbuildable":
+            raise ValueError("Connection is missing required field: 'host'")
+        return f"clickhouse://ch.example.com:8443/{connection['database']}"
+
+    monkeypatch.setattr(mod, "build_connection_string", build)
+
+    class _Named:
+        def __init__(self, name: str) -> None:
+            self.database_name = name
+
+        def close(self) -> None:
+            pass
+
+    def create(connection_string: str) -> _Named:
+        if "unopenable" in connection_string:
+            raise ValueError("Unsupported database type")
+        if "nameless" in connection_string:
+            return _Named("")
+        return _Named("good")
+
+    monkeypatch.setattr(mod, "create_connector", create)
+
+    names, rejected = mod.resolve_database_names_and_rejected_count()
+    assert names == ["good"]
+    assert rejected == 3

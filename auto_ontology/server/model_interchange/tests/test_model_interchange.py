@@ -708,6 +708,35 @@ def test_dialects_fall_back_to_saved_settings_when_a_database_is_unreachable(
     assert "Can't connect to MySQL server" in caplog.text
 
 
+def test_dialects_cover_a_rejected_connection_from_saved_settings() -> None:
+    """A rejected connection is absent live, so its saved type fills in.
+
+    get_connectors isolates a misconfigured connection instead of
+    raising, so the export must not silently drop that database: the
+    saved-settings loop supplies its dialect, as the old raise-and-
+    fall-back path did for every database.
+    """
+    live = MagicMock()
+    live.database_name = "dw"
+    live.dialect = "mysql"
+    with (
+        patch(
+            "auto_ontology.server.model_interchange.service.get_connectors",
+            return_value=[live],
+        ),
+        patch(
+            "auto_ontology.server.model_interchange.service.list_connections",
+            return_value=[
+                {"name": "dw", "type": "mysql"},
+                {"name": "broken", "type": "postgresql"},
+            ],
+        ),
+    ):
+        dialects = service._dialect_by_database_name()
+
+    assert dialects == {"dw": "mysql", "broken": "postgresql"}
+
+
 @patch(
     "auto_ontology.server.model_interchange.service.dal.make_cached_sql_column_resolver",
     return_value=lambda *args, **kwargs: [],
