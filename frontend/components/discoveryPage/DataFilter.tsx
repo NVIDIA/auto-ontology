@@ -15,6 +15,7 @@ import { InputsSearch } from '@/common/InputsSearch';
 import { Popover } from '@/common/Popover';
 import { SelectButtonTheme } from '@/enums/button';
 import { PopoverAlign } from '@/enums/popover';
+import { FilterMenuHeader } from './FilterMenuHeader';
 import { mergeSchemasIntoDatabase } from '@/lib/data/datasource-tree-merge';
 import type { Database } from '@/types/datasources';
 
@@ -189,6 +190,10 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 		>
 			{() => (
 				<div className="flex flex-col">
+					<FilterMenuHeader
+						allSelected={selected === null}
+						onBulk={() => onChange(selected === null ? [] : null)}
+					/>
 					{/* "AO-IL Menu Items" search row: the field's own placeholder and
 					    icon, a hairline under it, then "All Data" on the selected tint. */}
 					<InputsSearch

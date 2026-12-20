@@ -484,6 +484,11 @@ const TagsFilter = ({
 		>
 			{() => (
 				<div className="flex flex-col">
+					<FilterMenuHeader
+						allSelected={allSelected}
+						onBulk={() => onChange(allSelected ? [] : null)}
+						disabled={!ready}
+					/>
 					<InputsSearch
 						borderless
 						value={search}
