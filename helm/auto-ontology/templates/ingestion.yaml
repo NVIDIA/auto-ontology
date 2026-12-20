@@ -34,9 +34,9 @@ spec:
     metadata:
       labels:
         {{- include "auto-ontology.componentSelectorLabels" (dict "root" . "component" "ingestion") | nindent 8 }}
-      {{- with .Values.podAnnotations }}
-      annotations:
-        {{- toYaml . | nindent 8 }}
+      {{- $podAnnotations := include "auto-ontology.podAnnotations" . }}
+      {{- if $podAnnotations }}
+      {{- $podAnnotations | nindent 6 }}
       {{- end }}
     spec:
       {{- include "auto-ontology.imagePullSecrets" . | nindent 6 }}

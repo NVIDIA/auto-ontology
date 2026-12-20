@@ -75,9 +75,15 @@ vaultKvMount: "auto-ontology"
 # upgrades. Set explicitly to share one value across environments/replicas.
 authSecret: ""
 # Shared bearer token authenticating API-server calls to the ingestion service.
-# Leave empty to auto-generate a stable random token on first install and
-# preserve it across upgrades. Set explicitly when managing the Secret outside
-# this chart or sharing a token across environments.
+# Only used when bundledSecret.enabled=true. Leave empty on live `helm install` /
+# `helm upgrade` to auto-generate a random token on first install and preserve it
+# across upgrades via `lookup`. For offline/GitOps renders (`helm template`,
+# Argo CD) where `lookup` returns empty, set this explicitly (along with
+# `authSecret`) so renders remain deterministic rather than rotating the token
+# and rolling backend/ingestion on every sync. When bundledSecret.enabled=false,
+# this value has no effect — include `INGESTION_SERVICE_AUTH_TOKEN` directly in
+# your external `<release>-secrets` Secret with the same value shared by backend
+# and ingestion pods (otherwise every ingestion endpoint returns HTTP 503).
 # Transport security: the chart defaults INGESTION_SERVICE_URL to
 # http://ingestion-service:3002 for local/minikube installs; non-loopback
 # production deployments must protect this credential-bearing hop with HTTPS or

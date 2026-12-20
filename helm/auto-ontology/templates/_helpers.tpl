@@ -40,6 +40,78 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 
 {{/*
+Memoized lookup of the live <release>-secrets Secret so multiple templates in
+the same render (secret.yaml plus Deployment checksum annotations) reuse one
+lookup result and, when lookup returns empty (first install or offline
+`helm template` / Argo CD renders), generate random secrets exactly once per
+render instead of producing different values per template.
+*/}}
+{{- define "auto-ontology.existingSecret" -}}
+{{- if not (hasKey . "_autoOntologyExistingSecret") -}}
+{{- $_ := set . "_autoOntologyExistingSecret" (lookup "v1" "Secret" .Release.Namespace (include "auto-ontology.secretName" .)) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "auto-ontology.authSecret" -}}
+{{- if .Values.authSecret -}}
+{{- .Values.authSecret -}}
+{{- else if hasKey . "_autoOntologyAuthSecret" -}}
+{{- index . "_autoOntologyAuthSecret" -}}
+{{- else -}}
+{{- include "auto-ontology.existingSecret" . -}}
+{{- $existingSecret := index . "_autoOntologyExistingSecret" -}}
+{{- $val := "" -}}
+{{- if and $existingSecret $existingSecret.data (index $existingSecret.data "AUTH_SECRET") -}}
+{{- $val = index $existingSecret.data "AUTH_SECRET" | b64dec -}}
+{{- else -}}
+{{- $val = randAlphaNum 48 -}}
+{{- end -}}
+{{- $_ := set . "_autoOntologyAuthSecret" $val -}}
+{{- $val -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "auto-ontology.ingestionServiceAuthToken" -}}
+{{- if .Values.ingestionServiceAuthToken -}}
+{{- .Values.ingestionServiceAuthToken -}}
+{{- else if hasKey . "_autoOntologyIngestionServiceAuthToken" -}}
+{{- index . "_autoOntologyIngestionServiceAuthToken" -}}
+{{- else -}}
+{{- include "auto-ontology.existingSecret" . -}}
+{{- $existingSecret := index . "_autoOntologyExistingSecret" -}}
+{{- $val := "" -}}
+{{- if and $existingSecret $existingSecret.data (index $existingSecret.data "INGESTION_SERVICE_AUTH_TOKEN") -}}
+{{- $val = index $existingSecret.data "INGESTION_SERVICE_AUTH_TOKEN" | b64dec -}}
+{{- else -}}
+{{- $val = randAlphaNum 48 -}}
+{{- end -}}
+{{- $_ := set . "_autoOntologyIngestionServiceAuthToken" $val -}}
+{{- $val -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Pod template annotations for workloads that share INGESTION_SERVICE_AUTH_TOKEN
+from the bundled Secret (backend and ingestion). When bundledSecret.enabled is
+true, adds `checksum/secret` computed from the memoized secret.yaml render so
+any token rotation or offline render change rolls both Deployments together
+instead of leaving one service with a stale token.
+*/}}
+{{- define "auto-ontology.podAnnotations" -}}
+{{- $annotations := dict -}}
+{{- if .Values.bundledSecret.enabled -}}
+{{- $_ := set $annotations "checksum/secret" (include (print $.Template.BasePath "/secret.yaml") . | sha256sum) -}}
+{{- end -}}
+{{- with .Values.podAnnotations -}}
+{{- $annotations = merge $annotations (deepCopy .) -}}
+{{- end -}}
+{{- if $annotations -}}
+annotations:
+{{- toYaml $annotations | nindent 2 }}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Image reference for a component image map. Prefers an immutable digest when
 `.digest` is set (e.g. GitOps digest-pinning), otherwise falls back to `:tag`.
 Usage: {{ include "auto-ontology.image" .Values.backend.image }}
