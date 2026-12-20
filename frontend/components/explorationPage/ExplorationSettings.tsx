@@ -10,19 +10,14 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { analyses } from '@/api/analyses';
 import { datasources } from '@/api/datasources';
 
+import { CERTIFICATION_OPTIONS } from '@/components/discoveryPage/DiscoveryFiltersPanel';
 import { FilterDropdown, FilterPill, type FilterOption } from '@/common/FilterMenu';
-import {
-	MultiSelectFilter,
-	SingleSelectFilter,
-	type MultiOption,
-} from '@/components/discoveryPage/FilterControls';
-import { CERTIFICATION_LABEL } from '@/common/CertificationBadge';
+import { MultiSelectFilter, SingleSelectFilter } from '@/components/discoveryPage/FilterControls';
 import { Tooltip } from '@nvidia/foundations-react-core';
 import { TOOLTIP_CLASS } from '@/common/Text';
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
 import { Toggle } from '@/common/Toggle';
-import { CertificationStatus } from '@/enums/certification';
 import { ConnectionType } from '@/enums/connection';
 import { tagQueries } from '@/lib/queries/tags';
 import { PopoverAlign } from '@/enums/popover';
@@ -198,10 +193,10 @@ const SettingField = ({
 const asDiscovery = (selected: string[]): string[] | null =>
 	selected.length === 0 ? null : selected;
 
-const CERTIFICATION_OPTIONS: MultiOption[] = Object.values(CertificationStatus).map((status) => ({
-	value: status,
-	label: CERTIFICATION_LABEL[status],
-}));
+// Discovery's status menu, minus "Error": an exploration only has the three statuses an object can be certified with.
+const EXPLORATION_CERTIFICATION_OPTIONS = CERTIFICATION_OPTIONS.filter(
+	(option) => option.value !== 'error',
+);
 
 const DATA_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'table', icon: IconName.Table, label: 'Tables' },
@@ -328,7 +323,7 @@ export const ExplorationSettings = ({
 									label="Certification"
 									selected={asDiscovery(selectedCertifications)}
 									onChange={(next) => onSelectedCertificationsChange(next ?? [])}
-									options={CERTIFICATION_OPTIONS}
+									options={EXPLORATION_CERTIFICATION_OPTIONS}
 									allLabel="All Status"
 									emptyText="No statuses"
 									panelClassName="w-[197px] overflow-hidden !border-0 !shadow-menu pb-1.5"

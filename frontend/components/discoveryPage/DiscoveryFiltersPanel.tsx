@@ -559,7 +559,7 @@ const certificationOption = (value: CertificationIconFile, label: string): Multi
 	),
 });
 
-const CERTIFICATION_OPTIONS: MultiOption[] = [
+export const CERTIFICATION_OPTIONS: MultiOption[] = [
 	certificationOption('certified', 'Certified'),
 	certificationOption('partial', 'Partially Certified'),
 	certificationOption('pending', 'Pending Approval'),
