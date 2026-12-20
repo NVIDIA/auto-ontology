@@ -158,9 +158,12 @@ def test_websocket_with_the_token_connects(client: TestClient) -> None:
 
 
 def test_websocket_is_not_covered_by_the_http_exemption(client: TestClient) -> None:
-    with pytest.raises(WebSocketDisconnect):
+    # `/health` is only an HTTP route here, so an exempted socket would be closed
+    # by Starlette with 1000 (unmatched route). 1008 is the gate's own refusal.
+    with pytest.raises(WebSocketDisconnect) as refused:
         with client.websocket_connect("/health"):
             pass
+    assert refused.value.code == 1008
 
 
 def test_only_ascii_whitespace_is_trimmed_from_the_secret(
