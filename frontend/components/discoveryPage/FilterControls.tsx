@@ -340,7 +340,7 @@ const CountMenu = ({
 	const radio = (option: CountFilterOp | null, text: string, header = false) => (
 		<label
 			className={`flex w-full cursor-pointer items-center gap-1 pl-3 text-sm leading-5 text-body ${
-				header ? 'bg-surface-header py-2.5' : 'py-1'
+				header ? 'border-b border-(--color-menu-divider) bg-surface-header py-2.5' : 'py-1'
 			}`}
 		>
 			<Radio
@@ -361,10 +361,11 @@ const CountMenu = ({
 	return (
 		<div className="flex flex-col">
 			{radio(null, 'All', true)}
-			{divider}
-			{COUNT_OPTIONS.map((option) => (
-				<div key={option.op}>{radio(option.op, option.label)}</div>
-			))}
+			<div className="flex flex-col pt-1.5">
+				{COUNT_OPTIONS.map((option) => (
+					<div key={option.op}>{radio(option.op, option.label)}</div>
+				))}
+			</div>
 			{divider}
 			<p className="py-1.5 pl-4 text-sm leading-5 text-secondary">Enter Values</p>
 			<div className="flex items-center gap-2 px-4 pb-1.5">
