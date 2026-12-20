@@ -7,7 +7,7 @@ description: >-
   lineage, joins, source columns, or truncation.
 license: Apache-2.0
 metadata:
-  version: "0.2.2"
+  version: "0.2.3"
   author: "NVIDIA <opensource@nvidia.com>"
   tags:
     - nvidia-ontology
