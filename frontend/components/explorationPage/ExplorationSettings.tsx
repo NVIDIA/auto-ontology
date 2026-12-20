@@ -186,11 +186,11 @@ const SettingField = ({
 	children: ReactNode;
 }) => (
 	<div className="flex min-h-11 items-center justify-between gap-2 px-2 py-1">
-		<span className="flex min-w-0 items-center gap-1 text-sm text-body">
+		<span className="flex shrink-0 items-center gap-1 text-sm text-body">
 			<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
-			<span className="truncate">{label}</span>
+			<span>{label}</span>
 		</span>
-		<span className="flex w-[112px] shrink-0 justify-end">{children}</span>
+		<span className="flex min-w-0 flex-1 justify-end">{children}</span>
 	</div>
 );
 
