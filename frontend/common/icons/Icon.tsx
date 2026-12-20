@@ -8,6 +8,8 @@ import MenuSvg from './svg/menu.svg';
 import DotsVerticalSvg from './svg/dots-vertical.svg';
 import PencilSvg from './svg/pencil.svg';
 import TrashSvg from './svg/trash.svg';
+import StarSvg from './svg/star.svg';
+import StarFilledSvg from './svg/star-filled.svg';
 import LastUsedSvg from './svg/last-used.svg';
 import RefreshSvg from './svg/refresh.svg';
 import SendSvg from './svg/send.svg';
@@ -139,6 +141,10 @@ export enum IconName {
 	DotsVertical = 'dots-vertical',
 	Pencil = 'pencil',
 	Trash = 'trash',
+	/** The design's "System / Starred", outlined. */
+	Star = 'star',
+	/** The same star filled, for an item that is starred. */
+	StarFilled = 'star-filled',
 	LastUsed = 'last-used',
 	Refresh = 'refresh',
 	Send = 'send',
@@ -291,6 +297,8 @@ const icons: Record<IconName, FC<SVGProps<SVGSVGElement>>> = {
 	[IconName.DotsVertical]: DotsVerticalSvg,
 	[IconName.Pencil]: PencilSvg,
 	[IconName.Trash]: TrashSvg,
+	[IconName.Star]: StarSvg,
+	[IconName.StarFilled]: StarFilledSvg,
 	[IconName.LastUsed]: LastUsedSvg,
 	[IconName.Refresh]: RefreshSvg,
 	[IconName.Send]: SendSvg,
