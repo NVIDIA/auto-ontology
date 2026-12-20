@@ -576,6 +576,12 @@ def _initial_load() -> tuple[list[SQLDatabase], int]:
     try:
         connections = list_connections()
     except Exception:
+        # A catalog read failure falls back to CONNECTION_STRINGS and is
+        # cached like any load, until the next invalidation. This was
+        # already true before connection isolation when every env entry
+        # loaded. Isolation extends it to a partial env fallback, which
+        # now serves its healthy entries instead of failing every call.
+        # Recovering to the catalog afterwards is tracked in #1210.
         logger.exception("Failed to load connection strings from the catalog")
         connections = []
     specs: list[_Spec] = []
