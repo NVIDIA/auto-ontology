@@ -313,3 +313,14 @@ def test_declared_types_are_kept_as_declared(
         "code": "TEXT",
         "amount": "NUMERIC",
     }
+
+
+def test_read_only_blocks_writes_and_resets(tmp_path) -> None:
+    db = _connector(tmp_path, "create table t(a); insert into t values (1);")
+
+    with pytest.raises(sqlite3.OperationalError):
+        db.execute("DELETE FROM t", read_only=True)
+    assert len(db.execute("SELECT * FROM t", read_only=True)) == 1
+
+    db.execute("DELETE FROM t")
+    assert len(db.execute("SELECT * FROM t")) == 0

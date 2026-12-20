@@ -17,6 +17,8 @@ from auto_ontology.infra.feature_flags import DEFAULT_SQL_QUERY_TIMEOUT_SECONDS
 from auto_ontology.retrieval.text_to_sql import chat_sql
 from auto_ontology.retrieval.text_to_sql.chat_sql import (
     _MAX_LOGGED_SQL_CHARS,
+    ReadOnlyViolation,
+    assert_read_only_sql,
     execute_chat_sql,
     log_chat_sql,
     truncate_sql,
@@ -198,3 +200,46 @@ def test_read_only_does_not_depend_on_timeout_support() -> None:
     execute_chat_sql(connector, "SELECT 1")
 
     assert connector.calls == [("SELECT 1", {"read_only": True})]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE FROM orders WHERE id = 1",
+        "UPDATE orders SET amount = 0",
+        "INSERT INTO orders SELECT * FROM orders",
+        "SELECT 1; DROP TABLE orders",
+        "SELECT * INTO backup FROM orders",
+        "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d",
+        "CREATE TABLE x AS SELECT 1",
+        "TRUNCATE TABLE orders",
+        "",
+    ],
+)
+def test_write_statements_are_refused_before_execution(sql: str) -> None:
+    connector = _Recorder(supports_timeout=False)
+
+    with pytest.raises(ReadOnlyViolation):
+        execute_chat_sql(connector, sql)
+
+    assert connector.calls == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1",
+        "select update_count, into_flag FROM t",
+        "WITH a AS (SELECT 1 AS x) SELECT * FROM a;",
+        "SELECT 1 UNION ALL SELECT 2",
+        "(SELECT 1)",
+    ],
+)
+def test_read_only_queries_pass_the_gate(sql: str) -> None:
+    assert_read_only_sql(sql, "postgres")
+
+
+def test_unparseable_sql_falls_back_to_a_conservative_check() -> None:
+    assert_read_only_sql("SELECT ((( FROM", "postgres")
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql("DELETE FROM ((( x", "postgres")

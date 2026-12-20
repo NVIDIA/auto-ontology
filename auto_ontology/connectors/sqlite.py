@@ -73,6 +73,7 @@ class SQLiteDatabase(SQLDatabase):
     """
 
     supports_statement_timeout = True
+    supports_read_only = True
 
     def __init__(self, connection_string: str) -> None:
         db_path = _sqlite_path_from_connection_string(connection_string)
@@ -125,13 +126,24 @@ class SQLiteDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        read_only: bool = False,
     ) -> pd.DataFrame:
         """Run *sql*; with *timeout_s*, abort it and raise :class:`StatementTimeout`.
+
+        *read_only* turns on ``PRAGMA query_only`` for the call, so SQLite
+        refuses writes; it is switched back off afterwards.
 
         SQLite has no statement timeout, so a progress handler checks the clock
         every few thousand VM instructions and aborts once the deadline passes.
         Connections are per thread, so the handler only ever sees this call.
         """
+        if read_only:
+            conn = self._conn
+            conn.execute("PRAGMA query_only = ON")
+            try:
+                return self.execute(sql, parameters, timeout_s=timeout_s)
+            finally:
+                conn.execute("PRAGMA query_only = OFF")
         if timeout_s is None:
             return self._execute(sql, parameters)
 

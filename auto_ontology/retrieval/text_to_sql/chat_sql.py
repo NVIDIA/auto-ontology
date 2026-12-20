@@ -20,6 +20,9 @@ import logging
 from typing import Any
 
 import pandas as pd
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 from auto_ontology.infra.feature_flags import get_sql_query_timeout_seconds
 
@@ -28,6 +31,84 @@ logger = logging.getLogger(__name__)
 # Generated SQL is normally short, but a pathological statement shouldn't flood
 # the log; keep enough to be recognisable and say how much was cut.
 _MAX_LOGGED_SQL_CHARS = 4000
+
+
+class ReadOnlyViolation(ValueError):
+    """Agent SQL was refused because it is not a single read-only query."""
+
+
+_ROOTS: tuple[type[exp.Expression], ...] = tuple(
+    getattr(exp, name)
+    for name in ("Select", "SetOperation", "Union", "Subquery", "Paren", "With")
+    if hasattr(exp, name)
+)
+_WRITE_NODES: tuple[type[exp.Expression], ...] = tuple(
+    getattr(exp, name)
+    for name in (
+        "Insert",
+        "Update",
+        "Delete",
+        "Merge",
+        "Create",
+        "Drop",
+        "Alter",
+        "AlterTable",
+        "TruncateTable",
+        "Command",
+        "Copy",
+        "Into",
+        "Grant",
+        "Revoke",
+        "Set",
+        "Use",
+        "Pragma",
+        "Attach",
+        "Detach",
+        "LoadData",
+        "Transaction",
+        "Commit",
+        "Rollback",
+    )
+    if hasattr(exp, name)
+)
+
+
+def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
+    """Raise :class:`ReadOnlyViolation` unless *sql* is one read-only query.
+
+    Deterministic and independent of the LLM: exactly one statement, rooted at
+    a ``SELECT``/set operation, with no write, DDL or session node anywhere in
+    the tree (so DML inside a CTE and ``SELECT ... INTO`` are caught too).
+
+    SQL sqlglot cannot parse (some Oracle syntax, for one) falls back to a
+    conservative text check -- one statement starting with ``SELECT``/``WITH``
+    -- and the connector's own read-only mode remains the backstop. It cannot
+    see what a called function does, so the database account should be
+    read-only as well.
+    """
+    if not sql or not sql.strip().strip(";").strip():
+        raise ReadOnlyViolation("Empty SQL statement.")
+    try:
+        trees = [t for t in sqlglot.parse(sql, read=dialect or None) if t is not None]
+    except SqlglotError:
+        stripped = sql.strip().rstrip(";").strip().lstrip("(").lower()
+        if ";" in stripped or not stripped.startswith(("select", "with")):
+            raise ReadOnlyViolation(
+                "Only a single read-only SELECT statement is allowed."
+            ) from None
+        return
+    if len(trees) != 1:
+        raise ReadOnlyViolation("Only a single SQL statement is allowed.")
+    tree = trees[0]
+    if not isinstance(tree, _ROOTS):
+        raise ReadOnlyViolation(
+            f"Only read-only SELECT statements are allowed, got {type(tree).__name__}."
+        )
+    bad = tree.find(*_WRITE_NODES)
+    if bad is not None:
+        raise ReadOnlyViolation(
+            f"Read-only SELECT statements only; found {type(bad).__name__}."
+        )
 
 
 def truncate_sql(sql: str) -> str:
@@ -77,11 +158,14 @@ def execute_chat_sql(
     that doesn't advertise ``supports_statement_timeout`` is called unchanged,
     so the cap never breaks a connector with no way to honour it.
 
-    The statement also runs read-only on connectors advertising
+    The statement must first pass :func:`assert_read_only_sql` on every
+    connector, and also runs read-only on connectors advertising
     ``supports_read_only``: the SQL is model-written, and no parse-level check
     can see what a function it calls does.
     """
     log_chat_sql(connector, sql, kind=kind)
+    dialect = getattr(connector, "dialect", None)
+    assert_read_only_sql(sql, dialect if isinstance(dialect, str) else None)
 
     kwargs: dict[str, Any] = {}
     if getattr(connector, "supports_read_only", False) is True:

@@ -63,6 +63,7 @@ class MySQLDatabase(SQLDatabase):
     """Concrete :class:`SQLDatabase` backed by ``mysql-connector-python``."""
 
     supports_statement_timeout = True
+    supports_read_only = True
 
     def __init__(self, connection_string: str) -> None:
         self._connection_string = connection_string
@@ -119,8 +120,12 @@ class MySQLDatabase(SQLDatabase):
         parameters: Optional[list] = None,
         *,
         timeout_s: float | None = None,
+        read_only: bool = False,
     ) -> pd.DataFrame:
         """Run *sql*; with *timeout_s*, the server stops it after that long.
+
+        *read_only* sets ``SESSION TRANSACTION READ ONLY`` on this call's own
+        connection, so the server refuses writes.
 
         The cap is a session variable, and each call owns its connection, so it
         never outlives the statement. MySQL applies ``max_execution_time`` to
@@ -134,6 +139,8 @@ class MySQLDatabase(SQLDatabase):
             cursor = connection.cursor()
             started = time.monotonic()
             try:
+                if read_only:
+                    cursor.execute("SET SESSION TRANSACTION READ ONLY")
                 if timeout_s is not None:
                     self._set_statement_timeout(cursor, timeout_s)
                 cursor.execute(sql, parameters)
