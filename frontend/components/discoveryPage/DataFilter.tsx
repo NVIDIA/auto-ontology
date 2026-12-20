@@ -10,11 +10,11 @@ import { datasources } from '@/api/datasources';
 import { SelectButton } from '@/common/Button';
 import { DataTreeSelect } from '@/common/DataTreeSelect';
 import { Icon, IconName } from '@/common/icons';
-import { MenuAllRow } from '@/common/MenuAllRow';
 import { InputsSearch } from '@/common/InputsSearch';
 import { Popover } from '@/common/Popover';
 import { SelectButtonTheme } from '@/enums/button';
 import { PopoverAlign } from '@/enums/popover';
+import { FilterMenuHeader } from './FilterMenuHeader';
 import { mergeSchemasIntoDatabase } from '@/lib/data/datasource-tree-merge';
 import type { Database } from '@/types/datasources';
 
@@ -189,8 +189,12 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 		>
 			{() => (
 				<div className="flex flex-col">
+					<FilterMenuHeader
+						allSelected={selected === null}
+						onBulk={() => onChange(selected === null ? [] : null)}
+					/>
 					{/* "AO-IL Menu Items" search row: the field's own placeholder and
-					    icon, a hairline under it, then "All Data" on the selected tint. */}
+					    icon, with a hairline under it. */}
 					<InputsSearch
 						borderless
 						value={search}
@@ -198,13 +202,6 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 						placeholder="Search"
 						aria-label="Search databases and schemas"
 						className="mb-1.5 w-full"
-					/>
-					<MenuAllRow
-						label="Select All"
-						active={selected === null}
-						onClick={() => onChange(null)}
-						clearLabel="Deselect All"
-						onClear={() => onChange([])}
 					/>
 					{emptyMessage !== null ? (
 						<p className="px-2 py-3 text-center text-xs text-secondary">

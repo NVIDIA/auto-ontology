@@ -20,7 +20,7 @@ export const FilterMenuHeader = ({
 	onBulk: () => void;
 	disabled?: boolean;
 }) => (
-	<div className="flex items-center justify-between gap-5 px-4 py-1.5 text-sm leading-5 whitespace-nowrap">
+	<div className="flex items-center justify-between gap-5 border-b border-[var(--color-menu-divider)] px-4 py-3 text-sm leading-5 whitespace-nowrap">
 		<span className="text-secondary">Filter By</span>
 		<button
 			type="button"

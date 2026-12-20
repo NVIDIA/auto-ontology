@@ -11,7 +11,6 @@ import { Checkbox } from '@/common/Checkbox';
 import { Icon, IconName } from '@/common/icons';
 import { TextInput } from '@/common/Input/TextInput';
 import { InputsSearch } from '@/common/InputsSearch';
-import { MenuAllRow } from '@/common/MenuAllRow';
 import { Popover } from '@/common/Popover';
 import { Radio } from '@/common/Radio';
 import { ButtonTheme, SelectButtonTheme, Size } from '@/enums/button';
@@ -145,15 +144,12 @@ export const MultiSelectFilter = ({
 		>
 			{() => (
 				<div className="flex flex-col">
-					{/* The status-style menu opens on its search, then the "All …" row; the
-					    checkbox menu opens on "Filter By" and its bulk link, then the search. */}
-					{allLabel === undefined && (
-						<FilterMenuHeader
-							allSelected={selected === null}
-							onBulk={() => onChange(selected === null ? [] : null)}
-							disabled={!ready}
-						/>
-					)}
+					{/* "Filter By" and its bulk link lead every menu, in place of an "All …" row. */}
+					<FilterMenuHeader
+						allSelected={selected === null}
+						onBulk={() => onChange(selected === null ? [] : null)}
+						disabled={!ready}
+					/>
 					{searchPlaceholder !== undefined && (
 						<InputsSearch
 							borderless
@@ -162,15 +158,6 @@ export const MultiSelectFilter = ({
 							placeholder={searchPlaceholder}
 							aria-label={searchPlaceholder}
 							className="mb-1.5 w-full"
-						/>
-					)}
-					{allLabel !== undefined && (
-						<MenuAllRow
-							label="Select All"
-							active={selected === null}
-							onClick={() => onChange(null)}
-							clearLabel="Deselect All"
-							onClear={ready ? () => onChange([]) : undefined}
 						/>
 					)}
 					<div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable]">

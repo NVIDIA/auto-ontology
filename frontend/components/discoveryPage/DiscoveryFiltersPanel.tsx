@@ -16,7 +16,6 @@ import { SEARCH_TYPE_TAB_LABEL, SEARCH_TYPE_TAB_ORDER } from '@/common/globalSea
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
 import { InputsSearch } from '@/common/InputsSearch';
-import { MenuAllRow } from '@/common/MenuAllRow';
 import { DEFAULT_DISCOVERY_FILTERS } from '@/constants/discovery';
 import { UNASSIGNED_OWNER_FILTER, UNTAGGED_TAG_FILTER } from '@/constants/search';
 import { ButtonTheme, SelectButtonTheme, Size } from '@/enums/button';
@@ -345,9 +344,6 @@ const ObjectsFilter = ({
 						allSelected={allSelected}
 						onBulk={() => onChange(allSelected ? [] : null)}
 					/>
-					<div className="py-1.5" role="separator">
-						<div className="h-px bg-(--color-menu-divider)" />
-					</div>
 					{groups.map((group) => (
 						<div key={group.title} role="group" aria-label={group.title}>
 							<p className="py-1.5 pl-4 text-xs leading-[18px] text-secondary">
@@ -484,6 +480,11 @@ const TagsFilter = ({
 		>
 			{() => (
 				<div className="flex flex-col">
+					<FilterMenuHeader
+						allSelected={allSelected}
+						onBulk={() => onChange(allSelected ? [] : null)}
+						disabled={!ready}
+					/>
 					<InputsSearch
 						borderless
 						value={search}
@@ -491,13 +492,6 @@ const TagsFilter = ({
 						placeholder="Search tags…"
 						aria-label="Search tags"
 						className="mb-1.5 w-full"
-					/>
-					<MenuAllRow
-						label="Select All"
-						active={allSelected}
-						onClick={() => onChange(null)}
-						clearLabel="Deselect All"
-						onClear={ready ? () => onChange([]) : undefined}
 					/>
 					<div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable]">
 						{untaggedMatches && (
