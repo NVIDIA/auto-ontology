@@ -679,6 +679,22 @@ export const DiscoveryView = ({
 								}}
 							/>
 						)}
+						{/* One press to drop the filters the results were run with — the way out of a search by
+							    filters alone, which has no text to clear. Reads the applied filters, not the panel's. */}
+						{changedDiscoveryFilterCount(committed) > 0 && (
+							<button
+								type="button"
+								onClick={handleFiltersReset}
+								className="flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-divider bg-surface-default pr-[15px] pl-[7px] text-sm text-body transition-colors hover:border-action-selected hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-none"
+							>
+								<Icon
+									name={IconName.CloseX}
+									className="h-6 w-6 shrink-0"
+									aria-hidden
+								/>
+								Clear Filters
+							</button>
+						)}
 						{/* The filters open as a pop-up at the far right of the search row, wherever the buttons before it appear, as
 							    Exploration's settings do from its corner. */}
 						<Popover
