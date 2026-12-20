@@ -17,6 +17,7 @@ Only agent-issued SQL reaches the calls here.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import pandas as pd
@@ -57,6 +58,7 @@ _WRITE_NODES: tuple[type[exp.Expression], ...] = tuple(
         "Command",
         "Copy",
         "Into",
+        "Lock",
         "Grant",
         "Revoke",
         "Set",
@@ -73,6 +75,19 @@ _WRITE_NODES: tuple[type[exp.Expression], ...] = tuple(
 )
 
 
+# Comments and quoted text, blanked before the fallback's keyword checks so a
+# ``;`` or ``delete`` inside a literal neither hides nor fakes a statement.
+_COMMENTS_AND_LITERALS = re.compile(
+    r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.DOTALL
+)
+_FALLBACK_WRITE_WORDS = re.compile(
+    r"\b(insert|update|delete|merge|into|drop|alter|create|replace|truncate|grant"
+    r"|revoke|call|exec|execute|copy|attach|detach|pragma|set|use|lock|commit"
+    r"|rollback|begin)\b",
+    re.IGNORECASE,
+)
+
+
 def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
     """Raise :class:`ReadOnlyViolation` unless *sql* is one read-only query.
 
@@ -82,7 +97,7 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
 
     SQL sqlglot cannot parse (some Oracle syntax, for one) falls back to a
     conservative text check -- one statement starting with ``SELECT``/``WITH``
-    -- and the connector's own read-only mode remains the backstop. It cannot
+    and containing no write keyword outside comments and literals -- and the connector's own read-only mode remains the backstop. It cannot
     see what a called function does, so the database account should be
     read-only as well.
     """
@@ -91,8 +106,12 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
     try:
         trees = [t for t in sqlglot.parse(sql, read=dialect or None) if t is not None]
     except SqlglotError:
-        stripped = sql.strip().rstrip(";").strip().lstrip("(").lower()
-        if ";" in stripped or not stripped.startswith(("select", "with")):
+        stripped = _COMMENTS_AND_LITERALS.sub(" ", sql).strip().rstrip(";").strip()
+        if (
+            ";" in stripped
+            or not stripped.lstrip("( \n\t").lower().startswith(("select", "with"))
+            or _FALLBACK_WRITE_WORDS.search(stripped)
+        ):
             raise ReadOnlyViolation(
                 "Only a single read-only SELECT statement is allowed."
             ) from None
@@ -163,9 +182,19 @@ def execute_chat_sql(
     ``supports_read_only``: the SQL is model-written, and no parse-level check
     can see what a function it calls does.
     """
-    log_chat_sql(connector, sql, kind=kind)
     dialect = getattr(connector, "dialect", None)
-    assert_read_only_sql(sql, dialect if isinstance(dialect, str) else None)
+    try:
+        assert_read_only_sql(sql, dialect if isinstance(dialect, str) else None)
+    except ReadOnlyViolation as exc:
+        logger.warning(
+            "[%s] Refused %s (%s):\n%s",
+            getattr(connector, "database_name", None) or "unknown",
+            kind,
+            exc,
+            truncate_sql(sql),
+        )
+        raise
+    log_chat_sql(connector, sql, kind=kind)
 
     kwargs: dict[str, Any] = {}
     if getattr(connector, "supports_read_only", False) is True:

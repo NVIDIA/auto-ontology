@@ -139,11 +139,15 @@ class SQLiteDatabase(SQLDatabase):
         """
         if read_only:
             conn = self._conn
+            previous = conn.execute("PRAGMA query_only").fetchone()[0]
             conn.execute("PRAGMA query_only = ON")
             try:
                 return self.execute(sql, parameters, timeout_s=timeout_s)
             finally:
-                conn.execute("PRAGMA query_only = OFF")
+                try:
+                    conn.execute(f"PRAGMA query_only = {int(previous)}")
+                except sqlite3.Error:
+                    logger.warning("Could not restore PRAGMA query_only")
         if timeout_s is None:
             return self._execute(sql, parameters)
 

@@ -243,3 +243,33 @@ def test_unparseable_sql_falls_back_to_a_conservative_check() -> None:
     assert_read_only_sql("SELECT ((( FROM", "postgres")
     with pytest.raises(ReadOnlyViolation):
         assert_read_only_sql("DELETE FROM ((( x", "postgres")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH c AS (SELECT ((( FROM x) DELETE FROM orders",
+        "SELECT ((( FROM x; DROP TABLE y",
+        "/* hi */ UPDATE orders SET a = 1 -- SELECT",
+    ],
+)
+def test_fallback_refuses_writes_that_sqlglot_cannot_parse(sql: str) -> None:
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql(sql, "postgres")
+
+
+def test_fallback_ignores_comments_and_literals() -> None:
+    assert_read_only_sql("/* hint */ SELECT ((( FROM x WHERE n = 'a;delete'", "oracle")
+
+
+def test_select_for_update_is_refused() -> None:
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql("SELECT * FROM orders FOR UPDATE", "oracle")
+
+
+def test_a_refused_write_is_logged_as_a_warning(caplog: LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO), pytest.raises(ReadOnlyViolation):
+        execute_chat_sql(_Recorder(supports_timeout=False), "DELETE FROM orders")
+
+    assert "Refused" in caplog.text
+    assert "Executing" not in caplog.text
