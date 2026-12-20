@@ -22,7 +22,9 @@ export type RecentSearchesProps = {
  * caption over one 28px row per search — the history clock, the term, and the
  * filters it ran with as a grey tag.
  */
-const CHIP = 'shrink-0 rounded-lg bg-surface-header px-2 py-0.5 text-sm text-body';
+// On a hovered row the chip loses its grey and takes the row's colour, as in the design.
+const CHIP =
+	'shrink-0 rounded-lg bg-surface-header px-2 py-0.5 text-sm text-body transition-colors group-hover:bg-transparent group-hover:text-action-text group-focus-visible:bg-transparent group-focus-visible:text-action-text';
 
 export const RecentSearches = ({ searches, onSelect, className = '' }: RecentSearchesProps) => {
 	// Tags are kept as ids, so their names are read from the vocabulary the rest of the app holds.
@@ -49,7 +51,7 @@ export const RecentSearches = ({ searches, onSelect, className = '' }: RecentSea
 						<button
 							type="button"
 							onClick={() => onSelect(search)}
-							className="flex h-7 w-full cursor-pointer items-center gap-1 rounded text-left text-sm text-body transition-colors hover:text-action-text focus-visible:text-action-text focus-visible:outline-none"
+							className="group flex h-7 w-full cursor-pointer items-center gap-1 rounded-lg px-0.5 text-left text-sm text-body transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-none"
 						>
 							<Icon
 								name={IconName.History}
