@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { rulesApi } from '@/api/rules';
 import {
 	globalSearchCountsFromResponse,
@@ -380,20 +380,17 @@ export const DiscoveryView = ({
 	// loading: no response will arrive to settle it.
 	const searchKey = applied === null ? '' : `${epoch}::${selectedTab}`;
 	const loading = applied !== null && !appliedMatchesNothing && answeredKey !== searchKey;
-	// A search is kept once it has found something, so the list holds searches worth running again
-	// and never the half-typed terms or the empty answers along the way.
-	const answeredCount = items.length;
-	const rememberApplied = useCallback(() => {
-		if (applied === null) return;
+	// A search is kept when a person commits to it — Enter, or opening a result — and not as it is
+	// typed, which would list every half-typed term the pause happened to answer.
+	const rememberSearch = (term: string, searchFilters: DiscoveryFilters) =>
 		addRecentSearch({
-			term: applied.term,
-			filters: discoveryFiltersNarrow(applied.filters) ? applied.filters : null,
-			summary: summarizeDiscoveryFilters(applied.filters),
+			term,
+			filters: discoveryFiltersNarrow(searchFilters) ? searchFilters : null,
+			summary: summarizeDiscoveryFilters(searchFilters),
 		});
-	}, [applied]);
-	useEffect(() => {
-		if (!loading && answeredCount > 0) rememberApplied();
-	}, [rememberApplied, loading, answeredCount]);
+	const rememberApplied = () => {
+		if (applied !== null) rememberSearch(applied.term, applied.filters);
+	};
 	// Tracked apart from the list, which can land first: the tab strip has to
 	// stay up as a skeleton until the counts it is drawn from have answered.
 	const countsKey = applied === null ? '' : `${epoch}::${countsAttempt}`;
@@ -655,6 +652,7 @@ export const DiscoveryView = ({
 						onSubmit={(event) => {
 							event.preventDefault();
 							runSearch(query, filters);
+							rememberSearch(query.trim(), filters);
 						}}
 						className="flex shrink-0 items-center gap-2 px-10 pb-5"
 					>

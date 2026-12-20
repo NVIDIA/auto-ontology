@@ -4,7 +4,7 @@
 
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import {
 	globalSearchCountsFromResponse,
@@ -278,6 +278,11 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 	// A recent search fills the field; the dialog then searches it as it would anything typed.
 	const handleRecentSelect = (search: RecentSearch) => handleQueryChange(search.term);
 
+	// Enter commits to the term as typed, ahead of the pause that would search it.
+	const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+		if (event.key === 'Enter') addRecentSearch({ term: query, filters: null, summary: null });
+	};
+
 	// Opening a result is the clearest sign the search was worth keeping, so it moves to the top.
 	const handleResultNavigate = () => {
 		addRecentSearch({ term: trimmedQuery, filters: null, summary: null });
@@ -330,11 +335,6 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 	const visibleError = searchSettled ? listError : null;
 	const showEmpty = searchSettled && visibleError === null && visibleItems.length === 0;
 	const showPlaceholder = !queryActive;
-	// A search is kept once it has found something, not on every pause while a word is typed.
-	const foundCount = visibleItems.length;
-	useEffect(() => {
-		if (foundCount > 0) addRecentSearch({ term: trimmedQuery, filters: null, summary: null });
-	}, [foundCount, trimmedQuery]);
 	const itemCounts = visibleItems.reduce<Record<string, number>>((acc, item) => {
 		const kind = searchObjectTypeFromHit(item);
 		acc[kind] = (acc[kind] ?? 0) + 1;
@@ -370,6 +370,7 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 						onChange={handleQueryChange}
 						placeholder="Search…"
 						aria-label="Search Auto Ontology"
+						onKeyDown={handleSearchKeyDown}
 						autoFocus
 						className="w-full"
 					/>
