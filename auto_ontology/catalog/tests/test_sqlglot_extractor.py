@@ -125,6 +125,31 @@ def test_extract_tables_and_columns_cte_with_count_star_from_real_table() -> Non
     assert "cte" not in result.tables
 
 
+def test_cte_keeps_a_qualified_source_with_the_same_name() -> None:
+    result = extract_tables_and_columns(
+        "WITH orders AS (SELECT id FROM sales.orders) SELECT id FROM orders",
+        ["postgres"],
+        {},
+    )
+    assert set(result.tables) == {"sales.orders"}
+    assert result.tables["sales.orders"].columns == {"id"}
+
+
+def test_join_through_a_cte_named_after_its_qualified_source() -> None:
+    result = extract_tables_and_columns(
+        """WITH orders AS (SELECT o.customer_id AS buyer FROM sales.orders o)
+           SELECT c.id FROM orders r JOIN customers c ON r.buyer = c.id""",
+        ["postgres"],
+        {},
+    )
+    assert set(result.tables) == {"sales.orders", "customers"}
+    assert result.tables["sales.orders"].columns == {"customer_id"}
+    assert [
+        (j.left_table, j.left_column, j.right_table, j.right_column)
+        for j in result.joins
+    ] == [("customers", "id", "sales.orders", "customer_id")]
+
+
 def test_extract_tables_and_columns_ctes_reusing_an_alias_resolve_per_scope() -> None:
     """Two CTEs aliasing different tables as `t` keep their own columns."""
     result = extract_tables_and_columns(

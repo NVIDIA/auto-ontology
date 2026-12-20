@@ -132,6 +132,11 @@ def _qualified_table_name(table: exp.Table) -> str:
     return ".".join(part for part in (schema, table.name.lower()) if part)
 
 
+def _is_cte_reference(table: exp.Table, cte_names: set[str]) -> bool:
+    """Only an unqualified table name can refer to a CTE."""
+    return not table.catalog and not table.db and table.name.lower() in cte_names
+
+
 # Marker used in the per-scope alias maps for sources that are not real
 # tables (derived tables, CTE references).  The alias still owns its scope
 # and shadows any same-named alias in enclosing scopes, so the
@@ -198,7 +203,7 @@ def _alias_to_table_map(
     """
     mapping: dict[str, str] = {}
     for table in statement.find_all(exp.Table):
-        if table.name.lower() in cte_names:
+        if _is_cte_reference(table, cte_names):
             continue
         qualified = _qualified_table_name(table)
         alias = table.alias.lower() if table.alias else table.name.lower()
@@ -242,7 +247,7 @@ def _build_scoped_alias_maps(
                 # out and attribute the reference to the outer table.
                 local[name.lower()] = _DERIVED_SHADOW
                 continue
-            if source.name.lower() in cte_names:
+            if _is_cte_reference(source, cte_names):
                 local[name.lower()] = _DERIVED_SHADOW
                 continue
             local[name.lower()] = _qualified_table_name(source)
@@ -411,7 +416,7 @@ def _build_derived_col_map(
     # Register outer-query aliases that reference CTEs (e.g. JOIN stats AS s → "s")
     for table in qualified.find_all(exp.Table):
         name = table.name.lower()
-        if name in cte_names and table.alias:
+        if _is_cte_reference(table, cte_names) and table.alias:
             tbl_alias = table.alias.lower()
             if name in derived and tbl_alias != name:
                 derived[tbl_alias] = derived[name]
@@ -757,7 +762,7 @@ def extract_tables_and_columns(
     source_table_names: set[str] = {
         _qualified_table_name(t)
         for t in statement.find_all(exp.Table)
-        if t.name.lower() not in cte_names
+        if not _is_cte_reference(t, cte_names)
     }
 
     if not source_table_names:
