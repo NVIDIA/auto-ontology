@@ -171,7 +171,7 @@ export const MultiSelectFilter = ({
 										aria-checked={effective.includes(option.value)}
 										onClick={() => toggle(option.value)}
 										// "AO-IL Menu Items": the row, then a check at its far end.
-										className="flex w-full cursor-pointer items-center justify-between gap-1 py-1 pr-2 pl-3 text-left text-sm leading-5 whitespace-nowrap text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
+										className="flex w-full cursor-pointer items-center justify-between gap-1 min-h-8 py-1 pr-2 pl-3 text-left text-sm leading-5 whitespace-nowrap text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
 									>
 										{option.content ?? (
 											<span className="truncate">{option.label}</span>
@@ -187,7 +187,7 @@ export const MultiSelectFilter = ({
 									<label
 										key={option.value}
 										// The menu item with a checkbox: 24px AO checkbox, then the label.
-										className="group flex w-full cursor-pointer items-center gap-1 py-1 pr-2 pl-3 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text"
+										className="group flex w-full cursor-pointer items-center gap-1 min-h-8 py-1 pr-2 pl-3 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text"
 									>
 										<Checkbox
 											checked={effective.includes(option.value)}

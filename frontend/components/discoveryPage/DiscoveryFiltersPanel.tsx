@@ -267,7 +267,7 @@ type ObjectOptionProps = {
 };
 
 const ObjectOption = ({ type, checked, onToggle }: ObjectOptionProps) => (
-	<label className="flex w-full cursor-pointer items-center justify-between gap-2 py-1 pr-2 pl-3 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text has-focus-visible:bg-action-light-hover has-focus-visible:text-action-text">
+	<label className="flex w-full cursor-pointer items-center justify-between gap-2 min-h-8 py-1 pr-2 pl-3 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text has-focus-visible:bg-action-light-hover has-focus-visible:text-action-text">
 		<input type="checkbox" checked={checked} onChange={onToggle} className="sr-only" />
 		<span className="flex min-w-0 items-center gap-1">
 			<Icon name={OBJECT_FILTER_ICON[type]} className="h-6 w-6 shrink-0" aria-hidden />
@@ -378,7 +378,7 @@ const TagOption = ({ label, checked, onToggle }: TagOptionProps) => (
 		role="menuitemcheckbox"
 		aria-checked={checked}
 		onClick={onToggle}
-		className="flex w-full cursor-pointer items-center justify-between gap-1 py-1 pr-2 pl-3 text-left text-sm leading-5 text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
+		className="flex w-full cursor-pointer items-center justify-between gap-1 min-h-8 py-1 pr-2 pl-3 text-left text-sm leading-5 text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
 	>
 		<span className="truncate">{label}</span>
 		{checked && <Icon name={IconName.Checked} className="h-6 w-6 shrink-0" />}
