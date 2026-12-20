@@ -18,7 +18,7 @@ NAME=gsf-test-pg
 PORT=5433
 
 if [[ "${1:-}" == "--down" ]]; then
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  docker rm -fv "$NAME" >/dev/null 2>&1 || true
   echo "removed $NAME"
   exit 0
 fi
@@ -28,10 +28,11 @@ export POSTGRES_USER=testuser POSTGRES_PASSWORD=testpass123
 export POSTGRES_HOST=localhost POSTGRES_PORT=$PORT POSTGRES_DATABASE=gsf_test
 
 if ! docker ps --format '{{.Names}}' | grep -qx "$NAME"; then
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  docker rm -fv "$NAME" >/dev/null 2>&1 || true
+  # Bind to loopback only: the credentials above are public.
   docker run -d --name "$NAME" \
     -e POSTGRES_USER="$POSTGRES_USER" -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
-    -e POSTGRES_DB="$POSTGRES_DATABASE" -p "$PORT:5432" pgvector/pgvector:pg17 >/dev/null
+    -e POSTGRES_DB="$POSTGRES_DATABASE" -p "127.0.0.1:$PORT:5432" pgvector/pgvector:pg17 >/dev/null
 fi
 
 # The image restarts once during init, so require several consecutive successful
