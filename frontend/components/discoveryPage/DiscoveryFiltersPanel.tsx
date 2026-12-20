@@ -267,7 +267,7 @@ type ObjectOptionProps = {
 };
 
 const ObjectOption = ({ type, checked, onToggle }: ObjectOptionProps) => (
-	<label className="flex w-full cursor-pointer items-center justify-between gap-2 min-h-8 py-1 pr-2 pl-3 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text has-focus-visible:bg-action-light-hover has-focus-visible:text-action-text">
+	<label className="flex w-full cursor-pointer items-center justify-between gap-2 py-1 pr-2 pl-3 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text has-focus-visible:bg-action-light-hover has-focus-visible:text-action-text">
 		<input type="checkbox" checked={checked} onChange={onToggle} className="sr-only" />
 		<span className="flex min-w-0 items-center gap-1">
 			<Icon name={OBJECT_FILTER_ICON[type]} className="h-6 w-6 shrink-0" aria-hidden />
@@ -344,6 +344,9 @@ const ObjectsFilter = ({
 						allSelected={allSelected}
 						onBulk={() => onChange(allSelected ? [] : null)}
 					/>
+					<div className="py-1.5" role="separator">
+						<div className="h-px bg-(--color-menu-divider)" />
+					</div>
 					{groups.map((group) => (
 						<div key={group.title} role="group" aria-label={group.title}>
 							<p className="py-1.5 pl-4 text-xs leading-[18px] text-secondary">
@@ -484,6 +487,7 @@ const TagsFilter = ({
 						allSelected={allSelected}
 						onBulk={() => onChange(allSelected ? [] : null)}
 						disabled={!ready}
+						roomy
 					/>
 					<InputsSearch
 						borderless
