@@ -580,7 +580,8 @@ class ConversationUpload(ApiModel):
     ``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already
     means turn search answers from it, and ``error`` says why a ``failed`` one
     stopped. ``uploaded_by`` is the uploader's user id from the gateway header,
-    null when the request carried none.
+    null when the request carried none. ``origin`` is ``upload`` for a file, or
+    ``app`` for a chat from the app remembered by the ingestion service.
     """
 
     id: str
@@ -594,6 +595,7 @@ class ConversationUpload(ApiModel):
     uploaded_by: str | None = None
     uploaded_at: datetime
     graph_built_at: datetime | None = None
+    origin: str = "upload"
 
 
 class DeletedConversationUpload(ApiModel):
@@ -614,11 +616,15 @@ class ConversationUploadConflict(ApiModel):
     ``code`` is for a caller deciding what to offer: only ``exists`` is one that
     uploading again with ``replace=true`` gets past. ``in_progress`` passes once
     the ingest, build or delete ends, and ``lost`` means the upload was replaced,
-    deleted or reset while it ingested.
+    deleted or reset while it ingested. ``owned`` means the requested
+    ``conversation_id`` is another user's transcript, which no one else may
+    replace; another id gets past it. ``ambiguous`` means no scope was named
+    and the uploader has this file in several; naming one, or deleting the
+    copies not wanted, gets past it.
     """
 
     detail: str
-    code: Literal["exists", "in_progress", "lost"]
+    code: Literal["exists", "in_progress", "lost", "owned", "ambiguous"]
 
 
 # ---------------------------------------------------------------------------
@@ -871,10 +877,11 @@ class DataGraphNode(ApiModel):
 
 
 class DataExplorationGraph(ApiModel):
-    """``{nodes, links}`` for the data layer, in one response."""
+    """Nodes and links for the data layer, with truncation metadata."""
 
     nodes: list[DataGraphNode] = Field(default_factory=list)
     links: list[ExplorationEdge] = Field(default_factory=list)
+    has_more_nodes: bool = False
 
 
 class GraphLink(ApiModel):
@@ -904,10 +911,11 @@ class SemanticGraphNode(ApiModel):
 
 
 class SemanticExplorationGraph(ApiModel):
-    """``{nodes, links}`` for the semantic layer, in one response."""
+    """Nodes and links for the semantic layer, with truncation metadata."""
 
     nodes: list[SemanticGraphNode] = Field(default_factory=list)
     links: list[GraphLink] = Field(default_factory=list)
+    has_more_nodes: bool = False
 
 
 class TableSqlQuery(ApiModel):
@@ -1031,6 +1039,7 @@ class ColumnExplorationAttribute(ApiModel):
     name: str | None = None
     description: str | None = None
     relationship_type: str | None = None
+    term_id: str | None = None
 
 
 class ColumnExplorationForeignKeyColumn(ApiModel):

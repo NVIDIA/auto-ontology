@@ -18,6 +18,7 @@ import type {
 
 /** Build the semantic-layer graph (Terms + their relationships) from the server DTO. */
 export const buildSemanticGraph = (graph: SemanticExplorationGraph): ExplorationGraph => ({
+	hasMoreNodes: graph.has_more_nodes,
 	nodes: graph.nodes.map((node) => ({
 		id: node.id,
 		name: node.name,

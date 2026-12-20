@@ -178,6 +178,7 @@ under `unverified` and the verdict stands on what could be checked.
 | --- | --- | --- |
 | `AUTO_ONTOLOGY_API_URL` | `http://localhost:3000` | Base URL of the Auto-Ontology web app. |
 | `AUTO_ONTOLOGY_MCP_PUBLIC_URL` | `http://localhost:3003` | Public MCP origin, without `/mcp`. The frontend must receive the same value so issued tokens have the resource URL clients use. |
+| `AUTO_ONTOLOGY_API_INTERNAL_URL` | the value of `AUTO_ONTOLOGY_API_URL` | Where the MCP server itself calls the web app, when the public address does not route from where it runs (for example a container behind a proxy on the same host, such as `http://frontend:3000`). Callers still sign in at `AUTO_ONTOLOGY_API_URL`. |
 
 Rarely needed: `AUTO_ONTOLOGY_MCP_HOST` and `AUTO_ONTOLOGY_MCP_PORT` (bind address and port, default
 `0.0.0.0:3003`), `AUTO_ONTOLOGY_MCP_TIMEOUT_S` and `AUTO_ONTOLOGY_MCP_CHAT_TIMEOUT_S` (request

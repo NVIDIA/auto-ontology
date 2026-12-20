@@ -240,6 +240,33 @@ export const Popover = ({
 
 	// The trigger's box, read when the panel opens.
 	const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
+	// The page can move the trigger while the panel is open (a banner appearing above it): the
+	// panel follows by the same distance instead of being left covering what moved.
+	useEffect(() => {
+		if (!open || placement === 'side' || openedBy == null) return;
+		let frame = 0;
+		let lastTop = openedBy.getBoundingClientRect().top;
+		const follow = () => {
+			const rect = openedBy.getBoundingClientRect();
+			const delta = rect.top - lastTop;
+			if (Math.abs(delta) > 0.5) {
+				lastTop = rect.top;
+				// The sizing effect works from the trigger's current box, and from a height limit
+				// measured again at the new spot.
+				setTriggerRect(rect);
+				setPosition((current) => {
+					if (current == null) return current;
+					const rest = { ...current, maxHeight: undefined, overflowY: undefined };
+					if (rest.top != null) return { ...rest, top: rest.top + delta };
+					if (rest.bottom != null) return { ...rest, bottom: rest.bottom - delta };
+					return current;
+				});
+			}
+			frame = window.requestAnimationFrame(follow);
+		};
+		frame = window.requestAnimationFrame(follow);
+		return () => window.cancelAnimationFrame(frame);
+	}, [open, placement, openedBy]);
 	// For `side`: the anchor's box, read when the panel opens.
 	const [sideBox, setSideBox] = useState<DOMRect | null>(null);
 	// Keeps the panel inside the window's bottom edge, whatever opened it. One that does not fit

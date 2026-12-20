@@ -244,6 +244,11 @@ catalog_table = Table(
     # rather than a join table -- nothing ever queries "which tables have this
     # pk column", and a join table would make every read a second query.
     Column("pk", ARRAY(Text), nullable=True),
+    # Partition column names, as catalog ingestion last read them from the
+    # warehouse. NULL is "not settled" and an empty array "settled, not
+    # partitioned"; the two are kept apart on purpose. A text[] for the same
+    # reason as `pk`.
+    Column("partition_columns", ARRAY(Text), nullable=True),
     Column("table_type", Text, nullable=True),
     # Promoted by semantic compilation when a table's row grain is an
     # association between entity roles. Compilation deliberately never clears
@@ -483,6 +488,17 @@ class ConversationUploadStatus(StrEnum):
     DELETING = "deleting"
 
 
+class ConversationOrigin(StrEnum):
+    """How a transcript came to be in memory.
+
+    ``upload`` is a file someone uploaded. ``app`` is a chat asked in the app,
+    remembered once it went quiet and forgotten when the chat is deleted.
+    """
+
+    UPLOAD = "upload"
+    APP = "app"
+
+
 #: One row per transcript uploaded through the app, beside the turns it wrote.
 #:
 #: The turns themselves live in ``conversation`` and carry no record of how
@@ -532,11 +548,32 @@ conversation_upload = Table(
     # while it still ran is claimed again with a new one, so the first build
     # can neither keep the second's lease alive nor record its outcome.
     Column("build_claimed_at", DateTime(timezone=True), nullable=True),
+    # An app chat's row is kept in step with the chat by the ingestion
+    # service, so the page can say which rows a person put there.
+    Column(
+        "origin",
+        Text,
+        nullable=False,
+        server_default=text(f"'{ConversationOrigin.UPLOAD.value}'"),
+    ),
+    # How new the source was when the turns were read: for an app chat, its
+    # last answer as seen before the read, so the turns hold at least that
+    # much. Null for an uploaded file, which has no newer version to compare.
+    # Compared, not timed: a write carrying an older version than the row's
+    # is refused, so a pass that read the chat and then stalled cannot replace
+    # the copy a later pass wrote.
+    Column("source_version", DateTime(timezone=True), nullable=True),
     CheckConstraint(
         "status IN ({})".format(
             ", ".join(f"'{status.value}'" for status in ConversationUploadStatus)
         ),
         name="status_value",
+    ),
+    CheckConstraint(
+        "origin IN ({})".format(
+            ", ".join(f"'{origin.value}'" for origin in ConversationOrigin)
+        ),
+        name="origin_value",
     ),
     UniqueConstraint(
         "database_id",

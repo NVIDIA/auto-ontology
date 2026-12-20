@@ -4,6 +4,11 @@
 
 'use client';
 
+import {
+	DataExplorationMiniMap,
+	ExplorationMiniMap,
+	termExplorationHref,
+} from '@/common/ExplorationMiniMap';
 import { UserAvatar } from '@/common/UserAvatar';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
@@ -33,6 +38,7 @@ import type {
 	ComposerTagChip,
 } from '@/types/composer-section';
 import type { Owner } from '@/types/owners';
+import type { DistributiveOmit, SidePanelExploration } from '@/types/sidePanel';
 import type { TagAuthor } from '@/types/tags';
 import type { GlossaryActivity } from '@/types/terms';
 import { initials } from '@/lib/initials';
@@ -47,6 +53,7 @@ export type SidePanelActivity = {
 };
 
 export type SidePanelBulk =
+	| SidePanelExploration
 	| { kind: 'owner'; section: ComposerOwnerSection }
 	| { kind: 'tags'; section: ComposerEntityTagsSection }
 	| SidePanelActivity;
@@ -72,15 +79,19 @@ export const entitySidePanel = ({
 	tags,
 	activity,
 	showCreatedBy = false,
+	exploration,
 }: {
 	owner: ComposerOwnerSection;
 	tags: ComposerEntityTagsSection;
 	activity?: GlossaryActivity;
 	showCreatedBy?: boolean;
+	/** The "View in Exploration" map, under the owner. */
+	exploration?: DistributiveOmit<SidePanelExploration, 'kind'>;
 }): { bulks: SidePanelBulk[]; width: string } => ({
 	width: SIDE_PANEL_WIDTH,
 	bulks: [
 		{ kind: 'owner', section: owner },
+		...(exploration != null ? [{ kind: 'exploration' as const, ...exploration }] : []),
 		...(showCreatedBy
 			? [
 					{
@@ -536,6 +547,24 @@ export const SidePanel = ({
 							section={bulk.section}
 							editing={isEditing}
 							onChange={onChange}
+						/>
+					);
+				}
+				if (bulk.kind === 'exploration') {
+					return 'termId' in bulk ? (
+						<ExplorationMiniMap
+							key="exploration"
+							href={termExplorationHref(bulk.termId)}
+							name={bulk.termName}
+							related={bulk.related}
+						/>
+					) : (
+						<DataExplorationMiniMap
+							key="exploration"
+							databaseId={bulk.databaseId}
+							tableId={bulk.tableId}
+							name={bulk.tableName}
+							tableType={bulk.tableType}
 						/>
 					);
 				}

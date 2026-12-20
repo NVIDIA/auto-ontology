@@ -9,7 +9,7 @@ recompiles; ``term__column_attribute`` links such a Term to the existing
 ColumnAttributes the rule constrains.
 
 Revision ID: 3d374c64a96b
-Revises: b3d1e5f7a902
+Revises: 9551aa9edbb4
 Create Date: 2026-12-16 14:57:28.843424
 
 """
@@ -22,7 +22,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "3d374c64a96b"
-down_revision: Union[str, Sequence[str], None] = "b3d1e5f7a902"
+down_revision: Union[str, Sequence[str], None] = "9551aa9edbb4"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

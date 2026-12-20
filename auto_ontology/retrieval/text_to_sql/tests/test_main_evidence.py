@@ -128,6 +128,41 @@ def _state_with(main_module: ModuleType, **extra: object) -> dict:
     return main_module._build_state(cast(TextToSQLPayload, payload))
 
 
+def test_the_only_database_is_a_default_and_not_a_choice(
+    main_module: ModuleType,
+) -> None:
+    defaulted = _state_with(main_module)["path_state"]
+    chosen = _state_with(main_module, target_db="db_test")["path_state"]
+
+    assert (defaulted["target_db"], defaulted["target_db_chosen"]) == ("db_test", False)
+    assert (chosen["target_db"], chosen["target_db_chosen"]) == ("db_test", True)
+
+
+def test_conversation_only_request_can_choose_a_scope_without_a_connector(
+    main_module: ModuleType,
+) -> None:
+    state = _state_with(
+        main_module,
+        connectors=[],
+        target_db=" beam_100K_7 ",
+        calculation=False,
+        information=False,
+        conversation=True,
+        user_id="eval-user",
+    )
+
+    assert state["path_state"]["target_db"] == "beam_100K_7"
+    assert state["path_state"]["target_db_chosen"] is True
+    assert state["memory_owner"] == "eval-user"
+
+
+def test_sql_request_still_rejects_an_unconfigured_target(
+    main_module: ModuleType,
+) -> None:
+    with pytest.raises(ValueError, match="does not match a configured database"):
+        _state_with(main_module, calculation=True, target_db="beam_100K_7")
+
+
 def test_build_state_joins_custom_prompts_and_acronyms(
     main_module: ModuleType,
 ) -> None:

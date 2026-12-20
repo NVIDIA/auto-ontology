@@ -57,6 +57,9 @@ kumoRfmApiUrl: ""
 # auto-derive from the API key prefix; set to override just the embedder.
 embedEndpoint: ""
 embedModel: ""
+# Output size of embedModel (the pgvector column width). Empty means 2048, the
+# NVIDIA models' size; set it before the first ingest, e.g. 1024 for bge-m3.
+embedDimensions: ""
 # Ingestion targets - comma-separated list of PG URLs the worker reads from.
 connectionStrings: ""
 # HashiCorp Vault (AppRole) credentials for pulling secrets at runtime.
@@ -147,7 +150,7 @@ backend:
   # frontend. dev_tools/release_helm_chart.py refuses a release otherwise.
   image:
     repository: nvcr.io/nvidia/auto-ontology
-    tag: "1.4.0"
+    tag: "1.5.0"
     # digest: ""  # e.g. sha256:...; overrides tag when set (immutable pin)
   service:
     port: 3001
@@ -164,7 +167,7 @@ ingestion:
   image:
     # Reuses the backend image with a different entrypoint arg.
     repository: nvcr.io/nvidia/auto-ontology
-    tag: "1.4.0"
+    tag: "1.5.0"
     # digest: ""  # e.g. sha256:...; overrides tag when set (immutable pin)
   service:
     port: 3002
@@ -180,7 +183,7 @@ ingestion:
 frontend:
   image:
     repository: nvcr.io/nvidia/auto-ontology-frontend
-    tag: "1.4.0"
+    tag: "1.5.0"
     # digest: ""  # e.g. sha256:...; overrides tag when set (immutable pin)
   service:
     # ClusterIP (default), NodePort or LoadBalancer. With ClusterIP, reach the

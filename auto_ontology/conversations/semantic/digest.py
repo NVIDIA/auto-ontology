@@ -37,7 +37,14 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import and_, delete, insert, select
 
 from auto_ontology.conversations.embedding_rows import parse_anchor
-from auto_ontology.conversations.store import fetch_turns
+from auto_ontology.conversations.store import (
+    EVERYONE,
+    Owner,
+    fetch_turns,
+    in_memory,
+    owned_by,
+    transcript_column,
+)
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
 
@@ -393,7 +400,7 @@ def build_digests(
         if conversation_ids is None
         else [(str(c), -(2**31), 2**31 - 1) for c in conversation_ids]
     )
-    spans = spans_of(fetch_turns(database_name, spans=windows))
+    spans = spans_of(fetch_turns(database_name, owner=EVERYONE, spans=windows))
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         digests = list(pool.map(_write_note, spans))
     others = 0 if conversation_ids is None else _others_size(database_name, windows)
@@ -418,7 +425,7 @@ def _others_size(
     """The listing size of the stored top notes of conversations not in *rebuilt*."""
     skip = {c for c, _, _ in rebuilt or ()}
     tops: dict[str, list[Digest]] = {}
-    for d in fetch_digests(database_name):
+    for d in fetch_digests(database_name, owner=EVERYONE):
         if d.conversation_id in skip:
             continue
         top = tops.get(d.conversation_id)
@@ -435,7 +442,7 @@ def build_levels(database_name: str, *, workers: int = 4) -> int:
     Returns the number of notes written above the turns.
     """
     database_id = _database_id(database_name)
-    turns = [d for d in fetch_digests(database_name) if d.level == 0]
+    turns = [d for d in fetch_digests(database_name, owner=EVERYONE) if d.level == 0]
     above = levels_above(turns, workers=workers)
     _store(database_id, database_name, above, from_level=1, everything=True)
     logger.info("Wrote %d notes above the turns for %s", len(above), database_name)
@@ -524,25 +531,34 @@ def _store(
     return True
 
 
-def fetch_digests(database_name: str) -> list[Digest]:
-    """*database_name*'s notes, level by level, each level in transcript order."""
+def fetch_digests(database_name: str | None, *, owner: Owner) -> list[Digest]:
+    """*owner*'s notes in *database_name*, level by level, each in transcript order.
+
+    A note is written from one transcript, so it is that transcript's owner's.
+    *database_name* of ``None`` reads every memory, naming each transcript as
+    :func:`~auto_ontology.conversations.store.transcript_id` writes it.
+    """
     d = s.conversation_digest
+    conversation = transcript_column(database_name, d.c.conversation_id)
     rows = store().query_read(
-        select(
-            d.c.conversation_id,
-            d.c.session_index,
-            d.c.first_turn,
-            d.c.last_turn,
-            d.c.time_anchor,
-            d.c.until_anchor,
-            d.c.level,
-            d.c.note,
+        in_memory(
+            select(
+                conversation.label("conversation_id"),
+                d.c.session_index,
+                d.c.first_turn,
+                d.c.last_turn,
+                d.c.time_anchor,
+                d.c.until_anchor,
+                d.c.level,
+                d.c.note,
+            )
+            .select_from(
+                d.join(s.catalog_database, s.catalog_database.c.id == d.c.database_id)
+            )
+            .where(owned_by(owner, d))
+            .order_by(d.c.level, conversation, d.c.first_turn),
+            database_name,
         )
-        .select_from(
-            d.join(s.catalog_database, s.catalog_database.c.id == d.c.database_id)
-        )
-        .where(s.catalog_database.c.name == database_name)
-        .order_by(d.c.level, d.c.conversation_id, d.c.first_turn)
     )
     return [
         Digest(
@@ -705,11 +721,17 @@ def _out_of_range(digests: Sequence[Digest], start: str, end: str) -> str:
 
 
 def digest_listing(
-    database_name: str, limit: int, *, start: str = "", end: str = ""
+    database_name: str | None,
+    limit: int,
+    *,
+    owner: Owner,
+    start: str = "",
+    end: str = "",
 ) -> str:
     """:func:`fetch_digests` as one tool observation; empty on a failed read.
 
-    *start* and *end* are the days the model asked for, either may be blank;
+    *database_name* of ``None`` lists every memory, as :func:`fetch_digests`
+    reads it. *start* and *end* are the days the model asked for, either may be blank;
     an unreadable one comes back as an error to restate rather than as every
     note, which would read as an answer to the range. Of the notes in range,
     the listing holds the most detailed level that fits it: :func:`deepest_fitting`.
@@ -724,7 +746,7 @@ def digest_listing(
     if days["start"] and days["end"] and days["start"] > days["end"]:
         return f"Error: start {start} is after end {end}; swap them."
     try:
-        digests = fetch_digests(database_name)
+        digests = fetch_digests(database_name, owner=owner)
     except Exception:  # noqa: BLE001 - notes are never worth an episode
         logger.exception("Could not read the notes for %s", database_name)
         digests = []
