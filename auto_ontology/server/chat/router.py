@@ -487,9 +487,10 @@ def _pump(slot: _Slot) -> None:
 def _subject_token(http_request: Request) -> str | None:
     """Return the caller's SSO JWT when a connection authenticates as the user.
 
-    The frontend forwards the browser user's SSO token as ``Authorization: Bearer``. Fail closed: when any
-    connection has "Authenticate as signed-in user" enabled, a request without a
-    token is rejected rather than allowed to run under that connection's PAT.
+    The frontend forwards the browser user's SSO token as
+    ``Authorization: Bearer``. Fail closed: when any connection has
+    "Authenticate as signed-in user" enabled, a request without a token is
+    rejected rather than allowed to run under that connection's PAT.
     """
     from auto_ontology.connectors.databricks_oauth import (
         any_connection_uses_sso_federation,

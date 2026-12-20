@@ -168,13 +168,9 @@ const refreshIdToken = async (accountId: string, refreshToken: string): Promise<
  * Return a currently-valid SSO JWT for the request, or null when none can be
  * obtained.
  *
- * Prefers the account's id token, refreshing it
- * when stale, then the account's access token while it is still valid.
+ * Prefers the account's id token, refreshing it when stale, then the account's access token while it is still valid.
  */
-export async function resolveSubjectToken(
-	headers: Headers,
-	userId: string,
-): Promise<string | null> {
+export async function resolveSubjectToken(userId: string): Promise<string | null> {
 	const account = await getPrisma().account.findFirst({
 		where: { userId, providerId: { not: CREDENTIAL_PROVIDER } },
 		select: {
