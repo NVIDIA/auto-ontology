@@ -336,8 +336,13 @@ const CountMenu = ({
 		close();
 	};
 
-	const radio = (option: CountFilterOp | null, text: string) => (
-		<label className="flex w-full cursor-pointer items-center gap-1 py-1 pl-3 text-sm leading-5 text-body">
+	// The "All" row leads the menu on the grey header fill, like the "Filter By" row of the checkbox menus.
+	const radio = (option: CountFilterOp | null, text: string, header = false) => (
+		<label
+			className={`flex w-full cursor-pointer items-center gap-1 pl-3 text-sm leading-5 text-body ${
+				header ? 'bg-surface-header py-2.5' : 'py-1'
+			}`}
+		>
 			<Radio
 				name="count-op"
 				checked={op === option}
@@ -355,7 +360,7 @@ const CountMenu = ({
 
 	return (
 		<div className="flex flex-col">
-			{radio(null, 'All')}
+			{radio(null, 'All', true)}
 			{divider}
 			{COUNT_OPTIONS.map((option) => (
 				<div key={option.op}>{radio(option.op, option.label)}</div>
@@ -422,7 +427,7 @@ export const CountFilterField = ({
 	<Popover
 		className="w-full"
 		align={PopoverAlign.Right}
-		panelClassName="w-[280px] py-1.5"
+		panelClassName="w-[280px] overflow-hidden pb-1.5"
 		trigger={({ open, toggle }) => (
 			<SelectField
 				summary={countSummary(value)}

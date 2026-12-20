@@ -320,7 +320,7 @@ const ObjectsFilter = ({
 			// stretched to it: the field is sized to the panel's column and a
 			// list of ten object names is not.
 			align={PopoverAlign.Right}
-			panelClassName="max-h-[70vh] w-[220px] overflow-y-auto py-1.5"
+			panelClassName="max-h-[70vh] w-[220px] overflow-y-auto pb-1.5"
 			placement="auto"
 			restoreFocus
 			trigger={({ open, toggle }) => (

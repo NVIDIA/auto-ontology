@@ -25,7 +25,9 @@ export const FilterMenuHeader = ({
 }) => (
 	<div
 		className={`flex items-center justify-between gap-5 px-4 text-sm leading-5 whitespace-nowrap ${
-			roomy ? 'border-b border-[var(--color-menu-divider)] bg-surface-header py-3' : 'py-1.5'
+			roomy
+				? 'border-b border-[var(--color-menu-divider)] bg-surface-header py-3'
+				: 'bg-surface-header pt-3 pb-1.5'
 		}`}
 	>
 		<span className="text-secondary">Filter By</span>
