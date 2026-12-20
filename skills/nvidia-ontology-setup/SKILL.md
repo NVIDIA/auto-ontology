@@ -174,9 +174,8 @@ The frontend image bakes `PYTHON_API_URL=http://host.docker.internal:3001`, so
 the API must accept connections from the container, not just loopback.
 `python -m auto_ontology.server` binds `0.0.0.0:3001` (what `setup_env.sh --ds`
 prints); a `--host 127.0.0.1` uvicorn is unreachable from the container on
-Linux. FastAPI refuses requests without the gateway token, which is derived from
-`AUTH_SECRET`, so run the backend with the same `AUTH_SECRET` as the frontend
-(`.env` provides it). Keep port 3001 firewalled from other machines anyway. On native Linux Docker you may need
+Linux. Because FastAPI trusts `x-auto-ontology-user-id`, keep port 3001
+firewalled from other machines. On native Linux Docker you may need
 `--add-host=host.docker.internal:host-gateway`.
 
 ## Limitations
