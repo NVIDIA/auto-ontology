@@ -158,9 +158,7 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
             "the SQL it used.\n\n"
             "This is the primary tool and the reason Auto Ontology exists. It is also "
             "slow — many sequential model calls, typically tens of seconds — "
-            "so use check_answerable first when you are unsure the question is "
-            "in scope, and prefer one well-formed question over several "
-            "narrow ones."
+            "so prefer one well-formed question over several narrow ones."
         ),
     )
     async def ask_question(
@@ -232,8 +230,20 @@ def register(mcp: FastMCP, settings: Settings, client: httpx.AsyncClient) -> Non
                 "Raise AUTO_ONTOLOGY_MCP_CHAT_TIMEOUT_S, or ask a narrower question."
             ) from exc
         except httpx.HTTPError as exc:
+            # The address actually dialled may be an internal one: it goes to
+            # the server log, and the caller sees the public address only.
+            logger.warning(
+                "Could not reach Auto Ontology at %s: %s", settings.upstream_url, exc
+            )
+            if not settings.internal_api_url:
+                # The address dialled is the public one, so the cause is safe
+                # to show and usually names the fix (DNS, refused, TLS).
+                raise ToolError(
+                    f"Could not reach Auto Ontology at {settings.api_url}: {exc}"
+                ) from exc
             raise ToolError(
-                f"Could not reach Auto Ontology at {settings.api_url}: {exc}"
+                f"Could not reach Auto Ontology at {settings.api_url} "
+                f"({type(exc).__name__})."
             ) from exc
 
         if answer is None:

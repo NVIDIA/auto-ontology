@@ -332,6 +332,76 @@ def test_data_scheduler_partial_failure_is_reported_as_such(
     assert "1 of 2 connection(s) succeeded, 1 failed" in text
 
 
+def test_every_ingest_pass_calls_back_when_it_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auto_ontology.ingestion_service.data_scheduler as mod
+
+    finished: list[bool] = []
+    scheduler = DataScheduler(on_finished=lambda: finished.append(True))
+    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: None)
+    asyncio.run(scheduler._run_once())
+
+    def _no_catalog() -> list[Any]:
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(mod, "get_connectors", _no_catalog)
+    with pytest.raises(RuntimeError):
+        asyncio.run(scheduler._run_once())
+
+    assert finished == [True, True]
+
+
+def test_a_failing_callback_does_not_replace_the_pass_outcome(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import auto_ontology.ingestion_service.data_scheduler as mod
+
+    def _callback() -> None:
+        raise ValueError("callback broke")
+
+    def _no_catalog() -> list[Any]:
+        raise RuntimeError("no database")
+
+    scheduler = DataScheduler(on_finished=_callback)
+    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: None)
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(scheduler._run_once())
+    assert "on_finished callback failed" in _messages(caplog)
+
+    monkeypatch.setattr(mod, "get_connectors", _no_catalog)
+    with pytest.raises(RuntimeError, match="no database"):
+        asyncio.run(scheduler._run_once())
+
+
+def test_a_shutdown_signal_does_not_call_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    finished: list[bool] = []
+    scheduler = DataScheduler(on_finished=lambda: finished.append(True))
+
+    async def _interrupted() -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(scheduler, "_ingest", _interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(scheduler._run_once())
+
+    assert finished == []
+
+
+def test_a_cancelled_pass_does_not_call_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    finished: list[bool] = []
+    scheduler = DataScheduler(on_finished=lambda: finished.append(True))
+
+    async def _cancelled() -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(scheduler, "_ingest", _cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(scheduler._run_once())
+
+    assert finished == []
+
+
 # --------------------------------------------------------------------------
 # Tagging rules, at the end of an ingest pass
 # --------------------------------------------------------------------------

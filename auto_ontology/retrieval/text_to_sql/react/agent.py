@@ -30,7 +30,6 @@ from auto_ontology.retrieval.text_to_sql.react.provenance import custom_analyses
 from auto_ontology.retrieval.text_to_sql.react.run_sql import connector_for
 from auto_ontology.retrieval.text_to_sql.state import (
     AgentState,
-    get_question_for_processing,
     resolve_sources,
     get_standalone_question,
 )
@@ -110,7 +109,10 @@ class ReactSQLAgent(BaseAgent):
         ctx = ToolContext(
             connectors=list(state.get("connectors") or []),
             database_name=path_state.get("target_db"),
-            numeric_type_alignment=bool(state.get("numeric_type_alignment")),
+            database_chosen=path_state.get(
+                "target_db_chosen", bool(path_state.get("target_db"))
+            ),
+            memory_owner=state.get("memory_owner"),
             calculation_answers=sources["calculation"],
             information_answers=sources["information"],
             conversation_answers=sources["conversation"],
@@ -121,18 +123,11 @@ class ReactSQLAgent(BaseAgent):
             incompatible_reviewed_sql=incompatible_reviewed_sql,
         )
         connector = connector_for(ctx)
-        # A connector that charges for queries says so through cost_status.
-        cost_status = getattr(connector, "cost_status", None)
-        if callable(cost_status):
-            ctx.cost_status = cost_status
-        can_run_queries = getattr(connector, "can_run_queries", None)
-        if callable(can_run_queries):
-            ctx.can_run_queries = can_run_queries
         dialect = getattr(connector, "dialect", None)
         result = run_episode(
             state.get("reasoning_llm") or state["llm"],
             ctx,
-            question=get_question_for_processing(state),
+            question=get_standalone_question(state),
             evidence=state.get("evidence"),
             dialect=dialect,
             mode=episode_mode(state.get("prediction_override")),
@@ -193,6 +188,11 @@ class ReactSQLAgent(BaseAgent):
             return {"decision": "unconstructable", "path_state": path_state}
 
         if submission.db_response is None:
+            # Nothing ran on a database the episode only defaulted to, and the
+            # answer may rest on another one's memory: naming it would file the
+            # answer there.
+            if not ctx.database_chosen:
+                path_state["target_db"] = None
             path_state["formatted_response"] = submission.response
             path_state["final_response"] = {
                 "response": submission.response,
@@ -251,8 +251,4 @@ class ReactSQLAgent(BaseAgent):
         path_state["sql_response_from_db"] = submission.db_response.result
         path_state["custom_analyses_used"] = analyses_used
         path_state.setdefault("candidates", [])
-        if ctx.numeric_type_alignment:
-            path_state["result_numeric_kinds"] = submission.db_response.numeric_kinds
-            path_state["result_numeric_kinds_sql"] = submission.sql
-            path_state["result_values_digest"] = submission.db_response.values_digest
         return {"decision": "valid_sql", "path_state": path_state}

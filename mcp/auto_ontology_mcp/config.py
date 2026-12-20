@@ -18,6 +18,11 @@ inherits.
 
 That leaves ``AUTO_ONTOLOGY_API_URL`` as the only setting most deployments touch. Pointing
 at a laptop's stack or at a production instance differs only in that value.
+
+``AUTO_ONTOLOGY_API_INTERNAL_URL`` is for a deployment where the public address
+does not route from where this server runs, for example a container behind a
+proxy on the same host. This server then calls the API at the internal address,
+and still sends callers to the public one to sign in.
 """
 
 from __future__ import annotations
@@ -67,6 +72,14 @@ class Settings:
     # the server names for itself is the one they dialled — so a bind address
     # that is not how anyone addresses it needs this set explicitly.
     public_url: str = ""
+    # Where this server itself calls the API, when the public address does not
+    # route from here. Empty means the public address.
+    internal_api_url: str = ""
+
+    @property
+    def upstream_url(self) -> str:
+        """The API base URL for this server's own calls."""
+        return self.internal_api_url or self.api_url
 
 
 def _positive_float(name: str, default: float) -> float:
@@ -141,6 +154,9 @@ def load_settings() -> Settings:
             "AUTO_ONTOLOGY_MCP_CHAT_TIMEOUT_S", DEFAULT_CHAT_TIMEOUT_S
         ),
         public_url=_public_url(host, port),
+        internal_api_url=(os.environ.get("AUTO_ONTOLOGY_API_INTERNAL_URL") or "")
+        .strip()
+        .rstrip("/"),
     )
 
 

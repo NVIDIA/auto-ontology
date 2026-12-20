@@ -42,8 +42,6 @@ __all__ = [
     "DataGraphNode",
     "DatabaseSummary",
     "DeletedConversationUpload",
-    "EntityCoverageCandidate",
-    "EntityCoverageResult",
     "ExplorationEdge",
     "ExplorationRelatedNode",
     "ExplorationRelatedNodes",
@@ -580,7 +578,8 @@ class ConversationUpload(ApiModel):
     ``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already
     means turn search answers from it, and ``error`` says why a ``failed`` one
     stopped. ``uploaded_by`` is the uploader's user id from the gateway header,
-    null when the request carried none.
+    null when the request carried none. ``origin`` is ``upload`` for a file, or
+    ``app`` for a chat from the app remembered by the ingestion service.
     """
 
     id: str
@@ -594,6 +593,7 @@ class ConversationUpload(ApiModel):
     uploaded_by: str | None = None
     uploaded_at: datetime
     graph_built_at: datetime | None = None
+    origin: str = "upload"
 
 
 class DeletedConversationUpload(ApiModel):
@@ -614,11 +614,15 @@ class ConversationUploadConflict(ApiModel):
     ``code`` is for a caller deciding what to offer: only ``exists`` is one that
     uploading again with ``replace=true`` gets past. ``in_progress`` passes once
     the ingest, build or delete ends, and ``lost`` means the upload was replaced,
-    deleted or reset while it ingested.
+    deleted or reset while it ingested. ``owned`` means the requested
+    ``conversation_id`` is another user's transcript, which no one else may
+    replace; another id gets past it. ``ambiguous`` means no scope was named
+    and the uploader has this file in several; naming one, or deleting the
+    copies not wanted, gets past it.
     """
 
     detail: str
-    code: Literal["exists", "in_progress", "lost"]
+    code: Literal["exists", "in_progress", "lost", "owned", "ambiguous"]
 
 
 # ---------------------------------------------------------------------------
@@ -1309,28 +1313,3 @@ class SsoFederationState(ApiModel):
 
     database_name: str
     sso_federation: bool
-
-
-# ---------------------------------------------------------------------------
-# Entity coverage
-# ---------------------------------------------------------------------------
-
-
-class EntityCoverageCandidate(ApiModel):
-    """One retrieved semantic candidate, ranked by vector distance."""
-
-    label: str | None = None
-    attribute: str | None = None
-    term: str | None = None
-    id: str | None = None
-
-
-class EntityCoverageResult(ApiModel):
-    """A 0–1 coverage grade with the candidates it was graded from.
-
-    ``uncovered_entities`` is only present when the flow was asked for it.
-    """
-
-    coverage: float
-    candidates: list[EntityCoverageCandidate] = Field(default_factory=list)
-    uncovered_entities: list[str] | None = None

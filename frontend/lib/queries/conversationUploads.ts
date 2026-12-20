@@ -2,20 +2,15 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-/**
- * The File Management page's reads: the uploaded conversations, and the
- * databases a new one can be attached to.
- */
+/** The File Management page's reads: the uploaded conversations. */
 
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 
 import { conversationUploadsApi } from '@/api/conversationUploads';
-import { datasources } from '@/api/datasources';
 import { ConversationUploadStatus } from '@/enums/conversationUploads';
 import type { ConversationUpload } from '@/types/conversationUploads';
 
 const UPLOADS_KEY = ['conversation-uploads'] as const;
-const SCOPES_KEY = ['conversation-uploads', 'scopes'] as const;
 
 /** Often enough to see a graph finish; the ingest itself is awaited, not polled. */
 const POLL_MS = 5000;
@@ -43,12 +38,6 @@ const readUploads = async (): Promise<ConversationUpload[]> => {
 	return res.data ?? [];
 };
 
-const readScopes = async (): Promise<string[]> => {
-	const res = await datasources.getDBs();
-	if (res.error) throw new Error(res.message ?? 'Failed to load the databases.');
-	return (res.data ?? []).map((database) => database.name).sort();
-};
-
 export const conversationUploadQueries = {
 	/** Re-read while any upload is still on its way to a graph, and not otherwise. */
 	list: () =>
@@ -58,15 +47,8 @@ export const conversationUploadQueries = {
 			refetchInterval: (query) =>
 				(query.state.data ?? []).some((upload) => isProcessing(upload)) ? POLL_MS : false,
 		}),
-
-	/** Every database's name: the scopes a file can be attached to. */
-	scopes: () =>
-		queryOptions({
-			queryKey: SCOPES_KEY,
-			queryFn: readScopes,
-		}),
 };
 
-/** After an upload, a rebuild or a delete; a prefix match, so the scopes re-read too. */
+/** After an upload, a rebuild or a delete. */
 export const invalidateConversationUploads = (queryClient: QueryClient): Promise<void> =>
 	queryClient.invalidateQueries({ queryKey: UPLOADS_KEY });

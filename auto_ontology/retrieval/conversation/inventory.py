@@ -33,6 +33,7 @@ import logging
 
 from sqlalchemy import any_, literal, select
 
+from auto_ontology.conversations.store import Owner, in_memory, owned_by
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
 
@@ -41,26 +42,29 @@ logger = logging.getLogger(__name__)
 __all__ = ["conversation_inventory", "inventory_listing"]
 
 
-def conversation_inventory(database_name: str) -> tuple[str, ...]:
-    """The subjects *database_name*'s transcripts hold, alphabetically.
+def conversation_inventory(
+    database_name: str | None, *, owner: Owner
+) -> tuple[str, ...]:
+    """The subjects *owner*'s transcripts in *database_name* hold, alphabetically.
 
-    Empty when the database has no conversation graph, which is the common
+    *database_name* of ``None`` lists every memory's. Empty when the database has no conversation graph, which is the common
     case and not an error: most databases have no conversation memory at all.
     A failure to read is also empty rather than raised -- this answers one
     optional tool call, and an episode that can still search must not die
     because the listing behind it could not be built.
     """
     n, db = s.conversation_node, s.catalog_database
-    query = (
+    query = in_memory(
         select(n.c.name)
         .distinct()
         .select_from(n.join(db, db.c.id == n.c.database_id))
         .where(
-            db.c.name == database_name,
             literal("object") == any_(n.c.kinds),
             n.c.type != "Timestamp",
+            owned_by(owner, n),
         )
-        .order_by(n.c.name)
+        .order_by(n.c.name),
+        database_name,
     )
     try:
         rows = store().query_read(query)
@@ -70,7 +74,7 @@ def conversation_inventory(database_name: str) -> tuple[str, ...]:
     return tuple(str(row["name"]) for row in rows)
 
 
-def inventory_listing(database_name: str, limit: int) -> str:
+def inventory_listing(database_name: str | None, limit: int, *, owner: Owner) -> str:
     """:func:`conversation_inventory` as one tool observation of at most *limit*.
 
     An observation rather than a section of the system prompt, which is where
@@ -84,7 +88,7 @@ def inventory_listing(database_name: str, limit: int) -> str:
     Over *limit* the list is cut at a name and says so, so the model knows to
     search for a subject it does not see.
     """
-    names = conversation_inventory(database_name)
+    names = conversation_inventory(database_name, owner=owner)
     if not names:
         return (
             "No subjects are recorded for this database's past conversations. "

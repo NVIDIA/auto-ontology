@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlparse
 
 import mysql.connector
 import pandas as pd
+from mysql.connector import FieldType
 
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
@@ -23,6 +24,31 @@ logger = logging.getLogger(__name__)
 # ER_QUERY_TIMEOUT (``max_execution_time``) and MariaDB's ER_STATEMENT_TIMEOUT
 # (``max_statement_time``).
 _TIMEOUT_ERRNOS = frozenset({3024, 1969})
+
+_INTEGER_TYPES = frozenset(
+    {
+        FieldType.BIT,
+        FieldType.TINY,
+        FieldType.SHORT,
+        FieldType.INT24,
+        FieldType.LONG,
+        FieldType.LONGLONG,
+        FieldType.YEAR,
+    }
+)
+
+
+def _frame(rows: list[tuple[Any, ...]], description: Any) -> pd.DataFrame:
+    """*rows* as a DataFrame, with integer columns kept exact."""
+    frame = pd.DataFrame(rows, columns=[column[0] for column in description])
+    dtypes = frame.dtypes
+    # pandas turns an integer column that holds a NULL into float64, which
+    # rounds ids above 2**53 and shows the NULL as NaN.
+    for position, column in enumerate(description):
+        if column[1] in _INTEGER_TYPES and dtypes.iloc[position] == "float64":
+            values = [row[position] for row in rows]
+            frame.isetitem(position, pd.Series(values, dtype=object))
+    return frame
 
 
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
@@ -139,9 +165,7 @@ class MySQLDatabase(SQLDatabase):
                 cursor.execute(sql, parameters)
                 if cursor.description is None:
                     return pd.DataFrame()
-                rows = cursor.fetchall()
-                columns = [description[0] for description in cursor.description]
-                return pd.DataFrame(rows, columns=columns)
+                return _frame(cursor.fetchall(), cursor.description)
             except mysql.connector.Error as exc:
                 if timeout_s is not None and exc.errno in _TIMEOUT_ERRNOS:
                     raise StatementTimeout.since(timeout_s, started) from exc

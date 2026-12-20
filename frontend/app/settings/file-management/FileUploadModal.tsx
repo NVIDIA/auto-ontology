@@ -7,14 +7,11 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Button } from '@/common/Button';
 import { Icon, IconName } from '@/common/icons';
-import { TextInput } from '@/common/Input';
-import { Dropdown } from '@/common/Input/Dropdown';
 import { Modal } from '@/common/modal';
 import { Spinner } from '@/common/Spinner';
 import { Text } from '@/common/Text';
 import { ButtonTheme, Size } from '@/enums/button';
 import { TextVariant } from '@/enums/text';
-import { fileStem, scopeName } from './files';
 
 const MAX_FILES = 10;
 const NOTICE_MS = 4000;
@@ -27,22 +24,16 @@ const uploadFailedMessage = (failed: number, total: number): string =>
 		: `The ${total === 1 ? 'file' : 'files'} could not be uploaded due to a problem. Please try again.`;
 const SUPPORTED_EXTENSIONS = ['json'];
 const ACCEPT = SUPPORTED_EXTENSIONS.map((extension) => `.${extension}`).join(',');
-/** Not a database name: `scopeName` never leaves a leading underscore. */
-const NEW_SCOPE = '_new';
 
 type FileStatus = 'pending' | 'uploading' | 'success' | 'error';
 
 type QueuedFile = {
 	id: number;
 	file: File;
-	/** The database the file joins, or `NEW_SCOPE`; editable until it is sent. */
-	scope: string;
-	/** A new scope's name; empty takes the file's name. */
-	newScope: string;
 	status: FileStatus;
 	/** Why the last attempt failed, as the server put it. */
 	message?: string;
-	/** The scope already has the conversation: only Replace sends it again. */
+	/** The conversation is already uploaded: only Replace sends it again. */
 	conflict?: boolean;
 };
 
@@ -56,20 +47,11 @@ const hasSupportedExtension = (file: File): boolean => {
 	return SUPPORTED_EXTENSIONS.includes(file.name.slice(dot + 1).toLowerCase());
 };
 
-/**
- * The scope sent with the file: the chosen database, or the new name, or the file's.
- * The file's name goes as it is: the backend matches it to a database before normalizing it.
- */
-const targetScope = (item: QueuedFile): string =>
-	item.scope !== NEW_SCOPE ? item.scope : item.newScope.trim() || fileStem(item.file.name);
-
 export type FileUploadModalProps = {
 	open: boolean;
 	onClose: () => void;
-	/** Sends one file into a scope, replacing the conversation there when asked to. */
-	onUpload: (file: File, scope: string, replace: boolean) => Promise<UploadOutcome>;
-	/** Scopes that exist already, offered as the file's scope; any other name makes a new one. */
-	scopes?: string[];
+	/** Sends one file, replacing the conversation already uploaded when asked to. */
+	onUpload: (file: File, replace: boolean) => Promise<UploadOutcome>;
 	/** Called when a round of uploads ends with every file through, with how many were sent. */
 	onResult?: (result: { total: number; failed: number }) => void;
 };
@@ -85,13 +67,7 @@ const StatusMark = ({ status }: { status: FileStatus }) => {
 	return null;
 };
 
-export const FileUploadModal = ({
-	open,
-	onClose,
-	onUpload,
-	scopes = [],
-	onResult,
-}: FileUploadModalProps) => {
+export const FileUploadModal = ({ open, onClose, onUpload, onResult }: FileUploadModalProps) => {
 	const [files, setFiles] = useState<QueuedFile[]>([]);
 	/** Footer message for the last action that went wrong; it dismisses itself. */
 	const [notice, setNotice] = useState<string | null>(null);
@@ -148,8 +124,6 @@ export const FileUploadModal = ({
 			...accepted.map((file) => ({
 				id: nextId.current++,
 				file,
-				scope: NEW_SCOPE,
-				newScope: '',
 				status: 'pending' as const,
 			})),
 		]);
@@ -173,44 +147,12 @@ export const FileUploadModal = ({
 	const updateFile = (id: number, change: Partial<QueuedFile>) =>
 		setFiles((held) => held.map((item) => (item.id === id ? { ...item, ...change } : item)));
 
-	const scopeOptions = [
-		{ value: NEW_SCOPE, label: 'New scope' },
-		...scopes.map((scope) => ({ value: scope, label: scope })),
-	];
-
-	const locked = (item: QueuedFile): boolean =>
-		item.status === 'uploading' || item.status === 'success';
-
-	const changeScope = (
-		item: QueuedFile,
-		change: Pick<Partial<QueuedFile>, 'scope' | 'newScope'>,
-	) =>
-		updateFile(item.id, {
-			...change,
-			// A conflict was with the old scope; a new one may have room.
-			...(item.conflict ? { status: 'pending', conflict: false } : {}),
-		});
-
-	/**
-	 * The database a new scope's name lands on, matched as the backend does: ignoring
-	 * case, the name as given first and its normalized form only when that matches none.
-	 */
-	const existingFor = (item: QueuedFile): string | undefined => {
-		if (item.scope !== NEW_SCOPE) return undefined;
-		const requested = targetScope(item).toLowerCase();
-		const named = scopeName(requested);
-		return (
-			scopes.find((scope) => scope.toLowerCase() === requested) ??
-			scopes.find((scope) => scope.toLowerCase() === named)
-		);
-	};
-
 	/** Sends one file and records how it went; true when it went through. */
 	const send = async (item: QueuedFile, replace: boolean): Promise<boolean> => {
 		updateFile(item.id, { status: 'uploading', message: undefined, conflict: false });
 		let outcome: UploadOutcome;
 		try {
-			outcome = await onUpload(item.file, targetScope(item), replace);
+			outcome = await onUpload(item.file, replace);
 		} catch {
 			outcome = { ok: false, message: 'The upload could not be sent.', conflict: false };
 		}
@@ -326,15 +268,8 @@ export const FileUploadModal = ({
 					</div>
 				) : (
 					<div className="flex h-[284px] flex-col bg-surface-system">
-						<div className="px-5 pt-4">
-							<Text
-								as="p"
-								variant={TextVariant.Note}
-								text="Choose the data each file belongs with: an existing database, or a new scope named after the file unless you give it a name."
-							/>
-						</div>
 						<ul
-							className="flex min-h-0 flex-1 flex-col gap-[9px] overflow-y-auto p-5 pt-3"
+							className="flex min-h-0 flex-1 flex-col gap-[9px] overflow-y-auto p-5"
 							aria-label="Files to upload"
 						>
 							{files.map((item) => (
@@ -353,31 +288,6 @@ export const FileUploadModal = ({
 											fill
 											text={item.file.name}
 										/>
-										<div className="w-44 shrink-0">
-											<Dropdown
-												value={item.scope}
-												options={scopeOptions}
-												disabled={locked(item)}
-												onChange={(scope) => changeScope(item, { scope })}
-												aria-label={`Data for ${item.file.name}`}
-											/>
-										</div>
-										{item.scope === NEW_SCOPE && (
-											<TextInput
-												size="small"
-												className="w-44 shrink-0"
-												value={item.newScope}
-												placeholder={`Scope name (${scopeName(fileStem(item.file.name))})`}
-												disabled={locked(item)}
-												onChange={(event) =>
-													changeScope(item, {
-														newScope: event.target.value,
-													})
-												}
-												aria-label={`New scope name for ${item.file.name}`}
-												title="Leave empty to name the scope after the file"
-											/>
-										)}
 										<div className="flex items-center gap-0.5">
 											{item.conflict && (
 												<Button
@@ -411,11 +321,6 @@ export const FileUploadModal = ({
 									{item.status === 'error' && item.message != null && (
 										<p className="pl-7 text-xs text-error-text">
 											{item.message}
-										</p>
-									)}
-									{item.status !== 'error' && existingFor(item) != null && (
-										<p className="pl-7 text-xs text-secondary">
-											{`"${existingFor(item)}" already exists, so the file is added to it.`}
 										</p>
 									)}
 								</li>
