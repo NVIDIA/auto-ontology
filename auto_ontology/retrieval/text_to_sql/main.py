@@ -119,6 +119,10 @@ def _build_state(payload: AgentRequest) -> AgentState:
                 target_db, connectors
             )
     elif len(connectors) == 1:
+        # Also when a sibling connection was rejected at load: the
+        # catalog already hides a database with no live connector
+        # (react/catalog.py _in_database), so an untargeted question
+        # can only be answered from the survivor either way.
         connector_db = getattr(connectors[0], "database_name", None)
         if connector_db:
             initial_path_state["target_db"] = connector_db

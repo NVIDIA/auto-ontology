@@ -82,10 +82,7 @@ def _worker_loop(
         )
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
 
-        from auto_ontology.connectors import (
-            get_connectors,
-            rejected_connection_count,
-        )
+        from auto_ontology.connectors import get_connectors
         from auto_ontology.infra import feature_flags
         from auto_ontology.utils.llm_invoke import (
             get_llm_client,
@@ -149,24 +146,21 @@ def _worker_loop(
             user_id,
         ) = payload
         try:
-            # Connections are resolved once at worker init. If that
-            # lookup came back empty — the store not yet reachable when this
-            # subprocess booted, or the first connection created afterwards —
-            # the snapshot would stay empty for the life of the process and
-            # every question would fail with "missing required 'connectors'"
-            # until the pod restarted. The same applies to a partial
-            # snapshot: a connection rejected at boot (say its CA file was
-            # briefly unreadable) stays missing from this list even after
-            # get_connectors() retries it and it heals. Re-resolve lazily
-            # in both cases so the worker heals itself; get_connectors()
-            # serves the cache and throttles rejected retries, so this
-            # costs nothing on the normal path.
+            # Re-resolve on every request. The boot snapshot can be
+            # empty (store not yet reachable, first connection created
+            # afterwards) or partial (a connection rejected at boot
+            # whose CA file later comes back); either would otherwise
+            # stay frozen for the life of the process. Guarding this
+            # on the rejection count missed a heal done by another
+            # path after the guard ran. get_connectors() serves the
+            # cache and retries rejected connections in the
+            # background, so this costs a lock and a list copy on the
+            # normal path.
             #
             # This has to run BEFORE ``ask_connectors`` is bound: binding first
-            # would capture the stale empty list, and rebinding ``connectors``
+            # would capture the stale list, and rebinding ``connectors``
             # here would not update it, leaving the healing ineffective.
-            if not connectors or rejected_connection_count():
-                connectors = get_connectors()
+            connectors = get_connectors()
 
             # Per-user Databricks auth trades the prewarmed connectors for ones
             # bound to the caller's exchanged token. Databricks connectors open
@@ -424,13 +418,28 @@ class WarmPool:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._standby: PrewarmedWorker | None = None
+        # Bumped by refresh() and shutdown(). Every worker is stamped
+        # with the generation it was spawned for; a worker from an
+        # older generation carries connection settings from before an
+        # edit and is never installed or reused. Invariant: _standby
+        # is None or stamped with the current generation.
+        self._generation = 0
+        self._closed = False
         self._spawn_async()
 
     def _spawn_async(self) -> None:
-        threading.Thread(target=self._spawn_sync, daemon=True).start()
+        with self._lock:
+            generation = self._generation
+        threading.Thread(
+            target=self._spawn_sync, args=(generation,), daemon=True
+        ).start()
 
-    def _spawn_sync(self) -> None:
+    def _spawn_sync(self, generation: int | None = None) -> None:
+        if generation is None:
+            with self._lock:
+                generation = self._generation
         worker = PrewarmedWorker()
+        worker.generation = generation  # type: ignore[attr-defined]
         # Block here (off the request path) until imports complete, so
         # ``acquire()`` is more likely to hand back a fully warm worker.
         # We don't enforce a timeout — initial imports can be slow on
@@ -444,10 +453,15 @@ class WarmPool:
             worker.kill()
             return
         with self._lock:
-            if self._standby is None:
+            if (
+                not self._closed
+                and generation == self._generation
+                and self._standby is None
+            ):
                 self._standby = worker
                 return
-        # A concurrent return_alive filled the slot first; drop the spare.
+        # A concurrent return_alive filled the slot first, or a
+        # settings edit overtook this spawn; drop the spare.
         worker.kill()
 
     def acquire(self) -> PrewarmedWorker:
@@ -457,7 +471,10 @@ class WarmPool:
         if w is not None and w.is_alive():
             return w
         # Standby missing/dead — pay cold start synchronously this once.
+        with self._lock:
+            generation = self._generation
         w = PrewarmedWorker()
+        w.generation = generation  # type: ignore[attr-defined]
         if not w.drain_until_ready():
             # Hand the failed worker back anyway: its ``events()`` raises the
             # startup error, which the router streams as an error event, and
@@ -468,10 +485,21 @@ class WarmPool:
 
     def return_alive(self, worker: PrewarmedWorker) -> None:
         if not worker.is_alive():
-            self._spawn_async()
+            with self._lock:
+                closed = self._closed
+            if not closed:
+                self._spawn_async()
             return
         with self._lock:
-            if self._standby is None:
+            if self._closed:
+                pass
+            elif getattr(worker, "generation", None) != self._generation:
+                # Checked out before a settings edit: it finished its
+                # question on the old settings, which is fine, but it
+                # must not reclaim the standby slot and discard the
+                # fresh replacement. The refresh already spawned one.
+                pass
+            elif self._standby is None:
                 self._standby = worker
                 return
         worker.kill()
@@ -479,14 +507,34 @@ class WarmPool:
     def replace(self, worker: PrewarmedWorker) -> None:
         worker.kill()
         with self._lock:
+            if self._closed:
+                return
             if self._standby is not None and self._standby.is_alive():
                 return
+        self._spawn_async()
+
+    def refresh(self) -> None:
+        """Retire every worker spawned before now, checked out or not.
+
+        Bumping the generation means a checked-out worker finishing
+        after a settings edit is killed on return instead of
+        reclaiming the standby slot, and a replacement still warming
+        from before the edit is discarded when it finishes.
+        """
+        with self._lock:
+            self._generation += 1
+            standby = self._standby
+            self._standby = None
+        if standby is not None:
+            standby.kill()
         self._spawn_async()
 
     def shutdown(self) -> None:
         """Tear down on server shutdown so we don't leak orphaned subprocs."""
 
         with self._lock:
+            self._closed = True
+            self._generation += 1
             standby = self._standby
             self._standby = None
         if standby is not None:
@@ -518,10 +566,4 @@ def shutdown_pool() -> None:
 
 def refresh_chat_workers() -> None:
     """Replace the warm standby worker so the next request loads fresh connectors."""
-    pool = get_pool()
-    with pool._lock:
-        standby = pool._standby
-        pool._standby = None
-    if standby is not None:
-        standby.kill()
-    pool._spawn_async()
+    get_pool().refresh()

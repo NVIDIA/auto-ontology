@@ -209,18 +209,6 @@ def invalidate_connectors_cache() -> None:
         _rejected_retry_after = 0.0
 
 
-def rejected_connection_count() -> int:
-    """How many configured connections were rejected at load time.
-
-    These are configured but not loaded, so a caller reporting on a pass
-    over the loaded connectors (the ingest scheduler) can count them as
-    failed instead of reporting success over a partial set, and an
-    all-rejected load is not mistaken for no connections configured.
-    """
-    with _connectors_lock:
-        return len(_rejected_specs)
-
-
 def create_connector(
     connection_string: str,
     schemas: list[str] | None = None,
@@ -393,23 +381,32 @@ def _close_quietly(connector: SQLDatabase) -> None:
         logger.exception("Failed to close connector after a load failure")
 
 
-def _retry_rejected(
-    snapshot: list[_Spec], generation: int, token: int
-) -> tuple[list[SQLDatabase], int]:
-    """Retry rejected connections, building outside the lock.
+def _start_retry(job: Any) -> None:
+    """Run a rejected-connection retry off the caller's path.
 
-    The caller has marked the retry in progress and set the next retry
-    time. Successes join the cache, so the good connectors are not
-    rebuilt; a healed connector is appended after the ones that loaded
-    first, not in configuration order.
+    The first caller after the retry interval used to build the retry
+    itself, so a chat request naming a healthy database waited on a
+    healed-but-slow connection's pool creation and ping. The caller is
+    served from cache instead and the heal is visible to the next
+    call. A module-level seam so tests can capture the job.
+    """
+    threading.Thread(target=job, daemon=True, name="connector-rejected-retry").start()
 
-    This is best-effort: the caller can already be served from cache,
-    and a populated cache never raised before this retry existed, so a
-    failure here (still misconfigured, or a transient error such as an
-    unreachable host once the CA file is back) is logged, the
-    connection stays rejected for the next interval, and the cached
-    connectors are returned. Only the first, uncached load propagates
-    transient errors.
+
+def _retry_rejected(snapshot: list[_Spec], generation: int, token: int) -> None:
+    """Retry rejected connections in the background, building outside the lock.
+
+    The scheduling caller has marked the retry in progress, set the
+    next retry time, and already been served from cache. Successes
+    join the cache, so the good connectors are not rebuilt; a healed
+    connector is appended after the ones that loaded first, not in
+    configuration order, and is visible to the next caller.
+
+    This is best-effort: a failure here (still misconfigured, or a
+    transient error such as an unreachable host once the CA file is
+    back) is logged and the connection stays rejected for the next
+    interval. Only the first, uncached load propagates transient
+    errors, and it stays on its caller's path.
     """
     global _rejected_specs, _rejected_retry_after, _retry_in_progress
     healed: list[tuple[SQLDatabase, str]] = []
@@ -432,8 +429,7 @@ def _retry_rejected(
                 # The exception type, not its message: messages can echo
                 # the connection string, credentials included. The
                 # redacted target plus the type is enough to find the
-                # connection and the class of problem; create_connector
-                # already logs the full failure once at first load.
+                # connection and the class of problem.
                 logger.warning(
                     "Skipping connection that failed to load: %s (%s)",
                     _describe_spec(spec),
@@ -442,13 +438,16 @@ def _retry_rejected(
                 still_rejected.append(spec)
             else:
                 healed.append((connector, database_name))
-    except BaseException:
+    except Exception:
+        # A background job has no caller to raise to; log it here or
+        # it surfaces only through threading.excepthook.
+        logger.exception("Rejected-connection retry failed")
         for connector, _ in healed:
             _close_quietly(connector)
         with _connectors_lock:
             if token == _retry_token:
                 _retry_in_progress = False
-        raise
+        return
 
     with _connectors_lock:
         if token == _retry_token:
@@ -456,16 +455,12 @@ def _retry_rejected(
         if generation != _cache_generation or _connectors is None:
             # Invalidated or reloaded while building: these results
             # belong to the old cache, so drop them rather than merge
-            # connectors for connections that may no longer exist.
+            # connectors for connections that may no longer exist. The
+            # next caller does the fresh load; a background job must
+            # not do a first load for nobody.
             for connector, _ in healed:
                 _close_quietly(connector)
-            if _connectors is None:
-                # Invalidated and not yet reloaded. Returning ([], 0)
-                # here would read as no connections configured, which
-                # is the misreading this module exists to prevent, so
-                # load afresh and answer from the new cache.
-                return _initial_load()
-            return list(_connectors), len(_rejected_specs)
+            return
         seen_database_names = {connector.database_name for connector in _connectors}
         for connector, database_name in healed:
             _append_loaded(_connectors, seen_database_names, connector, database_name)
@@ -475,7 +470,6 @@ def _retry_rejected(
         ]
         if not _rejected_specs:
             _rejected_retry_after = 0.0
-        return list(_connectors), len(_rejected_specs)
 
 
 def _initial_load() -> tuple[list[SQLDatabase], int]:
@@ -523,10 +517,9 @@ def _initial_load() -> tuple[list[SQLDatabase], int]:
     if not specs and not rejected:
         # CONNECTION_STRINGS carries no connection dict, so an env-configured
         # connection cannot express a table filter.
-        raw = os.environ.get("CONNECTION_STRINGS", "")
         specs = [
             (connection_string, None, TableFilter(), None)
-            for connection_string in parse_connection_strings(raw)
+            for connection_string in configured_connection_strings()
         ]
     if not specs and not rejected:
         logger.warning(
@@ -601,7 +594,18 @@ def get_connectors_and_rejected_count() -> tuple[list[SQLDatabase], int]:
         _rejected_retry_after = time.monotonic() + _REJECTED_RETRY_INTERVAL_S
         snapshot = list(_rejected_specs)
         generation = _cache_generation
-    return _retry_rejected(snapshot, generation, token)
+        pair = (list(_connectors), len(_rejected_specs))
+    try:
+        _start_retry(lambda: _retry_rejected(snapshot, generation, token))
+    except Exception:
+        # The cache can serve this caller either way; clear the flag
+        # so a later call can schedule the retry again instead of it
+        # being wedged in progress for the life of the process.
+        logger.exception("Could not start the rejected-connection retry")
+        with _connectors_lock:
+            if token == _retry_token:
+                _retry_in_progress = False
+    return pair
 
 
 def get_connectors() -> list[SQLDatabase]:
@@ -620,20 +624,21 @@ def get_connectors() -> list[SQLDatabase]:
     blocking every other connection, as ``resolve_database_names``
     already does for the semantic scheduler. It is not silently
     accepted either: the bad value still fails, the connection stays
-    out, and :func:`rejected_connection_count` reports it. A rejected
-    construction is retried on later calls, at most once per
-    ``_REJECTED_RETRY_INTERVAL_S``, because some rejections heal on
-    their own (the CA file comes back) and a cached partial list must
-    not become a permanent omission. A stored connection whose string
+    out, and :func:`get_connectors_and_rejected_count` reports it. A
+    rejected construction is retried in the background, at most once
+    per ``_REJECTED_RETRY_INTERVAL_S``, because some rejections heal
+    on their own (the CA file comes back) and a cached partial list
+    must not become a permanent omission; the caller that schedules
+    the retry is served from cache and the heal is visible to the
+    next call. A stored connection whose string
     cannot be built is not retried: building is deterministic on the
     stored dict, and editing the connection invalidates this cache
     (and respawns the chat workers). On the first load, a construction
     error that is not ``ValueError`` is treated as transient: it
     propagates and nothing is cached, so the next call retries the
-    whole load. On a rejected retry, errors are logged and the cache
-    is served, so a call that could already be answered never starts
-    failing, unless the cache was invalidated meanwhile, in which
-    case the call is a first load and behaves like one.
+    whole load. On a rejected retry, errors are logged in the
+    background job, so a call that could already be answered never
+    starts failing or waiting on a slow connection.
     """
     connectors, _ = get_connectors_and_rejected_count()
     return connectors

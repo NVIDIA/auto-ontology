@@ -106,14 +106,27 @@ class _FakeConnector:
         pass
 
 
-def _reset_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+def _reset_registry(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Reset the cache and capture background retry jobs instead of running them."""
     from auto_ontology.connectors import registry
 
+    jobs: list = []
     monkeypatch.setattr(registry, "_connectors", None)
     monkeypatch.setattr(registry, "_rejected_specs", [])
     monkeypatch.setattr(registry, "_rejected_retry_after", 0.0)
     monkeypatch.setattr(registry, "_retry_in_progress", False)
+    monkeypatch.setattr(registry, "_start_retry", jobs.append)
     monkeypatch.setattr("auto_ontology.dal.connections.list_connections", lambda: [])
+    return jobs
+
+
+def _drain(jobs: list) -> None:
+    while jobs:
+        jobs.pop(0)()
+
+
+def _rejected(registry: object) -> int:
+    return len(registry._rejected_specs)  # type: ignore[attr-defined]
 
 
 def test_get_connectors_skips_a_misconfigured_connection(
@@ -132,7 +145,7 @@ def test_get_connectors_skips_a_misconfigured_connection(
         connectors = registry.get_connectors()
 
     assert [connector.database_name for connector in connectors] == ["good"]
-    assert registry.rejected_connection_count() == 1
+    assert _rejected(registry) == 1
     assert "Skipping misconfigured connection" in caplog.text
     assert "topsecret" not in caplog.text
     assert "querysecret" not in caplog.text
@@ -151,7 +164,7 @@ def test_get_connectors_retries_a_rejected_connection_until_it_heals(
     """
     from auto_ontology.connectors import registry
 
-    _reset_registry(monkeypatch)
+    jobs = _reset_registry(monkeypatch)
     monkeypatch.setattr(registry, "_REJECTED_RETRY_INTERVAL_S", 0.0)
     monkeypatch.setenv(
         "CONNECTION_STRINGS",
@@ -171,11 +184,18 @@ def test_get_connectors_retries_a_rejected_connection_until_it_heals(
 
     first = registry.get_connectors()
     assert [connector.database_name for connector in first] == ["good"]
-    assert registry.rejected_connection_count() == 1
+    assert _rejected(registry) == 1
 
+    # The retry runs off the caller's path: this call is served from
+    # cache and only schedules the rebuild.
     second = registry.get_connectors()
-    assert [connector.database_name for connector in second] == ["good", "heals"]
-    assert registry.rejected_connection_count() == 0
+    assert [connector.database_name for connector in second] == ["good"]
+    assert len(jobs) == 1
+    _drain(jobs)
+
+    third = registry.get_connectors()
+    assert [connector.database_name for connector in third] == ["good", "heals"]
+    assert _rejected(registry) == 0
     # The good connector was built once and served from cache on the retry.
     assert sum("good" in attempt for attempt in attempts) == 1
 
@@ -193,10 +213,10 @@ def test_get_connectors_all_rejected_is_not_cached_as_no_connections(
     )
 
     assert registry.get_connectors() == []
-    assert registry.rejected_connection_count() == 2
+    assert _rejected(registry) == 2
 
     registry.invalidate_connectors_cache()
-    assert registry.rejected_connection_count() == 0
+    assert _rejected(registry) == 0
 
 
 def test_get_connectors_transient_failure_still_raises_uncached(
@@ -215,7 +235,7 @@ def test_get_connectors_transient_failure_still_raises_uncached(
         with pytest.raises(OSError, match="connection refused"):
             registry.get_connectors()
     assert registry._connectors is None
-    assert registry.rejected_connection_count() == 0
+    assert _rejected(registry) == 0
 
 
 def test_get_connectors_isolates_a_stored_connection_that_fails_to_build(
@@ -228,7 +248,7 @@ def test_get_connectors_isolates_a_stored_connection_that_fails_to_build(
     """
     from auto_ontology.connectors import registry
 
-    _reset_registry(monkeypatch)
+    jobs = _reset_registry(monkeypatch)
     monkeypatch.setattr(registry, "_REJECTED_RETRY_INTERVAL_S", 0.0)
     monkeypatch.setenv(
         "CONNECTION_STRINGS", "clickhouse://env.example.com:8443/from_env"
@@ -247,7 +267,7 @@ def test_get_connectors_isolates_a_stored_connection_that_fails_to_build(
 
     connectors = registry.get_connectors()
     assert [connector.database_name for connector in connectors] == ["good"]
-    assert registry.rejected_connection_count() == 1
+    assert _rejected(registry) == 1
 
     # Building from the same stored dict cannot heal, so the retry does
     # not rebuild it; editing the connection invalidates the cache.
@@ -263,8 +283,9 @@ def test_get_connectors_isolates_a_stored_connection_that_fails_to_build(
 
     monkeypatch.setattr(registry, "build_connection_string", counting_build)
     assert [c.database_name for c in registry.get_connectors()] == ["good"]
+    _drain(jobs)
     assert builds == []
-    assert registry.rejected_connection_count() == 1
+    assert _rejected(registry) == 1
 
 
 def test_get_connectors_retry_is_throttled(
@@ -292,7 +313,7 @@ def test_get_connectors_retry_is_throttled(
     registry.get_connectors()
 
     assert sum("bogus" in attempt for attempt in attempts) == 1
-    assert registry.rejected_connection_count() == 1
+    assert _rejected(registry) == 1
 
 
 def test_get_connectors_transient_error_during_retry_keeps_what_healed(
@@ -307,7 +328,7 @@ def test_get_connectors_transient_error_during_retry_keeps_what_healed(
     """
     from auto_ontology.connectors import registry
 
-    _reset_registry(monkeypatch)
+    jobs = _reset_registry(monkeypatch)
     monkeypatch.setattr(registry, "_REJECTED_RETRY_INTERVAL_S", 0.0)
     monkeypatch.setenv(
         "CONNECTION_STRINGS",
@@ -328,28 +349,34 @@ def test_get_connectors_transient_error_during_retry_keeps_what_healed(
     monkeypatch.setattr(registry, "create_connector", flaky_create)
 
     assert [c.database_name for c in registry.get_connectors()] == ["good"]
-    assert registry.rejected_connection_count() == 2
+    assert _rejected(registry) == 2
 
     served = registry.get_connectors()
-    assert [c.database_name for c in served] == ["good", "first"]
-    assert registry.rejected_connection_count() == 1
+    assert [c.database_name for c in served] == ["good"]
+    _drain(jobs)
+    assert _rejected(registry) == 1
+
+    partial = registry.get_connectors()
+    assert [c.database_name for c in partial] == ["good", "first"]
+    _drain(jobs)
 
     healed = registry.get_connectors()
     assert [c.database_name for c in healed] == ["good", "first", "second"]
-    assert registry.rejected_connection_count() == 0
+    assert _rejected(registry) == 0
 
 
-def test_get_connectors_invalidate_during_retry_reloads_instead_of_empty(
+def test_get_connectors_invalidate_during_retry_drops_the_stale_heal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A retry overtaken by an invalidation must not answer ([], 0).
+    """A retry overtaken by an invalidation drops its results.
 
-    That shape reads as no connections configured. The caller started
-    from a populated cache, so it gets a fresh load instead.
+    The background job must not merge connectors for connections that
+    may no longer exist, and must not do a first load for nobody; the
+    next caller loads afresh from the edited settings.
     """
     from auto_ontology.connectors import registry
 
-    _reset_registry(monkeypatch)
+    jobs = _reset_registry(monkeypatch)
     monkeypatch.setattr(registry, "_REJECTED_RETRY_INTERVAL_S", 0.0)
     monkeypatch.setenv(
         "CONNECTION_STRINGS",
@@ -371,5 +398,43 @@ def test_get_connectors_invalidate_during_retry_reloads_instead_of_empty(
 
     assert [c.database_name for c in registry.get_connectors()] == ["good"]
     connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["good"]
+    assert rejected == 1
+    _drain(jobs)
+    assert registry._connectors is None
+    connectors, rejected = registry.get_connectors_and_rejected_count()
     assert [c.database_name for c in connectors] == ["heals", "good"]
     assert rejected == 0
+
+
+def test_get_connectors_retry_start_failure_still_serves_the_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the background retry cannot start, the caller still gets the cache.
+
+    The in-progress flag must clear so a later call can schedule again,
+    instead of the retry being wedged for the life of the process.
+    """
+    from auto_ontology.connectors import registry
+
+    _reset_registry(monkeypatch)
+    monkeypatch.setattr(registry, "_REJECTED_RETRY_INTERVAL_S", 0.0)
+    monkeypatch.setenv(
+        "CONNECTION_STRINGS",
+        "bogus://db.example/bad,clickhouse://ch.example.com:8443/good",
+    )
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+
+    def cannot_start(job: object) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(registry, "_start_retry", cannot_start)
+    monkeypatch.setattr(registry, "_rejected_retry_after", 0.0)
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+    assert registry._retry_in_progress is False
+
+    jobs: list = []
+    monkeypatch.setattr(registry, "_start_retry", jobs.append)
+    monkeypatch.setattr(registry, "_rejected_retry_after", 0.0)
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+    assert len(jobs) == 1
