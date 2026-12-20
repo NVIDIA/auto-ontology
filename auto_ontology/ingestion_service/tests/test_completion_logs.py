@@ -342,11 +342,11 @@ def test_every_ingest_pass_calls_back_when_it_ends(
     _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: None)
     asyncio.run(scheduler._run_once())
 
-    def _no_catalog() -> list[Any]:
+    def _no_catalog() -> tuple[list[Any], int]:
         raise RuntimeError("no database")
 
-    monkeypatch.setattr(mod, "get_connectors", _no_catalog)
-    with pytest.raises(RuntimeError):
+    monkeypatch.setattr(mod, "get_connectors_and_rejected_count", _no_catalog)
+    with pytest.raises(RuntimeError, match="no database"):
         asyncio.run(scheduler._run_once())
 
     assert finished == [True, True]
@@ -360,7 +360,7 @@ def test_a_failing_callback_does_not_replace_the_pass_outcome(
     def _callback() -> None:
         raise ValueError("callback broke")
 
-    def _no_catalog() -> list[Any]:
+    def _no_catalog() -> tuple[list[Any], int]:
         raise RuntimeError("no database")
 
     scheduler = DataScheduler(on_finished=_callback)
@@ -369,7 +369,7 @@ def test_a_failing_callback_does_not_replace_the_pass_outcome(
         asyncio.run(scheduler._run_once())
     assert "on_finished callback failed" in _messages(caplog)
 
-    monkeypatch.setattr(mod, "get_connectors", _no_catalog)
+    monkeypatch.setattr(mod, "get_connectors_and_rejected_count", _no_catalog)
     with pytest.raises(RuntimeError, match="no database"):
         asyncio.run(scheduler._run_once())
 
