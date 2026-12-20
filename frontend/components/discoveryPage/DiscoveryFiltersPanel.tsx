@@ -82,14 +82,14 @@ export const changedDiscoveryFilterCount = (filters: DiscoveryFilters): number =
  * The "Filtered by: Objects; Tags" text a recent search shows for the filters
  * it ran with, or null when none was changed.
  *
- * Names the panel's sections, as the design's tag does, not their values: a
- * tag or owner is an id here, and the list has to stay readable without the
- * vocabularies they are looked up in.
+ * Names the panel's sections, as the design's tag does, not their values: an
+ * owner is an id here, and the list has to stay readable without the
+ * vocabularies it is looked up in. Tags are left out because the list shows
+ * them as their own `#name` chips.
  */
 export const summarizeDiscoveryFilters = (filters: DiscoveryFilters): string | null => {
 	const sections: [string, boolean][] = [
 		['Objects', filters.objects !== null],
-		['Tags', filters.tags !== null],
 		['Data', filters.data !== null],
 		['Owners', filters.owners !== null],
 		['Modified', filters.modified !== null],

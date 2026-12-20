@@ -71,11 +71,12 @@ const sameSearch = (a: RecentSearch, b: RecentSearch) =>
 
 /**
  * Remember a search, newest first. Running the same search again moves it to
- * the top instead of listing it twice. A term too short to search is not kept.
+ * the top instead of listing it twice. A term too short to search is not kept unless filters carry it.
  */
 export const addRecentSearch = (search: RecentSearch): void => {
 	const term = search.term.trim();
-	if (term.length < GLOBAL_SEARCH_MIN_QUERY_LENGTH) return;
+	// A search by filters alone has no term, which Discovery runs all the same.
+	if (term.length < GLOBAL_SEARCH_MIN_QUERY_LENGTH && search.filters === null) return;
 	const entry = { ...search, term };
 	const next = [entry, ...snapshot().filter((existing) => !sameSearch(existing, entry))].slice(
 		0,

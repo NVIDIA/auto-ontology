@@ -4,7 +4,10 @@
 
 'use client';
 
+import { useQuery } from '@tanstack/react-query';
 import { Icon, IconName } from '@/common/icons';
+import { UNTAGGED_TAG_FILTER } from '@/constants/search';
+import { tagQueries } from '@/lib/queries/tags';
 import type { RecentSearch } from '@/types/search';
 
 export type RecentSearchesProps = {
@@ -19,8 +22,20 @@ export type RecentSearchesProps = {
  * caption over one 28px row per search — the history clock, the term, and the
  * filters it ran with as a grey tag.
  */
+const CHIP = 'shrink-0 rounded-lg bg-surface-header px-2 py-0.5 text-sm text-body';
+
 export const RecentSearches = ({ searches, onSelect, className = '' }: RecentSearchesProps) => {
+	// Tags are kept as ids, so their names are read from the vocabulary the rest of the app holds.
+	const { data: vocabulary = [] } = useQuery(tagQueries.vocabulary());
 	if (searches.length === 0) return null;
+
+	// The "#ends-2023" chips: one per tag the search was narrowed to, in the order they were ticked.
+	const tagLabels = (search: RecentSearch): string[] =>
+		(search.filters?.tags ?? []).flatMap((id) => {
+			if (id === UNTAGGED_TAG_FILTER) return ['Untagged'];
+			const tag = vocabulary.find((candidate) => candidate.id === id);
+			return tag === undefined ? [] : [`#${tag.name}`];
+		});
 
 	return (
 		<section
@@ -41,11 +56,14 @@ export const RecentSearches = ({ searches, onSelect, className = '' }: RecentSea
 								className="h-6 w-6 shrink-0"
 								aria-hidden
 							/>
-							<span className="truncate">{search.term}</span>
-							{search.summary !== null && (
-								<span className="shrink-0 rounded-lg bg-surface-header px-2 py-0.5 text-sm text-body">
-									{search.summary}
+							{search.term !== '' && <span className="truncate">{search.term}</span>}
+							{tagLabels(search).map((label) => (
+								<span key={label} className={CHIP}>
+									{label}
 								</span>
+							))}
+							{search.summary !== null && (
+								<span className={CHIP}>{search.summary}</span>
 							)}
 						</button>
 					</li>

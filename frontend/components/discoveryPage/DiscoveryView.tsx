@@ -384,7 +384,7 @@ export const DiscoveryView = ({
 	// and never the half-typed terms or the empty answers along the way.
 	const answeredCount = items.length;
 	const rememberApplied = useCallback(() => {
-		if (applied === null || applied.term === '') return;
+		if (applied === null) return;
 		addRecentSearch({
 			term: applied.term,
 			filters: discoveryFiltersNarrow(applied.filters) ? applied.filters : null,
