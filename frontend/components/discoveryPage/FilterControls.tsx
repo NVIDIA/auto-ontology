@@ -161,7 +161,12 @@ export const MultiSelectFilter = ({
 							className="mb-1.5 w-full"
 						/>
 					)}
-					<div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable]">
+					{/* With no search row between, the header's hairline would sit right on the first row. */}
+					<div
+						className={`max-h-56 overflow-y-auto [scrollbar-gutter:stable] ${
+							searchPlaceholder === undefined ? 'pt-1.5' : ''
+						}`}
+					>
 						{ready &&
 							matches.map((option) =>
 								allLabel !== undefined ? (
