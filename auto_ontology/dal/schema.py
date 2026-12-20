@@ -493,10 +493,13 @@ class ConversationOrigin(StrEnum):
 
     ``upload`` is a file someone uploaded. ``app`` is a chat asked in the app,
     remembered once it went quiet and forgotten when the chat is deleted.
+    ``slack`` is a channel read live from a connected workspace, kept level with
+    the channel and forgotten when it is disconnected.
     """
 
     UPLOAD = "upload"
     APP = "app"
+    SLACK = "slack"
 
 
 #: One row per transcript uploaded through the app, beside the turns it wrote.
@@ -579,6 +582,131 @@ conversation_upload = Table(
         "database_id",
         "conversation_id",
         name="uq_conversation_upload_database_conversation",
+    ),
+)
+
+#: What a Slack channel sync reports for a channel, for the check constraint on
+#: :data:`slack_channel_sync`. ``needs_invite`` is not a failure: the bot is not
+#: in the channel yet, and nothing is wrong until somebody invites it.
+SLACK_SYNC_STATUSES = ("idle", "syncing", "ok", "failed", "needs_invite")
+
+#: One connected Slack workspace.
+#:
+#: The bot token is not here: it is in Vault under ``slack/<name>`` (see
+#: ``auto_ontology.connectors.vault``), as a database connection's password is,
+#: so a dump of this schema never holds a credential. ``team_id`` is unique
+#: because two connections to one workspace would sync the same channel twice.
+slack_connection = Table(
+    "slack_connection",
+    METADATA,
+    _id(),
+    Column("name", Text, nullable=False),
+    Column("team_id", Text, nullable=False),
+    Column("team_name", Text, nullable=False, server_default=text("''")),
+    Column("bot_user_id", Text, nullable=False, server_default=text("''")),
+    # ``https://<workspace>.slack.com/``, the host of a thread's permalink.
+    Column("workspace_url", Text, nullable=False, server_default=text("''")),
+    # A Better Auth user id, not a foreign key, as ``tag.created_by`` is not.
+    Column("created_by", Text, nullable=True),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    UniqueConstraint("name", name="uq_slack_connection_name"),
+    UniqueConstraint("team_id", name="uq_slack_connection_team"),
+)
+
+#: One channel of a connected workspace that is, or was, chosen for sync.
+#:
+#: ``database_id`` is the scope its memory is filed under, as a transcript's
+#: is: the same place a chat in that database searches. ``oldest_ts`` is the
+#: watermark, a Slack ``ts`` and only ever moved forward after a sync's threads
+#: are stored, so a sync that fails restarts from the same point. ``enabled``
+#: off keeps the row and what was synced but stops syncing.
+slack_channel_sync = Table(
+    "slack_channel_sync",
+    METADATA,
+    _id(),
+    Column(
+        "connection_id",
+        Text,
+        ForeignKey(slack_connection.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("channel_id", Text, nullable=False),
+    # Shown, never keyed on: a renamed channel is the same channel.
+    Column("channel_name", Text, nullable=False),
+    Column("is_private", Boolean, nullable=False, server_default=text("false")),
+    Column(
+        "database_id",
+        Text,
+        ForeignKey(catalog_database.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    # The user who chose the channel, and so the one its memory is recalled
+    # for: a transcript belongs to whoever its upload row names, and a read
+    # returns only its owner's (see ``conversations.store``). A Better Auth
+    # user id, not a foreign key, as ``tag.created_by`` is not.
+    Column("created_by", Text, nullable=True),
+    Column("oldest_ts", Text, nullable=True),
+    Column("status", Text, nullable=False, server_default=text("'idle'")),
+    Column("error", Text, nullable=True),
+    Column("threads", Integer, nullable=False, server_default=text("0")),
+    Column("last_run_at", DateTime(timezone=True), nullable=True),
+    Column("last_success_at", DateTime(timezone=True), nullable=True),
+    # Set when Slack first said it cannot find the channel, cleared when it
+    # reads again: how long it has been unreadable, for the notice before its
+    # memory is removed.
+    Column("unreadable_since", DateTime(timezone=True), nullable=True),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    CheckConstraint(
+        "status IN ({})".format(", ".join(f"'{v}'" for v in SLACK_SYNC_STATUSES)),
+        name="status_value",
+    ),
+    UniqueConstraint(
+        "connection_id", "channel_id", name="uq_slack_channel_sync_connection_channel"
+    ),
+)
+
+#: A thread as last read from Slack, already redacted.
+#:
+#: A transcript is written whole (an app chat is read again, whole, every time
+#: it grows), and a channel's history is far too large to fetch again each pass.
+#: This is what is fetched once and kept: a sync adds the threads that changed,
+#: and the transcript is built from these rows. ``messages`` is a list of
+#: ``{"ts", "author", "text", "is_reply"}`` with secrets and meeting links
+#: already replaced, so a database dump never holds what the channel's members
+#: pasted. ``latest_reply_ts`` is compared to the root's on the next read to
+#: decide whether the replies are fetched again.
+slack_thread = Table(
+    "slack_thread",
+    METADATA,
+    _id(),
+    Column(
+        "channel_sync_id",
+        Text,
+        ForeignKey(slack_channel_sync.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("thread_ts", Text, nullable=False),
+    Column("latest_reply_ts", Text, nullable=False),
+    Column("messages", JSONB, nullable=False),
+    Column(
+        "fetched_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    UniqueConstraint(
+        "channel_sync_id", "thread_ts", name="uq_slack_thread_channel_thread"
     ),
 )
 

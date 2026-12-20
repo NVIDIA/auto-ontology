@@ -278,6 +278,26 @@
     "store": "() -> 'StoreConn'",
     "write_transaction": "() -> 'Iterator[None]'"
   },
+  "slack": {
+    "SlackConnectionExistsError": "class(Exception)",
+    "add_channel": "(*, connection_id: 'str', channel_id: 'str', channel_name: 'str', is_private: 'bool', database_id: 'str', created_by: 'str | None', enabled: 'bool' = True) -> 'dict[str, Any]'",
+    "add_connection": "(*, name: 'str', team_id: 'str', team_name: 'str', bot_user_id: 'str', workspace_url: 'str', created_by: 'str | None') -> 'dict[str, Any]'",
+    "channel_threads": "(channel_sync_id: 'str') -> 'list[dict[str, Any]]'",
+    "delete_channel": "(channel_sync_id: 'str') -> 'bool'",
+    "delete_connection": "(connection_id: 'str') -> 'bool'",
+    "delete_threads": "(channel_sync_id: 'str', thread_ts: 'Sequence[str]') -> 'int'",
+    "ensure_database": "(name: 'str') -> 'str'",
+    "get_channel": "(channel_sync_id: 'str') -> 'dict[str, Any] | None'",
+    "get_connection": "(connection_id: 'str') -> 'dict[str, Any] | None'",
+    "get_connection_by_name": "(name: 'str') -> 'dict[str, Any] | None'",
+    "known_latest_replies": "(channel_sync_id: 'str') -> 'dict[str, str]'",
+    "latest_fetch": "(channel_sync_id: 'str') -> 'datetime | None'",
+    "list_channels": "(connection_id: 'str | None' = None) -> 'list[dict[str, Any]]'",
+    "list_connections": "() -> 'list[dict[str, Any]]'",
+    "record_sync": "(channel_sync_id: 'str', *, status: 'str', now: 'datetime', error: 'str | None' = None, oldest_ts: 'str | None' = None, unreadable_since: 'datetime | None' = <object object>) -> 'None'",
+    "set_channel_enabled": "(channel_sync_id: 'str', enabled: 'bool') -> 'dict[str, Any] | None'",
+    "store_threads": "(channel_sync_id: 'str', threads: 'Sequence[Mapping[str, Any]]', *, oldest_ts: 'str | None', now: 'datetime') -> 'int'"
+  },
   "sql_attribute_baselines": {
     "backfill_reviews": "(database_name: str, *, flag_invalid: bool, retry: list[str] | None = None) -> dict[str, list[str]]",
     "validate_for_review": "(attr_id: str, expression: str | None) -> tuple[str, typing.Any]"

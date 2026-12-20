@@ -1,0 +1,378 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Connected Slack workspaces, the channels chosen from them, and their threads.
+
+Three tables, in the order a channel reaches memory:
+
+* ``slack_connection`` -- one row per workspace. The bot token is in Vault,
+  never here.
+* ``slack_channel_sync`` -- a channel chosen for sync, the scope its memory is
+  filed under, and the watermark and status of its last sync.
+* ``slack_thread`` -- what a sync fetched, redacted, kept so the transcript can
+  be written whole without reading the channel's history again.
+
+Writes that must agree with each other (a channel's threads and its watermark)
+are one transaction, so a sync that dies part way leaves both as they were.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
+
+from auto_ontology.dal import schema as s
+from auto_ontology.dal.session import store, write_transaction
+
+__all__ = [
+    "SlackConnectionExistsError",
+    "add_connection",
+    "add_channel",
+    "channel_threads",
+    "delete_channel",
+    "delete_connection",
+    "delete_threads",
+    "ensure_database",
+    "get_channel",
+    "get_connection",
+    "get_connection_by_name",
+    "known_latest_replies",
+    "latest_fetch",
+    "list_channels",
+    "list_connections",
+    "record_sync",
+    "set_channel_enabled",
+    "store_threads",
+]
+
+
+class SlackConnectionExistsError(Exception):
+    """A connection with this name, or to this workspace, already exists."""
+
+
+#: Distinguishes "leave it as it is" from ``None``, which clears a column.
+_UNSET: Any = object()
+
+_CONNECTION = s.slack_connection
+_CHANNEL = s.slack_channel_sync
+_THREAD = s.slack_thread
+
+
+# -- connections -----------------------------------------------------------
+
+
+def add_connection(
+    *,
+    name: str,
+    team_id: str,
+    team_name: str,
+    bot_user_id: str,
+    workspace_url: str,
+    created_by: str | None,
+) -> dict[str, Any]:
+    """Record a workspace. Raises :class:`SlackConnectionExistsError` on a repeat."""
+    try:
+        rows = store().query_write(
+            insert(_CONNECTION)
+            .values(
+                name=name,
+                team_id=team_id,
+                team_name=team_name,
+                bot_user_id=bot_user_id,
+                workspace_url=workspace_url,
+                created_by=created_by,
+            )
+            .returning(_CONNECTION)
+        )
+    except IntegrityError as exc:
+        raise SlackConnectionExistsError(
+            f"A Slack connection named {name!r}, or to workspace {team_id}, exists"
+        ) from exc
+    return dict(rows[0])
+
+
+def list_connections() -> list[dict[str, Any]]:
+    """Every connection, oldest first."""
+    return [
+        dict(row)
+        for row in store().query_read(
+            select(_CONNECTION).order_by(_CONNECTION.c.created_at, _CONNECTION.c.name)
+        )
+    ]
+
+
+def get_connection(connection_id: str) -> dict[str, Any] | None:
+    rows = store().query_read(
+        select(_CONNECTION).where(_CONNECTION.c.id == connection_id)
+    )
+    return dict(rows[0]) if rows else None
+
+
+def get_connection_by_name(name: str) -> dict[str, Any] | None:
+    rows = store().query_read(select(_CONNECTION).where(_CONNECTION.c.name == name))
+    return dict(rows[0]) if rows else None
+
+
+def delete_connection(connection_id: str) -> bool:
+    """Delete a connection; its channels and cached threads go with it.
+
+    The memory a channel wrote (turns, graph, upload row) is not here: removing
+    it is the service's, which knows the scope and holds the lease.
+    """
+    rows = store().query_write(
+        delete(_CONNECTION)
+        .where(_CONNECTION.c.id == connection_id)
+        .returning(_CONNECTION.c.id)
+    )
+    return bool(rows)
+
+
+# -- channels --------------------------------------------------------------
+
+
+def add_channel(
+    *,
+    connection_id: str,
+    channel_id: str,
+    channel_name: str,
+    is_private: bool,
+    database_id: str,
+    created_by: str | None,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """Choose a channel for sync, or update the name and scope of one chosen.
+
+    A repeat keeps the watermark and the cached threads: choosing a channel
+    again is not a reason to read its history again.
+    """
+    statement = insert(_CHANNEL).values(
+        connection_id=connection_id,
+        channel_id=channel_id,
+        channel_name=channel_name,
+        is_private=is_private,
+        database_id=database_id,
+        created_by=created_by,
+        enabled=enabled,
+    )
+    rows = store().query_write(
+        statement.on_conflict_do_update(
+            constraint="uq_slack_channel_sync_connection_channel",
+            set_={
+                "channel_name": statement.excluded.channel_name,
+                "is_private": statement.excluded.is_private,
+                "enabled": statement.excluded.enabled,
+            },
+        ).returning(_CHANNEL)
+    )
+    return dict(rows[0])
+
+
+def _channels() -> Any:
+    """Channels with the name of their scope, which is how callers refer to it."""
+    return select(
+        _CHANNEL,
+        s.catalog_database.c.name.label("database_name"),
+        _CONNECTION.c.name.label("connection_name"),
+    ).select_from(
+        _CHANNEL.join(_CONNECTION, _CONNECTION.c.id == _CHANNEL.c.connection_id).join(
+            s.catalog_database, s.catalog_database.c.id == _CHANNEL.c.database_id
+        )
+    )
+
+
+def list_channels(connection_id: str | None = None) -> list[dict[str, Any]]:
+    """Channels chosen for sync, by connection then name."""
+    statement = _channels().order_by(_CONNECTION.c.name, _CHANNEL.c.channel_name)
+    if connection_id is not None:
+        statement = statement.where(_CHANNEL.c.connection_id == connection_id)
+    return [dict(row) for row in store().query_read(statement)]
+
+
+def get_channel(channel_sync_id: str) -> dict[str, Any] | None:
+    rows = store().query_read(_channels().where(_CHANNEL.c.id == channel_sync_id))
+    return dict(rows[0]) if rows else None
+
+
+def set_channel_enabled(channel_sync_id: str, enabled: bool) -> dict[str, Any] | None:
+    """Turn a channel's sync on or off, keeping what it has synced."""
+    rows = store().query_write(
+        update(_CHANNEL)
+        .where(_CHANNEL.c.id == channel_sync_id)
+        .values(enabled=enabled)
+        .returning(_CHANNEL.c.id)
+    )
+    return get_channel(str(rows[0]["id"])) if rows else None
+
+
+def delete_channel(channel_sync_id: str) -> bool:
+    """Stop syncing a channel. Its cached threads go with it."""
+    rows = store().query_write(
+        delete(_CHANNEL)
+        .where(_CHANNEL.c.id == channel_sync_id)
+        .returning(_CHANNEL.c.id)
+    )
+    return bool(rows)
+
+
+def record_sync(
+    channel_sync_id: str,
+    *,
+    status: str,
+    now: datetime,
+    error: str | None = None,
+    oldest_ts: str | None = None,
+    unreadable_since: datetime | None = _UNSET,
+) -> None:
+    """Record how a sync of the channel ended.
+
+    *oldest_ts* moves the watermark and is given only for a sync whose threads
+    are stored; leaving it out keeps the old one, so a failed run restarts from
+    the same point. *unreadable_since* is left alone unless given, ``None``
+    clearing it.
+    """
+    values: dict[str, Any] = {
+        "status": status,
+        "error": error,
+        "last_run_at": now,
+    }
+    if status == "ok":
+        values["last_success_at"] = now
+    if oldest_ts is not None:
+        values["oldest_ts"] = oldest_ts
+    if unreadable_since is not _UNSET:
+        values["unreadable_since"] = unreadable_since
+    store().query_write(
+        update(_CHANNEL).where(_CHANNEL.c.id == channel_sync_id).values(**values)
+    )
+
+
+# -- the thread cache ------------------------------------------------------
+
+
+def known_latest_replies(channel_sync_id: str) -> dict[str, str]:
+    """Thread ``ts`` to the ``latest_reply`` stored for it."""
+    rows = store().query_read(
+        select(_THREAD.c.thread_ts, _THREAD.c.latest_reply_ts).where(
+            _THREAD.c.channel_sync_id == channel_sync_id
+        )
+    )
+    return {str(row["thread_ts"]): str(row["latest_reply_ts"]) for row in rows}
+
+
+def store_threads(
+    channel_sync_id: str,
+    threads: Sequence[Mapping[str, Any]],
+    *,
+    oldest_ts: str | None,
+    now: datetime,
+) -> int:
+    """Keep *threads* and move the watermark, in one transaction.
+
+    Each thread is ``{"thread_ts", "latest_reply_ts", "messages"}`` and replaces
+    the stored copy of that thread. The watermark moves only with them, so a
+    crash between the two cannot record progress for threads that were not kept.
+    """
+    with write_transaction():
+        for thread in threads:
+            statement = insert(_THREAD).values(
+                channel_sync_id=channel_sync_id,
+                thread_ts=thread["thread_ts"],
+                latest_reply_ts=thread["latest_reply_ts"],
+                messages=list(thread["messages"]),
+                fetched_at=now,
+            )
+            store().query_write(
+                statement.on_conflict_do_update(
+                    constraint="uq_slack_thread_channel_thread",
+                    set_={
+                        "latest_reply_ts": statement.excluded.latest_reply_ts,
+                        "messages": statement.excluded.messages,
+                        "fetched_at": statement.excluded.fetched_at,
+                    },
+                )
+            )
+        if oldest_ts is not None:
+            store().query_write(
+                update(_CHANNEL)
+                .where(_CHANNEL.c.id == channel_sync_id)
+                .values(oldest_ts=oldest_ts)
+            )
+        count = store().query_read(
+            select(func.count().label("total"))
+            .select_from(_THREAD)
+            .where(_THREAD.c.channel_sync_id == channel_sync_id)
+        )
+        total = int(count[0]["total"])
+        store().query_write(
+            update(_CHANNEL)
+            .where(_CHANNEL.c.id == channel_sync_id)
+            .values(threads=total)
+        )
+    return total
+
+
+def latest_fetch(channel_sync_id: str) -> datetime | None:
+    """When a channel's cache last changed, or ``None`` if it holds nothing.
+
+    The version of the transcript written from it: a transcript made from the
+    cache as of this time holds everything up to it.
+    """
+    rows = store().query_read(
+        select(func.max(_THREAD.c.fetched_at).label("latest")).where(
+            _THREAD.c.channel_sync_id == channel_sync_id
+        )
+    )
+    return rows[0]["latest"] if rows else None
+
+
+def channel_threads(channel_sync_id: str) -> list[dict[str, Any]]:
+    """Every cached thread of a channel, oldest root first."""
+    return [
+        dict(row)
+        for row in store().query_read(
+            select(_THREAD)
+            .where(_THREAD.c.channel_sync_id == channel_sync_id)
+            .order_by(_THREAD.c.thread_ts)
+        )
+    ]
+
+
+def delete_threads(channel_sync_id: str, thread_ts: Sequence[str]) -> int:
+    """Forget threads Slack no longer has. Returns how many were deleted."""
+    if not thread_ts:
+        return 0
+    rows = store().query_write(
+        delete(_THREAD)
+        .where(
+            _THREAD.c.channel_sync_id == channel_sync_id,
+            _THREAD.c.thread_ts.in_(list(thread_ts)),
+        )
+        .returning(_THREAD.c.id)
+    )
+    return len(rows)
+
+
+# -- scopes ----------------------------------------------------------------
+
+
+def ensure_database(name: str) -> str:
+    """The id of the catalog database called *name*, created if absent.
+
+    A chosen channel needs its scope to exist before its first sync, because the
+    channel row points at it.
+    """
+    store().query_write(
+        insert(s.catalog_database)
+        .values(name=name)
+        .on_conflict_do_nothing(index_elements=[s.catalog_database.c.name])
+    )
+    rows = store().query_read(
+        select(s.catalog_database.c.id).where(s.catalog_database.c.name == name)
+    )
+    return str(rows[0]["id"])
