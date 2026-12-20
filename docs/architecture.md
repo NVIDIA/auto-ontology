@@ -296,6 +296,11 @@ rows): it reads no table, so it can't be recomputed when the data changes. It
 comes back once; submitted again, or on the last answer attempt, it is accepted
 and the answer says it is an observation of the current data.
 
+For a small top-N query, `submit` can ask the model once to review a visible
+NULL ranking value or identical joined rows that include an identifier. The
+check uses the returned rows, does not rewrite SQL or drop evidence, and skips
+truncated results and the final attempt. It does not prove the intended grain.
+
 Questions about the data itself (which tables or columns exist, what a term
 means, how tables connect, how a measure is defined) are answered without SQL:
 the model calls `retrieve` with `purpose=information` and submits the answer in

@@ -53,6 +53,7 @@ from auto_ontology.retrieval.text_to_sql.react import (
     fanout,
     precision,
     prompts,
+    ranked_evidence,
     replayable,
 )
 from auto_ontology.retrieval.text_to_sql.react.context import SubmitStatus, ToolContext
@@ -267,6 +268,10 @@ def submit(
             return rejection, None
     elif rejection := empty_result_rejection(
         ctx, connector, check.statement, db_response, resubmit
+    ):
+        return rejection, None
+    if rejection := ranked_evidence.submit_rejection(
+        ctx, check.statement, db_response, resubmit
     ):
         return rejection, None
     response = (response or "").strip()
@@ -536,6 +541,7 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.evidence_conflicts_mixed.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
+    ctx.ranked_evidence_checked = False
     ctx.snapshot_checked.clear()
     ctx.saw_empty_source_probe = False
     ctx.last_run = None
