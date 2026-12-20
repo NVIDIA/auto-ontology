@@ -102,6 +102,8 @@ def _build_state(payload: AgentRequest) -> AgentState:
         )
 
     initial_path_state = dict(payload.get("path_state") or {})
+    # Evidence receipts belong to the answer that produced them, not a thread.
+    initial_path_state.pop("react_citations", None)
 
     target_db = payload.get("target_db")
     initial_path_state["target_db_chosen"] = bool(target_db)
@@ -166,9 +168,23 @@ def _extract_answer(final_state: dict) -> dict:
         else:
             final_response = ""
 
-    if isinstance(final_response, dict):
-        return final_response
-    return {"response": str(final_response)}
+    answer = (
+        dict(final_response)
+        if isinstance(final_response, dict)
+        else {"response": str(final_response)}
+    )
+    # The loop also records refused submissions. Only an accepted answer can
+    # carry its citation receipt. Do not expose unchecked strings as references.
+    answer.pop("conversation_citations", None)
+    citations = path_state.get("react_citations")
+    if path_state.get("react_end_reason") == "submitted" and citations:
+        answer["conversation_citations"] = {
+            "read": list(citations.get("read", ())),
+            "noted": list(citations.get("noted", ())),
+            "unread_count": len(citations.get("unread", ())),
+            "unseen_count": len(citations.get("unseen", ())),
+        }
+    return answer
 
 
 def _submitted_sql(step_name: str, step_output: dict, step_path_state: dict) -> str:

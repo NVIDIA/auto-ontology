@@ -106,6 +106,39 @@ def test_returns_answer_sql_and_rows() -> None:
     assert result.data.row_count == 1
     assert result.data.truncated is False
     assert "found the customers table" in result.data.reasoning
+    assert result.data.conversation_citations is None
+
+
+def test_returns_the_backends_checked_conversation_citations() -> None:
+    receipt = {
+        "read": ["review#1"],
+        "noted": ["review#2"],
+        "unread_count": 1,
+        "unseen_count": 1,
+    }
+    answer = {
+        "response": "The earlier review reported a regression.",
+        "conversation_citations": receipt,
+    }
+    mcp = _server(_stream(_sse({"type": "result", "answer": answer})))
+
+    result = _call(mcp, {"question": "What did the review report?"})
+
+    cites = result.data.conversation_citations
+    assert cites.read == ["review#1"]
+    assert cites.noted == ["review#2"]
+    assert cites.unread_count == cites.unseen_count == 1
+    assert result.data.rows == []
+
+
+def test_malformed_citation_receipt_does_not_discard_a_valid_answer() -> None:
+    answer = dict(_ANSWER, conversation_citations={"read": "not a list"})
+    mcp = _server(_stream(_sse({"type": "result", "answer": answer})))
+
+    result = _call(mcp, {"question": "q"})
+
+    assert result.data.conversation_citations is None
+    assert result.data.rows == [{"count": 42}]
 
 
 def test_forwards_agent_steps_as_progress() -> None:

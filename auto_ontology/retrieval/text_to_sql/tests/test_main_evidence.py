@@ -259,3 +259,81 @@ def test_no_calculation_without_the_submit_tool_is_refused(
         _state_with(main_module, connectors=[], calculation=False, conversation=True)
 
     assert _state_with(main_module)["calculation"] is True
+
+
+@pytest.mark.parametrize("reason", ["submitted", "out_of_calls"])
+def test_only_accepted_stream_results_expose_checked_citations(
+    main_module: ModuleType, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    citations = {
+        "cited": ("review#1", "review#2", "review#3", "other#4"),
+        "read": ("review#1",),
+        "noted": ("review#2",),
+        "unread": ("review#3",),
+        "unseen": ("other#4",),
+    }
+    response = {"response": "An observation from a review."}
+    path = {
+        "final_response": response,
+        "react_end_reason": reason,
+        "react_citations": citations,
+    }
+    monkeypatch.setattr(
+        main_module,
+        "run_steps",
+        lambda *_: iter([("end", "test", {"path_state": path})]),
+    )
+    request = {
+        "question": "What did the review observe?",
+        "calculation": False,
+        "conversation": True,
+    }
+    result = next(
+        e for e in main_module.stream_agent_response(request) if e["type"] == "result"
+    )["answer"]
+    if reason == "submitted":
+        assert result["conversation_citations"] == {
+            "read": ["review#1"],
+            "noted": ["review#2"],
+            "unread_count": 1,
+            "unseen_count": 1,
+        }
+    else:
+        assert "conversation_citations" not in result
+    assert "review#3" not in str(result) and "other#4" not in str(result)
+    assert "conversation_citations" not in response
+
+
+def test_prior_turn_citations_cannot_be_reused_by_the_next_answer(
+    main_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prior = {"react_citations": {"read": ("old#1",)}, "react_end_reason": "submitted"}
+    monkeypatch.setattr(
+        main_module,
+        "run_steps",
+        lambda *_: iter(
+            [
+                (
+                    "end",
+                    "test",
+                    {
+                        "path_state": {
+                            "final_response": {"response": "No source found."},
+                            "react_end_reason": "submitted",
+                        }
+                    },
+                )
+            ]
+        ),
+    )
+    answer = main_module.get_agent_response_with_state(
+        {
+            "question": "What was tried?",
+            "calculation": False,
+            "conversation": True,
+            "path_state": prior,
+        }
+    )
+    assert "conversation_citations" not in answer
+    assert "react_citations" not in answer["path_state"]
+    assert prior["react_citations"]["read"] == ("old#1",)

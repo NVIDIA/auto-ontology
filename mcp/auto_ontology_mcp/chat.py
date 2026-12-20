@@ -28,7 +28,7 @@ from typing import Any
 import httpx
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from auto_ontology_mcp.config import Settings
 
@@ -41,6 +41,17 @@ MAX_ROWS = 100
 
 _SSE_DATA_PREFIX = "data:"
 _SSE_DONE = "[DONE]"
+
+
+class ConversationCitations(BaseModel):
+    """What the answering agent saw of its submitted session references."""
+
+    read: list[str] = Field(description="Cited references whose content was read.")
+    noted: list[str] = Field(
+        description="Cited references supported by a retrieved note."
+    )
+    unread_count: int = Field(ge=0, description="Citations shown only in a preview.")
+    unseen_count: int = Field(ge=0, description="Citations not shown in the episode.")
 
 
 class DataAnswer(BaseModel):
@@ -61,6 +72,10 @@ class DataAnswer(BaseModel):
     reasoning: str = Field(
         default="",
         description="What the agent did, one line per step it took.",
+    )
+    conversation_citations: ConversationCitations | None = Field(
+        default=None,
+        description="Checked session citation receipt, when returned by the backend.",
     )
 
 
@@ -92,6 +107,12 @@ def _build_answer(payload: dict[str, Any]) -> DataAnswer:
     # only present in the failure shape `_extract_answer` falls back to, where
     # it is None — so reading it first would discard every real answer.
     rows = _parse_rows(payload.get("sql_response_from_db") or payload.get("result"))
+    citations = None
+    if (record := payload.get("conversation_citations")) is not None:
+        try:
+            citations = ConversationCitations.model_validate(record)
+        except ValidationError:
+            logger.warning("Ignoring malformed conversation citation receipt")
     return DataAnswer(
         answer=str(payload.get("response") or ""),
         sql=str(payload.get("sql_code") or ""),
@@ -99,6 +120,7 @@ def _build_answer(payload: dict[str, Any]) -> DataAnswer:
         row_count=len(rows),
         truncated=len(rows) > MAX_ROWS,
         reasoning=str(payload.get("thoughts") or ""),
+        conversation_citations=citations,
     )
 
 
