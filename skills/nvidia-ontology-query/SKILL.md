@@ -14,7 +14,6 @@ metadata:
     - mcp
     - api
     - agents
-    - aiq
 ---
 
 <!--
@@ -107,8 +106,6 @@ Auth (any of these; resolved in one place):
 - API token: `x-api-key: $AUTO_ONTOLOGY_API_TOKEN` (`Authorization: Bearer` works for
   `auto_ontology_…` tokens too). Token acts as its owner.
 - OAuth bearer issued by Auto Ontology (MCP sign-in)
-- SSO id token (`Authorization: Bearer <jwt>`), e.g. AI-Q — see
-  [stack.md](references/stack.md)
 
 Shapes: `docs/openapi/auto-ontology-api.json`. Do not scrape all ~87 operations. A write
 request hands off to `nvidia-ontology-management`; this skill does not turn a read-only
@@ -204,7 +201,7 @@ conversation ownership before retrying.
 
 ## See also
 
-- [stack.md](references/stack.md) — AI-Q, Nemotron, cuOpt (what exists vs
+- [stack.md](references/stack.md) — Nemotron, cuOpt (what exists vs
   what partners wire)
 - [query-validation.md](references/query-validation.md) — material intent, SQL,
   rows, and answer checks

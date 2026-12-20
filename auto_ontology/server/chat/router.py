@@ -487,8 +487,7 @@ def _pump(slot: _Slot) -> None:
 def _subject_token(http_request: Request) -> str | None:
     """Return the caller's SSO JWT when a connection authenticates as the user.
 
-    The frontend forwards the browser user's SSO token (or a service caller's
-    own bearer token) as ``Authorization: Bearer``. Fail closed: when any
+    The frontend forwards the browser user's SSO token as ``Authorization: Bearer``. Fail closed: when any
     connection has "Authenticate as signed-in user" enabled, a request without a
     token is rejected rather than allowed to run under that connection's PAT.
     """
@@ -507,7 +506,7 @@ def _subject_token(http_request: Request) -> str | None:
             status_code=401,
             detail=(
                 "A connection is configured to authenticate as the signed-in "
-                "user, but the request carried no SSO bearer token."
+                "user, but the request carried no SSO token."
             ),
         )
     return token
