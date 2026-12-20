@@ -227,7 +227,6 @@ class ToolContext:
     database_name: str | None = None
     database_chosen: bool = True
     memory_owner: str | None = None
-    numeric_type_alignment: bool = False
     calculation_answers: bool = True
     information_answers: bool = False
     information_retrieved: bool = False

@@ -124,12 +124,12 @@ Microsoft's sample sales database. You need Docker with Compose v2,
 
 6. Ask something the data can't answer. Wide World Importers has no
    advertising data, so a question about ad spend has nothing to resolve
-   against. An agent connected through [MCP](#mcp-server) checks answerability
-   first and asks you to clarify:
+   against. An agent connected through [MCP](#mcp-server) looks up the
+   question's terms first and asks you to clarify:
 
    ```text
    You:    What was return on ad spend for the sushi roll flash drive in June 2015?
-   Agent:  check_answerable -> coverage 0.5; no term covers "ad spend"
+   Agent:  search_terms "ad spend" -> no term covers it
    Agent:  I can find revenue for that product, but this data has no
            advertising spend, so I can't compute return on ad spend. Do you
            want June 2015 revenue instead, or is ad spend tracked in another
@@ -173,9 +173,9 @@ on in **Settings → Management**.
 - **Output:** the ontology in Postgres with embeddings in pgvector, which you
   can import or export as Ossie YAML.
 - **Certify:** test the draft with real questions in Chat, or with
-  `check_answerable` and `ask_question` over MCP. Refine terms, descriptions,
-  and SQL attributes in the UI or through the API, and certify them once
-  they're correct. Edits are re-embedded and persisted.
+  `ask_question` over MCP. Refine terms, descriptions, and SQL attributes in
+  the UI or through the API, and certify them once they're correct. Edits are
+  re-embedded and persisted.
 
 The [Generate tool flow](./docs/architecture.md#generate-an-ontology) shows
 which steps call a model and which are SQL or rules.
@@ -313,7 +313,6 @@ call runs with that user's permissions.
 | ------------- | ------------------------------------------------------------- |
 | Readiness     | `check_readiness`: can this deployment answer anything at all |
 | Terms         | `search_terms`, `get_term`, `get_term_columns`, `get_term_sql_attributes`, `get_sql_attribute`, `describe_table` |
-| Answerability | `check_answerable`: does the ontology cover this question     |
 | Questions     | `ask_question`: the answer, the SQL, and the rows             |
 
 Run the server against your deployment:
@@ -439,7 +438,7 @@ NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
 
 | Role            | Default model                           | What it does                                                                                                             |
 | --------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `REASONING`     | `nvidia/nemotron-3.5-lightning-30b-a3b` | Runs the answering agent and `check_answerable`, builds the ontology, and detects PII                                    |
+| `REASONING`     | `nvidia/nemotron-3.5-lightning-30b-a3b` | Runs the answering agent, builds the ontology, and detects PII                                                           |
 | `NON_REASONING` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Rewrites follow-up questions, plans charts, writes PQL for predictions, and runs the quick steps of interactive analysis |
 | `EMBED`         | `nvidia/nemotron-3.5-embed-1b`          | Indexes tables, columns, terms, and SQL attributes in pgvector, and matches each question to them                        |
 | `RERANK`        | `nvidia/nemotron-3.5-rerank-8b`         | Picks the term that owns each bridge-table SQL attribute during compilation; not used to answer questions                |

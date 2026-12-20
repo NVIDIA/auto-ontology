@@ -136,19 +136,15 @@ def test_a_query_run_after_the_final_one_makes_submit_run_it_again(
 
 
 def test_a_reused_result_matches_running_the_query(ctx: ToolContext) -> None:
-    ctx.numeric_type_alignment = True
     run_sql_module.run_sql(ctx, FINAL_SQL)
 
     _, submission = loop.submit(ctx, FINAL_SQL, response="x")
-    fresh = loop._run_sql(FINAL_SQL, ctx.connectors[0], record_numeric_kinds=True)
+    fresh = loop._run_sql(FINAL_SQL, ctx.connectors[0])
 
     assert ctx.connectors[0].executed == [FINAL_SQL, FINAL_SQL]
     reused = submission.db_response
     assert reused.result == fresh.result
-    assert reused.numeric_kinds == fresh.numeric_kinds
-    assert reused.values_digest == fresh.values_digest
     assert reused.statement == fresh.statement
-    assert reused.sql_correction == fresh.sql_correction
 
 
 def test_cost_status_follows_the_question_and_each_tool_result(

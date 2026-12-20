@@ -96,28 +96,6 @@ def test_build_state_keeps_evidence_separate_from_every_question_value(
     ]
 
 
-@pytest.mark.parametrize(
-    ("payload_value", "expected"),
-    [(None, False), (True, True), (False, False)],
-)
-def test_build_state_propagates_numeric_type_alignment(
-    main_module: ModuleType,
-    payload_value: bool | None,
-    expected: bool,
-) -> None:
-    payload = {
-        "question": "How many accounts?",
-        "data_retriever": object(),
-        "connectors": [SimpleNamespace(dialect="sqlite", database_name="db_test")],
-    }
-    if payload_value is not None:
-        payload["numeric_type_alignment"] = payload_value
-
-    state = main_module._build_state(cast(TextToSQLPayload, payload))
-
-    assert state["numeric_type_alignment"] is expected
-
-
 def _state_with(main_module: ModuleType, **extra: object) -> dict:
     payload = {
         "question": "How many accounts?",
