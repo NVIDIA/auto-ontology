@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from auto_ontology.utils import rerank
+from auto_ontology.utils.model_config import resolve
 from auto_ontology.utils.rerank import rerank_hits
 
 Server = Callable[..., list[httpx.Request]]
@@ -115,6 +116,20 @@ def test_the_nim_schema(server: Server) -> None:
 def test_a_base_url_gets_the_nim_ranking_path(server: Server) -> None:
     seen = server({"rankings": []})
     rerank_hits("q", _HITS, rerank_invoke_url="http://localhost:8015/", model_name="m")
+    assert str(seen[0].url) == "http://localhost:8015/v1/ranking"
+
+
+def test_the_shared_default_endpoint_gets_the_ranking_path_once(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An unset RERANK_ENDPOINT falls back to DEFAULT_MODELS_ENDPOINT, an
+    # OpenAI-style base that already ends in /v1.
+    monkeypatch.delenv("RERANK_ENDPOINT", raising=False)
+    monkeypatch.setenv("DEFAULT_MODELS_ENDPOINT", "http://localhost:8015/v1")
+    seen = server({"rankings": []})
+    rerank_hits(
+        "q", _HITS, rerank_invoke_url=resolve("RERANK", "ENDPOINT"), model_name="m"
+    )
     assert str(seen[0].url) == "http://localhost:8015/v1/ranking"
 
 
