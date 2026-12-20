@@ -9494,7 +9494,7 @@
     },
     "/api/owners": {
       "get": {
-        "description": "Return every account and every group that can be shown as an owner.\n\nEach row carries the permissions of its role, which is what a picker uses\nto offer only the people who may own that kind of object. A group's\n``member_ids`` names the caller when they belong to it, and nobody else.\nThe edit button only needs that. The full roster stays on the admin group\nlist.",
+        "description": "Return every account and every group that can be shown as an owner.\n\nEach row carries the permissions of its role, which is what a picker uses\nto offer only the people who may own that kind of object. A group's\n``member_ids`` names the caller when they belong to it, and nobody else.\nThe edit button only needs that. The full roster stays on the admin group\nlist.\n\nThe caller is the gateway's identity header. A missing header is 401, so\nthe directory is not readable by an anonymous caller.",
         "operationId": "list_owners_api_owners_get",
         "responses": {
           "200": {

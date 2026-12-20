@@ -149,8 +149,11 @@ def list_owners(request: Request) -> dict:
     ``member_ids`` names the caller when they belong to it, and nobody else.
     The edit button only needs that. The full roster stays on the admin group
     list.
+
+    The caller is the gateway's identity header. A missing header is 401, so
+    the directory is not readable by an anonymous caller.
     """
-    caller_id = resolve_internal_user(request, required=False)
+    caller_id = resolve_internal_user(request, required=True)
     directory = dal.list_users_and_groups()
     owners: list[dict[str, Any]] = []
     for user in directory["users"]:
