@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 
 @dataclass
@@ -306,6 +306,12 @@ class SqlAttributeProposal(BaseModel):
     """LLM output: one derived business metric built from table columns."""
 
     model_config = ConfigDict(extra="forbid")
+
+    # The truncating form of a fractional ratio formula, whoever wrote
+    # the 1.0 promotion (the model, per the prompt, or the extractor's
+    # rewrite); a stored legacy attribute with that formula blocks the
+    # proposal on recompile. Private, so it stays out of the LLM schema.
+    _truncating_forms: list[str] = PrivateAttr(default_factory=list)
 
     question: str = Field(
         ...,

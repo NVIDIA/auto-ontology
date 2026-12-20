@@ -37,6 +37,7 @@ from auto_ontology.dal.datasources import (
 )
 from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.dal.session import write_transaction
+from auto_ontology.dal.sql_attributes import find_attr_by_expression
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_TABLE
 from auto_ontology.semantic.date_format import infer_date_format, is_date_type
@@ -1603,16 +1604,42 @@ def _extract_sql_attributes_for_table(
     Returns the names of the SqlAttributes created.
     """
     term_id = term.get("id")
+    connector = _resolve_connector(database_name)
     proposals = extract_sql_attributes(
         table,
         columns,
         schema_name,
         {"name": term.get("name"), "description": term.get("description") or ""},
+        # Only engines proven to truncate integer division get the
+        # ratio rewrite; dialect alone is syntax, not arithmetic
+        # (HeavyDB reports postgres).
+        dialect=(
+            getattr(connector, "dialect", None)
+            if getattr(connector, "truncates_integer_division", False) is True
+            else None
+        ),
     )
     created_names: list[str] = []
 
     for proposal in proposals:
         try:
+            legacy = None
+            for truncating_form in getattr(proposal, "_truncating_forms", []):
+                legacy = find_attr_by_expression(
+                    term_id=term_id, expression=truncating_form, exclude_id=None
+                )
+                if legacy is not None:
+                    break
+            if legacy is not None:
+                # The stored attribute already carries this formula
+                # in its truncating form. Skip rather than duplicate
+                # it under a new name or update it implicitly.
+                logger.info(
+                    "SqlAttribute %r already stored as %r; skipping duplicate",
+                    proposal.name,
+                    legacy["name"],
+                )
+                continue
             row = create_sql_attribute(
                 name=proposal.name,
                 description=proposal.description,
