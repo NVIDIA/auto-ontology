@@ -1433,3 +1433,11 @@ def test_a_semicolon_free_batch_with_a_write_is_refused() -> None:
 def test_merge_union_hint_is_not_a_write() -> None:
     sql = "SELECT a FROM dbo.t UNION SELECT a FROM dbo.u OPTION (MERGE UNION)"
     assert prepare_read_only(sql) == sql
+
+
+def test_copy_column_and_merge_join_hint_are_not_writes() -> None:
+    for sql in (
+        "SELECT copy FROM dbo.t",
+        "SELECT a FROM dbo.t JOIN dbo.u ON t.a = u.a OPTION (MERGE JOIN)",
+    ):
+        assert prepare_read_only(sql) == sql

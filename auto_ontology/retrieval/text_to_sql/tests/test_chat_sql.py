@@ -301,3 +301,21 @@ def test_aliases_and_quoted_markers_are_not_mistaken_for_writes() -> None:
     assert_read_only_sql("SELECT 1 AS update", "postgres")
     assert_read_only_sql("SELECT t.delete FROM t", "postgres")
     assert_read_only_sql("SELECT '/*!' AS marker", "postgres")
+
+
+def test_a_quote_in_an_ordinary_comment_cannot_hide_an_executable_comment() -> None:
+    sql = "SELECT 1 /* ' */ /*!50000 INTO OUTFILE '/tmp/x' */"
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql(sql, "mysql")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT copy FROM dbo.t",
+        "SELECT a FROM t UNION SELECT a FROM u OPTION (MERGE UNION)",
+        "SELECT a FROM t JOIN u ON t.a = u.a OPTION (MERGE JOIN)",
+    ],
+)
+def test_copy_columns_and_merge_hints_pass(sql: str) -> None:
+    assert_read_only_sql(sql, "tsql")

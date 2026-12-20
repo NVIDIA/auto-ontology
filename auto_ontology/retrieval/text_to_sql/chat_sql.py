@@ -89,9 +89,12 @@ _FALLBACK_WRITE_WORDS = re.compile(
 )
 
 
-# A ``/*!`` outside quotes (group 1); quoted text is matched only to skip it.
+# A ``/*!`` outside quotes and ordinary comments (group 1); those are matched
+# only to be skipped, so a quote inside a comment cannot hide a marker.
 _LITERAL_OR_EXECUTABLE_COMMENT = re.compile(
-    r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`|(/\*!)"
+    r"(/\*!)|/\*.*?\*/|--[^\n]*|#[^\n]*|"
+    r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`",
+    re.DOTALL,
 )
 
 # Keywords that start a write statement. sqlglot can fold a ``;``-less batch
@@ -112,7 +115,6 @@ _WRITE_TOKENS = frozenset(
         "REPLACE",
         "GRANT",
         "COMMAND",
-        "COPY",
         "EXECUTE",
     )
     if hasattr(TokenType, name)
@@ -131,7 +133,12 @@ def _find_write_token(sql: str, dialect: str | None) -> str | None:
             TokenType.DOT,
         ):
             continue
-        if following is not None and following.token_type == TokenType.L_PAREN:
+        # ``INSERT(...)`` is a call; ``OPTION (MERGE UNION | JOIN)`` is a hint.
+        if following is not None and following.token_type in (
+            TokenType.L_PAREN,
+            TokenType.UNION,
+            TokenType.JOIN,
+        ):
             continue
         return token.text.upper()
     return None

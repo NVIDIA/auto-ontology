@@ -325,7 +325,7 @@ def _has_limit_keyword(sql: str, dialect: str, tree: exp.Expression) -> bool:
 _WRITE_KEYWORD_TOKENS = frozenset(
     getattr(TokenType, name)
     for name in ("DELETE", "INSERT", "UPDATE", "DROP", "ALTER", "CREATE", "MERGE")
-    + ("TRUNCATE", "GRANT", "COMMAND", "COPY", "EXECUTE")
+    + ("TRUNCATE", "GRANT", "COMMAND", "EXECUTE")
     if hasattr(TokenType, name)
 )
 
@@ -362,7 +362,8 @@ def prepare_read_only(sql: str, dialect: str = _DIALECT) -> str:
             and previous.token_type in (TokenType.ALIAS, TokenType.DOT)
         ) or (
             following is not None
-            and following.token_type in (TokenType.L_PAREN, TokenType.UNION)
+            and following.token_type
+            in (TokenType.L_PAREN, TokenType.UNION, TokenType.JOIN)
         ):
             continue
         raise ReadOnlyViolation(
