@@ -114,7 +114,6 @@ _WRITE_TOKENS = frozenset(
         "CREATE",
         "MERGE",
         "TRUNCATE",
-        "REPLACE",
         "GRANT",
         "EXECUTE",
     )
@@ -160,8 +159,12 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
     """
     if not sql or not sql.strip().strip(";").strip():
         raise ReadOnlyViolation("Empty SQL statement.")
-    if "/*!" in sql and (dialect is None or dialect in _EXECUTABLE_COMMENT_DIALECTS):
-        raise ReadOnlyViolation("MySQL executable comments (/*! ... */) are refused.")
+    if ("/*!" in sql or "/*M!" in sql) and (
+        dialect is None or dialect in _EXECUTABLE_COMMENT_DIALECTS
+    ):
+        raise ReadOnlyViolation(
+            "MySQL/MariaDB executable comments (/*! ... */) are refused."
+        )
     try:
         trees = [t for t in sqlglot.parse(sql, read=dialect or None) if t is not None]
     except SqlglotError:

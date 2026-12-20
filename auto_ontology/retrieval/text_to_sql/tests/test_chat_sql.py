@@ -334,3 +334,13 @@ def test_executable_comments_are_only_a_concern_on_mysql_family_servers() -> Non
 
 def test_command_named_columns_pass() -> None:
     assert_read_only_sql("SELECT vacuum FROM dbo.t", "tsql")
+
+
+def test_mariadb_executable_comments_are_refused() -> None:
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql("SELECT 1 /*M! INTO OUTFILE '/tmp/x' */", "mysql")
+
+
+def test_replace_named_columns_and_tables_pass() -> None:
+    assert_read_only_sql("SELECT replace FROM t", "postgres")
+    assert_read_only_sql("SELECT a FROM replace", "postgres")
