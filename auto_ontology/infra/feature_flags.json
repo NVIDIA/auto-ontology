@@ -153,6 +153,14 @@
       "description": "Turns app chats into conversation memory for their database once a chat has had no new answers for 30 minutes. Each chat is recalled only for the user who had it: one user's questions, answers and SQL are never shown to another. Deleting a chat removes its memory."
     },
     {
+      "key": "slack_conversation_enabled",
+      "name": "Learn from Slack Channels",
+      "group": "Retrieval",
+      "category": "Conversations - population",
+      "default": false,
+      "description": "Reads the Slack channels chosen in Settings through a connected workspace and turns them into conversation memory for the database each was filed under. A channel is recalled only for the user who chose it. The bot reads only channels it has been invited to, never direct messages."
+    },
+    {
       "key": "conversation_briefing_enabled",
       "name": "Conversation Overview",
       "group": "Retrieval",

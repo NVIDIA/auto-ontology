@@ -156,6 +156,7 @@ CONVERSATION_ENABLED_KEY = "conversation_enabled"
 
 # Whether app chats become conversation memory for the database that answered them.
 APP_CONVERSATION_ENABLED_KEY = "app_conversation_enabled"
+SLACK_CONVERSATION_ENABLED_KEY = "slack_conversation_enabled"
 
 # Written by the SQL Query Timeout field on Settings > Management: how long
 # a statement the text-to-SQL agent issues may run before it is cancelled. An

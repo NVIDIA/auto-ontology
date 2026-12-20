@@ -26,6 +26,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	conversation_verify_enabled: false,
 	conversation_enabled: false,
 	app_conversation_enabled: false,
+	slack_conversation_enabled: false,
 	conversation_briefing_enabled: true,
 };
 
@@ -152,6 +153,12 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		group: "Retrieval",
 		category: "Conversations - population",
 		description: "Turns app chats into conversation memory for their database once a chat has had no new answers for 30 minutes. Each chat is recalled only for the user who had it: one user's questions, answers and SQL are never shown to another. Deleting a chat removes its memory.",
+	},
+	slack_conversation_enabled: {
+		name: "Learn from Slack Channels",
+		group: "Retrieval",
+		category: "Conversations - population",
+		description: "Reads the Slack channels chosen in Settings through a connected workspace and turns them into conversation memory for the database each was filed under. A channel is recalled only for the user who chose it. The bot reads only channels it has been invited to, never direct messages.",
 	},
 	conversation_briefing_enabled: {
 		name: "Conversation Overview",

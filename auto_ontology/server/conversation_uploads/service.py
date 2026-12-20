@@ -443,6 +443,7 @@ def remember_conversation(
     origin: str,
     owner: str,
     source_version: datetime | None = None,
+    source: str = UPLOAD_SOURCE,
 ) -> dict[str, Any]:
     """Write a transcript the app produced itself, replacing the copy it had.
 
@@ -453,7 +454,8 @@ def remember_conversation(
     deleted. *owner* is the user who had the chat, the only one it is
     recalled for. *source_version* is how new the chat was when *turns* were
     read; a copy holding a newer one is kept, and :class:`UploadSupersededError`
-    raised.
+    raised. *source* is the format the turns were read from, stored on each of
+    them: ``"chat"`` for an app chat, ``"slack"`` for a channel read live.
     """
     with share_scope(scope):
         return _ingest(
@@ -466,6 +468,7 @@ def remember_conversation(
             replace=True,
             origin=origin,
             source_version=source_version,
+            source=source,
         )
 
 
@@ -480,6 +483,7 @@ def _ingest(
     replace: bool,
     origin: str = ConversationOrigin.UPLOAD.value,
     source_version: datetime | None = None,
+    source: str = UPLOAD_SOURCE,
 ) -> dict[str, Any]:
     try:
         started = uploads_dal.start_upload(
@@ -501,9 +505,7 @@ def _ingest(
         if started.replacing:
             _forget_graph(scope, transcript)
         embedded = run_conversation_ingest(
-            Conversation(
-                conversation_id=transcript, turns=tuple(turns), source=UPLOAD_SOURCE
-            ),
+            Conversation(conversation_id=transcript, turns=tuple(turns), source=source),
             database_name=scope,
         )
         if embedded < expected:

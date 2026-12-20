@@ -6,9 +6,10 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
 from auto_ontology.ingestion_service.history import (
     get_last_failure_if_most_recent,
@@ -158,6 +159,30 @@ async def conversation_graph_build(request: Request) -> dict[str, str]:
     scheduler = request.app.state.conversation_graph_scheduler
     if not scheduler.start():
         scheduler.trigger()
+    return {"status": "accepted"}
+
+
+@router.post("/slack/sync", status_code=202, response_model=StatusResponse)
+async def slack_sync(
+    request: Request, channel: str | None = None, since: date | None = None
+) -> dict[str, str]:
+    """Read the chosen Slack channels now, instead of at the next pass.
+
+    *channel* is one channel's id in ``slack_channel_sync``; omitted, every
+    enabled channel is read. *since* (``YYYY-MM-DD``) reads from that day, to
+    backfill history the trailing window does not reach. Runs in the
+    background and answers at once: a channel's first read can take minutes.
+    Refused, ``409``, while ``slack_conversation_enabled`` is off.
+    """
+    scheduler = request.app.state.slack_sync_scheduler
+    start = (
+        datetime(since.year, since.month, since.day, tzinfo=timezone.utc)
+        if since is not None
+        else None
+    )
+    if not await scheduler.enabled():
+        raise HTTPException(status_code=409, detail="Slack sync is turned off")
+    scheduler.run_in_background(channel=channel, since=start)
     return {"status": "accepted"}
 
 

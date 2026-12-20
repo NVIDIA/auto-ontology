@@ -87,6 +87,28 @@ def _post_conversation_graph_build() -> None:
         )
 
 
+def trigger_slack_sync(channel: str | None = None, since: str | None = None) -> bool:
+    """Ask the ingestion service to read Slack channels now.
+
+    *channel* is a ``slack_channel_sync`` id; omitted, every enabled channel.
+    *since* is ``YYYY-MM-DD``. Returns whether the service accepted it: ``False``
+    when it cannot be reached or says the feature is off, which the caller
+    reports, since a person is waiting for this one.
+    """
+    url = f"{_base_url()}/slack/sync"
+    params = {
+        key: value
+        for key, value in (("channel", channel), ("since", since))
+        if value is not None
+    }
+    try:
+        httpx.post(url, params=params, timeout=_REQUEST_TIMEOUT).raise_for_status()
+    except Exception as exc:
+        logger.warning("Could not trigger a Slack sync via %s (%s)", url, exc)
+        return False
+    return True
+
+
 def is_semantic_compilation_running() -> bool:
     """Ask the ingestion service whether a compilation pass is executing right now.
 
