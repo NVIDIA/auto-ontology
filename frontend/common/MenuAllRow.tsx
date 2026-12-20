@@ -37,9 +37,11 @@ export const MenuAllRow = ({
 				aria-checked={clearing ? undefined : active}
 				onClick={clearing ? onClear : onClick}
 				className={`flex w-full cursor-pointer items-center justify-between py-1 pr-2 pl-4 text-left text-sm leading-5 whitespace-nowrap transition-colors ${
-					active && !clearing
-						? 'bg-action-selected text-action-text'
-						: 'text-body hover:bg-action-light-hover hover:text-action-text'
+					clearing
+						? 'text-link hover:bg-action-light-hover hover:text-link-hover'
+						: active
+							? 'bg-action-selected text-action-text'
+							: 'text-body hover:bg-action-light-hover hover:text-action-text'
 				}`}
 			>
 				{clearing ? clearLabel : label}
