@@ -91,7 +91,7 @@ const columnDetail = (tableName: string, dataType: string | null | undefined): s
 const EMPTY_GRAPH: ExplorationGraph = { nodes: [], links: [] };
 
 /**
- * Loader timing. A load faster than the delay never shows the loader (no flash); once
+ * Loader timing. A reload faster than the delay never shows the loader (no flash); once
  * shown it stays at least the minimum (no flicker); a long load shows it throughout, and
  * its looping SVG text animation plays at its own readable pace.
  */
@@ -289,7 +289,8 @@ export const ExplorationView = () => {
 	const [semanticGraph, setSemanticGraph] = useState<ExplorationGraph>(EMPTY_GRAPH);
 	const [dataGraph, setDataGraph] = useState<ExplorationGraph>(EMPTY_GRAPH);
 	const [semanticLoading, setSemanticLoading] = useState(true);
-	const [dataLoading, setDataLoading] = useState(false);
+	// The Data layer starts loading on mount, so it must not render one frame as "empty".
+	const [dataLoading, setDataLoading] = useState(layer === ExplorationLayer.Data);
 	const [semanticError, setSemanticError] = useState<string | null>(null);
 	const [dataError, setDataError] = useState<string | null>(null);
 	// Legend filter: node kinds switched off by clicking their chip in the bottom legend.
@@ -1304,9 +1305,13 @@ export const ExplorationView = () => {
 		pruneBulkReveals,
 	]);
 	const dataIsLoading = layer === ExplorationLayer.Semantic ? semanticLoading : dataLoading;
+	// The first load shows the loader at once: the page has nothing else to show, so a
+	// delay would only leave it blank. Later reloads use the delay to avoid a flash.
+	const [firstLoadDone, setFirstLoadDone] = useState(false);
+	if (!firstLoadDone && !dataIsLoading) setFirstLoadDone(true);
 	const { busy: loading, visible: loaderVisible } = useDelayedLoader(
 		dataIsLoading,
-		LOADER_DELAY_MS,
+		firstLoadDone ? LOADER_DELAY_MS : 0,
 		LOADER_MIN_MS,
 	);
 	const error = layer === ExplorationLayer.Semantic ? semanticError : dataError;
