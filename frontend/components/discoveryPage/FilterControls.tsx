@@ -145,13 +145,15 @@ export const MultiSelectFilter = ({
 		>
 			{() => (
 				<div className="flex flex-col">
-					{/* "Filter By" and its bulk link lead every menu, so a long list can be cleared
-					    in one press whether or not it also has an "All …" row. */}
-					<FilterMenuHeader
-						allSelected={selected === null}
-						onBulk={() => onChange(selected === null ? [] : null)}
-						disabled={!ready}
-					/>
+					{/* The status-style menu opens on its search, then the "All …" row; the
+					    checkbox menu opens on "Filter By" and its bulk link, then the search. */}
+					{allLabel === undefined && (
+						<FilterMenuHeader
+							allSelected={selected === null}
+							onBulk={() => onChange(selected === null ? [] : null)}
+							disabled={!ready}
+						/>
+					)}
 					{searchPlaceholder !== undefined && (
 						<InputsSearch
 							borderless
