@@ -32,6 +32,8 @@ def db() -> Iterator[duckdb.DuckDBPyConnection]:
         "amount NOT BETWEEN 1 AND 50",
         "NOT (status = 'VOID')",
         "NOT (NOT (status = 'VOID'))",
+        "NOT (amount > 20 AND status = 'PAID')",
+        "NOT (amount > 50 OR status = 'VOID')",
         "status IN ('VOID')",
     ],
 )
@@ -57,6 +59,24 @@ def test_join_filter_keeps_its_negation(db: duckdb.DuckDBPyConnection) -> None:
         assert db.execute(query.format(candidate)).fetchall() == expected
 
 
-def test_incomplete_negation_keeps_the_preceding_comparison() -> None:
-    sql = "SELECT id FROM orders WHERE amount > 1 AND NOT"
-    assert _extract_expressions(sql) == ["amount > 1"]
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "NOT",
+        "NOT (status =",
+        "NOT (amount > 1 AND",
+        "NOT (amount > 1 OR",
+        "NOT (amount > 1 AND (status = 'VOID' OR",
+    ],
+)
+def test_incomplete_negation_keeps_the_preceding_comparison(predicate: str) -> None:
+    sql = f"SELECT id FROM orders WHERE id > 0 AND {predicate}"
+    assert _extract_expressions(sql) == ["id > 0"]
+
+
+def test_incomplete_negation_in_join_skips_the_incomplete_on_clause() -> None:
+    sql = (
+        "SELECT o.id FROM orders o JOIN customers c "
+        "ON o.id = c.id AND o.id > 0 AND NOT (o.amount > 1 OR"
+    )
+    assert _extract_expressions(sql) == ["o.id > 0"]

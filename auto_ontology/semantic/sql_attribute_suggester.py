@@ -172,11 +172,15 @@ def _extract_expressions(sql_text: str) -> list[str]:
         """Return True for bare col = col equalities (no literals on either side)."""
         return (
             isinstance(node, exp.EQ)
-            and isinstance(node.left, exp.Column)
-            and isinstance(node.right, exp.Column)
+            and isinstance(node.this, exp.Column)
+            and isinstance(node.expression, exp.Column)
         )
 
     def _add(node: exp.Expression) -> None:
+        # IGNORE can leave missing operands in truncated SQL. Skip only the
+        # incomplete candidate before rendering it, keeping valid siblings.
+        if any(part.error_messages() for part in node.walk()):
+            return
         text = node.sql().strip()
         key = text.lower()
         if len(text) < 5 or key in seen:
