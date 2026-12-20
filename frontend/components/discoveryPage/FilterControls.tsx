@@ -77,6 +77,8 @@ type MultiSelectFilterProps = {
 	 * this name on the selected tint, then each option with a check at its end.
 	 */
 	allLabel?: string;
+	/** False where "nothing ticked" cannot be filtered on: the header then offers Select All only, never Deselect All. */
+	canDeselectAll?: boolean;
 };
 
 /**
@@ -100,6 +102,7 @@ export const MultiSelectFilter = ({
 	searchPlaceholder,
 	panelClassName = 'w-[220px] overflow-hidden pb-1.5',
 	allLabel,
+	canDeselectAll = true,
 }: MultiSelectFilterProps) => {
 	const [search, setSearch] = useState('');
 	const ready = status === 'ready';
@@ -147,7 +150,11 @@ export const MultiSelectFilter = ({
 					{/* "Filter By" and its bulk link lead every menu, in place of an "All …" row. */}
 					<FilterMenuHeader
 						allSelected={selected === null}
-						onBulk={() => onChange(selected === null ? [] : null)}
+						onBulk={
+							selected === null && !canDeselectAll
+								? undefined
+								: () => onChange(selected === null ? [] : null)
+						}
 						disabled={!ready}
 					/>
 					{searchPlaceholder !== undefined && (

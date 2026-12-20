@@ -309,6 +309,7 @@ export const ExplorationSettings = ({
 						label={isDataLayer ? 'Databases' : 'Data'}
 					>
 						<MultiSelectFilter
+							canDeselectAll={false}
 							label={isDataLayer ? 'Databases' : 'Data'}
 							selected={selectedDatabaseId == null ? null : [selectedDatabaseId]}
 							onChange={(next) => {
@@ -333,6 +334,7 @@ export const ExplorationSettings = ({
 						<>
 							<SettingField icon={IconName.Certification} label="Certification">
 								<MultiSelectFilter
+									canDeselectAll={false}
 									label="Certification"
 									selected={asDiscovery(selectedCertifications)}
 									onChange={(next) => onSelectedCertificationsChange(next ?? [])}
@@ -383,6 +385,7 @@ export const ExplorationSettings = ({
 					)}
 					<SettingField icon={IconName.Tag} label="Tags">
 						<MultiSelectFilter
+							canDeselectAll={false}
 							label="Tags"
 							selected={asDiscovery(selectedTagIds)}
 							onChange={(next) => onSelectedTagIdsChange(next ?? [])}
