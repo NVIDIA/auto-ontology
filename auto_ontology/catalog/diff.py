@@ -116,7 +116,11 @@ def update_diff_from_existing_schema(
                 "writing it in full"
             )
             add_schema(new_schema, latest_timestamp, num_workers)
-            return
+            # Then diff as usual, so a table this ingest leaves out (an
+            # exclusion added since) is removed rather than left behind.
+            existing_schema = load_schema_from_graph(database_name, schema_name)
+            if existing_schema is None:
+                return
 
         existing_schema_node = existing_schema.get_schema_node()
 
