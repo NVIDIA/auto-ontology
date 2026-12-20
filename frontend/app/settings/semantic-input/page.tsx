@@ -401,7 +401,10 @@ const CustomPromptsSection = ({
 						<div className="settings-edit-field">
 							<Textarea
 								value={draft}
-								onChange={(e) => setDraft(e.target.value)}
+								onChange={(e) => {
+									setDraft(e.target.value);
+									setSaveError(null);
+								}}
 								placeholder="Enter Your Custom Prompt Prefix…"
 								rows={Math.max(4, draft.split('\n').length)}
 								readOnly={saving}
