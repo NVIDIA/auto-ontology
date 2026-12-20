@@ -223,7 +223,7 @@ const DiscoveryResults = ({
 			<RecentSearches
 				searches={recentSearches}
 				onSelect={onSelectRecent}
-				className="my-1 rounded-lg border border-divider"
+				className="mx-5 my-1 rounded-lg border border-divider"
 			/>
 		);
 	}
