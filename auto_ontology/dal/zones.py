@@ -361,10 +361,18 @@ def update_zone(
 
         name = updates.get("name")
         if name is None and item_ids:
-            # Moving the zone onto new items can put it in a database that
-            # already has a zone of its name, which create refuses. The page
-            # sends only what changed, so that edit arrives without a name.
-            name = locked[0]["name"]
+            # Moving the zone into a database that already has a zone of its
+            # name is what create refuses. The page sends only what changed, so
+            # that edit arrives without a name. Only databases the zone isn't in
+            # yet are checked: dropping items, or IDs that no longer resolve,
+            # must not be refused over a pair that already exists.
+            entered = set(_databases_for_items(item_ids)) - set(
+                _databases_for_items(_current_item_ids(zone_id))
+            )
+            if entered and _zone_name_exists(
+                locked[0]["name"], exclude_id=zone_id, item_ids=sorted(entered)
+            ):
+                raise ValueError(f"Zone with name {locked[0]['name']!r} already exists")
         if name is not None:
             # Fall back to the zone's *current* items. Zone names are unique per
             # database, not globally; with `item_ids` None -- a metadata-only
