@@ -45,8 +45,16 @@ def test_liveness_probe_is_open(client: TestClient) -> None:
 
 
 def test_the_token_gets_a_request_past_the_gate(client: TestClient) -> None:
+    # The OpenAPI document needs no store, so a 200 means the gate admitted it.
+    assert client.get("/openapi.json").status_code == 401
+    assert client.get("/openapi.json", headers=gateway_headers()).status_code == 200
+
+
+def test_a_route_that_checks_identity_is_reached_with_the_token(
+    client: TestClient,
+) -> None:
     # No identity header, so the route itself answers 401 before touching the
-    # store; what matters is that the gate let it through to the route.
+    # store, with its own message rather than the gate's.
     response = client.get("/api/groups", headers=gateway_headers())
     assert response.status_code == 401
-    assert response.json()["detail"] != "Gateway authentication required"
+    assert response.json()["detail"] == "Authenticated user required"

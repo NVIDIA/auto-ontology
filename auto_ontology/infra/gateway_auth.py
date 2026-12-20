@@ -32,6 +32,12 @@ logger = logging.getLogger(__name__)
 
 GATEWAY_TOKEN_HEADER = "x-auto-ontology-gateway-token"
 
+# Only ASCII whitespace is trimmed from the secret. ``str.strip()`` and
+# JavaScript's ``trim()`` disagree about other characters (U+FEFF, the
+# \x1c-\x1f separators), and a secret that trimmed differently on each side
+# would give each a different key. Must match ``SECRET_PADDING`` in the frontend.
+_SECRET_PADDING = " \t\r\n"
+
 # Changing the label rotates every token without touching AUTH_SECRET. It must
 # match ``LABEL`` in the frontend module.
 _LABEL = b"auto-ontology-gateway-v1"
@@ -39,7 +45,7 @@ _LABEL = b"auto-ontology-gateway-v1"
 
 def gateway_token() -> str | None:
     """The token for this deployment, or ``None`` when ``AUTH_SECRET`` is unset."""
-    secret = (os.environ.get("AUTH_SECRET") or "").strip()
+    secret = (os.environ.get("AUTH_SECRET") or "").strip(_SECRET_PADDING)
     if not secret:
         return None
     return hmac.new(secret.encode(), _LABEL, hashlib.sha256).hexdigest()
@@ -63,10 +69,14 @@ def require_gateway_secret() -> None:
 class GatewayAuthMiddleware:
     """Answer 401 to any HTTP request that lacks the gateway token.
 
+    A WebSocket connection is held to the same rule and refused before it is
+    accepted, so a socket route added later is not open by default. Only the
+    lifespan scope passes untouched.
+
     Written against the raw ASGI interface rather than ``BaseHTTPMiddleware``
     so streamed responses (chat) pass through untouched. *exempt_paths* are
-    matched exactly; they are the liveness and readiness probes, which carry
-    no credentials and return nothing but a status.
+    matched exactly, for HTTP only; they are the liveness and readiness
+    probes, which carry no credentials and return nothing but a status.
     """
 
     def __init__(self, app: ASGIApp, exempt_paths: Iterable[str] = ()) -> None:
@@ -74,7 +84,10 @@ class GatewayAuthMiddleware:
         self.exempt_paths = frozenset(exempt_paths)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] in self.exempt_paths:
+        kind = scope["type"]
+        if kind not in ("http", "websocket") or (
+            kind == "http" and scope["path"] in self.exempt_paths
+        ):
             await self.app(scope, receive, send)
             return
 
@@ -95,9 +108,13 @@ class GatewayAuthMiddleware:
 
         logger.warning(
             "Refused %s %s: missing or invalid gateway token",
-            scope.get("method", "?"),
+            scope.get("method", "WEBSOCKET"),
             scope["path"],
         )
+        if kind == "websocket":
+            # Closing before accepting is answered as an HTTP 403 handshake.
+            await send({"type": "websocket.close", "code": 1008})
+            return
         body = json.dumps({"detail": "Gateway authentication required"}).encode()
         await send(
             {

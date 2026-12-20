@@ -28,6 +28,16 @@ describe('gateway token', () => {
 		});
 	});
 
+	it('trims only ASCII whitespace from the secret, as the backend does', () => {
+		vi.stubEnv('AUTH_SECRET', ' \t secret\r\n');
+		expect(buildGatewayHeaders()[GATEWAY_TOKEN_HEADER]).toBe(deriveGatewayToken('secret'));
+		// U+FEFF is trimmed by String.prototype.trim() but not by Python's strip().
+		vi.stubEnv('AUTH_SECRET', '\ufeffsecret');
+		expect(buildGatewayHeaders()[GATEWAY_TOKEN_HEADER]).toBe(
+			deriveGatewayToken('\ufeffsecret'),
+		);
+	});
+
 	it('is omitted, not empty, when there is no secret', () => {
 		vi.stubEnv('AUTH_SECRET', '   ');
 		expect(buildGatewayHeaders()).toEqual({});

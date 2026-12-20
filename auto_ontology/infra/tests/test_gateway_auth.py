@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from auto_ontology.infra.gateway_auth import (
     GATEWAY_TOKEN_HEADER,
@@ -35,6 +36,12 @@ def client(secret: str) -> TestClient:
     @app.get("/data")
     def data() -> dict:
         return {"ok": True}
+
+    @app.websocket("/socket")
+    async def socket(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("hello")
+        await websocket.close()
 
     @app.post("/write")
     def write() -> dict:
@@ -134,3 +141,36 @@ def test_token_matches_the_frontend_derivation(
         gateway_token()
         == "1c25e07888233181080913d6a290a98c88f17ace4cf8b4360fb4a20bf7d88fc1"
     )
+
+
+def test_websocket_without_a_token_is_refused_before_it_is_accepted(
+    client: TestClient,
+) -> None:
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect("/socket"):
+            pass
+    assert refused.value.code == 1008
+
+
+def test_websocket_with_the_token_connects(client: TestClient) -> None:
+    with client.websocket_connect("/socket", headers=gateway_headers()) as socket:
+        assert socket.receive_text() == "hello"
+
+
+def test_websocket_is_not_covered_by_the_http_exemption(client: TestClient) -> None:
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/health"):
+            pass
+
+
+def test_only_ascii_whitespace_is_trimmed_from_the_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # U+FEFF is trimmed by JavaScript but not by this side, so it must not be
+    # trimmed here either, or the two would derive different keys.
+    monkeypatch.setenv("AUTH_SECRET", "secret")
+    plain = gateway_token()
+    monkeypatch.setenv("AUTH_SECRET", " \t secret\r\n")
+    assert gateway_token() == plain
+    monkeypatch.setenv("AUTH_SECRET", "\ufeffsecret")
+    assert gateway_token() != plain

@@ -21,6 +21,12 @@ export const GATEWAY_TOKEN_HEADER = 'x-auto-ontology-gateway-token';
 
 export const GATEWAY_LABEL = 'auto-ontology-gateway-v1';
 
+// Only ASCII whitespace is trimmed from the secret. `String.prototype.trim()`
+// and Python's `str.strip()` disagree about other characters (U+FEFF, the
+// \x1c-\x1f separators), which would give each side a different key. Must
+// match `_SECRET_PADDING` in auto_ontology/infra/gateway_auth.py.
+const SECRET_PADDING = /^[ \t\r\n]+|[ \t\r\n]+$/g;
+
 export const deriveGatewayToken = (secret: string): string =>
 	createHmac('sha256', secret).update(GATEWAY_LABEL).digest('hex');
 
@@ -30,6 +36,6 @@ export const deriveGatewayToken = (secret: string): string =>
  * be wrong for the life of the process.
  */
 export const buildGatewayHeaders = (): Record<string, string> => {
-	const secret = process.env.AUTH_SECRET?.trim();
+	const secret = process.env.AUTH_SECRET?.replace(SECRET_PADDING, '');
 	return secret ? { [GATEWAY_TOKEN_HEADER]: deriveGatewayToken(secret) } : {};
 };
