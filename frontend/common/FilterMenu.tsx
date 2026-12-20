@@ -104,7 +104,10 @@ export const FilterDropdown = ({
 					/>
 				</>
 			)}
-			<div role="menu" className="max-h-64 overflow-y-auto py-1.5">
+			<div
+				role="menu"
+				className={`max-h-64 overflow-y-auto ${allLabel !== undefined && !single && needle === '' ? 'pb-1.5' : 'py-1.5'}`}
+			>
 				{allLabel !== undefined && !single && needle === '' && (
 					<MenuAllRow
 						label={allLabel}
