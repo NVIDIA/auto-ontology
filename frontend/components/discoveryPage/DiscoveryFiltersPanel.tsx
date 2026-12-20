@@ -748,7 +748,7 @@ export const DiscoveryFiltersPanel = ({
 							onChange={(dataTypes) => onChange({ ...filters, dataTypes })}
 							options={DATA_TYPE_OPTIONS}
 							emptyText="No data types"
-							panelClassName="w-[185px] py-1.5"
+							panelClassName="w-[185px] overflow-hidden pb-1.5"
 						/>
 					</FilterRow>
 					<FilterRow
@@ -776,7 +776,7 @@ export const DiscoveryFiltersPanel = ({
 							options={CERTIFICATION_OPTIONS}
 							allLabel="All Status"
 							emptyText="No statuses"
-							panelClassName="w-[197px] overflow-hidden !border-0 !shadow-menu py-1.5"
+							panelClassName="w-[197px] overflow-hidden !border-0 !shadow-menu pb-1.5"
 						/>
 					</FilterRow>
 					<FilterRow

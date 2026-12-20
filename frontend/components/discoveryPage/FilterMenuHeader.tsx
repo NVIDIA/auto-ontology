@@ -20,12 +20,12 @@ export const FilterMenuHeader = ({
 	allSelected: boolean;
 	onBulk: () => void;
 	disabled?: boolean;
-	/** Taller, with a hairline beneath: the header of a menu that goes straight on to a search field. */
+	/** Taller, on the grey header fill, with a hairline beneath: the header of a menu that goes straight on to a search field. */
 	roomy?: boolean;
 }) => (
 	<div
 		className={`flex items-center justify-between gap-5 px-4 text-sm leading-5 whitespace-nowrap ${
-			roomy ? 'border-b border-[var(--color-menu-divider)] py-3' : 'py-1.5'
+			roomy ? 'border-b border-[var(--color-menu-divider)] bg-surface-header py-3' : 'py-1.5'
 		}`}
 	>
 		<span className="text-secondary">Filter By</span>

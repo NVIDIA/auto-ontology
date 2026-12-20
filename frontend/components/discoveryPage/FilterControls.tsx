@@ -98,7 +98,7 @@ export const MultiSelectFilter = ({
 	emptyText,
 	label,
 	searchPlaceholder,
-	panelClassName = 'w-[220px] py-1.5',
+	panelClassName = 'w-[220px] overflow-hidden pb-1.5',
 	allLabel,
 }: MultiSelectFilterProps) => {
 	const [search, setSearch] = useState('');
