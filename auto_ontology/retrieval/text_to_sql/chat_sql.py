@@ -89,13 +89,15 @@ _FALLBACK_WRITE_WORDS = re.compile(
 )
 
 
-# A ``/*!`` outside quotes and ordinary comments (group 1); those are matched
-# only to be skipped, so a quote inside a comment cannot hide a marker.
-_LITERAL_OR_EXECUTABLE_COMMENT = re.compile(
-    r"(/\*!)|/\*.*?\*/|--[^\n]*|#[^\n]*|"
-    r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`",
-    re.DOTALL,
+# Only MySQL-family servers execute the body of a ``/*! ... */`` comment, and
+# sqlglot drops it, so the parsed tree never shows what the server will run.
+# Scanning for the marker "outside quotes" needs each engine's comment and
+# quoting rules, which is how it got bypassed; refusing the marker anywhere in
+# these dialects (and when the dialect is unknown) needs none of them.
+_EXECUTABLE_COMMENT_DIALECTS = frozenset(
+    {"mysql", "starrocks", "doris", "singlestore", "tidb", "mariadb"}
 )
+
 
 # Keywords that start a write statement. sqlglot can fold a ``;``-less batch
 # (T-SQL ``SELECT 1 DELETE FROM t``) into one SELECT, so the token stream is
@@ -114,7 +116,6 @@ _WRITE_TOKENS = frozenset(
         "TRUNCATE",
         "REPLACE",
         "GRANT",
-        "COMMAND",
         "EXECUTE",
     )
     if hasattr(TokenType, name)
@@ -159,8 +160,7 @@ def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
     """
     if not sql or not sql.strip().strip(";").strip():
         raise ReadOnlyViolation("Empty SQL statement.")
-    if any(m.group(1) for m in _LITERAL_OR_EXECUTABLE_COMMENT.finditer(sql)):
-        # MySQL runs the body of a ``/*! ... */`` comment, but sqlglot drops it.
+    if "/*!" in sql and (dialect is None or dialect in _EXECUTABLE_COMMENT_DIALECTS):
         raise ReadOnlyViolation("MySQL executable comments (/*! ... */) are refused.")
     try:
         trees = [t for t in sqlglot.parse(sql, read=dialect or None) if t is not None]

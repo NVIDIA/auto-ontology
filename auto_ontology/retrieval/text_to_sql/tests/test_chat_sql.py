@@ -319,3 +319,18 @@ def test_a_quote_in_an_ordinary_comment_cannot_hide_an_executable_comment() -> N
 )
 def test_copy_columns_and_merge_hints_pass(sql: str) -> None:
     assert_read_only_sql(sql, "tsql")
+
+
+def test_dashes_without_a_space_cannot_hide_an_executable_comment() -> None:
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql("SELECT 1--1 /*!50000 INTO OUTFILE '/tmp/x' */", "mysql")
+
+
+def test_executable_comments_are_only_a_concern_on_mysql_family_servers() -> None:
+    assert_read_only_sql("SELECT '/*!' AS marker", "postgres")
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql("SELECT '/*!' AS marker", None)
+
+
+def test_command_named_columns_pass() -> None:
+    assert_read_only_sql("SELECT vacuum FROM dbo.t", "tsql")

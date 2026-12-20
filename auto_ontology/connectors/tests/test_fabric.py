@@ -1441,3 +1441,8 @@ def test_copy_column_and_merge_join_hint_are_not_writes() -> None:
         "SELECT a FROM dbo.t JOIN dbo.u ON t.a = u.a OPTION (MERGE JOIN)",
     ):
         assert prepare_read_only(sql) == sql
+
+
+def test_vacuum_column_is_not_a_write() -> None:
+    sql = "SELECT vacuum FROM dbo.t"
+    assert prepare_read_only(sql) == sql

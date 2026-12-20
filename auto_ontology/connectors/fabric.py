@@ -325,7 +325,7 @@ def _has_limit_keyword(sql: str, dialect: str, tree: exp.Expression) -> bool:
 _WRITE_KEYWORD_TOKENS = frozenset(
     getattr(TokenType, name)
     for name in ("DELETE", "INSERT", "UPDATE", "DROP", "ALTER", "CREATE", "MERGE")
-    + ("TRUNCATE", "GRANT", "COMMAND", "EXECUTE")
+    + ("TRUNCATE", "GRANT", "EXECUTE")
     if hasattr(TokenType, name)
 )
 
