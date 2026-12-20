@@ -482,7 +482,6 @@ export default function SemanticInputSettingsPage() {
 
 	const handleCreate = async (content: string): Promise<boolean> => {
 		try {
-			setError(null);
 			const created = await promptsApi.create({ content });
 			setPrompts((prev) => [created, ...prev]);
 			return true;
@@ -498,32 +497,27 @@ export default function SemanticInputSettingsPage() {
 			} catch {
 				// Keep the failure below.
 			}
-			setError('Failed to create custom prompt.');
 			return false;
 		}
 	};
 
 	const handleUpdate = async (id: string, content: string): Promise<boolean> => {
 		try {
-			setError(null);
 			const updated = await promptsApi.update(id, { content });
 			setPrompts((prev) => prev.map((p) => (p.id === id ? updated : p)));
 			return true;
 		} catch {
-			setError('Failed to save custom prompt.');
 			return false;
 		}
 	};
 
 	const handleDelete = async (id: string): Promise<boolean> => {
 		try {
-			setError(null);
 			const response = await promptsApi.delete(id);
 			if (!response.ok) throw new Error('Delete failed');
 			setPrompts((prev) => prev.filter((p) => p.id !== id));
 			return true;
 		} catch {
-			setError('Failed to delete custom prompt.');
 			return false;
 		}
 	};
