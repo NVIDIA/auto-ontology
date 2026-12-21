@@ -281,7 +281,7 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             if not targets:
                 continue
             if re.search(
-                r"\b(?:unrounded|without rounding|(?:not|never|don['’]t) round)\b",
+                r"\b(?:unrounded|without rounding|(?:not|never|don['’]t) round(?:ed)?)\b",
                 instruction,
             ):
                 return False

@@ -538,6 +538,9 @@ def test_precision_hold_does_not_suppress_empty_result_diagnostic(
         ),
         ("Report sales to two decimals not the unrounded value.", True),
         ("Do not return total sales unless rounded to two decimals.", True),
+        ("Do not return total sales unless it is rounded to two decimals.", True),
+        ("Do not return total sales unless it is not rounded to two decimals.", False),
+        ("Never show totals until they are not rounded to two decimals.", False),
         ("Never show totals until they are rounded to two decimals.", True),
         ("Don't report total sales without rounding to two decimals.", True),
         (
