@@ -263,16 +263,16 @@ def _grounded(requirement: Requirement, question: str) -> bool:
         )
         final = []
         for instruction in instructions:
-            # A negated output verb governs all its alternatives, including
-            # "the unrounded value or a value rounded to two decimals".
-            # Only the text before it can state a positive requirement.
-            # A new instruction above can independently request rounding.
-            instruction = re.split(
+            # A negated output verb covers all its alternatives, but
+            # "do not return X unless rounded" requires the rounding.
+            # Keep that prerequisite and any earlier positive request.
+            instruction = re.sub(
                 r"\b(?:not|never|don['’]t) (?:(?:return|show|report|give|display)\b"
-                r"|(?:(?:the|an|any) )?unrounded\b)",
+                r"|(?:(?:the|an|any) )?unrounded\b)"
+                r".*?(?:$|\b(?:unless|until)\b|\bwithout (?=rounding\b))",
+                " ",
                 instruction,
-                maxsplit=1,
-            )[0]
+            )
             targets = [
                 part
                 for part in re.split(r"\band\b", instruction)
