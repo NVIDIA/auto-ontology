@@ -173,15 +173,31 @@ def test_a_taken_name_is_qualified_with_the_rule_key(shop: Shop) -> None:
     assert term["name"] == f"{shop.order_term_name} ({shop.name}:r1)"
 
 
-def test_a_certified_description_survives_a_recompile(shop: Shop) -> None:
-    term = shop.rule("r1")
+@pytest.mark.parametrize("incoming_description", ["Reviewed", "Recompiled"])
+def test_a_certified_rule_keeps_its_description_and_scope(
+    shop: Shop, incoming_description: str
+) -> None:
+    term = shop.rule("r1", table_ids=[shop.orders])
     store().query_write(
         update(s.term)
         .where(s.term.c.id == term["id"])
         .values(description="Reviewed", description_certified=True)
     )
 
-    assert shop.rule("r1", description="Recompiled")["description"] == "Reviewed"
+    recompiled = shop.rule(
+        "r1",
+        description=incoming_description,
+        table_ids=[shop.orders, shop.customers],
+        attribute_ids=[shop.id_attr],
+    )
+
+    assert recompiled["id"] == term["id"]
+    assert _links(term["id"]) == ({shop.orders}, {shop.amount_attr})
+    assert rt.fetch_rule_terms_for_tables([shop.customers]) == []
+    [shown] = rt.fetch_rule_terms_for_tables([shop.orders])
+    assert shown["description"] == "Reviewed"
+    assert shown["description_certified"] is True
+    assert shown["columns"] == ["dw.orders.amount"]
 
 
 def test_only_rules_left_out_of_the_database_are_deleted(shop: Shop) -> None:

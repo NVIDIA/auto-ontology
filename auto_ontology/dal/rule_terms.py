@@ -126,8 +126,8 @@ def upsert_rule_term(
 
     Matched on *rule_key*, so a recompile updates the rule's Term in place. The
     name is qualified with the rule key when another Term holds it. A certified
-    name or description is a person's and is kept. Returns the stored
-    ``{id, name, description}``.
+    name is kept. A certified description is kept together with its table and
+    attribute links. Returns the stored ``{id, name, description}``.
     """
     candidates = [name, f"{name} ({rule_key})"]
     with write_transaction():
@@ -155,9 +155,13 @@ def upsert_rule_term(
                     generation_status="generated",
                     generation_note=None,
                 )
-                .returning(s.term.c.description)
+                .returning(s.term.c.description, s.term.c.description_certified)
             )
             description = stored[0]["description"] or ""
+            # Use the certification state from the update itself so the choice
+            # to preserve the description and its scope cannot diverge.
+            if stored[0]["description_certified"]:
+                return {"id": term_id, "name": persisted, "description": description}
         else:
             term_id = None
             persisted = name
