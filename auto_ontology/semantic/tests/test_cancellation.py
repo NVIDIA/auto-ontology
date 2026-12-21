@@ -26,6 +26,14 @@ from auto_ontology.semantic.cancellation import (
 
 
 @pytest.fixture(autouse=True)
+def _no_table_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """compile_semantic_layer reads every table's key; these tests stub the store."""
+    monkeypatch.setattr(
+        "auto_ontology.semantic.pipeline.fetch_table_keys", lambda _db: []
+    )
+
+
+@pytest.fixture(autouse=True)
 def _clean_flag() -> Iterator[None]:
     clear_cancel()
     yield

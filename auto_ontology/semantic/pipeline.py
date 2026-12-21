@@ -14,12 +14,14 @@ from types import TracebackType
 from auto_ontology.dal.datasources import (
     fetch_all_tables_without_term,
     fetch_table_context,
+    fetch_table_keys,
 )
 from auto_ontology.infra.feature_flags import (
     is_flag_enabled,
 )
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
+from auto_ontology.semantic.fk_suggester import build_key_table_index
 from auto_ontology.semantic.embed import SemanticEmbedder
 from auto_ontology.semantic.models import ProcessTableResult
 from auto_ontology.semantic.visit_enter import process_table, reset_sampling_breaker
@@ -197,6 +199,9 @@ def compile_semantic_layer(
         fetch_all_tables_without_term(database_name),
         key=lambda table: _table_commit_key(database_name, table),
     )
+    # Every table's key, read once: FK detection nominates columns named after
+    # another table, and on a recompile most of those tables already have Terms.
+    key_tables = build_key_table_index(fetch_table_keys(database_name))
     commit_queue = _OrderedCommitQueue()
     # Read once per run, not once per table: the flag lives in Postgres and
     # tables are processed in parallel, so a per-table read would be hundreds
@@ -290,6 +295,7 @@ def compile_semantic_layer(
                 capture_sample_values=is_capture_sample_values,
                 detect_date_formats=is_detect_date_formats,
                 commit_slot=commit_slot,
+                key_tables=key_tables,
             )
         except Exception:
             logger.exception("Unexpected error processing table %s", table_name)

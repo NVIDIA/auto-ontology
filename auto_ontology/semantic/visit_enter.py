@@ -52,6 +52,7 @@ from auto_ontology.semantic.deterministic import (
 from auto_ontology.semantic.domain import DomainSummary
 from auto_ontology.semantic.embed import _MAX_EMBEDDED_JSON_SAMPLE_LEN, SemanticEmbedder
 from auto_ontology.semantic.fk_suggester import (
+    KeyTableIndex,
     declared_pk_column_names,
     suggest_potential_foreign_keys,
 )
@@ -1210,8 +1211,13 @@ def process_table(
     capture_sample_values: bool = True,
     detect_date_formats: bool = True,
     commit_slot: AbstractContextManager[None] | None = None,
+    key_tables: KeyTableIndex | None = None,
 ) -> ProcessTableResult:
     """Build taxonomy nodes for one table: Term and ColumnAttributes.
+
+    ``key_tables`` indexes the database's single-column-keyed tables by name
+    (see :func:`~auto_ontology.semantic.fk_suggester.build_key_table_index`),
+    so FK detection can nominate a column named after one of them.
 
     ``probe_distinct_values`` mirrors the "Distinct Column Sample Values" setting,
     read once per run by the caller. It gates only the per-column ``SELECT
@@ -1324,7 +1330,7 @@ def process_table(
     declared_fks = ctx.get("fks", [])
     with _step(table_name, "Detecting foreign keys"):
         fk_suggestions = suggest_potential_foreign_keys(
-            table, ctx, columns_profiling_samples
+            table, ctx, columns_profiling_samples, key_tables=key_tables
         )
     suggested_fk_names = {s.column_name for s in fk_suggestions.suggestions}
     declared_fk_names = {
