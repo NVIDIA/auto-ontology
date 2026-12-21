@@ -5,6 +5,10 @@
 import pandas as pd
 import pytest
 
+from auto_ontology.retrieval.text_to_sql.chat_sql import (
+    ReadOnlyViolation,
+    assert_read_only_sql,
+)
 from auto_ontology.retrieval.text_to_sql.react import run_sql as tool
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
@@ -69,6 +73,40 @@ def test_output_alias_and_cte_columns_are_not_reported() -> None:
 )
 def test_non_queries_are_refused(sql: str, message: str) -> None:
     assert message in _problems(sql)[0]
+
+
+@pytest.mark.parametrize(
+    "dialect, sql, allowed",
+    [
+        ("mysql", "SELECT '/*!' AS marker", False),
+        (None, "SELECT '/*!' AS marker", False),
+        ("postgres", "SELECT '/*!' AS marker", True),
+        ("sqlite", "SELECT 1 UNION ALL SELECT 2", True),
+        ("sqlite", "SELECT 1; SELECT 2", False),
+        ("tsql", "SELECT 1 DELETE FROM orders", False),
+        ("tsql", "SELECT t.amount FROM dbo.orders AS t", True),
+        ("oracle", "SELECT 1 FROM dual", True),
+        ("oracle", "SELECT * FROM orders FOR UPDATE", False),
+    ],
+)
+def test_react_and_chat_apply_the_same_read_rules(
+    dialect: str | None, sql: str, allowed: bool
+) -> None:
+    result = tool.check_read_query(sql, dialect)
+    if allowed:
+        assert_read_only_sql(sql, dialect)
+        assert result.problems == []
+        assert result.statement is not None
+    else:
+        with pytest.raises(ReadOnlyViolation):
+            assert_read_only_sql(sql, dialect)
+        assert result.problems
+
+
+def test_react_needs_a_tree_even_when_chat_allows_a_text_fallback() -> None:
+    sql = "SELECT ((( FROM"
+    assert_read_only_sql(sql, "oracle")
+    assert "does not parse" in tool.check_read_query(sql, "oracle").problems[0]
 
 
 @pytest.mark.parametrize(
@@ -138,6 +176,19 @@ def test_run_sql_checks_before_touching_the_database(
     ctx, connector = _ctx(monkeypatch)
     text = tool.run_sql(ctx, "SELECT bogus FROM orders")
     assert text.startswith("Not run.")
+    assert connector.executed == []
+    assert ctx.sql_runs == 0
+
+
+def test_run_sql_refuses_before_catalog_or_execution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx, connector = _ctx(monkeypatch)
+    monkeypatch.setattr(connector, "dialect", "mysql")
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: pytest.fail("catalog accessed"))
+    text = tool.run_sql(ctx, "SELECT '/*!' AS marker")
+    assert text.startswith("Not run.")
+    assert "executable comments" in text
     assert connector.executed == []
     assert ctx.sql_runs == 0
 
