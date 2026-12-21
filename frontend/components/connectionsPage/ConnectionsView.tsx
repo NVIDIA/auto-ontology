@@ -83,12 +83,26 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 		setSsoError(null);
 		setSsoFederationPending(databaseName);
 
+		// Captured before the optimistic update so a failed write restores
+		// both fields it clears, including a prior invalid-flag warning.
+		const previous = connections.find((c) => c.database_name === databaseName)?.connection;
+		const previousSsoFederation =
+			previous && 'sso_federation' in previous ? previous.sso_federation : undefined;
+		const previousSsoFederationInvalid = previous?.sso_federation_invalid;
+
 		// Optimistic update — applied before the write so the checkbox doesn't
 		// snap back while it is out.
 		await patchConnections((prev) =>
 			prev.map((c) =>
 				c.database_name === databaseName
-					? { ...c, connection: { ...c.connection, sso_federation: enabled, sso_federation_invalid: false } }
+					? {
+							...c,
+							connection: {
+								...c.connection,
+								sso_federation: enabled,
+								sso_federation_invalid: false,
+							},
+						}
 					: c,
 			),
 		);
@@ -101,7 +115,17 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 			await patchConnections((prev) =>
 				prev.map((c) =>
 					c.database_name === databaseName
-						? { ...c, connection: { ...c.connection, sso_federation: !enabled } }
+						? {
+								...c,
+								connection: {
+									...c.connection,
+									sso_federation:
+										previousSsoFederation !== undefined
+											? previousSsoFederation
+											: !enabled,
+									sso_federation_invalid: previousSsoFederationInvalid,
+								},
+							}
 						: c,
 				),
 			);

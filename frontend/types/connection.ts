@@ -23,7 +23,6 @@ export type DatabricksConnectionParams = {
 	 * unaffected and always uses the stored token.
 	 */
 	sso_federation?: boolean | null;
-	/** Set by the API when the stored flag is invalid or on a non-Databricks type. */
 };
 
 export type PostgresConnectionParams = {

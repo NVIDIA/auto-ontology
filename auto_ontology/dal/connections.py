@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from auto_ontology.connectors.vault import read_secret
+from auto_ontology.connectors.vault import read_secret, read_secrets_strict
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
 
@@ -32,15 +33,43 @@ def list_connections() -> list[dict[str, Any]]:
     Vault wins when it holds a secret for the database name; otherwise the
     stored value is used. Databases with neither are skipped, which is what
     makes this "connections" rather than "databases" — an ingested catalog with
-    no UI connection has nothing to return.
+    no UI connection has nothing to return. A Vault lookup that fails reads
+    as no secret, so the result can be partial without saying so.
     """
-    connections: list[dict[str, Any]] = []
-    for row in store().query_read(
+    return _list_connections(read_secret)
+
+
+def list_connections_strict() -> list[dict[str, Any]]:
+    """Like :func:`list_connections`, but a failed Vault lookup raises.
+
+    Only a genuinely missing secret falls back to the catalog row. Callers
+    deciding which credentials may run need the complete store or an error,
+    never a partial list that looks complete. Secrets are read with one
+    Vault login for the whole list.
+    """
+    rows = _connection_rows()
+    secrets = read_secrets_strict(str(row["name"]) for row in rows)
+    return _resolve_connections(rows, secrets.get)
+
+
+def _connection_rows() -> list[Any]:
+    return store().query_read(
         select(s.catalog_database.c.name, s.catalog_database.c.connection).order_by(
             s.catalog_database.c.name
         )
-    ):
-        secret = read_secret(str(row["name"]))
+    )
+
+
+def _list_connections(read: Callable[[str], Any]) -> list[dict[str, Any]]:
+    return _resolve_connections(_connection_rows(), read)
+
+
+def _resolve_connections(
+    rows: list[Any], read: Callable[[str], Any]
+) -> list[dict[str, Any]]:
+    connections: list[dict[str, Any]] = []
+    for row in rows:
+        secret = read(str(row["name"]))
         if secret:
             connections.append(secret)
             continue

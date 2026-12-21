@@ -286,6 +286,15 @@ def get_chat_connectors(
     credentials; it never receives the caller's token. Env connectors have
     no stored flag and are kept unless a same-name record is flagged.
     With a target, the token is exchanged only with that workspace.
+
+    Stored or env credentials run only after a complete read of the
+    connection store: the strict read raises on a failed Vault lookup
+    instead of masking that connection, so an env connector with no
+    same-name record really is not a UI connection. If the store cannot
+    be read, the turn fails unless every cached connector is a
+    non-Databricks UI connector, which can never hold a federated
+    identity (a legacy flag on such a connector is refused on the
+    normal path; the outage return never sends it a token).
     """
     from auto_ontology.connectors.databricks_oauth import (
         DatabricksOAuthError,
@@ -293,13 +302,23 @@ def get_chat_connectors(
         is_databricks_connection,
         uses_sso_federation,
     )
-    from auto_ontology.dal.connections import list_connections
+    from auto_ontology.dal.connections import list_connections_strict
 
     try:
-        connections = list_connections()
+        connections = list_connections_strict()
     except Exception:
         logger.exception("Failed to load connections for per-user Databricks auth")
-        if subject_token or _connectors is None or _connectors_databricks_names:
+        if (
+            subject_token
+            or _connectors is None
+            or len(_connectors_meta) != len(_connectors)
+            or any(
+                kind != "other" or _name_key(name) != _name_key(connector.database_name)
+                for (name, kind), connector in zip(
+                    _connectors_meta, _connectors, strict=True
+                )
+            )
+        ):
             raise
         return list(_connectors)
 
@@ -369,15 +388,13 @@ def get_chat_connectors(
         name = _name_key(connector.database_name)
         if name in exchanged_names:
             continue
-        if index < len(meta) and _name_key(meta[index][0]) != name:
+        if index >= len(meta) or _name_key(meta[index][0]) != name:
+            # Unknown provenance: never guess that stored credentials are
+            # safe to run.
             dropped.add(name)
             logger.error("Excluding connector %r: cache metadata mismatch.", name)
             continue
-        kind = (
-            meta[index][1]
-            if index < len(meta)
-            else ("databricks" if name in _connectors_databricks_names else "other")
-        )
+        kind = meta[index][1]
         same_name = records.get(name, [])
         if kind == "databricks":
             keep = bool(same_name) and all(
@@ -403,7 +420,11 @@ def get_chat_connectors(
             "The target connection could not be confirmed for this "
             "request; refusing to fall back to its stored access token"
         )
-    if dropped and not target and len(loaded) <= 1:
+    # Count the final set, including federated replacements not yet
+    # exchanged, so dropping one connector beside a replacement is not
+    # mistaken for a reroute to a sole remaining connector.
+    final_count = len(loaded) + (len(selected) if subject_token else 0)
+    if dropped and not target and final_count <= 1:
         raise DatabricksOAuthError(
             "A connection was excluded from this request and too few "
             "connectors remain to route safely; refusing to fall back "

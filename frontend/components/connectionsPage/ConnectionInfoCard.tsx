@@ -100,9 +100,14 @@ export const ConnectionInfoCard = ({
 					<label className="flex cursor-pointer items-start gap-2">
 						<Checkbox
 							checked={ssoFederationOn}
-							disabled={disabled || ssoFederationPending || databricks == null}
+							disabled={
+								disabled ||
+								ssoFederationPending ||
+								databricks == null ||
+								onSsoFederationChange == null
+							}
 							onChange={(checked) =>
-								onSsoFederationChange(connection.database_name, checked)
+								onSsoFederationChange?.(connection.database_name, checked)
 							}
 							data-testid={`sso-federation-${connection.database_name}`}
 							aria-label="SSO federation"

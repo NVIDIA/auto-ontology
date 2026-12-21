@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Iterable
 import hvac
 
 logger = logging.getLogger(__name__)
@@ -88,18 +89,56 @@ def write_secret(database_name: str, secret: dict[str, str]) -> None:
     )
 
 
-def read_secret(database_name: str) -> dict[str, str] | str:
+def read_secret_strict(database_name: str) -> dict[str, str] | None:
+    """The stored connection, or ``None`` when Vault holds no secret.
+
+    Unlike :func:`read_secret`, a lookup that fails raises instead of
+    reading as no secret, following :func:`has_secret`: a caller deciding
+    which credentials may run must not take a Vault outage for "nothing is
+    stored there". Only a genuinely missing secret returns ``None``.
+    """
     if not is_vault_configured():
-        return ""
+        return None
+    # get_client is outside the read try in _read_secret_strict: an AppRole
+    # login answering 404 raises InvalidPath too, and that is a failed
+    # lookup, not a missing secret.
+    return _read_secret_strict(get_client(), database_name)
+
+
+def read_secrets_strict(
+    database_names: Iterable[str],
+) -> dict[str, dict[str, str] | None]:
+    """Strict-read many secrets with one Vault login.
+
+    The chat path revalidates the whole store every turn; logging in per
+    connection would multiply that cost by the number of catalog rows.
+    """
+    names = list(database_names)
+    if not names or not is_vault_configured():
+        return {name: None for name in names}
+    client = get_client()
+    return {name: _read_secret_strict(client, name) for name in names}
+
+
+def _read_secret_strict(
+    client: hvac.Client, database_name: str
+) -> dict[str, str] | None:
     mount_point = os.environ.get("VAULT_KV_MOUNT", "auto-ontology")
     try:
-        client = get_client()
         response = client.secrets.kv.v1.read_secret(
             path=database_name,
             mount_point=mount_point,
         )
-        return json.loads(response["data"]["connection"])
+    except hvac.exceptions.InvalidPath:
+        return None
+    return json.loads(response["data"]["connection"])
+
+
+def read_secret(database_name: str) -> dict[str, str] | str:
+    try:
+        return read_secret_strict(database_name) or ""
     except Exception:
+        mount_point = os.environ.get("VAULT_KV_MOUNT", "auto-ontology")
         logger.warning(
             "Could not read Vault secret for database %r (mount=%s); "
             "treating as no secret",

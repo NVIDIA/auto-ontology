@@ -19,8 +19,15 @@ from auto_ontology.connectors.databricks_oauth import (
 
 
 @pytest.fixture(autouse=True)
-def _clear_cache() -> None:
+def _clear_cache(monkeypatch: MonkeyPatch) -> None:
     databricks_oauth.clear_cache()
+    # Registry globals are process state; tests that build the real cache
+    # must not leak its metadata into tests that mock the connectors.
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_connectors_meta", [])
+    monkeypatch.setattr(registry, "_connectors_databricks_names", set())
     # `any_connection_uses_sso_federation` memoises for a TTL, so without this a
     # result cached by one test decides the answer in the next.
     databricks_oauth.invalidate_sso_federation_cache()
@@ -434,7 +441,7 @@ def test_set_sso_federation_updates_only_the_flag(monkeypatch: MonkeyPatch) -> N
     }
     captured: dict[str, Any] = {}
 
-    monkeypatch.setattr(service, "list_connections", lambda: [stored])
+    monkeypatch.setattr(service, "list_connections_strict", lambda: [stored])
     monkeypatch.setattr(service, "is_vault_configured", lambda: False)
     monkeypatch.setattr(
         service, "insert_connection", lambda **kwargs: captured.update(kwargs)
@@ -455,7 +462,7 @@ def test_set_sso_federation_updates_only_the_flag(monkeypatch: MonkeyPatch) -> N
 def test_set_sso_federation_unknown_database_raises(monkeypatch: MonkeyPatch) -> None:
     from auto_ontology.server.connections import service
 
-    monkeypatch.setattr(service, "list_connections", lambda: [])
+    monkeypatch.setattr(service, "list_connections_strict", lambda: [])
 
     with pytest.raises(LookupError, match="No connection found"):
         service.set_sso_federation(database_name="nope", enabled=True)
@@ -526,6 +533,14 @@ def _federated_connection() -> dict[str, Any]:
     }
 
 
+def _patch_store(monkeypatch: MonkeyPatch, read: Any) -> None:
+    """Patch both store reads: chat revalidates strictly, cache builds forgive."""
+    import auto_ontology.dal.connections as dal
+
+    monkeypatch.setattr(dal, "list_connections", read)
+    monkeypatch.setattr(dal, "list_connections_strict", read)
+
+
 def test_registry_federated_readable_wins_over_corrupt_sibling(
     monkeypatch: MonkeyPatch,
 ) -> None:
@@ -537,12 +552,9 @@ def test_registry_federated_readable_wins_over_corrupt_sibling(
     """
     from types import SimpleNamespace
 
-    import auto_ontology.dal.connections as dal
     from auto_ontology.connectors import registry
 
-    monkeypatch.setattr(
-        dal, "list_connections", lambda: [_federated_connection(), "sso"]
-    )
+    _patch_store(monkeypatch, lambda: [_federated_connection(), "sso"])
     monkeypatch.setattr(
         databricks_oauth,
         "exchange_subject_token",
@@ -577,10 +589,9 @@ def test_registry_bad_flag_raises_despite_corrupt_sibling(
 ) -> None:
     """A corrupt element must not mask a bad flag in the registry either:
     the documented ValueError, never an AttributeError or a PAT fallback."""
-    import auto_ontology.dal.connections as dal
     from auto_ontology.connectors import registry
 
-    monkeypatch.setattr(dal, "list_connections", lambda: connections)
+    _patch_store(monkeypatch, lambda: connections)
     with pytest.raises(ValueError, match="sso_federation must be a boolean"):
         registry.get_connectors_for_subject_token("sso-jwt")
 
@@ -650,12 +661,10 @@ def test_registry_never_exchanges_token_with_non_databricks(
     caller's JWT, even beside a genuinely federated Databricks one."""
     from types import SimpleNamespace
 
-    import auto_ontology.dal.connections as dal
     from auto_ontology.connectors import registry
 
-    monkeypatch.setattr(
-        dal,
-        "list_connections",
+    _patch_store(
+        monkeypatch,
         lambda: [
             {
                 "type": "postgresql",
@@ -700,10 +709,9 @@ def test_registry_token_without_federated_connection_fails_closed(
     turn as federated. If the worker's read then finds no federated
     connection (e.g. Vault omitted the row), it must refuse rather than
     silently run under the stored PAT."""
-    import auto_ontology.dal.connections as dal
     from auto_ontology.connectors import registry
 
-    monkeypatch.setattr(dal, "list_connections", lambda: connections)
+    _patch_store(monkeypatch, lambda: connections)
     monkeypatch.setattr(
         registry,
         "get_connectors",
@@ -722,10 +730,9 @@ def test_registry_missing_one_row_drops_only_that_connector(
     healthy federated turn still runs."""
     from types import SimpleNamespace
 
-    import auto_ontology.dal.connections as dal
     from auto_ontology.connectors import registry
 
-    monkeypatch.setattr(dal, "list_connections", lambda: [_federated_connection()])
+    _patch_store(monkeypatch, lambda: [_federated_connection()])
     monkeypatch.setattr(
         databricks_oauth,
         "exchange_subject_token",
@@ -757,7 +764,7 @@ def test_set_sso_federation_rejects_non_databricks(monkeypatch: MonkeyPatch) -> 
 
     monkeypatch.setattr(
         service,
-        "list_connections",
+        "list_connections_strict",
         lambda: [{"type": "postgresql", "database": "main"}],
     )
     with pytest.raises(ValueError, match="only supported for Databricks"):
@@ -795,13 +802,10 @@ def test_registry_reuses_cached_non_federated_databricks(
     still shows that connection as non-federated."""
     from types import SimpleNamespace
 
-    import auto_ontology.dal.connections as dal
     from auto_ontology.connectors import registry
 
     other = {**_federated_connection(), "database": " other ", "sso_federation": False}
-    monkeypatch.setattr(
-        dal, "list_connections", lambda: [_federated_connection(), other]
-    )
+    _patch_store(monkeypatch, lambda: [_federated_connection(), other])
     monkeypatch.setattr(
         databricks_oauth,
         "exchange_subject_token",
@@ -821,6 +825,11 @@ def test_registry_reuses_cached_non_federated_databricks(
     monkeypatch.setattr(
         registry, "_connectors_databricks_names", {"catalog", "other"}, raising=False
     )
+    monkeypatch.setattr(
+        registry,
+        "_connectors_meta",
+        [("catalog", "databricks"), ("other", "databricks")],
+    )
 
     loaded = registry.get_connectors_for_subject_token("sso-jwt")
 
@@ -833,10 +842,9 @@ def _chat_registry(
     cached: list[Any],
     meta: list[tuple[str, str]] | None = None,
 ) -> Any:
-    import auto_ontology.dal.connections as dal
     from auto_ontology.connectors import registry
 
-    monkeypatch.setattr(dal, "list_connections", lambda: connections)
+    _patch_store(monkeypatch, lambda: connections)
     monkeypatch.setattr(registry, "get_connectors", lambda: list(cached))
     monkeypatch.setattr(
         registry,
@@ -1022,7 +1030,7 @@ def test_set_sso_federation_vault_blanks_catalog(monkeypatch: MonkeyPatch) -> No
 
     stored = {**_federated_connection(), "sso_federation": False}
     calls: list[tuple[str, Any]] = []
-    monkeypatch.setattr(service, "list_connections", lambda: [stored])
+    monkeypatch.setattr(service, "list_connections_strict", lambda: [stored])
     monkeypatch.setattr(service, "is_vault_configured", lambda: True)
     monkeypatch.setattr(
         service, "write_secret", lambda name, conn: calls.append(("vault", conn))
@@ -1037,3 +1045,256 @@ def test_set_sso_federation_vault_blanks_catalog(monkeypatch: MonkeyPatch) -> No
 
     assert [kind for kind, _ in calls] == ["vault", "catalog"]
     assert calls[1][1]["connection"] == ""
+
+
+def _strict_read_fails(monkeypatch: MonkeyPatch) -> None:
+    """Vault read failure: forgiving read masks it as no connections."""
+    import auto_ontology.dal.connections as dal
+
+    def boom() -> list[Any]:
+        raise ConnectionError("vault unreachable")
+
+    monkeypatch.setattr(dal, "list_connections", lambda: [])
+    monkeypatch.setattr(dal, "list_connections_strict", boom)
+
+
+@pytest.mark.parametrize("target", [None, "catalog"])
+@pytest.mark.parametrize("subject_token", [None, "sso-jwt"])
+def test_chat_refuses_env_connectors_when_store_read_fails(
+    monkeypatch: MonkeyPatch, target: str | None, subject_token: str | None
+) -> None:
+    """A Vault outage must not switch chat to same-name env credentials.
+
+    The blanked catalog row plus a failed Vault read leaves no readable UI
+    connection, so the cache can hold CONNECTION_STRINGS connectors carrying
+    a stored PAT. Two env connectors, so the dropped-guard cannot hide it.
+    """
+    from types import SimpleNamespace
+
+    env = [
+        SimpleNamespace(database_name="catalog"),
+        SimpleNamespace(database_name="hr"),
+    ]
+    registry = _chat_registry(monkeypatch, [], env, [("catalog", "env"), ("hr", "env")])
+    monkeypatch.setattr(registry, "_connectors", env)
+    _strict_read_fails(monkeypatch)
+
+    with pytest.raises(ConnectionError, match="vault unreachable"):
+        registry.get_chat_connectors(subject_token, target)
+
+
+def test_chat_store_failure_with_other_only_cache_returns_cache(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Non-Databricks UI connectors can never hold a federated identity,
+    so a store failure still returns that cache (availability preserved)."""
+    from types import SimpleNamespace
+
+    cached = [SimpleNamespace(database_name="warehouse")]
+    registry = _chat_registry(monkeypatch, [], cached, [("warehouse", "other")])
+    monkeypatch.setattr(registry, "_connectors", cached)
+    _strict_read_fails(monkeypatch)
+
+    assert registry.get_chat_connectors(None, None) == cached
+
+
+def test_chat_dropped_guard_counts_exchanged_replacements(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """The reroute guard counts the final set: one kept connector plus the
+    exchanged federated replacement is two, not a silent reroute to one."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        databricks_oauth,
+        "exchange_subject_token",
+        lambda host, token: "exchanged-token",
+    )
+    registry = _chat_registry(
+        monkeypatch,
+        [
+            _federated_connection(),
+            {"type": "snowflake", "database": "pg", "sso_federation": True},
+        ],
+        [SimpleNamespace(database_name="hr"), SimpleNamespace(database_name="pg")],
+        [("hr", "other"), ("pg", "other")],
+    )
+    monkeypatch.setattr(
+        registry,
+        "create_connector",
+        lambda connection_string, **kwargs: SimpleNamespace(database_name="catalog"),
+    )
+
+    loaded = registry.get_chat_connectors("sso-jwt", None)
+
+    assert [c.database_name for c in loaded] == ["hr", "catalog"]
+
+
+def test_chat_dropped_guard_rejects_single_final_without_exchanging(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Still reject a final set of one, and refuse before exchanging."""
+    from types import SimpleNamespace
+
+    exchanges: list[str] = []
+    monkeypatch.setattr(
+        databricks_oauth,
+        "exchange_subject_token",
+        lambda host, token: exchanges.append(host) or "exchanged-token",
+    )
+    registry = _chat_registry(
+        monkeypatch,
+        [
+            _federated_connection(),
+            {"type": "snowflake", "database": "pg", "sso_federation": True},
+        ],
+        [SimpleNamespace(database_name="pg")],
+        [("pg", "other")],
+    )
+
+    with pytest.raises(DatabricksOAuthError, match="refusing"):
+        registry.get_chat_connectors("sso-jwt", None)
+    assert exchanges == []
+
+
+def test_list_connections_strict_raises_on_vault_failure(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Strict read: a failed Vault lookup raises instead of masking the row."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+
+    row = {"name": "catalog", "connection": None}
+    monkeypatch.setattr(
+        dal, "store", lambda: SimpleNamespace(query_read=lambda q: [row])
+    )
+
+    def boom(names: Any) -> Any:
+        raise ConnectionError("vault unreachable")
+
+    monkeypatch.setattr(dal, "read_secrets_strict", boom)
+
+    with pytest.raises(ConnectionError, match="vault unreachable"):
+        dal.list_connections_strict()
+
+
+def test_list_connections_strict_missing_secret_falls_back_to_row(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Only a genuinely missing secret falls back to the catalog row."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+
+    legacy = {"type": "databricks", "database": "catalog", "sso_federation": True}
+    row = {"name": "catalog", "connection": legacy}
+    monkeypatch.setattr(
+        dal, "store", lambda: SimpleNamespace(query_read=lambda q: [row])
+    )
+    monkeypatch.setattr(dal, "read_secrets_strict", lambda names: {"catalog": None})
+
+    assert dal.list_connections_strict() == [legacy]
+
+
+def test_set_sso_federation_vault_blank_failure_reports_committed(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Vault write is the commit point: if blanking the legacy catalog copy
+    then fails, report the committed flag and still refresh caches."""
+    from auto_ontology.server.connections import service
+
+    stored = {**_federated_connection(), "sso_federation": False}
+    refreshed: list[bool] = []
+    monkeypatch.setattr(service, "list_connections_strict", lambda: [stored])
+    monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(service, "write_secret", lambda name, conn: None)
+
+    def blank_fails(**kwargs: Any) -> None:
+        raise ConnectionError("catalog write failed")
+
+    monkeypatch.setattr(service, "insert_connection", blank_fails)
+    monkeypatch.setattr(
+        service, "_refresh_connection_caches", lambda: refreshed.append(True)
+    )
+
+    result = service.set_sso_federation(database_name="catalog", enabled=True)
+
+    assert result == {"database_name": "catalog", "sso_federation": True}
+    assert refreshed == [True]
+
+
+def test_set_sso_federation_vault_write_failure_skips_catalog(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """If the Vault write itself fails, nothing changed and the error shows."""
+    from auto_ontology.server.connections import service
+
+    stored = {**_federated_connection(), "sso_federation": False}
+    monkeypatch.setattr(service, "list_connections_strict", lambda: [stored])
+    monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+
+    def write_fails(name: str, conn: Any) -> None:
+        raise ConnectionError("vault write failed")
+
+    monkeypatch.setattr(service, "write_secret", write_fails)
+    monkeypatch.setattr(
+        service,
+        "insert_connection",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("catalog touched")),
+    )
+
+    with pytest.raises(ConnectionError, match="vault write failed"):
+        service.set_sso_federation(database_name="catalog", enabled=True)
+
+
+@pytest.mark.parametrize(
+    ("cached_names", "meta", "subject_token"),
+    [
+        (
+            ["warehouse", "catalog"],
+            [("warehouse", "other"), ("catalog", "databricks")],
+            None,
+        ),
+        (["warehouse"], [("warehouse", "other")], "sso-jwt"),
+        (["warehouse"], [], None),
+        (["warehouse"], [("other-name", "other")], None),
+    ],
+)
+def test_chat_store_failure_refuses_unproven_cache(
+    monkeypatch: MonkeyPatch,
+    cached_names: list[str],
+    meta: list[tuple[str, str]],
+    subject_token: str | None,
+) -> None:
+    """Only an all-other cache with aligned metadata survives a store failure."""
+    from types import SimpleNamespace
+
+    cached = [SimpleNamespace(database_name=name) for name in cached_names]
+    registry = _chat_registry(monkeypatch, [], cached, meta)
+    monkeypatch.setattr(registry, "_connectors", cached)
+    _strict_read_fails(monkeypatch)
+
+    with pytest.raises(ConnectionError, match="vault unreachable"):
+        registry.get_chat_connectors(subject_token, None)
+
+
+def test_set_sso_federation_store_failure_writes_nothing(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Toggle reads strictly: a Vault blip must not overwrite the current
+    secret with a stale catalog copy, or report the connection missing."""
+    from auto_ontology.server.connections import service
+
+    def boom() -> list[Any]:
+        raise ConnectionError("vault unreachable")
+
+    monkeypatch.setattr(service, "list_connections_strict", boom)
+    monkeypatch.setattr(
+        service,
+        "write_secret",
+        lambda name, conn: (_ for _ in ()).throw(AssertionError("vault written")),
+    )
+
+    with pytest.raises(ConnectionError, match="vault unreachable"):
+        service.set_sso_federation(database_name="catalog", enabled=True)

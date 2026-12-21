@@ -100,7 +100,8 @@ def _worker_loop(
         # Eagerly build the heavyweights so they're hot before the first ask.
         data_retriever = get_data_objects_retriever()
         semantic_retriever = get_semantic_objects_retriever()
-        connectors = get_connectors()
+        # Prewarm the connector cache; each turn revalidates against it.
+        get_connectors()
         try:
             follow_up_llm = get_non_reasoning_llm_client(max_tokens=4096)
         except Exception:
@@ -146,28 +147,12 @@ def _worker_loop(
             user_id,
         ) = payload
         try:
-            # Connections are resolved once at worker init. If that
-            # lookup came back empty — the store not yet reachable when this
-            # subprocess booted, or the first connection created afterwards —
-            # the snapshot would stay empty for the life of the process and
-            # every question would fail with "missing required 'connectors'"
-            # until the pod restarted. Re-resolve lazily so the worker heals
-            # itself; get_connectors() caches a non-empty result and only
-            # retries while there is nothing to cache, so this costs nothing
-            # on the normal path.
-            #
-            # This has to run BEFORE ``ask_connectors`` is bound: binding first
-            # would capture the stale empty list, and rebinding ``connectors``
-            # here would not update it, leaving the healing ineffective.
-            if not connectors:
-                connectors = get_connectors()
-
-            # Per-user Databricks auth trades the prewarmed connectors for ones
-            # bound to the caller's exchanged token. Databricks connectors open
-            # connections per operation, so rebuilding them here is cheap.
             # Revalidate every turn, token or not: admission may have
             # missed a federated row, and a cached PAT connector must
             # not run for a connection that requires per-user auth.
+            # get_chat_connectors retries the connector cache while it is
+            # empty, so a worker that booted before the store was
+            # reachable heals here without a separate re-resolve.
             from auto_ontology.connectors.registry import get_chat_connectors
 
             ask_connectors = get_chat_connectors(subject_token, target_db)

@@ -31,7 +31,7 @@ from auto_ontology.server.chat.worker import refresh_chat_workers
 from auto_ontology.dal.connections import (
     clear_connection,
     insert_connection,
-    list_connections,
+    list_connections_strict,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,16 +81,21 @@ def _database_already_connected(database_name: str) -> bool:
     """True if a UI-managed connection already exists for this database."""
     return any(
         str(conn.get("database") or "").strip().lower() == database_name.lower()
-        for conn in list_connections()
+        for conn in list_connections_strict()
     )
 
 
 def _stored_connection(database_name: str) -> dict[str, Any] | None:
-    """The stored connection for a catalog database, or ``None`` if there is none."""
+    """The stored connection for a catalog database, or ``None`` if there is none.
+
+    Strict read: write paths must not act on a partial store, where a
+    failed Vault lookup would revive a stale catalog copy or hide the
+    connection entirely.
+    """
     return next(
         (
             conn
-            for conn in list_connections()
+            for conn in list_connections_strict()
             if str(conn.get("database") or "").strip() == database_name
         ),
         None,
@@ -398,10 +403,23 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     updated = _normalize_sso_federation({**connection, "sso_federation": enabled})
 
     if is_vault_configured():
+        # The Vault write is the commit point: strict chat reads see the
+        # new flag from here on, whatever the catalog row still holds.
+        # Blanking the legacy copy is cleanup, so its failure must not
+        # report the toggle as failed when the flag already changed.
         write_secret(database_name, updated)
-        # Blank any pre-Vault catalog JSON, as update_connection does:
-        # otherwise a Vault miss revives the stale flag and credentials.
-        insert_connection(connection="", database_name=database_name)
+        try:
+            # Blank any pre-Vault catalog JSON, as update_connection does:
+            # otherwise a Vault miss revives the stale flag and credentials
+            # for readers that treat a failed lookup as no secret.
+            insert_connection(connection="", database_name=database_name)
+        except Exception:
+            logger.exception(
+                "sso_federation for %r committed in Vault, but blanking "
+                "the legacy catalog copy failed; retry the toggle to "
+                "clean it up",
+                database_name,
+            )
     else:
         insert_connection(
             connection=json.dumps(updated),
