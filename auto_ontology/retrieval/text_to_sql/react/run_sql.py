@@ -537,13 +537,15 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
     ):
         ctx.saw_empty_source_probe = True
     ctx.last_run = SqlRun(sql, connector, frame)
-    # Keep the newest read under the same parsed key even if whitespace
-    # changed. A preview does not need the full serialized answer.
-    if ctx.precision_results and check.statement is not None:
-        key = check.statement.sql()
-        held = ctx.precision_results.get(key)
-        if held is not None and held[0] is connector:
-            ctx.precision_results[key] = (connector, ctx.last_run)
+    if ctx.precision_results:
+        # Held scalars are small, but a reread can return any number of
+        # rows. Only keep a frame while it is also the latest run.
+        key = check.statement.sql() if check.statement is not None else None
+        for query, (source, result) in list(ctx.precision_results.items()):
+            if query == key and source is connector:
+                ctx.precision_results[query] = (source, ctx.last_run)
+            elif isinstance(result, SqlRun):
+                del ctx.precision_results[query]
     frame = _deduplicate_result_columns(frame)
     hint = fanout.run_sql_hint(
         join_fanouts(ctx, connector, check.statement),

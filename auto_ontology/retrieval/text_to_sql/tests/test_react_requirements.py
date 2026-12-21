@@ -587,6 +587,26 @@ def test_precision_reread_survives_whitespace_and_an_exhausted_budget(
     assert sales.connectors[0].executed == [sql, spaced]
 
 
+def test_precision_cache_does_not_extend_the_lifetime_of_a_reread(
+    sales: ToolContext, extracted: list[list[Requirement]]
+) -> None:
+    import gc
+    import weakref
+
+    sales.question = "Return sales rounded to two decimals."
+    extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
+    sql = "SELECT amount FROM sales_orders WHERE amount > 3"
+    assert loop.submit(sales, sql)[1] is None
+    sales.connectors[0]._conn.execute("INSERT INTO sales_orders VALUES (4)")
+    run_sql_module.run_sql(sales, sql)
+    previous = weakref.ref(sales.last_run)
+    run_sql_module.run_sql(sales, "SELECT COUNT(*) FROM sales_orders")
+    gc.collect()
+    assert previous() is None
+    _, retry = loop.submit(sales, sql)
+    assert len(json.loads(retry.db_response.result[0])) == 2
+
+
 def test_precision_skips_large_results_before_json_decoding(
     sales: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
