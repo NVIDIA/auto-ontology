@@ -23,4 +23,6 @@ export const PATCH = withPermission({ tag: ['manage'] })((req, { user }) =>
 // the vocabulary rather than an edit of any one object.
 //
 // No identity forwarded: nothing survives the delete to record an actor on.
-export const DELETE = withPermission({ tag: ['manage'] })((req) => proxyToBackend(req));
+export const DELETE = withPermission({ tag: ['manage'] })((req, { user }) =>
+	proxyToBackend(req, { userId: user.id }),
+);

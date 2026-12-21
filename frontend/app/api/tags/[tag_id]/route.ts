@@ -30,4 +30,6 @@ export const PATCH = withPermission({ tag: ['manage'] })(async (req, { user }) =
 
 // tagsApi.delete — remove a tag (admin only). Nothing survives the delete to
 // record an author on, so no identity is forwarded.
-export const DELETE = withPermission({ tag: ['manage'] })((req) => proxyToBackend(req));
+export const DELETE = withPermission({ tag: ['manage'] })((req, { user }) =>
+	proxyToBackend(req, { userId: user.id }),
+);

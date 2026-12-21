@@ -10,9 +10,9 @@ also grants that group's permission for this row only. Thus a viewer in an
 admin owner group may edit the group's row without gaining access to other
 rows.
 
-The gateway is what names the caller. A write that arrives without that
-header is not checked here: FastAPI is only reachable on the private network,
-and the header is not authenticated on its own.
+The gateway is what names the caller, and it proves itself with a token the
+backend checks before any route runs. A write that arrives without a caller
+is refused: there is no one to authorize.
 """
 
 from __future__ import annotations
@@ -95,17 +95,29 @@ def require_assignable(owner_id: str | None, permission: str) -> str | None:
 def enforce_edit(request: Request, subject: EditSubject) -> None:
     """403 when neither the caller's role nor the owner group permits the edit.
 
-    No header means no check. See the module docstring. The row's owner is
-    consulted only when it names a group containing the caller.
+    401 when the gateway named no caller. The row's owner is consulted only
+    when it names a group containing the caller.
     """
-    user_id = resolve_internal_user(request, required=False)
-    if not user_id:
-        return
+    user_id = resolve_internal_user(request, required=True)
     if can_edit_entity(user_id=user_id, subject=subject):
         return
     raise HTTPException(
         status_code=403, detail="You do not have permission to edit this"
     )
+
+
+def require_admin(request: Request) -> str:
+    """The caller's id: 401 with no caller, 403 when the caller is not an admin.
+
+    The caller is the identity the gateway forwarded, never a value from the
+    request body or query, which the client chooses.
+    """
+    user_id = resolve_internal_user(request, required=True)
+    if not postgres_dal.is_admin(user_id):
+        raise HTTPException(
+            status_code=403, detail="Only admins can perform this action"
+        )
+    return user_id
 
 
 def owner_from_body(value: str | None, permission: str) -> str | None:
