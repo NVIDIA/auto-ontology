@@ -173,7 +173,14 @@ def any_connection_uses_sso_federation() -> bool:
                 len(connections) - len(readable),
             )
         try:
-            flags = [uses_sso_federation(conn) for conn in readable]
+            flags = []
+            for conn in readable:
+                try:
+                    flags.append(uses_sso_federation(conn))
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Connection {str(conn.get('database') or '').strip()!r}: {exc}"
+                    ) from exc
         except ValueError as exc:
             logger.error(
                 "Refusing chat request: %s. Fix the connection's "

@@ -88,7 +88,7 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 		await patchConnections((prev) =>
 			prev.map((c) =>
 				c.database_name === databaseName
-					? { ...c, connection: { ...c.connection, sso_federation: enabled } }
+					? { ...c, connection: { ...c.connection, sso_federation: enabled, sso_federation_invalid: false } }
 					: c,
 			),
 		);

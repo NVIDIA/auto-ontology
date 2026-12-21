@@ -714,12 +714,12 @@ def test_registry_token_without_federated_connection_fails_closed(
         registry.get_connectors_for_subject_token("sso-jwt")
 
 
-def test_registry_missing_one_federated_row_fails_closed(
+def test_registry_missing_one_row_drops_only_that_connector(
     monkeypatch: MonkeyPatch,
 ) -> None:
     """Two federated connections, but the worker's read returns only one:
-    the cached PAT connector for the missing one must not be handed to
-    SQL routing."""
+    the cached PAT connector for the missing one is dropped, and the
+    healthy federated turn still runs."""
     from types import SimpleNamespace
 
     import auto_ontology.dal.connections as dal
@@ -748,8 +748,8 @@ def test_registry_missing_one_federated_row_fails_closed(
         registry, "_connectors_databricks_names", {"catalog", "other"}, raising=False
     )
 
-    with pytest.raises(DatabricksOAuthError, match="refusing to fall back"):
-        registry.get_connectors_for_subject_token("sso-jwt")
+    loaded = registry.get_chat_connectors("sso-jwt", "catalog")
+    assert [c.database_name for c in loaded] == ["catalog"]
 
 
 def test_set_sso_federation_rejects_non_databricks(monkeypatch: MonkeyPatch) -> None:
@@ -825,3 +825,215 @@ def test_registry_reuses_cached_non_federated_databricks(
     loaded = registry.get_connectors_for_subject_token("sso-jwt")
 
     assert cached_other in loaded
+
+
+def _chat_registry(
+    monkeypatch: MonkeyPatch,
+    connections: list[Any],
+    cached: list[Any],
+    meta: list[tuple[str, str]] | None = None,
+) -> Any:
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(dal, "list_connections", lambda: connections)
+    monkeypatch.setattr(registry, "get_connectors", lambda: list(cached))
+    monkeypatch.setattr(
+        registry,
+        "_connectors_meta",
+        meta if meta is not None else [(c.database_name, "databricks") for c in cached],
+        raising=False,
+    )
+    monkeypatch.setattr(
+        registry,
+        "_connectors_databricks_names",
+        {
+            name
+            for name, kind in (
+                meta or [(c.database_name, "databricks") for c in cached]
+            )
+            if kind == "databricks"
+        },
+        raising=False,
+    )
+    return registry
+
+
+def test_chat_no_token_drops_federated_pat_connector(monkeypatch: MonkeyPatch) -> None:
+    """Router missed the federated row: worker must not use the PAT connector."""
+    from types import SimpleNamespace
+
+    other = SimpleNamespace(database_name="warehouse")
+    other2 = SimpleNamespace(database_name="mart")
+    registry = _chat_registry(
+        monkeypatch,
+        [_federated_connection()],
+        [SimpleNamespace(database_name="catalog"), other, other2],
+        [("catalog", "databricks"), ("warehouse", "other"), ("mart", "other")],
+    )
+    with pytest.raises(DatabricksOAuthError, match="refusing"):
+        registry.get_chat_connectors(None, None)
+
+
+def test_chat_unrelated_missing_databricks_does_not_veto(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A missing unrelated catalog drops only its own PAT connector."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        databricks_oauth,
+        "exchange_subject_token",
+        lambda host, token: "exchanged-token",
+    )
+    registry = _chat_registry(
+        monkeypatch,
+        [_federated_connection()],
+        [
+            SimpleNamespace(database_name="catalog"),
+            SimpleNamespace(database_name="gone"),
+        ],
+        [("catalog", "databricks"), ("gone", "databricks")],
+    )
+    monkeypatch.setattr(
+        registry,
+        "create_connector",
+        lambda connection_string, **kwargs: SimpleNamespace(database_name="catalog"),
+    )
+    loaded = registry.get_chat_connectors("sso-jwt", "catalog")
+    assert [c.database_name for c in loaded] == ["catalog"]
+
+
+def test_chat_target_federated_exchanges_only_target(monkeypatch: MonkeyPatch) -> None:
+    """Token goes only to the target workspace, not every federated host."""
+    from types import SimpleNamespace
+
+    second = {
+        **_federated_connection(),
+        "database": "other",
+        "host": "other.databricks.com",
+    }
+    hosts: list[str] = []
+    monkeypatch.setattr(
+        databricks_oauth,
+        "exchange_subject_token",
+        lambda host, token: hosts.append(host) or "exchanged-token",
+    )
+    registry = _chat_registry(
+        monkeypatch,
+        [_federated_connection(), second],
+        [
+            SimpleNamespace(database_name="catalog"),
+            SimpleNamespace(database_name="other"),
+        ],
+    )
+    monkeypatch.setattr(
+        registry,
+        "create_connector",
+        lambda connection_string, **kwargs: SimpleNamespace(database_name="catalog"),
+    )
+    loaded = registry.get_chat_connectors("sso-jwt", "catalog")
+    assert hosts == ["example.databricks.com"]
+    assert [c.database_name for c in loaded] == ["catalog"]
+
+
+def test_chat_target_non_federated_no_exchange(monkeypatch: MonkeyPatch) -> None:
+    """Token present but target is non-federated: no exchange, no raise."""
+    from types import SimpleNamespace
+
+    target = {**_federated_connection(), "sso_federation": False}
+    monkeypatch.setattr(
+        databricks_oauth,
+        "exchange_subject_token",
+        lambda host, token: (_ for _ in ()).throw(AssertionError("exchange called")),
+    )
+    registry = _chat_registry(
+        monkeypatch,
+        [target, {**_federated_connection(), "database": "other"}],
+        [
+            SimpleNamespace(database_name="catalog"),
+            SimpleNamespace(database_name="other"),
+        ],
+    )
+    loaded = registry.get_chat_connectors("sso-jwt", "catalog")
+    assert [c.database_name for c in loaded] == ["catalog"]
+
+
+def test_chat_drop_leaving_one_without_target_raises(monkeypatch: MonkeyPatch) -> None:
+    """Dropping must not silently reroute to the sole remaining connector."""
+    from types import SimpleNamespace
+
+    registry = _chat_registry(
+        monkeypatch,
+        [_federated_connection()],
+        [
+            SimpleNamespace(database_name="catalog"),
+            SimpleNamespace(database_name="warehouse"),
+        ],
+        [("catalog", "databricks"), ("warehouse", "other")],
+    )
+    with pytest.raises(DatabricksOAuthError, match="refusing"):
+        registry.get_chat_connectors(None, None)
+
+
+def test_chat_flagged_non_databricks_connector_dropped(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Legacy true flag on another type: refuse its stored credentials, no token."""
+    from types import SimpleNamespace
+
+    registry = _chat_registry(
+        monkeypatch,
+        [{"type": "snowflake", "database": "warehouse", "sso_federation": True}],
+        [
+            SimpleNamespace(database_name="warehouse"),
+            SimpleNamespace(database_name="a"),
+            SimpleNamespace(database_name="b"),
+        ],
+        [("warehouse", "other"), ("a", "other"), ("b", "other")],
+    )
+    loaded = registry.get_chat_connectors(None, None)
+    assert [c.database_name for c in loaded] == ["a", "b"]
+
+
+def test_chat_env_connector_kept_unless_federated_record(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Env connectors have no stored flag; only a same-name federated record drops them."""
+    from types import SimpleNamespace
+
+    env = SimpleNamespace(database_name="catalog")
+    registry = _chat_registry(monkeypatch, [], [env], [("catalog", "env")])
+    assert registry.get_chat_connectors(None, None) == [env]
+
+    registry = _chat_registry(
+        monkeypatch,
+        [_federated_connection()],
+        [env, SimpleNamespace(database_name="a"), SimpleNamespace(database_name="b")],
+        [("catalog", "env"), ("a", "other"), ("b", "other")],
+    )
+    with pytest.raises(DatabricksOAuthError, match="refusing"):
+        registry.get_chat_connectors(None, None)
+
+
+def test_set_sso_federation_vault_blanks_catalog(monkeypatch: MonkeyPatch) -> None:
+    """Vault write must clear stale catalog JSON so a Vault miss cannot revive it."""
+    from auto_ontology.server.connections import service
+
+    stored = {**_federated_connection(), "sso_federation": False}
+    calls: list[tuple[str, Any]] = []
+    monkeypatch.setattr(service, "list_connections", lambda: [stored])
+    monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(
+        service, "write_secret", lambda name, conn: calls.append(("vault", conn))
+    )
+    monkeypatch.setattr(
+        service, "insert_connection", lambda **kwargs: calls.append(("catalog", kwargs))
+    )
+    monkeypatch.setattr(service, "invalidate_connectors_cache", lambda: None)
+    monkeypatch.setattr(service, "refresh_chat_workers", lambda: None)
+
+    service.set_sso_federation(database_name="catalog", enabled=True)
+
+    assert [kind for kind, _ in calls] == ["vault", "catalog"]
+    assert calls[1][1]["connection"] == ""

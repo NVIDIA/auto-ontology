@@ -52,19 +52,25 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
         # Report the effective mode, not the stored spelling: Settings
         # compares against ``true``, so a stored "on" would otherwise show
         # as switched off while chat requires per-user auth. An
-        # unrecognised value is left as stored so it stays visible for
-        # repair; chat already fails closed on it.
+        # unrecognised value is reported as invalid below; chat already
+        # fails closed on it.
         from auto_ontology.connectors.databricks_oauth import (
             is_databricks_connection,
             uses_sso_federation,
         )
 
         try:
-            public_connection["sso_federation"] = uses_sso_federation(
-                connection
-            ) and is_databricks_connection(connection)
+            enabled = uses_sso_federation(connection)
+            if enabled and not is_databricks_connection(connection):
+                public_connection["sso_federation"] = None
+                public_connection["sso_federation_invalid"] = True
+            else:
+                public_connection["sso_federation"] = enabled
         except ValueError:
-            pass
+            # Invalid must not display as off, and the raw stored value
+            # is arbitrary config that must not echo back.
+            public_connection["sso_federation"] = None
+            public_connection["sso_federation_invalid"] = True
     return {
         "database_name": str(connection.get("database") or ""),
         "connection": public_connection,

@@ -896,9 +896,20 @@ def test_public_connection_payload_reports_effective_sso_federation(
 
 
 def test_public_connection_payload_sso_federation_off_for_non_databricks() -> None:
-    """A legacy flag on another type is ignored at runtime, so Settings
-    must report it as off, not as the stored spelling's parsed value."""
+    """A legacy flag on another type blocks that connection at runtime, so
+    Settings must surface it as invalid, not as off."""
     serialized = _serialize_connection(
         {**_snowflake_connection(), "sso_federation": "on"}  # type: ignore[dict-item]
     )
-    assert serialized["connection"]["sso_federation"] is False
+    assert serialized["connection"]["sso_federation"] is None
+    assert serialized["connection"]["sso_federation_invalid"] is True
+
+
+def test_public_connection_payload_invalid_sso_federation() -> None:
+    """Invalid flag must not display as off, and the raw value must not echo."""
+    serialized = _serialize_connection(
+        _databricks_connection(sso_federation={"access_token": "SECRETVALUE123"})  # type: ignore[arg-type]
+    )
+    assert serialized["connection"]["sso_federation"] is None
+    assert serialized["connection"]["sso_federation_invalid"] is True
+    assert "SECRETVALUE123" not in str(serialized)

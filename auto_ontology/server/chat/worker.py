@@ -165,14 +165,12 @@ def _worker_loop(
             # Per-user Databricks auth trades the prewarmed connectors for ones
             # bound to the caller's exchanged token. Databricks connectors open
             # connections per operation, so rebuilding them here is cheap.
-            if subject_token is not None:
-                from auto_ontology.connectors.registry import (
-                    get_connectors_for_subject_token,
-                )
+            # Revalidate every turn, token or not: admission may have
+            # missed a federated row, and a cached PAT connector must
+            # not run for a connection that requires per-user auth.
+            from auto_ontology.connectors.registry import get_chat_connectors
 
-                ask_connectors = get_connectors_for_subject_token(subject_token)
-            else:
-                ask_connectors = connectors
+            ask_connectors = get_chat_connectors(subject_token, target_db)
 
             is_follow_up, processing_question = resolve_follow_up(
                 question=question,

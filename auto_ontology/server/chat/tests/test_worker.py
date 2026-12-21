@@ -65,6 +65,12 @@ def _run_loop(
         return iter(())
 
     monkeypatch.setattr("auto_ontology.connectors.get_connectors", fake_get_connectors)
+    # Per-turn revalidation returns the healed/boot batch in these tests;
+    # the credential rules themselves are covered in the registry tests.
+    monkeypatch.setattr(
+        "auto_ontology.connectors.registry.get_chat_connectors",
+        lambda subject_token, target_db: list(connector_batches[-1]),
+    )
     monkeypatch.setattr(
         "auto_ontology.utils.get_data_objects_retriever", lambda: "data"
     )
@@ -105,7 +111,7 @@ def test_worker_reresolves_connectors_before_building_the_payload(
 def test_worker_reuses_the_boot_connectors_when_they_are_present(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """The healthy path must not re-resolve — that would query the store per question."""
+    """Healthy boot connectors reach the payload after per-turn revalidation."""
     payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
 
     assert payload["connectors"] == ["boot-connector"]

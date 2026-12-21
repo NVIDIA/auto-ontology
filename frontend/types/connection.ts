@@ -22,7 +22,8 @@ export type DatabricksConnectionParams = {
 	 * Databricks token, instead of using the stored access token. Ingestion is
 	 * unaffected and always uses the stored token.
 	 */
-	sso_federation?: boolean;
+	sso_federation?: boolean | null;
+	/** Set by the API when the stored flag is invalid or on a non-Databricks type. */
 };
 
 export type PostgresConnectionParams = {
@@ -119,6 +120,8 @@ export type TableFilterParams = {
 	table_allow_regex?: string;
 	/** Skip tables matching this, even when the allowlist matches them too. */
 	table_deny_regex?: string;
+	/** Set by the API when sso_federation is invalid or unsupported for the type. */
+	sso_federation_invalid?: boolean;
 };
 
 /** Structured connection form fields, discriminated by `type`. */
