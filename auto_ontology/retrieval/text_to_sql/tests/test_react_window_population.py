@@ -48,7 +48,7 @@ ROWS = [
 ]
 SCRIPT = "\n".join(
     [
-        "CREATE TABLE courses (department TEXT, units INTEGER, status TEXT DEFAULT 'active');"
+        "CREATE TABLE courses (department TEXT, units INTEGER, status TEXT DEFAULT 'active', price INTEGER DEFAULT 10);"
     ]
     + [
         f"INSERT INTO courses (department, units) VALUES ('{department}', "
@@ -330,7 +330,7 @@ def test_a_filter_on_a_namesake_column_of_another_table_narrows() -> None:
 
 @pytest.fixture
 def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
-    catalog = FakeCatalog({"courses": ["department", "units", "status"]})
+    catalog = FakeCatalog({"courses": ["department", "units", "status", "price"]})
     monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
     context = ToolContext(
         connectors=[SQLiteConnector(SCRIPT)],
@@ -896,12 +896,12 @@ def test_measure_is_selected_before_the_broad_cue(ctx: ToolContext) -> None:
     assert loop.submit(ctx, W1, "x")[1] is None
 
 
-def test_top_n_paid_eligibility_on_measured_column_is_not_held(
+def test_top_n_paid_eligibility_on_payment_column_is_not_held(
     ctx: ToolContext,
 ) -> None:
     sql = """
     SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
-    FROM courses WHERE units > 0
+    FROM courses WHERE price > 0
     ORDER BY units DESC LIMIT 3
     """
     _ctx_for(
@@ -911,7 +911,7 @@ def test_top_n_paid_eligibility_on_measured_column_is_not_held(
     )
     assert loop.submit(ctx, sql, "x")[1] is not None
     # A display threshold on the measured column is still held.
-    held = sql.replace("units > 0", "units > 5")
+    held = sql.replace("price > 0", "units > 5")
     assert loop.submit(ctx, held, "x")[1] is None
 
 
@@ -1249,11 +1249,11 @@ def test_top_n_boolean_flag_and_second_broad_word(ctx: ToolContext) -> None:
             .this
         )
         assert window_population._predicate_kind(conjunct) == (
-            window_population.PopulationPredicate("flag", "active")
+            window_population.PopulationPredicate("flag", "active", "is_active")
         ), condition
     sql = """
     SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
-    FROM courses WHERE units > 0
+    FROM courses WHERE price > 0
     ORDER BY units DESC LIMIT 3
     """
     _ctx_for(
@@ -1324,3 +1324,122 @@ def test_unaliased_window_column_list_and_self_join_reach() -> None:
     SELECT a.department, b.m FROM w a JOIN w b ON a.department = b.department
     """
     assert _findings(self_join)
+
+
+def test_self_join_lineage_uses_every_binding() -> None:
+    sql = """
+    WITH w AS (
+        SELECT department AS d, units
+        FROM courses WHERE department = 'math'
+    )
+    SELECT z.d, z.units,
+           MIN(z.units) OVER (PARTITION BY z.d) AS m
+    FROM w z JOIN w a ON z.d = a.d
+    """
+    assert _findings(sql) == []
+
+
+def test_column_list_exposed_name_reaches_answer() -> None:
+    cte = """
+    WITH w(department, units, displayed_min) AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS internal_min
+        FROM courses WHERE units > 5
+    )
+    SELECT department, units, displayed_min FROM w
+    """
+    assert _findings(cte)
+    derived = """
+    SELECT department, units, displayed_min FROM (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS internal_min
+        FROM courses WHERE units > 5
+    ) w(department, units, displayed_min)
+    """
+    assert _findings(derived)
+    unused = cte.replace("displayed_min FROM w", "units FROM w")
+    assert _findings(unused) == []
+
+
+def test_correlated_scalar_reference_reaches_answer() -> None:
+    for scalar in ("(SELECT w.m)", "(SELECT w.m FROM courses c LIMIT 1)"):
+        sql = f"""
+        WITH w AS (
+            SELECT department, units,
+                   MIN(units) OVER (PARTITION BY department) AS m
+            FROM courses WHERE units > 5
+        )
+        SELECT department, units, {scalar} AS m FROM w
+        """
+        assert _findings(sql), scalar
+    shadowed = """
+    WITH w AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    )
+    SELECT department, units,
+           (SELECT w.m FROM courses w LIMIT 1) AS m
+    FROM w
+    """
+    assert _findings(shadowed) == []
+
+
+def test_paid_exemption_needs_a_payment_column(ctx: ToolContext) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE {condition}
+    ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "across all paid courses.",
+    )
+    assert loop.submit(ctx, sql.format(condition="units > 0"), "x")[1] is None
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "across all paid courses.",
+    )
+    assert loop.submit(ctx, sql.format(condition="price > 0"), "x")[1] is not None
+
+
+def test_every_binding_and_column_list_lineage_controls() -> None:
+    # Equated bindings exempt; a status join does not equate departments.
+    equated = """
+    WITH w AS (
+        SELECT department AS d, units
+        FROM courses WHERE department = 'math'
+    )
+    SELECT a.d, a.units, MIN(a.units) OVER (PARTITION BY a.d) AS m
+    FROM w z JOIN w a ON z.d = a.d
+    """
+    assert _findings(equated) == []
+    status_join = equated.replace(
+        "SELECT department AS d, units", "SELECT department AS d, units, status"
+    ).replace("ON z.d = a.d", "ON z.status = a.status")
+    assert len(_findings(status_join)) == 1
+    # A consumer that drops the column is a dead end, not an exemption.
+    dead_end = """
+    WITH w AS (
+        SELECT department AS d, units, status
+        FROM courses WHERE department = 'math'
+    ), x AS (SELECT status FROM w)
+    SELECT z.d, z.units, MIN(z.units) OVER (PARTITION BY z.d) AS m
+    FROM w z JOIN x ON x.status = z.status
+    """
+    assert len(_findings(dead_end)) == 1
+    # Column lists rename lineage by position, both ways.
+    listed = """
+    WITH f(d, u) AS (
+        SELECT department, units FROM courses WHERE department = 'math'
+    )
+    SELECT d, u, MIN(u) OVER (PARTITION BY d) AS m FROM f
+    """
+    assert _findings(listed) == []
+    swapped = listed.replace("f(d, u)", "f(u, d)").replace(
+        "SELECT d, u, MIN(u) OVER (PARTITION BY d)",
+        "SELECT u, d, MIN(d) OVER (PARTITION BY d)",
+    )
+    assert len(_findings(swapped)) == 1

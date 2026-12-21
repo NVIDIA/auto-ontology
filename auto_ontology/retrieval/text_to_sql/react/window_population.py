@@ -34,7 +34,10 @@ refusing it would leave no answer at all.
 Not read: ``QUALIFY`` and ``DISTINCT`` (both run after the window; a
 ``QUALIFY`` counts as the post-window restriction), windows whose value
 never reaches the answer (an unused CTE, a semi-join),
-and a display condition written as a semi-join inside the window's scope.
+a display condition written as a semi-join inside the window's scope,
+a repeated filter compared across a rename (the repeat is compared as
+text with qualifiers dropped), and an unqualified correlated reference
+inside a subquery that has its own ``FROM`` (assumed to bind there).
 Set-operation branches are read as roots.
 Grouped queries are read: ``WHERE`` and ``HAVING`` both run before a
 grouped window. Named windows resolve to their definition's partition.
@@ -106,11 +109,16 @@ class PopulationPredicate:
 
     The kind is kept, not collapsed to a bool: ``units > 0`` defines the
     positive population and ``units <> 0`` the nonzero one, and only the
-    qualifier the question names can establish either.
+    qualifier the question names can establish either. The filtered
+    column is kept too: "paid" is a property of a price column, not of
+    any column that happens to be positive, while "positive" and
+    "nonzero" describe the measured column itself.
     """
 
     kind: str = "other"
     value: str = ""
+    column: str = ""
+    on_measure: bool = False
 
 
 @dataclass(frozen=True)
@@ -162,6 +170,24 @@ class _Check:
         self.cte_bodies: dict[str, exp.Expression] = {}
         for cte in statement.find_all(exp.CTE):
             self.cte_bodies[cte.alias.lower()] = cte.this
+        # The name a consumer sees each output column under, by
+        # position. A column list (``w(department, displayed_min)``)
+        # overrides the inner aliases; without one the first branch's
+        # output names apply to every set-operation branch. ``None``
+        # is unresolvable: a list whose count does not match, or a
+        # star under a list.
+        self.exposed: dict[int, tuple[str, ...] | None] = {}
+        for cte in statement.find_all(exp.CTE):
+            self._register_exposed(cte.this, cte.args.get("alias"))
+        for select in self.selects:
+            roots: list[exp.Expression] = []
+            from_clause = select.args.get("from_")
+            if from_clause:
+                roots.append(from_clause.this)
+            roots += [join.this for join in select.args.get("joins") or []]
+            for root in roots:
+                if isinstance(root, exp.Subquery):
+                    self._register_exposed(root.this, root.args.get("alias"))
         # Two graphs, two questions. Row flow (_inputs, inner joins
         # only): which filters narrow a window's input rows. Value flow
         # (_value_inputs, every join side): which selects carry a
@@ -204,6 +230,60 @@ class _Check:
                         self.scalar_enclosing.setdefault(id(scalar), []).append(select)
                         stack.append(scalar)
 
+    def _register_exposed(
+        self, body: exp.Expression, alias: exp.Expression | None
+    ) -> None:
+        branches = _root_selects(body)
+        if not branches:
+            return
+        columns = alias.args.get("columns") if alias else None
+        if columns:
+            names = tuple(column.name.lower() for column in columns)
+            for branch in branches:
+                if len(branch.expressions) != len(names) or any(
+                    _is_star(proj) for proj in branch.expressions
+                ):
+                    self.exposed[id(branch)] = None
+                else:
+                    self.exposed[id(branch)] = names
+            return
+        names = tuple(
+            ""
+            if _is_star(proj)
+            else (proj.alias if isinstance(proj, exp.Alias) else proj.name).lower()
+            for proj in branches[0].expressions
+        )
+        for branch in branches:
+            self.exposed[id(branch)] = names
+
+    def _exposed_name(self, select: exp.Select, index: int) -> str | None:
+        """The name a consumer sees *select*'s *index*-th output under.
+
+        ``None`` when a column list makes it unresolvable; the caller
+        treats that as untrackable, never as absent.
+        """
+        if id(select) in self.exposed:
+            names = self.exposed[id(select)]
+            if names is None or index >= len(names):
+                return None
+            return names[index]
+        proj = select.expressions[index]
+        if _is_star(proj):
+            return ""
+        return (proj.alias if isinstance(proj, exp.Alias) else proj.name).lower()
+
+    def _feeding(self, select: exp.Select) -> frozenset[int]:
+        """Selects whose rows feed *select*, itself included."""
+        seen: set[int] = set()
+        stack = [select]
+        while stack:
+            current = stack.pop()
+            if id(current) in seen:
+                continue
+            seen.add(id(current))
+            stack += self._inputs(current)
+        return frozenset(seen)
+
     def candidates(self) -> list[ShrunkWindow]:
         found: list[ShrunkWindow] = []
         for select in self.selects:
@@ -226,9 +306,12 @@ class _Check:
         if not pre and not any(_filter_conjuncts(w) for w in windows):
             return []
         post = self._post_conjuncts(select)
+        feeding = self._feeding(select)
         found = []
         for window in windows:
-            partition = _partition_columns(window, select)
+            partition = self._equated_partition(
+                select, _partition_columns(window, select)
+            )
             partition_names = _targets(partition)
             measured = _targets(_measured_column_objs(window))
             direct = _targets(_direct_measured_column_objs(window))
@@ -241,10 +324,10 @@ class _Check:
                 if _narrows(
                     conjunct,
                     lambda col, origin=origin: self._is_partition(
-                        col, origin, select, partition, partition_names
+                        col, origin, select, partition, partition_names, feeding
                     ),
                 )
-                and not self._is_null_guard(conjunct, origin, select, direct)
+                and not self._is_null_guard(conjunct, origin, select, direct, feeding)
             ]
             # The aggregate's own FILTER narrows only itself.
             narrowing_pairs += [
@@ -253,10 +336,10 @@ class _Check:
                 if _narrows(
                     c,
                     lambda col: self._is_partition(
-                        col, select, select, partition, partition_names
+                        col, select, select, partition, partition_names, feeding
                     ),
                 )
-                and not self._is_null_guard(c, select, select, direct)
+                and not self._is_null_guard(c, select, select, direct, feeding)
             ]
             narrowing = tuple(dict.fromkeys(c.sql() for c, _ in narrowing_pairs))
             if not narrowing:
@@ -269,7 +352,15 @@ class _Check:
                     narrowing,
                     _MEASURE_OF.get(type(_aggregate(window)), "other"),
                     self._has_limit(select),
-                    tuple(_predicate_kind(c) for c, _ in narrowing_pairs),
+                    tuple(
+                        _predicate_kind(
+                            c,
+                            lambda col, origin=origin: self._renames_to(
+                                col, origin, select, direct, feeding
+                            ),
+                        )
+                        for c, origin in narrowing_pairs
+                    ),
                 )
             )
         return found
@@ -299,24 +390,65 @@ class _Check:
                     )
         return conjuncts
 
+    def _equated_partition(
+        self, select: exp.Select, partition: list[exp.Column]
+    ) -> list[exp.Column]:
+        """Partition columns closed over this select's column equalities.
+
+        ``FROM w z JOIN w a ON z.d = a.d`` partitions by ``z.d`` and
+        ``a.d`` alike, so a whole-partition filter on either binding
+        keeps whole partitions. Equalities in intermediate selects
+        are not read; that stays a conservative hold.
+        """
+        conjuncts: list[exp.Expression] = []
+        where = select.args.get("where")
+        if where:
+            conjuncts += _conjuncts(where.this)
+        for join in select.args.get("joins") or []:
+            if (join.args.get("side") or "").upper() in ("LEFT", "RIGHT", "FULL"):
+                continue
+            if join.args.get("on"):
+                conjuncts += _conjuncts(join.args["on"])
+        expanded = list(partition)
+        changed = True
+        while changed:
+            changed = False
+            for conjunct in conjuncts:
+                if not (
+                    isinstance(conjunct, exp.EQ)
+                    and isinstance(conjunct.this, exp.Column)
+                    and isinstance(conjunct.expression, exp.Column)
+                ):
+                    continue
+                for known, other in (
+                    (conjunct.this, conjunct.expression),
+                    (conjunct.expression, conjunct.this),
+                ):
+                    if _covered(known, expanded) and not _covered(other, expanded):
+                        expanded.append(other)
+                        changed = True
+        return expanded
+
     def _is_partition(
         self,
         column: exp.Column,
         origin: exp.Select,
         select: exp.Select,
         partition: list[exp.Column],
-        partition_names: frozenset[str],
+        partition_names: dict[str, frozenset[str]],
+        feeding: frozenset[int],
     ) -> bool:
         if origin is select:
             return _covered(column, partition)
-        return self._renames_to(column, origin, select, partition_names)
+        return self._renames_to(column, origin, select, partition_names, feeding)
 
     def _is_null_guard(
         self,
         conjunct: exp.Expression,
         origin: exp.Select,
         select: exp.Select,
-        direct: frozenset[str],
+        direct: dict[str, frozenset[str]],
+        feeding: frozenset[int],
     ) -> bool:
         if not isinstance(conjunct, exp.Not):
             return False
@@ -325,7 +457,7 @@ class _Check:
             isinstance(node, exp.Is)
             and isinstance(node.expression, exp.Null)
             and isinstance(node.this, exp.Column)
-            and self._renames_to(node.this, origin, select, direct)
+            and self._renames_to(node.this, origin, select, direct, feeding)
         )
 
     def _renames_to(
@@ -334,14 +466,17 @@ class _Check:
         origin: exp.Select,
         select: exp.Select,
         targets: dict[str, frozenset[str]],
-        through_expressions: bool = False,
+        feeding: frozenset[int],
     ) -> bool:
         """Whether *column*, written in *origin*, is a *targets* column of
         *select* after following bare-projection renames up the source
-        chain (``department AS d``). Each hop must actually project the
-        column, under the qualifier that hop's consumer knows it by, so
-        a namesake column of another source never renames into the
-        target, however alike its name.
+        chain (``department AS d``, or a column list's exposed name).
+
+        This proves an exemption, so every path must land: every
+        binding a consumer knows the source by (a self-join has two),
+        and every consumer feeding *select*. One binding landing on
+        the target while another drops the column, or lands on a
+        namesake, proves nothing.
         """
         if not targets:
             return False
@@ -350,32 +485,31 @@ class _Check:
             return qualifiers is not None and (
                 not qualifiers or not column.table or column.table.lower() in qualifiers
             )
-        # (select, names it outputs that carry the column, qualifier the
-        # next consumer knows this select by, seen)
-        stack = [
-            (
-                origin,
-                frozenset({column.name.lower()}),
-                column.table.lower(),
-                True,
-                frozenset(),
-            )
-        ]
-        while stack:
-            current, names, qualifier, first, seen = stack.pop()
+
+        def path(
+            current: exp.Select,
+            names: frozenset[str],
+            qualifier: str,
+            first: bool,
+            seen: frozenset[int],
+        ) -> bool:
             if id(current) in seen:
-                continue
+                return False
             seen = seen | {id(current)}
             renamed: set[str] = set()
-            for projection in current.expressions:
+            for index, projection in enumerate(current.expressions):
                 proj = (
                     projection.this if isinstance(projection, exp.Alias) else projection
                 )
                 if isinstance(proj, exp.Star):
-                    # A bare * projects every column, qualified or not.
-                    renamed |= names
+                    # A bare * projects every column, unless a column
+                    # list renames them by a position we cannot read.
+                    if self.exposed.get(id(current), ()) is not None:
+                        renamed |= names
                     continue
                 if isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star):
+                    if self.exposed.get(id(current), ()) is None:
+                        continue
                     if (
                         proj.table.lower() == qualifier
                         or (not first and not qualifier)
@@ -388,50 +522,46 @@ class _Check:
                         renamed |= names
                     continue
                 if not isinstance(proj, exp.Column):
-                    # Only for the conservative measured check: a computed
-                    # projection (CAST(units AS INT) AS u) still carries
-                    # the column it reads. Partition and null-guard
-                    # exemptions keep bare-column lineage only.
-                    if (
-                        through_expressions
-                        and isinstance(projection, exp.Alias)
-                        and any(
-                            col.name.lower() in names
-                            and _qualifier_matches(qualifier, col, current)
-                            for col in proj.find_all(exp.Column)
-                        )
-                    ):
-                        renamed.add(projection.alias.lower())
                     continue
                 if proj.name.lower() not in names:
                     continue
                 if not _qualifier_matches(qualifier, proj, current):
                     continue
-                alias = (
-                    projection.alias if isinstance(projection, exp.Alias) else proj.name
-                )
-                renamed.add(alias.lower())
+                alias = self._exposed_name(current, index)
+                if alias:
+                    renamed.add(alias)
             if not renamed:
-                continue
-            for consumer in self.consumers.get(id(current), []):
-                alias = self._alias_of(current, consumer)
-                if consumer is select:
-                    for name in renamed:
-                        qualifiers = targets.get(name)
-                        if qualifiers is not None and (
-                            not qualifiers or alias in qualifiers
+                return False
+            consumers = [
+                consumer
+                for consumer in self.consumers.get(id(current), [])
+                if id(consumer) in feeding
+            ]
+            if not consumers:
+                return False
+            for consumer in consumers:
+                aliases = self._aliases_of(current, consumer) or {None}
+                for alias in aliases:
+                    if consumer is select:
+                        if not any(
+                            name in targets
+                            and (not targets[name] or alias in targets[name])
+                            for name in renamed
                         ):
-                            return True
-                else:
-                    stack.append(
-                        (consumer, frozenset(renamed), alias or "", False, seen)
-                    )
-        return False
+                            return False
+                    elif not path(
+                        consumer, frozenset(renamed), alias or "", False, seen
+                    ):
+                        return False
+            return True
 
-    def _alias_of(self, source: exp.Select, consumer: exp.Select) -> str | None:
-        """The name *consumer* knows *source* by, or ``None`` if unnamed."""
-        aliases = self._aliases_of(source, consumer)
-        return next(iter(sorted(aliases)), None)
+        return path(
+            origin,
+            frozenset({column.name.lower()}),
+            column.table.lower(),
+            True,
+            frozenset(),
+        )
 
     def _aliases_of(self, source: exp.Select, consumer: exp.Select) -> set[str]:
         """Every name *consumer* knows *source* by (a self-join has two)."""
@@ -484,6 +614,55 @@ class _Check:
         """Sources whose values *select* can carry, whatever the join side."""
         return self._inputs(select, all_joins=True)
 
+    def _references(
+        self, consumer: exp.Select, names: frozenset[str], aliases: set[str]
+    ) -> list[exp.Column]:
+        """Columns in *consumer* referencing *names* of its source.
+
+        A correlated reference inside a scalar or EXISTS subquery
+        counts: ``(SELECT w.m)`` shows ``w``'s value. A reference
+        shadowed by an intervening select's own binding does not, and
+        neither does one inside a CTE body or a derived table, which
+        are sources judged as consumers in their own right.
+        """
+        matching = []
+        for col in consumer.find_all(exp.Column):
+            if col.name.lower() not in names:
+                continue
+            node = col.parent
+            shadowed = False
+            while node is not None and node is not consumer:
+                if isinstance(node, exp.CTE) or (
+                    isinstance(node, exp.Subquery)
+                    and isinstance(node.parent, (exp.From, exp.Join))
+                ):
+                    shadowed = True
+                    break
+                if isinstance(node, exp.Select):
+                    bound: set[str] = set()
+                    roots: list[exp.Expression] = []
+                    from_clause = node.args.get("from_")
+                    if from_clause:
+                        roots.append(from_clause.this)
+                    roots += [join.this for join in node.args.get("joins") or []]
+                    for root in roots:
+                        if isinstance(root, (exp.Table, exp.Subquery)) and root.alias:
+                            bound.add(root.alias.lower())
+                        elif isinstance(root, exp.Table):
+                            bound.add(root.name.lower())
+                    if col.table and col.table.lower() in bound:
+                        shadowed = True
+                        break
+                    if not col.table and bound:
+                        shadowed = True
+                        break
+                node = node.parent
+            if shadowed or node is not consumer:
+                continue
+            if not col.table or col.table.lower() in aliases:
+                matching.append(col)
+        return matching
+
     def _reaches_answer(self, window: exp.Window, select: exp.Select) -> bool:
         """Whether *window*'s value can affect the answer rows or values.
 
@@ -498,11 +677,16 @@ class _Check:
         ):
             return True
         carried = {
-            (proj.alias if isinstance(proj, exp.Alias) else proj.name).lower()
-            for proj in select.expressions
+            self._exposed_name(select, index)
+            for index, proj in enumerate(select.expressions)
             if any(node is window for node in proj.find_all(exp.Window))
         }
-        if not carried or "" in carried or id(select) in self.later_branches:
+        if (
+            not carried
+            or "" in carried
+            or None in carried
+            or id(select) in self.later_branches
+        ):
             # Outside the projection (ORDER BY, QUALIFY, ...), or
             # projected without a name we can follow (a column-alias
             # list, a later set-operation branch): reached unless
@@ -518,13 +702,7 @@ class _Check:
                 if id(consumer) not in self.answer_path:
                     continue
                 aliases = self._aliases_of(current, consumer)
-                matching = [
-                    col
-                    for col in consumer.find_all(exp.Column)
-                    if col.find_ancestor(exp.Select) is consumer
-                    and col.name.lower() in names
-                    and (not col.table or col.table.lower() in aliases)
-                ]
+                matching = self._references(consumer, names, aliases)
                 stars = [
                     proj
                     for proj in consumer.expressions
@@ -552,17 +730,18 @@ class _Check:
                     return True
                 carried_on: set[str] = set()
                 if stars:
+                    if self.exposed.get(id(consumer), ()) is None:
+                        return True
                     carried_on |= names
-                for proj in consumer.expressions:
+                for index, proj in enumerate(consumer.expressions):
                     if any(
                         id(col) in {id(c) for c in proj.find_all(exp.Column)}
                         for col in matching
                     ):
-                        carried_on.add(
-                            (
-                                proj.alias if isinstance(proj, exp.Alias) else proj.name
-                            ).lower()
-                        )
+                        exposed = self._exposed_name(consumer, index)
+                        if exposed is None:
+                            return True
+                        carried_on.add(exposed)
                 if carried_on:
                     stack.append((consumer, frozenset(carried_on), seen))
         return False
@@ -813,6 +992,13 @@ def _normalize(sql: str) -> str:
     return " ".join(parsed.sql().lower().split())
 
 
+def _is_star(projection: exp.Expression) -> bool:
+    node = projection.this if isinstance(projection, exp.Alias) else projection
+    return isinstance(node, exp.Star) or (
+        isinstance(node, exp.Column) and isinstance(node.this, exp.Star)
+    )
+
+
 def _targets(columns: list[exp.Column]) -> dict[str, frozenset[str]]:
     """Column name -> qualifiers it is written with (empty: unqualified)."""
     targets: dict[str, set[str]] = {}
@@ -846,18 +1032,31 @@ def _direct_measured_column_objs(window: exp.Window) -> list[exp.Column]:
     return [arg] if isinstance(arg, exp.Column) else []
 
 
-def _predicate_kind(conjunct: exp.Expression) -> PopulationPredicate:
-    """The population *conjunct* defines, by kind.
+def _predicate_kind(
+    conjunct: exp.Expression,
+    is_measured: Callable[[exp.Column], bool] | None = None,
+) -> PopulationPredicate:
+    """The population *conjunct* defines, by kind and column.
 
-    ``price > 0`` is the positive (paid) population, ``price <> 0`` the
-    nonzero one, ``status = 'active'`` the active one, a bare boolean
-    column its own name. A threshold like ``price > 100``, a reversed
-    ``0 > price``, and anything unrecognised define no named
-    population: kind ``other``, which no qualifier establishes.
+    ``price > 0`` is the paid population, ``units > 0`` the positive
+    one, ``units <> 0`` the nonzero one, ``status = 'active'`` the
+    active one, a bare boolean column its own name. A threshold like
+    ``price > 100``, a reversed ``0 > price``, and anything
+    unrecognised define no named population: kind ``other``, which
+    no qualifier establishes.
     """
+
+    def make(kind: str, value: str, column: exp.Column | None) -> PopulationPredicate:
+        return PopulationPredicate(
+            kind,
+            value,
+            column.name.lower() if column else "",
+            bool(column is not None and is_measured and is_measured(column)),
+        )
+
     if isinstance(conjunct, exp.Column):
         name = conjunct.name.lower()
-        return PopulationPredicate("flag", re.sub(r"^(is|has)_", "", name))
+        return make("flag", re.sub(r"^(is|has)_", "", name), conjunct)
     if (
         isinstance(conjunct, exp.Is)
         and isinstance(conjunct.this, exp.Column)
@@ -865,7 +1064,7 @@ def _predicate_kind(conjunct: exp.Expression) -> PopulationPredicate:
         and conjunct.expression.this
     ):
         name = conjunct.this.name.lower()
-        return PopulationPredicate("flag", re.sub(r"^(is|has)_", "", name))
+        return make("flag", re.sub(r"^(is|has)_", "", name), conjunct.this)
     if isinstance(conjunct, exp.Not):
         node = conjunct.this
         if (
@@ -873,7 +1072,7 @@ def _predicate_kind(conjunct: exp.Expression) -> PopulationPredicate:
             and isinstance(node.expression, exp.Null)
             and isinstance(node.this, exp.Column)
         ):
-            return PopulationPredicate("not_null", node.this.name.lower())
+            return make("not_null", node.this.name.lower(), node.this)
         return PopulationPredicate()
     ops = {exp.GT: "gt", exp.LT: "lt", exp.NEQ: "ne", exp.EQ: "eq"}
     op = ops.get(type(conjunct))
@@ -887,20 +1086,20 @@ def _predicate_kind(conjunct: exp.Expression) -> PopulationPredicate:
         if not value.this:
             return PopulationPredicate()
         name = column.name.lower()
-        return PopulationPredicate("flag", re.sub(r"^(is|has)_", "", name))
+        return make("flag", re.sub(r"^(is|has)_", "", name), column)
     if not isinstance(column, exp.Column) or not isinstance(value, exp.Literal):
         return PopulationPredicate()
     if op == "eq":
         if value.name.lower() == "true":
             name = column.name.lower()
-            return PopulationPredicate("flag", re.sub(r"^(is|has)_", "", name))
-        return PopulationPredicate("eq_literal", value.name.lower())
+            return make("flag", re.sub(r"^(is|has)_", "", name), column)
+        return make("eq_literal", value.name.lower(), column)
     try:
         if float(value.name) != 0:
             return PopulationPredicate()
     except ValueError:
         return PopulationPredicate()
-    return PopulationPredicate(f"{op}_zero")
+    return make(f"{op}_zero", "", column)
 
 
 def _null_guard(conjunct: exp.Expression, measured: frozenset[str]) -> bool:
@@ -940,10 +1139,11 @@ def _listed(findings: list[ShrunkWindow]) -> str:
 _BROAD_WORDS = frozenset(
     {"all", "every", "whole", "entire", "overall", "full", "complete"}
 )
-# Qualifier words that establish a gt_zero predicate. ``nonzero``
-# establishes ne_zero only; the two populations differ by the negative
-# rows, so neither establishes the other.
-_GT_ZERO_QUALIFIERS = frozenset({"paid", "priced", "billable", "positive"})
+# "Paid" and its kin describe a price column; "positive" and
+# "nonzero" describe the measured column. One set cannot serve both:
+# ``units > 0`` under "all paid courses" narrows by the wrong column.
+_PAID_QUALIFIERS = frozenset({"paid", "priced", "billable"})
+_PAYMENT_COLUMN_PARTS = frozenset({"price", "fee", "cost", "charge", "tuition"})
 
 
 def _qualifiers(measure_phrase: str) -> frozenset[str]:
@@ -981,7 +1181,7 @@ def _qualifiers(measure_phrase: str) -> frozenset[str]:
         if any(
             w in ("and", "or", "not")
             or w in ("unpaid", "inactive", "unavailable")
-            or w.startswith("non-")
+            or (w.startswith("non-") and w != "non-zero")
             for w in run
         ):
             continue
@@ -991,11 +1191,21 @@ def _qualifiers(measure_phrase: str) -> frozenset[str]:
 
 
 def _established(predicate: PopulationPredicate, qualifiers: frozenset[str]) -> bool:
-    """Whether the named qualifiers define this predicate's population."""
+    """Whether the named qualifiers define this predicate's population.
+
+    Paid/priced/billable need a payment column (a ``price``/``fee``/
+    ``cost``/``charge``/``tuition`` part, or the qualifier itself as
+    in ``amount_paid``); positive/nonzero need the filter on the
+    measured column itself. Kind alone establishes nothing.
+    """
     if predicate.kind == "gt_zero":
-        return bool(qualifiers & _GT_ZERO_QUALIFIERS)
+        if "positive" in qualifiers and predicate.on_measure:
+            return True
+        paid = qualifiers & _PAID_QUALIFIERS
+        parts = frozenset(re.split(r"[^a-z]+", predicate.column))
+        return bool(paid) and bool(parts & (_PAYMENT_COLUMN_PARTS | paid))
     if predicate.kind == "ne_zero":
-        return "nonzero" in qualifiers
+        return bool(qualifiers & {"nonzero", "non-zero"}) and predicate.on_measure
     if predicate.kind in ("eq_literal", "flag"):
         return predicate.value in qualifiers
     return False
