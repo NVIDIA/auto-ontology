@@ -86,7 +86,10 @@ that shortcut to `identity_path_mismatch`: inspect the existing object's
 exported path first, then either correct the incoming object's parent path and
 references or give a genuinely new object a distinct ID and path. When the
 conflict is ambiguous or requires catalog repair, follow `detail.resolution`
-instead.
+instead. The same applies to `duplicate_payload_path` with an empty
+`existing_ids`, such as two new terms with different IDs and the same name: the
+export has no ID to bind to, so remove the duplicate or give each distinct
+object its own ID and path.
 
 For mutation and publication safeguards, use
 [publication.md](publication.md). Request success is not persisted parity.
