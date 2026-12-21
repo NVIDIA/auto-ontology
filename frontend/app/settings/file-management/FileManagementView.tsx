@@ -40,6 +40,7 @@ import {
 	canRebuild,
 	fileType,
 	formatFileSize,
+	rebuildBlockedReason,
 	statusLabel,
 	uploaderName,
 	type FileSortField,
@@ -63,8 +64,8 @@ const errorToast = (message: string): UploadToast => ({ message, variant: ToastV
 const SORT_OPTIONS: SortMenuOption<FileSortField>[] = [
 	{ key: 'name', label: 'File Name' },
 	{ key: 'type', label: 'File Type' },
-	{ key: 'status', label: 'Status' },
 	{ key: 'size', label: 'File Size' },
+	{ key: 'status', label: 'Status' },
 	{ key: 'uploadedBy', label: 'Uploaded By' },
 	{ key: 'uploadedAt', label: 'Uploaded Date' },
 ];
@@ -98,28 +99,39 @@ const UploaderCell = ({ name, image }: { name: string; image?: string | null }) 
 	</span>
 );
 
-/** The status, with the error a failed one carries as its tooltip. */
-const StatusCell = ({ upload }: { upload: ConversationUpload }) => {
-	const label = statusLabel(upload);
-	return (
-		<span className="flex items-center gap-1" title={upload.error ?? undefined}>
-			{isProcessing(upload) ? (
-				<Spinner aria-hidden />
-			) : (
-				<Icon
-					name={
-						upload.status === ConversationUploadStatus.Ready
-							? IconName.StatusSuccess
-							: IconName.StatusError
-					}
-					className="h-6 w-6 shrink-0"
-					aria-hidden
-				/>
-			)}
-			<span>{label}</span>
-		</span>
-	);
+/** Pill colours per state; same shape as the design system's Tag (h-6, rounded-lg, px-2). */
+const statusPillClass = (upload: ConversationUpload): string => {
+	if (isProcessing(upload)) return 'bg-[var(--color-menu-divider)] text-secondary';
+	if (upload.status === ConversationUploadStatus.Ready)
+		return 'bg-[var(--color-success-bg)] text-[var(--color-success)]';
+	return 'bg-[var(--color-error-bg)] text-[var(--color-error-text)]';
 };
+
+/** The status as a pill, with the error a failed one carries as its tooltip. */
+const StatusCell = ({ upload }: { upload: ConversationUpload }) => (
+	<span
+		className={`inline-flex h-6 items-center gap-1.5 rounded-lg px-2 text-sm ${statusPillClass(upload)}`}
+		title={
+			upload.error ??
+			(statusLabel(upload) === 'Ingest stalled'
+				? 'This ingest has run for over an hour and will not finish. Delete the file and upload it again.'
+				: undefined)
+		}
+	>
+		<span
+			aria-hidden
+			className={`h-2 w-2 shrink-0 rounded-full bg-current ${
+				isProcessing(upload)
+					? 'status-breathe animate-[status-breathe_1.8s_ease-in-out_infinite]'
+					: ''
+			}`}
+		/>
+		<span>{statusLabel(upload)}</span>
+	</span>
+);
+
+/** The File type column's text, so the filter matches what the table shows. */
+const typeLabel = (upload: ConversationUpload): string => fileType(upload.file_name) || '—';
 
 const deleteMessage = (upload: ConversationUpload): string =>
 	`Are you sure you want to delete "${upload.file_name}"? Its turns and graph are removed with it. This action cannot be undone.`;
@@ -144,7 +156,10 @@ export const FileManagementView = () => {
 	const [query, setQuery] = useState('');
 	const [sortBy, setSortBy] = useState<FileSortField>('uploadedAt');
 	const [direction, setDirection] = useState<SortDirection>('desc');
-	const [filter, setFilter] = useState<{ status: string[] }>({ status: [] });
+	const [filter, setFilter] = useState<{ type: string[]; status: string[] }>({
+		type: [],
+		status: [],
+	});
 	const [page, setPage] = useState(1);
 
 	const refresh = () => void invalidateConversationUploads(queryClient);
@@ -185,6 +200,7 @@ export const FileManagementView = () => {
 		.filter(
 			(upload) =>
 				(needle === '' || upload.file_name.toLowerCase().includes(needle)) &&
+				(filter.type.length === 0 || filter.type.includes(typeLabel(upload))) &&
 				(filter.status.length === 0 || filter.status.includes(statusLabel(upload))),
 		)
 		.sort((a, b) => compareUploads(a, b, sortBy) * (direction === 'asc' ? 1 : -1));
@@ -192,8 +208,9 @@ export const FileManagementView = () => {
 	const lastPage = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
 	const currentPage = Math.min(page, lastPage);
 	const pageRows = visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-	const searching = needle !== '' || filter.status.length > 0;
+	const searching = needle !== '' || filter.status.length > 0 || filter.type.length > 0;
 
+	const types = [...new Set(uploads.map(typeLabel))].sort();
 	const statuses = [...new Set(uploads.map(statusLabel))].sort();
 
 	const columns: TableColumn<ConversationUpload>[] = [
@@ -209,15 +226,7 @@ export const FileManagementView = () => {
 			width: 'w-px',
 			nowrap: true,
 			className: 'text-body',
-			cell: (upload) => fileType(upload.file_name) || '—',
-		},
-		{
-			key: 'status',
-			header: 'Status',
-			width: 'w-px',
-			nowrap: true,
-			className: 'text-body',
-			cell: (upload) => <StatusCell upload={upload} />,
+			cell: typeLabel,
 		},
 		{
 			key: 'size',
@@ -226,6 +235,14 @@ export const FileManagementView = () => {
 			nowrap: true,
 			className: 'text-body',
 			cell: (upload) => formatFileSize(upload.size_bytes),
+		},
+		{
+			key: 'status',
+			header: 'Status',
+			width: 'w-px',
+			nowrap: true,
+			className: 'text-body',
+			cell: (upload) => <StatusCell upload={upload} />,
 		},
 		{
 			key: 'uploadedBy',
@@ -258,9 +275,10 @@ export const FileManagementView = () => {
 						items={[
 							{
 								label: 'Rebuild Graph',
-								icon: <Icon name={IconName.SemanticFabric} className="h-6 w-6" />,
+								icon: <Icon name={IconName.Refresh} className="h-6 w-6" />,
 								onClick: () => void rebuild(upload),
 								disabled: !canRebuild(upload),
+								disabledReason: rebuildBlockedReason(upload),
 							},
 							{
 								label: 'Delete',
@@ -366,6 +384,11 @@ export const FileManagementView = () => {
 					<FilterMenu
 						groups={[
 							{
+								key: 'type',
+								label: 'File Type',
+								options: types.map((value) => ({ value, label: value })),
+							},
+							{
 								key: 'status',
 								label: 'Status',
 								options: statuses.map((value) => ({ value, label: value })),
@@ -377,7 +400,7 @@ export const FileManagementView = () => {
 							setPage(1);
 						}}
 						onReset={() => {
-							setFilter({ status: [] });
+							setFilter({ type: [], status: [] });
 							setPage(1);
 						}}
 					/>

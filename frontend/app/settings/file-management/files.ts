@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ConversationUploadStatus } from '@/enums/conversationUploads';
+import { ingestLapsed } from '@/lib/queries/conversationUploads';
 import type { ConversationUpload } from '@/types/conversationUploads';
 
 export type FileSortField = 'name' | 'type' | 'status' | 'size' | 'uploadedBy' | 'uploadedAt';
@@ -17,6 +18,14 @@ export const canRebuild = (upload: ConversationUpload): boolean =>
 	(upload.status === ConversationUploadStatus.Ready ||
 		upload.status === ConversationUploadStatus.Failed);
 
+/** Why Rebuild Graph is unavailable for an upload; undefined when it is available. */
+export const rebuildBlockedReason = (upload: ConversationUpload): string | undefined => {
+	if (canRebuild(upload)) return undefined;
+	if (upload.turns === 0)
+		return 'Nothing to rebuild: no turns were ingested from this file. Delete it and upload it again.';
+	return 'Available once the current step has finished.';
+};
+
 export const STATUS_LABEL: Record<ConversationUploadStatus, string> = {
 	[ConversationUploadStatus.Ingesting]: 'Ingesting',
 	[ConversationUploadStatus.Ingested]: 'Waiting for graph',
@@ -29,6 +38,9 @@ export const STATUS_LABEL: Record<ConversationUploadStatus, string> = {
 /** A failed build kept its turns; a failed ingest has none. A failed delete stays deleting. */
 export const statusLabel = (upload: ConversationUpload): string => {
 	if (upload.status === ConversationUploadStatus.Deleting && upload.error) return 'Delete failed';
+	// An ingest that outlived its lease is not coming back by itself.
+	if (upload.status === ConversationUploadStatus.Ingesting && ingestLapsed(upload, Date.now()))
+		return 'Ingest stalled';
 	if (upload.status !== ConversationUploadStatus.Failed) return STATUS_LABEL[upload.status];
 	return upload.turns > 0 ? 'Graph build failed' : 'Ingest failed';
 };

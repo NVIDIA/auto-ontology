@@ -21,7 +21,7 @@ const POLL_MS = 5000;
  */
 const INGEST_LEASE_MS = 60 * 60 * 1000;
 
-const ingestLapsed = (upload: ConversationUpload, now: number): boolean =>
+export const ingestLapsed = (upload: ConversationUpload, now: number): boolean =>
 	now - Date.parse(upload.uploaded_at) > INGEST_LEASE_MS;
 
 /** Still on its way to a graph: the list keeps polling while any upload is. */
