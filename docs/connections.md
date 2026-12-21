@@ -431,17 +431,17 @@ export AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL='<a statement that runs for several seco
 export ODBC_DSN_ATTRIBUTES=WideAsUTF16
 
 # unixODBC (the default pyodbc build)
-uv run pytest auto_ontology/connectors/tests/test_odbc.py -k live
+uv run pytest auto_ontology/connectors/tests/test_odbc_live.py
 
 # iODBC (a pyodbc built against it, see above)
 PYTHONPATH=/path/to/iodbc-pyodbc ODBC_APP_UNICODE_TYPE=utf16 \
-  uv run pytest auto_ontology/connectors/tests/test_odbc.py -k live
+  uv run pytest auto_ontology/connectors/tests/test_odbc_live.py
 ```
 
 They cover the catalog calls, that every column belongs to an ingested table, that
 keys reference ingested tables, non-ASCII text, that the connection stays usable after
-repeated failed statements, and the statement timeout. Without the URL they are
-skipped, and CI does not install the extra.
+repeated failed statements, decimal values and the statement timeout. Without the
+URL the whole module is skipped as one test, and CI does not install the extra.
 
 #### Caveats
 

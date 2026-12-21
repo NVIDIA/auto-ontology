@@ -38,7 +38,7 @@ deployment without the `odbc` extra still loads every other connector, and a mis
 | Build an `odbc://` URL from a connection form | `auto_ontology/connectors/connection_string_factory.py` (the `odbc` branch) |
 | Required-field validation for the type | `auto_ontology/server/connections/service.py` (`_validate_required_fields`, alongside `fabric`; `_check_odbc_connects` connects once on save; `_with_stored_secrets` reuses the stored password only for the same `_odbc_target`) |
 | Optional dependency | `pyproject.toml` (`odbc = ["pyodbc>=5.5.0"]`, added with `uv add`; 5.5 is the first with `Connection.decimal_mode`, see `_set_decimal_mode`) |
-| Tests | `auto_ontology/connectors/tests/test_odbc.py` |
+| Tests | `auto_ontology/connectors/tests/test_odbc.py` (offline), `test_odbc_live.py` (live) |
 | Frontend type, fields, icon, schema picker | `frontend/…/enums/connection.ts`, `types/connection.ts`, `common/icons/svg/odbc.svg`, `Icon.tsx`, `ConnectionTypeStep.tsx`, `ConnectionModal.tsx` |
 | User docs | `docs/connections.md` |
 
@@ -326,17 +326,18 @@ mapped in `ConnectionTypeStep.tsx`.
 
 ## 11. Tests
 
-`auto_ontology/connectors/tests/test_odbc.py`:
-
-- **Offline.** A fake `pyodbc` (`FakeConnection`, `FakeCursor`, `FakeError`) covers URL
-  parsing and quoting, password refusal and redaction, the factory, dialect inference,
+- **Offline**, `auto_ontology/connectors/tests/test_odbc.py`. A fake `pyodbc`
+  (`FakeConnection`, `FakeCursor`, `FakeError`) covers URL parsing and quoting, password refusal and redaction, the factory, dialect inference,
   metadata and catalog scoping, key and view handling, timeouts, `qualify`, the schema
   allowlist, the iODBC hint, and the three DSN forms. These run in CI with no driver.
-- **Live, opt in.** Set `AUTO_ONTOLOGY_ODBC_TEST_URL` to a reachable `odbc://` URL to run the
-  tests that connect, round-trip non-ASCII text, check that every column belongs to an
+- **Live, opt in**, `auto_ontology/connectors/tests/test_odbc_live.py`. Set
+  `AUTO_ONTOLOGY_ODBC_TEST_URL` to a reachable `odbc://` URL to run the tests that
+  connect, round-trip non-ASCII text and decimals, check that every column belongs to an
   ingested table, and recover after a failed statement. `AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL`
   adds a statement that runs for several seconds, to test timeouts. The live tests are
-  written to pass on either driver manager.
+  written to pass on either driver manager. Without the URL the module skips as a whole, so
+  it counts as one skip in CI's "Fail if the fixture-backed tests silently skipped" check,
+  which allows one per live connector.
 
 To test both managers, run the live tests once with each pyodbc build (the default unixODBC
 one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`), as described in
