@@ -11,15 +11,19 @@ instead of the event loop.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse
 
 from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.dal.owners import EditSubject
+from auto_ontology.dal.schema import ConversationOrigin
 from auto_ontology.server.conversation_uploads import service
 from auto_ontology.server.identity import resolve_internal_user
+from auto_ontology.server.models import ConversationUploadConflict
 from auto_ontology.server.owners import enforce_edit
 from auto_ontology.server.responses import (
     ConversationUploadListResponse,
@@ -34,22 +38,77 @@ router = APIRouter()
 _MANAGE = EditSubject(permission="conversationUpload:manage", owner_id=None)
 _READ = EditSubject(permission="conversationUpload:read", owner_id=None)
 
+_CONFLICT_CODES: dict[type[Exception], str] = {
+    service.ConversationExistsError: "exists",
+    service.UploadInProgressError: "in_progress",
+    service.UploadLostError: "lost",
+    service.ConversationOwnedError: "owned",
+    service.AmbiguousScopeError: "ambiguous",
+}
+
+
+#: The schedulers' bookkeeping, which the DAL rows carry and clients have no
+#: use for.
+_INTERNAL = frozenset({"build_heartbeat_at", "build_claimed_at", "source_version"})
+
+
+def _visible(upload: Mapping[str, Any], request: Request) -> bool:
+    """Whether the caller may see and manage *upload*.
+
+    An uploaded file is any upload manager's. An app chat's memory is private
+    to the user who had the chat: managing uploads is not a say over someone
+    else's chats, and deleting the chat is what removes its memory.
+    """
+    if upload.get("origin") != ConversationOrigin.APP.value:
+        return True
+    user = resolve_internal_user(request, required=False)
+    return user is not None and upload.get("uploaded_by") == user
+
+
+def _found(upload_id: str, request: Request) -> Mapping[str, Any]:
+    """*upload_id*'s upload if the caller may see it; 404 otherwise, as if absent."""
+    upload = uploads_dal.get_upload(upload_id)
+    if upload is None or not _visible(upload, request):
+        raise HTTPException(status_code=404, detail="Upload not found")
+    return upload
+
+
+def _public(upload: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in upload.items() if key not in _INTERNAL}
+
+
+def _conflict_code(exc: Exception) -> str:
+    return next(code for kind, code in _CONFLICT_CODES.items() if isinstance(exc, kind))
+
 
 @router.post(
     "/conversation-uploads",
     status_code=201,
     response_model=ConversationUploadResponse,
     responses={
-        409: {
+        401: {
             "description": (
-                "The conversation exists and replace was not set, it is still "
-                "being ingested or deleted, or it was replaced, deleted or reset "
-                "while this upload ingested"
+                "No user named: the upload becomes its uploader's memory, so "
+                "it must come through the app, which names the signed-in user"
             )
+        },
+        409: {
+            "model": ConversationUploadConflict,
+            "description": (
+                "The conversation exists and replace was not set, it is another "
+                "user's, it is still being ingested, built or deleted, it was "
+                "replaced, deleted or reset while this upload ingested, or the "
+                "file is in several scopes and none was named; ``code`` says which"
+            ),
         },
         413: {"description": "The file is larger than the upload limit"},
         422: {"description": "The file is not a readable transcript"},
-        502: {"description": "The upload was recorded and its ingest failed"},
+        502: {
+            "description": (
+                "Ingesting failed. The upload is normally not kept; one that "
+                "could not be cleared stays listed as ``failed``, to delete"
+            )
+        },
     },
 )
 def upload_conversation(
@@ -64,19 +123,27 @@ def upload_conversation(
     ),
     conversation_id: str | None = Form(
         default=None,
-        description="The transcript's id in its scope. Defaults to the file's name.",
+        description=(
+            "The transcript's id in its scope. Defaults to the file's name, "
+            "suffixed past any other user's transcript of that name."
+        ),
     ),
     replace: bool = Query(
         default=False,
         description="Replace the conversation if the scope already has it.",
     ),
-) -> dict[str, Any]:
+) -> dict[str, Any] | JSONResponse:
     """Upload one transcript JSON file and ingest its turns.
 
     Accepts ``{"chat": [[message, ...], ...]}`` (sessions) or a flat
     ``{"messages": [...]}`` / ``[...]`` list, where each message has ``role``
     and ``content``. Returns once every turn is written and embedded, with the
     upload in status ``ingested``; turn search answers from it from then on.
+    Its graph is then built in the background, through ``building`` to
+    ``ready``, or ``failed`` with the error.
+
+    The uploader owns the transcript: chat recalls it for them alone, and only
+    they may replace it.
     """
     enforce_edit(request, _MANAGE)
     raw = file.file.read(service.MAX_UPLOAD_BYTES + 1)
@@ -92,27 +159,37 @@ def upload_conversation(
             database_name=database_name,
             conversation_id=conversation_id,
             replace=replace,
-            uploaded_by=resolve_internal_user(request, required=False),
+            uploaded_by=resolve_internal_user(request, required=True),
         )
     except service.InvalidUploadError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (
+        service.AmbiguousScopeError,
         service.ConversationExistsError,
+        service.ConversationOwnedError,
         service.UploadInProgressError,
         service.UploadLostError,
     ) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JSONResponse(
+            status_code=409,
+            content=ConversationUploadConflict(
+                detail=str(exc), code=_conflict_code(exc)
+            ).model_dump(),
+        )
     except service.IngestFailedError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {"data": upload}
+    return {"data": _public(upload)}
 
 
 @router.get("/conversation-uploads", response_model=ConversationUploadListResponse)
 def list_conversation_uploads(request: Request) -> dict[str, Any]:
-    """List uploaded conversations, newest first, with their status."""
+    """List uploaded conversations, newest first, with their status.
+
+    App chats' memory is listed only to the user who had each chat.
+    """
     enforce_edit(request, _READ)
-    uploads = uploads_dal.list_uploads()
-    return {"data": uploads, "count": len(uploads)}
+    uploads = [u for u in uploads_dal.list_uploads() if _visible(u, request)]
+    return {"data": [_public(upload) for upload in uploads], "count": len(uploads)}
 
 
 @router.get(
@@ -121,12 +198,46 @@ def list_conversation_uploads(request: Request) -> dict[str, Any]:
     responses={404: {"description": "No such upload"}},
 )
 def get_conversation_upload(request: Request, upload_id: str) -> dict[str, Any]:
-    """Read one uploaded conversation and its status."""
+    """Read one uploaded conversation and its status.
+
+    Another user's app chat memory is not found.
+    """
     enforce_edit(request, _READ)
-    upload = uploads_dal.get_upload(upload_id)
+    return {"data": _public(_found(upload_id, request))}
+
+
+@router.post(
+    "/conversation-uploads/{upload_id}/rebuild",
+    status_code=202,
+    response_model=ConversationUploadResponse,
+    responses={
+        404: {"description": "No such upload"},
+        409: {
+            "description": (
+                "The conversation is still being processed, or has no ingested "
+                "turns to build from"
+            )
+        },
+    },
+)
+def rebuild_conversation_graph(request: Request, upload_id: str) -> dict[str, Any]:
+    """Build an uploaded conversation's graph again, in the background.
+
+    For a build that failed, or a graph to refresh. Returns the upload back in
+    status ``ingested``, waiting for its build; one already waiting is
+    returned as it is. A graph already built keeps answering until the new
+    one replaces it. An upload whose ingest failed has no turns to build from
+    and must be uploaded again. Another user's app chat memory is not found.
+    """
+    enforce_edit(request, _MANAGE)
+    _found(upload_id, request)
+    try:
+        upload = service.rebuild_conversation_graph(upload_id)
+    except (service.UploadInProgressError, service.NotBuildableError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if upload is None:
         raise HTTPException(status_code=404, detail="Upload not found")
-    return {"data": upload}
+    return {"data": _public(upload)}
 
 
 @router.delete(
@@ -134,7 +245,9 @@ def get_conversation_upload(request: Request, upload_id: str) -> dict[str, Any]:
     response_model=DeletedConversationUploadResponse,
     responses={
         404: {"description": "No such upload"},
-        409: {"description": "The conversation is still being ingested or deleted"},
+        409: {
+            "description": "The conversation is still being ingested, built or deleted"
+        },
         502: {"description": "Its vectors could not be cleared; the upload is kept"},
     },
 )
@@ -143,9 +256,11 @@ def delete_conversation_upload(request: Request, upload_id: str) -> dict[str, An
 
     When it was the last thing in a scope created for it, the scope's database
     is deleted too, and ``scope_removed`` says so. A failed delete keeps the
-    upload, so deleting it again retries.
+    upload, so deleting it again retries. Another user's app chat memory is
+    not found: it goes when its chat is deleted.
     """
     enforce_edit(request, _MANAGE)
+    _found(upload_id, request)
     try:
         deleted = service.delete_conversation_upload(upload_id)
     except service.UploadInProgressError as exc:

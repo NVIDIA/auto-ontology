@@ -207,6 +207,24 @@ def test_conversation_verify_defaults_to_disabled(
     assert cursor.executed[0][1] == ("conversation_verify_enabled",)
 
 
+def test_conversation_briefing_is_registered_and_on_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CONVERSATION_BRIEFING_ENABLED", raising=False)
+    with _patched(monkeypatch, None) as cursor:
+        assert feature_flags.is_conversation_briefing_enabled() is True
+    assert feature_flags.get_flag("conversation_briefing_enabled").default is True
+    assert cursor.executed[0][1] == ("conversation_briefing_enabled",)
+
+
+def test_conversation_briefing_can_be_turned_off_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CONVERSATION_BRIEFING_ENABLED", "false")
+    with _patched(monkeypatch, None):
+        assert feature_flags.is_conversation_briefing_enabled() is False
+
+
 def test_conversation_verify_honours_an_explicit_true(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

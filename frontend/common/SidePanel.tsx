@@ -4,6 +4,11 @@
 
 'use client';
 
+import {
+	DataExplorationMiniMap,
+	ExplorationMiniMap,
+	termExplorationHref,
+} from '@/common/ExplorationMiniMap';
 import { UserAvatar } from '@/common/UserAvatar';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
@@ -33,6 +38,7 @@ import type {
 	ComposerTagChip,
 } from '@/types/composer-section';
 import type { Owner } from '@/types/owners';
+import type { DistributiveOmit, SidePanelExploration } from '@/types/sidePanel';
 import type { TagAuthor } from '@/types/tags';
 import type { GlossaryActivity } from '@/types/terms';
 import { initials } from '@/lib/initials';
@@ -47,6 +53,7 @@ export type SidePanelActivity = {
 };
 
 export type SidePanelBulk =
+	| SidePanelExploration
 	| { kind: 'owner'; section: ComposerOwnerSection }
 	| { kind: 'tags'; section: ComposerEntityTagsSection }
 	| SidePanelActivity;
@@ -59,6 +66,7 @@ const ownerOption = (owner: Owner): ComposerOwnerOption => ({
 	name: owner.name,
 	kind: owner.kind,
 	color: owner.color,
+	image: owner.image,
 });
 
 /**
@@ -71,15 +79,19 @@ export const entitySidePanel = ({
 	tags,
 	activity,
 	showCreatedBy = false,
+	exploration,
 }: {
 	owner: ComposerOwnerSection;
 	tags: ComposerEntityTagsSection;
 	activity?: GlossaryActivity;
 	showCreatedBy?: boolean;
+	/** The "View in Exploration" map, under the owner. */
+	exploration?: DistributiveOmit<SidePanelExploration, 'kind'>;
 }): { bulks: SidePanelBulk[]; width: string } => ({
 	width: SIDE_PANEL_WIDTH,
 	bulks: [
 		{ kind: 'owner', section: owner },
+		...(exploration != null ? [{ kind: 'exploration' as const, ...exploration }] : []),
 		...(showCreatedBy
 			? [
 					{
@@ -114,7 +126,9 @@ const useLiveOwnerOptions = (section: ComposerOwnerSection): ComposerOwnerOption
 
 /** "AO-IL Tags": the design's pill, in the action's green tint; a protected tag is semibold. */
 const AO_TAG_PILL =
-	'inline-flex h-6 max-w-full items-center rounded-lg border border-action bg-[var(--color-action-selected)] px-2 text-sm text-action-text';
+	'inline-flex h-6 max-w-full items-center rounded-lg border bg-[var(--color-action-selected)] px-2 text-sm text-action-text';
+/** A tag that opens something has the outline; one that does not has no line at all. */
+const AO_TAG_PILL_LINK = `${AO_TAG_PILL} border-action`;
 
 /** Set by a page drawn in the design's catalog style, so its side cards match its main cards. */
 export const CatalogPanelContext = createContext(false);
@@ -150,9 +164,12 @@ const PanelBlock = ({
 	const catalog = useContext(CatalogPanelContext);
 	if (catalog) {
 		return (
-			<section className="min-w-0 overflow-hidden rounded-lg border border-[#e9eaea] bg-surface-default dark:border-[#2e2e33] dark:bg-[#18181b]">
-				<div className="flex h-9 items-center justify-between gap-2 border-b border-[#e9eaea] px-3 py-0.5 dark:border-[#2e2e33]">
-					<h2 className="text-sm font-semibold text-body">{title}</h2>
+			<section
+				data-panel-block
+				className="min-w-0 overflow-hidden rounded-lg border border-divider bg-surface-default  "
+			>
+				<div className="flex h-9 items-center justify-between gap-2 border-b border-divider px-3 py-1">
+					<h2 className="text-sm font-semibold text-secondary">{title}</h2>
 					{action}
 				</div>
 				<div className={`min-w-0 ${bodyClassName}`}>{children}</div>
@@ -163,10 +180,8 @@ const PanelBlock = ({
 		<section className="min-w-0">
 			<h2 className="mb-2 text-sm font-semibold text-heading">{title}</h2>
 			<div
-				className={`min-w-0 rounded-lg border bg-surface-default p-3.5 dark:bg-zinc-950 ${
-					editing
-						? 'border-action/60 ring-1 ring-action/10'
-						: 'border-zinc-200/90 dark:border-zinc-700/90'
+				className={`min-w-0 rounded-lg border bg-surface-default p-3.5 ${
+					editing ? 'border-action/60 ring-1 ring-action/10' : 'border-divider'
 				}`}
 			>
 				{children}
@@ -184,14 +199,14 @@ const ActivityBody = ({ bulk }: { bulk: SidePanelActivity }) => {
 	const label = name || AUTO_GENERATED_LABEL;
 	return (
 		<div className="space-y-3">
-			<span className="flex min-w-0 items-center gap-2 text-sm text-body">
+			<span className="flex min-w-0 items-center gap-1 text-sm text-secondary">
 				<UserAvatar size="md" image={bulk.author?.image} muted={name === ''}>
 					{initials(label)}
 				</UserAvatar>
 				<span className="truncate">{label}</span>
 			</span>
 			{bulk.date != null && (
-				<span className="flex items-center gap-2 text-sm text-body">
+				<span className="flex items-center gap-1 text-sm text-secondary">
 					<Icon
 						name={IconName.Date}
 						className="h-6 w-6 shrink-0 text-secondary"
@@ -307,6 +322,7 @@ const TagEditor = ({
 						<li key={tag.id} className="flex max-w-full min-w-0">
 							<Tag
 								label={tag.name}
+								tagId={tag.id}
 								onRemove={() => apply(tags.filter((item) => item.id !== tag.id))}
 							/>
 						</li>
@@ -331,12 +347,12 @@ const TagList = ({ tags }: { tags: ComposerTagChip[] }) => {
 						// outline buttons are.
 						<Link
 							href={tagPath(tag.id)}
-							className={`${AO_TAG_PILL} transition-colors hover:bg-action-button hover:text-on-button ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
+							className={`${AO_TAG_PILL_LINK} transition-colors hover:bg-action-button hover:text-on-button ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
 						>
 							<Text text={tag.name} />
 						</Link>
 					) : (
-						<Tag label={tag.name} />
+						<Tag label={tag.name} tagId={tag.id} />
 					)}
 				</li>
 			))}
@@ -421,6 +437,7 @@ const CatalogTagsEditor = ({
 			action={
 				<TagPicker
 					triggerRef={plusRef}
+					side
 					ignorePress={(target) => fieldRef.current?.contains(target) ?? false}
 					selected={tags}
 					options={options}
@@ -450,16 +467,31 @@ const CatalogTagsEditor = ({
 				className="cursor-pointer rounded-b-[7px] border border-dashed border-[var(--color-text-edit)] bg-[var(--color-surface-text-edit)] p-5"
 			>
 				{tags.length === 0 ? (
-					<p className="text-sm text-[#5a5e64] dark:text-[#b8b8c1]">Add Tags</p>
+					<p className="text-sm text-secondary">Add Tags</p>
 				) : (
 					<ul className="flex w-full min-w-0 flex-wrap gap-2">
 						{tags.map((tag) => (
 							<li key={tag.id} className="flex max-w-full min-w-0">
-								<span
-									className={`${AO_TAG_PILL} ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
+								{/* "AO-IL Tags" with the "Close X small" icon on the right: the whole pill takes the
+									tag off, outlined like any clickable tag and filled on hover. It must not also
+									open the picker. */}
+								<button
+									type="button"
+									aria-label={`Remove ${tag.name}`}
+									disabled={saving}
+									onClick={(event) => {
+										event.stopPropagation();
+										apply(tags.filter((item) => item.id !== tag.id));
+									}}
+									onKeyDown={(event) => event.stopPropagation()}
+									className={`${AO_TAG_PILL_LINK} cursor-pointer gap-0 pr-0 transition-colors hover:bg-action-button hover:text-on-button disabled:cursor-default ${isProtectedTag(tag) ? 'font-semibold' : ''}`}
 								>
 									<Text text={tag.name} />
-								</span>
+									<Icon
+										name={IconName.CloseXSmall}
+										className="h-6 w-6 shrink-0"
+									/>
+								</button>
 							</li>
 						))}
 					</ul>
@@ -496,10 +528,13 @@ export const SidePanel = ({
 	bulks,
 	isEditing,
 	onChange,
+	children,
 }: {
 	bulks: SidePanelBulk[];
 	isEditing: boolean;
 	onChange: (id: string, value: string | string[]) => void;
+	/** Extra cards drawn under the bulks. */
+	children?: ReactNode;
 }) => {
 	const catalog = useContext(CatalogPanelContext);
 	return (
@@ -515,6 +550,24 @@ export const SidePanel = ({
 						/>
 					);
 				}
+				if (bulk.kind === 'exploration') {
+					return 'termId' in bulk ? (
+						<ExplorationMiniMap
+							key="exploration"
+							href={termExplorationHref(bulk.termId)}
+							name={bulk.termName}
+							related={bulk.related}
+						/>
+					) : (
+						<DataExplorationMiniMap
+							key="exploration"
+							databaseId={bulk.databaseId}
+							tableId={bulk.tableId}
+							name={bulk.tableName}
+							tableType={bulk.tableType}
+						/>
+					);
+				}
 				if (bulk.kind === 'tags') {
 					return (
 						<TagBulk
@@ -526,11 +579,12 @@ export const SidePanel = ({
 					);
 				}
 				return (
-					<PanelBlock key={bulk.title} title={bulk.title}>
+					<PanelBlock key={bulk.title} title={bulk.title} bodyClassName="p-5">
 						<ActivityBody bulk={bulk} />
 					</PanelBlock>
 				);
 			})}
+			{children}
 		</div>
 	);
 };

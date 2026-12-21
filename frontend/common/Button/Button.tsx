@@ -21,7 +21,7 @@ const RED =
 	'border border-error bg-transparent text-error hover:bg-error hover:text-on-action disabled:border-[var(--color-menu-divider)] disabled:bg-transparent disabled:text-disabled disabled:hover:bg-transparent disabled:hover:text-disabled';
 /** "White + Outline": a neutral bordered button. */
 const WHITE_OUTLINE =
-	'border border-[var(--color-menu-divider)] bg-surface-default text-body hover:bg-action-light-hover hover:text-action-dark-hover disabled:border-transparent disabled:bg-[var(--color-menu-header)] disabled:text-disabled disabled:hover:bg-[var(--color-menu-header)] disabled:hover:text-disabled';
+	'border border-[var(--color-menu-divider)] bg-surface-default text-body hover:border-[var(--color-menu-divider)] hover:bg-action-light-hover hover:text-action-dark-hover disabled:border-transparent disabled:bg-[var(--color-menu-header)] disabled:text-disabled disabled:hover:bg-[var(--color-menu-header)] disabled:hover:text-disabled';
 /** "Hyperlink + Outline": a neutral border with link-coloured text, lighter on hover. */
 const HYPERLINK_OUTLINE =
 	'border border-[var(--color-menu-divider)] bg-surface-default text-link hover:text-link-hover disabled:text-link/40 disabled:hover:text-link/40';
@@ -40,7 +40,7 @@ const themeClasses: Record<ButtonTheme, string> = {
 	[ButtonTheme.Icon]:
 		'border border-transparent bg-transparent text-secondary hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:text-disabled disabled:hover:bg-transparent',
 	[ButtonTheme.IconNeutral]:
-		'border border-transparent bg-transparent text-secondary hover:bg-zinc-100 hover:text-body dark:hover:bg-zinc-700 disabled:text-disabled disabled:hover:bg-transparent',
+		'border border-transparent bg-transparent text-secondary hover:bg-action-light-hover hover:text-action-fill dark:hover:bg-action-selected dark:hover:text-action-fill-hover disabled:text-disabled disabled:hover:bg-transparent',
 	[ButtonTheme.IconDanger]:
 		'border border-transparent bg-transparent text-secondary hover:text-error disabled:text-disabled disabled:hover:bg-transparent',
 	[ButtonTheme.Soft]: GREEN_OUTLINE,
@@ -68,21 +68,32 @@ const iconOnlySizeClasses: Record<Size, string> = {
 export type IconPosition = 'left' | 'right';
 
 // The design system's icon spacing: the icon's side is tighter (8px, or 4px small)
-// and the label's side keeps the usual padding.
+// and the label's side keeps the usual padding. Every theme has a 1px border (transparent
+// on a filled button) that the design's padding is measured inside, so each side is 1px
+// less than the design's value: 8px reads as `pl-[7px]`, 16px as `px-[15px]`.
+//
+// The AO "Clear" button is tighter than the rest at the default size: 8px with no icon,
+// and 8px label side / 4px icon side with one (60px and 84px wide, against 76px and 96px).
 const setPaddingClasses = (
 	size: Size,
 	noPadding: boolean,
 	iconPosition: IconPosition | undefined,
+	clear: boolean,
 ): string => {
 	if (noPadding) return 'p-0';
-	if (size === Size.SMALL) {
-		if (iconPosition === 'left') return 'pl-1 pr-2';
-		if (iconPosition === 'right') return 'pl-2 pr-1';
-		return 'px-2';
+	if (clear && size !== Size.SMALL) {
+		if (iconPosition === 'left') return 'pl-[3px] pr-[7px]';
+		if (iconPosition === 'right') return 'pl-[7px] pr-[3px]';
+		return 'px-[7px]';
 	}
-	if (iconPosition === 'left') return 'pl-2 pr-4';
-	if (iconPosition === 'right') return 'pl-4 pr-2';
-	return 'px-4';
+	if (size === Size.SMALL) {
+		if (iconPosition === 'left') return 'pl-[3px] pr-[7px]';
+		if (iconPosition === 'right') return 'pl-[7px] pr-[3px]';
+		return 'px-[7px]';
+	}
+	if (iconPosition === 'left') return 'pl-[7px] pr-[15px]';
+	if (iconPosition === 'right') return 'pl-[15px] pr-[7px]';
+	return 'px-[15px]';
 };
 
 export type ButtonProps = {
@@ -132,7 +143,12 @@ export const Button = forwardRef<
 				rounded ? 'rounded-full' : radiusClasses[size],
 				iconOnly
 					? iconOnlySizeClasses[size]
-					: setPaddingClasses(size, noPadding, iconPosition),
+					: setPaddingClasses(
+							size,
+							noPadding,
+							iconPosition,
+							theme === ButtonTheme.Minimal,
+						),
 				iconOnly && 'p-0',
 				iconPosition && 'gap-1',
 				full && 'w-full',

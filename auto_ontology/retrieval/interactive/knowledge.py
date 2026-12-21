@@ -23,11 +23,6 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from auto_ontology.retrieval.interactive.kb_coverage import (
-    _norm_key,
-    _parse_kb_entries,
-)
-
 _WORD = re.compile(r"[a-z0-9]+")
 _STOP_WORDS = frozenset(
     "a an and are as at be by for from how in is it of on or the to what which who "
@@ -36,6 +31,41 @@ _STOP_WORDS = frozenset(
 _DEFAULT_LIMIT = 5
 _MAX_CHARS = 8000
 _NAME_WEIGHT = 3.0
+
+# Unicode hyphen/dash variants that LLMs commonly emit instead of ASCII '-'
+_UNICODE_HYPHENS = str.maketrans(
+    {
+        "‐": "-",  # hyphen
+        "‑": "-",  # non-breaking hyphen
+        "‒": "-",  # figure dash
+        "–": "-",  # en dash
+        "—": "-",  # em dash
+        "―": "-",  # horizontal bar
+    }
+)
+
+
+def _norm_key(s: str) -> str:
+    """Lowercase + collapse unicode hyphens to ASCII for reliable key matching."""
+    return unicodedata.normalize("NFC", s).translate(_UNICODE_HYPHENS).lower()
+
+
+def _parse_kb_entries(formatted_kb: str) -> dict[str, str]:
+    """Parse formatted KB string into {normalized_entry_name: full_entry_text}."""
+    entries: dict[str, str] = {}
+    current_name: str | None = None
+    current_lines: list[str] = []
+    for line in formatted_kb.splitlines():
+        if line.startswith("- "):
+            if current_name is not None:
+                entries[_norm_key(current_name)] = "\n".join(current_lines)
+            current_name = line[2:].strip()
+            current_lines = [line]
+        elif current_name is not None:
+            current_lines.append(line)
+    if current_name is not None:
+        entries[_norm_key(current_name)] = "\n".join(current_lines)
+    return entries
 
 
 def _words(text: str) -> set[str]:

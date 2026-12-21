@@ -74,11 +74,10 @@ Sequence (the server also advertises this so models do not jump straight to
 
 1. `check_readiness` — compiled semantic layer **and** a live DB connection.
 2. `search_terms` — what the nouns mean here.
-3. `check_answerable` — cheap coverage check.
-4. `ask_question` — the answering agent; tens of seconds. Returns `answer`,
+3. `ask_question` — the answering agent; tens of seconds. Returns `answer`,
    `sql`, `rows` (capped at 100, with `row_count` / `truncated`), and
    `reasoning`, one line per step the agent took.
-5. For a claim-bearing answer, validate material intent, generated SQL, returned
+4. For a claim-bearing answer, validate material intent, generated SQL, returned
    rows, truncation, and prose using
    [query-validation.md](references/query-validation.md).
 
@@ -179,8 +178,8 @@ one in two cases:
   value.
 - **Unanswered:** "I couldn't write a query that answers this question…" means
   the agent found no query it could stand behind. Treat it as a gap: run
-  `check_answerable` and `search_terms` for the question's nouns instead of
-  retrying the same wording.
+  `search_terms` for the question's nouns instead of retrying the same
+  wording.
 
 ## Empty or failed answers
 
@@ -191,8 +190,8 @@ troubleshooting.
 
 ## Examples
 
-- For a grounded count, run `check_readiness`, `search_terms`,
-  `check_answerable`, and then `ask_question`.
+- For a grounded count, run `check_readiness`, `search_terms`, and then
+  `ask_question`.
 - If a response is truncated or violates measure grain, refuse the complete
   claim and follow [query-validation.md](references/query-validation.md).
 

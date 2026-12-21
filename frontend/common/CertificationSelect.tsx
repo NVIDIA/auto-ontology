@@ -19,7 +19,7 @@ export type CertificationSelectProps = {
 	 * A returned promise keeps the control in a saving state until it settles,
 	 * so each control tracks its own write without the parent holding per-row state.
 	 */
-	onChange: (certified: boolean) => void | Promise<void>;
+	onChange: (certified: boolean) => void | boolean | Promise<void | boolean>;
 	/** When true, renders a read-only badge instead of the dropdown. */
 	disabled?: boolean;
 	/** Renders the full pill (icon + status text) instead of the icon-only badge. */
@@ -73,7 +73,7 @@ export const CertificationSelect = ({
 					aria-disabled={saving}
 					// The badge inside is decorative, so the trigger has to name the
 					// status it is about to change as well as the action.
-					title={
+					aria-label={
 						saving
 							? 'Saving Certification…'
 							: `Set Certification (${CERTIFICATION_LABEL[status]})`
@@ -84,7 +84,7 @@ export const CertificationSelect = ({
 					{/* No spinner: swapping the arrow for one moves the cell as the save starts. */}
 					<Icon
 						name={IconName.ArrowDownFull}
-						className="h-6 w-6 shrink-0 text-[#2b3036] transition-colors group-hover:text-action-text dark:text-[#f0f0f3]"
+						className="h-6 w-6 shrink-0 text-body transition-colors group-hover:text-action-text"
 					/>
 				</button>
 			)}
@@ -101,7 +101,7 @@ export const CertificationSelect = ({
 								close();
 								void select(choice.certified);
 							}}
-							className="flex h-8 w-full items-center justify-between gap-4 pr-2 pl-3 text-left text-sm whitespace-nowrap text-[#2b3036] transition-colors hover:bg-action-light-hover hover:text-action-text dark:text-[#f0f0f3]"
+							className="flex h-8 w-full items-center justify-between gap-4 pr-2 pl-3 text-left text-sm whitespace-nowrap text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
 						>
 							<span className="flex items-center gap-1">
 								<CertificationBadge status={choice.status} iconOnly decorative />
