@@ -5,12 +5,14 @@
 """LLM client construction and structured-output invocation wrappers."""
 
 import contextlib
+import email.utils
 import logging
 import os
 import random
 import threading
 import time
 import weakref
+from datetime import datetime, timezone
 from typing import Iterator, Type, TypeVar
 
 import requests as _requests
@@ -44,7 +46,11 @@ class StrictLLMOutputModel(BaseModel):
         return data
 
 
-RETRY_MAX_ATTEMPTS = 3
+# Tries per structured call. A shared or free hosted endpoint can answer HTTP
+# 429 for a minute or more, which three quick tries do not outlast; raise this
+# there. Waits between tries double and stop growing at _RETRY_MAX_WAIT_S.
+RETRY_MAX_ATTEMPTS = max(1, int(os.environ.get("LLM_RETRY_MAX_ATTEMPTS", "3")))
+_RETRY_MAX_WAIT_S = 60.0
 LLM_INVOKE_TIMEOUT_S = int(os.environ.get("LLM_INVOKE_TIMEOUT_S", "120"))
 
 # Concurrent LLM requests are unbounded here by default. A process-wide cap used
@@ -186,6 +192,47 @@ def _is_retryable(e: Exception) -> bool:
     return any(tok in str(e) for tok in _RETRYABLE_TOKENS) or (
         type(e).__name__ in _RETRYABLE_EXCEPTION_TYPES
     )
+
+
+def _retry_after_seconds(e: BaseException | None) -> float | None:
+    """The wait a ``Retry-After`` header on *e*'s HTTP response asks for.
+
+    OpenAI-compatible clients attach the response to their errors; ChatNVIDIA
+    raises a plain ``Exception`` with no headers, so this is None for it. Both
+    forms of the header are read (seconds, or an HTTP date), capped at
+    ``_RETRY_MAX_WAIT_S``.
+    """
+    seen: set[int] = set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        headers = getattr(getattr(e, "response", None), "headers", None)
+        value = headers.get("retry-after") if hasattr(headers, "get") else None
+        if isinstance(value, str) and value.strip():
+            try:
+                seconds = float(value)
+            except ValueError:
+                try:
+                    when = email.utils.parsedate_to_datetime(value)
+                    seconds = (when - datetime.now(timezone.utc)).total_seconds()
+                except (TypeError, ValueError):
+                    seconds = None
+            if seconds is not None:
+                return min(max(seconds, 0.0), _RETRY_MAX_WAIT_S)
+        e = e.__cause__ or e.__context__
+    return None
+
+
+def _retry_wait(attempt: int, e: BaseException | None = None) -> float:
+    """Seconds to wait after failed try *attempt* (0-based) of a structured call.
+
+    Doubles from 2s, capped at ``_RETRY_MAX_WAIT_S``, and never shorter than a
+    ``Retry-After`` the endpoint sent.
+    """
+    wait = min(_RETRY_MAX_WAIT_S, 2.0 ** (attempt + 1))
+    retry_after = _retry_after_seconds(e)
+    if retry_after is not None:
+        wait = max(wait, retry_after)
+    return wait + random.uniform(0, 1)
 
 
 class _TimeoutSession(_requests.Session):
@@ -605,7 +652,11 @@ def invoke_with_retry(
         except Exception as e:
             if not _is_retryable(e) or attempt >= max_attempts - 1:
                 raise
-            wait = min(max_wait, base_wait * 2**attempt) + random.uniform(0, 1)
+            wait = min(max_wait, base_wait * 2**attempt)
+            retry_after = _retry_after_seconds(e)
+            if retry_after is not None:
+                wait = max(wait, retry_after)
+            wait += random.uniform(0, 1)
             logger.warning(
                 "Retryable LLM error on attempt %d/%d — retrying in %.1fs: %s",
                 attempt + 1,
@@ -647,8 +698,7 @@ def safe_invoke_with_structured_output(
                 schema_name,
             )
             if attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
-                time.sleep(wait)
+                time.sleep(_retry_wait(attempt))
                 continue
             raise
         except ValidationError as e:
@@ -685,7 +735,7 @@ def safe_invoke_with_structured_output(
         except Exception as e:
             is_retryable = _is_retryable(e)
             if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
+                wait = _retry_wait(attempt, e)
                 logger.warning(
                     "Retryable LLM error (endpoint saturated/rate-limited) on attempt "
                     "%d/%d for %s — retrying in %.1fs",
@@ -711,8 +761,7 @@ def safe_invoke_with_structured_output(
                 RETRY_MAX_ATTEMPTS,
             )
             if attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
-                time.sleep(wait)
+                time.sleep(_retry_wait(attempt))
             continue
         if isinstance(result, schema):
             return result
