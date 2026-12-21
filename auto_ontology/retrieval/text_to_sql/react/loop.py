@@ -984,8 +984,11 @@ def run_episode(
                 calls += 1
                 follow_ups = ctx.follow_ups
                 failures: list[str] = []
+                # A tool withdrawn earlier in this reply is refused like one
+                # the model was never offered.
+                available = [n for n in offered if n not in withdrawn]
                 observation, answer = _dispatch(
-                    ctx, name, args, offered, failures=failures
+                    ctx, name, args, available, failures=failures
                 )
                 if failures and name in _WITHDRAWABLE_TOOLS:
                     failed[name] += 1
@@ -1004,10 +1007,15 @@ def run_episode(
                             name == ToolName.RETRIEVE
                             and writes_sql
                             and not ctx.shown_tables
+                            and not (
+                                ctx.information_retrieved or ctx.conversation_retrieved
+                            )
                         ):
-                            # No table was ever shown, so there is no schema to
-                            # write SQL from: further turns only guess columns
-                            # until the budget ends.
+                            # Nothing the question could be answered from was
+                            # found: no table was shown, so there is no schema
+                            # to write SQL from, and no lookup returned that an
+                            # answer in words could rest on. Further turns only
+                            # guess columns until the budget ends.
                             trajectory.append(
                                 {"role": "tool", "name": name, "content": observation}
                             )

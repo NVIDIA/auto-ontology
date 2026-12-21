@@ -784,6 +784,77 @@ def test_without_search_or_a_shown_table_the_episode_ends(
     }
 
 
+def test_a_lookup_withdrawn_mid_reply_does_not_run_again_in_that_reply(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    searched: list[str] = []
+
+    def retrieve(_ctx: ToolContext, query: str, kinds: list[str] | None = None) -> str:
+        searched.append(query)
+        raise RuntimeError(_OUTAGE)
+
+    monkeypatch.setattr(loop, "retrieve", retrieve)
+    model = ScriptedModel(
+        [
+            _reply(
+                call("retrieve", "1", query="revenue"),
+                call("retrieve", "2", query="sales"),
+                call("retrieve", "3", query="orders"),
+            ),
+            _reply(
+                call(
+                    "submit",
+                    "4",
+                    sql=FINAL_SQL,
+                    response="Revenue of active customers.",
+                )
+            ),
+        ]
+    )
+
+    result = loop.run_episode(model, ctx, "What is revenue from active customers?")
+
+    assert searched == ["revenue", "sales"]
+    observations = [t["content"] for t in result.trajectory if t["role"] == "tool"]
+    assert observations[2].startswith("Unknown tool 'retrieve'.")
+    assert result.reason == "submitted"
+
+
+def test_an_answer_in_words_still_possible_keeps_the_episode_going(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lookup already returned what a prose answer may rest on: no early end."""
+    catalog = FakeCatalog(SHOP_CATALOG)
+    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
+    monkeypatch.setattr(loop, "retrieve", _search_down)
+    looked_up = iter(["TERM order", RuntimeError(_OUTAGE), RuntimeError(_OUTAGE)])
+
+    def information(
+        _ctx: ToolContext, query: str, kinds: list[str] | None = None
+    ) -> str:
+        outcome = next(looked_up)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(loop, "information", information)
+    answer = "Table orders stores each order."
+    model = ScriptedModel(
+        [
+            _reply(call("retrieve", "1", query="orders", purpose="information")),
+            _reply(call("retrieve", "2", query="order lines", purpose="information")),
+            _reply(call("retrieve", "3", query="order totals", purpose="information")),
+            _reply(call("submit", "4", sql="", response=answer)),
+        ]
+    )
+    ctx = _information_ctx(ToolContext(connectors=[SQLiteConnector(SHOP_SCRIPT)]))
+
+    result = loop.run_episode(model, ctx, "What is in orders?")
+
+    assert result.reason == "submitted"
+    assert result.submission.response == answer
+
+
 def test_a_withdrawn_lookup_called_again_is_refused_without_running(
     ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
