@@ -9,7 +9,8 @@ from __future__ import annotations
 import logging
 import os
 import re
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
@@ -63,6 +64,27 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
 }
 
 _connectors: list[SQLDatabase] | None = None
+
+
+def _readable_connections(connections: list[Any]) -> list[Mapping[str, Any]]:
+    """Return the connection objects, logging any corrupt stored element.
+
+    ``list_connections`` appends decoded JSON / Vault results unchecked, so
+    valid JSON of the wrong shape (``["x"]``, ``"sso"``) arrives as a
+    non-mapping element beside readable siblings. Such an element is
+    skipped here, with an error log, so it cannot crash the per-user auth
+    path or drop every readable connection to the env fallback; readable
+    connections still decide the outcome, matching the chat gate in
+    ``any_connection_uses_sso_federation``.
+    """
+    readable = [conn for conn in connections if isinstance(conn, Mapping)]
+    if len(readable) != len(connections):
+        logger.error(
+            "Skipping %d corrupt stored connection(s) that are not JSON "
+            "objects; readable connections still decide per-user auth.",
+            len(connections) - len(readable),
+        )
+    return readable
 
 
 def parse_connection_strings(raw: str) -> list[str]:
@@ -239,10 +261,15 @@ def get_connectors_for_subject_token(
 
     Fail-closed: a federated connection with no usable subject token raises
     rather than falling back to the stored PAT — otherwise the query would
-    silently run with the PAT's broader privileges.
+    silently run with the PAT's broader privileges. A corrupt stored
+    element that is not a connection object is logged and skipped, as in
+    the chat gate, so it cannot mask a readable federated connection or a
+    bad flag.
 
     Raises:
         DatabricksOAuthError: no subject token, or the exchange was rejected.
+        ValueError: a connection carries an unrecognised ``sso_federation``
+            value, so whether it is federated cannot be decided.
     """
     from auto_ontology.connectors.databricks_oauth import (
         DatabricksOAuthError,
@@ -257,7 +284,9 @@ def get_connectors_for_subject_token(
         logger.exception("Failed to load connections for per-user Databricks auth")
         raise
 
-    federated = [conn for conn in connections if uses_sso_federation(conn)]
+    federated = [
+        conn for conn in _readable_connections(connections) if uses_sso_federation(conn)
+    ]
     if not federated:
         return get_connectors()
 
@@ -320,7 +349,7 @@ def get_connectors() -> list[SQLDatabase]:
                     schema_filter(conn),
                     _table_filter(conn),
                 )
-                for conn in list_connections()
+                for conn in _readable_connections(list(list_connections()))
             ]
         except Exception:
             logger.exception("Failed to load connection strings from the catalog")

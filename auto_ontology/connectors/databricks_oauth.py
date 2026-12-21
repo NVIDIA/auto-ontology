@@ -24,8 +24,9 @@ import hashlib
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 import httpx
 
@@ -70,12 +71,35 @@ def uses_sso_federation(connection: Mapping[str, Any]) -> bool:
     """Whether *connection* runs chat queries as the signed-in user.
 
     Set per connection in Settings → Connections. JSON round-trips give a real
-    bool, but string forms are accepted so hand-edited connections behave.
+    bool, but string forms are accepted so hand-edited connections behave:
+    ``"1"``/``"true"``/``"yes"``/``"on"`` turn it on and
+    ``"0"``/``"false"``/``"no"``/``"off"`` turn it off. A missing, ``None``
+    or empty value means unset, so it reads as off.
+
+    Any other value raises rather than reading as off: this flag is the
+    fail-closed switch that keeps chat queries from silently running under the
+    connection's stored PAT, so a typo such as ``"enabled"`` must not
+    quietly turn per-user auth off.
     """
     value = connection.get("sso_federation")
-    if isinstance(value, bool):
-        return value
-    return str(value or "").strip().lower() in ("1", "true", "yes")
+    if isinstance(value, bool) or value is None:
+        return bool(value)
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        flag = value.strip().lower()
+        if not flag:
+            return False
+        if flag in ("1", "true", "yes", "on"):
+            return True
+        if flag in ("0", "false", "no", "off"):
+            return False
+    # Do not echo the value: it is arbitrary stored config, so a nested
+    # secret in it would leak into logs and the chat error path. The type
+    # name is enough to find the misconfigured connection.
+    raise ValueError(
+        f"Connection sso_federation must be a boolean, got {type(value).__name__}"
+    )
 
 
 def any_connection_uses_sso_federation() -> bool:
@@ -84,10 +108,23 @@ def any_connection_uses_sso_federation() -> bool:
     Drives the chat endpoint's fail-closed check: when nothing is federated the
     request proceeds without a token, exactly as before this feature existed.
     Lookup failures return False so a storage blip degrades to the stored access
-    token rather than taking chat down.
+    token rather than taking chat down. Readable connections (mappings) are
+    parsed first and decide the outcome, in any order: an unrecognised
+    ``sso_federation`` value raises, so a misconfigured connection cannot
+    silently fall back to the stored access token, and any federated
+    connection returns True. A corrupt stored element, valid JSON that is
+    not a connection object, never overrides a readable sibling; it fails
+    soft False only when no readable connection requires auth and none has
+    a bad flag.
 
     The result is cached for :data:`_SSO_FEDERATION_TTL_S` seconds to avoid a
-    catalog + Vault round-trip on every chat completion request.
+    catalog + Vault round-trip on every chat completion request. A raised
+    misconfiguration is not cached, so fixing the connection takes effect on
+    the next request.
+
+    Raises:
+        ValueError: a connection carries an unrecognised ``sso_federation``
+            value.
     """
     global _sso_federation_result, _sso_federation_expires
 
@@ -96,13 +133,42 @@ def any_connection_uses_sso_federation() -> bool:
         if _sso_federation_result is not None and now < _sso_federation_expires:
             return _sso_federation_result
 
+    # Lookup and flag parsing fail differently, so they are tried separately:
+    # a corrupt stored connection makes list_connections raise
+    # json.JSONDecodeError, a ValueError subclass, and that is a lookup
+    # failure that must stay fail-soft. Valid JSON of the wrong shape is
+    # different: list_connections appends json.loads and Vault results
+    # unchecked, so a stored ["x"] or "sso" arrives here as a non-mapping
+    # element beside readable siblings. Parse the readable elements first
+    # so a corrupt sibling cannot mask a federated connection or a bad
+    # flag; it fails soft only if no readable element decides otherwise.
     try:
         from auto_ontology.dal.connections import list_connections
 
-        result = any(uses_sso_federation(conn) for conn in list_connections())
+        connections = list(list_connections())
     except Exception:
         logger.exception("Failed to check connections for SSO federation")
         result = False
+    else:
+        readable = [conn for conn in connections if isinstance(conn, Mapping)]
+        if len(readable) != len(connections):
+            logger.error(
+                "Skipping %d corrupt stored connection(s) that are not JSON "
+                "objects when checking SSO federation; readable connections "
+                "still decide whether per-user auth is required.",
+                len(connections) - len(readable),
+            )
+        try:
+            flags = [uses_sso_federation(conn) for conn in readable]
+        except ValueError as exc:
+            logger.error(
+                "Refusing chat request: %s. Fix the connection's "
+                "sso_federation value; per-user auth cannot be decided "
+                "while it is unrecognised.",
+                exc,
+            )
+            raise
+        result = any(flags)
 
     with _sso_federation_lock:
         _sso_federation_result = result

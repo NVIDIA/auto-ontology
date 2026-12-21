@@ -2,6 +2,9 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+import logging
+from types import MappingProxyType
 from typing import Any
 
 import httpx
@@ -145,6 +148,34 @@ def test_uses_sso_federation_accepts_bool_and_string_forms() -> None:
     assert uses_sso_federation({"sso_federation": "false"}) is False
     assert uses_sso_federation({"sso_federation": ""}) is False
     assert uses_sso_federation({}) is False
+    assert uses_sso_federation({"sso_federation": None}) is False
+
+    # The other spellings the connector boolean parsers accept.
+    assert uses_sso_federation({"sso_federation": "on"}) is True
+    assert uses_sso_federation({"sso_federation": "off"}) is False
+    assert uses_sso_federation({"sso_federation": 1}) is True
+    assert uses_sso_federation({"sso_federation": 0}) is False
+
+    # Casing and surrounding whitespace do not matter; empty means unset.
+    assert uses_sso_federation({"sso_federation": " ON "}) is True
+    assert uses_sso_federation({"sso_federation": "True"}) is True
+    assert uses_sso_federation({"sso_federation": " OFF "}) is False
+    assert uses_sso_federation({"sso_federation": "  "}) is False
+
+
+@pytest.mark.parametrize(
+    "value", ["enabled", "required", "ture", 2, 1.0, b"true", ["true"]]
+)
+def test_uses_sso_federation_rejects_unrecognised_values(value: Any) -> None:
+    """An unrecognised flag must not silently read as off.
+
+    Reading it as off would run chat queries under the stored PAT -- the
+    exact fallback this flag exists to prevent.
+    """
+    from auto_ontology.connectors.databricks_oauth import uses_sso_federation
+
+    with pytest.raises(ValueError, match="sso_federation must be a boolean"):
+        uses_sso_federation({"sso_federation": value})
 
 
 def test_any_connection_uses_sso_federation(monkeypatch: MonkeyPatch) -> None:
@@ -177,6 +208,182 @@ def test_any_connection_fails_soft_when_lookup_errors(monkeypatch: MonkeyPatch) 
 
     monkeypatch.setattr(dal, "list_connections", boom)
     assert databricks_oauth.any_connection_uses_sso_federation() is False
+
+
+def test_any_connection_fails_soft_when_lookup_raises_value_error(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A corrupt stored connection is a lookup failure, not bad flag config.
+
+    ``list_connections`` decodes stored JSON with ``json.loads``, whose
+    ``JSONDecodeError`` is a ``ValueError`` subclass. That must keep the
+    documented fail-soft behaviour instead of crashing chat.
+    """
+    import auto_ontology.dal.connections as dal
+
+    def corrupt() -> None:
+        raise json.JSONDecodeError("Expecting value", "{not json", 0)
+
+    monkeypatch.setattr(dal, "list_connections", corrupt)
+    assert databricks_oauth.any_connection_uses_sso_federation() is False
+
+
+@pytest.mark.parametrize("connections", [[["x"]], ["sso"], [42]])
+def test_any_connection_fails_soft_when_stored_element_is_not_a_dict(
+    monkeypatch: MonkeyPatch, connections: list[Any]
+) -> None:
+    """Valid JSON of the wrong shape is still a corrupt stored connection.
+
+    ``list_connections`` appends ``json.loads`` / Vault results unchecked, so
+    a stored ``["x"]`` or ``"sso"`` reaches the gate as a non-dict element.
+    That is a lookup failure and fails soft, like undecodable JSON; only an
+    unrecognised flag value on a real connection raises.
+    """
+    import auto_ontology.dal.connections as dal
+
+    monkeypatch.setattr(dal, "list_connections", lambda: connections)
+    assert databricks_oauth.any_connection_uses_sso_federation() is False
+
+
+@pytest.mark.parametrize(
+    "connections",
+    [
+        [{"sso_federation": "enabled"}, "sso"],
+        ["sso", {"sso_federation": "enabled"}],
+    ],
+)
+def test_any_connection_bad_flag_raises_despite_corrupt_sibling(
+    monkeypatch: MonkeyPatch, connections: list[Any]
+) -> None:
+    """A corrupt element must not mask a bad flag on a readable sibling.
+
+    Failing soft on the corrupt shape alone would read the bad flag as off
+    and run chat queries under the stored PAT.
+    """
+    import auto_ontology.dal.connections as dal
+
+    monkeypatch.setattr(dal, "list_connections", lambda: connections)
+    with pytest.raises(ValueError, match="sso_federation must be a boolean"):
+        databricks_oauth.any_connection_uses_sso_federation()
+
+
+@pytest.mark.parametrize(
+    "connections",
+    [
+        [{"sso_federation": True}, ["x"]],
+        [["x"], {"sso_federation": True}],
+        # Readable means Mapping, matching uses_sso_federation's signature,
+        # not just dict.
+        [MappingProxyType({"sso_federation": True}), ["x"]],
+    ],
+)
+def test_any_connection_federated_readable_wins_over_corrupt_sibling(
+    monkeypatch: MonkeyPatch, connections: list[Any]
+) -> None:
+    """A corrupt element must not turn a federated connection off.
+
+    Returning False here would let chat proceed without an SSO token and
+    fall back to the stored PAT, the fail-open outcome this gate prevents.
+    """
+    import auto_ontology.dal.connections as dal
+
+    monkeypatch.setattr(dal, "list_connections", lambda: connections)
+    assert databricks_oauth.any_connection_uses_sso_federation() is True
+
+
+@pytest.mark.parametrize(
+    "connections",
+    [
+        [{"sso_federation": False}, "sso"],
+        ["sso", {"type": "postgresql"}],
+    ],
+)
+def test_any_connection_corrupt_fails_soft_beside_non_federated(
+    monkeypatch: MonkeyPatch, connections: list[Any]
+) -> None:
+    """Corruption fails soft only when no readable element requires auth
+    and none carries a bad flag."""
+    import auto_ontology.dal.connections as dal
+
+    monkeypatch.setattr(dal, "list_connections", lambda: connections)
+    assert databricks_oauth.any_connection_uses_sso_federation() is False
+
+
+def test_uses_sso_federation_error_does_not_echo_long_value() -> None:
+    """The bad value is not echoed, so it cannot flood logs/errors."""
+    from auto_ontology.connectors.databricks_oauth import uses_sso_federation
+
+    value = "enabled-" + "x" * 500
+    with pytest.raises(ValueError, match="sso_federation must be a boolean") as exc:
+        uses_sso_federation({"sso_federation": value})
+    assert value not in str(exc.value)
+    assert len(str(exc.value)) < 200
+
+
+def test_any_connection_rejects_unrecognised_flag(
+    monkeypatch: MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Bad config is not a storage blip: it must not degrade to the PAT."""
+    import auto_ontology.dal.connections as dal
+
+    monkeypatch.setattr(
+        dal,
+        "list_connections",
+        lambda: [{"type": "databricks", "sso_federation": "enabled"}],
+    )
+    with (
+        caplog.at_level(
+            logging.ERROR, logger="auto_ontology.connectors.databricks_oauth"
+        ),
+        pytest.raises(ValueError, match="sso_federation must be a boolean"),
+    ):
+        databricks_oauth.any_connection_uses_sso_federation()
+    assert any(
+        "sso_federation must be a boolean" in record.getMessage()
+        for record in caplog.records
+    )
+
+    # The failure is not cached: fixing the config takes effect at once.
+    # The fixed config is federated, so a cached False from the failure
+    # would show up here as the wrong answer.
+    monkeypatch.setattr(
+        dal,
+        "list_connections",
+        lambda: [{"type": "databricks", "sso_federation": True}],
+    )
+    assert databricks_oauth.any_connection_uses_sso_federation() is True
+
+
+@pytest.mark.parametrize(
+    "connections",
+    [
+        [
+            {"type": "databricks", "sso_federation": True},
+            {"type": "databricks", "sso_federation": "enabled"},
+        ],
+        [
+            {"type": "databricks", "sso_federation": "enabled"},
+            {"type": "databricks", "sso_federation": True},
+        ],
+        # The flag is only settable on Databricks connections in the UI, but
+        # the backend reads it type-agnostically (as the registry does), so a
+        # bad value anywhere fails closed rather than being ignored.
+        [{"type": "postgresql", "sso_federation": "enabled"}],
+    ],
+)
+def test_any_connection_rejects_bad_flag_regardless_of_order_or_type(
+    monkeypatch: MonkeyPatch, connections: list[dict[str, Any]]
+) -> None:
+    """The outcome is order-independent: the gate cannot pass on order alone.
+
+    Short-circuiting on the first federated connection would let the chat
+    gate pass and only fail later, in the registry, once a token is used.
+    """
+    import auto_ontology.dal.connections as dal
+
+    monkeypatch.setattr(dal, "list_connections", lambda: connections)
+    with pytest.raises(ValueError, match="sso_federation must be a boolean"):
+        databricks_oauth.any_connection_uses_sso_federation()
 
 
 def test_exchange_requests_all_apis_scope(monkeypatch: MonkeyPatch) -> None:
@@ -307,3 +514,114 @@ def test_purge_expired_removes_only_lapsed_tokens() -> None:
     databricks_oauth._purge_expired(now=100.0)
 
     assert set(databricks_oauth._cache) == {("host", "live")}
+
+
+def _federated_connection() -> dict[str, Any]:
+    return {
+        "type": "databricks",
+        "host": "example.databricks.com",
+        "http_path": "/sql/1.0/warehouses/abc",
+        "access_token": "stored-pat",
+        "database": "catalog",
+        "sso_federation": True,
+    }
+
+
+def test_registry_federated_readable_wins_over_corrupt_sibling(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """The registry must apply the same corrupt-element contract as the gate.
+
+    The gate returns True for a federated readable connection beside a
+    corrupt element; the registry then crashed with AttributeError on that
+    element instead of building the per-user connector.
+    """
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(
+        dal, "list_connections", lambda: [_federated_connection(), "sso"]
+    )
+    monkeypatch.setattr(
+        databricks_oauth,
+        "exchange_subject_token",
+        lambda host, token: "exchanged-token",
+    )
+    built: list[str] = []
+
+    def fake_create(connection_string: str, **kwargs: Any) -> Any:
+        built.append(connection_string)
+        return SimpleNamespace(database_name="catalog")
+
+    monkeypatch.setattr(registry, "create_connector", fake_create)
+    monkeypatch.setattr(registry, "get_connectors", lambda: [])
+
+    loaded = registry.get_connectors_for_subject_token("sso-jwt")
+
+    assert len(loaded) == 1
+    assert "exchanged-token" in built[0]
+    assert "stored-pat" not in built[0]
+    assert "auth=sso" in built[0]
+
+
+@pytest.mark.parametrize(
+    "connections",
+    [
+        [{"sso_federation": "enabled"}, "sso"],
+        ["sso", {"sso_federation": "enabled"}],
+    ],
+)
+def test_registry_bad_flag_raises_despite_corrupt_sibling(
+    monkeypatch: MonkeyPatch, connections: list[Any]
+) -> None:
+    """A corrupt element must not mask a bad flag in the registry either:
+    the documented ValueError, never an AttributeError or a PAT fallback."""
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(dal, "list_connections", lambda: connections)
+    with pytest.raises(ValueError, match="sso_federation must be a boolean"):
+        registry.get_connectors_for_subject_token("sso-jwt")
+
+
+def test_get_connectors_corrupt_sibling_does_not_drop_readable(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """One corrupt element must not drop every readable connection spec
+    and silently fall back to the env CONNECTION_STRINGS."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    readable = _federated_connection()
+    readable["sso_federation"] = False
+    readable["password"] = "stored-pat"
+    monkeypatch.setattr(dal, "list_connections", lambda: [readable, "sso"])
+    monkeypatch.setenv("CONNECTION_STRINGS", "postgresql://envuser@envhost/envdb")
+    monkeypatch.setattr(registry, "_connectors", None)
+    built: list[str] = []
+
+    def fake_create(connection_string: str, **kwargs: Any) -> Any:
+        built.append(connection_string)
+        return SimpleNamespace(database_name="catalog")
+
+    monkeypatch.setattr(registry, "create_connector", fake_create)
+
+    loaded = registry.get_connectors()
+
+    assert len(loaded) == 1
+    assert built[0].startswith("databricks://")
+    assert "envhost" not in built[0]
+
+
+def test_uses_sso_federation_error_does_not_echo_value() -> None:
+    """The bad value is arbitrary stored config; echoing it can leak a
+    nested secret into logs and the chat error path."""
+    from auto_ontology.connectors.databricks_oauth import uses_sso_federation
+
+    with pytest.raises(ValueError, match="sso_federation must be a boolean") as exc:
+        uses_sso_federation({"sso_federation": {"access_token": "SECRETVALUE123"}})
+    assert "SECRETVALUE123" not in str(exc.value)
