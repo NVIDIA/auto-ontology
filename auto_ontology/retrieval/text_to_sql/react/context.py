@@ -170,9 +170,9 @@ class ToolContext:
 
     ``window_scope`` is the population the question names for a window
     measure, read once; ``window_population_held`` holds the fingerprints
-    ``submit`` refused under the wider-population contract, and
-    ``window_population_unresolved`` marks a held query accepted on the
-    last answer attempt.
+    ``submit`` refused under the wider-population contract. A held query
+    accepted on the last answer attempt is marked unresolved on the
+    submission itself, not here.
 
     ``last_run`` is the latest ``run_sql`` call that returned rows, kept so a
     ``submit`` of the same SQL on the same connector takes its result instead
@@ -269,7 +269,6 @@ class ToolContext:
     fanout_refused: set[str] = field(default_factory=set)
     window_scope: Any = None
     window_population_held: set[str] = field(default_factory=set)
-    window_population_unresolved: bool = False
     last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)

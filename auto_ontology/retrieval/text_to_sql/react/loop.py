@@ -101,6 +101,11 @@ class Submission:
     assumptions: str
     db_response: QueryResponse | None
     snapshot: bool = False
+    # The window-population gate would have held this query, but it was
+    # the last answer attempt, so it was accepted knowingly unresolved
+    # rather than leaving no answer. Carried on the submission itself,
+    # so a recipient can tell it from a result that cleared the gate.
+    window_population_unresolved: bool = False
 
 
 @dataclass
@@ -112,6 +117,11 @@ class EpisodeResult:
     tool_calls: int
     trajectory: list[dict[str, Any]] = field(default_factory=list)
     prediction: Prediction | None = None
+
+    @property
+    def window_population_unresolved(self) -> bool:
+        """Whether the accepted submission was let through unresolved."""
+        return bool(self.submission and self.submission.window_population_unresolved)
 
 
 def _prose_sources(ctx: ToolContext) -> str:
@@ -197,10 +207,12 @@ def submit(
     fanouts = join_fanouts(ctx, connector, check.statement)
     if refusal := fanout.submit_refusal(ctx, fanouts, sql, resubmit):
         return refusal, None
-    if refusal := window_population.submit_refusal(
-        ctx, shrunk_windows(check.statement), sql, resubmit
-    ):
+    findings = shrunk_windows(check.statement)
+    if refusal := window_population.submit_refusal(ctx, findings, sql, resubmit):
         return refusal, None
+    # Stamped on the submission below, only if a later check does not
+    # reject this attempt first.
+    unresolved = window_population.accepted_unresolved(ctx, findings)
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
     if (
@@ -223,7 +235,12 @@ def submit(
                 unrun = QueryResponse(result=[], sliced=False)
                 snapshot = replayable.was_sent_back(ctx, check.statement)
                 submission = Submission(
-                    sql, (response or "").strip(), assumptions, unrun, snapshot
+                    sql,
+                    (response or "").strip(),
+                    assumptions,
+                    unrun,
+                    snapshot,
+                    unresolved,
                 )
                 ctx.submitted_database = getattr(connector, "database_name", None)
                 if snapshot:
@@ -257,7 +274,9 @@ def submit(
     ):
         return rejection, None
     response = (response or "").strip()
-    submission = Submission(sql, response, assumptions, db_response, snapshot)
+    submission = Submission(
+        sql, response, assumptions, db_response, snapshot, unresolved
+    )
     ctx.submitted_database = getattr(connector, "database_name", None)
     if snapshot:
         return replayable.ACCEPTED_AS_OBSERVATION, submission
@@ -422,7 +441,6 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.fanout_refused.clear()
     ctx.window_scope = None
     ctx.window_population_held.clear()
-    ctx.window_population_unresolved = False
     ctx.snapshot_checked.clear()
     ctx.saw_empty_source_probe = False
     ctx.last_run = None

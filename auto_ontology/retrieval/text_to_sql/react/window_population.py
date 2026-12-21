@@ -43,6 +43,8 @@ An order-by frame aggregate is read like any other window aggregate.
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import sqlglot
@@ -106,6 +108,7 @@ class ShrunkWindow:
     measure: str = "other"
     post_limit: bool = False
     narrows_measured: bool = False
+    eligibility_only: bool = False
 
     @property
     def fingerprint(self) -> str:
@@ -140,7 +143,7 @@ def find_shrunk_windows(statement: exp.Expression) -> list[ShrunkWindow]:
 
 
 class _Check:
-    def __init__(self, statement: exp.Expression):
+    def __init__(self, statement: exp.Expression) -> None:
         self.statement = statement
         self.selects = list(statement.find_all(exp.Select))
         self.ctes: dict[str, exp.Select] = {}
@@ -189,22 +192,50 @@ class _Check:
         found = []
         for window in windows:
             partition = _partition_columns(window, select)
-            measured = _measured_columns(window)
-            narrowing = tuple(
-                dict.fromkeys(
-                    conjunct.sql()
-                    for conjunct in pre
-                    if _narrows(conjunct, partition, select)
-                    and not _null_guard(conjunct, measured)
+            partition_names = _targets(partition)
+            measured = _targets(_measured_column_objs(window))
+            direct = _targets(_direct_measured_column_objs(window))
+
+            def reads_measured(conjunct: exp.Expression, origin: exp.Select) -> bool:
+                # Conservative, unlike the partition exemption: a filter
+                # lineage cannot trace (a CAST projection, a self-join)
+                # still counts as reading the measured column when the
+                # name matches, so top-N cannot exempt it by accident.
+                return any(
+                    col.name.lower() in measured
+                    or self._renames_to(
+                        col, origin, select, measured, through_expressions=True
+                    )
+                    for col in conjunct.find_all(exp.Column)
+                    if not _inside_subquery(col, conjunct)
                 )
-            )
+
+            narrowing_pairs = [
+                (conjunct, origin)
+                for conjunct, origin in pre
+                if _narrows(
+                    conjunct,
+                    lambda col, origin=origin: self._is_partition(
+                        col, origin, select, partition, partition_names
+                    ),
+                )
+                and not self._is_null_guard(conjunct, origin, select, direct)
+            ]
             # The aggregate's own FILTER narrows only itself.
-            own = _filter_conjuncts(window)
-            narrowing += tuple(c.sql() for c in own if _narrows(c, partition, select))
-            narrowing = tuple(dict.fromkeys(narrowing))
+            narrowing_pairs += [
+                (c, select)
+                for c in _filter_conjuncts(window)
+                if _narrows(
+                    c,
+                    lambda col: self._is_partition(
+                        col, select, select, partition, partition_names
+                    ),
+                )
+            ]
+            narrowing = tuple(dict.fromkeys(c.sql() for c, _ in narrowing_pairs))
             if not narrowing:
                 continue
-            if self._restricted_after(select, post, narrowing, measured):
+            if self._restricted_after(select, post, narrowing, frozenset(measured)):
                 continue
             found.append(
                 ShrunkWindow(
@@ -212,11 +243,10 @@ class _Check:
                     narrowing,
                     _MEASURE_OF.get(type(_aggregate(window)), "other"),
                     self._has_limit(select),
-                    any(
-                        c.name.lower() in measured
-                        for conjunct in pre
-                        for c in conjunct.find_all(exp.Column)
-                        if not _inside_subquery(c, conjunct)
+                    any(reads_measured(c, origin) for c, origin in pre),
+                    all(
+                        _eligibility(c) or not reads_measured(c, origin)
+                        for c, origin in narrowing_pairs
                     ),
                 )
             )
@@ -226,14 +256,19 @@ class _Check:
 
     def _pre_conjuncts(
         self, select: exp.Select, depth: int, seen: frozenset[int] = frozenset()
-    ) -> list[exp.Expression]:
-        """Conjuncts that run before *select*'s windows, sources included."""
-        conjuncts: list[exp.Expression] = []
+    ) -> list[tuple[exp.Expression, exp.Select]]:
+        """Conjuncts before *select*'s windows, with the select each lives in.
+
+        The origin matters for lineage: a filter inside a source that
+        renames the partition column (``department AS d``) is judged
+        against that source's projections, not the outer select's.
+        """
+        conjuncts: list[tuple[exp.Expression, exp.Select]] = []
         for key in ("where", "having"):
             clause = select.args.get(key)
             if clause:
-                conjuncts += _conjuncts(clause.this)
-        conjuncts += self._join_conjuncts(select)
+                conjuncts += [(c, select) for c in _conjuncts(clause.this)]
+        conjuncts += [(c, select) for c in self._join_conjuncts(select)]
         if depth < _MAX_SOURCE_DEPTH:
             for source in self._inputs(select):
                 if id(source) not in seen:
@@ -241,6 +276,153 @@ class _Check:
                         source, depth + 1, seen | {id(select)}
                     )
         return conjuncts
+
+    def _is_partition(
+        self,
+        column: exp.Column,
+        origin: exp.Select,
+        select: exp.Select,
+        partition: list[exp.Column],
+        partition_names: frozenset[str],
+    ) -> bool:
+        if origin is select:
+            return _covered(column, partition)
+        return self._renames_to(column, origin, select, partition_names)
+
+    def _is_null_guard(
+        self,
+        conjunct: exp.Expression,
+        origin: exp.Select,
+        select: exp.Select,
+        direct: frozenset[str],
+    ) -> bool:
+        if not isinstance(conjunct, exp.Not):
+            return False
+        node = conjunct.this
+        return (
+            isinstance(node, exp.Is)
+            and isinstance(node.expression, exp.Null)
+            and isinstance(node.this, exp.Column)
+            and self._renames_to(node.this, origin, select, direct)
+        )
+
+    def _renames_to(
+        self,
+        column: exp.Column,
+        origin: exp.Select,
+        select: exp.Select,
+        targets: dict[str, frozenset[str]],
+        through_expressions: bool = False,
+    ) -> bool:
+        """Whether *column*, written in *origin*, is a *targets* column of
+        *select* after following bare-projection renames up the source
+        chain (``department AS d``). Each hop must actually project the
+        column, under the qualifier that hop's consumer knows it by, so
+        a namesake column of another source never renames into the
+        target, however alike its name.
+        """
+        if not targets:
+            return False
+        if origin is select:
+            qualifiers = targets.get(column.name.lower())
+            return qualifiers is not None and (
+                not qualifiers or not column.table or column.table.lower() in qualifiers
+            )
+        # (select, names it outputs that carry the column, qualifier the
+        # next consumer knows this select by, seen)
+        stack = [
+            (
+                origin,
+                frozenset({column.name.lower()}),
+                column.table.lower(),
+                True,
+                frozenset(),
+            )
+        ]
+        while stack:
+            current, names, qualifier, first, seen = stack.pop()
+            if id(current) in seen:
+                continue
+            seen = seen | {id(current)}
+            renamed: set[str] = set()
+            for projection in current.expressions:
+                proj = (
+                    projection.this if isinstance(projection, exp.Alias) else projection
+                )
+                if isinstance(proj, exp.Star):
+                    # A bare * projects every column, qualified or not.
+                    renamed |= names
+                    continue
+                if isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star):
+                    if (
+                        proj.table.lower() == qualifier
+                        or (not first and not qualifier)
+                        or (
+                            first
+                            and not qualifier
+                            and len(current.args.get("joins") or []) == 0
+                        )
+                    ):
+                        renamed |= names
+                    continue
+                if not isinstance(proj, exp.Column):
+                    # Only for the conservative measured check: a computed
+                    # projection (CAST(units AS INT) AS u) still carries
+                    # the column it reads. Partition and null-guard
+                    # exemptions keep bare-column lineage only.
+                    if (
+                        through_expressions
+                        and isinstance(projection, exp.Alias)
+                        and any(
+                            col.name.lower() in names
+                            and _qualifier_matches(qualifier, col, current)
+                            for col in proj.find_all(exp.Column)
+                        )
+                    ):
+                        renamed.add(projection.alias.lower())
+                    continue
+                if proj.name.lower() not in names:
+                    continue
+                if not _qualifier_matches(qualifier, proj, current):
+                    continue
+                alias = (
+                    projection.alias if isinstance(projection, exp.Alias) else proj.name
+                )
+                renamed.add(alias.lower())
+            if not renamed:
+                continue
+            for consumer in self.consumers.get(id(current), []):
+                alias = self._alias_of(current, consumer)
+                if consumer is select:
+                    for name in renamed:
+                        qualifiers = targets.get(name)
+                        if qualifiers is not None and (
+                            not qualifiers or alias in qualifiers
+                        ):
+                            return True
+                else:
+                    stack.append(
+                        (consumer, frozenset(renamed), alias or "", False, seen)
+                    )
+        return False
+
+    def _alias_of(self, source: exp.Select, consumer: exp.Select) -> str | None:
+        """The name *consumer* knows *source* by, or ``None`` if unnamed."""
+        roots: list[exp.Expression] = []
+        from_clause = consumer.args.get("from_")
+        if from_clause:
+            roots.append(from_clause.this)
+        for join in consumer.args.get("joins") or []:
+            roots.append(join.this)
+        for root in roots:
+            if isinstance(root, exp.Subquery) and root.this is source:
+                return root.alias.lower() if root.alias else None
+            if (
+                isinstance(root, exp.Table)
+                and self.ctes.get(root.name.lower()) is source
+            ):
+                return (root.alias or root.name).lower()
+        return None
 
     def _join_conjuncts(self, select: exp.Select) -> list[exp.Expression]:
         """Inner-join ``ON`` conjuncts that filter, not merely match.
@@ -404,21 +586,33 @@ def _partition_columns(window: exp.Window, select: exp.Select) -> list[exp.Colum
     return columns
 
 
-def _narrows(
-    conjunct: exp.Expression, partition: list[exp.Column], select: exp.Select
-) -> bool:
+def _narrows(conjunct: exp.Expression, covered: Callable[[exp.Column], bool]) -> bool:
     """Whether *conjunct* can remove rows from within a partition.
 
     Judged by the columns it reads outside any subquery: a conjunct
-    reading only bare partition columns keeps or drops whole partitions.
+    reading only partition columns keeps or drops whole partitions.
     A conjunct reading no column (a correlated EXISTS) is not judged.
     """
-    # Columns inside a subquery belong to that subquery; the conjunct's
-    # own outer columns are the ones with no SELECT between them and it.
     columns = [
         c for c in conjunct.find_all(exp.Column) if not _inside_subquery(c, conjunct)
     ]
-    return any(not _covered(column, partition) for column in columns)
+    return any(not covered(column) for column in columns)
+
+
+def _qualifier_matches(
+    qualifier: str, projection: exp.Column, origin: exp.Select
+) -> bool:
+    """Whether a column qualified by *qualifier* and a bare *projection*
+    of *origin* are one column. Qualified on both sides, the qualifiers
+    must agree. A qualified column against an unqualified projection
+    matches only when *origin* reads one table, so the name cannot
+    belong to a join partner.
+    """
+    if qualifier and projection.table:
+        return qualifier == projection.table.lower()
+    if qualifier:
+        return len(origin.args.get("joins") or []) == 0
+    return True
 
 
 def _inside_subquery(column: exp.Column, conjunct: exp.Expression) -> bool:
@@ -451,7 +645,8 @@ def _normalize(sql: str) -> str:
     """SQL with table qualifiers dropped, so `m.units` matches `units`."""
     try:
         parsed = sqlglot.parse_one(sql)
-    except Exception:  # noqa: BLE001
+    except sqlglot.errors.SqlglotError:
+        logger.debug("window population: could not normalize %r", sql, exc_info=True)
         return " ".join(sql.lower().split())
     for column in parsed.find_all(exp.Column):
         column.set("table", None)
@@ -460,11 +655,50 @@ def _normalize(sql: str) -> str:
     return " ".join(parsed.sql().lower().split())
 
 
-def _measured_columns(window: exp.Window) -> frozenset[str]:
+def _targets(columns: list[exp.Column]) -> dict[str, frozenset[str]]:
+    """Column name -> qualifiers it is written with (empty: unqualified)."""
+    targets: dict[str, set[str]] = {}
+    for column in columns:
+        targets.setdefault(column.name.lower(), set())
+        if column.table:
+            targets[column.name.lower()].add(column.table.lower())
+    return {name: frozenset(q) for name, q in targets.items()}
+
+
+def _measured_column_objs(window: exp.Window) -> list[exp.Column]:
     agg = _aggregate(window)
     if isinstance(agg, exp.Count) and isinstance(agg.this, exp.Star):
-        return frozenset()
-    return frozenset(c.name.lower() for c in agg.find_all(exp.Column))
+        return []
+    return list(agg.find_all(exp.Column))
+
+
+def _direct_measured_column_objs(window: exp.Window) -> list[exp.Column]:
+    agg = _aggregate(window)
+    return [agg.this] if isinstance(agg.this, exp.Column) else []
+
+
+def _eligibility(conjunct: exp.Expression) -> bool:
+    """A predicate that defines a population rather than displaying part
+    of it: ``price > 0`` (the paid courses). A threshold like
+    ``price > 100`` is a display restriction instead, and ``0 > price``
+    is a different population altogether.
+    """
+    if isinstance(conjunct, exp.GT):
+        column, value = conjunct.this, conjunct.expression
+    elif isinstance(conjunct, exp.LT):
+        value, column = conjunct.this, conjunct.expression
+    elif isinstance(conjunct, exp.NEQ):
+        column, value = conjunct.this, conjunct.expression
+        if isinstance(value, exp.Column) and isinstance(column, exp.Literal):
+            column, value = value, column
+    else:
+        return False
+    if not isinstance(column, exp.Column) or not isinstance(value, exp.Literal):
+        return False
+    try:
+        return float(value.name) == 0
+    except ValueError:
+        return False
 
 
 def _null_guard(conjunct: exp.Expression, measured: frozenset[str]) -> bool:
@@ -501,6 +735,24 @@ def _listed(findings: list[ShrunkWindow]) -> str:
     return "\n- ".join(f.describe() for f in findings[:_MAX_REPORTED])
 
 
+_QUALIFIERS = frozenset({"paid", "nonzero", "positive", "billable", "priced"})
+
+
+def _named_qualifier(measure_phrase: str) -> bool:
+    """Whether the phrase names a positivity population ("all paid
+    courses"), so a positivity predicate can be its definition. Under
+    a plain "all courses", or a qualifier positivity does not define
+    ("all active courses"), the same predicate drops candidates.
+    """
+    words = re.findall(r"[a-z-]+", measure_phrase.lower())
+    return any(
+        word in ("all", "every", "whole", "entire", "overall", "full")
+        and index + 1 < len(words)
+        and words[index + 1] in _QUALIFIERS
+        for index, word in enumerate(words)
+    )
+
+
 def _held(ctx: ToolContext, findings: list[ShrunkWindow]) -> list[ShrunkWindow]:
     """Findings the question's contract allows holding."""
     if config.window_population_mode() != "hold" or not findings:
@@ -513,11 +765,19 @@ def _held(ctx: ToolContext, findings: list[ShrunkWindow]) -> list[ShrunkWindow]:
         for f in findings
         if (contract.measure == "other" or f.measure in ("other", *contract.measures))
         # A top-N LIMIT restricts after the window, so an eligibility
-        # filter before it is not held; a filter on the measured column
-        # itself still is, since that is the display restriction moved
-        # before the measure.
+        # filter before it is not held. That covers a measured-column
+        # predicate defining the named population ("all paid courses",
+        # ``price > 0``) as well as a different-column one; a display
+        # threshold on the measured column (``price > 100``) still is
+        # held, since that is the display restriction moved before the
+        # measure.
         and not (
-            f.post_limit and contract.display_kind == "top_n" and not f.narrows_measured
+            f.post_limit
+            and contract.display_kind == "top_n"
+            and (
+                not f.narrows_measured
+                or (f.eligibility_only and _named_qualifier(contract.measure_phrase))
+            )
         )
     ]
 
@@ -539,7 +799,9 @@ def submit_refusal(
     if not held:
         return None
     if ctx.last_answer_attempt:
-        ctx.window_population_unresolved = True
+        # Accepted unresolved; the caller stamps that on the submission
+        # it actually accepts, so a later check rejecting this attempt
+        # leaves no stale flag behind.
         logger.warning("window population: accepting held query on last attempt")
         return None
     ctx.window_population_held.update(f.fingerprint for f in held)
@@ -559,6 +821,14 @@ def submit_refusal(
         return head + listed + tail
     room = max(limit - len(head) - len(tail) - 1, 0)
     return head + listed[:room] + "…" + tail
+
+
+def accepted_unresolved(ctx: ToolContext, findings: list[ShrunkWindow]) -> bool:
+    """Whether *findings* would hold, but this is the last attempt.
+
+    Pure: the caller attaches the result to the accepted submission.
+    """
+    return bool(ctx.last_answer_attempt and _held(ctx, findings))
 
 
 def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> str:

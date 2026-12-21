@@ -603,8 +603,9 @@ def test_filter_clause_is_a_candidate() -> None:
 def test_last_attempt_accepts_but_marks_unresolved(ctx: ToolContext) -> None:
     _ctx_for(ctx, Q_ALL)
     ctx.last_answer_attempt = True
-    assert loop.submit(ctx, W1, "x")[1] is not None
-    assert ctx.window_population_unresolved is True
+    submission = loop.submit(ctx, W1, "x")[1]
+    assert submission is not None
+    assert submission.window_population_unresolved is True
 
 
 def test_top_n_limit_is_the_post_window_restriction(ctx: ToolContext) -> None:
@@ -838,3 +839,223 @@ def test_top_n_eligibility_filter_is_not_held(ctx: ToolContext) -> None:
         "all active courses.",
     )
     assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_partition_alias_lineage_is_not_a_narrowing_filter() -> None:
+    for sql in (
+        """
+        WITH f AS (
+            SELECT department AS d, units FROM courses
+            WHERE department = 'math'
+        )
+        SELECT d, units, MIN(units) OVER (PARTITION BY d) AS m FROM f
+        """,
+        """
+        SELECT d, units, MIN(units) OVER (PARTITION BY d) AS m
+        FROM (
+            SELECT department AS d, units FROM courses
+            WHERE department = 'math'
+        ) f
+        """,
+    ):
+        assert _findings(sql) == [], sql
+    # An actual source filter on a non-partition column still narrows.
+    sql = """
+    WITH f AS (
+        SELECT department AS d, units FROM courses WHERE units > 5
+    )
+    SELECT d, units, MIN(units) OVER (PARTITION BY d) AS m FROM f
+    """
+    assert len(_findings(sql)) == 1
+
+
+def test_null_guard_does_not_exempt_coalesce_measure() -> None:
+    sql = """
+    SELECT department, units,
+           MIN(COALESCE(units, 0)) OVER (PARTITION BY department) AS m
+    FROM courses WHERE units IS NOT NULL
+    """
+    assert len(_findings(sql)) == 1
+    direct = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE units IS NOT NULL
+    """
+    assert _findings(direct) == []
+
+
+def test_measure_is_selected_before_the_broad_cue(ctx: ToolContext) -> None:
+    _ctx_for(
+        ctx,
+        "Show the department minimum over all courses, but only list "
+        "courses above their department average.",
+    )
+    contract = window_scope.contract(ctx)
+    assert contract.scope == "all"
+    assert contract.measure == "min"
+    assert "average" not in contract.measure_phrase
+    assert loop.submit(ctx, W1, "x")[1] is None
+
+
+def test_top_n_paid_eligibility_on_measured_column_is_not_held(
+    ctx: ToolContext,
+) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE units > 0
+    ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "across all paid courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+    # A display threshold on the measured column is still held.
+    held = sql.replace("units > 0", "units > 5")
+    assert loop.submit(ctx, held, "x")[1] is None
+
+
+def test_unresolved_rides_on_the_accepted_submission(ctx: ToolContext) -> None:
+    _ctx_for(ctx, Q_ALL)
+    ctx.last_answer_attempt = True
+    _, submission = loop.submit(ctx, W1, "x")
+    assert submission is not None
+    assert submission.window_population_unresolved is True
+    result = loop.EpisodeResult(submission, "submitted", 1, [])
+    assert result.window_population_unresolved is True
+    # A cleared submission is distinguishable.
+    _ctx_for(ctx, Q_DISP)
+    _, cleared = loop.submit(ctx, W1, "x")
+    assert cleared is not None
+    assert cleared.window_population_unresolved is False
+
+
+def test_lineage_exemption_does_not_leak_to_namesake_source() -> None:
+    for condition in ("g.department = 'eng'", "department = 'eng'"):
+        sql = f"""
+        WITH f AS (SELECT department AS d, units, status FROM courses),
+             g AS (SELECT status, department FROM courses)
+        SELECT f.d, f.units, MIN(f.units) OVER (PARTITION BY f.d) AS m
+        FROM f JOIN g ON f.status = g.status
+        WHERE {condition}
+        """
+        assert len(_findings(sql)) == 1, condition
+
+
+def test_qualified_partition_alias_source_filter_is_left_alone() -> None:
+    sql = """
+    WITH f AS (
+        SELECT c.department AS d, c.units FROM courses c
+        WHERE c.department = 'math'
+    )
+    SELECT d, units, MIN(units) OVER (PARTITION BY d) AS m FROM f
+    """
+    assert _findings(sql) == []
+
+
+def test_top_n_positivity_without_named_qualifier_is_held(
+    ctx: ToolContext,
+) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE units > 0
+    ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "across all courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is None
+    reversed_sql = sql.replace("units > 0", "0 > units")
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "across all paid courses.",
+    )
+    assert loop.submit(ctx, reversed_sql, "x")[1] is None
+
+
+def test_source_namesake_filter_without_rename_still_narrows() -> None:
+    sql = """
+    WITH f AS (
+        SELECT c.department, c.units FROM courses c
+        JOIN courses i ON i.status = c.status
+        WHERE i.department = 'eng'
+    )
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM f
+    """
+    assert len(_findings(sql)) == 1
+    star = """
+    WITH f AS (SELECT * FROM courses WHERE department = 'math')
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM f
+    """
+    assert _findings(star) == []
+
+
+def test_top_n_positivity_under_active_qualifier_is_held(
+    ctx: ToolContext,
+) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE status = 'active' AND units > 0
+    ORDER BY units DESC LIMIT 5
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 5 courses by units with the department minimum "
+        "across all active courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_star_source_partition_filter_is_left_alone() -> None:
+    for sql in (
+        """
+        SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+        FROM (SELECT * FROM courses c WHERE c.department = 'math') s
+        """,
+        """
+        SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+        FROM (SELECT c.* FROM courses c WHERE department = 'math') s
+        """,
+    ):
+        assert _findings(sql) == [], sql
+
+
+def test_top_n_measured_filter_behind_cast_is_held(ctx: ToolContext) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM (
+        SELECT department, CAST(units AS INT) AS units
+        FROM courses WHERE units > 5
+    ) s
+    ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "across all courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_top_n_measured_filter_behind_renamed_cast_is_held(
+    ctx: ToolContext,
+) -> None:
+    sql = """
+    SELECT department, u, MIN(u) OVER (PARTITION BY department) AS m
+    FROM (
+        SELECT department, CAST(units AS INT) AS u
+        FROM courses WHERE units > 5
+    ) s
+    ORDER BY u DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "across all courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is None

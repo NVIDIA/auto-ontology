@@ -242,24 +242,43 @@ def _broad_measure(text: str) -> tuple[Measure, str] | None:
         if _FILTERED_CUE.search(match.group(0)):
             continue
         phrase = match.group(0).strip()
-        # The measure nearest the broad cue is the scoped one: in
+        # The scoped measure is named before the broad cue: in
         # "above their department average, with the department minimum
-        # over all courses" that is the minimum, not the average.
+        # over all courses" that is the minimum, and in "the department
+        # minimum over all courses, but only list courses above their
+        # department average" the trailing average is the display
+        # restriction, not the measure. Nested measures ("smallest
+        # department total across all departments") both precede the
+        # cue, so the phrase keeps both.
+        cue = re.search(
+            r"\b(?:across|over|among|for|of)\s+(?:the\s+)?" + _BROAD + r"\b",
+            phrase,
+        )
+        head = phrase[: cue.start()] if cue else phrase
         measures = list(
             re.finditer(
                 r"\b(minimum|min|smallest|lowest|maximum|max|largest|highest|"
                 r"average|mean|total|sum|count)\b",
-                phrase,
+                head,
             )
         )
+        if not measures:
+            continue
         last = measures[-1]
-        clause = re.split(r"[,;]|\bwith\b", phrase)[-1].strip()
-        first = re.search(
-            r"\b(minimum|min|smallest|lowest|maximum|max|largest|highest|"
-            r"average|mean|total|sum|count)\b",
-            clause,
+        # The measure phrase runs from the first measure in the scoped
+        # measure's clause to the broad noun, without the display clause
+        # that may follow it.
+        clause_start = max(
+            head.rfind(",", 0, last.start()),
+            head.rfind(";", 0, last.start()),
+            head.rfind(" with ", 0, last.start()),
         )
-        return _measure_of(last.group(1)), clause[first.start() :] if first else clause
+        first = next(m for m in measures if m.start() > clause_start)
+        tail = phrase[cue.start() :] if cue else ""
+        tail = re.split(r"[,;]|\bbut\b|\bonly\b", tail)[0].strip()
+        return _measure_of(
+            last.group(1)
+        ), f"{head[first.start() :].strip()} {tail}".strip()
     if _NOT_LIMITED.search(text):
         measure = re.search(
             r"\b(minimum|min|maximum|max|average|mean|total|sum|count)\b", text

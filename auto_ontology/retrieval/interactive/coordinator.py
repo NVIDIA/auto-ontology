@@ -155,6 +155,7 @@ def _apply_follow_up_seed(
         "final_response",
         "sql_response_from_db",
         "sql_is_snapshot",
+        "window_population_unresolved",
     ):
         session.path_state.pop(key, None)
     session.last_submitted_sql = ""
