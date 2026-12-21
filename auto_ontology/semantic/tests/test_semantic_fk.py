@@ -15,9 +15,12 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import sqlite3
+
 import pandas as pd
 import pytest
 
+from auto_ontology.connectors.sqlite import SQLiteDatabase
 from auto_ontology.dal.attributes import SemanticFkEvidence
 from auto_ontology.semantic import semantic_fk
 from auto_ontology.semantic.embed import _build_rows
@@ -261,13 +264,58 @@ def test_an_integer_fk_is_not_counted_against_a_text_column() -> None:
     keys = _keys([_key_row("body", "table-2", _POSTS, column_name="Body")])
     hits = [_hit("body", "table-2", score=0.1)]
 
-    with patch("auto_ontology.semantic.semantic_fk._full_counts") as full:
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk._holds_none_of", return_value=True
+        ) as probe,
+        patch("auto_ontology.semantic.semantic_fk._full_counts") as full,
+    ):
         selected = semantic_fk._confirm_by_values(
             _fk_column([1, 7, 12]), [1, 7, 12], hits, "body", keys
         )
 
     assert selected is None
+    assert probe.call_args.args[1:] == ("body", [1, 7, 12])
     full.assert_not_called()
+
+
+def test_a_text_column_holding_the_fk_values_further_on_is_still_counted() -> None:
+    """Its lowest values are prose, but numbers written out sort after them."""
+    keys = _keys([_key_row("codes", "table-2", _POSTS, column_name="code")])
+    hits = [_hit("codes", "table-2", score=0.1)]
+
+    with (
+        patch("auto_ontology.semantic.semantic_fk._holds_none_of", return_value=False),
+        patch(
+            "auto_ontology.semantic.semantic_fk._full_counts",
+            return_value=semantic_fk._Counts(3, 3),
+        ) as full,
+    ):
+        selected = semantic_fk._confirm_by_values(
+            _fk_column([1, 7, 12]), [1, 7, 12], hits, "codes", keys
+        )
+
+    assert selected == "codes"
+    full.assert_called_once()
+
+
+def test_the_probe_finds_numbers_written_out_after_the_prose(tmp_path: Any) -> None:
+    path = tmp_path / "posts.sqlite"
+    with sqlite3.connect(path) as con:
+        con.execute("CREATE TABLE posts (Body TEXT)")
+        con.executemany(
+            "INSERT INTO posts VALUES (?)", [(p,) for p in _POSTS] + [("100",)]
+        )
+    connector = SQLiteDatabase(str(path))
+    keys = _keys(
+        [_key_row("body", "table-2", _POSTS, table_name="posts", column_name="Body")],
+        connector,
+    )
+    keys._rows["body"]["schema_name"] = "main"
+
+    assert semantic_fk._holds_none_of(keys, "body", [5, 7]) is True
+    assert semantic_fk._holds_none_of(keys, "body", [7, 100]) is False
+    connector.close()
 
 
 def test_the_next_hit_is_still_counted_after_a_text_column() -> None:
@@ -279,10 +327,13 @@ def test_the_next_hit_is_still_counted_after_a_text_column() -> None:
     )
     hits = [_hit("body", "table-2", score=0.1), _hit("posts-id", "table-3", score=0.2)]
 
-    with patch(
-        "auto_ontology.semantic.semantic_fk._full_counts",
-        return_value=semantic_fk._Counts(2, 2),
-    ) as full:
+    with (
+        patch("auto_ontology.semantic.semantic_fk._holds_none_of", return_value=True),
+        patch(
+            "auto_ontology.semantic.semantic_fk._full_counts",
+            return_value=semantic_fk._Counts(2, 2),
+        ) as full,
+    ):
         selected = semantic_fk._confirm_by_values(
             _fk_column([100, 101]), [100, 101], hits, "body", keys
         )
@@ -298,6 +349,9 @@ def test_the_next_hit_is_still_counted_after_a_text_column() -> None:
         # Numbers stored as text can hold an integer FK.
         ([1, 7], [str(i) for i in range(1, 21)], False),
         ([1, 7], [*_POSTS[:19], "12"], False),
+        # A number of any type compares as a number, however it prints.
+        ([12345678901234568], [1.2345678901234568e16], False),
+        ([1, 7], [*_POSTS[:19], 12], False),
         # Short codes are not prose; the full columns still decide.
         ([1, 7], [f"CODE-{i:04d}" for i in range(20)], False),
         # Only an integer FK is ruled out this way.

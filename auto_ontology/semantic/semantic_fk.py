@@ -906,7 +906,9 @@ def _confirm_by_values(
             ordered.append(hit_id)
     for attribute_id in ordered:
         key_values = keys.values(attribute_id)
-        if _is_prose_for_integers(fk_values, key_values):
+        if _is_prose_for_integers(fk_values, key_values) and _holds_none_of(
+            keys, attribute_id, fk_values
+        ):
             # The values cannot be compared, so the full columns would decide:
             # a scan of the text column per comparison, to find nothing.
             logger.info(
@@ -1419,10 +1421,57 @@ def _is_prose_for_integers(fk_values: list[Any], key_values: list[Any] | None) -
     """
     if not _all_integers(fk_values) or not key_values:
         return False
-    if any(re.fullmatch(r"\s*[-+]?\d+\s*", str(v)) for v in key_values):
+    # A number, of any type, compares as a number; only text can be prose.
+    if not all(isinstance(v, str) for v in key_values):
+        return False
+    if any(re.fullmatch(r"\s*[-+]?\d+\s*", v) for v in key_values):
         return False
     median = _median_length(key_values)
     return median is not None and median > _MAX_INTEGER_TEXT_LEN
+
+
+def _holds_none_of(keys: _KeyIndex, attribute_id: str, fk_values: list[Any]) -> bool:
+    """Whether the target column holds none of *fk_values*, compared as text.
+
+    The stored values are only the target's lowest, so text that sorts after
+    them could still be integers written out. One scan for a short list of
+    values settles that, far cheaper than counting over the full columns, which
+    joins the two. False when the target is unknown or the query fails.
+    """
+    target = keys.target(attribute_id)
+    if target is None:
+        return False
+    connector = keys.connector
+    dialect = getattr(connector, "dialect", None) or None
+    key = _compared(
+        exp.Column(this=exp.to_identifier(str(target["column_name"]), quoted=True)),
+        as_text=True,
+        trim=False,
+        cast_type=_text_cast_type(connector),
+    )
+    condition = key.isin(*(exp.Literal.string(str(v)) for v in fk_values))
+
+    def render(expression: exp.Expression) -> str:
+        try:
+            return expression.sql(dialect=dialect)
+        except ValueError:
+            return expression.sql()
+
+    table = connector.qualify(target.get("schema_name"), target["table_name"])
+    try:
+        sql = with_row_limit(
+            f"SELECT 1 AS held FROM {table} WHERE {render(condition)}", 1, dialect
+        )
+        df = execute_capped(connector, sql)
+    except Exception as exc:  # noqa: BLE001 — unknown: let the full columns decide
+        logger.info(
+            "resolve_semantic_fks [values]: probe of %s.%s for FK values failed (%s)",
+            target["table_name"],
+            target["column_name"],
+            type(exc).__name__,
+        )
+        return False
+    return df is not None and len(df) == 0
 
 
 def _median_length(values: list[Any] | None) -> float | None:
