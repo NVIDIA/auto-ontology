@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Slack app manifest for Auto Ontology's live Slack connector.
 # Slack admin console -> Create New App -> From a manifest -> paste this.
 # Read-only on purpose: no write scopes, and no im:/mpim: scopes, so direct
