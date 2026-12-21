@@ -1443,3 +1443,608 @@ def test_every_binding_and_column_list_lineage_controls() -> None:
         "SELECT u, d, MIN(d) OVER (PARTITION BY d)",
     )
     assert len(_findings(swapped)) == 1
+
+
+# -- round 5: measure, frame, join and named-window identity --------------
+
+
+def _hint(ctx: ToolContext, sql: str) -> str:
+    return window_population.run_sql_hint(ctx, _findings(sql), 4000)
+
+
+def test_measure_identity_specific_match_and_mismatch(ctx: ToolContext) -> None:
+    # The broad measure is computed correctly; the filtered window
+    # measures a different column for a different population.
+    sql = """
+    SELECT department, units,
+           MIN(units) OVER (PARTITION BY department) AS a,
+           MIN(price) FILTER (WHERE status = 'active')
+               OVER (PARTITION BY department) AS b
+    FROM courses ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+    assert _hint(ctx, sql) == ""
+    # The CodeRabbit shape verbatim in spirit: tuition vs materials fee.
+    tuition = """
+    SELECT department, tuition,
+           MIN(tuition) OVER (PARTITION BY department) AS a,
+           MIN(materials_fee) FILTER (WHERE remote = TRUE)
+               OVER (PARTITION BY department) AS b
+    FROM courses ORDER BY tuition DESC LIMIT 5
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 5 courses by tuition with the department minimum "
+        "tuition across all courses.",
+    )
+    # tuition/materials_fee are not in the fixture catalog, so judge
+    # this shape at the hint/refusal layer rather than loop.submit.
+    assert _hint(ctx, tuition) == ""
+    assert window_population.submit_refusal(ctx, _findings(tuition), tuition) is None
+    # Both narrowed: held, and only the named measure is listed.
+    both = sql.replace("FROM courses", "FROM courses WHERE units > 5")
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    observation, submission = loop.submit(ctx, both, "x")
+    assert submission is None
+    assert "MIN(units)" in observation
+    assert "MIN(price)" not in observation
+
+
+def test_measure_identity_ambiguous_is_advisory(ctx: ToolContext) -> None:
+    sql = """
+    SELECT department, units,
+           MIN(units) OVER (PARTITION BY department) AS a,
+           MIN(price) FILTER (WHERE status = 'active')
+               OVER (PARTITION BY department) AS b
+    FROM courses ORDER BY units DESC LIMIT 3
+    """
+    # The phrase names no column, so either window could be the measure
+    # and one of them is computed over the whole population.
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "across all courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+    hint = _hint(ctx, sql)
+    assert "MIN(price)" in hint
+    assert "check whether" in hint
+    # Same column, one correct and one filtered: also ambiguous.
+    same = sql.replace("MIN(price)", "MIN(units)")
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    assert loop.submit(ctx, same, "x")[1] is not None
+    assert "check whether" in _hint(ctx, same)
+    # Same column, both filtered: whichever is meant, it is narrowed.
+    both_filtered = """
+    SELECT department, units,
+           MIN(units) FILTER (WHERE status = 'active')
+               OVER (PARTITION BY department) AS a,
+           MIN(units) FILTER (WHERE price > 5)
+               OVER (PARTITION BY department) AS b
+    FROM courses ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    observation, submission = loop.submit(ctx, both_filtered, "x")
+    assert submission is None
+    assert observation.count("MIN(units)") >= 2
+
+
+def test_measure_identity_renames_and_plain_aggregate_rivals(
+    ctx: ToolContext,
+) -> None:
+    # The measured column reaches the window renamed; its source name
+    # still identifies it against an unfiltered rival.
+    renamed = """
+    WITH f AS (
+        SELECT department, units AS credits, price FROM courses
+        WHERE units > 5
+    )
+    SELECT department, credits,
+           MIN(credits) OVER (PARTITION BY department) AS a,
+           MIN(price) OVER (PARTITION BY department) AS b
+    FROM f ORDER BY credits DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    assert loop.submit(ctx, renamed, "x")[1] is None
+    # A plain aggregate already computes the broad measure; the filtered
+    # window of another column is not held.
+    scalar = """
+    SELECT department, units,
+           (SELECT MIN(units) FROM courses c2
+            WHERE c2.department = courses.department) AS a,
+           MIN(price) FILTER (WHERE status = 'active')
+               OVER (PARTITION BY department) AS b
+    FROM courses ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    assert loop.submit(ctx, scalar, "x")[1] is not None
+    assert _hint(ctx, scalar) == ""
+    # COUNT(*) has no column to match; kind alone still holds it beside
+    # a correct minimum.
+    counted = """
+    SELECT department, units,
+           COUNT(*) FILTER (WHERE units > 5)
+               OVER (PARTITION BY department) AS n,
+           MIN(units) OVER (PARTITION BY department) AS a
+    FROM courses ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department count across all courses.",
+    )
+    assert loop.submit(ctx, counted, "x")[1] is None
+
+
+def test_measure_terms_stop_at_the_broad_cue() -> None:
+    contract = window_scope.WindowContract(
+        scope="all",
+        measure="min",
+        measure_phrase="department minimum tuition across all remote courses",
+        display_kind="top_n",
+    )
+    assert contract.measure_terms == frozenset({"department", "tuition"})
+
+
+def test_null_guard_loses_exemption_under_positional_frame(
+    db: sqlite3.Connection,
+) -> None:
+    sql = """
+    SELECT department, units,
+           MIN(units) OVER (
+               PARTITION BY department
+               ORDER BY COALESCE(units, 8)
+               ROWS BETWEEN 1 PRECEDING AND CURRENT ROW
+           ) AS m
+    FROM courses WHERE units IS NOT NULL
+    """
+    assert len(_findings(sql)) == 1
+    unfiltered = db.execute(sql.replace("WHERE units IS NOT NULL", "")).fetchall()
+    filtered = db.execute(sql).fetchall()
+    # chem 4, NULL, 12: the NULL row occupies a frame position, so the
+    # 12 row's minimum is 12 unfiltered and 4 filtered.
+    assert ("chem", 12, 12) in unfiltered
+    assert ("chem", 12, 4) in filtered
+    groups = sql.replace("ROWS BETWEEN", "GROUPS BETWEEN")
+    assert len(_findings(groups)) == 1
+    assert ("chem", 12, 4) in db.execute(groups).fetchall()
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "",
+        "ORDER BY units",
+        "ORDER BY units ROWS UNBOUNDED PRECEDING",
+        "ORDER BY units ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+        "ORDER BY units ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING",
+        "ORDER BY units RANGE BETWEEN 2 PRECEDING AND CURRENT ROW",
+        "ORDER BY units RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW "
+        "EXCLUDE CURRENT ROW",
+        "ORDER BY units GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
+    ],
+)
+def test_null_guard_keeps_exemption_under_value_frame(frame: str) -> None:
+    sql = f"""
+    SELECT department, units,
+           MIN(units) OVER (PARTITION BY department {frame}) AS m
+    FROM courses WHERE units IS NOT NULL
+    """
+    assert _findings(sql) == [], frame
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        "ORDER BY units ROWS 1 PRECEDING",
+        "ORDER BY units ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING",
+        "ORDER BY units ROWS BETWEEN 1 PRECEDING AND UNBOUNDED FOLLOWING",
+        "ORDER BY units GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW",
+        "ORDER BY units ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE TIES",
+    ],
+)
+def test_null_guard_loses_exemption_under_bounded_frame(frame: str) -> None:
+    sql = f"""
+    SELECT department, units,
+           MIN(units) OVER (PARTITION BY department {frame}) AS m
+    FROM courses WHERE units IS NOT NULL
+    """
+    assert len(_findings(sql)) == 1, frame
+
+
+def test_filter_null_guard_and_prefilter_frame() -> None:
+    # The FILTER guard keeps its exemption even under a bounded frame:
+    # the frame rows remain, the aggregate already ignores NULL inputs.
+    assert (
+        _findings(
+            """
+        SELECT department, units,
+               MIN(units) FILTER (WHERE units IS NOT NULL)
+                   OVER (PARTITION BY department ORDER BY units
+                         ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS m
+        FROM courses
+        """
+        )
+        == []
+    )
+    # A prefilter CTE removing NULL rows before a bounded frame narrows.
+    assert _findings(
+        """
+        WITH f AS (SELECT * FROM courses WHERE units IS NOT NULL)
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department ORDER BY units
+                                ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS m
+        FROM f
+        """
+    )
+    for aggregate in ("SUM(units)", "AVG(units)", "COUNT(units)"):
+        bounded = f"""
+        SELECT department, units,
+               {aggregate} OVER (PARTITION BY department ORDER BY units
+                                ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS m
+        FROM courses WHERE units IS NOT NULL
+        """
+        assert len(_findings(bounded)) == 1, aggregate
+        whole = bounded.replace(
+            "ORDER BY units\n                                ROWS BETWEEN 1 PRECEDING AND CURRENT ROW",
+            "",
+        )
+        assert _findings(whole) == [], aggregate
+
+
+def test_preserved_side_filters_are_row_flow() -> None:
+    right = """
+    SELECT c.department, c.units,
+           MIN(c.units) OVER (PARTITION BY c.department) AS m
+    FROM courses a
+    RIGHT JOIN (SELECT department, units FROM courses WHERE units > 5) c
+      ON a.department = c.department
+    """
+    assert len(_findings(right)) == 1
+    assert _findings(right.replace(" WHERE units > 5", "")) == []
+    # FROM is the nullable side of a RIGHT join; its filter does not
+    # narrow a window reading only the preserved side.
+    nullable_from = """
+    SELECT c.department, c.units,
+           MIN(c.units) OVER (PARTITION BY c.department) AS m
+    FROM (SELECT department, units FROM courses WHERE units > 10) a
+    RIGHT JOIN courses c ON a.department = c.department
+    """
+    assert _findings(nullable_from) == []
+    # FULL: a filtered side narrows a window reading that side, not one
+    # reading only the other side.
+    full_left_read = """
+    SELECT a.department, a.units,
+           MIN(a.units) OVER (PARTITION BY a.department) AS m
+    FROM (SELECT department, units FROM courses WHERE units > 5) a
+    FULL JOIN courses b ON a.department = b.department
+    """
+    assert len(_findings(full_left_read)) == 1
+    full_right_read = full_left_read.replace(
+        "a.department, a.units", "b.department, b.units"
+    ).replace(
+        "MIN(a.units) OVER (PARTITION BY a.department)",
+        "MIN(b.units) OVER (PARTITION BY b.department)",
+    )
+    assert _findings(full_right_read) == []
+    full_filtered_right = """
+    SELECT c.department, c.units,
+           MIN(c.units) OVER (PARTITION BY c.department) AS m
+    FROM courses a
+    FULL JOIN (SELECT department, units FROM courses WHERE units > 5) c
+      ON a.department = c.department
+    """
+    assert len(_findings(full_filtered_right)) == 1
+    # LEFT: the nullable side narrows a window reading it.
+    left_read = """
+    SELECT c.department, b.units,
+           MIN(b.units) OVER (PARTITION BY c.department) AS m
+    FROM courses c
+    LEFT JOIN (SELECT department, units FROM courses WHERE units > 5) b
+      ON b.department = c.department
+    """
+    assert len(_findings(left_read)) == 1
+
+
+def test_join_chain_preservation_and_cte_body() -> None:
+    chain = """
+    SELECT b.department, b.units,
+           MIN(b.units) OVER (PARTITION BY b.department) AS m
+    FROM (SELECT department, units FROM courses WHERE units > 5) a
+    RIGHT JOIN courses b ON a.department = b.department
+    LEFT JOIN (SELECT department, units FROM courses WHERE units > 6) c
+      ON c.department = b.department
+    JOIN (SELECT department, units FROM courses WHERE units > 7) e
+      ON e.department = b.department
+    """
+    findings = _findings(chain)
+    assert len(findings) == 1
+    assert findings[0].filters == ("units > 7",)
+    cte_body = """
+    WITH j AS (
+        SELECT c.department, c.units
+        FROM courses a
+        RIGHT JOIN (SELECT department, units FROM courses WHERE units > 5) c
+          ON a.department = c.department
+    )
+    SELECT department, units,
+           MIN(units) OVER (PARTITION BY department) AS m
+    FROM j
+    """
+    assert len(_findings(cte_body)) == 1
+
+
+def test_semi_and_anti_join_on() -> None:
+    semi = sqlglot.parse_one(
+        """
+        SELECT c.department, c.units,
+               MIN(c.units) OVER (PARTITION BY c.department) AS m
+        FROM courses c
+        SEMI JOIN courses b ON b.department = c.department AND c.units > 5
+        """,
+        read="duckdb",
+    )
+    assert len(window_population.find_shrunk_windows(semi)) == 1
+    anti = sqlglot.parse_one(
+        """
+        SELECT c.department, c.units,
+               MIN(c.units) OVER (PARTITION BY c.department) AS m
+        FROM courses c
+        ANTI JOIN courses b ON b.department = c.department AND c.units > 5
+        """,
+        read="duckdb",
+    )
+    assert len(window_population.find_shrunk_windows(anti)) == 1
+
+
+def test_bare_boolean_filter_narrows() -> None:
+    assert (
+        len(
+            _findings(
+                """
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE is_active
+        """
+            )
+        )
+        == 1
+    )
+    assert (
+        len(
+            _findings(
+                """
+        SELECT department, units,
+               MIN(units) FILTER (WHERE remote)
+                   OVER (PARTITION BY department) AS m
+        FROM courses
+        """
+            )
+        )
+        == 1
+    )
+
+
+def test_post_window_null_guard_uses_direct_argument() -> None:
+    coalesce = """
+    WITH measured AS (
+        SELECT department, units,
+               MIN(COALESCE(units, 0)) OVER (PARTITION BY department) AS m
+        FROM courses WHERE price > 0
+    )
+    SELECT department, units, m FROM measured WHERE units IS NOT NULL
+    """
+    assert _findings(coalesce) == []
+    direct = coalesce.replace("MIN(COALESCE(units, 0))", "MIN(units)")
+    assert len(_findings(direct)) == 1
+    # A prefilter that already null-rejects units makes the outer guard
+    # a repeat, not a display restriction.
+    implied = coalesce.replace("price > 0", "units > 5")
+    assert len(_findings(implied)) == 1
+
+
+def test_inherited_named_window_partition_and_frame() -> None:
+    inherited = """
+    SELECT department, units, MIN(units) OVER w AS m FROM courses
+    WHERE department = 'math'
+    WINDOW base AS (PARTITION BY department), w AS (base ORDER BY units)
+    """
+    assert _findings(inherited) == []
+    assert len(_findings(inherited.replace("department = 'math'", "units > 5"))) == 1
+    three = inherited.replace(
+        "WINDOW base AS (PARTITION BY department), w AS (base ORDER BY units)",
+        "WINDOW a AS (PARTITION BY department), b AS (a), w AS (b ORDER BY units)",
+    )
+    assert _findings(three) == []
+    cycle = inherited.replace(
+        "WINDOW base AS (PARTITION BY department), w AS (base ORDER BY units)",
+        "WINDOW w AS (x), x AS (w)",
+    )
+    assert len(_findings(cycle)) == 1
+    missing = """
+    SELECT department, units, MIN(units) OVER w AS m FROM courses
+    WHERE department = 'math'
+    """
+    assert len(_findings(missing)) == 1
+    # A nested subquery's namesake definition does not exempt the outer.
+    nested = """
+    SELECT department, units, MIN(units) OVER w AS m,
+           (SELECT MAX(units) OVER w FROM courses
+            WINDOW w AS (PARTITION BY department)) AS x
+    FROM courses WHERE department = 'math'
+    WINDOW w AS (ORDER BY units)
+    """
+    assert len(_findings(nested)) == 1
+    # Inherited and overriding frames lose the NULL-guard exemption.
+    for window_clause in (
+        "WINDOW w AS (PARTITION BY department ORDER BY units "
+        "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        "WINDOW base AS (PARTITION BY department ORDER BY units "
+        "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), w AS (base)",
+    ):
+        framed = f"""
+        SELECT department, units, MIN(units) OVER w AS m FROM courses
+        WHERE units IS NOT NULL
+        {window_clause}
+        """
+        assert len(_findings(framed)) == 1, window_clause
+    overriding = """
+    SELECT department, units,
+           MIN(units) OVER (w ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS m
+    FROM courses WHERE units IS NOT NULL
+    WINDOW w AS (PARTITION BY department ORDER BY units)
+    """
+    assert len(_findings(overriding)) == 1
+
+
+def test_hint_applies_top_n_exemption(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paid = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE price > 0
+    ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "across all paid courses.",
+    )
+    assert _hint(ctx, paid) == ""
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_WINDOW_POPULATION_CHECK", "hint")
+    assert _hint(ctx, paid) == ""
+    held = paid.replace("price > 0", "units > 5")
+    assert "measures over the wider population" in _hint(ctx, held)
+    _ctx_for(ctx, "Show courses with a department minimum.")
+    assert "Decide which population" in _hint(ctx, held)
+
+
+def test_plain_aggregate_input_and_output_are_not_rivals(
+    ctx: ToolContext,
+) -> None:
+    # SUM in a CTE is the window's input, not a rival measure.
+    upstream = """
+    WITH totals AS (
+        SELECT department, SUM(units) AS total FROM courses
+        GROUP BY department
+    )
+    SELECT department, total, MIN(total) OVER () AS best
+    FROM totals WHERE total > 20
+    """
+    _ctx_for(
+        ctx,
+        "Show departments with total units over 20, with the smallest "
+        "department total across all departments.",
+    )
+    assert loop.submit(ctx, upstream, "x")[1] is None
+    # A plain aggregate over the narrowed window's output cannot be
+    # the correct broad measure either.
+    downstream = """
+    WITH w AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    )
+    SELECT department, MIN(m) AS best FROM w GROUP BY department
+    """
+    _ctx_for(ctx, Q_ALL)
+    assert loop.submit(ctx, downstream, "x")[1] is None
+    # A FILTER conjunct does not null-reject rows for a later guard.
+    filtered = """
+    WITH measured AS (
+        SELECT department, units,
+               MIN(COALESCE(units, 0)) FILTER (WHERE units > 5)
+                   OVER (PARTITION BY department) AS m
+        FROM courses
+    )
+    SELECT department, units, m FROM measured WHERE units IS NOT NULL
+    """
+    assert _findings(filtered) == []
+
+
+def test_plain_aggregate_not_shown_is_no_rival(ctx: ToolContext) -> None:
+    # The stats CTE's minimum is never shown; only its average
+    # filters. The narrowed window is the displayed measure.
+    sql = """
+    WITH stats AS (
+        SELECT department, AVG(units) AS avg_units,
+               MIN(units) AS min_units
+        FROM courses GROUP BY department
+    )
+    SELECT c.department, c.units,
+           MIN(c.units) OVER (PARTITION BY c.department) AS min_units
+    FROM courses c JOIN stats s ON s.department = c.department
+    WHERE c.units > s.avg_units
+    """
+    _ctx_for(ctx, Q_ALL)
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_named_column_without_enumerated_measure_is_advisory(
+    ctx: ToolContext,
+) -> None:
+    # The tuition minimum is computed by FIRST_VALUE, which the gate
+    # does not enumerate; the filtered materials-fee window must not
+    # be held on kind alone.
+    sql = """
+    SELECT department, tuition,
+           FIRST_VALUE(tuition) OVER (
+               PARTITION BY department ORDER BY tuition
+           ) AS min_tuition,
+           MIN(materials_fee) FILTER (WHERE remote = TRUE)
+               OVER (PARTITION BY department) AS b
+    FROM courses ORDER BY tuition DESC LIMIT 5
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 5 courses by tuition with the department minimum "
+        "tuition across all courses.",
+    )
+    assert window_population.submit_refusal(ctx, _findings(sql), sql) is None
+    assert "check whether" in _hint(ctx, sql)
+
+
+def test_rival_sharing_measured_name_is_not_window_input(
+    ctx: ToolContext,
+) -> None:
+    sql = """
+    WITH d AS (
+        SELECT department, MIN(units) AS units FROM courses
+        GROUP BY department
+    )
+    SELECT c.department, c.units AS course_units, d.units AS dept_min,
+           MIN(c.units) FILTER (WHERE c.status = 'active')
+               OVER (PARTITION BY c.department) AS active_min
+    FROM courses c JOIN d ON d.department = c.department
+    ORDER BY c.units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None

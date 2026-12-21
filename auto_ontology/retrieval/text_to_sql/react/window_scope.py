@@ -114,6 +114,57 @@ _BROAD_CUE = re.compile(
 )
 
 
+_IDENTITY_STOP_WORDS = frozenset(
+    {
+        *_MEASURE_WORDS,
+        "avg",
+        "cnt",
+        "num",
+        "all",
+        "every",
+        "whole",
+        "entire",
+        "overall",
+        "full",
+        "complete",
+        "the",
+        "a",
+        "an",
+        "per",
+        "by",
+        "of",
+        "for",
+        "across",
+        "over",
+        "among",
+        "with",
+        "and",
+        "or",
+        "each",
+    }
+)
+_BROAD_CUE_PHRASE = re.compile(
+    r"\b(?:across|over|among|for|of)\s+(?:the\s+)?" + _BROAD + r"\b",
+    re.IGNORECASE,
+)
+
+
+def identity_terms(text: str) -> frozenset[str]:
+    """Normalised identity tokens for a measure phrase or column name.
+
+    ``materials_fee`` and "materials fees" both give
+    ``{material, fee}``; measure and broad words carry no identity.
+    """
+    terms = set()
+    for word in re.findall(r"[a-z]+", text.lower()):
+        if len(word) <= 1 or word in _IDENTITY_STOP_WORDS:
+            continue
+        if len(word) > 3 and word.endswith("s"):
+            word = word[:-1]
+        terms.add(word)
+    return frozenset(terms)
+
+
 @dataclass(frozen=True)
 class WindowContract:
     """The population the question names, with the phrases that state it."""
@@ -134,6 +185,24 @@ class WindowContract:
             if word in _MEASURE_WORDS
         }
         return frozenset(named | {self.measure})
+
+    @property
+    def measure_terms(self) -> frozenset[str]:
+        """Identity tokens of the measure itself, before the broad cue.
+
+        "department minimum tuition across all remote courses" gives
+        ``{department, tuition}``: population words after the cue
+        ("remote") belong to the population, not the measure, and must
+        not pick out a differently filtered window.
+        """
+        phrase = self.measure_phrase.lower()
+        cue = _BROAD_CUE_PHRASE.search(phrase)
+        if cue:
+            head = phrase[: cue.start()]
+        else:
+            broad = re.search(r"\b" + _BROAD + r"\b", phrase)
+            head = phrase[: broad.start()] if broad else phrase
+        return identity_terms(head)
 
 
 class WindowScope(StrictLLMOutputModel):
