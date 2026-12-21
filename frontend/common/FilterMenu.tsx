@@ -146,13 +146,13 @@ export const FilterMenu = ({ groups, selected, onChange, onReset }: FilterMenuPr
 				</button>
 			)}
 			surfaceClassName="rounded-lg bg-[var(--color-menu-surface)] shadow-menu"
-			panelClassName="w-[300px] py-1.5"
+			panelClassName="w-[300px] overflow-hidden pb-1.5"
 			// The groups' menus open as panels of their own: a press in one is not a press outside.
 			ignorePress={(target) => !!(target as Element).closest?.('[data-popover-panel]')}
 		>
 			{() => (
 				<div>
-					<div className="flex h-7 items-center justify-between pr-4 pl-4 text-sm">
+					<div className="mb-1.5 flex items-center justify-between rounded-t-lg border-b border-[var(--color-menu-divider)] bg-surface-header px-4 py-3 text-sm leading-5">
 						<span className="text-secondary">Filter By</span>
 						{active && (
 							<button type="button" onClick={onReset} className={LINK_BUTTON}>

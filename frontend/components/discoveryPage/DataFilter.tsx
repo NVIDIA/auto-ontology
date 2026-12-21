@@ -208,7 +208,7 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 							{emptyMessage}
 						</p>
 					) : (
-						<div className="max-h-72 overflow-y-auto">
+						<div className="max-h-[min(18rem,calc(var(--popover-room)-160px))] overflow-y-auto">
 							<DataTreeSelect
 								databases={shownDatabases}
 								selectedItems={treeSelection}
