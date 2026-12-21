@@ -641,6 +641,11 @@ class _KeyIndex:
             attribute_id: parse_sample_values(row.get("distinct_values"))
             for attribute_id, row in self._rows.items()
         }
+        self._write_locks = {
+            attr: threading.Lock()
+            for attr, values in self._values.items()
+            if values is None
+        }
         self._lock = threading.Lock()
 
     def target(self, attribute_id: str) -> dict[str, Any] | None:
@@ -660,10 +665,18 @@ class _KeyIndex:
             row["table_name"],
             row["column_name"],
         )
-        if probed:
-            store_column_distinct_values(row["table_id"], {row["column_name"]: probed})
-        with self._lock:
-            self._values[attribute_id] = probed or []
+        # Serialize writes for this key only. A failed write leaves the shared
+        # probe result available for retry without another warehouse query.
+        with self._write_locks[attribute_id]:
+            cached = self._values[attribute_id]
+            if cached is not None:
+                return cached or None
+            if probed:
+                store_column_distinct_values(
+                    row["table_id"], {row["column_name"]: probed}
+                )
+            with self._lock:
+                self._values[attribute_id] = probed or []
         return probed or None
 
     def stored(self) -> list[tuple[dict[str, Any], list[Any]]]:

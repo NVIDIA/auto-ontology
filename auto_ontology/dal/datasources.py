@@ -636,14 +636,9 @@ def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:
 def store_column_distinct_values(table_id: str, values: dict[str, list]) -> None:
     """Write each column's lowest distinct values, JSON-encoded.
 
-    Encoded like ``sample_values`` (types kept, nulls dropped), and a column
-    whose list holds nothing is left alone.
+    An empty list clears stale evidence. Omitted columns are unchanged.
     """
-    encoded = {
-        name: dumped
-        for name, column_values in values.items()
-        if (dumped := dump_sample_values(column_values)) is not None
-    }
+    encoded = {name: dump_sample_values(items) for name, items in values.items()}
     _set_column_property(table_id, encoded, "distinct_values")
 
 

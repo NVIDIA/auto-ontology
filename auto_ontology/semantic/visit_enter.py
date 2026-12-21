@@ -12,6 +12,7 @@ import re
 import threading
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import Future
 from contextlib import AbstractContextManager, contextmanager
 from datetime import date, datetime, time as dt_time
 from decimal import Decimal
@@ -196,6 +197,13 @@ def execute_capped(connector: "SQLDatabase", sql: str) -> pd.DataFrame:
     return connector.execute(sql)
 
 
+# Separate allowances for text values and exact ascending key values.
+_MAX_PROBES_PER_TABLE_PER_KIND = 5
+_MAX_PROBE_TIMEOUTS = 3
+
+_ProbeSlots = dict[str, Future[list[Any] | None]]
+
+
 class _SamplingCircuitBreaker:
     """Stop sampling a warehouse that has stopped answering sample queries.
 
@@ -208,6 +216,10 @@ class _SamplingCircuitBreaker:
     Only timeouts and connectivity failures count. A table that raises because
     of a permission or a type the driver cannot decode says nothing about the
     warehouse, and must not disable sampling for the other 85.
+
+    Distinct and ordered-key probes have independent per-table limits.
+    Their timeouts accumulate across the run and suspend only optional probes.
+    A connectivity failure still counts against the entire source.
 
     The statement that counts a table's empty columns keeps a streak of its own
     (``record_failure(..., counting=True)``) and does not touch the one above. A
@@ -222,6 +234,9 @@ class _SamplingCircuitBreaker:
         self._failures: dict[str, int] = defaultdict(int)
         self._tripped: set[str] = set()
         self._count_failures: dict[str, int] = defaultdict(int)
+        self._probes: dict[str, dict[tuple[str, str], _ProbeSlots]] = defaultdict(dict)
+        self._probe_timeouts: dict[str, int] = defaultdict(int)
+        self._probe_skips: dict[str, set[tuple[str, str, str, str]]] = defaultdict(set)
         self._count_tripped: set[str] = set()
 
     @staticmethod
@@ -299,9 +314,99 @@ class _SamplingCircuitBreaker:
         )
         return True
 
+    def probe(
+        self, connector: "SQLDatabase", kind: str, table: str, column: str, sql: str
+    ) -> list[Any] | None:
+        """Share a single attempt across table profiling and lazy FK lookups.
+
+        A timeout consumes the slot, even if a later row sample succeeds.
+        Only the slot assignment holds the lock. Independent queries can run
+        concurrently and callers waiting for the same result release the lock.
+        """
+        key = self._key(connector)
+        with self._lock:
+            slots = self._probes[key].setdefault((kind, table), {})
+            pending = slots.get(column)
+            if pending is None:
+                if key in self._tripped:
+                    reason = "source sampling disabled"
+                elif self._probe_timeouts[key] >= _MAX_PROBE_TIMEOUTS:
+                    reason = "probe timeout budget exhausted"
+                elif len(slots) >= _MAX_PROBES_PER_TABLE_PER_KIND:
+                    reason = "per-table probe budget exhausted"
+                else:
+                    reason = None
+                if reason:
+                    self._probe_skips[key].add((kind, table, column, reason))
+                    return None
+                result: Future[list[Any] | None] = Future()
+                slots[column] = result
+        if pending is not None:
+            return pending.result()
+
+        values = None
+        try:
+            frame = execute_capped(connector, sql)
+            self.record_success(connector)
+            if frame is not None:
+                values = (
+                    []
+                    if frame.empty
+                    else [_json_ready_sample(v) for v in frame.iloc[:, 0].tolist()]
+                )
+        except Exception as exc:
+            self.probe_failed(connector, kind, table, column, exc)
+        finally:
+            result.set_result(values)
+        return values
+
+    def record_probe_skip(
+        self, connector: "SQLDatabase", kind: str, table: str, column: str, reason: str
+    ) -> None:
+        with self._lock:
+            self._probe_skips[self._key(connector)].add((kind, table, column, reason))
+
+    def probe_failed(
+        self,
+        connector: "SQLDatabase",
+        kind: str,
+        table: str,
+        column: str,
+        error: Exception,
+    ) -> None:
+        key = self._key(connector)
+        connection_failure = is_infrastructure_error(error)
+        with self._lock:
+            if isinstance(error, TimeoutError) and not connection_failure:
+                self._probe_timeouts[key] += 1
+            self._probe_skips[key].add((kind, table, column, type(error).__name__))
+        if connection_failure:
+            self.record_failure(connector, error)
+
+    def report_probes(self, database_name: str) -> None:
+        with self._lock:
+            key = database_name.casefold()
+            self._probes.pop(key, None)
+            skipped = self._probe_skips.pop(key, set())
+        for kind, table, column, reason in sorted(skipped):
+            logger.warning(
+                "Compilation summary (%s): skipped %s probe on %s.%s (%s); %s",
+                database_name,
+                kind,
+                table,
+                column,
+                reason,
+                "sampled values only"
+                if kind == "distinct"
+                else "key values unverified this run, any prior list retained",
+            )
+
     def reset(self, database_name: str) -> None:
         key = database_name.casefold()
         with self._lock:
+            self._probes.pop(key, None)
+            self._probe_timeouts.pop(key, None)
+            self._probe_skips.pop(key, None)
             self._failures.pop(key, None)
             self._tripped.discard(key)
             self._count_failures.pop(key, None)
@@ -452,8 +557,8 @@ def _distinct_values_if_low_cardinality(
     values (in their native types) when the column has at most *cap* distinct
     non-null values; returns ``None`` for high-cardinality columns (more than *cap*
     distinct values) or on any error, so the caller falls back to the
-    most-common-values behaviour. The ``LIMIT`` keeps the probe cheap even on
-    huge, high-cardinality columns (the scan stops after cap + 1 distinct rows).
+    most-common-values behaviour. The limit bounds the output. A column with
+    few distinct values can still require a full scan.
     """
     dialect = getattr(connector, "dialect", None)
     quoted = quoted_identifier(col_name, dialect)
@@ -466,32 +571,15 @@ def _distinct_values_if_low_cardinality(
             dialect,
         )
     except ValueError as exc:
+        _sampling_breaker.record_probe_skip(
+            connector, "distinct", qualified, col_name, str(exc)
+        )
         logger.warning(
             "Distinct-value probe on %s.%s skipped: %s", qualified, col_name, exc
         )
         return None
-    try:
-        df = execute_capped(connector, sql)
-    except Exception as exc:
-        # Falling back to the row sample's top-N is a fine outcome, but a probe
-        # that times out is not free: it is a full column scan per text column,
-        # and staying silent lets a degrading warehouse burn the cap on every
-        # one of them while the cheap row sample keeps resetting the streak.
-        if _sampling_breaker.record_failure(connector, exc):
-            logger.warning(
-                "Distinct-value probe on %s.%s failed (%s) — using the row "
-                "sample's most-common values instead",
-                qualified,
-                col_name,
-                type(exc).__name__,
-            )
-        return None
-    if df is None or df.empty:
-        return None
-    values = [_json_ready_sample(v) for v in df.iloc[:, 0].tolist()]
-    if len(values) > cap:
-        return None
-    return values
+    values = _sampling_breaker.probe(connector, "distinct", qualified, col_name, sql)
+    return values if values and len(values) <= cap else None
 
 
 def _read_count(value: Any) -> int | None:
@@ -583,16 +671,14 @@ def probe_ascending_distinct_values(
 
     In the warehouse's own ascending order, which is what makes two columns'
     lists comparable although each is cut short (``semantic.fk_values``).
-    ``None`` when the probe fails or the sampling breaker is open; a timeout
-    or lost connection counts against the breaker like any other profiling
-    query.
+    Return ``None`` for a failed or skipped probe. Only exact ordered values
+    can safely be compared as the lowest keys in FK validation.
     """
-    if _sampling_breaker.is_open(connector):
-        return None
     dialect = getattr(connector, "dialect", None)
     quoted = quoted_identifier(column_name, dialect)
-    qualified = connector.qualify(schema_name, table_name)
+    qualified = table_name
     try:
+        qualified = connector.qualify(schema_name, table_name)
         sql = with_row_limit(
             f"SELECT DISTINCT {quoted} FROM {qualified} "
             f"WHERE {quoted} IS NOT NULL ORDER BY {quoted}",
@@ -600,6 +686,9 @@ def probe_ascending_distinct_values(
             dialect,
         )
     except ValueError as exc:
+        _sampling_breaker.record_probe_skip(
+            connector, "ascending", qualified, column_name, str(exc)
+        )
         logger.warning(
             "Ascending distinct-value probe on %s.%s skipped: %s",
             qualified,
@@ -607,25 +696,7 @@ def probe_ascending_distinct_values(
             exc,
         )
         return None
-    try:
-        df = execute_capped(connector, sql)
-    except Exception as exc:
-        _sampling_breaker.record_failure(connector, exc)
-        logger.warning(
-            "Ascending distinct-value probe on %s.%s failed (%s)",
-            qualified,
-            column_name,
-            type(exc).__name__,
-        )
-        return None
-    _sampling_breaker.record_success(connector)
-    if df is None:
-        return None
-    # A column with no non-null value returns no rows, which a connector may
-    # give as a frame with no columns at all.
-    if df.empty:
-        return []
-    return [_json_ready_sample(v) for v in df.iloc[:, 0].tolist()]
+    return _sampling_breaker.probe(connector, "ascending", qualified, column_name, sql)
 
 
 def pii_column_names(columns: Sequence[dict[str, Any]]) -> set[str]:
@@ -646,12 +717,12 @@ def _store_key_distinct_values(
     """Probe and persist the ascending distinct values of suspected key columns."""
     values: dict[str, list[Any]] = {}
     for column_name in sorted(column_names):
-        if _sampling_breaker.is_open(connector):
-            break
         probed = probe_ascending_distinct_values(
             connector, table.get("schema_name"), table["name"], column_name
         )
-        if probed:
+        # A skipped read says nothing about the previous exact key list.
+        # Only a successful empty read can clear it.
+        if probed is not None:
             values[column_name] = probed
     store_column_distinct_values(table["id"], values)
 
@@ -898,10 +969,13 @@ def calculate_columns_profiling(
             )
     empty_set = set(empty_columns)
 
-    for column in labels:
-        col_name = catalog_name_by_label.get(column)
-        if col_name is None:
+    # The catalog order determines which eligible columns use the five slots,
+    # even when the driver returns the sample columns in a different order.
+    label_by_name = {name: label for label, name in catalog_name_by_label.items()}
+    for col_name in mappable_names:
+        if col_name not in label_by_name:
             continue
+        column = label_by_name[col_name]
         try:
             series = df[column].dropna()
             values = [_json_ready_sample(v) for v in series.tolist()]
@@ -1356,7 +1430,6 @@ def process_table(
         and pii_columns is not None
         and key_names
         and connector is not None
-        and not _sampling_breaker.is_open(connector)
     ):
         with _step(table_name, f"Probing key values ({len(key_names)} columns)"):
             _store_key_distinct_values(table, connector, key_names)

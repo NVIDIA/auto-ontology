@@ -2135,3 +2135,112 @@ def test_an_inferred_fk_whose_join_returned_rows_records_it() -> None:
             method="value_confirmed", containment=0.9, join_verified=True
         ),
     )
+
+
+def test_only_requested_keys_use_remaining_probe_slots() -> None:
+    from auto_ontology.semantic import visit_enter
+
+    connector = MagicMock(dialect="postgres", database_name="lazy")
+    connector.qualify.return_value = "public.target_table"
+    connector.execute.return_value = pd.DataFrame({"id": [1]})
+    with (
+        patch.object(
+            visit_enter, "_sampling_breaker", visit_enter._SamplingCircuitBreaker()
+        ),
+        patch.object(semantic_fk, "store_column_distinct_values") as store,
+    ):
+        keys = _keys(
+            [_key_row(n, "t", None, column_name=n) for n in "abcdef"], connector
+        )
+        # Only f is requested at first. The five earlier names cost nothing.
+        assert keys.values("f") == [1]
+        assert connector.execute.call_count == 1
+        for n in "abcd":
+            assert keys.values(n) == [1]
+        assert keys.values("e") is None
+        assert connector.execute.call_count == store.call_count == 5
+
+
+def test_failed_key_write_is_retried_without_repeating_the_query() -> None:
+    from auto_ontology.semantic import visit_enter
+
+    connector = MagicMock(dialect="postgres", database_name="retry")
+    connector.qualify.return_value = "public.target_table"
+    connector.execute.return_value = pd.DataFrame({"id": [1]})
+    keys = _keys([_key_row("attr", "t", None)], connector)
+    with (
+        patch.object(
+            visit_enter, "_sampling_breaker", visit_enter._SamplingCircuitBreaker()
+        ),
+        patch.object(
+            semantic_fk,
+            "store_column_distinct_values",
+            side_effect=[RuntimeError("write failed"), None],
+        ) as store,
+    ):
+        with pytest.raises(RuntimeError, match="write failed"):
+            keys.values("attr")
+        assert keys.stored() == []
+        assert keys.values("attr") == keys.values("attr") == [1]
+        assert keys.stored()[0][1] == [1]
+        assert store.call_count == 2
+        connector.execute.assert_called_once()
+
+
+def test_concurrent_key_lookups_share_the_read_and_write() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from auto_ontology.semantic import visit_enter
+
+    connector = MagicMock(dialect="postgres", database_name="lazy")
+    connector.qualify.return_value = "public.target_table"
+    connector.execute.return_value = pd.DataFrame({"id": [1]})
+    keys = _keys([_key_row("attr", "t", None)], connector)
+    both_missed = Barrier(2)
+
+    def synchronized_probe(*args: Any) -> list[Any] | None:
+        both_missed.wait(timeout=5)
+        return visit_enter.probe_ascending_distinct_values(*args)
+
+    with (
+        patch.object(
+            visit_enter, "_sampling_breaker", visit_enter._SamplingCircuitBreaker()
+        ),
+        patch.object(
+            semantic_fk, "probe_ascending_distinct_values", synchronized_probe
+        ),
+        patch.object(semantic_fk, "store_column_distinct_values") as store,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        assert list(pool.map(keys.values, ["attr", "attr"])) == [[1], [1]]
+    connector.execute.assert_called_once()
+    store.assert_called_once_with("t", {"id": [1]})
+
+
+def test_unqualified_candidate_does_not_break_other_key_probes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from auto_ontology.semantic import visit_enter
+
+    def qualify(schema: str | None, table: str) -> str:
+        if not schema:
+            raise ValueError("schema required")
+        return f"{schema}.{table}"
+
+    connector = MagicMock(dialect="trino", database_name="lazy")
+    connector.qualify.side_effect = qualify
+    connector.execute.return_value = pd.DataFrame({"id": [1]})
+    missing = _key_row("bad", "one", None, table_name="missing")
+    missing["schema_name"] = None
+    breaker = visit_enter._SamplingCircuitBreaker()
+    with (
+        patch.object(visit_enter, "_sampling_breaker", breaker),
+        patch.object(semantic_fk, "store_column_distinct_values"),
+    ):
+        keys = _keys([missing, _key_row("ok", "two", None)], connector)
+        assert keys.values("bad") is None
+        assert keys.values("ok") == [1]
+        connector.execute.assert_called_once()
+        breaker.report_probes("lazy")
+        assert "missing.id" in caplog.text and "schema required" in caplog.text
