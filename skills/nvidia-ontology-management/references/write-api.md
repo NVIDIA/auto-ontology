@@ -56,6 +56,13 @@ through compilation, ingest, or model import.
 | PUT | `/api/configurations/semantic-compilation` | `semanticCompilation:manage` | Set `enabled`; enabling triggers a run best-effort. |
 | POST | `/api/semantic-compilation/reset` | `semanticCompilation:manage` | **Destructive and asynchronous.** Accepts a delete-and-rebuild of every database's compiled layer. 202 is not completion; poll and verify. Not cleanup after a small edit. |
 
+## Feature flags
+
+| Method | Path | Permission | Notes |
+| --- | --- | --- | --- |
+| GET | `/api/configurations/feature-flags` | `featureFlag:read` | Every registered flag and its current value, for Settings > Management. |
+| PUT | `/api/configurations/feature-flags` | `featureFlag:manage` | Body is `key` and boolean `enabled`. An unknown key is 400. A stored value beats the env var and registry default on the next read. Enabling `semantic_compilation_enabled` triggers a run best-effort. |
+
 ## Model interchange
 
 | Method | Path | Permission | Notes |
@@ -93,8 +100,7 @@ All `catalog:read`:
 ## Verify after a write
 
 For model import, first re-export the same database-ID scope and compare exact
-persisted structure and properties. Then use MCP `check_answerable` and
-`ask_question` for positive and negative behavior checks. REST equivalents:
+persisted structure and properties. Then use MCP `search_terms` and
+`ask_question` for positive and negative behavior checks. REST equivalent:
 
-- `POST /api/question-entity-coverage`
 - `POST /api/chat/completions` (SSE; `chat:use`)

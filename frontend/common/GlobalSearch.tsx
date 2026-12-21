@@ -12,8 +12,9 @@ import {
 	searchApi,
 } from '@/api/search';
 import { Placeholders } from '@/assets/images/placeholders';
-import { EmptyState } from '@/common/EmptyState';
+import { EmptyState, NoResults } from '@/common/EmptyState';
 import { searchObjectTypeFromHit } from '@/common/globalSearchMeta';
+import { HeaderIcon } from '@/common/HeaderIcon';
 import { Icon, IconName } from '@/common/icons';
 import { GlobalSearchResults, GlobalSearchResultsSkeleton } from '@/common/GlobalSearchResults';
 import {
@@ -23,7 +24,7 @@ import {
 	totalGlobalSearchCount,
 } from '@/common/GlobalSearchTabs';
 import { Modal } from '@/common/modal';
-import { SearchInput } from '@/common/SearchInput';
+import { InputsSearch } from '@/common/InputsSearch';
 import {
 	GLOBAL_SEARCH_ALL_TAB,
 	GLOBAL_SEARCH_LIST_LIMIT,
@@ -34,10 +35,8 @@ import { TextMatchOption } from '@/enums/search';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import type { GlobalSearchItem, GlobalSearchRequest } from '@/types/search';
 
-// Widened past names on both counts, and not yet a choice on screen: the panel
-// offers no toggles, so these are what every search here runs with — and what
-// every rule saved from one records.
-const DEFAULT_SEARCH_FILTERS = { description: true, synonyms: true } as const;
+// The dialog has no toggles. Keep these defaults in sync with Discovery.
+const DEFAULT_SEARCH_FILTERS = { description: true, synonyms: true, tag_names: true } as const;
 
 /**
  * The search behind one tab of results.
@@ -62,6 +61,9 @@ type GlobalSearchTabsBarProps = {
 	onSelect: (tabId: string) => void;
 };
 
+// The dialog's tab row per the design: 20px at the sides, 9px frame + 4px tab offset above and below.
+const DIALOG_TABS_PADDING = 'px-5 py-[13px]';
+
 const GlobalSearchTabsBar = ({
 	showTabs,
 	showSkeleton,
@@ -72,18 +74,23 @@ const GlobalSearchTabsBar = ({
 	if (!showTabs && !showSkeleton) return null;
 
 	return (
-		<div className="shrink-0 border-b border-zinc-100 dark:border-zinc-800">
+		<div className="shrink-0">
 			{showTabs ? (
-				<GlobalSearchTabs counts={counts} selected={selected} onSelect={onSelect} />
+				<GlobalSearchTabs
+					counts={counts}
+					selected={selected}
+					onSelect={onSelect}
+					className={DIALOG_TABS_PADDING}
+				/>
 			) : (
-				<GlobalSearchTabsSkeleton />
+				<GlobalSearchTabsSkeleton className={DIALOG_TABS_PADDING} />
 			)}
 		</div>
 	);
 };
 
 const GlobalSearchLimitBanner = () => (
-	<p className="shrink-0 px-3 py-2 text-sm text-secondary dark:text-zinc-400">
+	<p className="shrink-0 px-5 text-sm text-secondary">
 		Viewing top {GLOBAL_SEARCH_LIST_LIMIT} results - Try filtering to get a more accurate search
 		results
 	</p>
@@ -94,9 +101,12 @@ type GlobalSearchBodyProps = {
 	items: GlobalSearchItem[];
 	query: string;
 	showEmpty: boolean;
+	showPlaceholder: boolean;
 	error: string | null;
 	onRetry: () => void;
 	onNavigate: () => void;
+	/** The limit banner sits above the list, which then needs only the 12px card gap above it. */
+	afterBanner: boolean;
 };
 
 const GlobalSearchBody = ({
@@ -104,12 +114,17 @@ const GlobalSearchBody = ({
 	items,
 	query,
 	showEmpty,
+	showPlaceholder,
 	error,
 	onRetry,
 	onNavigate,
+	afterBanner,
 }: GlobalSearchBodyProps) => (
-	<div className="min-h-0 flex-1 overflow-y-auto" aria-busy={showSkeleton}>
-		{showSkeleton ? <GlobalSearchResultsSkeleton /> : null}
+	<div
+		className={`min-h-0 flex-1 overflow-y-auto ${afterBanner ? '[&>ul]:pt-3' : ''}`}
+		aria-busy={showSkeleton}
+	>
+		{showSkeleton ? <GlobalSearchResultsSkeleton className="p-5 pt-0" /> : null}
 		{items.length > 0 ? (
 			<GlobalSearchResults
 				items={items}
@@ -119,6 +134,7 @@ const GlobalSearchBody = ({
 				// the row is here.
 				descriptionSearched={DEFAULT_SEARCH_FILTERS.description}
 				onNavigate={onNavigate}
+				className="p-5 pt-0"
 			/>
 		) : null}
 		{error !== null ? (
@@ -128,6 +144,15 @@ const GlobalSearchBody = ({
 				description={error}
 				action={{ label: 'Try Again', onClick: onRetry }}
 			/>
+		) : null}
+		{showPlaceholder ? (
+			// Nothing typed yet: the AO "Global Search" empty state, vertically centred.
+			<div className="flex h-full items-center justify-center py-[100px]">
+				<NoResults
+					message="Search data objects, semantic objects, tags, your items, # and more..."
+					className="!gap-5 !pb-0"
+				/>
+			</div>
 		) : null}
 		{showEmpty ? (
 			<EmptyState
@@ -254,7 +279,7 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 	 * means the word they typed, not the one the debounce still holds.
 	 *
 	 * Discovery re-runs it rather than only prefilling the field, and lands on
-	 * the same results: its default filters search descriptions and synonyms,
+	 * the same results: its defaults search descriptions, aliases, and tag names,
 	 * which is what this dialog searches. So the page opens where the dialog
 	 * left off and the filters are there to narrow from, which is the whole
 	 * reason to walk through this door.
@@ -308,23 +333,31 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 		<Modal
 			open={open}
 			onClose={handleClose}
-			align="top"
-			overlayClassName="px-[200px] pb-4 pt-16"
+			align="center"
+			dismissible
+			overlayClassName="px-[200px] py-4"
 			className="flex h-[min(40rem,80vh)] w-full flex-col overflow-hidden"
 		>
-			<div className="flex shrink-0 items-center gap-2 p-2">
+			<div className="flex shrink-0 items-center gap-2 border-b border-divider px-5 py-3">
 				<div className="min-w-0 flex-1">
-					<SearchInput
+					<InputsSearch
 						value={query}
 						onChange={handleQueryChange}
 						placeholder="Search…"
 						aria-label="Search Auto Ontology"
 						autoFocus
-						className="h-9 w-full"
+						className="w-full"
 					/>
 				</div>
 			</div>
-			<div className="flex min-h-0 flex-1 flex-col">
+			{/* The grey the white result cards sit on (the page background, as on the other pages); so does the nothing-typed-yet state; the no-results and error states stay on white. */}
+			<div
+				className={`flex min-h-0 flex-1 flex-col ${
+					visibleItems.length > 0 || showResultSkeleton || showPlaceholder
+						? 'bg-surface-system'
+						: ''
+				}`}
+			>
 				<GlobalSearchTabsBar
 					showTabs={showTabs}
 					showSkeleton={showTabSkeleton}
@@ -337,10 +370,12 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 					showSkeleton={showResultSkeleton}
 					items={visibleItems}
 					query={trimmedQuery}
-					showEmpty={showEmpty || showPlaceholder}
+					showEmpty={showEmpty}
+					showPlaceholder={showPlaceholder}
 					error={visibleError}
 					onRetry={handleRetry}
 					onNavigate={handleClose}
+					afterBanner={showLimitBanner}
 				/>
 			</div>
 			{/* Outside the scrolling list rather than the last row of it: this is
@@ -352,9 +387,9 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 			<button
 				type="button"
 				onClick={handleAdvancedSearch}
-				className="flex shrink-0 cursor-pointer items-center gap-2 border-t border-zinc-200 px-4 py-2.5 text-sm text-blue-600 transition-colors hover:bg-zinc-50 hover:text-blue-700 dark:border-zinc-800 dark:text-blue-400 dark:hover:bg-zinc-900/60 dark:hover:text-blue-300"
+				className="flex shrink-0 cursor-pointer items-center gap-1 border-t border-divider bg-surface-text-edit px-4 py-2 text-sm text-link transition-colors hover:text-link-hover"
 			>
-				<Icon name={IconName.Filter} className="h-4 w-4 shrink-0" />
+				<Icon name={IconName.Filters} className="h-6 w-6 shrink-0" />
 				Advanced Search
 			</button>
 		</Modal>
@@ -365,27 +400,37 @@ export const GlobalSearchModal = ({ open, onClose }: GlobalSearchModalProps) => 
 export const GlobalSearch = () => {
 	const [open, setOpen] = useState(false);
 
+	// ⌘/ (Ctrl+/ elsewhere) opens the search from anywhere, as the label says.
+	useEffect(() => {
+		const handleKeyDown = (e: KeyboardEvent) => {
+			// `code` as well as `key`: on a non-Latin layout (Hebrew, Russian...) the slash key types another character, but it is still the Slash key.
+			if ((e.key === '/' || e.code === 'Slash') && (e.metaKey || e.ctrlKey)) {
+				e.preventDefault();
+				setOpen(true);
+			}
+		};
+		window.addEventListener('keydown', handleKeyDown);
+		return () => window.removeEventListener('keydown', handleKeyDown);
+	}, []);
+
 	return (
 		<>
 			<button
 				type="button"
 				onClick={() => setOpen(true)}
 				aria-label="Search Auto Ontology"
-				className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-full bg-blue-50 px-3 text-sm text-blue-700 transition-colors hover:bg-blue-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/50"
+				aria-keyshortcuts="Meta+/ Control+/"
+				className="group inline-flex cursor-pointer items-center rounded-[28px] bg-surface-text-edit py-1.5 pl-3 pr-4 text-sm text-link hover:text-link-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-link/40"
 			>
-				<svg
-					className="h-4 w-4 shrink-0"
-					viewBox="0 0 20 20"
-					fill="currentColor"
-					aria-hidden
-				>
-					<path
-						fillRule="evenodd"
-						d="M9 3.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11ZM2 9a7 7 0 1 1 12.452 4.391l3.328 3.329a.75.75 0 1 1-1.06 1.06l-3.329-3.328A7 7 0 0 1 2 9Z"
-						clipRule="evenodd"
-					/>
-				</svg>
-				Search Auto Ontology
+				<span className="flex items-center gap-1">
+					<span className="group-hover:hidden">
+						<HeaderIcon name="search" />
+					</span>
+					<span className="hidden group-hover:block">
+						<HeaderIcon name="search-hover" />
+					</span>
+					Search Auto Ontology (⌘/)
+				</span>
 			</button>
 			<GlobalSearchModal open={open} onClose={() => setOpen(false)} />
 		</>

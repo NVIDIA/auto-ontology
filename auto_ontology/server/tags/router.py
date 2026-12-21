@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
@@ -16,7 +18,7 @@ from auto_ontology.dal.session import write_transaction
 from auto_ontology.ingestion_service.pii import run_pii_withholding
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.server.models import TagTargetType
-from auto_ontology.server.owners import enforce_edit
+from auto_ontology.server.owners import enforce_edit, require_admin
 from auto_ontology.server.pagination import LIMIT_QUERY, SKIP_QUERY
 from auto_ontology.server.responses import (
     IdResponse,
@@ -57,10 +59,22 @@ def list_tags(
         default=None,
         description="Case-insensitive substring filter on the tag name.",
     ),
+    created_by: str | None = Query(
+        default=None, description="Keep the tags this account created."
+    ),
+    modified_by: str | None = Query(
+        default=None, description="Keep the tags this account last renamed."
+    ),
+    sort_by: Literal["name", "created", "modified"] = Query(
+        default="name", description="What to order by."
+    ),
+    direction: Literal["asc", "desc"] = Query(
+        default="asc", description="Ascending or descending."
+    ),
     skip: int = SKIP_QUERY,
     limit: int | None = LIMIT_QUERY,
 ) -> dict:
-    """Return tags, ordered by name.
+    """Return tags, ordered by *sort_by* (name by default).
 
     *query*, when given, keeps the tags whose name contains it -- a name is the
     whole of what the settings list shows, so there is nothing else to search
@@ -71,11 +85,23 @@ def list_tags(
     matching tag, which is what the tag picker asks for: it offers the whole
     vocabulary on every detail page and narrows it in the browser.
     """
-    rows = dal.list_tags(search=query, skip=skip, limit=limit)
+    rows = dal.list_tags(
+        search=query,
+        created_by=created_by,
+        modified_by=modified_by,
+        sort_by=sort_by,
+        descending=direction == "desc",
+        skip=skip,
+        limit=limit,
+    )
     # The count is a second read, so it is worth skipping for the request that
     # asked for everything: a whole unpaged list already is its own total. Same
     # bargain the rule list and the targets list below make.
-    total = dal.count_tags(search=query) if skip or limit is not None else len(rows)
+    total = (
+        dal.count_tags(search=query, created_by=created_by, modified_by=modified_by)
+        if skip or limit is not None
+        else len(rows)
+    )
     return {"data": rows, "count": len(rows), "total": total}
 
 
@@ -104,7 +130,7 @@ def list_tag_targets(
     skip: int = SKIP_QUERY,
     limit: int | None = LIMIT_QUERY,
 ) -> dict:
-    """Return the objects this tag labels, as one page across the five kinds.
+    """Return the objects this tag labels, as one page across the six kinds.
 
     Ordered by name, case-insensitively, with *skip*/*limit* selecting one
     window of that order; ``total`` counts everything the tag labels, so a
@@ -172,14 +198,14 @@ def create_tag(request: Request, body: TagCreate) -> dict:
     the session, so the header is the one account that can be credited, and a
     body field would let a caller name somebody else.
 
-    ``required=False`` because the identity is audit rather than authorization
-    -- the route's permission gate is the gateway's -- so a direct call on the
-    private network still creates the tag, with no author recorded.
+    Requires the admin role, like the frontend's ``tag: ['manage']`` gate: 401
+    when the request names nobody, 403 for a caller who is not an admin.
     """
+    created_by = require_admin(request)
     try:
         row = dal.create_tag(
             name=_validated_name(body.name),
-            created_by=resolve_internal_user(request, required=False),
+            created_by=created_by,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -207,13 +233,16 @@ def update_tag(request: Request, tag_id: str, body: TagUpdate) -> dict:
     fix a tag that was created shouting.
 
     403 for the system-managed ``PII`` tag, which PII detection finds by name.
+    Also 401 when the request names nobody and 403 for a caller who is not an
+    admin.
     """
+    modified_by = require_admin(request)
     _modifiable_tag(tag_id, "renamed")
     try:
         row = dal.update_tag(
             tag_id=tag_id,
             name=_validated_name(body.name),
-            modified_by=resolve_internal_user(request, required=False),
+            modified_by=modified_by,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -223,7 +252,7 @@ def update_tag(request: Request, tag_id: str, body: TagUpdate) -> dict:
 
 
 @router.delete("/tags/{tag_id}", response_model=IdResponse)
-def delete_tag(tag_id: str) -> dict:
+def delete_tag(request: Request, tag_id: str) -> dict:
     """Delete one tag by id.
 
     404 rather than 204 for an id that is not there: the settings page deletes
@@ -231,8 +260,10 @@ def delete_tag(tag_id: str) -> dict:
     and answering "done" would leave the row on screen with nothing to explain
     it.
 
-    403 for the system-managed ``PII`` tag: no caller may delete it.
+    403 for the system-managed ``PII`` tag: no caller may delete it. Also 401
+    when the request names nobody and 403 for a caller who is not an admin.
     """
+    require_admin(request)
     _modifiable_tag(tag_id, "deleted")
     if not dal.delete_tag(tag_id):
         raise HTTPException(status_code=404, detail=f"Tag {tag_id!r} not found")

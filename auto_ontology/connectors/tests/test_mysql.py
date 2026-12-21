@@ -7,6 +7,7 @@ from typing import Any
 
 import pandas as pd
 import pytest
+from mysql.connector import FieldType
 from pytest import MonkeyPatch
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
@@ -94,6 +95,85 @@ def test_execute_returns_dataframe_and_closes_connection(
     assert connections[1].closed
 
 
+def test_execute_preserves_duplicate_column_values(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def connect(**kwargs: Any) -> "Connection":
+        connection = Connection(connect_kwargs=kwargs)
+        connection.cursor_instance.description = [
+            _column("id", FieldType.LONG),
+            _column("id", FieldType.LONG),
+            _column("name", FieldType.VAR_STRING),
+            _column("name", FieldType.VAR_STRING),
+        ]
+        connection.cursor_instance.rows = [(1, 100, "Ada", "first order")]
+        return connection
+
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mysql.mysql.connector.connect", connect
+    )
+    database = MySQLDatabase(_connection_string())
+
+    result = database.execute(
+        "SELECT c.id, o.id, c.name, o.name "
+        "FROM customers c JOIN orders o ON o.customer_id = c.id"
+    )
+
+    assert list(result.columns) == ["id", "id", "name", "name"]
+    assert result.values.tolist() == [[1, 100, "Ada", "first order"]]
+
+
+def _execute_rows(
+    monkeypatch: MonkeyPatch,
+    description: list[tuple[Any, ...]],
+    rows: list[tuple[Any, ...]],
+) -> pd.DataFrame:
+    def connect(**kwargs: Any) -> "Connection":
+        connection = Connection(connect_kwargs=kwargs)
+        connection.cursor_instance.description = description
+        connection.cursor_instance.rows = rows
+        return connection
+
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mysql.mysql.connector.connect", connect
+    )
+    return MySQLDatabase(_connection_string()).execute("SELECT id FROM t")
+
+
+@pytest.mark.parametrize("type_code", [FieldType.LONGLONG, FieldType.BIT])
+def test_integer_column_with_a_null_keeps_exact_values(
+    monkeypatch: MonkeyPatch, type_code: int
+) -> None:
+    """pandas would read the column as float64, rounding ids above 2**53."""
+    big = 2**53 + 1
+
+    result = _execute_rows(monkeypatch, [_column("id", type_code)], [(big,), (None,)])
+
+    assert result["id"].tolist() == [big, None]
+
+
+def test_duplicate_integer_columns_with_nulls_are_each_kept_exact(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    big = 2**53 + 1
+
+    result = _execute_rows(
+        monkeypatch,
+        [_column("id", FieldType.LONGLONG), _column("id", FieldType.LONGLONG)],
+        [(big, None), (None, big)],
+    )
+
+    assert result.values.tolist() == [[big, None], [None, big]]
+
+
+def test_float_column_with_a_null_stays_float(monkeypatch: MonkeyPatch) -> None:
+    result = _execute_rows(
+        monkeypatch, [_column("ratio", FieldType.DOUBLE)], [(0.5,), (None,)]
+    )
+
+    assert result["ratio"].dtype == "float64"
+
+
 def _live_connection() -> dict[str, Any]:
     # Opt in explicitly so pytest never dials a real server just because MYSQL_*
     # happens to be exported in the shell.
@@ -174,16 +254,22 @@ def test_live_mysql_connector_end_to_end() -> None:
         database.close()
 
 
+def _column(name: str, type_code: int) -> tuple[Any, ...]:
+    """A ``cursor.description`` entry as mysql-connector reports it."""
+    return (name, type_code, None, None, None, None, True, 0, 63)
+
+
 class Cursor:
-    description = [("value",)]
+    description = [_column("value", FieldType.LONGLONG)]
+    rows: list[tuple[Any, ...]] = [(1,)]
     executed: tuple[str, list[int] | None] | None = None
     closed = False
 
     def execute(self, statement: str, parameters: list[int] | None = None) -> None:
         self.executed = (statement, parameters)
 
-    def fetchall(self) -> list[dict[str, int]]:
-        return [{"value": 1}]
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return self.rows
 
     def close(self) -> None:
         self.closed = True
@@ -197,7 +283,7 @@ class Connection:
         self.closed = False
 
     def cursor(self, *, dictionary: bool = False) -> Cursor:
-        assert dictionary
+        assert not dictionary
         return self.cursor_instance
 
     def ping(self, *, reconnect: bool = False) -> None:
@@ -206,3 +292,29 @@ class Connection:
 
     def close(self) -> None:
         self.closed = True
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_read_only_sets_the_session_before_the_statement(
+    monkeypatch: MonkeyPatch, read_only: bool
+) -> None:
+    from unittest.mock import MagicMock
+
+    cursor = MagicMock()
+    cursor.description = None
+    connection = MagicMock()
+    connection.cursor.return_value = cursor
+    monkeypatch.setattr(
+        "auto_ontology.connectors.mysql.mysql.connector.connect",
+        lambda **_kwargs: connection,
+    )
+    database = MySQLDatabase(_connection_string())
+    cursor.reset_mock()
+
+    database.execute("SELECT 1", read_only=read_only)
+
+    statements = [call.args[0] for call in cursor.execute.call_args_list]
+    if read_only:
+        assert statements == ["SET SESSION TRANSACTION READ ONLY", "SELECT 1"]
+    else:
+        assert statements == ["SELECT 1"]

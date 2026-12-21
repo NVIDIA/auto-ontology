@@ -168,7 +168,7 @@ def _refresh_semantic_column_attribute_embeddings(column_id: str) -> None:
     for term, attrs in contexts:
         if not attrs:
             continue
-        embedder = build_semantic_embedder(term.get("database_name") or "", reset=False)
+        embedder = build_semantic_embedder(term.get("database_name") or "")
         if embedder is None:
             return
         for attr in attrs:

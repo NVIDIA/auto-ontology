@@ -17,6 +17,8 @@ from auto_ontology.infra.feature_flags import DEFAULT_SQL_QUERY_TIMEOUT_SECONDS
 from auto_ontology.retrieval.text_to_sql import chat_sql
 from auto_ontology.retrieval.text_to_sql.chat_sql import (
     _MAX_LOGGED_SQL_CHARS,
+    ReadOnlyViolation,
+    assert_read_only_sql,
     execute_chat_sql,
     log_chat_sql,
     truncate_sql,
@@ -123,7 +125,7 @@ def test_chat_sql_is_capped_at_30_seconds(configured_timeout: list[int]) -> None
 
 
 def test_chat_sql_uses_the_configured_timeout(configured_timeout: list[int]) -> None:
-    """Read per statement, so a change in Agent Settings applies to the next one."""
+    """Read per statement, so a change in Settings > Management applies to the next one."""
     connector = _Recorder(supports_timeout=True)
 
     configured_timeout.append(90)
@@ -198,3 +200,147 @@ def test_read_only_does_not_depend_on_timeout_support() -> None:
     execute_chat_sql(connector, "SELECT 1")
 
     assert connector.calls == [("SELECT 1", {"read_only": True})]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE FROM orders WHERE id = 1",
+        "UPDATE orders SET amount = 0",
+        "INSERT INTO orders SELECT * FROM orders",
+        "SELECT 1; DROP TABLE orders",
+        "SELECT * INTO backup FROM orders",
+        "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d",
+        "CREATE TABLE x AS SELECT 1",
+        "TRUNCATE TABLE orders",
+        "",
+    ],
+)
+def test_write_statements_are_refused_before_execution(sql: str) -> None:
+    connector = _Recorder(supports_timeout=False)
+
+    with pytest.raises(ReadOnlyViolation):
+        execute_chat_sql(connector, sql)
+
+    assert connector.calls == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1",
+        "select update_count, into_flag FROM t",
+        "WITH a AS (SELECT 1 AS x) SELECT * FROM a;",
+        "SELECT 1 UNION ALL SELECT 2",
+        "(SELECT 1)",
+    ],
+)
+def test_read_only_queries_pass_the_gate(sql: str) -> None:
+    assert_read_only_sql(sql, "postgres")
+
+
+def test_unparseable_sql_falls_back_to_a_conservative_check() -> None:
+    assert_read_only_sql("SELECT ((( FROM", "postgres")
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql("DELETE FROM ((( x", "postgres")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH c AS (SELECT ((( FROM x) DELETE FROM orders",
+        "SELECT ((( FROM x; DROP TABLE y",
+        "/* hi */ UPDATE orders SET a = 1 -- SELECT",
+    ],
+)
+def test_fallback_refuses_writes_that_sqlglot_cannot_parse(sql: str) -> None:
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql(sql, "postgres")
+
+
+def test_fallback_ignores_comments_and_literals() -> None:
+    assert_read_only_sql("/* hint */ SELECT ((( FROM x WHERE n = 'a;delete'", "oracle")
+
+
+def test_select_for_update_is_refused() -> None:
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql("SELECT * FROM orders FOR UPDATE", "oracle")
+
+
+def test_a_refused_write_is_logged_as_a_warning(caplog: LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO), pytest.raises(ReadOnlyViolation):
+        execute_chat_sql(_Recorder(supports_timeout=False), "DELETE FROM orders")
+
+    assert "Refused" in caplog.text
+    assert "Executing" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("sql", "dialect"),
+    [
+        ("SELECT 1\nDELETE FROM orders", "tsql"),
+        ("SELECT 1 DROP TABLE orders", "tsql"),
+        ("SELECT 1 /*!50000 INTO OUTFILE '/tmp/x' */", "mysql"),
+    ],
+)
+def test_batches_sqlglot_merges_and_executable_comments_are_refused(
+    sql: str, dialect: str
+) -> None:
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql(sql, dialect)
+
+
+def test_write_keywords_used_as_functions_or_names_pass() -> None:
+    assert_read_only_sql(
+        "SELECT insert('a', 1, 1, 'b'), replace(x, 'a', 'b') FROM t", "mysql"
+    )
+    assert_read_only_sql('SELECT update_count, "delete" FROM t', "postgres")
+
+
+def test_aliases_and_quoted_markers_are_not_mistaken_for_writes() -> None:
+    assert_read_only_sql("SELECT 1 AS update", "postgres")
+    assert_read_only_sql("SELECT t.delete FROM t", "postgres")
+    assert_read_only_sql("SELECT '/*!' AS marker", "postgres")
+
+
+def test_a_quote_in_an_ordinary_comment_cannot_hide_an_executable_comment() -> None:
+    sql = "SELECT 1 /* ' */ /*!50000 INTO OUTFILE '/tmp/x' */"
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql(sql, "mysql")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT copy FROM dbo.t",
+        "SELECT a FROM t UNION SELECT a FROM u OPTION (MERGE UNION)",
+        "SELECT a FROM t JOIN u ON t.a = u.a OPTION (MERGE JOIN)",
+    ],
+)
+def test_copy_columns_and_merge_hints_pass(sql: str) -> None:
+    assert_read_only_sql(sql, "tsql")
+
+
+def test_dashes_without_a_space_cannot_hide_an_executable_comment() -> None:
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql("SELECT 1--1 /*!50000 INTO OUTFILE '/tmp/x' */", "mysql")
+
+
+def test_executable_comments_are_only_a_concern_on_mysql_family_servers() -> None:
+    assert_read_only_sql("SELECT '/*!' AS marker", "postgres")
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql("SELECT '/*!' AS marker", None)
+
+
+def test_command_named_columns_pass() -> None:
+    assert_read_only_sql("SELECT vacuum FROM dbo.t", "tsql")
+
+
+def test_mariadb_executable_comments_are_refused() -> None:
+    with pytest.raises(ReadOnlyViolation):
+        assert_read_only_sql("SELECT 1 /*M! INTO OUTFILE '/tmp/x' */", "mysql")
+
+
+def test_replace_named_columns_and_tables_pass() -> None:
+    assert_read_only_sql("SELECT replace FROM t", "postgres")
+    assert_read_only_sql("SELECT a FROM replace", "postgres")

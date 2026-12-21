@@ -14,6 +14,7 @@ give. Same searches, same database scope, a different rendering.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from auto_ontology.catalog.constants import Labels
@@ -22,6 +23,7 @@ from auto_ontology.dal.datasources import (
     fetch_databases,
     fetch_schema_ids_for_database,
     fetch_schemas_for_database,
+    fetch_tables_and_columns_by_node_ids,
     fetch_tables_by_ids,
     fetch_tables_for_schema,
 )
@@ -31,9 +33,9 @@ from auto_ontology.dal.terms import (
     fetch_column_attributes_by_term_id,
     fetch_term_table_pairs,
 )
-from auto_ontology.retrieval.text_to_sql.react import config
+from auto_ontology.retrieval.text_to_sql.react import config, jsonb_render
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
-from auto_ontology.retrieval.text_to_sql.react.retrieve import (
+from auto_ontology.retrieval.text_to_sql.react.catalog import (
     _definition_block,
     _meaning_hits,
     _merge_hits,
@@ -43,9 +45,11 @@ from auto_ontology.retrieval.text_to_sql.react.retrieve import (
 )
 from auto_ontology.semantic.constants import LABEL_COLUMN_ATTRIBUTE, LABEL_TERM
 
-PURPOSES = ("sql", "information")
+logger = logging.getLogger(__name__)
 
-_DESCRIPTION_CHARS = 200
+#: Sample values are a hint, not a text to read whole, so they keep this clip
+#: whatever ``config.max_information_description_chars`` is set to.
+_VALUES_CHARS = 200
 _SQL_CHARS = 600
 #: Terms shown with their attributes and definitions; the rest get one line.
 _FULL_TERMS = 2
@@ -56,6 +60,50 @@ def _clip(text: Any, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _describe(text: Any) -> str:
+    """*text* clipped to the information view's description limit."""
+    return _clip(text, config.max_information_description_chars())
+
+
+def _json_columns(column_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """The JSON columns among *column_ids* whose descriptions document keys.
+
+    ``{}`` when the read fails: the keys decorate a result, and losing them
+    beats losing the result.
+    """
+    if not column_ids:
+        return {}
+    try:
+        _, columns, _ = fetch_tables_and_columns_by_node_ids(
+            list(dict.fromkeys(column_ids))
+        )
+    except Exception:
+        logger.warning("Reading JSON column keys failed", exc_info=True)
+        return {}
+    found = {}
+    for row in columns.to_dict("records") if not columns.empty else []:
+        if jsonb_render.parse(row.get("description"), row.get("data_type")):
+            found[str(row["id"])] = row
+    return found
+
+
+def _json_key_lines(column: dict[str, Any] | None, indent: str) -> list[str]:
+    """*column*'s key lines, or none when it is not a JSON column with keys."""
+    if not column:
+        return []
+    name = str(column.get("column_name") or column.get("name") or "")
+    parsed = jsonb_render.parse(column.get("description"), column.get("data_type"))
+    if parsed is None:
+        return []
+    return jsonb_render.key_lines(
+        name,
+        column.get("data_type"),
+        parsed,
+        _describe,
+        indent=indent,
+    )
+
+
 def _cut(block: str, budget: int) -> str:
     """*block* shortened to *budget* characters, at a line end when it can be."""
     kept = block[: max(budget - 1, 0)]
@@ -64,14 +112,20 @@ def _cut(block: str, budget: int) -> str:
     return kept.rstrip() + "…"
 
 
-def _fit(blocks: list[str], noun: str, hint: str, sep: str) -> str:
+def _fit(
+    blocks: list[str], noun: str, hint: str, sep: str, limit: int | None = None
+) -> str:
     """*blocks* up to the observation limit, with a count of the rest.
 
     The first block is always shown, cut to the room there is when it alone is
     too long. Narrowing the query cannot shrink a block that matches again, so
     dropping it would leave the model with nothing it could act on.
+
+    *limit* overrides the general ceiling, for a caller whose blocks are not
+    catalog entries -- a conversation turn runs an order of magnitude longer
+    than a table, and has its own.
     """
-    limit = config.max_observation_chars()
+    limit = config.max_observation_chars() if limit is None else limit
     budget = max(limit - 120, 1)
     shown: list[str] = []
     used = 0
@@ -114,7 +168,7 @@ def _database_terms(ctx: ToolContext) -> dict[str, dict[str, Any]]:
 def _term_line(term: dict[str, Any]) -> str:
     line = f"TERM {term.get('name') or ''}"
     if term.get("description"):
-        line += f" — {_clip(term['description'], _DESCRIPTION_CHARS)}"
+        line += f" — {_describe(term['description'])}"
     if synonyms := [s for s in term.get("synonyms") or [] if s]:
         line += f" (also: {', '.join(synonyms)})"
     return line
@@ -143,27 +197,38 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
     ]
     if attributes:
         lines.append("  Attributes:")
+    json_columns = _json_columns(
+        [
+            str((a.get("primary_column") or {}).get("id"))
+            for a in attributes
+            if jsonb_render.is_json_type(a.get("datatype"))
+            and (a.get("primary_column") or {}).get("id")
+        ]
+    )
     for a in attributes:
         column = a.get("primary_column") or {}
         where = tables.get(str(a.get("table_id")), column.get("table_name") or "")
         text = f"    {a.get('name')} ({where}.{column.get('column_name') or a.get('source_column')})"
         if a.get("description"):
-            text += f" — {_clip(a['description'], _DESCRIPTION_CHARS)}"
+            text += f" — {_describe(a['description'])}"
         lines.append(text)
+        lines.extend(_json_key_lines(json_columns.get(str(column.get("id"))), "      "))
     definitions = fetch_sql_attributes_by_term_id(term_id)
     if definitions:
         lines.append("  Definitions:")
     for d in definitions:
         text = f"    {d.get('name')}"
         if d.get("description"):
-            text += f" — {_clip(d['description'], _DESCRIPTION_CHARS)}"
+            text += f" — {_describe(d['description'])}"
         lines.append(text)
         if d.get("sql"):
             lines.append(f"      SQL: {_clip(d['sql'], _SQL_CHARS)}")
     return "\n".join(lines)
 
 
-def _attribute_line(context: dict[str, Any]) -> str:
+def _attribute_line(
+    context: dict[str, Any], column: dict[str, Any] | None = None
+) -> str:
     where = ".".join(
         p
         for p in (
@@ -178,8 +243,8 @@ def _attribute_line(context: dict[str, Any]) -> str:
         line += f" (of {context['term_name']})"
     line += f" — column {where}"
     if context.get("attr_description"):
-        line += f": {_clip(context['attr_description'], _DESCRIPTION_CHARS)}"
-    return line
+        line += f": {_describe(context['attr_description'])}"
+    return "\n".join([line, *_json_key_lines(column, "  ")])
 
 
 def _column_line(ctx: ToolContext, hit: dict[str, Any]) -> str | None:
@@ -199,18 +264,22 @@ def _column_line(ctx: ToolContext, hit: dict[str, Any]) -> str | None:
     line = f"COLUMN {where}"
     if column.get("data_type"):
         line += f" ({column['data_type']})"
+    json_keys = jsonb_render.parse(column.get("description"), column.get("data_type"))
     details = []
-    if column.get("description"):
-        details.append(_clip(column["description"], _DESCRIPTION_CHARS))
-    if column.get("sample_values"):
-        details.append(f"values: {_clip(column['sample_values'], _DESCRIPTION_CHARS)}")
-    return line + (f" — {'; '.join(details)}" if details else "")
+    if json_keys is not None:
+        details.append(_describe(json_keys.summary))
+    elif column.get("description"):
+        details.append(_describe(column["description"]))
+    if column.get("sample_values") and not ctx.value_anchors_shown:
+        details.append(f"values: {_clip(column['sample_values'], _VALUES_CHARS)}")
+    line += f" — {'; '.join(details)}" if details else ""
+    return "\n".join([line, *_json_key_lines({**column, "name": name}, "  ")])
 
 
 def _table_line(table: dict[str, Any]) -> str:
     line = f"TABLE {table.get('schema_name')}.{table.get('name')}"
     if table.get("description"):
-        line += f" — {_clip(table['description'], _DESCRIPTION_CHARS)}"
+        line += f" — {_describe(table['description'])}"
     return line
 
 
@@ -240,12 +309,23 @@ def information(ctx: ToolContext, query: str, kinds: list[str] | None = None) ->
     query = (query or "").strip()
     if not query:
         return _list_all(ctx, kinds)
+    return render_hits(ctx, query, search_hits(ctx, query, kinds))
+
+
+def search_hits(
+    ctx: ToolContext, query: str, kinds: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """The catalog and semantic hits :func:`information` shows for *query*."""
     labels = resolve_kinds(kinds)
-    hits = _merge_hits(
+    return _merge_hits(
         _meaning_hits(ctx, query, labels),
         _uncovered_physical_hits(ctx, query, labels),
         _name_hits(ctx, query, labels),
     )
+
+
+def render_hits(ctx: ToolContext, query: str, hits: list[dict[str, Any]]) -> str:
+    """*hits* of *query* as :func:`information` shows them."""
     terms = (
         _database_terms(ctx) if any(h.get("label") == LABEL_TERM for h in hits) else {}
     )
@@ -261,6 +341,13 @@ def information(ctx: ToolContext, query: str, kinds: list[str] | None = None) ->
         ).items()
         if not ctx.database_name or context.get("database_name") == ctx.database_name
     }
+    json_columns = _json_columns(
+        [
+            str(c["col_id"])
+            for c in attributes.values()
+            if c.get("col_id") and jsonb_render.is_json_type(c.get("datatype"))
+        ]
+    )
     table_ids = [str(h["id"]) for h in hits if h.get("label") == Labels.TABLE]
     tables = {
         str(t["id"]): t
@@ -281,7 +368,12 @@ def information(ctx: ToolContext, query: str, kinds: list[str] | None = None) ->
                 blocks.append(_term_line(terms[hit_id]))
         elif label == LABEL_COLUMN_ATTRIBUTE and hit_id in attributes:
             if attributes[hit_id].get("term_name") not in full_terms:
-                blocks.append(_attribute_line(attributes[hit_id]))
+                context = attributes[hit_id]
+                blocks.append(
+                    _attribute_line(
+                        context, json_columns.get(str(context.get("col_id")))
+                    )
+                )
         elif label == Labels.TABLE and hit_id in tables:
             blocks.append(_table_line(tables[hit_id]))
         elif label == Labels.COLUMN:

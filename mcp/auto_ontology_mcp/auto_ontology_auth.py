@@ -77,6 +77,11 @@ class AutoOntologyTokenVerifier(TokenVerifier):
         # tests.
         self._transport = transport
 
+    @property
+    def api_url(self) -> str:
+        """Where tokens are checked."""
+        return self._api_url
+
     async def verify_token(self, token: str) -> AccessToken | None:
         async with httpx.AsyncClient(
             base_url=self._api_url,
@@ -130,11 +135,12 @@ def build_auto_ontology_auth(settings: Settings) -> RemoteAuthProvider:
     """
     return RemoteAuthProvider(
         token_verifier=AutoOntologyTokenVerifier(
-            settings.api_url, timeout_s=settings.timeout_s
+            settings.upstream_url, timeout_s=settings.timeout_s
         ),
         # The issuer, not the app's origin: a client compares this value to the
         # `issuer` in the metadata it then discovers, and Codex refuses to log in
-        # when they differ (#560). api_url stays the base for business API calls.
+        # when they differ (#560). It is built from the public api_url, never the
+        # internal one, since callers sign in at the public address.
         authorization_servers=[AnyHttpUrl(authorization_server_url(settings))],
         base_url=settings.public_url,
         resource_name="Auto Ontology",

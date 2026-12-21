@@ -5,6 +5,8 @@
 import json
 from unittest.mock import patch
 
+import pytest
+
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
 
@@ -18,6 +20,17 @@ def _snowflake_connection() -> dict[str, object]:
         "password": "secret",
         "database": "database",
         "schemas": ["GPU_FLEET"],
+    }
+
+
+def _fabric_connection() -> dict[str, object]:
+    return {
+        "type": "fabric",
+        "host": "abc.datawarehouse.fabric.microsoft.com",
+        "tenant_id": "tenant-id",
+        "user": "client-id",
+        "password": "secret",
+        "database": "database",
     }
 
 
@@ -86,6 +99,21 @@ def test_public_connection_payload_redacts_the_truststore_password() -> None:
 
     assert "truststore_password" not in serialized["connection"]
     assert serialized["connection"]["truststore"] == "/etc/ssl/ca.jks"
+
+
+def test_public_connection_payload_redacts_the_bigquery_key() -> None:
+    serialized = _serialize_connection(
+        {
+            "type": "bigquery",
+            "database": "my-project",
+            "credentials_json": '{"type": "service_account", "private_key": "x"}',
+            "location": "US",
+        }
+    )
+
+    assert "credentials_json" not in serialized["connection"]
+    assert "service_account" not in json.dumps(serialized)
+    assert serialized["connection"]["location"] == "US"
 
 
 class _StubConnector:
@@ -265,6 +293,77 @@ def test_update_connection_reingests_when_the_schema_allowlist_changes() -> None
     trigger_ingest.assert_called_once()
 
 
+def _oracle_connection(**overrides: object) -> dict[str, object]:
+    return {
+        "type": "oracle",
+        "host": "db.example.com",
+        "port": "1521",
+        "user": "HR",
+        "password": "secret",
+        "database": "database",
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize(
+    ("stored", "edit", "reingests"),
+    [
+        # No allowlist: Oracle ingests the connecting user's schema.
+        ({}, {"user": "SALES"}, True),
+        # Oracle reads an unquoted user name as upper case.
+        ({}, {"user": "hr"}, False),
+        ({}, {"user": '"hr"'}, True),
+        ({}, {"password": "rotated"}, False),
+        # The create path stores the type as sent; the factory reads it
+        # case-insensitively, so this is still an Oracle connection.
+        ({"type": "Oracle"}, {"user": "SALES"}, True),
+        # With an allowlist the user no longer decides what is ingested.
+        ({"schemas": ["HR"]}, {"user": "SALES"}, False),
+        # The connector drops blank names, so a blank-only list is no
+        # allowlist and the user's schema is what gets ingested.
+        ({"schemas": [" "]}, {"user": "SALES"}, True),
+        ({"schemas": ["HR", " "]}, {"user": "SALES"}, False),
+        # A quoted schema can be named like Oracle's own scope term. Choosing
+        # it is still a new allowlist, not the user's schema by another name.
+        ({}, {"schemas": ["user=HR"]}, True),
+    ],
+)
+def test_update_connection_reingests_when_the_oracle_default_schema_changes(
+    stored: dict[str, object], edit: dict[str, object], reingests: bool
+) -> None:
+    with (
+        patch.object(
+            service, "_stored_connection", return_value=_oracle_connection(**stored)
+        ),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection"),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        service.update_connection(
+            database_name="database",
+            connection=_oracle_connection(**stored, **edit),
+        )
+
+    assert trigger_ingest.called is reingests
+
+
+def test_update_connection_ignores_the_user_for_other_connectors() -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_kyuubi_connection()),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection"),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        service.update_connection(
+            database_name="database",
+            connection={**_kyuubi_connection(), "user": "someone-else"},
+        )
+
+    trigger_ingest.assert_not_called()
+
+
 def test_update_connection_rejects_changing_the_connector_type() -> None:
     """The ingested graph was built by the stored connector, so pointing the same
     catalog row at a different driver is a new connection, not an edit."""
@@ -368,3 +467,348 @@ def test_create_connection_drops_the_schema_shorthand() -> None:
     stored = json.loads(insert_connection.call_args.kwargs["connection"])
     assert "schema" not in stored
     assert stored["schemas"] == ["sales"]
+
+
+def test_create_connection_refuses_a_fabric_record_missing_a_required_field() -> None:
+    """A record the factory rejects would fail the load of every saved
+    connection, so it is refused at save time instead."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "trigger_ingest"),
+    ):
+        try:
+            service.create_connection(connection={**_fabric_connection(), "host": ""})
+        except ValueError as exc:
+            assert "'host'" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the missing host")
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_update_connection_refuses_a_fabric_record_missing_a_required_field() -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+    ):
+        try:
+            service.update_connection(
+                database_name="database",
+                connection={**_fabric_connection(), "tenant_id": ""},
+            )
+        except ValueError as exc:
+            assert "'tenant_id'" in str(exc)
+        else:
+            raise AssertionError("expected a ValueError for the missing tenant_id")
+
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+
+
+def test_update_connection_accepts_a_fabric_record_with_its_stored_secret() -> None:
+    """A blank secret means "unchanged", so the stored one satisfies the check."""
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="database",
+            connection={**_fabric_connection(), "password": ""},
+        )
+
+    updated = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert updated["password"] == "secret"
+
+
+def test_update_fabric_query_history_does_not_trigger_ingestion() -> None:
+    for previous, enabled, expected_calls in [
+        (None, True, 0),
+        (True, False, 0),
+        (None, False, 0),
+        (True, "true", 0),
+    ]:
+        with (
+            patch.object(
+                service,
+                "_stored_connection",
+                return_value={
+                    **_fabric_connection(),
+                    "include_query_history": previous,
+                },
+            ),
+            patch.object(service, "is_vault_configured", return_value=False),
+            patch.object(service, "insert_connection") as insert_connection,
+            patch.object(service, "_refresh_connection_caches"),
+            patch.object(service, "trigger_ingest") as trigger_ingest,
+        ):
+            service.update_connection(
+                database_name="database",
+                connection={
+                    **_fabric_connection(),
+                    "include_query_history": enabled,
+                },
+            )
+        saved = json.loads(insert_connection.call_args.kwargs["connection"])
+        assert saved["include_query_history"] == enabled
+        assert trigger_ingest.call_count == expected_calls
+
+
+@pytest.mark.parametrize("editing", [False, True])
+@pytest.mark.parametrize("vault", [False, True])
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        {"port": "1433/db?include_query_history=true&tenant_id=t#"},
+        {"host": "abc.example?include_query_history=true"},
+    ],
+)
+def test_fabric_endpoint_injection_is_rejected_before_any_write(
+    editing: bool,
+    vault: bool,
+    endpoint: dict[str, str],
+) -> None:
+    connection = {**_fabric_connection(), "include_query_history": False, **endpoint}
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=vault),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "_refresh_connection_caches") as refresh,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        with pytest.raises(ValueError, match="Fabric (host|port)"):
+            if editing:
+                service.update_connection(
+                    database_name="database", connection=connection
+                )
+            else:
+                service.create_connection(connection=connection)
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+    refresh.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("incoming_type", ["postgres", "snowflake"])
+def test_replacement_test_rejects_type_change_before_reusing_secrets(
+    incoming_type: str,
+) -> None:
+    with (
+        patch.object(service, "_stored_connection", return_value=_fabric_connection()),
+        patch.object(service, "_with_stored_secrets") as merge_secrets,
+        patch.object(service, "create_connector") as create_connector,
+    ):
+        with pytest.raises(ValueError, match="type cannot be changed"):
+            service.test_connection(
+                {**_fabric_connection(), "type": incoming_type, "password": ""},
+                replacing="database",
+            )
+    merge_secrets.assert_not_called()
+    create_connector.assert_not_called()
+
+
+def test_replacement_test_inherits_type_and_accepts_a_new_host() -> None:
+    stored = _databricks_connection()
+    incoming = {**stored, "host": "other.databricks.com", "password": ""}
+    incoming.pop("type")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "build_connection_string", return_value="unused"
+        ) as build,
+        patch.object(
+            service, "create_connector", return_value=_StubConnector(["sales"])
+        ),
+    ):
+        assert service.test_connection(incoming, replacing="main") == ["sales"]
+    tested = build.call_args.args[0]
+    assert tested["type"] == "databricks"
+    assert tested["host"] == "other.databricks.com"
+    assert tested["password"] == stored["password"]
+
+
+@pytest.mark.parametrize("editing", [False, True])
+@pytest.mark.parametrize("schemas", [["HR", "hr"], ["HR", '"hr"']])
+def test_oracle_case_colliding_schemas_are_rejected_before_saving(
+    editing: bool,
+    schemas: list[str],
+) -> None:
+    connection = _oracle_connection(schemas=schemas)
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "_refresh_connection_caches") as refresh,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        with pytest.raises(ValueError, match="differ only in case"):
+            if editing:
+                service.update_connection(
+                    database_name="database", connection=connection
+                )
+            else:
+                service.create_connection(connection=connection)
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+    refresh.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("editing", [False, True])
+@pytest.mark.parametrize("schemas", [["HR"], ["hr"], ['"hr"'], ["HR", '"hr "']])
+def test_oracle_individual_schema_selection_is_allowed(
+    editing: bool,
+    schemas: list[str],
+) -> None:
+    connection = _oracle_connection(schemas=schemas)
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        if editing:
+            service.update_connection(database_name="database", connection=connection)
+        else:
+            service.create_connection(connection=connection)
+
+    stored = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert stored["schemas"] == schemas
+    trigger_ingest.assert_called_once()
+
+
+@pytest.mark.parametrize("replacing", [None, "database"])
+@pytest.mark.parametrize("schemas", [["HR", "hr"], ["HR", '"hr"'], ["ß", "SS"]])
+def test_test_connection_rejects_oracle_case_colliding_schemas(
+    replacing: str | None,
+    schemas: list[str],
+) -> None:
+    connection = _oracle_connection(schemas=schemas)
+    if replacing is not None:
+        connection["password"] = ""
+        connection.pop("type")
+
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "create_connector") as create_connector,
+    ):
+        with pytest.raises(ValueError, match="differ only in case"):
+            service.test_connection(connection, replacing=replacing)
+
+    create_connector.assert_not_called()
+
+
+@pytest.mark.parametrize("replacing", [None, "database"])
+@pytest.mark.parametrize(
+    "schemas", [["HR"], ["hr"], ['"hr"'], ["HR", '"hr "'], ["I", "ı"]]
+)
+def test_test_connection_accepts_non_colliding_oracle_schemas(
+    replacing: str | None,
+    schemas: list[str],
+) -> None:
+    connector = _StubConnector(["HR", "hr", "SALES"])
+    connection = _oracle_connection(schemas=schemas)
+    if replacing is not None:
+        connection["password"] = ""
+
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "create_connector", return_value=connector),
+    ):
+        assert service.test_connection(connection, replacing=replacing) == [
+            "HR",
+            "hr",
+            "SALES",
+        ]
+
+    assert connector.closed
+
+
+@pytest.mark.parametrize("operation", ["test", "test_replacing", "create", "update"])
+@pytest.mark.parametrize("schemas", [["HR", "hr"], ["HR", '"hr"']])
+def test_oracle_explicit_schema_with_colliding_schemas_is_rejected(
+    operation: str,
+    schemas: list[str],
+) -> None:
+    """Explicit ``schema`` does not bypass validating ``schemas`` on any path."""
+    connection = _oracle_connection(schema="HR", schemas=schemas)
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "create_connector") as create_connector,
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "_refresh_connection_caches") as refresh,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        with pytest.raises(ValueError, match="differ only in case"):
+            if operation == "test":
+                service.test_connection(connection)
+            elif operation == "test_replacing":
+                service.test_connection(connection, replacing="database")
+            elif operation == "create":
+                service.create_connection(connection=connection)
+            else:
+                service.update_connection(
+                    database_name="database", connection=connection
+                )
+
+    create_connector.assert_not_called()
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+    refresh.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["test", "test_replacing", "create", "update"])
+def test_oracle_explicit_schema_with_single_schema_is_accepted(
+    operation: str,
+) -> None:
+    """Explicit ``schema`` paired with its single-element ``schemas`` succeeds everywhere."""
+    connector = _StubConnector(["HR", "SALES"])
+    connection = _oracle_connection(schema="HR", schemas=["HR"])
+    with (
+        patch.object(service, "_stored_connection", return_value=_oracle_connection()),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "create_connector", return_value=connector),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        if operation == "test":
+            assert service.test_connection(connection) == ["HR", "SALES"]
+            assert connector.closed
+        elif operation == "test_replacing":
+            assert service.test_connection(connection, replacing="database") == [
+                "HR",
+                "SALES",
+            ]
+            assert connector.closed
+        elif operation == "create":
+            service.create_connection(connection=connection)
+            stored = json.loads(insert_connection.call_args.kwargs["connection"])
+            assert "schema" not in stored
+            assert stored["schemas"] == ["HR"]
+            trigger_ingest.assert_called_once()
+        else:
+            service.update_connection(database_name="database", connection=connection)
+            stored = json.loads(insert_connection.call_args.kwargs["connection"])
+            assert "schema" not in stored
+            assert stored["schemas"] == ["HR"]
+            trigger_ingest.assert_called_once()
