@@ -23,6 +23,7 @@ import { tagQueries } from '@/lib/queries/tags';
 import { PopoverAlign } from '@/enums/popover';
 import type { TermAttributeKind } from '@/types/exploration';
 
+import { NOTHING_SELECTED } from './termFilter';
 import { isTermAttributeKind } from './graph/attributeReveal';
 import type { NodeType } from './graph/nodeTypeColors';
 
@@ -191,7 +192,9 @@ const SettingField = ({
 
 /** Exploration holds "no filter" as an empty list, Discovery as null: this converts between the two. */
 const asDiscovery = (selected: string[]): string[] | null =>
-	selected.length === 0 ? null : selected;
+	selected.length === 0 ? null : selected.includes(NOTHING_SELECTED) ? [] : selected;
+const fromDiscovery = (next: string[] | null): string[] =>
+	next === null ? [] : next.length === 0 ? [NOTHING_SELECTED] : next;
 
 // Discovery's status menu, minus "Error": an exploration only has the three statuses an object can be certified with.
 const EXPLORATION_CERTIFICATION_OPTIONS = CERTIFICATION_OPTIONS.filter(
@@ -334,10 +337,11 @@ export const ExplorationSettings = ({
 						<>
 							<SettingField icon={IconName.Certification} label="Certification">
 								<MultiSelectFilter
-									canDeselectAll={false}
 									label="Certification"
 									selected={asDiscovery(selectedCertifications)}
-									onChange={(next) => onSelectedCertificationsChange(next ?? [])}
+									onChange={(next) =>
+										onSelectedCertificationsChange(fromDiscovery(next))
+									}
 									options={EXPLORATION_CERTIFICATION_OPTIONS}
 									allLabel="All Status"
 									emptyText="No statuses"
@@ -385,10 +389,9 @@ export const ExplorationSettings = ({
 					)}
 					<SettingField icon={IconName.Tag} label="Tags">
 						<MultiSelectFilter
-							canDeselectAll={false}
 							label="Tags"
 							selected={asDiscovery(selectedTagIds)}
-							onChange={(next) => onSelectedTagIdsChange(next ?? [])}
+							onChange={(next) => onSelectedTagIdsChange(fromDiscovery(next))}
 							options={tagList.map((tag) => ({ value: tag.id, label: tag.name }))}
 							emptyText="No tags exist yet"
 							searchPlaceholder="Search tags…"
