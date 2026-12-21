@@ -169,6 +169,31 @@ def _refresh_connection_caches() -> None:
             logger.exception("Failed to refresh the %s cache", name)
 
 
+def _normalize_sso_federation(connection: dict[str, Any]) -> dict[str, Any]:
+    """Validate ``sso_federation`` on write and store it as a real bool.
+
+    The runtime parser rejects unrecognised values, so accepting one here
+    would acknowledge a write that then fails chat requests service-wide.
+    Normalising accepted spellings (``"on"``, ``1``) to a bool also keeps
+    Settings and older readers in agreement with the effective mode.
+    Per-user auth is Databricks-only, so an enabled flag on another type
+    is rejected rather than stored where it could be acted on.
+    """
+    if "sso_federation" not in connection:
+        return connection
+    # Local import, as in _refresh_connection_caches: databricks_oauth
+    # reaches back into the server package.
+    from auto_ontology.connectors.databricks_oauth import (
+        is_databricks_connection,
+        uses_sso_federation,
+    )
+
+    enabled = uses_sso_federation(connection)
+    if enabled and not is_databricks_connection(connection):
+        raise ValueError("sso_federation is only supported for Databricks connections")
+    return {**connection, "sso_federation": enabled}
+
+
 def test_connection(
     connection: dict[str, Any], *, replacing: str | None = None
 ) -> list[str]:
@@ -210,6 +235,8 @@ def test_connection(
         connection = _with_stored_secrets(
             {**connection, "type": stored_type or incoming_type}, stored
         )
+
+    connection = _normalize_sso_federation(connection)
 
     requested_schema = str(connection.get("schema") or "").strip()
 
@@ -261,6 +288,7 @@ def create_connection(
     # turns it into ``schemas``. Storing the raw field too would leave two sources of
     # truth for what gets ingested, so drop it.
     connection = {key: value for key, value in connection.items() if key != "schema"}
+    connection = _normalize_sso_federation(connection)
 
     database_name = str(connection.get("database"))
     if not database_name:
@@ -324,13 +352,15 @@ def update_connection(
     if incoming_type and stored_type and incoming_type != stored_type:
         raise ValueError("A connection's type cannot be changed")
 
-    updated = _with_stored_secrets(
-        {
-            **connection,
-            "type": stored_type or incoming_type,
-            "database": database_name,
-        },
-        stored,
+    updated = _normalize_sso_federation(
+        _with_stored_secrets(
+            {
+                **connection,
+                "type": stored_type or incoming_type,
+                "database": database_name,
+            },
+            stored,
+        )
     )
     _validate_required_fields(updated)
 
@@ -363,9 +393,9 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     """
     connection = _stored_connection(database_name)
     if connection is None:
-        raise ValueError(f"No connection found for database {database_name!r}")
+        raise LookupError(f"No connection found for database {database_name!r}")
 
-    updated = {**connection, "sso_federation": enabled}
+    updated = _normalize_sso_federation({**connection, "sso_federation": enabled})
 
     if is_vault_configured():
         write_secret(database_name, updated)

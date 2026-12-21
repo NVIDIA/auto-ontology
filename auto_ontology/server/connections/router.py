@@ -48,6 +48,23 @@ def _serialize_connection(connection: dict[str, Any]) -> PublicConnection:
         for key, value in connection.items()
         if key not in service.SECRET_FIELDS
     }
+    if "sso_federation" in public_connection:
+        # Report the effective mode, not the stored spelling: Settings
+        # compares against ``true``, so a stored "on" would otherwise show
+        # as switched off while chat requires per-user auth. An
+        # unrecognised value is left as stored so it stays visible for
+        # repair; chat already fails closed on it.
+        from auto_ontology.connectors.databricks_oauth import (
+            is_databricks_connection,
+            uses_sso_federation,
+        )
+
+        try:
+            public_connection["sso_federation"] = uses_sso_federation(
+                connection
+            ) and is_databricks_connection(connection)
+        except ValueError:
+            pass
     return {
         "database_name": str(connection.get("database") or ""),
         "connection": public_connection,
@@ -193,8 +210,10 @@ def set_sso_federation(
         row = service.set_sso_federation(
             database_name=database_name, enabled=body.enabled
         )
-    except ValueError as exc:
+    except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=422,

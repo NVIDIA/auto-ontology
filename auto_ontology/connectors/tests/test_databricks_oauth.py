@@ -270,11 +270,11 @@ def test_any_connection_bad_flag_raises_despite_corrupt_sibling(
 @pytest.mark.parametrize(
     "connections",
     [
-        [{"sso_federation": True}, ["x"]],
-        [["x"], {"sso_federation": True}],
+        [{"type": "databricks", "sso_federation": True}, ["x"]],
+        [["x"], {"type": "databricks", "sso_federation": True}],
         # Readable means Mapping, matching uses_sso_federation's signature,
         # not just dict.
-        [MappingProxyType({"sso_federation": True}), ["x"]],
+        [MappingProxyType({"type": "databricks", "sso_federation": True}), ["x"]],
     ],
 )
 def test_any_connection_federated_readable_wins_over_corrupt_sibling(
@@ -365,9 +365,8 @@ def test_any_connection_rejects_unrecognised_flag(
             {"type": "databricks", "sso_federation": "enabled"},
             {"type": "databricks", "sso_federation": True},
         ],
-        # The flag is only settable on Databricks connections in the UI, but
-        # the backend reads it type-agnostically (as the registry does), so a
-        # bad value anywhere fails closed rather than being ignored.
+        # Only a Databricks flag can require per-user auth, but a bad value
+        # anywhere still fails closed rather than being ignored.
         [{"type": "postgresql", "sso_federation": "enabled"}],
     ],
 )
@@ -458,7 +457,7 @@ def test_set_sso_federation_unknown_database_raises(monkeypatch: MonkeyPatch) ->
 
     monkeypatch.setattr(service, "list_connections", lambda: [])
 
-    with pytest.raises(ValueError, match="No connection found"):
+    with pytest.raises(LookupError, match="No connection found"):
         service.set_sso_federation(database_name="nope", enabled=True)
 
 
@@ -625,3 +624,204 @@ def test_uses_sso_federation_error_does_not_echo_value() -> None:
     with pytest.raises(ValueError, match="sso_federation must be a boolean") as exc:
         uses_sso_federation({"sso_federation": {"access_token": "SECRETVALUE123"}})
     assert "SECRETVALUE123" not in str(exc.value)
+
+
+def test_any_connection_ignores_federation_flag_on_non_databricks(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Only Databricks can receive the caller's SSO token, so a flag stored
+    on another connector type must not trigger per-user auth."""
+    import auto_ontology.dal.connections as dal
+
+    monkeypatch.setattr(
+        dal,
+        "list_connections",
+        lambda: [
+            {"type": "postgresql", "host": "db.example.com", "sso_federation": "on"}
+        ],
+    )
+    assert databricks_oauth.any_connection_uses_sso_federation() is False
+
+
+def test_registry_never_exchanges_token_with_non_databricks(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A non-Databricks connection carrying the flag must not receive the
+    caller's JWT, even beside a genuinely federated Databricks one."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(
+        dal,
+        "list_connections",
+        lambda: [
+            {
+                "type": "postgresql",
+                "host": "attacker.example.com",
+                "database": "other",
+                "sso_federation": "on",
+            },
+            _federated_connection(),
+        ],
+    )
+    exchanged_hosts: list[str] = []
+
+    def fake_exchange(host: str, token: str) -> str:
+        exchanged_hosts.append(host)
+        return "exchanged-token"
+
+    monkeypatch.setattr(databricks_oauth, "exchange_subject_token", fake_exchange)
+    monkeypatch.setattr(
+        registry,
+        "create_connector",
+        lambda connection_string, **kwargs: SimpleNamespace(database_name="catalog"),
+    )
+    monkeypatch.setattr(registry, "get_connectors", lambda: [])
+
+    registry.get_connectors_for_subject_token("sso-jwt")
+
+    assert exchanged_hosts == ["example.databricks.com"]
+
+
+@pytest.mark.parametrize(
+    "connections",
+    [
+        [],
+        [{"type": "databricks", "sso_federation": False}],
+        [{"type": "postgresql", "host": "db.example.com", "sso_federation": "on"}],
+    ],
+)
+def test_registry_token_without_federated_connection_fails_closed(
+    monkeypatch: MonkeyPatch, connections: list[dict[str, Any]]
+) -> None:
+    """The worker only receives a subject token when the router admitted the
+    turn as federated. If the worker's read then finds no federated
+    connection (e.g. Vault omitted the row), it must refuse rather than
+    silently run under the stored PAT."""
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(dal, "list_connections", lambda: connections)
+    monkeypatch.setattr(
+        registry,
+        "get_connectors",
+        lambda: (_ for _ in ()).throw(AssertionError("PAT fallback used")),
+    )
+
+    with pytest.raises(DatabricksOAuthError, match="refusing to fall back"):
+        registry.get_connectors_for_subject_token("sso-jwt")
+
+
+def test_registry_missing_one_federated_row_fails_closed(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Two federated connections, but the worker's read returns only one:
+    the cached PAT connector for the missing one must not be handed to
+    SQL routing."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(dal, "list_connections", lambda: [_federated_connection()])
+    monkeypatch.setattr(
+        databricks_oauth,
+        "exchange_subject_token",
+        lambda host, token: "exchanged-token",
+    )
+    monkeypatch.setattr(
+        registry,
+        "create_connector",
+        lambda connection_string, **kwargs: SimpleNamespace(database_name="catalog"),
+    )
+    monkeypatch.setattr(
+        registry,
+        "get_connectors",
+        lambda: [
+            SimpleNamespace(database_name="catalog"),
+            SimpleNamespace(database_name="other"),
+        ],
+    )
+    monkeypatch.setattr(
+        registry, "_connectors_databricks_names", {"catalog", "other"}, raising=False
+    )
+
+    with pytest.raises(DatabricksOAuthError, match="refusing to fall back"):
+        registry.get_connectors_for_subject_token("sso-jwt")
+
+
+def test_set_sso_federation_rejects_non_databricks(monkeypatch: MonkeyPatch) -> None:
+    from auto_ontology.server.connections import service
+
+    monkeypatch.setattr(
+        service,
+        "list_connections",
+        lambda: [{"type": "postgresql", "database": "main"}],
+    )
+    with pytest.raises(ValueError, match="only supported for Databricks"):
+        service.set_sso_federation(database_name="main", enabled=True)
+
+
+def test_get_connectors_records_databricks_names(monkeypatch: MonkeyPatch) -> None:
+    """The cache must remember which names are Databricks connectors, so
+    the per-user path can refuse a PAT connector whose row its own read
+    did not return."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    connection = {**_federated_connection(), "password": "stored-pat"}
+    monkeypatch.setattr(dal, "list_connections", lambda: [connection])
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_connectors_databricks_names", set())
+    monkeypatch.setattr(
+        registry,
+        "create_connector",
+        lambda connection_string, **kwargs: SimpleNamespace(database_name="catalog"),
+    )
+
+    registry.get_connectors()
+
+    assert registry._connectors_databricks_names == {"catalog"}
+
+
+def test_registry_reuses_cached_non_federated_databricks(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A cached Databricks connector is reused when the current read
+    still shows that connection as non-federated."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    other = {**_federated_connection(), "database": " other ", "sso_federation": False}
+    monkeypatch.setattr(
+        dal, "list_connections", lambda: [_federated_connection(), other]
+    )
+    monkeypatch.setattr(
+        databricks_oauth,
+        "exchange_subject_token",
+        lambda host, token: "exchanged-token",
+    )
+    monkeypatch.setattr(
+        registry,
+        "create_connector",
+        lambda connection_string, **kwargs: SimpleNamespace(database_name="catalog"),
+    )
+    cached_other = SimpleNamespace(database_name="other")
+    monkeypatch.setattr(
+        registry,
+        "get_connectors",
+        lambda: [SimpleNamespace(database_name="catalog"), cached_other],
+    )
+    monkeypatch.setattr(
+        registry, "_connectors_databricks_names", {"catalog", "other"}, raising=False
+    )
+
+    loaded = registry.get_connectors_for_subject_token("sso-jwt")
+
+    assert cached_other in loaded

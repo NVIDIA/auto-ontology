@@ -64,6 +64,12 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
 }
 
 _connectors: list[SQLDatabase] | None = None
+# Database names whose cached connector is a Databricks connector, built
+# with the stored PAT. The per-user path reuses a cached Databricks
+# connector only when its own read still shows that connection as
+# non-federated: a row the store omitted (or a flag enabled since the
+# cache was built) must not let SQL routing pick the PAT connector.
+_connectors_databricks_names: set[str] = set()
 
 
 def _readable_connections(connections: list[Any]) -> list[Mapping[str, Any]]:
@@ -181,7 +187,7 @@ def _table_filter(connection: dict) -> TableFilter:
 
 def invalidate_connectors_cache() -> None:
     """Drop cached connectors so the next :func:`get_connectors` reloads."""
-    global _connectors
+    global _connectors, _connectors_databricks_names
     if _connectors is not None:
         for connector in _connectors:
             try:
@@ -189,6 +195,7 @@ def invalidate_connectors_cache() -> None:
             except Exception:
                 logger.exception("Failed to close connector during cache invalidation")
     _connectors = None
+    _connectors_databricks_names = set()
 
 
 def create_connector(
@@ -249,6 +256,13 @@ def create_connector(
         raise
 
 
+def _spec_is_databricks(connection: Mapping[str, Any]) -> bool:
+    """Whether *connection* builds a Databricks connector for the cache."""
+    from auto_ontology.connectors.databricks_oauth import is_databricks_connection
+
+    return is_databricks_connection(connection)
+
+
 def get_connectors_for_subject_token(
     subject_token: str | None,
 ) -> list[SQLDatabase]:
@@ -261,8 +275,13 @@ def get_connectors_for_subject_token(
 
     Fail-closed: a federated connection with no usable subject token raises
     rather than falling back to the stored PAT — otherwise the query would
-    silently run with the PAT's broader privileges. A corrupt stored
-    element that is not a connection object is logged and skipped, as in
+    silently run with the PAT's broader privileges. The converse also
+    raises: a subject token is only supplied when the chat router admitted
+    the turn as federated, so finding no federated connection here (the
+    store omitted the row between admission and execution) refuses rather
+    than silently running under the PAT. Only Databricks connections are
+    federated; a flag on another type never receives the caller's token.
+    A corrupt stored element that is not a connection object is logged and skipped, as in
     the chat gate, so it cannot mask a readable federated connection or a
     bad flag.
 
@@ -274,6 +293,7 @@ def get_connectors_for_subject_token(
     from auto_ontology.connectors.databricks_oauth import (
         DatabricksOAuthError,
         exchange_subject_token,
+        is_databricks_connection,
         uses_sso_federation,
     )
     from auto_ontology.dal.connections import list_connections
@@ -284,10 +304,32 @@ def get_connectors_for_subject_token(
         logger.exception("Failed to load connections for per-user Databricks auth")
         raise
 
-    federated = [
-        conn for conn in _readable_connections(connections) if uses_sso_federation(conn)
-    ]
+    # Parse every readable flag first, so a bad value raises even beside a
+    # federated connection; then keep only Databricks connections, the only
+    # ones that may receive the caller's token.
+    readable = _readable_connections(connections)
+    flags = [uses_sso_federation(conn) for conn in readable]
+    flagged = [conn for conn, flag in zip(readable, flags, strict=True) if flag]
+    federated = [conn for conn in flagged if is_databricks_connection(conn)]
+    # Databricks catalog name is the connection's ``database`` field, which
+    # is also the connector's database_name.
+    non_federated_databricks_names = {
+        str(conn.get("database") or "").strip()
+        for conn, flag in zip(readable, flags, strict=True)
+        if is_databricks_connection(conn) and not flag
+    }
+    if len(federated) != len(flagged):
+        logger.error(
+            "Ignoring sso_federation on a non-Databricks connection: "
+            "per-user auth is only supported for Databricks."
+        )
     if not federated:
+        if subject_token:
+            raise DatabricksOAuthError(
+                "This request was admitted as requiring per-user auth, but "
+                "no federated Databricks connection was found when it ran; "
+                "refusing to fall back to the stored access token"
+            )
         return get_connectors()
 
     if not subject_token:
@@ -314,10 +356,24 @@ def get_connectors_for_subject_token(
         loaded.append(connector)
 
     # Non-federated connections keep their own credentials; reuse the shared
-    # cache rather than rebuilding them per request.
+    # cache rather than rebuilding them per request. But a cached
+    # Databricks connector carries the stored PAT: reuse it only when this
+    # read still shows that connection as non-federated. A name this read
+    # did not return at all (the store omitted its row, or federation was
+    # enabled after the cache was built) refuses rather than letting SQL
+    # routing pick the PAT connector.
+    cached = get_connectors()
+    missing = (
+        _connectors_databricks_names - federated_names - non_federated_databricks_names
+    )
+    if missing:
+        raise DatabricksOAuthError(
+            "A Databricks connection was missing when this "
+            "request ran; refusing to fall back to its stored access token"
+        )
     loaded.extend(
         connector
-        for connector in get_connectors()
+        for connector in cached
         if connector.database_name not in federated_names
     )
     return loaded
@@ -333,7 +389,7 @@ def get_connectors() -> list[SQLDatabase]:
     returned list — use ``metadata_database`` on Snowflake URLs (or distinct
     physical databases) when wiring multiple connections.
     """
-    global _connectors
+    global _connectors, _connectors_databricks_names
     if _connectors is None:
         from auto_ontology.dal.connections import list_connections
 
@@ -343,11 +399,12 @@ def get_connectors() -> list[SQLDatabase]:
         # inert for retrieval, which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
         try:
-            specs: list[tuple[str, list[str] | None, TableFilter]] = [
+            specs: list[tuple[str, list[str] | None, TableFilter, bool]] = [
                 (
                     build_connection_string(conn),
                     schema_filter(conn),
                     _table_filter(conn),
+                    _spec_is_databricks(conn),
                 )
                 for conn in _readable_connections(list(list_connections()))
             ]
@@ -356,10 +413,10 @@ def get_connectors() -> list[SQLDatabase]:
             specs = []
         if not specs:
             # CONNECTION_STRINGS carries no connection dict, so an env-configured
-            # connection cannot express a table filter.
+            # connection cannot express a table filter or SSO federation.
             raw = os.environ.get("CONNECTION_STRINGS", "")
             specs = [
-                (connection_string, None, TableFilter())
+                (connection_string, None, TableFilter(), False)
                 for connection_string in parse_connection_strings(raw)
             ]
         if not specs:
@@ -371,7 +428,8 @@ def get_connectors() -> list[SQLDatabase]:
 
         loaded: list[SQLDatabase] = []
         seen_database_names: set[str] = set()
-        for cs, schemas, table_filter in specs:
+        databricks_names: set[str] = set()
+        for cs, schemas, table_filter, databricks in specs:
             connector = create_connector(cs, schemas=schemas, table_filter=table_filter)
             database_name = connector.database_name
             if database_name in seen_database_names:
@@ -382,6 +440,9 @@ def get_connectors() -> list[SQLDatabase]:
                     database_name,
                 )
             seen_database_names.add(database_name)
+            if databricks:
+                databricks_names.add(database_name)
             loaded.append(connector)
         _connectors = loaded
+        _connectors_databricks_names = databricks_names
     return list(_connectors)

@@ -102,6 +102,17 @@ def uses_sso_federation(connection: Mapping[str, Any]) -> bool:
     )
 
 
+def is_databricks_connection(connection: Mapping[str, Any]) -> bool:
+    """Whether *connection* is a Databricks connection.
+
+    Only Databricks supports authenticating as the signed-in user, so only a
+    Databricks connection may trigger per-user auth or receive the caller's
+    SSO token. The type is read the way ``build_connection_string`` reads
+    it: case-insensitively, ignoring surrounding whitespace.
+    """
+    return str(connection.get("type") or "").strip().lower() == "databricks"
+
+
 def any_connection_uses_sso_federation() -> bool:
     """Whether any configured connection requires a caller SSO token.
 
@@ -115,7 +126,10 @@ def any_connection_uses_sso_federation() -> bool:
     connection returns True. A corrupt stored element, valid JSON that is
     not a connection object, never overrides a readable sibling; it fails
     soft False only when no readable connection requires auth and none has
-    a bad flag.
+    a bad flag. Only a Databricks connection can require per-user auth: a
+    flag stored on another connector type is logged and ignored here (a bad
+    value still raises, wherever it sits), so it cannot make chat demand a
+    token that would then be sent to a non-Databricks host.
 
     The result is cached for :data:`_SSO_FEDERATION_TTL_S` seconds to avoid a
     catalog + Vault round-trip on every chat completion request. A raised
@@ -168,7 +182,18 @@ def any_connection_uses_sso_federation() -> bool:
                 exc,
             )
             raise
-        result = any(flags)
+        result = any(
+            flag and is_databricks_connection(conn)
+            for conn, flag in zip(readable, flags, strict=True)
+        )
+        if any(
+            flag and not is_databricks_connection(conn)
+            for conn, flag in zip(readable, flags, strict=True)
+        ):
+            logger.error(
+                "Ignoring sso_federation on a non-Databricks connection: "
+                "per-user auth is only supported for Databricks."
+            )
 
     with _sso_federation_lock:
         _sso_federation_result = result

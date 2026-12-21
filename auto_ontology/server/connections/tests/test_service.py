@@ -812,3 +812,93 @@ def test_oracle_explicit_schema_with_single_schema_is_accepted(
             assert "schema" not in stored
             assert stored["schemas"] == ["HR"]
             trigger_ingest.assert_called_once()
+
+
+def test_create_connection_rejects_unrecognised_sso_federation() -> None:
+    """A bad flag must fail at write time, not later as a chat outage."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match="sso_federation must be a boolean"),
+    ):
+        service.create_connection(
+            connection=_databricks_connection(sso_federation="enabled")
+        )
+    insert_connection.assert_not_called()
+
+
+def test_create_connection_normalises_sso_federation_to_bool() -> None:
+    """Persisting a real bool keeps Settings and older readers in agreement
+    with the effective mode."""
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.create_connection(
+            connection=_databricks_connection(sso_federation="on")
+        )
+
+    stored = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert stored["sso_federation"] is True
+
+
+def test_create_connection_rejects_sso_federation_on_non_databricks() -> None:
+    connection = {**_snowflake_connection(), "sso_federation": "on"}
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match="only supported for Databricks"),
+    ):
+        service.create_connection(connection=connection)
+    insert_connection.assert_not_called()
+
+
+def test_update_connection_rejects_unrecognised_sso_federation() -> None:
+    with (
+        patch.object(
+            service, "_stored_connection", return_value=_databricks_connection()
+        ),
+        patch.object(service, "insert_connection") as insert_connection,
+        pytest.raises(ValueError, match="sso_federation must be a boolean"),
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_databricks_connection(sso_federation="enabled"),
+        )
+    insert_connection.assert_not_called()
+
+
+def test_test_connection_rejects_unrecognised_sso_federation() -> None:
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "create_connector") as create_connector,
+        pytest.raises(ValueError, match="sso_federation must be a boolean"),
+    ):
+        service.test_connection(_databricks_connection(sso_federation="enabled"))
+    create_connector.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"), [("on", True), ("yes", True), (1, True), ("off", False)]
+)
+def test_public_connection_payload_reports_effective_sso_federation(
+    stored: object, expected: bool
+) -> None:
+    """Settings compares against ``true``, so the API must send the effective
+    boolean, not the stored spelling."""
+    serialized = _serialize_connection(
+        _databricks_connection(sso_federation=stored)  # type: ignore[arg-type]
+    )
+    assert serialized["connection"]["sso_federation"] is expected
+
+
+def test_public_connection_payload_sso_federation_off_for_non_databricks() -> None:
+    """A legacy flag on another type is ignored at runtime, so Settings
+    must report it as off, not as the stored spelling's parsed value."""
+    serialized = _serialize_connection(
+        {**_snowflake_connection(), "sso_federation": "on"}  # type: ignore[dict-item]
+    )
+    assert serialized["connection"]["sso_federation"] is False
