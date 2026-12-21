@@ -1143,6 +1143,36 @@ def test_create_connection_refuses_a_name_slack_uses(name: str) -> None:
     write_secret.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"host": "fe.example.com/other"},
+        {"host": "fe.example.com:9030"},
+        {"port": "9030/other"},
+        {"port": 0},
+        {"port": 65536},
+        {"password": ""},
+    ],
+)
+def test_reject_invalid_starrocks_settings_before_save(
+    invalid: dict[str, object],
+) -> None:
+    connection = {
+        "type": "starrocks",
+        "host": "fe.example.com",
+        "database": "sales",
+        "user": "reader",
+        "password": "secret",
+        **invalid,
+    }
+    with (
+        patch.object(service, "_database_already_connected") as lookup,
+        pytest.raises(ValueError, match="host|port|password"),
+    ):
+        service.create_connection(connection=connection)
+    lookup.assert_not_called()
+
+
 def test_create_connection_refuses_a_fabric_record_missing_a_required_field() -> None:
     """A record the factory rejects would fail the load of every saved
     connection, so it is refused at save time instead."""

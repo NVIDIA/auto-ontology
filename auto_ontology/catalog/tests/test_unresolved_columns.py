@@ -163,6 +163,7 @@ def test_dialect_specific_output_alias_visibility(dialect: str, sql: str) -> Non
         ("snowflake", []),
         ("redshift", []),
         ("databricks", []),
+        ("starrocks", []),
         ("postgres", ["a"]),
     ],
 )
@@ -175,6 +176,19 @@ def test_lateral_column_alias_visibility(dialect: str, expected: list[str]) -> N
 def test_lateral_column_alias_must_be_defined_earlier(dialect: str) -> None:
     sql = "SELECT a + 1 AS b, amount AS a FROM orders"
     assert find_unresolved_columns(sql, dialect, _schemas()) == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT a + 1 AS b, amount AS a FROM orders", []),
+        ("SELECT a AS a FROM orders", ["a"]),
+        ("SELECT amount AS a, orders.a FROM orders", ["orders.a"]),
+        ("SELECT amount AS a FROM orders WHERE a > 0", ["a"]),
+    ],
+)
+def test_starrocks_select_alias_visibility(sql: str, expected: list[str]) -> None:
+    assert find_unresolved_columns(sql, "starrocks", _schemas()) == expected
 
 
 @pytest.mark.parametrize(

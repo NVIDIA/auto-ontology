@@ -29,6 +29,28 @@ def _snowflake(**overrides: object) -> dict[str, object]:
     return connection
 
 
+@pytest.mark.parametrize(
+    "host,port,endpoint",
+    [
+        ("fe.example.com", "", "fe.example.com:9030"),
+        ("::1", "9031", "[::1]:9031"),
+        ("[::1]", 9032, "[::1]:9032"),
+    ],
+)
+def test_starrocks_connection_string(host: str, port: str | int, endpoint: str) -> None:
+    result = build_connection_string(
+        {
+            "type": "starrocks",
+            "host": host,
+            "port": port,
+            "user": "reader@team",
+            "password": "p@ss/word",
+            "database": "sales db",
+        }
+    )
+    assert result == f"starrocks://reader%40team:p%40ss%2Fword@{endpoint}/sales%20db"
+
+
 def test_password_form_is_unchanged() -> None:
     """The old Snowflake account still authenticates with a password."""
     result = build_connection_string(_snowflake(password="p@ss/word"))

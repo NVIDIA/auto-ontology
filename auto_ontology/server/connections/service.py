@@ -515,7 +515,7 @@ def test_connection(
 def _validate_required_fields(connection: dict[str, Any]) -> None:
     """Reject invalid connection settings before testing or persisting."""
     conn_type = str(connection.get("type") or "").strip().lower()
-    if conn_type == "fabric":
+    if conn_type in ("fabric", "starrocks"):
         build_connection_string(connection)
     elif conn_type in KEY_PAIR_TYPES:
         # Saving does not go through ``test_connection``, so a record the

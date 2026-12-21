@@ -33,6 +33,7 @@ from auto_ontology.connectors.presto import PrestoDatabase
 from auto_ontology.connectors.redshift import RedshiftDatabase
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
 from auto_ontology.connectors.sqlite import SQLiteDatabase
+from auto_ontology.connectors.starrocks import StarRocksDatabase
 from auto_ontology.connectors.trino import TrinoDatabase
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,7 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "postgresql": PostgresDatabase,
     "redshift": RedshiftDatabase,
     "mysql": MySQLDatabase,
+    "starrocks": StarRocksDatabase,
     "oracle": OracleDatabase,
     "databricks": DatabricksDatabase,
     "duckdb": DuckDBDatabase,
