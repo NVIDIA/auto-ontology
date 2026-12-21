@@ -294,3 +294,17 @@ def test_unavailable_hologres_does_not_disable_other_connectors(monkeypatch, tmp
             assert [c.dialect for c in registry.get_connectors()] == ["sqlite"]
         finally:
             registry.invalidate_connectors_cache()
+
+
+def test_offline_model_export_uses_postgres_dialect():
+    from auto_ontology.server.model_interchange import service
+
+    with (
+        patch.object(service, "get_connectors", return_value=[]),
+        patch.object(
+            service,
+            "list_connections",
+            return_value=[{"type": "hologres", "database": "orders"}],
+        ),
+    ):
+        assert service._dialect_by_database_name() == {"orders": "postgres"}

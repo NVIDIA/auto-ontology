@@ -130,7 +130,9 @@ def _dialect_by_database_name() -> dict[str, str]:
         if not database_name or database_name in dialects:
             continue
         dialect = connection.get("dialect") or connection.get("type") or ""
-        dialects[database_name] = str(dialect)
+        dialects[database_name] = (
+            "postgres" if str(dialect).lower() == "hologres" else str(dialect)
+        )
     return dialects
 
 

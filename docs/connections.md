@@ -36,14 +36,15 @@ Where the credentials live depends on whether Vault is configured:
 ## `CONNECTION_STRINGS`
 
 A comma- or newline-separated list of connection URLs supplied at deploy time
-(`.env` for Docker Compose, `--set connectionStrings=...` for Helm). It carries
-no schema or table filters. `GET /api/connections/source` reports whether it is set.
+(`.env` for Docker Compose, `--set connectionStrings=...` for Helm). Hologres URLs accept a repeated `schema` option.
+Use a UI-managed connection for table name filters. `GET /api/connections/source` reports whether it is set.
 
 The URL scheme selects the connector:
 
 | Engine        | Scheme                      | Add in the UI |
 | ------------- | --------------------------- | :-----------: |
 | PostgreSQL    | `postgresql://`, `postgres://` | yes        |
+| Hologres 4.0+ | `hologres://`               | yes           |
 | MySQL         | `mysql://`                  | yes           |
 | Oracle        | `oracle://`                 | yes           |
 | Databricks    | `databricks://`             | yes           |
@@ -59,6 +60,48 @@ The URL scheme selects the connector:
 
 The registry lives in
 [`auto_ontology/connectors/registry.py`](../auto_ontology/connectors/registry.py).
+
+### Hologres
+
+Choose **Hologres** in Settings → Connections, or use `type: "hologres"` in
+the API. Enter the instance endpoint, port (default 80), database, user and
+password. Use a dedicated read-only account and grant schema usage and SELECT
+only where needed. Test the connection to choose schemas. Each connected
+database needs a unique name, including when PostgreSQL is configured alongside
+Hologres. The SQL dialect is `postgres`. The connector checks `hg_version()`
+on startup and requires Hologres 4.0 or later.
+
+For an environment connection, percent-encode the username, password and
+database separately. Repeat `schema` for each allowed schema. Omit it to
+discover accessible user schemas. The example requires TLS.
+
+```text
+hologres://USER:PASSWORD@HOST:80/DATABASE?sslmode=require&schema=sales&schema=finance&include_query_history=true&include_foreign_tables=false
+```
+
+The connector runs each statement in autocommit mode on a read-only session.
+It reads system catalogs for tables, views, keys, comments, partitions and
+Dynamic Tables. A physical partition appears under its parent. The connector
+does not manage refresh schedules. Full object DDL is checked only by the live
+test suite.
+
+- **Ingest Query History** (`include_query_history`, default `true`) reads
+  [Hologres query logs](https://help.aliyun.com/zh/hologres/user-guide/query-and-analyze-slow-query-logs)
+  for successful SELECTs in the current database during the last 24 hours.
+  The connector ranks digests by summed calls, checks the referenced objects,
+  removes comments and replaces literals. It returns up to 500 templates from
+  at most 1,000 candidates. Identifiers remain visible. Frequency determines
+  ranking, so the catalog query count does not represent warehouse executions.
+  Log availability depends on privileges and server logging settings. Disable
+  this option to stop future collection. Historical entries remain.
+- **Include Foreign Tables** (`include_foreign_tables`, default `false`) adds
+  accessible foreign tables on the next ingest. Sampling, profiling and
+  questions can then read upstream data and incur charges. Configure the
+  appropriate user mapping and upstream permissions before enabling it.
+  Turning it off triggers a catalog refresh. It does not revoke permissions
+  or prevent views from referring to external sources.
+
+For live testing, see [Hologres integration tests](../integration_tests/hologres/README.md).
 
 ### BigQuery
 
