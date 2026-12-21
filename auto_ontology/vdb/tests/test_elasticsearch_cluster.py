@@ -35,7 +35,6 @@ from auto_ontology.infra.elasticsearch import (
     get_elasticsearch_client,
     get_elasticsearch_config,
 )
-from auto_ontology.retrieval.data_access.hit_scores import passes_relevance_gate
 from auto_ontology.retrieval.data_access.semantic_search import (
     _build_metadata_where_clause,
     search_semantic_index,
@@ -507,21 +506,17 @@ def test_a_hybrid_rows_vector_distance_is_the_semantic_searchs(
         )
 
 
-def test_the_hybrid_gate_reads_the_vector_distance_not_the_rank(
+def test_a_row_only_the_vector_search_found_keeps_its_distance(
     hybrid: tuple[ElasticsearchVDB, EmbedParams],
 ) -> None:
     store, params = hybrid
 
     rows = {r["id"]: r for r in _rows_for(store, params, "film length")}
-    top = min(rows.values(), key=lambda r: r["score"])
 
-    # Ranked first, yet held to the same max_distance as a semantic hit.
-    assert top["id"] == "c_length"
-    assert passes_relevance_gate(top, max_distance=top["semantic_distance"])
-    assert not passes_relevance_gate(top, max_distance=top["semantic_distance"] - 0.01)
-    # Shares no word with the query, so only its vector distance can admit it.
+    # Shares no word with the query: BM25 has no score for it, but a caller
+    # that thresholds on distance still has the vector search's.
     assert "lexical_score" not in rows["c_email"]
-    assert passes_relevance_gate(rows["c_email"], max_distance=2.0)
+    assert 0.0 <= rows["c_email"]["semantic_distance"] <= 2.0
 
 
 def test_hybrid_filters_narrow_both_searches(

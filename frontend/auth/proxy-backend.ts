@@ -14,6 +14,7 @@
 // is what every proxied call gets.
 
 import { buildInternalIdentityHeaders } from '@/lib/internalIdentity';
+import { buildGatewayHeaders } from '@/lib/server/gatewayAuth';
 
 const PYTHON_API_URL = process.env.PYTHON_API_URL ?? 'http://127.0.0.1:3001';
 
@@ -48,7 +49,12 @@ export async function proxyToBackend(
 	const incoming = new URL(req.url);
 	const target = `${PYTHON_API_URL}${incoming.pathname}${incoming.search}`;
 
-	const headers: Record<string, string> = { Accept: 'application/json' };
+	// The gateway token goes on every call, with or without a user: the backend
+	// refuses anything that lacks it.
+	const headers: Record<string, string> = {
+		Accept: 'application/json',
+		...buildGatewayHeaders(),
+	};
 	const contentType = req.headers.get('content-type');
 	if (contentType) headers['Content-Type'] = contentType;
 	if (userId) Object.assign(headers, buildInternalIdentityHeaders(userId));

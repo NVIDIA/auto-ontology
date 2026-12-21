@@ -1578,19 +1578,6 @@
         "title": "DataResponse[DeletedConversationUpload]",
         "type": "object"
       },
-      "DataResponse_EntityCoverageResult_": {
-        "additionalProperties": true,
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/EntityCoverageResult"
-          }
-        },
-        "required": [
-          "data"
-        ],
-        "title": "DataResponse[EntityCoverageResult]",
-        "type": "object"
-      },
       "DataResponse_ExplorationLinkPath_": {
         "additionalProperties": true,
         "properties": {
@@ -2034,116 +2021,6 @@
           "data"
         ],
         "title": "DescriptionSuggestionResponse",
-        "type": "object"
-      },
-      "EntityCoverageCandidate": {
-        "additionalProperties": true,
-        "description": "One retrieved semantic candidate, ranked by vector distance.",
-        "properties": {
-          "attribute": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Attribute"
-          },
-          "id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Id"
-          },
-          "label": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Label"
-          },
-          "term": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Term"
-          }
-        },
-        "title": "EntityCoverageCandidate",
-        "type": "object"
-      },
-      "EntityCoverageRequest": {
-        "description": "Payload for the entity-coverage route.",
-        "properties": {
-          "max_distance": {
-            "default": 0.75,
-            "description": "Maximum cosine distance (1 - cos) for a candidate to count (lower score = closer match). With VDB_SEARCH_MODE=hybrid, candidates are ordered by fusing keyword and vector search, and this applies to the vector search's distance.",
-            "exclusiveMinimum": 0.0,
-            "title": "Max Distance",
-            "type": "number"
-          },
-          "question": {
-            "minLength": 1,
-            "title": "Question",
-            "type": "string"
-          }
-        },
-        "required": [
-          "question"
-        ],
-        "title": "EntityCoverageRequest",
-        "type": "object"
-      },
-      "EntityCoverageResult": {
-        "additionalProperties": true,
-        "description": "A 0\u20131 coverage grade with the candidates it was graded from.\n\n``uncovered_entities`` is only present when the flow was asked for it.",
-        "properties": {
-          "candidates": {
-            "items": {
-              "$ref": "#/components/schemas/EntityCoverageCandidate"
-            },
-            "title": "Candidates",
-            "type": "array"
-          },
-          "coverage": {
-            "title": "Coverage",
-            "type": "number"
-          },
-          "uncovered_entities": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Uncovered Entities"
-          }
-        },
-        "required": [
-          "coverage"
-        ],
-        "title": "EntityCoverageResult",
         "type": "object"
       },
       "ExplorationEdge": {
@@ -9800,48 +9677,6 @@
         "tags": [
           "datasources",
           "connectors"
-        ]
-      }
-    },
-    "/api/question-entity-coverage": {
-      "post": {
-        "description": "Return ranked semantic candidates and a 0\u20131 entity coverage grade.\n\nExtracts entities from the question, retrieves semantic candidates, filters\nby vector distance, enriches from the catalog, and grades how many entities have\nat least one covering ColumnAttribute candidate.\n\nReturns 422 when the flow cannot produce a result for the question.",
-        "operationId": "entity_coverage_api_question_entity_coverage_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EntityCoverageRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_EntityCoverageResult_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Entity Coverage",
-        "tags": [
-          "metadata"
         ]
       }
     },

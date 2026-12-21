@@ -1177,14 +1177,28 @@ class PostgresVDB:
         )
         return deleted
 
-    def delete_by_conversation(self, database_name: str, conversation_id: str) -> int:
+    def delete_by_conversation(
+        self,
+        database_name: str,
+        conversation_id: str,
+        *,
+        keep_ids: list[str] | None = None,
+    ) -> int:
         """Delete one transcript's rows in *database_name*; returns how many.
 
         Narrower than :meth:`delete_by_database`, which would take every other
-        transcript sharing the database with it.
+        transcript sharing the database with it. With *keep_ids*, rows whose
+        metadata ``id`` is among them are spared, so a caller that has just
+        written the current rows can drop only the stale ones.
         """
         if not self._table_exists():
             return 0
+        keep = sql.SQL("")
+        params: tuple[Any, ...] = (database_name, conversation_id)
+        if keep_ids is not None:
+            # COALESCE: a row with no id is never one to keep.
+            keep = sql.SQL("AND COALESCE(langchain_metadata ->> 'id', '') <> ALL(%s)")
+            params = (*params, list(keep_ids))
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -1193,12 +1207,14 @@ class PostgresVDB:
                         DELETE FROM {table}
                         WHERE {database} = %s
                           AND langchain_metadata ->> 'conversation_id' = %s
+                          {keep}
                         """
                     ).format(
                         table=sql.Identifier(self.schema_name, self.collection_name),
                         database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        keep=keep,
                     ),
-                    (database_name, conversation_id),
+                    params,
                 )
                 deleted = cur.rowcount
         logger.info(

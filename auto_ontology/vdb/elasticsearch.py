@@ -858,8 +858,8 @@ class ElasticsearchVDB:
           candidates, not a measure of relevance.
         * ``_distance`` -- ``1 - _fused_score``, so the app's lower-is-better ordering
           still sorts hybrid hits correctly. It is *not* a cosine distance and
-          must not be compared with the cosine thresholds; ``hit_scores`` reads
-          the fields below for that.
+          must not be compared with a cosine threshold; use
+          ``_semantic_distance`` for that.
         * ``_lexical_score`` / ``_semantic_score`` -- each branch's own score,
           ``None`` when that branch did not return the row. Comparing two
           rows' scores within a branch says which one it ranks higher.

@@ -123,9 +123,10 @@ class VectorStore(Protocol):
         """The *top_k* nearest rows per query, each ``{"text", "metadata", "_distance"}``.
 
         ``_distance`` is cosine distance (``1 - cos``, lower is better) on both
-        backends, so thresholds such as ``CLARIFY_MAX_DISTANCE`` mean the same
-        thing whichever is configured. ``kwargs["where"]`` is the metadata
-        filter.
+        backends in semantic mode, so a distance threshold means the same thing
+        whichever is configured. A hybrid search's ``_distance`` only orders
+        hits; see :mod:`auto_ontology.retrieval.data_access.hit_scores`.
+        ``kwargs["where"]`` is the metadata filter.
         """
         ...
 
