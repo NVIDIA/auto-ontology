@@ -5,7 +5,7 @@
 import { ConversationUploadStatus } from '@/enums/conversationUploads';
 import type { ConversationUpload } from '@/types/conversationUploads';
 
-export type FileSortField = 'name' | 'status' | 'size' | 'uploadedBy' | 'uploadedAt';
+export type FileSortField = 'name' | 'type' | 'status' | 'size' | 'uploadedBy' | 'uploadedAt';
 
 /** What an upload's uploader renders as; no account reads as the rest of the app's authors do. */
 export const uploaderName = (upload: ConversationUpload): string =>
@@ -31,6 +31,24 @@ export const statusLabel = (upload: ConversationUpload): string => {
 	if (upload.status === ConversationUploadStatus.Deleting && upload.error) return 'Delete failed';
 	if (upload.status !== ConversationUploadStatus.Failed) return STATUS_LABEL[upload.status];
 	return upload.turns > 0 ? 'Graph build failed' : 'Ingest failed';
+};
+
+/** Index of the extension's dot; -1 when there is none. A leading dot (".env") is a name, not an extension. */
+const extensionDot = (fileName: string): number => {
+	const dot = fileName.lastIndexOf('.');
+	return dot > 0 && dot < fileName.length - 1 ? dot : -1;
+};
+
+/** The file name without its last extension: "notes.final.csv" is "notes.final". */
+export const baseName = (fileName: string): string => {
+	const dot = extensionDot(fileName);
+	return dot === -1 ? fileName : fileName.slice(0, dot);
+};
+
+/** The extension as shown in the File type column ("CSV"); empty when the name has none. */
+export const fileType = (fileName: string): string => {
+	const dot = extensionDot(fileName);
+	return dot === -1 ? '' : fileName.slice(dot + 1).toUpperCase();
 };
 
 export const formatFileSize = (bytes: number): string => {

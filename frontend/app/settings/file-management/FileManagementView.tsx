@@ -35,7 +35,15 @@ import type { ConversationUpload } from '@/types/conversationUploads';
 import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
 import type { TableColumn } from '@/types/table';
 import { TAGS_PANEL_PADDING } from '../tags/tags-path';
-import { canRebuild, formatFileSize, statusLabel, uploaderName, type FileSortField } from './files';
+import {
+	baseName,
+	canRebuild,
+	fileType,
+	formatFileSize,
+	statusLabel,
+	uploaderName,
+	type FileSortField,
+} from './files';
 import { FileUploadModal, type UploadOutcome } from './FileUploadModal';
 import { initials } from '@/lib/initials';
 
@@ -54,6 +62,7 @@ const errorToast = (message: string): UploadToast => ({ message, variant: ToastV
 
 const SORT_OPTIONS: SortMenuOption<FileSortField>[] = [
 	{ key: 'name', label: 'File Name' },
+	{ key: 'type', label: 'File Type' },
 	{ key: 'status', label: 'Status' },
 	{ key: 'size', label: 'File Size' },
 	{ key: 'uploadedBy', label: 'Uploaded By' },
@@ -63,7 +72,8 @@ const SORT_OPTIONS: SortMenuOption<FileSortField>[] = [
 const sortText = (upload: ConversationUpload, field: FileSortField): string => {
 	if (field === 'status') return statusLabel(upload);
 	if (field === 'uploadedBy') return uploaderName(upload);
-	return upload.file_name;
+	if (field === 'type') return fileType(upload.file_name);
+	return baseName(upload.file_name);
 };
 
 const compareUploads = (
@@ -190,8 +200,16 @@ export const FileManagementView = () => {
 		{
 			key: 'name',
 			header: 'File Name',
-			cell: (upload) => <Text text={upload.file_name} />,
+			cell: (upload) => <Text text={baseName(upload.file_name)} />,
 			className: 'text-heading',
+		},
+		{
+			key: 'type',
+			header: 'File Type',
+			width: 'w-px',
+			nowrap: true,
+			className: 'text-body',
+			cell: (upload) => fileType(upload.file_name) || '—',
 		},
 		{
 			key: 'status',
