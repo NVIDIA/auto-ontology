@@ -85,7 +85,9 @@ def test_an_ordinary_tag_is_still_deleted(
 ) -> None:
     monkeypatch.setattr(router.dal, "get_tag", lambda tag_id: _tag("GDPR"))
 
-    assert delete_tag(None, "tag-1")  # type: ignore[arg-type] == {"data": {"id": "tag-1"}}
+    response = delete_tag(None, "tag-1")  # type: ignore[arg-type]
+
+    assert response == {"data": {"id": "tag-1"}}
     assert writes == ["delete"]
 
 
