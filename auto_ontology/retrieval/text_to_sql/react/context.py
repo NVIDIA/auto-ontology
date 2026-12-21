@@ -176,8 +176,8 @@ class ToolContext:
     ``requirements`` is what the question states, read once on the first SQL
     submission (``None`` until then); ``requirements_checked`` holds the queries
     ``submit`` held back once for missing one of them. ``precision_results``
-    holds the latest read for each query sent back over decimal places,
-    independently of whether its filters have had an empty-result check.
+    stores a scalar sent back over decimal places until the next successful
+    read of that query. It is independent of the empty-result diagnostic.
 
     ``shown`` and ``received`` are what the episode has been given to read, as
     evidence references. ``shown`` is everything a search printed, the turns

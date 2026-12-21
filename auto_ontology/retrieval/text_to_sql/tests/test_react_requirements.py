@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 import sqlglot
 
+from auto_ontology.retrieval.text_to_sql import chat_sql
 from auto_ontology.retrieval.text_to_sql.react import loop, requirements
 from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -487,6 +488,22 @@ def test_precision_hold_does_not_suppress_empty_result_diagnostic(
             "Return total sales rounded to two decimals, without rounding intermediate values.",
             True,
         ),
+        (
+            "Round intermediate values to three decimals and the final total to two decimals.",
+            True,
+        ),
+        (
+            "Round the final total to two decimals and intermediate values to three decimals.",
+            True,
+        ),
+        (
+            "Do not round intermediate results and round the total to two decimals.",
+            True,
+        ),
+        (
+            "Round intermediate values to two decimals and the final total to three decimals.",
+            False,
+        ),
         ("Round intermediate values to two decimals. Return the sales total.", False),
         ("Do not round to two decimals. Return the sales total.", False),
     ],
@@ -501,6 +518,51 @@ def test_ground_precision_in_the_final_answer(
     extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
     _, submission = loop.submit(sales, "SELECT SUM(amount) FROM sales_orders")
     assert (submission is None) is expected
+
+
+def test_precision_retry_checks_the_submitted_text(
+    sales: ToolContext,
+    extracted: list[list[Requirement]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sales.question = "Return total sales rounded to two decimals."
+    extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
+    sql = "SELECT SUM(amount) AS total FROM sales_orders"
+    assert loop.submit(sales, sql)[1] is None
+    retry = sql.replace("FROM", "  FROM")
+
+    def reject(text: str, dialect: str | None = None) -> None:
+        assert text == retry and dialect == "sqlite"
+        raise chat_sql.ReadOnlyViolation("declined by the guard")
+
+    monkeypatch.setattr(chat_sql, "assert_read_only_sql", reject)
+    observation, submission = loop.submit(sales, retry)
+    assert submission is None and "declined by the guard" in observation
+    assert sales.connectors[0].executed == [sql]
+
+
+def test_refreshing_a_precision_hold_only_renders_a_preview(
+    sales: ToolContext,
+    extracted: list[list[Requirement]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.agents import sql_execution
+
+    sales.question = "Return total sales rounded to two decimals."
+    extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
+    sql = "SELECT SUM(amount) AS total FROM sales_orders"
+    assert loop.submit(sales, sql)[1] is None
+    sales.connectors[0]._conn.execute("UPDATE sales_orders SET amount = 2.5")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            sql_execution,
+            "_records_json",
+            lambda *_: pytest.fail("serialized a preview"),
+        )
+        assert "7.5" in run_sql_module.run_sql(sales, sql)
+    _, retry = loop.submit(sales, sql)
+    assert json.loads(retry.db_response.result[0]) == [{"total": 7.5}]
+    assert sales.connectors[0].executed == [sql, sql]
 
 
 def test_explicit_precision_checks_the_returned_scalar_once(

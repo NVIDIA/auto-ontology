@@ -40,6 +40,7 @@ from auto_ontology.retrieval.conversation.cutoff import (
 )
 from auto_ontology.retrieval.conversation.inventory import inventory_listing
 from auto_ontology.retrieval.conversation.outline import outline_listing
+from auto_ontology.retrieval.text_to_sql import chat_sql
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     QueryResponse,
     _run_sql,
@@ -216,11 +217,19 @@ def submit(
         if ctx.precision_results and check.statement is not None
         else None
     )
-    db_response = (
-        held[1]
-        if held is not None and held[0] is connector
-        else held_back_result(ctx, connector, check.statement)
-    )
+    if held is not None and held[0] is connector:
+        # A parsed query key cannot establish that the submitted text
+        # itself passes the same read-only policy as an executed query.
+        dialect = getattr(connector, "dialect", None)
+        try:
+            chat_sql.assert_read_only_sql(
+                sql, dialect if isinstance(dialect, str) else None
+            )
+        except chat_sql.ReadOnlyViolation as error:
+            return f"Not accepted. The database returned an error: {error}", None
+        db_response = held[1]
+    else:
+        db_response = held_back_result(ctx, connector, check.statement)
     if db_response is None:
         db_response = _last_run_response(ctx, sql, connector)
         if db_response is None:

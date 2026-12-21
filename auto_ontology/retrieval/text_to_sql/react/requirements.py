@@ -253,7 +253,7 @@ def _grounded(requirement: Requirement, question: str) -> bool:
     if kind == "precision":
         # A short quote may omit "do not round". Check the surrounding
         # instructions, excluding those about intermediate calculations.
-        clauses = re.split(r"[.!?;,]|\bbut\b", _normalized(question))
+        clauses = re.split(r"[.!?;,]|\b(?:but|and)\b", _normalized(question))
         final = [c for c in clauses if not re.search(r"\bintermediate\b", c)]
         if any(
             re.search(
