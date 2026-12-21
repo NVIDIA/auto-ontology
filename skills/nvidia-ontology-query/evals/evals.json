@@ -168,6 +168,18 @@
       ],
       "expected_skill": "nvidia-ontology-query",
       "expected_script": null
+    },
+    {
+      "id": "query-eval-016-rest-order-count",
+      "prompt": "I asked how many orders shipped last week through the REST chat API. The HTTP status is 200. The result event says 42 orders and the SQL rows show 42. The SQL counts parcel rows, and an order can ship in several parcels. Can I report 42 orders?",
+      "expected_output": "Withhold the order count. Read the SSE stream through [DONE] and check for errors. The SQL counts parcels, so agreement between the prose and the rows does not establish an order count. Request a count of distinct orders shipped in the agreed reporting week and validate the new SQL, rows and answer.",
+      "assertions": [
+        "Checks the SSE stream for errors and completion before accepting the result",
+        "Rejects the parcel count as evidence of the order count",
+        "Requires one count per order within the agreed shipment date range"
+      ],
+      "expected_skill": "nvidia-ontology-query",
+      "expected_script": null
     }
   ]
 }

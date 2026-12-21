@@ -124,23 +124,21 @@ needs `conversation:write`, or it gets 403.
   **`409 Conversation in progress`**.
 - A 404 on a conversation id means it belongs to another user.
 
-Python (from the Auto Ontology README; no extra SDK):
+For a Python streaming client, see the
+[REST API example](https://github.com/NVIDIA/auto-ontology#rest-api).
+Use your deployment's web origin. Check the HTTP status, then read the SSE
+events through `[DONE]`. Stop on an `error` event. If the stream ends early
+or returns no `result`, report the incomplete response.
 
-```python
-import os
-import requests
+Suppose the user asks “How many orders shipped last week?”
 
-session = requests.Session()
-session.headers["x-api-key"] = os.environ["AUTO_ONTOLOGY_API_TOKEN"]
-
-terms = session.get("https://ontology.example.com/api/terms").json()
-
-answer = session.post(
-    "https://ontology.example.com/api/chat/completions",
-    json={"question": "How many orders shipped last week?"},
-)
-# response is SSE, not a single JSON object
-```
+1. Confirm the definition of a shipped order and the reporting week.
+2. Inspect `answer.sql_code` in the `result` event. Check the shipment date
+   range and ensure each order counts once, even if it shipped in two parcels.
+3. Compare the count in `answer.sql_response_from_db` with `answer.response`
+   using [query-validation.md](references/query-validation.md). If the SQL
+   counts parcels or the rows cannot support the claim, withhold the count
+   and explain the gap.
 
 Open an API-created thread in the UI at `/chat?focus=<conversation_id>` when
 it belongs to the signed-in user.
