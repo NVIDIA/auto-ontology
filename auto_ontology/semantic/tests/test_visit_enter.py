@@ -2980,7 +2980,13 @@ class _UniquenessConnector(_CappedConnector):
     def checks(self) -> list[str]:
         return [sql for sql, _ in self.calls if "COUNT(DISTINCT" in sql]
 
-    def execute(self, sql: str, parameters=None, *, timeout_s: int | None = None):
+    def execute(
+        self,
+        sql: str,
+        parameters: dict[str, Any] | None = None,
+        *,
+        timeout_s: int | None = None,
+    ) -> pd.DataFrame:
         self.calls.append((sql, timeout_s))
         if "COUNT(DISTINCT" in sql:
             if self.check_error is not None:
@@ -3111,3 +3117,37 @@ def test_a_failed_check_keeps_the_sample_verdict(
     assert result["product_id"]["is_unique"] is True
     mock_store_unique.assert_called_once_with("t1", {"product_id": True})
     store_distinct_ratios.assert_called_once_with("t1", {"product_id": 1.0})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_the_distinct_probing_switch_turns_the_check_off(
+    *_mocks: MagicMock,
+) -> None:
+    connector = _UniquenessConnector(
+        _ids_then(), table_counts={"product_id": (5298, 1862)}
+    )
+
+    result = _profile(
+        TABLE, _typed("product_id"), connector, probe_distinct_values=False
+    )
+
+    assert connector.checks == []
+    assert result["product_id"]["is_unique"] is True
+
+
+def test_check_timeouts_trip_their_own_streak_whatever_else_succeeds() -> None:
+    connector = _CappedConnector()
+    timeout = TimeoutError("statement timed out")
+
+    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+        _sampling_breaker.record_failure(connector, timeout, uniqueness=True)
+        # A sample and an empty-column count that succeed in between must not
+        # clear the check's streak.
+        _sampling_breaker.record_success(connector)
+        _sampling_breaker.record_count_success(connector)
+
+    assert _sampling_breaker.uniqueness_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
+    assert not _sampling_breaker.count_is_open(connector)

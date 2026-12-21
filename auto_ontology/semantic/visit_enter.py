@@ -226,6 +226,10 @@ class _SamplingCircuitBreaker:
     own a count that times out on every table would never be stopped and would
     cost its timeout each time. Tripping it stops the counting only: the samples
     go on.
+
+    The whole-table uniqueness check (``record_failure(..., uniqueness=True)``)
+    keeps a third streak for the same reason: a successful sample or empty-column
+    count must not clear its timeouts.
     """
 
     def __init__(self) -> None:
@@ -234,6 +238,8 @@ class _SamplingCircuitBreaker:
         self._tripped: set[str] = set()
         self._count_failures: dict[str, int] = defaultdict(int)
         self._count_tripped: set[str] = set()
+        self._unique_failures: dict[str, int] = defaultdict(int)
+        self._unique_tripped: set[str] = set()
 
     @staticmethod
     def _key(connector: "SQLDatabase") -> str:
@@ -260,22 +266,50 @@ class _SamplingCircuitBreaker:
         with self._lock:
             self._count_failures.pop(self._key(connector), None)
 
+    def uniqueness_is_open(self, connector: "SQLDatabase") -> bool:
+        with self._lock:
+            return self._key(connector) in self._unique_tripped
+
+    def record_uniqueness_success(self, connector: "SQLDatabase") -> None:
+        with self._lock:
+            self._unique_failures.pop(self._key(connector), None)
+
     def record_failure(
         self,
         connector: "SQLDatabase",
         error: BaseException,
         *,
         counting: bool = False,
+        uniqueness: bool = False,
     ) -> bool:
         """Count *error* against the warehouse. Returns whether it counted.
 
-        *counting* marks a failure of the empty-column count. It adds to the
-        streak only a successful count resets, and never to the sampling
-        streak, so a count cannot disable value sampling.
+        *counting* marks a failure of the empty-column count and *uniqueness*
+        one of the whole-table uniqueness check. Each adds to its own streak,
+        which only a success of the same statement resets, and never to the
+        sampling streak, so neither can disable value sampling.
         """
         if not isinstance(error, TimeoutError) and not is_infrastructure_error(error):
             return False
         key = self._key(connector)
+        if uniqueness:
+            with self._lock:
+                self._unique_failures[key] += 1
+                newly_tripped = (
+                    self._unique_failures[key] >= _MAX_CONSECUTIVE_SAMPLE_FAILURES
+                    and key not in self._unique_tripped
+                )
+                if newly_tripped:
+                    self._unique_tripped.add(key)
+            if newly_tripped:
+                logger.warning(
+                    "Whole-table uniqueness checks disabled for %s — %d "
+                    "consecutive checks timed out or could not reach the "
+                    "warehouse. Uniqueness falls back to the sample.",
+                    key,
+                    _MAX_CONSECUTIVE_SAMPLE_FAILURES,
+                )
+            return True
         if counting:
             with self._lock:
                 self._count_failures[key] += 1
@@ -317,6 +351,8 @@ class _SamplingCircuitBreaker:
             self._tripped.discard(key)
             self._count_failures.pop(key, None)
             self._count_tripped.discard(key)
+            self._unique_failures.pop(key, None)
+            self._unique_tripped.discard(key)
 
 
 _sampling_breaker = _SamplingCircuitBreaker()
@@ -615,12 +651,12 @@ def _table_distinct_ratios(
     Returns only the candidates the statement measured. A candidate with no
     non-null value, a count that does not read as an integer, an open breaker,
     a stop request or a failed statement leaves it out, so the caller keeps the
-    sample's verdict. A failure counts against the count's own streak (see
-    ``_SamplingCircuitBreaker``), like ``_count_empty_columns``.
+    sample's verdict. A failure counts against the check's own streak (see
+    ``_SamplingCircuitBreaker``), which no other statement's success resets.
     """
     if not candidates:
         return {}
-    if _sampling_breaker.is_open(connector) or _sampling_breaker.count_is_open(
+    if _sampling_breaker.is_open(connector) or _sampling_breaker.uniqueness_is_open(
         connector
     ):
         return {}
@@ -639,7 +675,7 @@ def _table_distinct_ratios(
             for i in range(len(candidates))
         ]
     except Exception as exc:
-        _sampling_breaker.record_failure(connector, exc, counting=True)
+        _sampling_breaker.record_failure(connector, exc, uniqueness=True)
         logger.warning(
             "[%s] checking the uniqueness of %d column(s) over the table failed "
             "(%s) — keeping the sample's verdict",
@@ -648,7 +684,7 @@ def _table_distinct_ratios(
             type(exc).__name__,
         )
         return {}
-    _sampling_breaker.record_count_success(connector)
+    _sampling_breaker.record_uniqueness_success(connector)
     return {
         name: distinct / non_null
         for name, (non_null, distinct) in zip(candidates, measured)
@@ -839,9 +875,9 @@ def calculate_columns_profiling(
     ``is_unique`` flag (at least 95% of non-null values distinct, the measured
     share persisted as ``distinct_ratio``) and the 5 most-common
     values. When the sample is full (the table may hold more rows than it
-    read), every column it judged unique is measured again over the whole
-    table in one statement (``_table_distinct_ratios``), and that ratio
-    replaces the sample's. For non-unique text columns whose sample yields fewer than 5
+    read) and ``probe_distinct_values`` is on, every column it judged unique is
+    measured again over the whole table in one statement
+    (``_table_distinct_ratios``), and that ratio replaces the sample's. For non-unique text columns whose sample yields fewer than 5
     distinct values, runs a ``SELECT DISTINCT`` probe to capture rare enum
     values that the row prefix may have missed.
 
@@ -1274,7 +1310,9 @@ def calculate_columns_profiling(
     if profile_uniqueness:
         # A sample shorter than the cap is the whole table, so its verdict
         # already holds; a full one only saw the table's first rows.
-        if len(df) >= _PROFILING_SAMPLE_LIMIT:
+        # An unbounded read, so it runs under the same switch as the DISTINCT
+        # probe and the empty-column count.
+        if probe_distinct_values and len(df) >= _PROFILING_SAMPLE_LIMIT:
             candidates = [
                 name
                 for name, unique in uniqueness.items()
