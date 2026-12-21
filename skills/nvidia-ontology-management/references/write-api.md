@@ -100,8 +100,7 @@ All `catalog:read`:
 ## Verify after a write
 
 For model import, first re-export the same database-ID scope and compare exact
-persisted structure and properties. Then use MCP `check_answerable` and
-`ask_question` for positive and negative behavior checks. REST equivalents:
+persisted structure and properties. Then use MCP `search_terms` and
+`ask_question` for positive and negative behavior checks. REST equivalent:
 
-- `POST /api/question-entity-coverage`
 - `POST /api/chat/completions` (SSE; `chat:use`)

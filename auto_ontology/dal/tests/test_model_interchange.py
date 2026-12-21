@@ -2016,6 +2016,14 @@ def test_foreign_ids_on_existing_paths_report_all_conflicts(
     assert mi.fetch_export_rows([world.database]) == before
 
 
+@pytest.fixture(autouse=True)
+def _admin_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A replace import needs a caller; the gateway would name an admin."""
+    from auto_ontology.server import owners
+
+    monkeypatch.setattr(owners.postgres_dal, "get_user_role", lambda _user_id: "admin")
+
+
 def _http_client() -> TestClient:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -2023,7 +2031,7 @@ def _http_client() -> TestClient:
 
     app = FastAPI()
     app.include_router(router, prefix="/api")
-    return TestClient(app)
+    return TestClient(app, headers={"x-auto-ontology-user-id": "admin-1"})
 
 
 def _post_document(

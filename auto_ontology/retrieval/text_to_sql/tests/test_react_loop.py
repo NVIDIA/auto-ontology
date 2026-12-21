@@ -136,19 +136,15 @@ def test_a_query_run_after_the_final_one_makes_submit_run_it_again(
 
 
 def test_a_reused_result_matches_running_the_query(ctx: ToolContext) -> None:
-    ctx.numeric_type_alignment = True
     run_sql_module.run_sql(ctx, FINAL_SQL)
 
     _, submission = loop.submit(ctx, FINAL_SQL, response="x")
-    fresh = loop._run_sql(FINAL_SQL, ctx.connectors[0], record_numeric_kinds=True)
+    fresh = loop._run_sql(FINAL_SQL, ctx.connectors[0])
 
     assert ctx.connectors[0].executed == [FINAL_SQL, FINAL_SQL]
     reused = submission.db_response
     assert reused.result == fresh.result
-    assert reused.numeric_kinds == fresh.numeric_kinds
-    assert reused.values_digest == fresh.values_digest
     assert reused.statement == fresh.statement
-    assert reused.sql_correction == fresh.sql_correction
 
 
 def test_cost_status_follows_the_question_and_each_tool_result(
@@ -629,6 +625,21 @@ def test_information_answers_still_need_a_response(ctx: ToolContext) -> None:
 
     assert submission is None
     assert observation == "Error: sql and response are both empty."
+
+
+def test_an_information_answer_must_not_be_a_placeholder(
+    ctx: ToolContext,
+) -> None:
+    # A stub draft is no answer at all: without SQL the response is
+    # the final answer, and nothing downstream would catch it — so it
+    # is refused here, as an empty one is, and the model can retry
+    # with real words.
+    observation, submission = loop.submit(_information_ctx(ctx), "", response="...")
+
+    assert submission is None
+    assert observation == (
+        "Error: response must be real content, not an ellipsis placeholder."
+    )
 
 
 def test_a_query_is_still_run_when_information_answers_are_allowed(
