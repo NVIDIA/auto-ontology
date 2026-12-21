@@ -17,7 +17,8 @@ import sqlglot
 from sqlglot import exp
 from psycopg_pool import ConnectionPool, PoolTimeout
 
-from auto_ontology.connectors.base import StatementTimeout
+from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
 
 def _version(value: str) -> tuple[int, int]:
@@ -179,3 +180,117 @@ class HologresSession:
 
     def close(self) -> None:
         self._finalizer()
+
+
+_SCHEMA_SCOPE = """
+    left(n.nspname, 3) <> 'pg_'
+    AND n.nspname NOT IN ('information_schema', 'hologres', 'hologres_streaming_mv',
+                          'hologres_internal', 'hologres_sys', 'hologres_sample')
+    AND has_schema_privilege(n.oid, 'USAGE')
+"""
+
+
+class HologresDatabase(HologresSession, SQLDatabase):
+    """Batch catalog reads share one permission and namespace predicate."""
+
+    def __init__(
+        self, connection_string: str, schemas: list[str] | None = None
+    ) -> None:
+        from urllib.parse import parse_qs, urlencode
+
+        parsed = urlsplit(connection_string)
+        options = parse_qs(parsed.query, keep_blank_values=True)
+        requested = options.pop("schema", None)
+        if schemas is not None and requested is not None:
+            raise ValueError("Conflicting Hologres schema filters")
+        self._schemas = schemas if schemas is not None else requested
+        if self._schemas is not None and (
+            not self._schemas or not all(s.strip() for s in self._schemas)
+        ):
+            raise ValueError("Empty Hologres schema filter")
+        super().__init__(parsed._replace(query=urlencode(options, doseq=True)).geturl())
+
+    @property
+    def dialect(self) -> str:
+        return "postgres"
+
+    def ping(self) -> None:
+        self._query("SELECT 1")
+
+    def _scoped(self, query: str) -> pd.DataFrame:
+        if self._schemas is None:
+            return self._query(query.format(scope=_SCHEMA_SCOPE))
+        scope = _SCHEMA_SCOPE + " AND n.nspname::text = ANY(%s::text[])"
+        return self._query(query.format(scope=scope), (self._schemas,))
+
+    def get_schemas(self) -> list[str]:
+        frame = self._scoped(
+            "SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE {scope} ORDER BY 1"
+        )
+        return frame["nspname"].tolist()
+
+    def _relations(self, query: str) -> pd.DataFrame:
+        return self._scoped(
+            """
+          WITH visible AS (
+            SELECT c.oid AS relid, c.relkind, n.nspname AS table_schema, c.relname AS table_name
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE {scope} AND NOT c.relispartition
+              AND c.relkind IN ('r','p','m','v')
+              AND has_table_privilege(c.oid, 'SELECT')
+          )
+        """
+            + query
+        )
+
+    def get_tables(self) -> pd.DataFrame:
+        return self._relations(f"""
+            SELECT table_schema, table_name, CASE relkind
+              WHEN 'v' THEN '{TableTypes.VIEW}'
+              WHEN 'm' THEN '{TableTypes.MATERIALIZED_VIEW}'
+              ELSE '{TableTypes.BASE_TABLE}' END AS table_type,
+              obj_description(relid, 'pg_class') AS description
+            FROM visible ORDER BY 1, 2
+        """)
+
+    def get_columns(self) -> pd.DataFrame:
+        return self._relations("""
+            SELECT table_schema, table_name, a.attname AS column_name,
+                   format_type(a.atttypid, a.atttypmod) AS data_type,
+                   NOT a.attnotnull AS is_nullable,
+                   col_description(relid, a.attnum) AS description
+            FROM visible JOIN pg_catalog.pg_attribute a ON a.attrelid=relid
+            WHERE a.attnum>0 AND NOT a.attisdropped ORDER BY 1, 2, a.attnum
+        """)
+
+    def get_views(self) -> pd.DataFrame:
+        return self._relations("""
+            SELECT table_schema, table_name, pg_get_viewdef(relid) AS view_definition
+            FROM visible WHERE relkind IN ('v','m') ORDER BY 1, 2
+        """)
+
+    def get_pks(self) -> pd.DataFrame:
+        return self._relations("""
+            SELECT table_schema, table_name, a.attname AS column_name,
+                   row_number() OVER (PARTITION BY relid ORDER BY array_position(i.indkey,a.attnum)) AS ordinal_position
+            FROM visible JOIN pg_catalog.pg_index i ON i.indrelid=relid
+            JOIN pg_catalog.pg_attribute a ON a.attrelid=relid AND a.attnum=ANY(i.indkey)
+            WHERE i.indisprimary ORDER BY 1, 2, 4
+        """)
+
+    def get_fks(self) -> pd.DataFrame:
+        # Hologres doesn't enforce relational foreign keys. Never infer one from names.
+        return pd.DataFrame(
+            columns=[
+                "table_schema",
+                "table_name",
+                "column_name",
+                "referenced_schema",
+                "referenced_table",
+                "referenced_column",
+            ]
+        )
+
+    def get_queries(self, hours: int = 24) -> pd.DataFrame:
+        return pd.DataFrame(columns=["end_time", "query_text"])

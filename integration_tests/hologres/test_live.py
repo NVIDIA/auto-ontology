@@ -12,6 +12,10 @@ import psycopg
 
 import pytest
 
+from auto_ontology.catalog.extract import data_for_populate_tabular
+from auto_ontology.catalog.store.schemas import get_schema_tables
+from auto_ontology.catalog.write import populate_tabular_data
+from auto_ontology.connectors.registry import create_connector
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.hologres import HologresSession
 
@@ -76,3 +80,40 @@ def test_read_only_and_timeout(hg_url, sandbox):
         assert session.execute("SELECT 1").iat[0, 0] == 1
     finally:
         session.close()
+
+
+def test_catalog(hg_url, sandbox, sandbox_factory, catalog):
+    other = sandbox_factory()
+    other.create("TABLE", "excluded", "(id int)")
+    ref = sandbox.create(
+        "TABLE",
+        "Orders",
+        "(a int NOT NULL, b int NOT NULL, label text, PRIMARY KEY (b,a))",
+    )
+    sandbox.conn.execute(f"COMMENT ON TABLE {ref} IS 'orders'")
+    sandbox.conn.execute(f"COMMENT ON COLUMN {ref}.label IS 'item'")
+    sandbox.create("VIEW", "report", f"AS SELECT a FROM {ref}")
+    with create_connector(hg_url, schemas=[sandbox.name]) as db:
+        assert db.get_schemas() == [sandbox.name]
+        assert db.dialect == "postgres"
+        for _ in range(2):
+            data = data_for_populate_tabular(db)
+            tables = data["tables"].set_index("table_name")
+            assert tables["table_type"].to_dict() == {
+                "Orders": "base table",
+                "report": "view",
+            }
+            assert tables.loc["Orders", "description"] == "orders"
+            columns = data["columns"].query("table_name == 'Orders'")
+            assert columns.column_name.tolist() == ["a", "b", "label"]
+            assert columns.is_nullable.tolist() == [False, False, True]
+            assert columns.iloc[2].description == "item"
+            assert data["pks"].column_name.tolist() == ["b", "a"]
+            assert data["pks"].ordinal_position.tolist() == [1, 2]
+            assert "Orders" in data["views"].iloc[0].view_definition
+            data["database_name"] = catalog
+            populate_tabular_data(data, 1, db.dialect)
+            assert set(get_schema_tables(catalog, sandbox.name).table_name) == {
+                "Orders",
+                "report",
+            }

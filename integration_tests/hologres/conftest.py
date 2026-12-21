@@ -75,3 +75,24 @@ def sandbox_factory(hg_url):
 @pytest.fixture
 def sandbox(sandbox_factory):
     return sandbox_factory()
+
+
+@pytest.fixture
+def catalog():
+    """Use a unique catalog name on a disposable local test server only."""
+    from auto_ontology.dal.session import get_engine
+    from auto_ontology.dal.schema import catalog_database
+
+    engine = get_engine()
+    assert engine.url.host in {
+        "127.0.0.1",
+        "localhost",
+    } and engine.url.database.endswith("_test")
+    name = "ao_it_" + uuid4().hex
+    try:
+        yield name
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                catalog_database.delete().where(catalog_database.c.name == name)
+            )

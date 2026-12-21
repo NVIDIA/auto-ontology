@@ -22,6 +22,7 @@ from auto_ontology.connectors.databricks import DatabricksDatabase
 from auto_ontology.connectors.duckdb import DuckDBDatabase
 from auto_ontology.connectors.fabric import FabricDatabase
 from auto_ontology.connectors.heavydb import HeavyDBDatabase
+from auto_ontology.connectors.hologres import HologresDatabase
 from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
@@ -46,6 +47,7 @@ logger = logging.getLogger(__name__)
 # Note the keys below are connection-string schemes, NOT dialects: ``postgresql``,
 # ``heavydb`` and ``kyuubi`` are valid keys but none is a sqlglot dialect name.
 CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
+    "hologres": HologresDatabase,
     "postgres": PostgresDatabase,
     "postgresql": PostgresDatabase,
     "mysql": MySQLDatabase,
@@ -178,7 +180,7 @@ def create_connector(
 
     *schemas* is an optional ingestion allowlist. It is only honoured by
     connectors that support schema filtering (currently Databricks, Snowflake,
-    Kyuubi, Trino, BigQuery, Fabric, and Oracle); for others it is ignored so
+    Kyuubi, Trino, BigQuery, Fabric, Hologres, and Oracle); for others it is ignored so
     their behaviour is unchanged.
 
     *table_filter* is the connection's regex allow/deny pair. Unlike *schemas*
@@ -199,7 +201,9 @@ def create_connector(
         if connector_class is None:
             raise ValueError(f"Unsupported database type: {connector_type!r}")
 
-        if schemas and connector_class in (
+        if schemas is not None and connector_class is HologresDatabase:
+            connector = connector_class(connection_string, schemas=schemas)
+        elif schemas and connector_class in (
             DatabricksDatabase,
             SnowflakeDatabase,
             KyuubiDatabase,

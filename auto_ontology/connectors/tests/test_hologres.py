@@ -10,6 +10,7 @@ import psycopg
 import pytest
 
 from auto_ontology.connectors.hologres import (
+    HologresDatabase,
     HologresSession,
     _select,
     _settings,
@@ -101,3 +102,25 @@ def test_close_session_if_restore_fails():
             client.execute("SELECT 1", timeout_s=1)
         conn.close.assert_called_once()
         client.close()
+
+
+def test_catalog_scope():
+    with patch.object(HologresSession, "__init__", return_value=None):
+        db = HologresDatabase(URL + "?schema=A%27B&schema=second")
+        with patch.object(db, "_query") as run:
+            for read in (db.get_tables, db.get_views, db.get_columns, db.get_pks):
+                read()
+                query, params = run.call_args.args
+                assert params == (["A'B", "second"],)
+                assert "A'B" not in query and "has_table_privilege" in query
+                assert "relispartition" in query and "hg_dump_script" not in query
+                assert "hologres_streaming_mv" in query
+            run.side_effect = psycopg.errors.InsufficientPrivilege()
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                db.get_pks()
+
+
+@pytest.mark.parametrize("schemas", [[], [""], ["  "]])
+def test_empty_scope_never_broadens_to_all_schemas(schemas):
+    with pytest.raises(ValueError):
+        HologresDatabase(URL, schemas=schemas)
