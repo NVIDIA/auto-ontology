@@ -13,8 +13,9 @@ neither is linked by the model, which picks from the database's catalog; a name
 the catalog does not hold is dropped, whichever side wrote it. A rule left with
 no table is not stored, since a Term reached by no table is never shown.
 
-Rules are keyed by ``{database_name}:{rule_id}``, so a recompile updates each
-rule's Term in place and removes the Terms of rules no longer in the summary.
+Rules are keyed by ``{escaped_database_name}:{rule_id}``, so a recompile
+updates each rule's Term in place and removes the Terms of rules no longer
+in the summary.
 """
 
 from __future__ import annotations

@@ -200,23 +200,31 @@ def test_a_certified_rule_keeps_its_description_and_scope(
     assert shown["columns"] == ["dw.orders.amount"]
 
 
-def test_only_rules_left_out_of_the_database_are_deleted(shop: Shop) -> None:
-    kept, stale = shop.rule("r1"), shop.rule("r2")
+@pytest.mark.parametrize("keep_first", [True, False])
+def test_only_rules_left_out_of_the_database_are_deleted(
+    shop: Shop, keep_first: bool
+) -> None:
+    kept, stale = shop.rule("r1"), shop.rule("archive:r2")
+    archive = f"{shop.name}:archive"
+    archive_key = rt.rule_key_prefix(archive) + "r2"
     elsewhere = rt.upsert_rule_term(
-        rule_key=f"{shop.name}-other:r2",
+        rule_key=archive_key,
         name=f"{shop.prefix} other",
         description="x",
         table_ids=[],
         attribute_ids=[],
     )
 
-    deleted = rt.delete_rule_terms(shop.name, {f"{shop.name}:r1"})
+    assert stale["id"] != elsewhere["id"]
+    names = rt.fetch_rule_term_names(shop.name)
+    assert set(names) == {f"{shop.name}:r1", f"{shop.name}:archive:r2"}
+    assert rt.fetch_rule_term_names(archive) == {archive_key: elsewhere["name"]}
 
-    assert deleted == [stale["id"]]
-    remaining = store().query_read(
-        select(s.term.c.id).where(s.term.c.id.in_([kept["id"], elsewhere["id"]]))
-    )
-    assert len(remaining) == 2
+    keep_keys = {f"{shop.name}:r1"} if keep_first else set()
+    deleted = rt.delete_rule_terms(shop.name, keep_keys)
+
+    assert set(deleted) == ({stale["id"]} if keep_first else {kept["id"], stale["id"]})
+    assert rt.fetch_rule_term_names(archive) == {archive_key: elsewhere["name"]}
 
 
 def test_rule_names_are_read_back_by_key_for_one_database(shop: Shop) -> None:

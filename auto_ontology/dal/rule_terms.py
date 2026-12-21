@@ -25,7 +25,9 @@ from auto_ontology.semantic.constants import SEMANTIC_SOURCE
 
 def rule_key_prefix(database_name: str) -> str:
     """The prefix every rule key of *database_name* starts with."""
-    return f"{database_name}:"
+    # Escape '%' first so a literal '%3A' cannot collide with an encoded ':'.
+    escaped_name = database_name.replace("%", "%25").replace(":", "%3A")
+    return f"{escaped_name}:"
 
 
 def fetch_rule_catalog(database_name: str) -> list[dict[str, Any]]:

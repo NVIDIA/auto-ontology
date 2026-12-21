@@ -120,6 +120,27 @@ def test_explicit_names_are_linked_without_asking_the_model(
     assert store["keep"] == {"db:gpu-0"}
 
 
+def test_compile_keys_separate_database_names_from_rule_ids(
+    store: dict[str, Any],
+) -> None:
+    for database_name, rule_id in (
+        ("sales", "archive:r1"),
+        ("sales:archive", "r1"),
+        ("sales%3Aarchive", "r1"),
+    ):
+        summary = _summary(
+            {"id": rule_id, "name": "Example", "rule": "x", "tables": ["sessions"]}
+        )
+        assert br.compile_business_rule_terms(database_name, summary) == 1
+        assert store["keep"] == {store["written"][-1]["rule_key"]}
+
+    assert [term["rule_key"] for term in store["written"]] == [
+        "sales:archive:r1",
+        "sales%3Aarchive:r1",
+        "sales%253Aarchive:r1",
+    ]
+
+
 def test_the_model_links_a_rule_that_names_nothing_and_unknown_names_are_dropped(
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
