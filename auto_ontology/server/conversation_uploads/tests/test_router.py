@@ -62,10 +62,10 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
 def client() -> TestClient:
     app = FastAPI()
     app.include_router(uploads_router.router, prefix="/api")
-    return TestClient(app)
+    return TestClient(app, headers={_USER_HEADER: "admin-1"})
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def role(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The caller's role; admin unless a test says otherwise."""
     current = ["admin"]
@@ -127,6 +127,7 @@ def test_an_upload_with_no_user_is_refused(
     response = client.post(
         "/api/conversation-uploads",
         files={"file": ("Launch Plan.json", b'{"chat": []}', "application/json")},
+        headers={_USER_HEADER: ""},
     )
 
     assert response.status_code == 401
