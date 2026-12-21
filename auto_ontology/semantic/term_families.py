@@ -47,7 +47,7 @@ from auto_ontology.dal.term_families import (
     replace_term_families,
 )
 from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
-from auto_ontology.semantic.embed import SemanticEmbedder
+from auto_ontology.semantic.embed import CompilerSemanticEmbedder, SemanticEmbedder
 
 logger = logging.getLogger(__name__)
 
@@ -321,6 +321,9 @@ def _reembed_moved_tables(
     )
     for table_id in moved:
         try:
+            if isinstance(embedder, CompilerSemanticEmbedder):
+                embedder.embed_table(table_id, attributes_only=True)
+                continue
             _, attrs = fetch_terms_and_attributes_for_table(table_id)
             for attr in attrs:
                 embedder.vdb.delete_by_id(attr["id"])

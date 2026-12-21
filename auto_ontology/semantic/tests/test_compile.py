@@ -69,6 +69,43 @@ def test_fallback_report_runs_after_unmatched_fk_can_create_a_term(
     assert "Order Customer Map" in caplog.text
 
 
+def test_pending_vectors_retry_before_compiling_and_appear_in_the_summary(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    embedder = MagicMock(spec=semantic_compile.CompilerSemanticEmbedder)
+    monkeypatch.setattr(semantic_compile, "load_domain_summary", MagicMock())
+    monkeypatch.setattr(
+        semantic_compile, "build_semantic_embedder", lambda *_, **__: embedder
+    )
+    monkeypatch.setattr(semantic_compile, "is_flag_enabled", lambda _: False)
+    monkeypatch.setattr(semantic_compile, "is_cancelled", lambda: False)
+    monkeypatch.setattr(
+        semantic_compile, "resolve_extension_tables", MagicMock(return_value=0)
+    )
+    monkeypatch.setattr(
+        semantic_compile, "resolve_semantic_fks", MagicMock(return_value=0)
+    )
+    monkeypatch.setattr(
+        semantic_compile, "attach_unmatched_fk_columns", MagicMock(return_value=0)
+    )
+    monkeypatch.setattr(
+        semantic_compile, "fetch_fallback_term_names_for_database", lambda _: []
+    )
+    pending_count = MagicMock(return_value=2)
+    monkeypatch.setattr(semantic_compile, "pending_embedding_count", pending_count)
+
+    def compile_tables(*_args: object, **_kwargs: object) -> int:
+        embedder.retry_pending.assert_called_once_with()
+        return 0  # All tables already have Terms.
+
+    monkeypatch.setattr(semantic_compile, "compile_semantic_layer", compile_tables)
+    with caplog.at_level("INFO", logger="auto_ontology.semantic.compile"):
+        assert semantic_compile._run_semantic_compilation("dbx") == 0
+
+    pending_count.assert_called_once_with("dbx")
+    assert "Semantic calculation finished with 2 pending vector(s)" in caplog.text
+
+
 def test_a_failed_fallback_count_does_not_fail_reporting(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

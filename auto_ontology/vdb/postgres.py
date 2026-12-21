@@ -908,7 +908,33 @@ class PostgresVDB:
                 _copy_rows(cur, target, rows, batch_size)
             conn.commit()
 
-    def _upsert_copy(self, rows: list[_CopyRow], batch_size: int) -> None:
+    def replace_node_vectors(self, database_name: str, records: list) -> int:
+        """Atomically replace these nodes, including legacy rows with random IDs."""
+        flat = list(_flatten(records))
+        if not flat:
+            return 0
+        node_ids = []
+        for record in flat:
+            metadata = record.get("metadata") or {}
+            node_id = str(metadata.get("id") or "")
+            if not node_id.strip() or metadata.get("database_name") != database_name:
+                raise ValueError("Vector replacement requires node ids in one database")
+            node_ids.append(node_id)
+        rows, skipped, _ = _build_copy_rows(flat, upsert=True, by_placement=True)
+        if skipped or len(rows) != len(set(node_ids)) or len(rows) != len(node_ids):
+            raise ValueError("Vector replacement requires one embedding per node")
+        if self._get_store() is None:
+            raise RuntimeError("Vector replacement requires an initialized collection")
+        self._upsert_copy(rows, 500, replace=(database_name, node_ids))
+        return len(rows)
+
+    def _upsert_copy(
+        self,
+        rows: list[_CopyRow],
+        batch_size: int,
+        *,
+        replace: tuple[str, list[str]] | None = None,
+    ) -> None:
         """COPY rows to a temporary table, then upsert them into the target."""
         target = sql.Identifier(self.schema_name, self.collection_name)
         stage = sql.Identifier(f"_vdb_stage_{uuid.uuid4().hex}")
@@ -926,6 +952,16 @@ class PostgresVDB:
                         target, _COPY_COLUMNS, _COPY_SELECT_COLUMNS, stage
                     )
                 )
+                if replace is not None:
+                    database_name, node_ids = replace
+                    cur.execute(
+                        sql.SQL(
+                            "DELETE FROM {} WHERE database_name = %s "
+                            "AND langchain_metadata ->> 'id' = ANY(%s) "
+                            "AND langchain_id::text <> ALL(%s)"
+                        ).format(target),
+                        (database_name, node_ids, [r[0] for r in rows]),
+                    )
             conn.commit()
 
     @_holds_engine

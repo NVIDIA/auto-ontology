@@ -50,7 +50,11 @@ from auto_ontology.semantic.deterministic import (
     lacks_description,
 )
 from auto_ontology.semantic.domain import DomainSummary
-from auto_ontology.semantic.embed import _MAX_EMBEDDED_JSON_SAMPLE_LEN, SemanticEmbedder
+from auto_ontology.semantic.embed import (
+    _MAX_EMBEDDED_JSON_SAMPLE_LEN,
+    CompilerSemanticEmbedder,
+    SemanticEmbedder,
+)
 from auto_ontology.semantic.fk_suggester import (
     declared_pk_column_names,
     suggest_potential_foreign_keys,
@@ -1532,7 +1536,14 @@ def process_table(
     elif undocumented:
         with _step(table_name, f"Describing {undocumented} undocumented column(s)"):
             fill_missing_column_descriptions(
-                table_id, non_fk_columns, columns_profiling_samples
+                table_id,
+                non_fk_columns,
+                columns_profiling_samples,
+                catalog_refresh=(
+                    embedder.refresh_catalog
+                    if isinstance(embedder, CompilerSemanticEmbedder)
+                    else None
+                ),
             )
 
     # --- Build attribute specs for non-FK columns ---
@@ -1606,8 +1617,13 @@ def process_table(
         elif embedder is not None and terms:
             try:
                 with _step(table_name, f"Embedding {len(terms)} term(s)"):
-                    for term in terms:
-                        embedder.embed_term(term, attrs_by_term.get(term["name"], []))
+                    if isinstance(embedder, CompilerSemanticEmbedder):
+                        embedder.embed_table(table_id, new_terms=True)
+                    else:
+                        for term in terms:
+                            embedder.embed_term(
+                                term, attrs_by_term.get(term["name"], [])
+                            )
             except Exception:
                 logger.warning("[%s] inline embed failed", table_name)
 

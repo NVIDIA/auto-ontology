@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
@@ -230,6 +231,8 @@ def fill_missing_column_descriptions(
     table_id: str,
     columns: list[dict[str, Any]],
     columns_profiling_samples: dict[str, dict[str, Any]] | None = None,
+    *,
+    catalog_refresh: Callable[[str, list[str]], int] | None = None,
 ) -> list[str]:
     """Give each of *columns* lacking a description a short generated one.
 
@@ -252,7 +255,10 @@ def fill_missing_column_descriptions(
             written.append(col["name"])
     if written_ids:
         try:
-            refresh_catalog_embeddings([*written_ids, table_id])
+            if catalog_refresh is not None:
+                catalog_refresh(table_id, [*written_ids, table_id])
+            else:
+                refresh_catalog_embeddings([*written_ids, table_id])
         except Exception:
             logger.warning(
                 "data VDB refresh after describing columns of table %s failed",

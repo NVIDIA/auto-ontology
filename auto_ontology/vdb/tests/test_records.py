@@ -244,6 +244,30 @@ def test_an_upsert_replaces_the_vector_rather_than_adding_a_copy(vdb: Any) -> No
     assert [float(value) for value in vector.strip("[]").split(",")] == _unit(1)
 
 
+def test_compiler_vector_replacement_is_scoped_atomic_and_idempotent(vdb: Any) -> None:
+    old = _turn("t1", "c1", 0)
+    unrelated = _turn("t1", "c1", 2)
+    unrelated["metadata"]["database_name"] = "a different database"
+    vdb.run(to_vdb_records([old, unrelated]))
+    before = _snapshot(vdb)
+
+    bad = _turn("t1", "c1", 1)
+    bad["metadata"]["embedding"] = [1.0]
+    with pytest.raises(psycopg.Error):
+        vdb.replace_node_vectors("shared", to_vdb_records([bad]))
+    assert sorted(_snapshot(vdb)) == sorted(before)
+
+    new = _turn("t1", "c1", 1)
+    for _ in range(2):
+        assert vdb.replace_node_vectors("shared", to_vdb_records([new])) == 1
+    assert _count(vdb) == 2
+    vectors = {
+        tuple(float(v) for v in vec.strip("[]").split(","))
+        for _, _, vec in _snapshot(vdb)
+    }
+    assert vectors == {tuple(_unit(1)), tuple(_unit(2))}
+
+
 def test_duplicate_ids_in_one_upsert_batch_keep_the_last_row(vdb: Any) -> None:
     written = vdb.write_to_index(
         to_vdb_records(

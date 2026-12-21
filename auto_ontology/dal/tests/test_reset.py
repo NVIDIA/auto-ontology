@@ -43,6 +43,13 @@ from sqlalchemy import select  # noqa: E402
 
 from auto_ontology.dal import reset as r  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
+from auto_ontology.dal.semantic_embeddings import (  # noqa: E402
+    finish_embeddings,
+    lock_embeddings,
+    pending_embedding_count,
+    pending_embeddings,
+    queue_embeddings,
+)
 from auto_ontology.dal.session import store, write_transaction  # noqa: E402
 
 
@@ -222,6 +229,35 @@ def test_deleting_one_database_leaves_the_other_alone(world) -> None:
 # --------------------------------------------------------------------------
 # the deletes are narrower than the traversal was
 # --------------------------------------------------------------------------
+
+
+def test_scoped_reset_revokes_only_its_pending_embeddings(world) -> None:
+    _, make = world
+    shop, warehouse = make("shop"), make("warehouse")
+    superseded = queue_embeddings(shop.table, ["a"])
+    current = queue_embeddings(shop.table, ["a", "b"])
+    catalog = queue_embeddings(shop.table, [shop.table, shop.column])
+    other = queue_embeddings(warehouse.table, ["a"])
+
+    with write_transaction():
+        assert lock_embeddings(shop.table, superseded) == {}
+        assert lock_embeddings(shop.table, current) == current
+        finish_embeddings(shop.table, superseded)
+    assert pending_embeddings(shop.name) == {shop.table: current | catalog}
+    assert pending_embedding_count(shop.name) == 4
+
+    r.delete_semantic_layer(shop.name)
+    with write_transaction():
+        assert lock_embeddings(shop.table, current) == {}
+        assert lock_embeddings(shop.table, catalog) == catalog
+    assert pending_embeddings(shop.name) == {shop.table: catalog}
+    assert pending_embeddings(warehouse.name) == {warehouse.table: other}
+    assert pending_embedding_count(shop.name) == 2
+    assert pending_embedding_count(warehouse.name) == 1
+
+    r.delete_all_data(shop.name)
+    assert pending_embedding_count(shop.name) == 0
+    assert pending_embedding_count(warehouse.name) == 1
 
 
 def test_a_term_shared_with_another_database_survives(world) -> None:

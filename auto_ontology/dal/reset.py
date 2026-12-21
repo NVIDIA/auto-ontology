@@ -235,6 +235,23 @@ def delete_semantic_layer(database_name: str | None = None) -> int:
 
 def _delete_semantic_rows(database_name: str | None) -> int:
     """The transactional half: semantic rows only, no embeddings."""
+    markers = s.semantic_embedding_pending
+    # Compiler-generated catalog descriptions survive a semantic reset, so
+    # their outstanding vectors must survive too. A data reset cascades both.
+    catalog_column = (
+        select(s.catalog_column.c.id)
+        .where(
+            s.catalog_column.c.id == markers.c.node_id,
+            s.catalog_column.c.table_id == markers.c.table_id,
+        )
+        .exists()
+    )
+    pending = delete(markers).where(
+        markers.c.node_id != markers.c.table_id, ~catalog_column
+    )
+    if database_name is not None:
+        pending = pending.where(markers.c.table_id.in_(_table_ids(database_name)))
+    store().query_write(pending)
     if database_name is None:
         deleted = _delete_all_semantic()
     else:

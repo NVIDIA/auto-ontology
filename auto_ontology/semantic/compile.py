@@ -11,12 +11,16 @@ import os
 import time
 
 from auto_ontology.dal.terms import fetch_fallback_term_names_for_database
+from auto_ontology.dal.semantic_embeddings import pending_embedding_count
 from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.attribute_descriptions import describe_column_attributes
 from auto_ontology.semantic.bridge_tables import build_bridge_tables_sql_attributes
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
-from auto_ontology.semantic.embed import build_semantic_embedder
+from auto_ontology.semantic.embed import (
+    CompilerSemanticEmbedder,
+    build_semantic_embedder,
+)
 from auto_ontology.semantic.extension_tables import resolve_extension_tables
 from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
 from auto_ontology.semantic.term_families import resolve_term_families
@@ -84,7 +88,7 @@ def _run_semantic_compilation(
     summary = domain_summary or load_domain_summary(database_name)
 
     started = time.monotonic()
-    embedder = build_semantic_embedder(database_name)
+    embedder = build_semantic_embedder(database_name, for_compilation=True)
 
     logger.info("=" * 60)
     logger.info(
@@ -92,6 +96,11 @@ def _run_semantic_compilation(
         database_name,
     )
     logger.info("=" * 60)
+
+    if isinstance(embedder, CompilerSemanticEmbedder) and not is_cancelled():
+        # Retry the previous pass's outstanding vectors even when every table
+        # already has a Term. Fresh timeouts wait until the next pass.
+        embedder.retry_pending()
 
     # A failed table must fail the pass, but the stages below still run: they
     # build on the tables that did compile. The error is re-raised once those
@@ -245,6 +254,22 @@ def _run_semantic_compilation(
         if table_failure is None
         else f"with {len(table_failure.failed_tables)} failed table(s)"
     )
+    if isinstance(embedder, CompilerSemanticEmbedder):
+        try:
+            pending = pending_embedding_count(database_name)
+            if pending:
+                verdict = (
+                    f"with {pending} pending vector(s)"
+                    if table_failure is None
+                    else (f"{verdict} and {pending} pending vector(s)")
+                )
+                logger.warning(
+                    "Semantic vector writes deferred database=%r pending=%d",
+                    database_name,
+                    pending,
+                )
+        except Exception:
+            logger.warning("Could not count pending semantic vectors", exc_info=True)
     logger.info("=" * 60)
     logger.log(
         logging.INFO if table_failure is None else logging.ERROR,

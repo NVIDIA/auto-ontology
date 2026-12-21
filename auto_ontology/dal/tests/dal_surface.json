@@ -267,6 +267,13 @@
     "modified_search_expr": "(label: 'str') -> 'ColumnElement'",
     "parse_narrowing": "(raw: 'Mapping[str, Any] | None') -> 'SearchNarrowing'"
   },
+  "semantic_embeddings": {
+    "finish_embeddings": "(table_id: str, revisions: dict[str, str]) -> None",
+    "lock_embeddings": "(table_id: str, revisions: dict[str, str]) -> dict[str, str]",
+    "pending_embedding_count": "(database_name: str) -> int",
+    "pending_embeddings": "(database_name: str) -> dict[str, dict[str, str]]",
+    "queue_embeddings": "(table_id: str, node_ids: list[str]) -> dict[str, str]"
+  },
   "session": {
     "StoreConn": "class(object)",
     "dispose_engine": "() -> 'None'",
@@ -381,7 +388,7 @@
     "fetch_term_synonyms": "(attr_ids: 'list[str]') -> 'dict[str, list[str]]'",
     "fetch_term_table_pairs": "(zone_ids: 'list[str] | None' = None, data_ids_by_zone: 'dict[str, set[str]] | None' = None, database_name: 'str | None' = None, *, term_ids: 'list[str] | None' = None, table_ids: 'list[str] | None' = None) -> 'list[dict[str, Any]]'",
     "fetch_term_zones_map": "(zone_ids: 'list[str] | None' = None, term_ids: 'list[str] | None' = None) -> 'dict[str, list[dict[str, Any]]]'",
-    "fetch_terms_and_attributes_for_table": "(table_id: 'str') -> 'tuple[list[dict[str, Any]], list[dict[str, Any]]]'",
+    "fetch_terms_and_attributes_for_table": "(table_id: 'str', *, include_column_id: 'bool' = False) -> 'tuple[list[dict[str, Any]], list[dict[str, Any]]]'",
     "fetch_terms_by_ids": "(term_ids: 'list[str]', *, skip: 'int' = 0, limit: 'int | None' = None) -> 'list[dict[str, Any]]'",
     "fetch_terms_with_sqls": "(source: 'str' = 'semantic', database_name: 'str | None' = None) -> 'list[dict[str, Any]]'",
     "find_column_attribute_by_column_id": "(column_id: 'str') -> 'str | None'",

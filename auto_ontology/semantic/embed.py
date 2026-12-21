@@ -8,14 +8,28 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from itertools import batched
 from typing import Any
 
-from auto_ontology.utils.embedding import EmbedParams, batch_embed
+from auto_ontology.dal.datasources import fetch_tables_and_columns_by_node_ids
+from auto_ontology.dal.pii import pii_tagged_column_ids
+from auto_ontology.dal.semantic_embeddings import (
+    finish_embeddings,
+    lock_embeddings,
+    pending_embeddings,
+    queue_embeddings,
+)
+from auto_ontology.dal.session import write_transaction
+from auto_ontology.dal.terms import fetch_terms_and_attributes_for_table
+from auto_ontology.semantic.cancellation import is_cancelled
+from auto_ontology.semantic.embed_transport import embed_compiler_batch
+from auto_ontology.utils.embedding import EmbedParams, batch_embed, stamp_embed_model
+from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp
 from auto_ontology.utils.model_config import resolve
 from auto_ontology.utils.sample_values import stringify_sample_values
-from auto_ontology.vdb import get_semantic_vdb
+from auto_ontology.vdb import get_data_vdb, get_semantic_vdb
 from auto_ontology.vdb.postgres import PostgresVDB
-from auto_ontology.vdb.records import write_embedded_rows
+from auto_ontology.vdb.records import to_vdb_records, write_embedded_rows
 
 logger = logging.getLogger(__name__)
 
@@ -101,8 +115,170 @@ class SemanticEmbedder:
         return self.embed_term({}, attrs)
 
 
+@dataclass
+class CompilerSemanticEmbedder(SemanticEmbedder):
+    """Table-scoped writes with durable, identifier-only retry markers."""
+
+    def embed_table(
+        self, table_id: str, *, attributes_only: bool = False, new_terms: bool = False
+    ) -> int:
+        rows = self._table_rows(table_id, attributes_only=attributes_only)
+        revisions = queue_embeddings(table_id, list(rows))
+        return self._write_batches(
+            table_id, rows, revisions, self.vdb, replace_existing=not new_terms
+        )
+
+    def refresh_catalog(self, table_id: str, node_ids: list[str]) -> int:
+        """Refresh the catalog vectors touched by compiler-written descriptions."""
+        rows = self._catalog_rows(table_id, set(node_ids))
+        revisions = queue_embeddings(table_id, list(rows))
+        return self._write_batches(table_id, rows, revisions, get_data_vdb())
+
+    def retry_pending(self) -> None:
+        for table_id, revisions in pending_embeddings(self.database_name).items():
+            if is_cancelled():
+                break
+            try:
+                rows = self._table_rows(table_id, only=set(revisions))
+                remaining = set(revisions) - rows.keys()
+                catalog = self._catalog_rows(table_id, remaining) if remaining else {}
+                finish_embeddings(
+                    table_id,
+                    {key: revisions[key] for key in remaining - catalog.keys()},
+                )
+                self._write_batches(table_id, rows, revisions, self.vdb)
+                if catalog:
+                    self._write_batches(table_id, catalog, revisions, get_data_vdb())
+            except Exception as exc:
+                logger.warning(
+                    "Semantic embeddings deferred table=%s outcome=%s",
+                    table_id,
+                    type(exc).__name__,
+                )
+
+    def _table_rows(
+        self,
+        table_id: str,
+        *,
+        attributes_only: bool = False,
+        only: set[str] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        terms, attrs = fetch_terms_and_attributes_for_table(
+            table_id, include_column_id=True
+        )
+        selected = [a for a in attrs if only is None or a["id"] in only]
+        pii = pii_tagged_column_ids(
+            list({a["column_id"] for a in selected if a.get("column_id")})
+        )
+        terms_by_name = {term["name"]: term for term in terms}
+        rows: list[dict[str, Any]] = []
+        if not attributes_only:
+            for term in terms:
+                if only is None or term["id"] in only:
+                    rows.extend(_build_rows(self.database_name, term, []))
+        for attr in selected:
+            column_id = attr.get("column_id")
+            if not column_id or column_id in pii:
+                attr = {**attr, "sample_values": None}
+            term = terms_by_name.get(attr.get("term_name"), {})
+            rows.extend(
+                _build_rows(
+                    self.database_name, {"synonyms": term.get("synonyms")}, [attr]
+                )
+            )
+        stamp_embed_model(rows, self.embed_params)
+        return {str(row["metadata"]["id"]): row for row in rows}
+
+    def _catalog_rows(self, table_id: str, only: set[str]) -> dict[str, dict[str, Any]]:
+        tables, columns, database_name = fetch_tables_and_columns_by_node_ids(
+            [table_id]
+        )
+        if tables.empty:
+            return {}
+        if database_name != self.database_name:
+            raise ValueError("Catalog vector batch belongs to another database")
+        if not columns.empty:
+            pii = pii_tagged_column_ids(columns["id"].tolist())
+            columns.loc[columns["id"].isin(pii), "sample_values"] = None
+        frame = CatalogEmbeddingRowsOp(database_name=database_name).process(
+            (tables, columns)
+        )
+        rows = frame.to_dict(orient="records")
+        stamp_embed_model(rows, self.embed_params)
+        return {
+            row["metadata"]["id"]: row for row in rows if row["metadata"]["id"] in only
+        }
+
+    def _write_batches(
+        self,
+        table_id: str,
+        rows: dict[str, dict[str, Any]],
+        revisions: dict[str, str],
+        vdb: PostgresVDB,
+        *,
+        replace_existing: bool = True,
+    ) -> int:
+        written = 0
+        for node_ids in batched(
+            sorted(rows), max(1, self.embed_params.inference_batch_size)
+        ):
+            if is_cancelled():
+                break
+            try:
+                vectors = embed_compiler_batch(
+                    [rows[node_id]["text"] for node_id in node_ids],
+                    self.embed_params,
+                    batch_id=f"{table_id}/{node_ids[0]}",
+                )
+                if is_cancelled():
+                    break
+                embedded = {}
+                for node_id, vector in zip(node_ids, vectors, strict=True):
+                    if vector:
+                        row = rows[node_id]
+                        embedded[node_id] = {
+                            **row,
+                            "metadata": {**row["metadata"], "embedding": vector},
+                        }
+                # Never hold a DB lock while waiting on the endpoint. Reset and
+                # newer work can revoke a marker while the request is in flight.
+                with write_transaction():
+                    active = lock_embeddings(
+                        table_id, {node_id: revisions[node_id] for node_id in embedded}
+                    )
+                    records = to_vdb_records([embedded[node_id] for node_id in active])
+                    if not records:
+                        count = 0
+                    elif replace_existing:
+                        count = vdb.replace_node_vectors(self.database_name, records)
+                    else:
+                        # This table was just assigned its first Terms. Use
+                        # stable IDs, without scanning legacy vectors on ingest.
+                        count = vdb.run(records, by_placement=True)
+                    if count != len(active):
+                        raise RuntimeError("Not all semantic vectors were written")
+                    finish_embeddings(table_id, active)
+                    written += count
+                if len(embedded) != len(node_ids):
+                    logger.warning(
+                        "Semantic embeddings incomplete table=%s missing=%d",
+                        table_id,
+                        len(node_ids) - len(embedded),
+                    )
+            except Exception as exc:
+                # The outstanding markers survive both endpoint and write
+                # failures. Defer subsequent batches from this table too.
+                logger.warning(
+                    "Semantic embeddings deferred table=%s outcome=%s",
+                    table_id,
+                    type(exc).__name__,
+                )
+                break
+        return written
+
+
 def build_semantic_embedder(
-    database_name: str,
+    database_name: str, *, for_compilation: bool = False
 ) -> SemanticEmbedder | None:
     """Construct an embedder bound to the semantic VDB, or None when disabled."""
     api_key = resolve("EMBED", "API_KEY")
@@ -119,7 +295,8 @@ def build_semantic_embedder(
         api_key=api_key,
     )
     vdb = get_semantic_vdb()
-    return SemanticEmbedder(
+    embedder_class = CompilerSemanticEmbedder if for_compilation else SemanticEmbedder
+    return embedder_class(
         database_name=database_name,
         embed_params=embed_params,
         vdb=vdb,

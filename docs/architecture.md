@@ -149,6 +149,17 @@ yet, so terms you've edited are kept.
 time. All LLM calls in compilation use the `REASONING` model, capped at
 `SEMANTIC_LLM_MAX_INFLIGHT` (6) concurrent requests.
 
+Compiler writes to the semantic vector index, and catalog refreshes caused by
+compiler-generated descriptions, have a separate batch deadline
+(`SEMANTIC_EMBED_BATCH_BUDGET_S`, 75 seconds by default). It includes the
+queue and a single retry loop, and does not change catalog ingest or chat.
+The idle read timeout (`SEMANTIC_EMBED_READ_TIMEOUT_S`, 30 seconds by default)
+is also capped by the remaining batch budget.
+The compiler records queue, connection and response timings and logs network
+failures even when there is no HTTP status. An incomplete write keeps the
+previous vectors and leaves only outstanding node IDs for the next pass,
+which reconstructs their input from the current catalog.
+
 | Step | Kind | Default | Controlled by |
 | --- | --- | --- | --- |
 | Sample up to 1,000 rows; mark a column unique when at least 95% of its sampled values are distinct (`distinct_ratio`); keep the lowest distinct values of suspected key columns | SQL | On | Needs a live connection. The sample runs when any of `data_profiling_enabled` (uniqueness and `distinct_ratio`), `columns_sample_values_enabled` (sample values) or `date_time_format_detection_enabled` is on; each saves only its own part |

@@ -1837,6 +1837,21 @@ semantic_compilation_history = Table(
     ),
 )
 
+# Keep identifiers only. A retry builds embeddings from the current catalog,
+# never from saved prompt text or sample values.
+semantic_embedding_pending = Table(
+    "semantic_embedding_pending",
+    METADATA,
+    Column(
+        "table_id",
+        Text,
+        ForeignKey(catalog_table.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("node_id", Text, primary_key=True),
+    Column("revision", Text, nullable=False),
+)
+
 
 # ---------------------------------------------------------------------------
 # User groups

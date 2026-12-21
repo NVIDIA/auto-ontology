@@ -33,7 +33,7 @@ from auto_ontology.semantic.deterministic import (
     fill_missing_column_descriptions,
 )
 from auto_ontology.semantic.domain import DomainSummary
-from auto_ontology.semantic.embed import SemanticEmbedder
+from auto_ontology.semantic.embed import CompilerSemanticEmbedder, SemanticEmbedder
 from auto_ontology.semantic.models import ColumnAttributeSpec
 from auto_ontology.semantic.term_extractor import (
     apply_display_names_to_specs,
@@ -120,7 +120,16 @@ def _attach_table(
             }
             for col in columns
         }
-        fill_missing_column_descriptions(table_id, columns, profiling)
+        fill_missing_column_descriptions(
+            table_id,
+            columns,
+            profiling,
+            catalog_refresh=(
+                embedder.refresh_catalog
+                if isinstance(embedder, CompilerSemanticEmbedder)
+                else None
+            ),
+        )
     specs = column_attribute_specs(columns, [])
     if not specs:
         return 0
@@ -200,6 +209,9 @@ def _attach_to_new_term(
 
 def _embed_table_terms(table: dict[str, Any], embedder: SemanticEmbedder) -> None:
     try:
+        if isinstance(embedder, CompilerSemanticEmbedder):
+            embedder.embed_table(table["id"])
+            return
         terms, attrs = fetch_terms_and_attributes_for_table(table["id"])
         attrs_by_term: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for attr in attrs:

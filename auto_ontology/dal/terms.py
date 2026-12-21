@@ -1276,7 +1276,7 @@ def fetch_terms_with_sqls(
     return list(grouped.values())
 
 
-def _embedding_attrs_for_table(table_id: str):
+def _embedding_attrs_for_table(table_id: str, *, include_column_id: bool):
     return (
         select(
             s.column_attribute.c.name,
@@ -1284,6 +1284,7 @@ def _embedding_attrs_for_table(table_id: str):
             s.column_attribute.c.term_name,
             s.column_attribute.c.source_column,
             s.catalog_column.c.description.label("column_description"),
+            *([s.catalog_column.c.id.label("column_id")] if include_column_id else []),
             attribute_family_prefix(s.column_attribute.c.id).label("family_prefix"),
             s.catalog_column.c.sample_values,
             s.catalog_column.c.is_unique,
@@ -1314,7 +1315,7 @@ def _embedding_attrs_for_table(table_id: str):
 
 
 def fetch_terms_and_attributes_for_table(
-    table_id: str,
+    table_id: str, *, include_column_id: bool = False
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """``(terms, attrs)`` written for one table — the inline embedding input."""
     terms = store().query_read(
@@ -1340,7 +1341,9 @@ def fetch_terms_and_attributes_for_table(
         )
         .group_by(s.term.c.id)
     )
-    attrs = store().query_read(_embedding_attrs_for_table(table_id))
+    attrs = store().query_read(
+        _embedding_attrs_for_table(table_id, include_column_id=include_column_id)
+    )
     return [dict(r) for r in terms], [dict(r) for r in attrs]
 
 
