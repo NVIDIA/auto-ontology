@@ -453,6 +453,42 @@ def test_no_answer_is_reported_as_unconstructable(
     assert pipeline.route_react(result) == "unconstructable_sql_response"
 
 
+def test_a_failed_model_call_is_not_reported_as_an_unanswerable_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    episode = EpisodeResult(
+        None, "model_error", 0, [{"role": "error", "content": "[400] Bad Request"}]
+    )
+    monkeypatch.setattr(agent_module, "run_episode", lambda *a, **k: episode)
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    path_state = result["path_state"]
+    assert result["decision"] == "unconstructable"
+    assert path_state["react_end_reason"] == "model_error"
+    explanation = path_state["unconstructable_explanation"]
+    assert explanation == agent_module._MODEL_UNAVAILABLE
+    assert "rephras" not in explanation.lower()
+    assert path_state["error"] == {
+        "type": "ModelError",
+        "message": "[400] Bad Request",
+        "agent": "react_sql_agent",
+    }
+
+
+def test_a_question_the_model_gave_up_on_still_asks_for_a_rephrase(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_module, "run_episode", lambda *a, **k: _episode(None, "no_submission")
+    )
+
+    path_state = agent_module.ReactSQLAgent().execute(_state())["path_state"]
+
+    assert path_state["unconstructable_explanation"] == agent_module._UNANSWERED
+    assert "error" not in path_state
+
+
 def test_the_pipeline_has_only_the_agent_and_its_two_outcomes() -> None:
     assert set(pipeline.create_steps()) == {
         "react_sql_agent",
