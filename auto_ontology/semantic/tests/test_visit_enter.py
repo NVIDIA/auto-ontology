@@ -2949,3 +2949,165 @@ def test_the_count_quotes_names_the_way_the_dialect_does(
     store_empty_marks.assert_called_once_with(
         "t1", ["binlabel", 'shelf "a" code'], ["partno"]
     )
+
+
+# ----------------------------------------------------------------------
+# Uniqueness checked over the whole table
+# ----------------------------------------------------------------------
+
+
+class _UniquenessConnector(_CappedConnector):
+    """A capped connector that answers the row sample and the uniqueness check.
+
+    *table_counts* maps a column to its ``(non_null, distinct)`` counts over the
+    whole table; *check_error* is raised by the check. The result labels are not
+    the aliases the statement asked for, as with a driver that renames them.
+    """
+
+    def __init__(
+        self,
+        sample: pd.DataFrame,
+        *,
+        table_counts: dict[str, tuple[object, object]] | None = None,
+        check_error: Exception | None = None,
+    ) -> None:
+        super().__init__()
+        self.sample = sample
+        self.table_counts = table_counts or {}
+        self.check_error = check_error
+
+    @property
+    def checks(self) -> list[str]:
+        return [sql for sql, _ in self.calls if "COUNT(DISTINCT" in sql]
+
+    def execute(self, sql: str, parameters=None, *, timeout_s: int | None = None):
+        self.calls.append((sql, timeout_s))
+        if "COUNT(DISTINCT" in sql:
+            if self.check_error is not None:
+                raise self.check_error
+            names = re.findall(r"COUNT\(DISTINCT `((?:[^`]|``)+)`\)", sql)
+            row = [count for name in names for count in self.table_counts[name]]
+            labels = [f"_col{i}" for i in range(len(row))]
+            return pd.DataFrame([row], columns=labels, dtype=object)
+        return self.sample
+
+
+def _ids_then(**columns: list[object]) -> pd.DataFrame:
+    """A full sample: ``product_id`` distinct in every row, plus *columns*."""
+    return pd.DataFrame({"product_id": list(range(_PROFILING_SAMPLE_LIMIT)), **columns})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_column_unique_in_the_first_rows_but_repeated_later_is_not_unique(
+    _samples: MagicMock,
+    mock_store_unique: MagicMock,
+    _dates: MagicMock,
+    store_distinct_ratios: MagicMock,
+) -> None:
+    # The OntologyBench case: 5,298 rows hold only 1,862 product ids, but the
+    # first 1,000 rows repeat none of them.
+    connector = _UniquenessConnector(
+        _ids_then(), table_counts={"product_id": (5298, 1862)}
+    )
+
+    result = _profile(TABLE, _typed("product_id"), connector)
+
+    assert result["product_id"]["is_unique"] is False
+    mock_store_unique.assert_called_once_with("t1", {"product_id": False})
+    store_distinct_ratios.assert_called_once_with(
+        "t1", {"product_id": pytest.approx(1862 / 5298)}
+    )
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_column_unique_over_the_whole_table_stays_unique(
+    _samples: MagicMock,
+    mock_store_unique: MagicMock,
+    _dates: MagicMock,
+    store_distinct_ratios: MagicMock,
+) -> None:
+    connector = _UniquenessConnector(
+        _ids_then(), table_counts={"product_id": (5298, 5298)}
+    )
+
+    result = _profile(TABLE, _typed("product_id"), connector)
+
+    assert result["product_id"]["is_unique"] is True
+    mock_store_unique.assert_called_once_with("t1", {"product_id": True})
+    store_distinct_ratios.assert_called_once_with("t1", {"product_id": 1.0})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_only_the_sample_unique_candidates_are_checked_in_one_statement(
+    *_mocks: MagicMock,
+) -> None:
+    sample = _ids_then(
+        order_id=[i + 10_000 for i in range(_PROFILING_SAMPLE_LIMIT)],
+        status=["open", "closed"] * (_PROFILING_SAMPLE_LIMIT // 2),
+        payload=[f"p{i}" for i in range(_PROFILING_SAMPLE_LIMIT)],
+    )
+    connector = _UniquenessConnector(
+        sample,
+        table_counts={"product_id": (5298, 1862), "order_id": (5298, 5298)},
+    )
+    columns = [
+        *_typed("product_id", "order_id"),
+        {"name": "status", "data_type": "text"},
+        {"name": "payload", "data_type": "jsonb"},
+    ]
+
+    result = _profile(TABLE, columns, connector)
+
+    assert connector.checks == [
+        "SELECT COUNT(`product_id`) AS ao_n0, COUNT(DISTINCT `product_id`) AS ao_d0, "
+        "COUNT(`order_id`) AS ao_n1, COUNT(DISTINCT `order_id`) AS ao_d1 "
+        "FROM `raw`.`elk_log`"
+    ]
+    assert {name: profile["is_unique"] for name, profile in result.items()} == {
+        "product_id": False,
+        "order_id": True,
+        "status": False,
+        # Not checked: one json column would fail the whole statement.
+        "payload": True,
+    }
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_sample_shorter_than_the_limit_is_the_whole_table_and_is_not_rechecked(
+    *_mocks: MagicMock,
+) -> None:
+    connector = _UniquenessConnector(pd.DataFrame({"product_id": list(range(40))}))
+
+    result = _profile(TABLE, _typed("product_id"), connector)
+
+    assert connector.checks == []
+    assert result["product_id"]["is_unique"] is True
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_failed_check_keeps_the_sample_verdict(
+    _samples: MagicMock,
+    mock_store_unique: MagicMock,
+    _dates: MagicMock,
+    store_distinct_ratios: MagicMock,
+) -> None:
+    connector = _UniquenessConnector(
+        _ids_then(), check_error=TimeoutError("statement timed out")
+    )
+
+    result = _profile(TABLE, _typed("product_id"), connector)
+
+    assert len(connector.checks) == 1
+    assert result["product_id"]["is_unique"] is True
+    mock_store_unique.assert_called_once_with("t1", {"product_id": True})
+    store_distinct_ratios.assert_called_once_with("t1", {"product_id": 1.0})

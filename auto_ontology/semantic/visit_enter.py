@@ -103,6 +103,17 @@ _EXCLUDED_SAMPLE_TYPES = ("date", "time", "timestamp", "datetime", "uuid")
 # ensures rare-but-meaningful enum values (e.g. 'Banned', 'Restricted') land in
 # the embedded description even when the dominant value fills the row prefix.
 _LOW_CARDINALITY_MAX = 25
+# Declared data-type substrings whose values ``COUNT(DISTINCT ...)`` cannot
+# compare on every engine (see ``_is_distinct_countable``).
+_NOT_DISTINCT_COUNTABLE_TYPES = (
+    "json",
+    "array",
+    "struct",
+    "map",
+    "variant",
+    "blob",
+    "bytea",
+)
 # Declared data-type substrings treated as free/categorical text.
 _TEXT_SAMPLE_TYPES = ("char", "text", "string", "clob", "enum")
 # JSONB nested-key names that mark a sibling value as unit-qualified (e.g.
@@ -340,6 +351,21 @@ def _is_text_sample_type(data_type: str | None) -> bool:
     return any(token in lowered for token in _TEXT_SAMPLE_TYPES)
 
 
+def _is_distinct_countable(data_type: str | None) -> bool:
+    """Whether ``COUNT(DISTINCT <column>)`` can run on the declared type.
+
+    ``json``, arrays and structured types have no equality on some engines, and
+    one such column would fail the statement for every column checked with it.
+    """
+    if not data_type:
+        return True
+    lowered = data_type.lower()
+    return not (
+        lowered.endswith("[]")
+        or any(token in lowered for token in _NOT_DISTINCT_COUNTABLE_TYPES)
+    )
+
+
 def _date_shapes_seen(values: Sequence[Any]) -> list[str]:
     """Distinct recognized date/timestamp shapes among *values*, in first-seen order.
 
@@ -573,6 +599,63 @@ def _count_empty_columns(
     return empty
 
 
+def _table_distinct_ratios(
+    connector: "SQLDatabase",
+    table_name: str,
+    qualified: str,
+    candidates: list[str],
+) -> dict[str, float]:
+    """The share of distinct non-null values each candidate holds in the table.
+
+    A first-rows sample cannot see a repeat past its prefix, so a column that
+    looked unique there is measured once more over the whole table: one
+    ``COUNT(<column>)`` and one ``COUNT(DISTINCT <column>)`` per candidate in a
+    single statement, read by position because a driver may rename the labels.
+
+    Returns only the candidates the statement measured. A candidate with no
+    non-null value, a count that does not read as an integer, an open breaker,
+    a stop request or a failed statement leaves it out, so the caller keeps the
+    sample's verdict. A failure counts against the count's own streak (see
+    ``_SamplingCircuitBreaker``), like ``_count_empty_columns``.
+    """
+    if not candidates:
+        return {}
+    if _sampling_breaker.is_open(connector) or _sampling_breaker.count_is_open(
+        connector
+    ):
+        return {}
+    if is_cancelled():
+        return {}
+    dialect = getattr(connector, "dialect", None)
+    counts = ", ".join(
+        f"COUNT({quoted}) AS ao_n{position}, COUNT(DISTINCT {quoted}) AS ao_d{position}"
+        for position, name in enumerate(candidates)
+        if (quoted := quoted_identifier(name, dialect))
+    )
+    try:
+        df = execute_capped(connector, f"SELECT {counts} FROM {qualified}")
+        measured = [
+            (_read_count(df.iat[0, 2 * i]), _read_count(df.iat[0, 2 * i + 1]))
+            for i in range(len(candidates))
+        ]
+    except Exception as exc:
+        _sampling_breaker.record_failure(connector, exc, counting=True)
+        logger.warning(
+            "[%s] checking the uniqueness of %d column(s) over the table failed "
+            "(%s) — keeping the sample's verdict",
+            table_name,
+            len(candidates),
+            type(exc).__name__,
+        )
+        return {}
+    _sampling_breaker.record_count_success(connector)
+    return {
+        name: distinct / non_null
+        for name, (non_null, distinct) in zip(candidates, measured)
+        if non_null and distinct is not None
+    }
+
+
 def probe_ascending_distinct_values(
     connector: "SQLDatabase",
     schema_name: str | None,
@@ -755,7 +838,10 @@ def calculate_columns_profiling(
     Runs ``SELECT * ... LIMIT 1000`` and, for every column, computes an
     ``is_unique`` flag (at least 95% of non-null values distinct, the measured
     share persisted as ``distinct_ratio``) and the 5 most-common
-    values. For non-unique text columns whose sample yields fewer than 5
+    values. When the sample is full (the table may hold more rows than it
+    read), every column it judged unique is measured again over the whole
+    table in one statement (``_table_distinct_ratios``), and that ratio
+    replaces the sample's. For non-unique text columns whose sample yields fewer than 5
     distinct values, runs a ``SELECT DISTINCT`` probe to capture rare enum
     values that the row prefix may have missed.
 
@@ -1186,6 +1272,20 @@ def calculate_columns_profiling(
                 ],
             )
     if profile_uniqueness:
+        # A sample shorter than the cap is the whole table, so its verdict
+        # already holds; a full one only saw the table's first rows.
+        if len(df) >= _PROFILING_SAMPLE_LIMIT:
+            candidates = [
+                name
+                for name, unique in uniqueness.items()
+                if unique and _is_distinct_countable(type_by_column.get(name))
+            ]
+            for name, ratio in _table_distinct_ratios(
+                connector, table_name, qualified, candidates
+            ).items():
+                uniqueness[name] = ratio >= _UNIQUE_RATIO
+                distinct_ratios[name] = ratio
+                profiling[name]["is_unique"] = uniqueness[name]
         store_column_uniqueness(table_id, uniqueness)
         store_column_distinct_ratios(table_id, distinct_ratios)
     if detect_date_formats:
