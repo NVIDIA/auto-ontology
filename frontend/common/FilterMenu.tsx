@@ -4,16 +4,14 @@
 
 'use client';
 
-import { useState } from 'react';
+import type { ReactNode } from 'react';
 
 import { CertificationFileIcon, type CertificationIconFile } from '@/common/CertificationBadge';
 import { Icon, IconName } from '@/common/icons';
-import { MenuAllRow } from '@/common/MenuAllRow';
-import { FilterMenuHeader } from '@/common/FilterMenuHeader';
-import { InputsSearch } from '@/common/InputsSearch';
 import { OwnerLabel } from '@/common/OwnerLabel';
 import { Popover } from '@/common/Popover';
 import { TOOLBAR_BUTTON } from '@/common/SortMenu';
+import { MultiSelectFilter, SingleSelectFilter } from '@/components/discoveryPage/FilterControls';
 import type { Owner } from '@/types/owners';
 
 /** One choice in a filter group. */
@@ -45,142 +43,80 @@ type FilterMenuProps = {
 	onReset: () => void;
 };
 
-/** "AO-IL Menu Items": a 32px row with 16px left padding, hovering to the action's light tint. */
-const ROW =
-	'flex h-8 w-full items-center justify-between pr-2 pl-4 text-left text-sm text-body transition-colors hover:bg-action-light-hover hover:text-action-text';
+const LINK_BUTTON =
+	'text-link transition-colors hover:text-link-hover disabled:cursor-default disabled:text-disabled disabled:hover:text-disabled';
 
 /** A list longer than this gets a search field in its dropdown. */
 const SEARCH_THRESHOLD = 8;
 
-const LINK_BUTTON =
-	'text-link transition-colors hover:text-link-hover disabled:cursor-default disabled:text-disabled disabled:hover:text-disabled';
-
-const toggled = (values: string[], value: string): string[] =>
-	values.includes(value) ? values.filter((held) => held !== value) : [...values, value];
-
-/** One group's dropdown: its options with a tick on each chosen one, and a search field when the list is long. */
-export const FilterDropdown = ({
-	options,
-	selected,
-	single,
-	onChange,
-	searchable: forceSearchable = false,
-	allLabel,
-}: {
-	options: FilterOption[];
-	selected: string[];
-	single: boolean;
-	onChange: (values: string[]) => void;
-	/** Shows the "Filter By" header and search field whatever the list's length. */
-	searchable?: boolean;
-	allLabel?: string;
-}) => {
-	const [query, setQuery] = useState('');
-	// Stays visible while a query is applied, so a list that shrinks under it can still be cleared.
-	const searchable = forceSearchable || options.length > SEARCH_THRESHOLD || query !== '';
-	const needle = query.trim().toLowerCase();
-	const shown = needle ? options.filter((o) => o.label.toLowerCase().includes(needle)) : options;
-	const allSelected = options.length > 0 && selected.length === options.length;
-	return (
-		<div className="absolute top-full right-0 left-0 z-10 mt-1 rounded-lg bg-surface-default shadow-menu dark:bg-[var(--color-surface-default)]">
-			{searchable && (
-				<>
-					{single ? (
-						<div className="rounded-t-lg border-b border-[var(--color-menu-divider)] bg-surface-header px-4 py-3 text-sm leading-5 text-secondary">
-							Filter By
-						</div>
-					) : (
-						<FilterMenuHeader
-							allSelected={allSelected}
-							onBulk={() => onChange(allSelected ? [] : options.map((o) => o.value))}
-						/>
-					)}
-					<InputsSearch
-						borderless
-						value={query}
-						onChange={setQuery}
-						aria-label="Search filter options"
-						className="mb-1.5 w-full"
-					/>
-				</>
+/** One choice as a menu row's content: an owner with an avatar, or a label with its icons. */
+const optionContent = (option: FilterOption): ReactNode =>
+	option.owner ? (
+		<OwnerLabel owner={option.owner} inheritColor />
+	) : (
+		<span className="flex min-w-0 items-center gap-1">
+			{option.certification != null && <CertificationFileIcon file={option.certification} />}
+			{option.icon != null && (
+				<Icon name={option.icon} className="h-6 w-6 shrink-0" aria-hidden />
 			)}
-			<div
-				role="menu"
-				className={`max-h-64 overflow-y-auto ${searchable || (allLabel !== undefined && !single && needle === '') ? 'pb-1.5' : 'py-1.5'}`}
-			>
-				{allLabel !== undefined && !single && needle === '' && (
-					<MenuAllRow
-						label={allLabel}
-						active={selected.length === 0}
-						onClick={() => onChange([])}
-					/>
-				)}
-				{shown.length === 0 ? (
-					<p className="py-1.5 pl-4 text-sm text-secondary">
-						{options.length === 0 ? 'Nothing to filter by' : 'No matches'}
-					</p>
-				) : (
-					shown.map((option) => (
-						<button
-							key={option.value}
-							type="button"
-							role="menuitemcheckbox"
-							aria-checked={selected.includes(option.value)}
-							onClick={() =>
-								onChange(
-									single
-										? selected.includes(option.value)
-											? []
-											: [option.value]
-										: toggled(selected, option.value),
-								)
-							}
-							className={ROW}
-						>
-							{option.owner ? (
-								<OwnerLabel owner={option.owner} inheritColor />
-							) : (
-								<span className="flex min-w-0 items-center gap-1">
-									{option.certification != null && (
-										<CertificationFileIcon file={option.certification} />
-									)}
-									{option.icon != null && (
-										<Icon
-											name={option.icon}
-											className="h-6 w-6 shrink-0"
-											aria-hidden
-										/>
-									)}
-									<span className="truncate">{option.label}</span>
-								</span>
-							)}
-							{selected.includes(option.value) && (
-								<Icon name={IconName.Checked} className="h-6 w-6 shrink-0" />
-							)}
-						</button>
-					))
-				)}
-			</div>
-		</div>
+			<span className="truncate">{option.label}</span>
+		</span>
+	);
+
+/**
+ * One group's field and menu, as Discovery draws them: the select field, and under it
+ * the "Filter By" menu. A group holds nothing ticked as "no filter", so Deselect All
+ * is not offered; Select All clears the filter.
+ */
+export const FilterGroupField = ({
+	group,
+	chosen,
+	onChange,
+}: {
+	group: FilterGroup;
+	chosen: string[];
+	onChange: (values: string[]) => void;
+}) => {
+	if (group.single) {
+		return (
+			<SingleSelectFilter
+				label={group.label}
+				value={chosen[0] ?? null}
+				onChange={(value) => onChange(value === null ? [] : [value])}
+				options={[
+					{ value: null, label: group.allLabel ?? 'All' },
+					...group.options.map((option) => ({
+						value: option.value,
+						label: option.label,
+					})),
+				]}
+			/>
+		);
+	}
+	const checkStyle =
+		group.allLabel !== undefined || group.options.some((option) => option.certification);
+	return (
+		<MultiSelectFilter
+			label={group.label}
+			selected={chosen.length === 0 ? null : chosen}
+			onChange={(next) => onChange(next ?? [])}
+			options={group.options.map((option) => ({
+				value: option.value,
+				label: option.label,
+				content: optionContent(option),
+			}))}
+			emptyText="Nothing to filter by"
+			searchPlaceholder={
+				group.options.length > SEARCH_THRESHOLD
+					? `Search ${group.label.toLowerCase()}…`
+					: undefined
+			}
+			allLabel={checkStyle ? (group.allLabel ?? 'All') : undefined}
+			canDeselectAll={false}
+			panelClassName="w-[220px] overflow-hidden !border-0 !shadow-menu pb-1.5"
+		/>
 	);
 };
-
-/** "AO-IL Select" pill: 1px action-main border, 12px action-main text, a 24px arrow; fills on hover (inside a `group`) or while open. */
-export const FilterPill = ({ isOpen, filtered }: { isOpen: boolean; filtered: boolean }) => (
-	<span
-		className={`inline-flex items-center gap-1 rounded-lg border py-px pr-1 pl-2 text-xs leading-[18px] transition-colors ${
-			isOpen
-				? 'border-transparent bg-[var(--color-action-button-hover)] text-on-button'
-				: 'border-action text-action-text group-hover:border-transparent group-hover:bg-[var(--color-action-button-hover)] group-hover:text-on-button'
-		}`}
-	>
-		{filtered ? 'Filtered' : 'All'}
-		<Icon
-			name={IconName.ChevronDown}
-			className={`h-6 w-6 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`}
-		/>
-	</span>
-);
 
 /**
  * The design system's "Filter By" menu behind its 36px toolbar button: a header
@@ -189,15 +125,11 @@ export const FilterPill = ({ isOpen, filtered }: { isOpen: boolean; filtered: bo
  * filters the same way.
  */
 export const FilterMenu = ({ groups, selected, onChange, onReset }: FilterMenuProps) => {
-	const [expanded, setExpanded] = useState<string | null>(null);
 	const active = groups.some((group) => (selected[group.key] ?? []).length > 0);
 
 	return (
 		<Popover
 			className="flex items-center"
-			onOpenChange={(open) => {
-				if (!open) setExpanded(null);
-			}}
 			trigger={({ open, toggle }) => (
 				<button
 					type="button"
@@ -214,52 +146,37 @@ export const FilterMenu = ({ groups, selected, onChange, onReset }: FilterMenuPr
 				</button>
 			)}
 			surfaceClassName="rounded-lg bg-[var(--color-menu-surface)] shadow-menu"
-			panelClassName="w-[211px] py-1.5"
+			panelClassName="w-[300px] py-1.5"
+			// The groups' menus open as panels of their own: a press in one is not a press outside.
+			ignorePress={(target) => !!(target as Element).closest?.('[data-popover-panel]')}
 		>
 			{() => (
 				<div>
 					<div className="flex h-7 items-center justify-between pr-4 pl-4 text-sm">
 						<span className="text-secondary">Filter By</span>
 						{active && (
-							<button
-								type="button"
-								onClick={() => {
-									onReset();
-									setExpanded(null);
-								}}
-								className={LINK_BUTTON}
-							>
+							<button type="button" onClick={onReset} className={LINK_BUTTON}>
 								Reset
 							</button>
 						)}
 					</div>
-					{groups.map((group) => {
-						const chosen = selected[group.key] ?? [];
-						const isOpen = expanded === group.key;
-						return (
-							<div key={group.key} className="relative">
-								<button
-									type="button"
-									aria-haspopup="menu"
-									aria-expanded={isOpen}
-									onClick={() => setExpanded(isOpen ? null : group.key)}
-									className="group flex w-full items-center justify-between py-1 pr-3 pl-4 text-left text-sm text-body"
-								>
-									<span>{group.label}</span>
-									<FilterPill isOpen={isOpen} filtered={chosen.length > 0} />
-								</button>
-								{isOpen && (
-									<FilterDropdown
-										options={group.options}
-										selected={chosen}
-										single={group.single ?? false}
-										allLabel={group.allLabel}
-										onChange={(values) => onChange(group.key, values)}
-									/>
-								)}
-							</div>
-						);
-					})}
+					{groups.map((group) => (
+						<div
+							key={group.key}
+							className="flex min-h-11 items-center justify-between gap-2 px-4 py-1"
+						>
+							<span className="min-w-0 truncate text-sm text-body">
+								{group.label}
+							</span>
+							<span className="flex w-[112px] shrink-0 justify-end">
+								<FilterGroupField
+									group={group}
+									chosen={selected[group.key] ?? []}
+									onChange={(values) => onChange(group.key, values)}
+								/>
+							</span>
+						</div>
+					))}
 				</div>
 			)}
 		</Popover>

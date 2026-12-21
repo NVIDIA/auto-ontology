@@ -5,13 +5,12 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { analyses } from '@/api/analyses';
 import { datasources } from '@/api/datasources';
 
 import { CERTIFICATION_OPTIONS } from '@/components/discoveryPage/DiscoveryFiltersPanel';
-import { FilterDropdown, FilterPill, type FilterOption } from '@/common/FilterMenu';
 import { MultiSelectFilter } from '@/components/discoveryPage/FilterControls';
 import { Tooltip } from '@nvidia/foundations-react-core';
 import { TOOLTIP_CLASS } from '@/common/Text';
@@ -107,70 +106,6 @@ const SEMANTIC_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = 
 	{ kind: 'sqlAttribute', icon: IconName.SystemMetric, label: 'SQL Attributes' },
 ];
 
-/** A filter row: label on the left, the app's "All / Filtered" pill on the right, its options in a dropdown below. */
-const SettingSelect = ({
-	icon,
-	label,
-	isOpen,
-	onToggle,
-	options,
-	selected,
-	single = false,
-	searchable,
-	allLabel,
-	onChange,
-}: {
-	icon: IconName;
-	label: string;
-	isOpen: boolean;
-	onToggle: () => void;
-	options: FilterOption[];
-	selected: string[];
-	single?: boolean;
-	searchable?: boolean;
-	allLabel?: string;
-	onChange: (values: string[]) => void;
-}) => {
-	const ref = useRef<HTMLDivElement>(null);
-	// A press anywhere outside this row (the dropdown included) closes the dropdown.
-	useEffect(() => {
-		if (!isOpen) return undefined;
-		const onPress = (event: PointerEvent) => {
-			if (ref.current && !ref.current.contains(event.target as Node)) onToggle();
-		};
-		document.addEventListener('pointerdown', onPress, true);
-		return () => document.removeEventListener('pointerdown', onPress, true);
-	}, [isOpen, onToggle]);
-
-	return (
-		<div ref={ref} className="relative">
-			<button
-				type="button"
-				aria-haspopup="menu"
-				aria-expanded={isOpen}
-				onClick={onToggle}
-				className="group flex w-full cursor-pointer items-center justify-between px-2 py-1 text-left text-sm text-body"
-			>
-				<span className="flex items-center gap-1">
-					<Icon name={icon} className="h-6 w-6 shrink-0" aria-hidden />
-					{label}
-				</span>
-				<FilterPill isOpen={isOpen} filtered={selected.length > 0} />
-			</button>
-			{isOpen && (
-				<FilterDropdown
-					options={options}
-					selected={selected}
-					single={single}
-					searchable={searchable}
-					allLabel={allLabel}
-					onChange={onChange}
-				/>
-			)}
-		</div>
-	);
-};
-
 /** A filter row in Discovery's style: the label on the left, Discovery's select field and menu on the right. */
 const SettingField = ({
 	icon,
@@ -250,9 +185,6 @@ export const ExplorationSettings = ({
 		};
 	}, []);
 	const { data: tagList = [] } = useQuery(tagQueries.vocabulary());
-	const [expanded, setExpanded] = useState<
-		'database' | 'schema' | 'certification' | 'tag' | null
-	>(null);
 	const [databases, setDatabases] = useState<{ id: string; name: string; icon: IconName }[]>([]);
 	useEffect(() => {
 		let cancelled = false;
@@ -274,7 +206,6 @@ export const ExplorationSettings = ({
 			cancelled = true;
 		};
 	}, []);
-	const filtered = hiddenSchemaIds.size > 0;
 	const resetButton = (
 		<button
 			type="button"
@@ -358,39 +289,42 @@ export const ExplorationSettings = ({
 					)}
 					{isDataLayer && (
 						<>
-							<SettingSelect
-								icon={IconName.Schema}
-								label="Schemas"
-								isOpen={expanded === 'schema'}
-								onToggle={() =>
-									setExpanded(expanded === 'schema' ? null : 'schema')
-								}
-								options={schemas.map((schema) => ({
-									value: schema.id,
-									label: schema.name,
-									icon: IconName.Schema,
-								}))}
-								selected={
-									filtered
-										? schemas
-												.filter((schema) => !hiddenSchemaIds.has(schema.id))
-												.map((schema) => schema.id)
-										: []
-								}
-								onChange={(values) =>
-									onHiddenSchemaIdsChange(
-										values.length === 0
-											? new Set()
-											: new Set(
-													schemas
-														.filter(
-															(schema) => !values.includes(schema.id),
-														)
-														.map((schema) => schema.id),
-												),
-									)
-								}
-							/>
+							<SettingField icon={IconName.Schema} label="Schemas">
+								<MultiSelectFilter
+									label="Schemas"
+									selected={
+										hiddenSchemaIds.size === 0
+											? null
+											: schemas
+													.filter(
+														(schema) => !hiddenSchemaIds.has(schema.id),
+													)
+													.map((schema) => schema.id)
+									}
+									// Held as the schemas hidden, so ticking none is every one hidden.
+									onChange={(next) =>
+										onHiddenSchemaIdsChange(
+											next === null
+												? new Set()
+												: new Set(
+														schemas
+															.filter(
+																(schema) =>
+																	!next.includes(schema.id),
+															)
+															.map((schema) => schema.id),
+													),
+										)
+									}
+									options={schemas.map((schema) => ({
+										value: schema.id,
+										label: schema.name,
+									}))}
+									emptyText="No schemas"
+									searchPlaceholder="Search schemas…"
+									panelClassName="w-[220px] overflow-hidden !border-0 !shadow-menu pb-1.5"
+								/>
+							</SettingField>
 						</>
 					)}
 					<SettingField icon={IconName.Tag} label="Tags">
