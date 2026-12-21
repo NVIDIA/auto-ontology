@@ -8971,14 +8971,23 @@
             }
           },
           {
-            "description": "Admin user id performing the request",
+            "deprecated": true,
+            "description": "Ignored; the caller is authenticated",
             "in": "query",
             "name": "admin_uid",
-            "required": true,
+            "required": false,
             "schema": {
-              "description": "Admin user id performing the request",
-              "title": "Admin Uid",
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "deprecated": true,
+              "description": "Ignored; the caller is authenticated",
+              "title": "Admin Uid"
             }
           }
         ],
@@ -15584,8 +15593,15 @@
             "type": "string"
           },
           "created_by": {
-            "title": "Created By",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
           },
           "description": {
             "anyOf": [
@@ -15629,7 +15645,7 @@
             "title": "Owner Id"
           }
         },
-        "required": ["name", "color", "items", "created_by"],
+        "required": ["name", "color", "items"],
         "title": "ZoneCreate",
         "type": "object"
       },
