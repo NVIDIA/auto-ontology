@@ -412,11 +412,12 @@ def update_rule(request: Request, rule_id: str, body: RuleUpdate) -> dict:
     401 when the request names nobody and 403 for a caller who is not an
     admin, as for the create: a rename is recorded against whoever made it.
     """
+    modified_by = require_admin(request)
     try:
         rule = rules_dal.update_rule(
             rule_id=rule_id,
             name=_validated_name(body.name),
-            modified_by=require_admin(request),
+            modified_by=modified_by,
         )
     except ValueError as exc:
         raise _name_conflict(exc) from exc

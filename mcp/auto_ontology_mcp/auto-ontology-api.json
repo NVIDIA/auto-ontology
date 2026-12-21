@@ -6301,7 +6301,7 @@
     },
     "/api/rules/{rule_id}": {
       "delete": {
-        "description": "rulesApi.delete — remove a rule, and with it the tags it applied unless\n`?keep_tags=true` says to leave them (admin only). `tag: ['manage']` rather\nthan the `catalog: ['edit']` that guards applying a single tag: this un-tags\nevery object the rule matched in one request, and can remove a tag from the\nvocabulary outright when the rule was the whole of what used it — a change to\nthe vocabulary rather than an edit of any one object.\n\nNo identity forwarded: nothing survives the delete to record an actor on.",
+        "description": "rulesApi.delete — remove a rule, and with it the tags it applied unless\n`?keep_tags=true` says to leave them (admin only). `tag: ['manage']` rather\nthan the `catalog: ['edit']` that guards applying a single tag: this un-tags\nevery object the rule matched in one request, and can remove a tag from the\nvocabulary outright when the rule was the whole of what used it — a change to\nthe vocabulary rather than an edit of any one object.\n\nThe identity goes down so the backend can check the caller is an admin.",
         "operationId": "delete_api_rules_rule_id_",
         "parameters": [
           {
@@ -7614,7 +7614,7 @@
     },
     "/api/tags/{tag_id}": {
       "delete": {
-        "description": "tagsApi.delete — remove a tag (admin only). Nothing survives the delete to\nrecord an author on, so no identity is forwarded.",
+        "description": "tagsApi.delete — remove a tag (admin only). The identity goes down so the\nbackend can check the caller is an admin.",
         "operationId": "delete_api_tags_tag_id_",
         "parameters": [
           {

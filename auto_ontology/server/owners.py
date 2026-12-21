@@ -92,13 +92,25 @@ def require_assignable(owner_id: str | None, permission: str) -> str | None:
     raise UnassignableOwner(owner_id)
 
 
+def _caller(request: Request) -> str:
+    """The gateway-named caller, or a 401 that says an authenticated user is needed.
+
+    Resolved with ``required=False`` so the message is not the conversation one
+    ``resolve_internal_user`` raises for chat.
+    """
+    user_id = resolve_internal_user(request, required=False)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Authenticated user required")
+    return user_id
+
+
 def enforce_edit(request: Request, subject: EditSubject) -> None:
     """403 when neither the caller's role nor the owner group permits the edit.
 
     401 when the gateway named no caller. The row's owner is consulted only
     when it names a group containing the caller.
     """
-    user_id = resolve_internal_user(request, required=True)
+    user_id = _caller(request)
     if can_edit_entity(user_id=user_id, subject=subject):
         return
     raise HTTPException(
@@ -112,7 +124,7 @@ def require_admin(request: Request) -> str:
     The caller is the identity the gateway forwarded, never a value from the
     request body or query, which the client chooses.
     """
-    user_id = resolve_internal_user(request, required=True)
+    user_id = _caller(request)
     if not postgres_dal.is_admin(user_id):
         raise HTTPException(
             status_code=403, detail="Only admins can perform this action"
