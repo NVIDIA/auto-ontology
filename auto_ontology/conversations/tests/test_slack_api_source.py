@@ -26,7 +26,7 @@ _CHANNEL = {"id": "cs-1", "connection_id": "conn-1", "channel_id": "C9"}
 _CONNECTION = {
     "id": "conn-1",
     "team_id": "T1",
-    "workspace_url": "https://acme.slack.com/",
+    "workspace_url": "https://nvidia.slack.com/",
 }
 
 _MONDAY = "1765180800.000100"  # 2025-12-08 08:00:00 UTC
@@ -137,7 +137,9 @@ def test_the_workflow_app_is_named_from_its_body_and_its_reminder_dropped(
 def test_metadata_has_a_permalink_per_turn(cached: list[dict[str, Any]]) -> None:
     cached.append(_thread(_MONDAY, _msg(_MONDAY, "Ada", "hi")))
     [row] = _source().thread_metadata("slack:T1:C9")
-    assert row["thread_link"] == "https://acme.slack.com/archives/C9/p1765180800000100"
+    assert (
+        row["thread_link"] == "https://nvidia.slack.com/archives/C9/p1765180800000100"
+    )
     assert (row["author"], row["reply_count"], row["day"]) == ("Ada", 0, "2025-12-08")
 
 

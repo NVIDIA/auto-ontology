@@ -11,14 +11,14 @@ export type SlackConnection = {
 	bot_user_id: string;
 	workspace_url: string;
 	created_at: string;
+	/** The token is kept unencrypted in the database because Vault is not configured. */
+	token_in_database: boolean;
 	/** How many channels are chosen for sync. */
 	channels: number;
 };
 
 export type SlackConnectionCreated = {
 	connection: SlackConnection;
-	/** False without Vault: the token is then kept nowhere and the sync needs it in the environment. */
-	token_stored: boolean;
 };
 
 export type SlackSyncStatus = 'idle' | 'syncing' | 'ok' | 'failed' | 'needs_invite';

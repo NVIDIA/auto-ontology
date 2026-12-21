@@ -26,18 +26,18 @@ _NOW = datetime(2026, 12, 18, tzinfo=timezone.utc)
 
 CONNECTION = {
     "id": "c1",
-    "name": "acme",
+    "name": "nvidia",
     "team_id": "T1",
-    "team_name": "Acme",
+    "team_name": "NVIDIA",
     "bot_user_id": "U1",
-    "workspace_url": "https://acme.slack.com/",
+    "workspace_url": "https://nvidia.slack.com/",
     "created_by": "admin-1",
     "created_at": _NOW,
 }
 CHANNEL = {
     "id": "s1",
     "connection_id": "c1",
-    "connection_name": "acme",
+    "connection_name": "nvidia",
     "channel_id": "C1",
     "channel_name": "oncall",
     "is_private": False,
@@ -78,25 +78,25 @@ def _patch(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
 def test_create_connection_never_returns_the_token(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch(monkeypatch, "create_connection", lambda **kw: (CONNECTION, True))
+    _patch(monkeypatch, "create_connection", lambda **kw: CONNECTION)
     response = client.post(
         "/api/slack/connections",
-        json={"name": "acme", "token": "xoxb-secret"},
+        json={"workspace": "nvidia.slack.com", "token": "xoxb-secret"},
         headers=_USER,
     )
     assert response.status_code == 201
     body = response.json()["data"]
-    assert body["token_stored"] is True
-    assert body["connection"]["team_name"] == "Acme"
+    assert body["connection"]["team_name"] == "NVIDIA"
     assert "xoxb-secret" not in response.text
 
 
 def test_create_connection_needs_a_signed_in_user(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch(monkeypatch, "create_connection", lambda **kw: (CONNECTION, True))
+    _patch(monkeypatch, "create_connection", lambda **kw: CONNECTION)
     response = client.post(
-        "/api/slack/connections", json={"name": "acme", "token": "xoxb-x"}
+        "/api/slack/connections",
+        json={"workspace": "nvidia.slack.com", "token": "xoxb-x"},
     )
     assert response.status_code == 401
 
@@ -122,7 +122,7 @@ def test_create_connection_failures_map_to_http(
     _patch(monkeypatch, "create_connection", fail)
     response = client.post(
         "/api/slack/connections",
-        json={"name": "acme", "token": "xoxb-x"},
+        json={"workspace": "nvidia.slack.com", "token": "xoxb-x"},
         headers=_USER,
     )
     assert response.status_code == status
@@ -137,7 +137,7 @@ def test_viewer_may_not_manage_but_may_read(
     assert (
         client.post(
             "/api/slack/connections",
-            json={"name": "a", "token": "xoxb-x"},
+            json={"workspace": "nvidia.slack.com", "token": "xoxb-x"},
             headers=_USER,
         ).status_code
         == 403

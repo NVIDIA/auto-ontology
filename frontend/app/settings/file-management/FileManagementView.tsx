@@ -118,7 +118,7 @@ export const FileManagementView = () => {
 	const queryClient = useQueryClient();
 	const uploadsQuery = useQuery(conversationUploadQueries.list());
 	// App chats and Slack channels are remembered by the ingestion service, not uploaded
-	// (channels are managed under Slack), so only files are listed.
+	// (channels are managed under Configurations), so only files are listed.
 	const uploads = (uploadsQuery.data ?? []).filter((upload) => upload.origin === 'upload');
 
 	const [uploadOpen, setUploadOpen] = useState(false);

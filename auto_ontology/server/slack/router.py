@@ -46,8 +46,13 @@ _NOT_FOUND = {404: {"description": "No such connection or channel"}}
 
 
 class CreateSlackConnection(BaseModel):
-    name: str = Field(description="A short name: lowercase letters, digits, - or _.")
-    token: str = Field(description="The Slack app's bot token (xoxb-...).")
+    workspace: str = Field(
+        description="The workspace to connect: its address "
+        "(your-workspace.slack.com) or team id (T...)."
+    )
+    token: str = Field(
+        description="The bot token (xoxb-...) of the Slack app installed there."
+    )
 
 
 class ChooseSlackChannel(BaseModel):
@@ -92,32 +97,36 @@ def _slack_errors(exc: Exception) -> HTTPException:
     response_model=SlackConnectionCreatedResponse,
     responses={
         401: {"description": "No user named"},
-        409: {"description": "The name, or the workspace, is already connected"},
-        422: {"description": "The name or token is malformed"},
+        409: {"description": "The workspace is already connected"},
+        422: {
+            "description": "The workspace is malformed, the token is not a bot "
+            "token, or the token belongs to another workspace"
+        },
         502: {"description": "Slack rejected the token"},
     },
 )
 def create_slack_connection(
     request: Request, body: CreateSlackConnection
 ) -> dict[str, Any]:
-    """Connect a Slack workspace with its bot token.
+    """Connect a configured Slack workspace with its bot token.
 
-    The token is checked with Slack and kept in Vault; it is never returned.
-    ``token_stored`` is false when Vault is not configured.
+    The token is checked with Slack, which says which workspace it is for; it
+    must be the one configured. It is set only here, never from the
+    environment, and never returned. It is kept
+    in Vault; without Vault it is kept unencrypted on the connection, which
+    ``token_in_database`` reports so the caller can warn.
     """
     enforce_edit(request, _MANAGE)
     user = _user(request)
     try:
-        connection, stored = service.create_connection(
-            name=body.name, token=body.token, created_by=user
+        connection = service.create_connection(
+            workspace=body.workspace, token=body.token, created_by=user
         )
     except service.SlackConnectionExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (service.InvalidSlackRequestError, SlackAuthError) as exc:
         raise _slack_errors(exc) from exc
-    return {
-        "data": {"connection": {**connection, "channels": 0}, "token_stored": stored}
-    }
+    return {"data": {"connection": {**connection, "channels": 0}}}
 
 
 @router.get("/slack/connections", response_model=SlackConnectionListResponse)

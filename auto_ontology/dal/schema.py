@@ -614,6 +614,10 @@ slack_connection = Table(
         nullable=False,
         server_default=func.now(),
     ),
+    # The bot token, only when Vault is not configured, as
+    # ``catalog_database.connection`` holds credentials then; with Vault it is
+    # there and this stays null. Never selected for a caller: see dal/slack.py.
+    Column("token", Text, nullable=True),
     UniqueConstraint("name", name="uq_slack_connection_name"),
     UniqueConstraint("team_id", name="uq_slack_connection_team"),
 )

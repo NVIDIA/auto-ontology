@@ -58,9 +58,9 @@ class _FakeSlack:
         self._maybe_fail("auth_test")
         return {
             "team_id": "T1",
-            "team": "Acme",
+            "team": "NVIDIA",
             "user_id": "UBOT",
-            "url": "https://acme.slack.com/",
+            "url": "https://nvidia.slack.com/",
         }
 
     def conversations_list(self, **params: Any) -> dict[str, Any]:
@@ -117,7 +117,7 @@ def _threaded() -> _FakeSlack:
 
 def test_auth_test_names_the_workspace() -> None:
     assert _client(_threaded()).auth_test() == SlackWorkspace(
-        "T1", "Acme", "UBOT", "https://acme.slack.com/"
+        "T1", "NVIDIA", "UBOT", "https://nvidia.slack.com/"
     )
 
 
@@ -284,9 +284,9 @@ def test_a_post_with_no_user_and_a_workflow_bot_is_authorless() -> None:
 
 
 def test_permalink_drops_the_dot() -> None:
-    workspace = SlackWorkspace("T1", "Acme", "UBOT", "https://acme.slack.com/")
+    workspace = SlackWorkspace("T1", "NVIDIA", "UBOT", "https://nvidia.slack.com/")
     link = _client(_FakeSlack()).permalink(workspace, "C1", _ROOT)
-    assert link == "https://acme.slack.com/archives/C1/p1765000000000100"
+    assert link == "https://nvidia.slack.com/archives/C1/p1765000000000100"
 
 
 @pytest.mark.parametrize(

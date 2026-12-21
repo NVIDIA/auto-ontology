@@ -1205,19 +1205,19 @@
       },
       "CreateSlackConnection": {
         "properties": {
-          "name": {
-            "description": "A short name: lowercase letters, digits, - or _.",
-            "title": "Name",
+          "token": {
+            "description": "The bot token (xoxb-...) of the Slack app installed there.",
+            "title": "Token",
             "type": "string"
           },
-          "token": {
-            "description": "The Slack app's bot token (xoxb-...).",
-            "title": "Token",
+          "workspace": {
+            "description": "The workspace to connect: its address (your-workspace.slack.com) or team id (T...).",
+            "title": "Workspace",
             "type": "string"
           }
         },
         "required": [
-          "name",
+          "workspace",
           "token"
         ],
         "title": "CreateSlackConnection",
@@ -4714,7 +4714,7 @@
       },
       "SlackConnection": {
         "additionalProperties": true,
-        "description": "A Slack workspace the app can read with a bot token.\n\nThe token is never returned. ``channels`` is how many channels are chosen\nfor sync.",
+        "description": "A Slack workspace the app can read with a bot token.\n\nThe token is never returned. ``token_in_database`` is true when it is kept\nunencrypted on the connection because Vault is not configured: a warning\nfor whoever manages it. ``channels`` is how many channels are chosen for\nsync.",
         "properties": {
           "bot_user_id": {
             "title": "Bot User Id",
@@ -4757,6 +4757,11 @@
             "title": "Team Name",
             "type": "string"
           },
+          "token_in_database": {
+            "default": false,
+            "title": "Token In Database",
+            "type": "boolean"
+          },
           "workspace_url": {
             "title": "Workspace Url",
             "type": "string"
@@ -4776,19 +4781,14 @@
       },
       "SlackConnectionCreated": {
         "additionalProperties": true,
-        "description": "A connection just made. ``token_stored`` is false without Vault: the\ntoken is then kept nowhere and the sync needs it in the environment.",
+        "description": "A connection just made.",
         "properties": {
           "connection": {
             "$ref": "#/components/schemas/SlackConnection"
-          },
-          "token_stored": {
-            "title": "Token Stored",
-            "type": "boolean"
           }
         },
         "required": [
-          "connection",
-          "token_stored"
+          "connection"
         ],
         "title": "SlackConnectionCreated",
         "type": "object"
@@ -10746,7 +10746,7 @@
         ]
       },
       "post": {
-        "description": "Connect a Slack workspace with its bot token.\n\nThe token is checked with Slack and kept in Vault; it is never returned.\n``token_stored`` is false when Vault is not configured.",
+        "description": "Connect a configured Slack workspace with its bot token.\n\nThe token is checked with Slack, which says which workspace it is for; it\nmust be the one configured. It is set only here, never from the\nenvironment, and never returned. It is kept\nin Vault; without Vault it is kept unencrypted on the connection, which\n``token_in_database`` reports so the caller can warn.",
         "operationId": "create_slack_connection_api_slack_connections_post",
         "requestBody": {
           "content": {
@@ -10773,10 +10773,10 @@
             "description": "No user named"
           },
           "409": {
-            "description": "The name, or the workspace, is already connected"
+            "description": "The workspace is already connected"
           },
           "422": {
-            "description": "The name or token is malformed"
+            "description": "The workspace is malformed, the token is not a bot token, or the token belongs to another workspace"
           },
           "502": {
             "description": "Slack rejected the token"

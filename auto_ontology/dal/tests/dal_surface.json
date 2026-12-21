@@ -293,8 +293,10 @@
     "latest_fetch": "(channel_sync_id: 'str') -> 'datetime | None'",
     "list_channels": "(connection_id: 'str | None' = None) -> 'list[dict[str, Any]]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
+    "read_token": "(name: 'str') -> 'str | None'",
     "record_sync": "(channel_sync_id: 'str', *, status: 'str', now: 'datetime', error: 'str | None' = None, oldest_ts: 'str | None' = None, unreadable_since: 'datetime | None' = <object object>) -> 'None'",
     "set_channel_enabled": "(channel_sync_id: 'str', enabled: 'bool') -> 'dict[str, Any] | None'",
+    "set_token": "(name: 'str', token: 'str | None') -> 'None'",
     "store_threads": "(channel_sync_id: 'str', threads: 'Sequence[Mapping[str, Any]]', *, oldest_ts: 'str | None', now: 'datetime') -> 'int'"
   },
   "sql_attribute_baselines": {

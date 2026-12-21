@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -73,8 +72,8 @@ LOOKBACK = timedelta(days=7)
 
 #: How far back a channel's first sync reads. A channel is chosen for what it
 #: is saying now more often than for its whole history, and a graph over years
-#: of messages is hours of model calls, so the default is a month. A backfill
-#: reads further, from a date.
+#: of messages is hours of model calls, so it is a month. A backfill reads
+#: further, from the date given to ``POST /api/slack/sync?since=``.
 DEFAULT_BACKFILL = timedelta(days=30)
 
 #: How often a pass runs.
@@ -95,16 +94,6 @@ _HOLDING = frozenset(
         ConversationUploadStatus.READY.value,
     }
 )
-
-
-def backfill_window() -> timedelta:
-    """How far back a first sync reads: ``SLACK_SYNC_BACKFILL_DAYS``, else 30."""
-    raw = os.environ.get("SLACK_SYNC_BACKFILL_DAYS", "").strip()
-    try:
-        days = int(raw)
-    except ValueError:
-        return DEFAULT_BACKFILL
-    return timedelta(days=days) if days > 0 else DEFAULT_BACKFILL
 
 
 @dataclass(frozen=True)
@@ -157,7 +146,7 @@ def window_start(
     watermark = _epoch(channel.get("oldest_ts"))
     trailing = (now - LOOKBACK).timestamp()
     if watermark is None:
-        return (now - backfill_window()).timestamp()
+        return (now - DEFAULT_BACKFILL).timestamp()
     return min(watermark, trailing)
 
 

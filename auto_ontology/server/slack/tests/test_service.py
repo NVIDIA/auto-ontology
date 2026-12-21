@@ -13,7 +13,7 @@ import pytest
 from auto_ontology.conversations.slack_api import SlackChannel, SlackWorkspace
 from auto_ontology.server.slack import service
 
-_WORKSPACE = SlackWorkspace("T1", "Acme", "UBOT", "https://acme.slack.com/")
+_WORKSPACE = SlackWorkspace("T1", "NVIDIA", "UBOT", "https://nvidia.slack.com/")
 
 
 class FakeClient:
@@ -33,15 +33,104 @@ def fake_slack(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service, "client_for", lambda _c: FakeClient())
 
 
-@pytest.mark.parametrize("name", ["", "Has Space", "-lead", "x" * 41])
-def test_bad_names_are_refused(name: str, fake_slack: None) -> None:
-    with pytest.raises(service.InvalidSlackRequestError):
-        service.create_connection(name=name, token="xoxb-1", created_by="u")
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        ("https://nvidia.slack.com/", "nvidia"),
+        ("https://nvidia.enterprise.slack.com/", "nvidia"),
+        ("https://My_Team.slack.com/", "my_team"),
+        ("https://example.com/", "t1"),
+        ("", "t1"),
+    ],
+)
+def test_the_workspace_address_names_the_connection(url: str, name: str) -> None:
+    workspace = SlackWorkspace("T1", "NVIDIA", "UBOT", url)
+    assert service.connection_name(workspace) == name
+
+
+@pytest.mark.parametrize(
+    ("raw", "configured"),
+    [
+        ("nvidia.slack.com", "nvidia.slack.com"),
+        (" https://NVIDIA.slack.com/ ", "nvidia.slack.com"),
+        ("nvidia", "nvidia.slack.com"),
+        ("nvidia.enterprise.slack.com", "nvidia.enterprise.slack.com"),
+        ("T0123ABCD", "T0123ABCD"),
+    ],
+)
+def test_a_configured_workspace_is_an_address_or_a_team_id(
+    raw: str, configured: str
+) -> None:
+    assert service.configured_workspace(raw) == configured
+
+
+@pytest.mark.parametrize("raw", ["", "example.com", "https://slack.com/", ".slack.com"])
+def test_a_workspace_that_is_not_slack_is_refused(raw: str) -> None:
+    with pytest.raises(service.InvalidSlackRequestError, match="workspace"):
+        service.configured_workspace(raw)
+
+
+def test_a_token_for_another_workspace_is_refused(
+    fake_slack: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def never(**_kw: Any) -> None:
+        raise AssertionError("nothing is recorded for the wrong workspace")
+
+    monkeypatch.setattr(service.slack_dal, "add_connection", never)
+    with pytest.raises(service.InvalidSlackRequestError, match="belongs to NVIDIA"):
+        service.create_connection(
+            workspace="other.slack.com", token="xoxb-1", created_by="u"
+        )
+
+
+@pytest.mark.parametrize("configured", ["nvidia.slack.com", "T1"])
+def test_the_workspace_matches_by_address_or_team_id(configured: str) -> None:
+    assert service.matches(_WORKSPACE, configured)
+
+
+def test_the_connection_is_named_for_its_workspace(
+    fake_slack: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    added: dict[str, Any] = {}
+    monkeypatch.setattr(
+        service.slack_dal,
+        "add_connection",
+        lambda **kw: added.update(kw) or {"id": "c1", **kw},
+    )
+    kept: list[str] = []
+
+    def store(name: str, _token: str) -> bool:
+        kept.append(name)
+        return True
+
+    monkeypatch.setattr(service.slack_token, "store_token", store)
+    connection = service.create_connection(
+        workspace="nvidia.slack.com", token="xoxb-1", created_by="u"
+    )
+    assert added["name"] == "nvidia"
+    assert added["team_name"] == "NVIDIA"
+    assert kept == ["nvidia"]
+    assert connection["token_in_database"] is False
+
+
+def test_without_vault_the_connection_says_its_token_is_in_the_database(
+    fake_slack: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        service.slack_dal, "add_connection", lambda **kw: {"id": "c1", **kw}
+    )
+    monkeypatch.setattr(service.slack_token, "store_token", lambda *_a: False)
+    connection = service.create_connection(
+        workspace="nvidia.slack.com", token="xoxb-1", created_by="u"
+    )
+    assert connection["token_in_database"] is True
 
 
 def test_only_bot_tokens_are_taken(fake_slack: None) -> None:
     with pytest.raises(service.InvalidSlackRequestError, match="xoxb-"):
-        service.create_connection(name="acme", token="xoxp-user", created_by="u")
+        service.create_connection(
+            workspace="nvidia.slack.com", token="xoxp-user", created_by="u"
+        )
 
 
 def test_connection_is_rolled_back_when_the_token_cannot_be_kept(
@@ -58,7 +147,9 @@ def test_connection_is_rolled_back_when_the_token_cannot_be_kept(
 
     monkeypatch.setattr(service.slack_token, "store_token", boom)
     with pytest.raises(RuntimeError):
-        service.create_connection(name="acme", token="xoxb-1", created_by="u")
+        service.create_connection(
+            workspace="nvidia.slack.com", token="xoxb-1", created_by="u"
+        )
     assert deleted == ["c1"]
 
 
@@ -66,7 +157,7 @@ def test_choosing_a_channel_the_bot_is_not_in_is_refused(
     fake_slack: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        service.slack_dal, "get_connection", lambda _id: {"id": "c1", "name": "acme"}
+        service.slack_dal, "get_connection", lambda _id: {"id": "c1", "name": "nvidia"}
     )
     with pytest.raises(service.SlackChannelUnavailableError, match="invite"):
         service.choose_channel(
@@ -79,7 +170,7 @@ def test_choosing_attaches_to_the_stored_spelling_of_the_database(
 ) -> None:
     added: dict[str, Any] = {}
     monkeypatch.setattr(
-        service.slack_dal, "get_connection", lambda _id: {"id": "c1", "name": "acme"}
+        service.slack_dal, "get_connection", lambda _id: {"id": "c1", "name": "nvidia"}
     )
     monkeypatch.setattr(service.uploads_dal, "find_database_name", lambda _n: "Ops")
     monkeypatch.setattr(
@@ -145,7 +236,7 @@ def test_deleting_a_connection_drops_its_token(
     monkeypatch.setattr(
         service.slack_dal,
         "get_connection",
-        lambda _id: {"id": "c1", "name": "acme", "team_id": "T1"},
+        lambda _id: {"id": "c1", "name": "nvidia", "team_id": "T1"},
     )
     monkeypatch.setattr(service.slack_dal, "list_channels", lambda _id: [])
     monkeypatch.setattr(
@@ -155,4 +246,4 @@ def test_deleting_a_connection_drops_its_token(
         service.slack_token, "delete_token", lambda name: calls.append(f"token:{name}")
     )
     service.delete_connection("c1")
-    assert calls == ["row", "token:acme"]
+    assert calls == ["row", "token:nvidia"]

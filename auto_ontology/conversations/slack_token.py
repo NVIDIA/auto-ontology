@@ -4,12 +4,12 @@
 
 """Where a Slack connection's bot token is kept, and how to get it back.
 
-The token is a credential, so it is never in the catalog: Vault holds it, as it
-holds a database connection's password, under ``slack-<connection name>``.
-Where Vault is not configured (local development) the token is read from the
-environment, ``SLACK_BOT_TOKEN_<NAME>`` with the name upper-cased and every
-other character an underscore, so a developer needs no Vault to try a
-connection.
+The token arrives only through the API, never from the environment. It is a
+credential, so Vault holds it, as it holds a database connection's password,
+under ``slack-<connection name>``. Where Vault is not configured it is kept on
+the connection's row instead, unencrypted, as a database connection's
+credentials are then; that is logged as a warning and the connection says so
+(``token_in_database``), so it is a known trade-off rather than a silent one.
 
 Nothing here logs or returns a token to a caller that did not ask for it, and
 the one function that reads it is for the sync and the connection test.
@@ -17,12 +17,14 @@ the one function that reads it is for the sync and the connection test.
 
 from __future__ import annotations
 
-import os
-import re
+import logging
 
 from auto_ontology.connectors import vault
+from auto_ontology.dal import slack as slack_dal
 
-__all__ = ["delete_token", "env_name", "read_token", "store_token", "vault_path"]
+__all__ = ["delete_token", "read_token", "store_token", "vault_path"]
+
+logger = logging.getLogger(__name__)
 
 _TOKEN_KEY = "token"
 
@@ -32,35 +34,42 @@ def vault_path(connection_name: str) -> str:
     return f"slack-{connection_name}"
 
 
-def env_name(connection_name: str) -> str:
-    """The environment variable that stands in for Vault in development."""
-    return "SLACK_BOT_TOKEN_" + re.sub(r"[^A-Za-z0-9]", "_", connection_name).upper()
-
-
 def store_token(connection_name: str, token: str) -> bool:
-    """Keep *token* in Vault. Returns whether it was kept.
+    """Keep *token* for the connection. Returns whether it went to Vault.
 
-    ``False`` when Vault is not configured, in which case the token is not
-    stored anywhere and the connection only works while its environment
-    variable is set. The caller says so rather than pretending.
+    Without Vault it is kept on the connection's row, which must exist.
     """
-    if not vault.is_vault_configured():
-        return False
-    vault.write_secret(vault_path(connection_name), {_TOKEN_KEY: token})
-    return True
+    if vault.is_vault_configured():
+        vault.write_secret(vault_path(connection_name), {_TOKEN_KEY: token})
+        slack_dal.set_token(connection_name, None)
+        return True
+    logger.warning(
+        "Vault is not configured: the Slack bot token of connection %r is kept "
+        "unencrypted in the database. It moves to Vault once Vault is configured.",
+        connection_name,
+    )
+    slack_dal.set_token(connection_name, token)
+    return False
 
 
 def read_token(connection_name: str) -> str | None:
-    """The token for a connection, from Vault and then the environment."""
+    """The token for a connection, from Vault and then the connection's row.
+
+    A token on the row is moved to Vault the first time it is read with Vault
+    configured, so configuring Vault later is all it takes to secure it.
+    """
     secret = vault.read_secret(vault_path(connection_name))
     if isinstance(secret, dict):
         token = secret.get(_TOKEN_KEY)
         if token:
             return token
-    return os.environ.get(env_name(connection_name)) or None
+    token = slack_dal.read_token(connection_name)
+    if token and vault.is_vault_configured():
+        store_token(connection_name, token)
+    return token
 
 
 def delete_token(connection_name: str) -> None:
-    """Remove a connection's token from Vault. A no-op without Vault."""
+    """Remove a connection's token from Vault; the row's copy goes with the row."""
     if vault.is_vault_configured():
         vault.delete_secrets(vault_path(connection_name))

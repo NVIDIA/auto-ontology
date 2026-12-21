@@ -62,14 +62,14 @@ class _World:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.connections = [
-            {"id": "conn-1", "name": "acme", "team_id": "T1", "workspace_url": ""}
+            {"id": "conn-1", "name": "nvidia", "team_id": "T1", "workspace_url": ""}
         ]
         self.channels: dict[str, dict[str, Any]] = {}
         self.cache: dict[str, dict[str, dict[str, Any]]] = {}
         self.fetched_at: dict[str, datetime] = {}
         self.uploads: list[dict[str, Any]] = []
         self.remembered: list[dict[str, Any]] = []
-        self.tokens: dict[str, str | None] = {"acme": "xoxb-test"}
+        self.tokens: dict[str, str | None] = {"nvidia": "xoxb-test"}
         self.remember_error: Exception | None = None
         d = mod.slack_dal
         monkeypatch.setattr(d, "list_connections", lambda: self.connections)
@@ -486,16 +486,6 @@ def test_when_a_transcript_is_due(
     row: dict[str, Any] | None, version: datetime | None, expected: bool
 ) -> None:
     assert mod.should_remember(row, version=version, now=_NOW) is expected
-
-
-def test_the_backfill_window_comes_from_the_environment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("SLACK_SYNC_BACKFILL_DAYS", "90")
-    assert mod.backfill_window() == timedelta(days=90)
-    for junk in ("", "x", "0", "-3"):
-        monkeypatch.setenv("SLACK_SYNC_BACKFILL_DAYS", junk)
-        assert mod.backfill_window() == mod.DEFAULT_BACKFILL
 
 
 def test_the_scheduler_does_nothing_while_its_flag_is_off(

@@ -4,6 +4,7 @@
 
 'use client';
 
+import type { ReactNode } from 'react';
 import { Tooltip } from '@nvidia/foundations-react-core';
 
 import { Icon, IconName } from '@/common/icons';
@@ -12,25 +13,29 @@ import { TOOLTIP_CLASS } from '@/common/Text';
 type InfoHintProps = {
 	/** The explanation, shown in a tooltip on hover or focus and used as the button's label. */
 	hint: string | string[];
+	/** Richer tooltip content, such as steps with links; `hint` stays the button's label. */
+	content?: ReactNode;
 };
 
 /**
  * An "i" icon that holds a subtitle, to sit right of the title it explains. The design
  * system's Info icon: Text/Primary, and on hover a light-green pill with the action green.
  */
-export const InfoHint = ({ hint }: InfoHintProps) => {
+export const InfoHint = ({ hint, content }: InfoHintProps) => {
 	const text = Array.isArray(hint) ? hint.join(' ') : hint;
-	const content = Array.isArray(hint) ? (
-		<ul className="list-disc space-y-1 pl-4">
-			{hint.map((line) => (
-				<li key={line}>{line}</li>
-			))}
-		</ul>
-	) : (
-		hint
-	);
+	const body =
+		content ??
+		(Array.isArray(hint) ? (
+			<ul className="list-disc space-y-1 pl-4">
+				{hint.map((line) => (
+					<li key={line}>{line}</li>
+				))}
+			</ul>
+		) : (
+			hint
+		));
 	return (
-		<Tooltip slotContent={content} side="bottom" align="start" className={TOOLTIP_CLASS}>
+		<Tooltip slotContent={body} side="bottom" align="start" className={TOOLTIP_CLASS}>
 			<button
 				type="button"
 				aria-label={text}

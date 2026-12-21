@@ -6,8 +6,9 @@
 
 Three tables, in the order a channel reaches memory:
 
-* ``slack_connection`` -- one row per workspace. The bot token is in Vault,
-  never here.
+* ``slack_connection`` -- one row per workspace. The bot token is in Vault;
+  only without Vault is it kept here, and it is never read back but by
+  :func:`read_token`.
 * ``slack_channel_sync`` -- a channel chosen for sync, the scope its memory is
   filed under, and the watermark and status of its last sync.
 * ``slack_thread`` -- what a sync fetched, redacted, kept so the transcript can
@@ -46,8 +47,10 @@ __all__ = [
     "latest_fetch",
     "list_channels",
     "list_connections",
+    "read_token",
     "record_sync",
     "set_channel_enabled",
+    "set_token",
     "store_threads",
 ]
 
@@ -62,6 +65,13 @@ _UNSET: Any = object()
 _CONNECTION = s.slack_connection
 _CHANNEL = s.slack_channel_sync
 _THREAD = s.slack_thread
+
+#: A connection as callers see it: every column but the token, and whether the
+#: row holds one.
+_CONNECTION_COLUMNS = (
+    *(column for column in _CONNECTION.c if column.name != "token"),
+    _CONNECTION.c.token.is_not(None).label("token_in_database"),
+)
 
 
 # -- connections -----------------------------------------------------------
@@ -88,7 +98,7 @@ def add_connection(
                 workspace_url=workspace_url,
                 created_by=created_by,
             )
-            .returning(_CONNECTION)
+            .returning(*_CONNECTION_COLUMNS)
         )
     except IntegrityError as exc:
         raise SlackConnectionExistsError(
@@ -102,21 +112,40 @@ def list_connections() -> list[dict[str, Any]]:
     return [
         dict(row)
         for row in store().query_read(
-            select(_CONNECTION).order_by(_CONNECTION.c.created_at, _CONNECTION.c.name)
+            select(*_CONNECTION_COLUMNS).order_by(
+                _CONNECTION.c.created_at, _CONNECTION.c.name
+            )
         )
     ]
 
 
 def get_connection(connection_id: str) -> dict[str, Any] | None:
     rows = store().query_read(
-        select(_CONNECTION).where(_CONNECTION.c.id == connection_id)
+        select(*_CONNECTION_COLUMNS).where(_CONNECTION.c.id == connection_id)
     )
     return dict(rows[0]) if rows else None
 
 
 def get_connection_by_name(name: str) -> dict[str, Any] | None:
-    rows = store().query_read(select(_CONNECTION).where(_CONNECTION.c.name == name))
+    rows = store().query_read(
+        select(*_CONNECTION_COLUMNS).where(_CONNECTION.c.name == name)
+    )
     return dict(rows[0]) if rows else None
+
+
+def set_token(name: str, token: str | None) -> None:
+    """Keep *token* on the connection *name*, or clear it with ``None``."""
+    store().query_write(
+        update(_CONNECTION).where(_CONNECTION.c.name == name).values(token=token)
+    )
+
+
+def read_token(name: str) -> str | None:
+    """The token kept on the connection *name*, if any."""
+    rows = store().query_read(
+        select(_CONNECTION.c.token).where(_CONNECTION.c.name == name)
+    )
+    return rows[0]["token"] if rows else None
 
 
 def delete_connection(connection_id: str) -> bool:

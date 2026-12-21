@@ -70,9 +70,9 @@ def _connection(tag: str, *, team_id: str | None = None) -> dict[str, Any]:
     return dal.add_connection(
         name=tag,
         team_id=team_id or f"T{uuid.uuid4().hex[:8]}",
-        team_name="Acme",
+        team_name="NVIDIA",
         bot_user_id="UBOT",
-        workspace_url="https://acme.slack.com/",
+        workspace_url="https://nvidia.slack.com/",
         created_by="admin-1",
     )
 
@@ -100,9 +100,28 @@ def _thread(ts: str, latest: str | None = None, text: str = "hi") -> dict[str, A
 
 def test_a_connection_is_listed_and_found_by_name(tag: str) -> None:
     connection = _connection(tag)
-    assert dal.get_connection(connection["id"])["team_name"] == "Acme"
+    assert dal.get_connection(connection["id"])["team_name"] == "NVIDIA"
     assert dal.get_connection_by_name(tag)["id"] == connection["id"]
     assert connection["id"] in [row["id"] for row in dal.list_connections()]
+
+
+def test_a_token_on_the_row_is_read_back_only_by_read_token(tag: str) -> None:
+    connection = _connection(tag)
+    assert connection["token_in_database"] is False
+    dal.set_token(tag, "xoxb-secret")
+    listed = next(r for r in dal.list_connections() if r["id"] == connection["id"])
+    for row in (
+        listed,
+        dal.get_connection(connection["id"]),
+        dal.get_connection_by_name(tag),
+    ):
+        assert row is not None
+        assert "token" not in row
+        assert row["token_in_database"] is True
+    assert dal.read_token(tag) == "xoxb-secret"
+    dal.set_token(tag, None)
+    assert dal.read_token(tag) is None
+    assert dal.get_connection(connection["id"])["token_in_database"] is False
 
 
 def test_a_repeated_name_or_workspace_is_refused(tag: str) -> None:

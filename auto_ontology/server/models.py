@@ -1323,8 +1323,10 @@ class SsoFederationState(ApiModel):
 class SlackConnection(ApiModel):
     """A Slack workspace the app can read with a bot token.
 
-    The token is never returned. ``channels`` is how many channels are chosen
-    for sync.
+    The token is never returned. ``token_in_database`` is true when it is kept
+    unencrypted on the connection because Vault is not configured: a warning
+    for whoever manages it. ``channels`` is how many channels are chosen for
+    sync.
     """
 
     id: str
@@ -1335,15 +1337,14 @@ class SlackConnection(ApiModel):
     workspace_url: str
     created_by: str | None = None
     created_at: datetime
+    token_in_database: bool = False
     channels: int = 0
 
 
 class SlackConnectionCreated(ApiModel):
-    """A connection just made. ``token_stored`` is false without Vault: the
-    token is then kept nowhere and the sync needs it in the environment."""
+    """A connection just made."""
 
     connection: SlackConnection
-    token_stored: bool
 
 
 class SlackConnectionTest(ApiModel):

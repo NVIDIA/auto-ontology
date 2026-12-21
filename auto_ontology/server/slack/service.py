@@ -16,11 +16,13 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlparse
 
 from auto_ontology.conversations import slack_token
 from auto_ontology.conversations.slack_api import (
     SlackApiClient,
     SlackAuthError,
+    SlackWorkspace,
 )
 from auto_ontology.conversations.sources.slack_api import conversation_id
 from auto_ontology.dal import conversation_uploads as uploads_dal
@@ -53,39 +55,88 @@ def client_for(connection: Mapping[str, Any]) -> SlackApiClient:
     return SlackApiClient(token)
 
 
-def create_connection(
-    *, name: str, token: str, created_by: str | None
-) -> tuple[dict[str, Any], bool]:
-    """Check *token* with Slack, keep it, and record the workspace.
+_TEAM_ID = re.compile(r"^T[A-Z0-9]{6,}$")
 
-    Returns the connection and whether the token was stored in Vault; without
-    Vault it is not stored anywhere and the sync reads it from the environment.
+
+def _host(url: str) -> str:
+    return (urlparse(url).hostname or "").lower()
+
+
+def configured_workspace(raw: str) -> str:
+    """The workspace an admin entered, as a team id or a ``*.slack.com`` host.
+
+    Takes ``T0123ABCD``, ``your-workspace``, ``your-workspace.slack.com`` or
+    its ``https://`` address.
     """
-    name = name.strip().lower()
-    if not _NAME.match(name):
+    value = raw.strip()
+    if _TEAM_ID.match(value):
+        return value
+    value = value.lower()
+    host = _host(value if "://" in value else f"https://{value}")
+    if host and "." not in host:
+        host = f"{host}.slack.com"
+    if not host.endswith(".slack.com") or host == ".slack.com":
         raise InvalidSlackRequestError(
-            "The name is 1-40 lowercase letters, digits, '-' or '_'"
+            "Enter the workspace as its address (your-workspace.slack.com) or "
+            "its team id (T…)"
         )
+    return host
+
+
+def matches(workspace: SlackWorkspace, configured: str) -> bool:
+    """Whether the token's workspace is the one configured."""
+    return configured in (workspace.team_id, _host(workspace.url))
+
+
+def connection_name(workspace: SlackWorkspace) -> str:
+    """The name a workspace is kept under: the first label of its address.
+
+    ``your-workspace`` for ``your-workspace.slack.com``. It only keys the
+    token's Vault secret; the team id stands in where the address gives none.
+    """
+    host = _host(workspace.url)
+    label = host.split(".", 1)[0] if host.endswith(".slack.com") else ""
+    name = re.sub(r"[^a-z0-9_-]+", "-", label).strip("-_")[:40]
+    return name if _NAME.match(name) else workspace.team_id.lower()
+
+
+def create_connection(
+    *, workspace: str, token: str, created_by: str | None
+) -> dict[str, Any]:
+    """Connect the configured *workspace* with *token*, after Slack confirms it.
+
+    The token must belong to that workspace: Slack names the workspace a token
+    is for, and a token for another one is refused rather than read. The token
+    goes to Vault; without Vault it is kept on the connection's row, and the
+    connection returned says so with ``token_in_database``.
+    """
+    configured = configured_workspace(workspace)
     token = token.strip()
     if not token.startswith("xoxb-"):
         raise InvalidSlackRequestError(
             "Use the bot token of the Slack app (it starts with 'xoxb-')"
         )
-    workspace = SlackApiClient(token).auth_test()
+    found = SlackApiClient(token).auth_test()
+    if not matches(found, configured):
+        raise InvalidSlackRequestError(
+            f"This token belongs to {found.team_name or found.team_id} "
+            f"({_host(found.url) or found.team_id}), not {configured}"
+        )
+    name = connection_name(found)
     connection = slack_dal.add_connection(
         name=name,
-        team_id=workspace.team_id,
-        team_name=workspace.team_name,
-        bot_user_id=workspace.bot_user_id,
-        workspace_url=workspace.url,
+        team_id=found.team_id,
+        team_name=found.team_name,
+        bot_user_id=found.bot_user_id,
+        workspace_url=found.url,
         created_by=created_by,
     )
     try:
-        stored = slack_token.store_token(name, token)
+        in_vault = slack_token.store_token(name, token)
     except Exception:
         slack_dal.delete_connection(str(connection["id"]))
         raise
-    return connection, stored
+    return {**connection, "token_in_database": not in_vault}
 
 
 def _connection(connection_id: str) -> dict[str, Any]:
@@ -137,7 +188,7 @@ def available_channels(connection_id: str) -> list[dict[str, Any]]:
     """Channels the bot is in, each with its sync row when chosen."""
     connection = _connection(connection_id)
     chosen = {str(c["channel_id"]): c for c in slack_dal.list_channels(connection_id)}
-    return [
+    result = [
         {
             "channel_id": channel.id,
             "channel_name": channel.name,
@@ -146,6 +197,7 @@ def available_channels(connection_id: str) -> list[dict[str, Any]]:
         }
         for channel in client_for(connection).list_channels()
     ]
+    return result
 
 
 def choose_channel(

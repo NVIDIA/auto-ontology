@@ -11,6 +11,22 @@ and learn from their threads, with no export file and no intermediate service.
 A channel becomes one conversation in a memory scope (a database); chat recalls
 it like any other remembered conversation.
 
+## Find the workspace
+
+The Slack settings (Settings → Configurations, under **Learn from Slack
+Channels**) ask for the workspace the token is for, and refuse a token for any
+other. Enter either of these:
+
+- **Its address**, `your-workspace.slack.com`. In the Slack app, click the
+  workspace name at the top left; the address is shown under it. (Entering
+  just `your-workspace`, or the full `https://` address, works too.)
+- **Its team id**, which starts with `T`. Open Slack in a browser: the address
+  is `https://app.slack.com/client/T0123ABCD/…`, and `T0123ABCD` is the id.
+
+On Enterprise Grid, use the workspace the app is installed in, not the
+organization's `*.enterprise.slack.com` address: the app is installed per
+workspace.
+
 ## Get the Bot User OAuth Token (`xoxb-…`)
 
 The token belongs to a Slack app that you create once per workspace. You need
@@ -27,15 +43,17 @@ installs need approval, an admin must approve it.
    `users:read`. It has no write scopes and no `im:`/`mpim:` scopes, so it can't
    post or read direct messages.
 
-   *Without the manifest:* choose **From scratch**, then open **OAuth &
+   _Without the manifest:_ choose **From scratch**, then open **OAuth &
    Permissions** → **Scopes** → **Bot Token Scopes**, add the five scopes above,
    and add a bot user under **App Home**.
+
 3. Open **Install App** (or **OAuth & Permissions**) in the sidebar and click
    **Install to Workspace**, then **Allow**. If installs need approval, click
    **Request to Install** and wait for an admin.
 4. After the install, **OAuth & Permissions** shows **Bot User OAuth Token**
    beginning with `xoxb-`. Click **Copy**.
-5. Paste it into Settings → Slack in Auto Ontology (step 4 below).
+5. Paste it into the Slack settings in Auto Ontology, with the workspace (step
+   4 below).
 
 Notes:
 
@@ -48,21 +66,30 @@ Notes:
 
 ## Set up
 
-1. Create the Slack app and get its bot token (see
+1. Note the workspace (see [Find the workspace](#find-the-workspace)), then
+   create the Slack app in it and get its bot token (see
    [Get the Bot User OAuth Token](#get-the-bot-user-oauth-token-xoxb-)).
 2. In Slack, `/invite @Auto Ontology Listener` in every channel to learn from. A bot reads
    only where it was invited; a private channel is invisible until then.
-3. Turn on **Learn from Slack Channels** under Settings → Configurations
-   (feature flag `slack_conversation_enabled`, off by default).
-4. Settings → Slack: name the connection, paste the token, **Connect**. The token
-   is checked with Slack and stored in Vault (`slack-<name>`). Without Vault,
-   set `SLACK_BOT_TOKEN_<NAME>` in the ingestion service's environment instead.
+3. Turn on **Learn from Slack Channels** under Settings → Configurations →
+   Retrieval (feature flag `slack_conversation_enabled`, off by default). The
+   Slack settings appear under the toggle while it is on.
+4. Enter the **Workspace** (its address, `your-workspace.slack.com`, or its
+   team id `T…`), paste the **Bot token**, and click **Connect**. The info (i)
+   icon beside each field shows how to find it. Slack says which workspace the token
+   belongs to, and a token for any other workspace is refused. The token is
+   stored in Vault (`slack-<workspace>`, e.g. `slack-your-workspace`). The
+   token is set only here (or `POST /api/slack/connections`); there is no
+   environment variable for it. Without Vault it is kept unencrypted in the
+   database instead, with a warning in the log and on the connection in the
+   Slack settings; once Vault is configured it moves there the next time it is
+   read.
 5. **Choose channels**, naming the database each is learned into.
 
 ## How it syncs
 
 The ingestion service runs a pass every 30 minutes (and on **Sync now**). The
-first pass reads the last 30 days (`SLACK_SYNC_BACKFILL_DAYS`, or **since** on
+first pass reads the last 30 days (or from **since** on
 `POST /api/slack/sync`); later passes re-read a trailing 7 days, because Slack
 lists threads by their first message and a reply can land on an old one. Threads
 are cached after the shared Slack redaction pass and the channel's memory is
@@ -72,11 +99,11 @@ rebuilt at most every 6 hours when something changed.
 
 - **Recall is per person.** The user who chose a channel owns what it taught,
   and only they get it recalled in chat. Admins do not see it in File
-  Management; it is managed under Slack.
+  Management; it is managed in the Slack settings under Configurations.
 - **Edits and deletes** are seen only within the trailing 7-day window.
 - **Sessions are UTC days** — a conversation is split by UTC calendar day.
 - **Unreadable channels.** If the bot is removed from a channel the status shows
-  *Invite the bot*. Past 7 days unreadable the channel is disabled, and what it
+  _Invite the bot_. Past 7 days unreadable the channel is disabled, and what it
   taught is kept until the channel is removed.
 - **Free-plan workspaces** only expose the last 90 days of history.
 - **Removing** a channel or disconnecting a workspace deletes the memory it wrote

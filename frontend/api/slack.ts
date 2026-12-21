@@ -16,9 +16,9 @@ const id = encodeURIComponent;
 export const slackApi = {
 	connections: (): Promise<ApiResponse<SlackConnection[]>> => requests.get('slack/connections'),
 
-	/** Checks the token with Slack and keeps it in Vault. */
-	connect: (name: string, token: string) =>
-		requests.post<{ data: SlackConnectionCreated }>('slack/connections', { name, token }),
+	/** Checks with Slack that the token is the workspace's, then keeps it in Vault. */
+	connect: (workspace: string, token: string) =>
+		requests.post<{ data: SlackConnectionCreated }>('slack/connections', { workspace, token }),
 
 	test: (connectionId: string) =>
 		requests.post<{ data: { team_name: string } }>(

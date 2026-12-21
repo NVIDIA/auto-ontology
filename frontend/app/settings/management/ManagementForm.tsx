@@ -8,7 +8,7 @@ import { SettingsSection } from '@/components/settings/SettingsSection';
 import { StickyPageHeader } from '@/common/StickyPageHeader';
 import { Text, TOOLTIP_CLASS } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Tooltip } from '@nvidia/foundations-react-core';
 import { featureFlagsApi } from '@/api/settings';
@@ -18,6 +18,7 @@ import { Toggle } from '@/common/Toggle';
 import { ToastVariant } from '@/enums/toast';
 import { FEATURE_FLAG_DETAILS, type FeatureFlagKey } from '@/lib/featureFlags';
 import { SemanticCompilationPanel } from './SemanticCompilationPanel';
+import { SlackPanel } from './SlackPanel';
 import { SqlQueryTimeoutCard } from './SqlQueryTimeoutCard';
 
 const COMPILATION_HINT =
@@ -27,6 +28,7 @@ const PAGE_HINT =
 	"Turn features on or off for the whole instance. A change is saved immediately and overrides the deployment's environment and defaults.";
 
 const SEMANTIC_COMPILATION_KEY = 'semantic_compilation_enabled' satisfies FeatureFlagKey;
+const SLACK_KEY = 'slack_conversation_enabled' satisfies FeatureFlagKey;
 
 // Shown in the Agent section with the SQL timeout instead of their registry group.
 const AGENT_FLAGS: FeatureFlagKey[] = [
@@ -143,7 +145,16 @@ export const ManagementForm = ({
 
 	const renderFlagGroup = (group: { name: string; keys: FeatureFlagKey[] }) => (
 		<SettingsSection key={group.name} title={group.name} bodyClassName="flex flex-col gap-3">
-			{group.keys.map(renderFlagCard)}
+			{group.keys.map((key) =>
+				key === SLACK_KEY && flags[SLACK_KEY] ? (
+					<Fragment key={key}>
+						{renderFlagCard(key)}
+						<SlackPanel />
+					</Fragment>
+				) : (
+					renderFlagCard(key)
+				),
+			)}
 		</SettingsSection>
 	);
 

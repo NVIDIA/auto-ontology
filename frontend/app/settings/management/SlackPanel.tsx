@@ -4,11 +4,12 @@
 
 'use client';
 
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { slackApi } from '@/api/slack';
 import { Button } from '@/common/Button';
 import { formatDate } from '@/common/date';
+import { InfoHint } from '@/common/InfoHint';
 import { TextInput } from '@/common/Input/TextInput';
 import { ConfirmModal } from '@/common/modal';
 import { Spinner } from '@/common/Spinner';
@@ -40,13 +41,71 @@ const statusText = (channel: SlackChannelSync): string =>
 		? `${STATUS_LABEL.needs_invite}: /invite the bot to #${channel.channel_name} in Slack`
 		: STATUS_LABEL[channel.status];
 
-/** Settings → Slack: connect a workspace, choose the channels chat learns from. */
-export const SlackView = () => {
+const SLACK_APPS_URL = 'https://api.slack.com/apps';
+const SLACK_SCOPES = 'channels:read, channels:history, groups:read, groups:history, users:read';
+
+const TOKEN_IN_DATABASE =
+	'Vault is not configured, so the bot token is kept unencrypted in the database. It moves to Vault once Vault is configured.';
+
+const WORKSPACE_HINT = 'How to find the workspace';
+const TOKEN_HINT = 'How to get the bot token';
+
+const WORKSPACE_HELP = (
+	<div className="space-y-1">
+		<p>
+			In Slack, click the workspace name at the top left and use the address shown under it,
+			such as <code>your-workspace.slack.com</code>.
+		</p>
+		<p>
+			Or open Slack in a browser and use the team ID after <code>app.slack.com/client/</code>{' '}
+			(it starts with <code>T</code>).
+		</p>
+	</div>
+);
+
+const TOKEN_HELP = (
+	<ol className="list-decimal space-y-1 pl-4">
+		<li>
+			Open{' '}
+			<a
+				href={SLACK_APPS_URL}
+				target="_blank"
+				rel="noopener noreferrer"
+				className="text-action-text hover:text-action-fill-hover underline"
+			>
+				api.slack.com/apps
+			</a>{' '}
+			in that workspace and choose <strong>Create New App → From a manifest</strong>, using
+			the app manifest in the Slack connector docs (read-only scopes: {SLACK_SCOPES}).
+		</li>
+		<li>
+			Choose <strong>Install to Workspace</strong>, then <strong>Allow</strong> (or request an
+			admin&apos;s approval).
+		</li>
+		<li>
+			Under <strong>OAuth &amp; Permissions</strong>, copy the{' '}
+			<strong>Bot User OAuth Token</strong>. It starts with <code>xoxb-</code>.
+		</li>
+		<li>
+			In Slack, <code>/invite</code> the bot to every channel to learn from.
+		</li>
+	</ol>
+);
+
+const fieldLabel = (text: string, hint: string, help: ReactNode) => (
+	<span className="flex items-center gap-1">
+		{text}
+		<InfoHint hint={hint} content={help} />
+	</span>
+);
+
+/** Shown under "Learn from Slack Channels" when it is on: connect a workspace, choose its channels. */
+export const SlackPanel = () => {
 	const queryClient = useQueryClient();
 	const connections = useQuery(slackQueries.connections());
 	const channels = useQuery(slackQueries.channels());
 
-	const [name, setName] = useState('');
+	const [workspace, setWorkspace] = useState('');
 	const [token, setToken] = useState('');
 	const [connecting, setConnecting] = useState(false);
 	const [notice, setNotice] = useState<Notice | null>(null);
@@ -68,17 +127,21 @@ export const SlackView = () => {
 
 	const connect = async () => {
 		setConnecting(true);
-		const res = await slackApi.connect(name.trim(), token.trim());
+		const res = await slackApi.connect(workspace.trim(), token.trim());
 		setConnecting(false);
 		if (res.error) return fail(res.message, 'The workspace could not be connected.');
-		setName('');
+		setWorkspace('');
 		setToken('');
 		refresh();
-		ok(
-			res.data?.token_stored
-				? 'Workspace connected'
-				: 'Workspace connected, but Vault is not configured: set SLACK_BOT_TOKEN_<NAME> in the environment',
-		);
+		const team = res.data?.connection.team_name ?? 'Workspace';
+		if (res.data?.connection.token_in_database) {
+			setNotice({
+				message: `${team} connected. ${TOKEN_IN_DATABASE}`,
+				variant: ToastVariant.Info,
+			});
+		} else {
+			ok(`${team} connected`);
+		}
 	};
 
 	const test = async (connection: SlackConnection) => {
@@ -133,24 +196,18 @@ export const SlackView = () => {
 	}
 
 	return (
-		<div className="flex flex-col gap-8 p-6">
-			<h1 className="text-heading text-xl">Slack</h1>
-			<p className="text-body max-w-prose text-sm">
-				Connect a workspace with a bot token and choose channels. Their threads become
-				memory that chat recalls for the person who chose the channel. Turn on &quot;Learn
-				from Slack Channels&quot; under Configurations for syncing to run.
-			</p>
-
+		<div className="border-divider bg-surface-default flex flex-col gap-6 rounded-lg border px-4 py-3">
 			<section className="flex max-w-md flex-col gap-3">
-				<h2 className="text-heading">Connect a workspace</h2>
+				<h3 className="text-heading text-sm font-semibold">Connect a workspace</h3>
 				<TextInput
-					label="Name"
-					value={name}
-					placeholder="acme"
-					onChange={(e) => setName(e.target.value)}
+					label={fieldLabel('Workspace', WORKSPACE_HINT, WORKSPACE_HELP)}
+					value={workspace}
+					placeholder="your-workspace.slack.com"
+					autoComplete="off"
+					onChange={(e) => setWorkspace(e.target.value)}
 				/>
 				<TextInput
-					label="Bot token"
+					label={fieldLabel('Bot token', TOKEN_HINT, TOKEN_HELP)}
 					type="password"
 					value={token}
 					placeholder="xoxb-…"
@@ -161,7 +218,7 @@ export const SlackView = () => {
 					<Button
 						theme={ButtonTheme.Primary}
 						type="button"
-						disabled={connecting || name.trim() === '' || token.trim() === ''}
+						disabled={connecting || workspace.trim() === '' || token.trim() === ''}
 						onClick={() => void connect()}
 					>
 						{connecting ? 'Connecting…' : 'Connect'}
@@ -200,6 +257,14 @@ export const SlackView = () => {
 								Disconnect
 							</Button>
 						</div>
+						{connection.token_in_database && (
+							<p
+								role="status"
+								className="bg-warning-bg text-warning-text max-w-prose rounded-lg p-3 text-sm"
+							>
+								{TOKEN_IN_DATABASE}
+							</p>
+						)}
 
 						<ul className="flex flex-col gap-2">
 							{mine.map((channel) => (
