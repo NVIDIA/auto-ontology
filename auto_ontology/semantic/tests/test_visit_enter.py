@@ -152,6 +152,48 @@ def test_keep_persisted_sample_caps_text_only() -> None:
     assert _keep_persisted_sample(["x" * 40]) is False
 
 
+def test_keep_persisted_sample_keeps_long_values_of_a_repeating_column() -> None:
+    pool = "NPA-us-west-2-gb40-reserved-pool"
+    assert _keep_persisted_sample(pool) is False
+    assert _keep_persisted_sample(pool, repeats=True) is True
+    # Still a cap, so a blob never reaches a prompt.
+    assert _keep_persisted_sample("x" * 200, repeats=True) is True
+    assert _keep_persisted_sample("x" * 201, repeats=True) is False
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_long_values_kept_for_repeating_columns_dropped_for_prose(
+    mock_store_samples: MagicMock,
+    mock_store_unique: MagicMock,
+    mock_store_dates: MagicMock,
+) -> None:
+    pools = [
+        "GS-gl40g_4.br20_small",
+        "GS-gl40g_4.br20_small_premium_eu",
+        "NPA-us-west-2-gb40-reserved-pool",
+    ]
+    comments = [f"Customer called about refund number {i}" for i in range(30)]
+    sample_df = pd.DataFrame(
+        {"pool_name": [pools[i % 3] for i in range(30)], "comment": comments}
+    )
+    connector = _mock_connector()
+    connector.execute.side_effect = [sample_df]
+
+    table = {"id": "t1", "name": "sessions", "schema_name": "public"}
+    columns = [
+        {"name": "pool_name", "data_type": "text"},
+        {"name": "comment", "data_type": "text"},
+    ]
+
+    _profile(table, columns, connector)
+
+    stored = mock_store_samples.call_args[0][1]
+    assert sorted(stored["pool_name"]) == sorted(pools)
+    assert not stored.get("comment")
+
+
 @patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
 @patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
 @patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
@@ -416,10 +458,11 @@ def test_calculate_columns_profiling(
         "token": False,
     }
 
-    # Stored sample values exclude the date column and the >30-char token values.
+    # Stored sample values exclude the date column; the >30-char token values
+    # are kept because they repeat, so they are categories, not prose.
     stored = mock_store_samples.call_args[0][1]
     assert "created_at" not in stored
-    assert "token" not in stored
+    assert stored["token"] == ["a" * 40, "b" * 40, "c" * 40]
     assert stored["status"][0] == "open"
     assert stored["id"] == [1, 2, 3, 4]
     assert all(type(v) is int for v in stored["id"])
@@ -442,13 +485,12 @@ def test_calculate_columns_profiling_preserves_scalar_types(
             # Wider than the 30-char cap once rendered — the cap is about prose,
             # so a number is kept however many digits it has.
             "big": [10**40, 10**41, 10**40, 10**42],
-            "label": ["a" * 40, "b", "a" * 40, "c"],
+            # Every value distinct, so the long ones count as prose.
+            "label": ["a" * 40, "b", "d" * 40, "c"],
         }
     )
     connector = _mock_connector()
-    # Only `label` is text with fewer than 5 distinct values, so it is the one
-    # column that triggers a DISTINCT probe; return empty to keep the top-N set.
-    connector.execute.side_effect = [df, pd.DataFrame({"label": []})]
+    connector.execute.side_effect = [df]
 
     table = {"id": "t1", "name": "orders", "schema_name": "public"}
     columns = [
@@ -473,7 +515,7 @@ def test_calculate_columns_profiling_preserves_scalar_types(
     assert stored["ratio"] == [1.5, 2.5, 3.5]
     assert stored["active"] == [True, False]
     # The length cap applies to text only: the huge numbers survive, the
-    # 40-char string does not.
+    # 40-char strings of a mostly-distinct column do not.
     assert stored["big"] == [10**40, 10**41, 10**42]
     assert stored["label"] == ["b", "c"]
 
