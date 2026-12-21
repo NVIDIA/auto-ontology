@@ -149,7 +149,7 @@ flowchart LR
     ing["Ingestion and semantic compilation (FastAPI, port 3002)"]
     pg[("Postgres + pgvector: app data, catalog, ontology, embeddings")]
   end
-  src[("Source databases: 12 connectors")]
+  src[("Source databases: 13 connectors")]
   models["Model endpoints: NVIDIA NIM or OpenAI-compatible (reasoning, non-reasoning, embed, rerank)"]
   vault["Vault (optional): connection credentials"]
   kumo["KumoRFM (optional): predictions"]
@@ -313,9 +313,21 @@ which Auto Ontology uses to import and export model definitions as Ossie YAML.
 Use **Settings → Import / Export**, or `POST /api/model/import` and
 `POST /api/model/export`.
 
-If an import reports conflicts (HTTP 409), the response lists each one and how
-to resolve it. See the [`nvidia-ontology-management`](./skills/nvidia-ontology-management/)
-skill for the full workflow.
+If an import returns HTTP 409 with `detail.code: model_import_conflict`, inspect
+`detail.conflicts` for the proposed IDs, existing IDs, and object paths. Export
+the target catalog and use its IDs for the matching objects, updating all
+references in the incoming document as well. Same-name catalog objects are never
+implicitly merged. Catalog and semantic identity conflicts are checked before
+writes; integrity conflicts encountered during the import roll back the entire
+transaction.
+
+If export omits an object, confirm that the reported path is the intended match
+before binding the document to its single `existing_ids` value. Do not apply
+that shortcut to `identity_path_mismatch`: inspect the existing object's
+exported path first, then either correct the incoming object's parent path and
+references or give a genuinely new object a distinct ID and path. When the
+conflict is ambiguous or requires catalog repair, follow `detail.resolution`
+instead.
 
 ## Connectors and models
 
