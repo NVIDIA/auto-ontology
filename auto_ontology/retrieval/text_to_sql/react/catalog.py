@@ -822,11 +822,14 @@ def _definition_block(hit: dict) -> str | None:
 def _rule_block(rule: dict) -> str:
     """A business rule linked to a shown table, with the columns it applies to."""
     line = f"RULE {rule.get('name') or ''}"
+    # An exception at the end can change the meaning of the whole rule.
+    # The observation cap accepts or omits this block as a unit.
+    description = " ".join(str(rule.get("description") or "").split())
     detail = " ".join(
         part
         for part in (
             _CERTIFIED_MARK if rule.get("description_certified") else "",
-            _clip(rule.get("description"), config.max_description_chars()),
+            description,
         )
         if part
     )
@@ -1139,9 +1142,7 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
             entry = (block, _tables_in_view(hit.get("sql")))
             (certified if hit.get("certified") else definitions).append(entry)
     named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
-    # Rules follow the certified definitions for the same reason: they are
-    # short, and after the tables a search that opens several wide tables
-    # cuts them, and a cut rule is not offered again with its table.
+    # Keep whole rules ahead of wide table listings so they have room to fit.
     rule_blocks = {
         _rule_block(rule): rule
         for rule in fetch_rule_terms_for_tables([str(t["id"]) for t in new_tables])
