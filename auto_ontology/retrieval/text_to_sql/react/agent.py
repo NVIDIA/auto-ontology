@@ -154,6 +154,10 @@ class ReactSQLAgent(BaseAgent):
         # path_state arrives from the turn before, and its record is not this one's.
         path_state.pop("react_citations", None)
         path_state.pop("react_unread_refused", None)
+        # The same goes for a model error this agent recorded on an earlier turn;
+        # one another agent recorded is left for whoever reads it.
+        if (path_state.get("error") or {}).get("agent") == self.agent_name:
+            path_state.pop("error")
         if ctx.citations is not None:
             path_state["react_citations"] = asdict(ctx.citations)
         if ctx.unread_refused:

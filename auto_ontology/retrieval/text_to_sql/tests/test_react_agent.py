@@ -476,6 +476,49 @@ def test_a_failed_model_call_is_not_reported_as_an_unanswerable_question(
     }
 
 
+def test_a_later_answer_clears_the_previous_turns_model_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """path_state comes from the turn before; its ModelError is not this turn's."""
+    episodes = iter(
+        [
+            EpisodeResult(
+                None, "model_error", 0, [{"role": "error", "content": "[503] Busy"}]
+            ),
+            _episode(Submission("", "Recalled.", "", None), "submitted"),
+        ]
+    )
+    monkeypatch.setattr(agent_module, "run_episode", lambda *a, **k: next(episodes))
+    agent = agent_module.ReactSQLAgent()
+    state = _state()
+
+    first = agent.execute(state)
+    assert first["path_state"]["error"]["type"] == "ModelError"
+
+    state["path_state"] = first["path_state"]
+    second = agent.execute(state)
+
+    assert second["decision"] == "information_answer"
+    assert "error" not in second["path_state"]
+
+
+def test_an_error_another_agent_recorded_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_module,
+        "run_episode",
+        lambda *a, **k: _episode(Submission("", "Recalled.", "", None), "submitted"),
+    )
+    state = _state()
+    earlier = {"type": "ValueError", "message": "bad", "agent": "entity_extraction"}
+    state["path_state"]["error"] = earlier
+
+    path_state = agent_module.ReactSQLAgent().execute(state)["path_state"]
+
+    assert path_state["error"] == earlier
+
+
 def test_a_question_the_model_gave_up_on_still_asks_for_a_rephrase(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
