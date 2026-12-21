@@ -71,6 +71,7 @@ from auto_ontology.retrieval.text_to_sql.react.mode import EpisodeMode, ToolName
 from auto_ontology.retrieval.text_to_sql.react.predict import Prediction, predict
 from auto_ontology.retrieval.text_to_sql.react.catalog import retrieve
 from auto_ontology.retrieval.text_to_sql.react.requirements import (
+    precision_rejection,
     requirements_rejection,
 )
 from auto_ontology.utils.llm_invoke import invoke_with_retry
@@ -145,7 +146,8 @@ def submit(
     The first 0-row result from a filtered query comes back with its filters
     checked against the stored values (:mod:`.empty_result`), and the first
     query that does not show a requirement the question states comes back
-    before it runs (:mod:`.requirements`). After a read that found nothing, the
+    before it runs, except that explicit precision is checked against the
+    returned scalar (:mod:`.requirements`). After a read that found nothing, the
     first query that returns that finding without reading a table comes back,
     and a repeat is accepted marked as a snapshot (:mod:`.replayable`).
 
@@ -246,6 +248,13 @@ def submit(
     elif rejection := empty_result_rejection(
         ctx, connector, check.statement, db_response, resubmit
     ):
+        return rejection, None
+    if not snapshot and (
+        rejection := precision_rejection(
+            ctx, check.statement, db_response.result, resubmit
+        )
+    ):
+        ctx.empty_result_checked[check.statement.sql()] = (connector, db_response)
         return rejection, None
     response = (response or "").strip()
     submission = Submission(sql, response, assumptions, db_response, snapshot)

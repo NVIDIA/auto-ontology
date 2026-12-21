@@ -2,6 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from typing import Any
 
 import pytest
@@ -365,3 +366,123 @@ def test_a_count_and_a_quantifier_are_both_named() -> None:
     )
 
     assert line.startswith('"every item measured 3 times": the query has no 3; ')
+
+
+@pytest.fixture
+def sales(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
+    ctx = _ctx(monkeypatch, "Return total sales and order count.")
+    ctx.connectors[0] = SQLiteConnector(
+        "CREATE TABLE sales_orders (amount REAL);"
+        "INSERT INTO sales_orders VALUES (1.0), (2.0), (3.7035);"
+    )
+    return ctx
+
+
+def test_a_repeated_sum_is_not_the_requested_count(
+    sales: ToolContext, extracted: list[list[Requirement]]
+) -> None:
+    extracted[0] = [
+        Requirement(
+            kind="columns",
+            phrase="total sales and order count",
+            items=["total sales", "order count"],
+        )
+    ]
+    sql = "SELECT SUM(amount) AS total, SUM(amount) AS order_count FROM sales_orders"
+    observation, submission = loop.submit(sales, sql)
+    assert submission is None
+    assert "order count" in observation and "SUM" in observation
+    assert not sales.connectors[0].executed
+    # The existing one-retry escape hatch still shows what this SQL computes.
+    _, retry = loop.submit(sales, sql)
+    assert json.loads(retry.db_response.result[0]) == [
+        {"total": 6.7035, "order_count": 6.7035}
+    ]
+    for valid in (
+        "SELECT SUM(amount) AS total, COUNT(*) AS n FROM sales_orders",
+        "WITH t AS (SELECT COUNT(*) AS n, SUM(amount) AS total FROM sales_orders) "
+        "SELECT n, total FROM t",
+    ):
+        observation, submission = loop.submit(sales, valid)
+        assert observation == "Accepted."
+        assert json.loads(submission.db_response.result[0]) == [
+            {"total": 6.7035, "n": 3}
+        ]
+
+
+def test_explicit_precision_checks_the_returned_scalar_once(
+    sales: ToolContext, extracted: list[list[Requirement]]
+) -> None:
+    sales.question = "Return total sales rounded to two decimals."
+    extracted[0] = [
+        Requirement(kind="precision", phrase="rounded to two decimals", value="2")
+    ]
+    raw = "SELECT SUM(amount) AS total FROM sales_orders"
+    observation, submission = loop.submit(sales, raw)
+    assert submission is None
+    assert "two decimals" in observation
+    _, retry = loop.submit(sales, raw)
+    assert json.loads(retry.db_response.result[0]) == [{"total": 6.7035}]
+    assert sales.connectors[0].executed == [raw]
+    for valid in (
+        "SELECT ROUND(SUM(amount), 2) AS total FROM sales_orders",
+        "WITH t AS (SELECT SUM(amount) AS v FROM sales_orders) "
+        "SELECT ROUND(v * 100) / 100.0 AS total FROM t",
+    ):
+        observation, submission = loop.submit(sales, valid)
+        assert observation == "Accepted."
+        assert json.loads(submission.db_response.result[0]) == [{"total": 6.7}]
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["", " unrounded", " for the last 2 months", " and do not round to two decimals"],
+)
+def test_no_inferred_precision(
+    sales: ToolContext, extracted: list[list[Requirement]], words: str
+) -> None:
+    sales.question = f"Return total sales{words}."
+    extracted[0] = [Requirement(kind="precision", phrase=sales.question, value="2")]
+    observation, submission = loop.submit(
+        sales, "SELECT SUM(amount) AS total FROM sales_orders"
+    )
+    assert observation == "Accepted."
+    assert json.loads(submission.db_response.result[0]) == [{"total": 6.7035}]
+
+
+@pytest.mark.parametrize(
+    ("projection", "missing"),
+    [
+        ("COUNT(*) AS revenue, COUNT(*) AS n", True),
+        ("SUM(amount) AS revenue, SUM(units) AS n", False),
+        ("SUM(amount) AS revenue, SUM(CASE WHEN paid THEN 1 ELSE 0 END) AS n", False),
+    ],
+)
+def test_separate_calculations_for_total_and_count(
+    projection: str, missing: bool
+) -> None:
+    req = Requirement(
+        kind="columns",
+        phrase="total sales and number of orders",
+        items=["total sales", "number of orders"],
+    )
+    assert (
+        bool(unmet(req, sqlglot.parse_one(f"SELECT {projection} FROM sales")))
+        is missing
+    )
+
+
+@pytest.mark.parametrize("mode", ["last", "disabled", "multiple"])
+def test_precision_only_checks_an_unambiguous_scalar(
+    sales: ToolContext,
+    extracted: list[list[Requirement]],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    sales.question = "Return sales rounded to 2 decimal places."
+    extracted[0] = [Requirement(kind="precision", phrase="2 decimal places", value="2")]
+    if mode == "disabled":
+        monkeypatch.delenv("TEXT_TO_SQL_REACT_REQUIREMENTS_CHECK")
+    sales.last_answer_attempt = mode == "last"
+    output = "SUM(amount), COUNT(*)" if mode == "multiple" else "SUM(amount)"
+    assert loop.submit(sales, f"SELECT {output} FROM sales_orders")[0] == "Accepted."

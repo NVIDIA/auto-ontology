@@ -23,12 +23,17 @@ The check of each against the SQL is deterministic and lenient, because a false
 alarm costs a turn: a value or a year has to appear in some literal, a relative
 window a date function, an interval or a date literal, a top-N its number,
 distinctness a DISTINCT or a GROUP BY, ordering an ORDER BY, named outputs as
-many output columns, a share a division or an average, a scale its factor, an
-"every" or "none" a construct that can express it (EXISTS, HAVING, NOT IN,
+many output columns, a share a division or an average, a scale its factor,
+an "every" or "none" a construct that can express it (EXISTS, HAVING, NOT IN,
 EXCEPT, IS NULL), and a count its number. Showing a requirement is not meeting
 it; this catches a query that cannot meet it.
 
-A query missing one is held back once, before it runs, with the requirements it
+Two aliases for one aggregate do not supply a count alongside a total.
+Explicit decimal places are checked against an executed scalar, so equivalent
+SQL expressions need no special handling. This checks excess precision, not
+the display of trailing zeroes.
+
+A query missing a requirement is held back once, with the requirements it
 misses. The model may know better — a stored code for a named value, a date
 range without the year — so the same query submitted again is accepted, and
 the episode's last answer attempt is accepted without the check.
@@ -93,6 +98,7 @@ Kind = Literal[
     "distinct",
     "order",
     "columns",
+    "precision",
     "ratio",
     "scale",
     "population",
@@ -110,7 +116,8 @@ class Requirement(StrictLLMOutputModel):
         default=None,
         description=(
             "value: the value as the question writes it. time: the year or date "
-            "as YYYY, YYYY-MM or YYYY-MM-DD. top_n: N as digits. scale: "
+            "as YYYY, YYYY-MM or YYYY-MM-DD. top_n: N as digits. precision: "
+            "the requested number of decimal places as digits. scale: "
             "thousand, million or billion. population: the number in the "
             "condition as digits, if it has one. Otherwise null."
         ),
@@ -152,6 +159,9 @@ year", "since last week").
 revenue", "in descending order"). Not a top-N alone.
 - columns: the question names two or more outputs to return ("list the name, \
 email and city of ..."); items lists them.
+- precision: an explicit number of decimal places for the final numeric \
+answer ("rounded to two decimals"). Exclude intermediate steps, formatting \
+instructions and requests to leave the value unrounded.
 - ratio: the question asks for a share, proportion, percentage, rate or ratio \
 rather than a quantity.
 - scale: the question asks for the figure in thousands, millions or billions.
@@ -240,6 +250,17 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             # A year or date ("the highest revenue in 2024") is not a count.
             return _stated_numbers(_YEAR.sub(" ", _DATE.sub(" ", phrase))) <= {1}
         return number is not None and _says_number(phrase, number)
+    if kind == "precision":
+        # A number elsewhere (e.g. "the last two months") is not a scale.
+        if re.search(
+            r"\b(?:unrounded|without rounding|(?:not|never|don't) round)\b", phrase
+        ):
+            return False
+        places = _int(value)
+        return places is not None and any(
+            _says_number(n, places)
+            for n in re.findall(r"\b(\w+) decimal(?:s| places?)\b", phrase)
+        )
     if kind == "scale":
         return value in _SCALES and value in phrase
     if kind == "columns":
@@ -353,12 +374,17 @@ def unmet(requirement: Requirement, statement: exp.Expression) -> str | None:
         return f'"{phrase}": the query has no ORDER BY.'
     if kind == "columns":
         outputs = _outputs(statement)
-        if outputs is None or len(outputs) >= len(requirement.items):
+        if outputs is None:
             return None
+        if len(outputs) >= len(requirement.items):
+            return _repeated_measure(requirement, outputs)
         return (
             f'"{phrase}": the question names {len(requirement.items)} outputs '
             f"({', '.join(requirement.items)}) and the query returns {len(outputs)}."
         )
+    if kind == "precision":
+        # Precision is a property of the result, checked after execution.
+        return None
     if kind == "ratio":
         if statement.find(*_RATIO_NODES) is not None or any(
             str(node.name).lower() in _RATIO_FUNCTIONS
@@ -381,6 +407,70 @@ def unmet(requirement: Requirement, statement: exp.Expression) -> str | None:
             "(NOT EXISTS, HAVING, NOT IN, EXCEPT, or LEFT JOIN ... IS NULL)"
         )
     return f'"{phrase}": {"; ".join(lines)}.' if lines else None
+
+
+def _repeated_measure(
+    requirement: Requirement, outputs: list[exp.Expression]
+) -> str | None:
+    """Check an explicit count alongside a total without inferring output order."""
+    items = [_normalized(item) for item in requirement.items]
+    counts = [item for item in items if re.search(r"\b(?:count|number of)\b", item)]
+    if not counts or not any(
+        re.search(r"\b(?:sum|total)\b", item) for item in items if item not in counts
+    ):
+        return None
+    # Don't require a particular spelling. A sum of flags can be a count,
+    # and a CTE can supply either measure. Only flag the same calculation
+    # repeated under different aliases.
+    measures = [output.unalias().unnest() for output in outputs]
+    first = measures[0]
+    if isinstance(first, (exp.Sum, exp.Count)) and all(
+        measure == first for measure in measures[1:]
+    ):
+        return (
+            f'"{requirement.phrase}": all outputs repeat the same {first.sql_name()}. '
+            "The requested total and count need separate calculations."
+        )
+    return None
+
+
+def precision_rejection(
+    ctx: ToolContext, statement: exp.Expression | None, result: list[str], resubmit: str
+) -> str | None:
+    """Check explicit decimal places only when one scalar identifies the target."""
+    if not config.requirements_check_enabled() or ctx.last_answer_attempt:
+        return None
+    requested = [r for r in ctx.requirements or [] if r.kind == "precision"]
+    if statement is None or len(requested) != 1 or not result:
+        return None
+    requirement = requested[0]
+    places = _int(requirement.value or "")
+    if places is None:
+        return None
+    try:
+        rows = json.loads("".join(result), parse_float=Decimal)
+    except (TypeError, ValueError, InvalidOperation):
+        return None
+    if not isinstance(rows, list) or len(rows) != 1:
+        return None
+    row = rows[0]
+    if not isinstance(row, dict) or len(row) != 1:
+        return None
+    value = next(iter(row.values()))
+    if (
+        not isinstance(value, Decimal)
+        or value.normalize().as_tuple().exponent >= -places
+    ):
+        return None
+    query = statement.sql()
+    if query in ctx.requirements_checked:
+        return None
+    ctx.requirements_checked.add(query)
+    return (
+        f'Not accepted yet. The question asks for "{requirement.phrase}", '
+        f"but the result has more than {places} decimal places. "
+        f"Round the final measure or, if it already meets the request, {resubmit} again."
+    )
 
 
 def _count_missing(value: str, numbers: list[Decimal]) -> list[str]:
