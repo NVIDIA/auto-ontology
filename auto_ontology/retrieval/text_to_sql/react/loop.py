@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -87,6 +88,23 @@ from auto_ontology.retrieval.text_to_sql.react.run_sql import (
 logger = logging.getLogger(__name__)
 
 _MAX_CONSECUTIVE_NUDGES = 2
+# Failures after which a lookup tool is no longer offered in the episode. One
+# failure may be a blip; a second usually means a service the tool needs is
+# down (the embedding endpoint behind retrieve), and retrying it spends a paid
+# model turn per call while the tools that still work wait.
+_MAX_TOOL_FAILURES = 2
+# Tools that can be withdrawn. run_sql, submit and predict carry the answer,
+# and ask_user handles a failed question itself.
+_WITHDRAWABLE_TOOLS = frozenset(
+    {
+        ToolName.RETRIEVE,
+        ToolName.READ_TURN,
+        ToolName.SUBJECTS,
+        ToolName.OUTLINE,
+        ToolName.NOTES,
+        ToolName.GREP,
+    }
+)
 _TRAJECTORY_TEXT_CHARS = 2000
 _REPEATED_CALL = "You already made this exact call; its result is above."
 
@@ -658,8 +676,16 @@ def _ask_user(ctx: ToolContext, question: str) -> str:
 
 
 def _dispatch(
-    ctx: ToolContext, name: str, args: dict, offered: list[str]
+    ctx: ToolContext,
+    name: str,
+    args: dict,
+    offered: list[str],
+    failures: list[str] | None = None,
 ) -> tuple[str, Submission | Prediction | None]:
+    """Run one tool call; a tool that raises is reported to the model.
+
+    The error of a tool that raised is appended to *failures*, when given.
+    """
     # A model that omits *purpose* gets the first source this episode offers,
     # not whichever one happened to be written here. Defaulting to "sql" sent a
     # conversation-only episode to the catalog, which on a database of
@@ -709,6 +735,8 @@ def _dispatch(
         return f"Wrong arguments for {name}: {error}", None
     except Exception as error:  # noqa: BLE001 — a failing tool must not end the question
         logger.warning("ReAct tool %s raised", name, exc_info=True)
+        if failures is not None:
+            failures.append(str(error))
         return f"{name} failed: {error}", None
 
 
@@ -851,6 +879,8 @@ def run_episode(
     nudges = 0
     made: set[str] = set()
     draft: str | None = None
+    failed: Counter[str] = Counter()
+    withdrawn: set[str] = set()
     out_of_queries = False
 
     while True:
@@ -869,7 +899,11 @@ def run_episode(
             )
             messages.append(HumanMessage(content=last_call))
             trajectory.append({"role": "human", "content": last_call})
-        tools = tools_now(last_turn, out_of_queries)
+        tools = [
+            t
+            for t in tools_now(last_turn, out_of_queries)
+            if t["function"]["name"] not in withdrawn
+        ]
         if [t["function"]["name"] for t in tools] != offered:
             offered = [t["function"]["name"] for t in tools]
             bound = llm.bind_tools(tools)
@@ -949,7 +983,41 @@ def run_episode(
                 made.add(key)
                 calls += 1
                 follow_ups = ctx.follow_ups
-                observation, answer = _dispatch(ctx, name, args, offered)
+                failures: list[str] = []
+                observation, answer = _dispatch(
+                    ctx, name, args, offered, failures=failures
+                )
+                if failures and name in _WITHDRAWABLE_TOOLS:
+                    failed[name] += 1
+                    if failed[name] >= _MAX_TOOL_FAILURES:
+                        withdrawn.add(name)
+                        logger.warning(
+                            "ReAct tool %s withdrawn after %d failures",
+                            name,
+                            failed[name],
+                        )
+                        observation += (
+                            f"\n\n{name} is unavailable for the rest of this "
+                            "question. Continue with the other tools."
+                        )
+                        if (
+                            name == ToolName.RETRIEVE
+                            and writes_sql
+                            and not ctx.shown_tables
+                        ):
+                            # No table was ever shown, so there is no schema to
+                            # write SQL from: further turns only guess columns
+                            # until the budget ends.
+                            trajectory.append(
+                                {"role": "tool", "name": name, "content": observation}
+                            )
+                            trajectory.append(
+                                {
+                                    "role": "error",
+                                    "content": f"{name} failed: {failures[-1]}",
+                                }
+                            )
+                            return EpisodeResult(None, "tool_error", calls, trajectory)
                 if ctx.follow_ups != follow_ups:
                     # The draft answered the question before; submitted for
                     # the follow-up when the budget ends, it would be wrong.
