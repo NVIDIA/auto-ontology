@@ -562,6 +562,34 @@ def _query_parameter(value: Any) -> Any:
     return ScalarQueryParameter(None, "STRING", str(value))
 
 
+# BigQuery's one integer type, under both spellings the client reports.
+_INTEGER_FIELD_TYPES = frozenset({"INT64", "INTEGER"})
+
+
+def _frame(rows: list[list[Any]], columns: list[str], fields: Any) -> pd.DataFrame:
+    """*rows* as a DataFrame, with integer columns kept exact.
+
+    pandas turns an integer column that holds a NULL into float64, which
+    rounds ids above 2**53 and shows the NULL as NaN. *fields* is the result
+    schema in column order; a schema that does not line up with the columns
+    is left alone rather than risk rebuilding the wrong column. A repeated
+    integer is a list, not a scalar; it is skipped outright.
+    """
+    frame = pd.DataFrame(rows, columns=columns)
+    fields = list(fields or [])
+    if len(fields) != len(columns):
+        return frame
+    dtypes = frame.dtypes
+    for position, field in enumerate(fields):
+        kind = str(getattr(field, "field_type", "") or "").upper()
+        mode = str(getattr(field, "mode", "") or "").upper()
+        if kind in _INTEGER_FIELD_TYPES and mode != "REPEATED":
+            if dtypes.iloc[position] == "float64":
+                values = [row[position] for row in rows]
+                frame.isetitem(position, pd.Series(values, dtype=object))
+    return frame
+
+
 class BytesBilledLimitExceeded(RuntimeError):
     """BigQuery refused a query that would bill more than ``maximum_bytes_billed``.
 
@@ -1012,10 +1040,11 @@ class BigQueryDatabase(SQLDatabase):
                 raise refused from exc
             raise
 
-        columns = [field.name for field in (rows.schema or [])]
+        fields = list(rows.schema or [])
+        columns = [field.name for field in fields]
         if not columns:
             return pd.DataFrame()
-        return pd.DataFrame([list(row.values()) for row in rows], columns=columns)
+        return _frame([list(row.values()) for row in rows], columns, fields)
 
     def _table_sample(self, sql: str) -> tuple[str, list[str] | None, int] | None:
         """``(table id, columns or None for all, limit)`` when *sql* reads first rows."""
@@ -1101,7 +1130,9 @@ class BigQueryDatabase(SQLDatabase):
                 table, selected_fields=fields, max_results=limit, **within()
             )
             names = columns if columns is not None else [f.name for f in fields]
-            return pd.DataFrame([list(row.values()) for row in rows], columns=names)
+            # *fields* is the selected-fields list list_rows was called
+            # with, in the same order as *names*.
+            return _frame([list(row.values()) for row in rows], names, fields)
         except (
             api_errors.Unauthorized,
             auth_errors.GoogleAuthError,
