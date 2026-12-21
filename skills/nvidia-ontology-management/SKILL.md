@@ -126,7 +126,6 @@ revision, certification history, or version lineage.
   `modelInterchange:import`. Can replace existing data — confirm with the
   user before `replace=true`, apply first in isolation, and use the exact
   readback workflow in [publication.md](references/publication.md).
-  On HTTP 409, follow [Import conflicts](references/write-api.md#import-conflicts-http-409).
 
 ## Examples
 
