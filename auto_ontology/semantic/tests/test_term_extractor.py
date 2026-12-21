@@ -10,6 +10,8 @@ import pytest
 
 from auto_ontology.semantic.models import (
     ColumnAttributeSpec,
+    RawColumnAssignment,
+    RawColumnAssignments,
     RawTableTermsResult,
     RawTermProposal,
     TermColumnRef,
@@ -175,3 +177,197 @@ def test_a_real_proposal_is_not_marked_as_a_placeholder() -> None:
     )
 
     assert result.fallback_reason is None
+
+
+# --------------------------------------------------------------------------
+# Wide tables: every column gets a label, in batches
+# --------------------------------------------------------------------------
+
+
+def _wide_specs(n: int) -> list[ColumnAttributeSpec]:
+    return [
+        ColumnAttributeSpec(source_column=f"c{i}", name=f"c{i}", datatype="text")
+        for i in range(1, n + 1)
+    ]
+
+
+class _FakeModel:
+    """Answers the Term call and the follow-up calls; records every prompt."""
+
+    def __init__(self, follow_ups: list[RawColumnAssignments | None]) -> None:
+        self.follow_ups = list(follow_ups)
+        self.calls: list[tuple[str, str, int]] = []
+
+    def client(self, **kwargs) -> dict:
+        return kwargs
+
+    def invoke(self, llm, messages, schema):
+        self.calls.append((schema.__name__, messages[-1].content, llm["max_tokens"]))
+        if schema is RawTableTermsResult:
+            return RawTableTermsResult(
+                terms=[
+                    RawTermProposal(
+                        name="Sales Order",
+                        description="An order",
+                        attributes=[
+                            TermColumnRef(source_column="c1", display_name="Order Id"),
+                            TermColumnRef(
+                                source_column="c2", display_name="Order Date"
+                            ),
+                        ],
+                    ),
+                    RawTermProposal(
+                        name="Sold To Party", description="", attributes=[]
+                    ),
+                ]
+            )
+        return self.follow_ups.pop(0)
+
+
+def _labels(result) -> dict[str, tuple[str, str]]:
+    return {
+        attr.source_column: (term.name, attr.display_name)
+        for term in result.terms
+        for attr in term.attributes
+    }
+
+
+def test_columns_past_the_first_batch_are_labelled_by_follow_up_calls(
+    monkeypatch,
+) -> None:
+    fake = _FakeModel(
+        [
+            RawColumnAssignments(
+                assignments=[
+                    RawColumnAssignment(
+                        source_column="c3", term="Sales Order", display_name="Net Value"
+                    ),
+                    RawColumnAssignment(
+                        source_column="c4",
+                        term="Sold To Party",
+                        display_name="Customer",
+                    ),
+                ]
+            ),
+            RawColumnAssignments(
+                assignments=[
+                    RawColumnAssignment(
+                        source_column="c5", term="Sales Order", display_name="Currency"
+                    )
+                ]
+            ),
+        ]
+    )
+    monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 2)
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
+    specs = _wide_specs(5)
+
+    result = term_extractor.extract_term({"name": "vbak"}, {}, specs)
+
+    assert result.fallback_reason is None
+    assert _labels(result) == {
+        "c1": ("Sales Order", "Order Id"),
+        "c2": ("Sales Order", "Order Date"),
+        "c3": ("Sales Order", "Net Value"),
+        "c4": ("Sold To Party", "Customer"),
+        "c5": ("Sales Order", "Currency"),
+    }
+    assert [spec.display_name for spec in specs] == [
+        "Order Id",
+        "Order Date",
+        "Net Value",
+        "Customer",
+        "Currency",
+    ]
+    # The Term call saw only the first batch; each follow-up only its own batch.
+    schemas = [name for name, _, _ in fake.calls]
+    assert schemas == [
+        "RawTableTermsResult",
+        "RawColumnAssignments",
+        "RawColumnAssignments",
+    ]
+    first, second, third = (prompt for _, prompt, _ in fake.calls)
+    assert "source_column=c2" in first and "source_column=c3" not in first
+    assert "source_column=c3" in second and "source_column=c4" in second
+    assert "source_column=c5" not in second and "source_column=c5" in third
+    assert "Sales Order" in second and "Sold To Party" in second
+
+
+def test_a_failed_follow_up_keeps_column_names_and_is_not_a_placeholder(
+    monkeypatch,
+) -> None:
+    fake = _FakeModel([None])
+    monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 2)
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
+
+    result = term_extractor.extract_term({"name": "vbak"}, {}, _wide_specs(4))
+
+    assert result.fallback_reason is None
+    assert _labels(result)["c3"] == ("Sales Order", "c3")
+    assert _labels(result)["c4"] == ("Sales Order", "c4")
+
+
+def test_a_follow_up_ignores_unknown_columns_and_terms(monkeypatch) -> None:
+    fake = _FakeModel(
+        [
+            RawColumnAssignments(
+                assignments=[
+                    RawColumnAssignment(
+                        source_column="c3",
+                        term="No Such Term",
+                        display_name="Net Value",
+                    ),
+                    RawColumnAssignment(
+                        source_column="c1", term="Sold To Party", display_name="Moved"
+                    ),
+                    RawColumnAssignment(
+                        source_column="zz", term="Sales Order", display_name="Ghost"
+                    ),
+                    RawColumnAssignment(
+                        source_column="c3", term="Sold To Party", display_name="Again"
+                    ),
+                ]
+            )
+        ]
+    )
+    monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 2)
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
+
+    result = term_extractor.extract_term({"name": "vbak"}, {}, _wide_specs(3))
+
+    labels = _labels(result)
+    # An unknown Term name falls back to the first Term; the first answer wins.
+    assert labels["c3"] == ("Sales Order", "Net Value")
+    # A column outside the batch is not touched, and no column is invented.
+    assert labels["c1"] == ("Sales Order", "Order Id")
+    assert "zz" not in labels
+
+
+def test_narrow_tables_make_one_call_with_the_configured_token_cap(
+    monkeypatch,
+) -> None:
+    fake = _FakeModel([])
+    monkeypatch.setattr(term_extractor, "TERM_MAX_TOKENS", 12000)
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
+
+    term_extractor.extract_term({"name": "vbak"}, {}, _wide_specs(2))
+
+    assert [(name, cap) for name, _, cap in fake.calls] == [
+        ("RawTableTermsResult", 12000)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("", 40), ("80", 80), ("abc", 40), ("3", 40), ("201", 40), (" 120 ", 120)],
+)
+def test_batch_size_setting(monkeypatch, raw: str, expected: int) -> None:
+    monkeypatch.setenv("TERM_COLUMN_BATCH_SIZE", raw)
+    assert (
+        term_extractor._env_int("TERM_COLUMN_BATCH_SIZE", 40, low=5, high=200)
+        == expected
+    )

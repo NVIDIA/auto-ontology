@@ -81,6 +81,39 @@ class RawTableTermsResult(BaseModel):
     )
 
 
+class RawColumnAssignment(BaseModel):
+    """LLM output: one more column of a table, assigned to an existing Term."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_column: str = Field(
+        ...,
+        description="Physical column name — must match a candidate column.",
+    )
+    term: str = Field(
+        ...,
+        description="Name of the Term the column belongs to, exactly as listed.",
+    )
+    display_name: str = Field(
+        ...,
+        description=(
+            "User-friendly ColumnAttribute label with spaces between words "
+            "(e.g. Order Date, Total Amount)."
+        ),
+    )
+
+
+class RawColumnAssignments(BaseModel):
+    """LLM output: further columns of a table assigned to its proposed Terms."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    assignments: list[RawColumnAssignment] = Field(
+        default_factory=list,
+        description="One entry per candidate column.",
+    )
+
+
 class TermProposal(BaseModel):
     """Sanitized Term with resolved ColumnAttribute assignments."""
 
