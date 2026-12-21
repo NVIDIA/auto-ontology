@@ -886,6 +886,71 @@ def test_column_descriptions_never_replace_a_certified_one(world: World) -> None
 
 
 # --------------------------------------------------------------------------
+# replace_column_descriptions / clear_column_sample_values
+# --------------------------------------------------------------------------
+
+
+def test_descriptions_are_replaced_only_while_unchanged_and_uncertified(
+    world: World,
+) -> None:
+    world.table("ledger")
+    world.column("ledger", "kind", 1, description="Kind. Possible values: A, B.")
+    world.column("ledger", "edited", 2, description="Edited since it was read")
+    world.column(
+        "ledger",
+        "certified",
+        3,
+        description="Certified. Possible values: X.",
+        description_certified=True,
+    )
+
+    written = d.replace_column_descriptions(
+        world.tables["ledger"],
+        {
+            "kind": ("Kind. Possible values: A, B.", "Kind."),
+            "edited": ("As it was read", "Stale"),
+            "certified": ("Certified. Possible values: X.", "Certified."),
+        },
+    )
+
+    assert written == ["kind"]
+    rows = store().query_read(
+        select(s.catalog_column.c.name, s.catalog_column.c.description).where(
+            s.catalog_column.c.table_id == world.tables["ledger"]
+        )
+    )
+    assert {r["name"]: r["description"] for r in rows} == {
+        "kind": "Kind.",
+        "edited": "Edited since it was read",
+        "certified": "Certified. Possible values: X.",
+    }
+
+
+def test_clearing_sample_values_nulls_samples_and_distinct_values_only(
+    world: World,
+) -> None:
+    world.table("ledger")
+    world.column(
+        "ledger", "kind", 1, sample_values='["A"]', distinct_values='["A"]', format="x"
+    )
+    world.column("ledger", "kept", 2, sample_values='["B"]')
+
+    d.clear_column_sample_values(world.tables["ledger"], ["kind"])
+
+    rows = store().query_read(
+        select(
+            s.catalog_column.c.name,
+            s.catalog_column.c.sample_values,
+            s.catalog_column.c.distinct_values,
+            s.catalog_column.c.format,
+        ).where(s.catalog_column.c.table_id == world.tables["ledger"])
+    )
+    assert {
+        r["name"]: (r["sample_values"], r["distinct_values"], r["format"]) for r in rows
+    } == {"kind": (None, None, "x"), "kept": ('["B"]', None, None)}
+
+
+# --------------------------------------------------------------------------
 # fetch_tables_and_columns_by_node_ids
 # --------------------------------------------------------------------------
 

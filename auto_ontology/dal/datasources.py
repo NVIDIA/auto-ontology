@@ -622,6 +622,47 @@ def clear_column_values(table_id: str, column_names: Sequence[str]) -> None:
     )
 
 
+def clear_column_sample_values(table_id: str, column_names: Sequence[str]) -> None:
+    """Null the ``sample_values`` and ``distinct_values`` of columns."""
+    names = list(column_names)
+    if not names:
+        return
+    store().query_write(
+        update(s.catalog_column)
+        .where(
+            s.catalog_column.c.table_id == table_id,
+            s.catalog_column.c.name.in_(names),
+        )
+        .values(sample_values=None, distinct_values=None)
+    )
+
+
+def replace_column_descriptions(
+    table_id: str, replacements: dict[str, tuple[str, str]]
+) -> list[str]:
+    """Replace columns' descriptions, each given as ``name: (current, new)``.
+
+    A column is written only while its description still reads *current* and
+    is not certified, so an edit saved in the meantime is never replaced.
+    Returns the names of the columns written.
+    """
+    names: list[str] = []
+    for name, (current, new) in replacements.items():
+        rows = store().query_write(
+            update(s.catalog_column)
+            .where(
+                s.catalog_column.c.table_id == table_id,
+                s.catalog_column.c.name == name,
+                s.catalog_column.c.description == current,
+                s.catalog_column.c.description_certified.is_(False),
+            )
+            .values(description=new)
+            .returning(s.catalog_column.c.name)
+        )
+        names.extend(row["name"] for row in rows)
+    return names
+
+
 def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:
     """Write ``is_unique`` flags onto a table's columns."""
     if not uniqueness:

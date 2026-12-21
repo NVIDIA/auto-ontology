@@ -25,6 +25,14 @@
       "description": "Captures the distinct value set per column to detect enum-like fields."
     },
     {
+      "key": "description_sample_values_enabled",
+      "name": "Sample Values From Descriptions",
+      "group": "Catalog Ingest",
+      "category": "Structured - population",
+      "default": false,
+      "description": "Takes each column's sample values from its description (e.g. 'Possible values: …', 'Example: …') and removes them from it. No sample or distinct values are queried from the warehouse or stored."
+    },
+    {
       "key": "description_generation_enabled",
       "name": "Description Generation",
       "group": "Catalog Ingest",

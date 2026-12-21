@@ -821,7 +821,9 @@ def test_process_table_withholds_pii_columns(
     mock_pii_ids.return_value = {"c-email"}
     seen_by_fk_prompt: list[object] = []
 
-    def _suggest(table: object, ctx: dict, samples: object) -> PotentialFkResult:
+    def _suggest(
+        table: object, ctx: dict, samples: object, **_: object
+    ) -> PotentialFkResult:
         seen_by_fk_prompt.extend(c.get("sample_values") for c in ctx["columns"])
         return PotentialFkResult(pk_column_names=["email", "account_id"])
 

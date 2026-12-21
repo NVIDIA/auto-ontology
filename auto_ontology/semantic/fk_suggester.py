@@ -18,7 +18,9 @@ from auto_ontology.utils.llm_invoke import (
 )
 from auto_ontology.utils.sample_values import stringify_sample_values
 from auto_ontology.semantic.models import (
+    DescriptionValues,
     FkAndPkResult,
+    FkAndPkWithValuesResult,
     PotentialFkResult,
     PotentialFkSuggestion,
 )
@@ -79,6 +81,21 @@ pk_column_names. If it is identifier-like, including a bare "id", evaluate it as
 foreign key using its name, type, description, and samples. Non-uniqueness alone does not prove
 that a non-identifier attribute is a foreign key."""
 
+_DESCRIPTION_VALUES_TASK = """
+
+5. description_values — every column in "All table columns" whose description lists values
+   the column holds, under any label: possible values, allowed values, examples, sample
+   values (e.g. "Possible values: Minor, Moderate, Severe.", "Example: 13 Sep 2024."). For
+   each, return:
+   - column_name, exactly as given
+   - values: each listed value verbatim, in order, without duplicates
+   - value_text: every passage that lists the values, copied character for character from
+     the description, label and trailing period included. A passage repeated in the
+     description is returned once.
+   Leave out values mentioned inside an explanatory sentence (e.g. "Type of the robot (e.g.,
+   industrial, collaborative)", "NULL means not recorded") and JSON columns whose
+   description documents nested keys. Empty when no description lists values."""
+
 
 def declared_pk_column_names(table: dict[str, Any]) -> set[str]:
     pk = table.get("pk") or []
@@ -120,10 +137,36 @@ def _format_column_line(col: dict[str, Any], is_unique: bool | None = None) -> s
     return f"  - {col['name']} ({col.get('data_type', '')}){suffix}"
 
 
+def _sanitize_description_values(
+    raw: list[DescriptionValues], column_names: set[str]
+) -> list[DescriptionValues]:
+    """The model's entries for known columns, one per column, with values to store."""
+    kept: list[DescriptionValues] = []
+    seen: set[str] = set()
+    for item in raw:
+        name = item.column_name.strip()
+        if name not in column_names or name in seen:
+            continue
+        values = list(dict.fromkeys(v.strip() for v in item.values if v.strip()))
+        if not values:
+            continue
+        seen.add(name)
+        kept.append(
+            DescriptionValues(
+                column_name=name,
+                values=values,
+                value_text=[t for t in item.value_text if t.strip()],
+            )
+        )
+    return kept
+
+
 def suggest_potential_foreign_keys(
     table: dict[str, Any],
     ctx: dict[str, Any],
     columns_profiling_samples: dict[str, dict[str, Any]] | None = None,
+    *,
+    extract_description_values: bool = False,
 ) -> PotentialFkResult:
     """Ask the LLM which non-PK, non-declared-FK columns may be foreign keys.
 
@@ -131,6 +174,10 @@ def suggest_potential_foreign_keys(
     (``{"sample_values": [...], "is_unique": bool}``) when a live sample was
     available. Columns referenced by declared foreign keys are not candidates:
     they identify rows in this table rather than referencing another table.
+
+    *extract_description_values* also asks, in the same call, which columns'
+    descriptions list the values they hold (``Possible values: …``,
+    ``Example: …``), returned as ``description_values``.
     """
     columns = ctx.get("columns", [])
     fks = ctx.get("fks", [])
@@ -142,7 +189,7 @@ def suggest_potential_foreign_keys(
     # A payload-bearing junction can have no FK-suggestion candidates because
     # all of its key columns are already declared. Tables wider than two
     # columns still need the table-grain decision from this same LLM call.
-    if not candidates and len(columns) <= 2:
+    if not candidates and len(columns) <= 2 and not extract_description_values:
         return PotentialFkResult()
 
     schema_name = table.get("schema_name") or ""
@@ -186,15 +233,28 @@ def suggest_potential_foreign_keys(
         f"Candidate columns:\n{candidate_lines}\n"
     )
 
+    system = _SYSTEM
+    output_model: type[FkAndPkResult] = FkAndPkResult
+    if extract_description_values:
+        system = (
+            _SYSTEM.replace("produce four outputs", "produce five outputs", 1)
+            + _DESCRIPTION_VALUES_TASK
+        )
+        output_model = FkAndPkWithValuesResult
     result = invoke_with_structured_output(
         get_llm_client(temperature=0.0),
-        [SystemMessage(content=_SYSTEM), HumanMessage(content=prompt)],
-        FkAndPkResult,
+        [SystemMessage(content=system), HumanMessage(content=prompt)],
+        output_model,
     )
     if result is None:
         return PotentialFkResult()
 
     column_names = {col.get("name") for col in columns}
+    description_values = (
+        _sanitize_description_values(result.description_values, column_names)
+        if isinstance(result, FkAndPkWithValuesResult)
+        else []
+    )
     # A declared key is a join the catalog already knows; flagging it would
     # cut every table that references it off from this one.
     declared_keys = (
@@ -253,4 +313,5 @@ def suggest_potential_foreign_keys(
         is_junction_table=result.is_junction_table,
         junction_table_rationale=result.junction_table_rationale.strip(),
         not_useful_column_names=sorted(not_useful),
+        description_values=description_values,
     )

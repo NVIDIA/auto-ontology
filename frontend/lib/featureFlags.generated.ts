@@ -10,6 +10,7 @@ export const FEATURE_FLAG_DEFAULTS = {
 	data_profiling_enabled: true,
 	columns_sample_values_enabled: true,
 	distinct_value_probing_enabled: true,
+	description_sample_values_enabled: false,
 	description_generation_enabled: true,
 	date_time_format_detection_enabled: true,
 	pii_detection_enabled: false,
@@ -56,6 +57,12 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		group: "Catalog Ingest",
 		category: "Structured - population",
 		description: "Captures the distinct value set per column to detect enum-like fields.",
+	},
+	description_sample_values_enabled: {
+		name: "Sample Values From Descriptions",
+		group: "Catalog Ingest",
+		category: "Structured - population",
+		description: "Takes each column's sample values from its description (e.g. 'Possible values: \u2026', 'Example: \u2026') and removes them from it. No sample or distinct values are queried from the warehouse or stored.",
 	},
 	description_generation_enabled: {
 		name: "Description Generation",
