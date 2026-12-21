@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 
 import pytest
 import sqlglot
@@ -75,10 +76,12 @@ def enable_fanout_check(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TEXT_TO_SQL_REACT_FANOUT_CHECK", "true")
 
 
-def _profiles_from(conn: sqlite3.Connection) -> dict[str, KeyProfile]:
+def _profiles_from(
+    conn: sqlite3.Connection, tables: dict[str, list[str]] = TABLES
+) -> dict[str, KeyProfile]:
     """What profiling would store: the declared key, and each column's ratio."""
     profiles = {}
-    for table, columns in TABLES.items():
+    for table, columns in tables.items():
         info = conn.execute(f"PRAGMA table_info({table})").fetchall()
         pk = [row[1] for row in info if row[5]]
         stats = {}
@@ -733,3 +736,136 @@ def test_the_draft_submitted_for_the_model_is_not_refused(ctx: ToolContext) -> N
 
     assert result.reason == "submitted_draft"
     assert result.submission.sql == GROUPED_OWNER_SUM
+
+
+# The same measured join can correctly answer a different question.
+ORDER_ROWS = """PRAGMA foreign_keys = ON;
+CREATE TABLE orders (id INTEGER PRIMARY KEY);
+CREATE TABLE lines (line_no INTEGER PRIMARY KEY, order_ref INTEGER REFERENCES orders(id), status TEXT);
+INSERT INTO orders VALUES (1), (2), (3);
+INSERT INTO lines VALUES (11, 1, 'open'), (12, 1, 'open'), (13, 2, 'open'), (14, 3, 'closed');
+"""
+JOINED = " FROM orders o JOIN lines l ON l.order_ref = o.id WHERE l.status = 'open'"
+
+
+@pytest.fixture
+def orders(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
+    tables = {"orders": ["id"], "lines": ["line_no", "order_ref", "status"]}
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript(ORDER_ROWS)
+        profiles = _profiles_from(db, tables)
+    monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: FakeCatalog(tables))
+    monkeypatch.setattr(
+        fanout,
+        "key_profiles",
+        lambda *_: lambda table, _schema: profiles.get(table.lower()),
+    )
+    ctx = ToolContext(connectors=[SQLiteConnector(ORDER_ROWS)])
+    for name in tables:
+        ctx.show_table(None, name)
+    ctx.question = "Count orders with an open line."
+    return ctx
+
+
+@pytest.mark.parametrize("argument", ["*", "o.id", "l.line_no", "1"])
+def test_order_count_stays_at_order_grain_on_retry(
+    orders: ToolContext, argument: str
+) -> None:
+    sql = f"SELECT COUNT({argument}) AS n" + JOINED
+    for _ in range(2):
+        message, submission = loop.submit(orders, sql, "x")
+        assert submission is None
+        assert "orders" in message and "l.order_ref" in message
+        assert "again unchanged" not in message
+    _, fixed = loop.submit(orders, "SELECT COUNT(DISTINCT o.id) AS n" + JOINED, "x")
+    assert fixed.db_response.result == ['[{"n":2}]']
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Count open lines.",
+        "How many rows match?",
+        "Count order lines.",
+        "How many orders per line?",
+        "Count orders and lines.",
+        "Count orders with an open line once per matching line.",
+        "Count orders with open lines, including duplicates.",
+        "How many lines are open?",
+        "Count orders with open lines. Count each match separately.",
+        "",
+    ],
+)
+def test_unbound_or_detail_count_keeps_all_rows(
+    orders: ToolContext, question: str
+) -> None:
+    orders.question = question
+    _, answer = loop.submit(orders, "SELECT COUNT(*) AS n" + JOINED, "x")
+    assert answer.db_response.result == ['[{"n":3}]']
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            "SELECT COUNT(*) AS n FROM orders o WHERE EXISTS "
+            "(SELECT 1 FROM lines l WHERE l.order_ref = o.id AND l.status = 'open')",
+            2,
+        ),
+        (
+            "SELECT COUNT(*) AS n FROM orders o JOIN "
+            "(SELECT order_ref FROM lines WHERE status = 'open' GROUP BY order_ref) l "
+            "ON l.order_ref = o.id",
+            2,
+        ),
+        ("SELECT COUNT(*) AS n" + JOINED + " AND l.line_no = 11", 1),
+    ],
+)
+def test_count_with_one_row_per_order(
+    orders: ToolContext, query: str, expected: int
+) -> None:
+    _, answer = loop.submit(orders, query, "x")
+    assert answer.db_response.result == [f'[{{"n":{expected}}}]']
+
+
+def test_supplier_count_repaired_during_episode(ctx: ToolContext) -> None:
+    join = " FROM asn a JOIN suppliers s ON s.id = a.supplier_id"
+    model = ScriptedModel(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    call(
+                        "submit",
+                        str(i),
+                        sql=f"SELECT COUNT({arg}) AS n" + join,
+                        response="x",
+                    )
+                ],
+            )
+            for i, arg in enumerate(("*", "s.id", "DISTINCT s.id"))
+        ]
+    )
+    result = loop.run_episode(model, ctx, "How many suppliers have an ASN?")
+    assert result.submission.db_response.result == ['[{"n":3}]']
+    assert len(model.seen) == 3
+
+
+def test_order_count_does_not_infer_a_key(
+    orders: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profiles = {
+        "orders": KeyProfile(unique=frozenset({"id"})),
+        "lines": KeyProfile(repeats=frozenset({"order_ref"})),
+    }
+    monkeypatch.setattr(fanout, "key_profiles", lambda *_: lambda t, _: profiles[t])
+    assert loop.submit(orders, "SELECT COUNT(*) AS n" + JOINED, "x")[1] is not None
+
+
+def test_advisory_count_then_same_submit(orders: ToolContext) -> None:
+    sql = "SELECT COUNT(*) AS n" + JOINED
+    note = run_sql_module.run_sql(orders, sql)
+    assert "l.order_ref" in note
+    assert loop.submit(orders, sql, "x")[1] is None
+    orders.last_answer_attempt = True
+    assert loop.submit(orders, sql, "x")[1] is not None

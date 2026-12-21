@@ -17,7 +17,7 @@ value twice in the column's sample (``distinct_ratio`` below 1.0) and the
 column is not a declared single-column key. Everything else leaves the query
 alone: a join column with no measured ratio, a join on more than one column,
 a joined table that a condition provably narrows to one row per join key,
-derived tables, ``COUNT(DISTINCT ...)``, ``COUNT(*)``, window aggregates, and
+derived tables, ``COUNT(DISTINCT ...)``, unbound row counts, window aggregates, and
 a ``GROUP BY`` that holds a unique key of the joined table. An aggregate over
 a subquery or CTE that already aggregated the detail is not affected, because
 that inner SELECT is checked on its own and the outer one joins no detail
@@ -31,14 +31,16 @@ value, or a scalar subquery that reads the table only through its join column
 other condition, such as ``a.qty > 0``, ``a.status = 'OPEN'``, ``IN (1, 2)`` or
 a validity window, can keep several rows per key, so the report stands.
 
-A false report costs the model a turn, not the answer: ``submit`` refuses a
-given SQL text once, and accepts it unchanged the second time, for the
-questions that do want one value per detail row.
+Normally a repeat submission is accepted: the question may want one value
+per detail row. A scalar count explicitly asking for the parent table is
+different. Counting the joined rows still counts matches on retry. Give the
+model a chance to repair that query while there are turns left.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -54,6 +56,14 @@ logger = logging.getLogger(__name__)
 
 _MEASURES = (exp.Sum, exp.Avg, exp.Count)
 _MAX_REPORTED = 5
+
+# Bind only a direct count request with a clear end to the noun phrase.
+# In particular, "count order lines" does not ask for orders.
+_COUNT_TARGET = re.compile(
+    r"^(?:how many|(?:what is the )?number of|count(?: the(?: number of)?)?) "
+    r"(?:(?:distinct|unique) )?([\w ]+?)"
+    r"(?=$| (?:with|that|which|who|where|having|have|had|are|were)\b)"
+)
 
 
 @dataclass(frozen=True)
@@ -105,10 +115,19 @@ class Fanout:
     detail: str
     detail_alias: str
     key: str
+    entity_count: bool = False
 
     def describe(self) -> str:
         read = ", ".join(self.measured)
         key = f"{self.detail_alias}.{self.key}"
+        if self.entity_count:
+            return (
+                f"The question counts {read}, but {self.aggregate} counts joined "
+                f"rows. Several {self.detail} rows can match one {read} row "
+                f"({key} has repeated values). Count the distinct {read} key, "
+                f"use EXISTS, or reduce {self.detail} to one row per {self.key} "
+                "before joining."
+            )
         return (
             f"{self.aggregate} reads {read} rows, but the join to {self.detail} on "
             f"{key} repeats each of them once per matching {self.detail} row "
@@ -129,7 +148,11 @@ class _Source:
 
 
 def find_fanouts(
-    statement: exp.Expression, catalog: _Columns, profile: ProfileLookup
+    statement: exp.Expression,
+    catalog: _Columns,
+    profile: ProfileLookup,
+    *,
+    question: str = "",
 ) -> list[Fanout]:
     """Every aggregate in *statement* that a join repeats; none when unsure."""
     try:
@@ -148,7 +171,9 @@ def find_fanouts(
     found: list[Fanout] = []
     for scope in scopes:
         if isinstance(scope.expression, exp.Select):
-            found += _ScopeCheck(scope, catalog, cached).fanouts()
+            found += _ScopeCheck(scope, catalog, cached).fanouts(
+                question if scope.expression is statement else ""
+            )
     return list(dict.fromkeys(found))
 
 
@@ -175,12 +200,32 @@ class _ScopeCheck:
         self.grouped: dict[str, set[str]] = {a: set() for a in self.sources}
         self.fixed: _Fixed = {a: {} for a in self.sources}
 
-    def fanouts(self) -> list[Fanout]:
+    def fanouts(self, question: str) -> list[Fanout]:
+        if len(self.sources) < 2:
+            return []
+        count = self._entity_count(question) if question else None
         aggregates = [a for a in self.scope.find_all(*_MEASURES) if _counts_rows(a)]
-        if not aggregates or len(self.sources) < 2:
+        if not aggregates and not count:
             return []
         self._read_joins()
         self._read_group_by()
+        if count:
+            aggregate, parent, detail = count
+            owner = self.sources[parent]
+            child = self.sources[detail]
+            key = self._repeating_key(detail, child)
+            if key and (profile := self.profile(owner.name, owner.schema)):
+                if len(profile.pk) == 1 and tuple(self.keys[parent]) == profile.pk:
+                    return [
+                        Fanout(
+                            aggregate.sql(),
+                            (owner.name,),
+                            child.name,
+                            child.alias,
+                            key,
+                            entity_count=True,
+                        )
+                    ]
         found = []
         for aggregate in aggregates:
             measured = self._measured(aggregate)
@@ -208,6 +253,41 @@ class _ScopeCheck:
                         )
                     )
         return found
+
+    def _entity_count(self, question: str) -> tuple[exp.Count, str, str] | None:
+        """The single requested count and parent/detail aliases, when explicit."""
+        if (
+            len(self.sources) != 2
+            or len(self.select.expressions) != 1
+            or self.select.args.get("group")
+            or not all(s.physical for s in self.sources.values())
+        ):
+            return None
+        count = self.select.expressions[0].unalias()
+        if not isinstance(count, exp.Count) or not (
+            isinstance(count.this, (exp.Star, exp.Column))
+            or (isinstance(count.this, exp.Literal) and count.this.is_number)
+        ):
+            return None
+        # Multiple instructions or an explicit per-match request can make a
+        # repeated parent intentional. Fall back to the ordinary fanout check.
+        text = " ".join(question.lower().split()).rstrip("?.!")
+        if re.search(r"[.,;:?!]|\b(per|each|duplicates?|repeated|every)\b", text):
+            return None
+        match = _COUNT_TARGET.match(text)
+        if not match:
+            return None
+        target = match[1].replace("_", " ")
+        parents = [
+            alias
+            for alias, source in self.sources.items()
+            if source.name.lower().replace("_", " ") == target
+        ]
+        if len(parents) != 1:
+            return None
+        parent = parents[0]
+        detail = next(a for a in self.sources if a != parent)
+        return count, parent, detail
 
     # -- columns ---------------------------------------------------------
 
@@ -488,7 +568,9 @@ def safe_find_fanouts(
     if not config.fanout_check_enabled():
         return []
     try:
-        return find_fanouts(statement, catalog, key_profiles(ctx, database_name))
+        return find_fanouts(
+            statement, catalog, key_profiles(ctx, database_name), question=ctx.question
+        )
     except Exception:  # noqa: BLE001
         logger.warning("fanout check failed; not applied", exc_info=True)
         return []
@@ -504,17 +586,16 @@ def submit_refusal(
     sql: str,
     resubmit: str = "submit this version",
 ) -> str | None:
-    """Why ``submit`` refuses *sql*, the first time only; ``None`` to accept it.
+    """Why ``submit`` refuses *sql*, or ``None`` to accept it.
 
     *resubmit* says how to send the same query again, as in ``submit``. On the
     last answer attempt there is no turn to send it again in, so it is accepted.
     """
-    if (
-        not config.fanout_check_enabled()
-        or not fanouts
-        or ctx.last_answer_attempt
-        or sql in ctx.fanout_refused
-    ):
+    if not config.fanout_check_enabled() or not fanouts or ctx.last_answer_attempt:
+        return None
+    if any(f.entity_count for f in fanouts):
+        return f"Not accepted. {_listed(fanouts)}"
+    if sql in ctx.fanout_refused:
         return None
     ctx.fanout_refused.add(sql)
     return (
