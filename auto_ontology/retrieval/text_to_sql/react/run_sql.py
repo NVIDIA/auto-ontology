@@ -561,6 +561,7 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
         config.max_observation_chars() // 2,
     )
     hint += window_population.run_sql_hint(
+        ctx,
         shrunk_windows(check.statement),
         max(0, config.max_observation_chars() // 2 - len(hint)),
     )

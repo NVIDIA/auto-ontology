@@ -2,50 +2,42 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Window aggregates a filter in the same SELECT narrows: the ``submit`` check.
+"""Window aggregates a pre-window filter narrows: the ``submit`` check.
 
 ``SELECT units, MIN(units) OVER (PARTITION BY department) FROM courses
-WHERE units > (SELECT AVG(units) FROM courses)`` executes and returns the
-right rows with the wrong minimum: a window function reads the rows its own
-SELECT keeps after ``WHERE``, so a filter written to choose the output rows
-also shrinks the population the window measures. The minimum above is the
-minimum of the rows above average, not of the department. Moving the window
-into a CTE or derived table over the full population, with the filter outside
-it, computes the measure the question names.
+WHERE units > (SELECT AVG(units) FROM courses)`` returns the right rows
+with the wrong minimum when the question names the department minimum
+over all courses and only restricts which rows are shown: ``WHERE`` runs
+before the window, so the minimum is read from the shown rows alone.
 
-This module finds that shape in one SELECT at a time, from evaluation order
-alone: a window aggregate is reported when a ``WHERE`` conjunct of the same
-SELECT reads a column the window does not partition by. Such a conjunct can
-remove rows from within a partition. A conjunct that reads only partition
-columns cannot: it is the same for every row of a partition, so it keeps or
-drops whole partitions and leaves each surviving partition's population
-whole. Only a bare partition column exempts — a partition item that computes
-from a column (``EXTRACT(YEAR FROM d)``, ``UPPER(dept)``) can still group
-rows a filter on that column separates. Partition columns are matched by
-table and name when both sides are qualified, and by name alone when either
-side is not.
+A same-SELECT filter is not by itself evidence of that mistake. The same
+SQL is correct when the user names the filtered set as the measure's
+input, and an eligibility filter before the window is correct when the
+display restriction sits outside it. So a query is held only when both
+halves are proved (see :mod:`.window_scope` for the question's half):
 
-A conjunct is judged by the columns it reads in this SELECT's own scope, and
-only those: ``units > (SELECT AVG(units) ...)`` is judged by its outer
-``units``, while the columns inside the subquery — correlated references to
-this SELECT's tables included — belong to that subquery's SELECT, which is
-checked on its own. A conjunct that is only a correlated ``EXISTS`` or ``IN``
-reads no column in this scope and is not judged. Not read at all: filters in
-a join's ``ON`` clause, an aggregate under ``FILTER (WHERE ...)``, and a
-named window's definition (``WINDOW w AS (...)``) — ``OVER w`` carries no
-partition of its own here, so it is judged as partition-less. Grouped queries
-(whose windows read group rows, a different population) and
-non-aggregate windows are left alone: ``ROW_NUMBER`` is not an aggregate, and
-the ranking and navigation functions sqlglot files under ``AggFunc``
-(``RANK``, ``DENSE_RANK``, ``NTILE``, ``CUME_DIST``, ``PERCENT_RANK``,
-``LAG``, ``LEAD``, ``FIRST_VALUE``, ``LAST_VALUE``, ``NTH_VALUE``) are
-excluded explicitly.
+- the question explicitly measures over a wider population than it shows;
+- the SQL narrows the window's population before it (a same-SELECT
+  ``WHERE`` or ``HAVING``, an inner join's ``ON``, the aggregate's own
+  ``FILTER``, or a filter in a CTE or derived table feeding the window)
+  and restricts nothing after it. A correct query under that contract
+  must restrict rows after the measure, so "narrowed before, nothing
+  after" is wrong whatever the eligibility filter was. Repeating the
+  same filter after the window does not count as restricting after it.
 
-The shape is not always wrong: "the minimum among the retained courses" is
-meant over the filtered rows, and no reading of the SQL can tell that from
-the failure above. So, as with fanout, a false report costs the model a
-turn, not the answer: ``submit`` refuses a given SQL text once, and accepts
-it unchanged the second time.
+An unclear contract never holds; it earns a neutral ``run_sql`` hint.
+A filtered-input contract earns nothing. A held query stays held on
+resubmission, however it is reworded, until the shape changes; only the
+episode's last answer attempt is accepted, marked unresolved, because
+refusing it would leave no answer at all.
+
+Not read: ``QUALIFY`` and ``DISTINCT`` (both run after the window; a
+``QUALIFY`` counts as the post-window restriction), set-operation
+branches, and a
+display condition written as a semi-join inside the window's scope.
+Grouped queries are read: ``WHERE`` and ``HAVING`` both run before a
+grouped window. Named windows resolve to their definition's partition.
+An order-by frame aggregate is read like any other window aggregate.
 """
 
 from __future__ import annotations
@@ -53,23 +45,18 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+import sqlglot
 from sqlglot import exp
-from sqlglot.optimizer.scope import traverse_scope
 
-from auto_ontology.retrieval.text_to_sql.react import config
+from auto_ontology.retrieval.text_to_sql.react import config, window_scope
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 
 logger = logging.getLogger(__name__)
 
 _MAX_REPORTED = 5
-
-# One rendered window or filter is clipped to this many characters, and only
-# the first few filters of a finding are shown, so a finding always keeps
-# its shape and its advice: the window, the filters, and the
-# CTE-or-derived-table fix. The refusal's overall ceiling is a backstop on
-# top of this, not the only bound.
 _MAX_DESCRIBE_PART_CHARS = 300
 _MAX_LISTED_FILTERS = 3
+_MAX_SOURCE_DEPTH = 8
 
 
 def _clip(text: str, limit: int) -> str:
@@ -77,26 +64,17 @@ def _clip(text: str, limit: int) -> str:
 
 
 def _clip_middle(text: str, limit: int) -> str:
-    """*text* clipped to *limit* chars, keeping its start and its end.
-
-    A window's tail carries its ``OVER (...)`` clause, which says which
-    window the finding is about; a start-only clip would drop it.
-    """
+    """*text* clipped to *limit* chars, keeping its start and its end."""
     if len(text) <= limit:
         return text
     if limit < 3:
-        # Too short to keep both ends; a start-only clip is exact here.
         return _clip(text, limit)
     head = limit // 2
     return text[:head] + "…" + text[-(limit - head - 1) :]
 
 
 # Ranking and navigation functions are not aggregates, but sqlglot files
-# them under ``AggFunc`` (30.17.0): ``Rank``, ``DenseRank``, ``Ntile``,
-# ``CumeDist``, ``PercentRank``, ``Lag``, ``Lead``, ``FirstValue``,
-# ``LastValue`` and ``NthValue`` all inherit from it. The check is scoped to
-# aggregates, so these are excluded explicitly; ``First`` and ``Last`` stay,
-# as they are aggregates in the dialects that offer them.
+# them under ``AggFunc``; excluded explicitly. ``First`` and ``Last`` stay.
 _NON_AGGREGATE_WINDOW_FUNCS = (
     exp.Rank,
     exp.DenseRank,
@@ -110,13 +88,28 @@ _NON_AGGREGATE_WINDOW_FUNCS = (
     exp.NthValue,
 )
 
+_MEASURE_OF = {
+    exp.Min: "min",
+    exp.Max: "max",
+    exp.Avg: "avg",
+    exp.Sum: "sum",
+    exp.Count: "count",
+}
+
 
 @dataclass(frozen=True)
 class ShrunkWindow:
-    """One window aggregate whose population a same-SELECT filter narrows."""
+    """One window aggregate narrowed before it, with nothing after it."""
 
     window: str
     filters: tuple[str, ...]
+    measure: str = "other"
+    post_limit: bool = False
+    narrows_measured: bool = False
+
+    @property
+    def fingerprint(self) -> str:
+        return self.window + "|" + "|".join(sorted(self.filters))
 
     def describe(self) -> str:
         window = _clip_middle(self.window, _MAX_DESCRIBE_PART_CHARS)
@@ -125,83 +118,285 @@ class ShrunkWindow:
         if len(self.filters) > len(shown):
             filters += f", and {len(self.filters) - len(shown)} more"
         return (
-            f"{window} is computed after the WHERE of the same SELECT, "
-            f"so it reads only the rows that filter keeps ({filters}), not "
-            "the full population. If the question names the full population, "
-            "compute the window in a CTE or derived table over it first, "
-            "then apply the filter outside it."
+            f"{window} is computed after a filter that narrows its "
+            f"population ({filters}), and nothing restricts rows after it. "
+            "Compute the window in a CTE or derived table over the wider "
+            "population first (keeping any population-defining filter "
+            "inside it), then apply the display filter outside it."
         )
 
 
 def find_shrunk_windows(statement: exp.Expression) -> list[ShrunkWindow]:
-    """Every window aggregate in *statement* a same-SELECT filter narrows."""
+    """Window aggregates narrowed before them, with no restriction after.
+
+    Shape only: whether a finding may hold a submission depends on the
+    question's contract, which :func:`submit_refusal` reads.
+    """
     try:
-        scopes = traverse_scope(statement)
-    except Exception:  # noqa: BLE001 — a shape sqlglot cannot scope is not a finding
-        logger.debug("window population: could not scope the query", exc_info=True)
+        return _Check(statement).candidates()
+    except Exception:  # noqa: BLE001 — a shape we cannot read is not a finding
+        logger.debug("window population: could not read the query", exc_info=True)
         return []
-    found: list[ShrunkWindow] = []
-    for scope in scopes:
-        if isinstance(scope.expression, exp.Select):
-            found += _ScopeCheck(scope.expression).shrunk()
-    return list(dict.fromkeys(found))
 
 
-class _ScopeCheck:
-    """The window-population check of one SELECT, without the queries in it."""
+class _Check:
+    def __init__(self, statement: exp.Expression):
+        self.statement = statement
+        self.selects = list(statement.find_all(exp.Select))
+        self.ctes: dict[str, exp.Select] = {}
+        for cte in statement.find_all(exp.CTE):
+            if isinstance(cte.this, exp.Select):
+                self.ctes[cte.alias.lower()] = cte.this
+        # Consumer graph: which selects read each select's output.
+        self.consumers: dict[int, list[exp.Select]] = {}
+        for select in self.selects:
+            for source in self._inputs(select):
+                self.consumers.setdefault(id(source), []).append(select)
+        # Selects on the output path: the statement's own select and
+        # everything feeding it. A scalar subquery reading a CTE is not
+        # on that path, so its filters restrict nothing shown.
+        self.output_path: set[int] = set()
+        root = statement if isinstance(statement, exp.Select) else None
+        stack = [root] if root is not None else []
+        while stack:
+            select = stack.pop()
+            if id(select) in self.output_path:
+                continue
+            self.output_path.add(id(select))
+            stack += self._inputs(select)
 
-    def __init__(self, select: exp.Select):
-        self.select = select
+    def candidates(self) -> list[ShrunkWindow]:
+        found: list[ShrunkWindow] = []
+        for select in self.selects:
+            found += self._in_select(select)
+        return list(dict.fromkeys(found))
 
-    def shrunk(self) -> list[ShrunkWindow]:
-        # A grouped SELECT's windows read group rows; whether its WHERE
-        # narrows the window or defines the groups' own measures is not
-        # separable here, so grouped queries are left alone.
-        if self.select.args.get("group"):
-            return []
-        where = self.select.args.get("where")
-        if not where:
-            return []
+    def _in_select(self, select: exp.Select) -> list[ShrunkWindow]:
         windows = [
             node
-            for node in self.select.find_all(exp.Window)
-            if self._local(node)
-            and isinstance(node.this, exp.AggFunc)
-            and not isinstance(node.this, _NON_AGGREGATE_WINDOW_FUNCS)
+            for node in select.find_all(exp.Window)
+            if self._local(node, select)
+            and isinstance(_aggregate(node), exp.AggFunc)
+            and not isinstance(_aggregate(node), _NON_AGGREGATE_WINDOW_FUNCS)
+            and not _is_named_definition(node)
         ]
         if not windows:
             return []
-        conjuncts = _conjuncts(where.this)
-        read = [
-            [column for column in conjunct.find_all(exp.Column) if self._local(column)]
-            for conjunct in conjuncts
-        ]
+        pre = self._pre_conjuncts(select, depth=0)
+        if not pre and not any(_filter_conjuncts(w) for w in windows):
+            return []
+        post = self._post_conjuncts(select)
         found = []
         for window in windows:
-            partition = _partition_columns(window)
+            partition = _partition_columns(window, select)
+            measured = _measured_columns(window)
             narrowing = tuple(
-                conjunct.sql()
-                for conjunct, columns in zip(conjuncts, read, strict=True)
-                if any(not _covered(column, partition) for column in columns)
+                dict.fromkeys(
+                    conjunct.sql()
+                    for conjunct in pre
+                    if _narrows(conjunct, partition, select)
+                    and not _null_guard(conjunct, measured)
+                )
             )
-            if narrowing:
-                found.append(ShrunkWindow(window.sql(), narrowing))
+            # The aggregate's own FILTER narrows only itself.
+            own = _filter_conjuncts(window)
+            narrowing += tuple(c.sql() for c in own if _narrows(c, partition, select))
+            narrowing = tuple(dict.fromkeys(narrowing))
+            if not narrowing:
+                continue
+            if self._restricted_after(select, post, narrowing, measured):
+                continue
+            found.append(
+                ShrunkWindow(
+                    window.sql(),
+                    narrowing,
+                    _MEASURE_OF.get(type(_aggregate(window)), "other"),
+                    self._has_limit(select),
+                    any(
+                        c.name.lower() in measured
+                        for conjunct in pre
+                        for c in conjunct.find_all(exp.Column)
+                        if not _inside_subquery(c, conjunct)
+                    ),
+                )
+            )
         return found
 
-    def _local(self, node: exp.Expression) -> bool:
-        return node.find_ancestor(exp.Select) is self.select
+    # -- filters before the window -------------------------------------
+
+    def _pre_conjuncts(
+        self, select: exp.Select, depth: int, seen: frozenset[int] = frozenset()
+    ) -> list[exp.Expression]:
+        """Conjuncts that run before *select*'s windows, sources included."""
+        conjuncts: list[exp.Expression] = []
+        for key in ("where", "having"):
+            clause = select.args.get(key)
+            if clause:
+                conjuncts += _conjuncts(clause.this)
+        conjuncts += self._join_conjuncts(select)
+        if depth < _MAX_SOURCE_DEPTH:
+            for source in self._inputs(select):
+                if id(source) not in seen:
+                    conjuncts += self._pre_conjuncts(
+                        source, depth + 1, seen | {id(select)}
+                    )
+        return conjuncts
+
+    def _join_conjuncts(self, select: exp.Select) -> list[exp.Expression]:
+        """Inner-join ``ON`` conjuncts that filter, not merely match.
+
+        A pure equi-join between two tables matches rows; a conjunct
+        reading one side only, or comparing against a value, filters
+        them before the window. A left join's ``ON`` keeps left rows.
+        """
+        conjuncts = []
+        for join in select.args.get("joins") or []:
+            if (join.args.get("side") or "").upper() in ("LEFT", "RIGHT", "FULL"):
+                continue
+            on = join.args.get("on")
+            if not on:
+                continue
+            for conjunct in _conjuncts(on):
+                if (
+                    isinstance(conjunct, exp.EQ)
+                    and isinstance(conjunct.this, exp.Column)
+                    and isinstance(conjunct.expression, exp.Column)
+                ):
+                    continue
+                conjuncts.append(conjunct)
+        return conjuncts
+
+    def _inputs(self, select: exp.Select) -> list[exp.Select]:
+        """CTEs and derived tables in *select*'s own FROM/JOIN, only.
+
+        A subquery in the SELECT list or WHERE is not a source feeding
+        the window, however its own filters read.
+        """
+        roots: list[exp.Expression] = []
+        from_clause = select.args.get("from_")
+        if from_clause:
+            roots.append(from_clause.this)
+        for join in select.args.get("joins") or []:
+            if (join.args.get("side") or "").upper() in ("LEFT", "RIGHT", "FULL"):
+                continue
+            roots.append(join.this)
+        inputs: list[exp.Select] = []
+        for root in roots:
+            if isinstance(root, exp.Subquery) and isinstance(root.this, exp.Select):
+                inputs.append(root.this)
+            elif isinstance(root, exp.Table):
+                cte = self.ctes.get(root.name.lower())
+                if cte is not None and cte is not select:
+                    inputs.append(cte)
+        return list({id(s): s for s in inputs}.values())
+
+    # -- restrictions after the window ---------------------------------
+
+    def _post_conjuncts(self, select: exp.Select) -> list[exp.Expression]:
+        """WHERE conjuncts of selects reading *select*'s output, transitively."""
+        conjuncts: list[exp.Expression] = []
+        seen: set[int] = set()
+        stack = list(self.consumers.get(id(select), []))
+        while stack:
+            consumer = stack.pop()
+            if id(consumer) in seen or id(consumer) not in self.output_path:
+                continue
+            seen.add(id(consumer))
+            for key in ("where", "having"):
+                clause = consumer.args.get(key)
+                if clause:
+                    conjuncts += _conjuncts(clause.this)
+            conjuncts += self._join_conjuncts(consumer)
+            stack += self.consumers.get(id(consumer), [])
+        return conjuncts
+
+    def _restricted_after(
+        self,
+        select: exp.Select,
+        post: list[exp.Expression],
+        narrowing: tuple[str, ...],
+        measured: frozenset[str] = frozenset(),
+    ) -> bool:
+        """Whether rows are restricted after the window, duplicates aside."""
+        if select.args.get("qualify"):
+            return True
+        narrowed = {_normalize(f) for f in narrowing}
+        if any(
+            _normalize(c.sql()) not in narrowed and not _trivial(c, measured)
+            for c in post
+        ):
+            return True
+        # A consumer's QUALIFY also restricts after the window.
+        seen: set[int] = set()
+        stack = list(self.consumers.get(id(select), []))
+        while stack:
+            consumer = stack.pop()
+            if id(consumer) in seen or id(consumer) not in self.output_path:
+                continue
+            seen.add(id(consumer))
+            if consumer.args.get("qualify"):
+                return True
+            stack += self.consumers.get(id(consumer), [])
+        return False
+
+    def _has_limit(self, select: exp.Select) -> bool:
+        """A LIMIT on the window's select or an output-path consumer."""
+        if select.args.get("limit"):
+            return True
+        seen: set[int] = set()
+        stack = list(self.consumers.get(id(select), []))
+        while stack:
+            consumer = stack.pop()
+            if id(consumer) in seen or id(consumer) not in self.output_path:
+                continue
+            seen.add(id(consumer))
+            if consumer.args.get("limit"):
+                return True
+            stack += self.consumers.get(id(consumer), [])
+        return False
+
+    def _local(self, node: exp.Expression, select: exp.Select) -> bool:
+        return node.find_ancestor(exp.Select) is select
 
 
-def _partition_columns(window: exp.Window) -> list[exp.Column]:
-    """The window's partition columns, bare columns only.
+def _is_named_definition(node: exp.Window) -> bool:
+    """``WINDOW w AS (...)`` parses as a Window whose ``this`` is the name."""
+    return isinstance(node.this, exp.Identifier)
 
-    A partition item that computes from a column (``EXTRACT(YEAR FROM d)``,
-    ``UPPER(dept)``) does not exempt a filter on that column: rows the filter
-    removes can sit inside one of the expression's partitions, so the window
-    still reads a shrunken population.
+
+def _aggregate(window: exp.Window) -> exp.Expression:
+    """The aggregate inside *window*, unwrapping a ``FILTER`` clause."""
+    node = window.this
+    if isinstance(node, exp.Filter):
+        return node.this
+    return node
+
+
+def _filter_conjuncts(window: exp.Window) -> list[exp.Expression]:
+    if isinstance(window.this, exp.Filter):
+        clause = window.this.expression
+        if isinstance(clause, exp.Where):
+            return _conjuncts(clause.this)
+    return []
+
+
+def _partition_columns(window: exp.Window, select: exp.Select) -> list[exp.Column]:
+    """The window's bare partition columns, named windows resolved.
+
+    A partition item that computes from a column does not exempt a
+    filter on that column. GROUP BY columns are not partitions: the
+    group rows are the window's input, so filtering them narrows it.
     """
+    parts = list(window.args.get("partition_by") or [])
+    if not parts:
+        alias = window.args.get("alias")
+        name = alias.name if hasattr(alias, "name") else str(alias or "")
+        for node in select.find_all(exp.Window):
+            if _is_named_definition(node) and node.this.name.lower() == name.lower():
+                parts = list(node.args.get("partition_by") or [])
+                break
     columns = []
-    for part in window.args.get("partition_by") or []:
+    for part in parts:
         if isinstance(part, exp.Paren):
             part = part.this
         if isinstance(part, exp.Column):
@@ -209,13 +404,33 @@ def _partition_columns(window: exp.Window) -> list[exp.Column]:
     return columns
 
 
-def _covered(column: exp.Column, partition: list[exp.Column]) -> bool:
-    """Whether *column* is one of the *partition* columns.
+def _narrows(
+    conjunct: exp.Expression, partition: list[exp.Column], select: exp.Select
+) -> bool:
+    """Whether *conjunct* can remove rows from within a partition.
 
-    Table and name must both match when both sides are qualified, so a
-    namesake column of another table does not exempt the filter; an
-    unqualified side states only a name, and falls back to matching it.
+    Judged by the columns it reads outside any subquery: a conjunct
+    reading only bare partition columns keeps or drops whole partitions.
+    A conjunct reading no column (a correlated EXISTS) is not judged.
     """
+    # Columns inside a subquery belong to that subquery; the conjunct's
+    # own outer columns are the ones with no SELECT between them and it.
+    columns = [
+        c for c in conjunct.find_all(exp.Column) if not _inside_subquery(c, conjunct)
+    ]
+    return any(not _covered(column, partition) for column in columns)
+
+
+def _inside_subquery(column: exp.Column, conjunct: exp.Expression) -> bool:
+    node = column.parent
+    while node is not None and node is not conjunct:
+        if isinstance(node, (exp.Select, exp.Subquery)):
+            return True
+        node = node.parent
+    return False
+
+
+def _covered(column: exp.Column, partition: list[exp.Column]) -> bool:
     for part in partition:
         if part.name.lower() != column.name.lower():
             continue
@@ -232,13 +447,48 @@ def _conjuncts(condition: exp.Expression) -> list[exp.Expression]:
     return [condition]
 
 
-def safe_find_shrunk_windows(statement: exp.Expression) -> list[ShrunkWindow]:
-    """:func:`find_shrunk_windows`, where a failing check finds nothing.
+def _normalize(sql: str) -> str:
+    """SQL with table qualifiers dropped, so `m.units` matches `units`."""
+    try:
+        parsed = sqlglot.parse_one(sql)
+    except Exception:  # noqa: BLE001
+        return " ".join(sql.lower().split())
+    for column in parsed.find_all(exp.Column):
+        column.set("table", None)
+        column.set("db", None)
+        column.set("catalog", None)
+    return " ".join(parsed.sql().lower().split())
 
-    The check only advises against a query that already passed the others, so
-    an error in it must not keep the query from running.
-    """
-    if not config.window_population_check_enabled():
+
+def _measured_columns(window: exp.Window) -> frozenset[str]:
+    agg = _aggregate(window)
+    if isinstance(agg, exp.Count) and isinstance(agg.this, exp.Star):
+        return frozenset()
+    return frozenset(c.name.lower() for c in agg.find_all(exp.Column))
+
+
+def _null_guard(conjunct: exp.Expression, measured: frozenset[str]) -> bool:
+    """``measured IS NOT NULL``: aggregates already ignore those rows."""
+    if not isinstance(conjunct, exp.Not):
+        return False
+    node = conjunct.this
+    return (
+        isinstance(node, exp.Is)
+        and isinstance(node.expression, exp.Null)
+        and isinstance(node.this, exp.Column)
+        and node.this.name.lower() in measured
+    )
+
+
+def _trivial(conjunct: exp.Expression, measured: frozenset[str] = frozenset()) -> bool:
+    """A conjunct that restricts nothing a window measure reads."""
+    if _null_guard(conjunct, measured):
+        return True
+    return not list(conjunct.find_all(exp.Column))
+
+
+def safe_find_shrunk_windows(statement: exp.Expression) -> list[ShrunkWindow]:
+    if config.window_population_mode() == "off":
         return []
     try:
         return find_shrunk_windows(statement)
@@ -251,40 +501,59 @@ def _listed(findings: list[ShrunkWindow]) -> str:
     return "\n- ".join(f.describe() for f in findings[:_MAX_REPORTED])
 
 
+def _held(ctx: ToolContext, findings: list[ShrunkWindow]) -> list[ShrunkWindow]:
+    """Findings the question's contract allows holding."""
+    if config.window_population_mode() != "hold" or not findings:
+        return []
+    contract = window_scope.contract(ctx)
+    if contract.scope != "all":
+        return []
+    return [
+        f
+        for f in findings
+        if (contract.measure == "other" or f.measure in ("other", *contract.measures))
+        # A top-N LIMIT restricts after the window, so an eligibility
+        # filter before it is not held; a filter on the measured column
+        # itself still is, since that is the display restriction moved
+        # before the measure.
+        and not (
+            f.post_limit and contract.display_kind == "top_n" and not f.narrows_measured
+        )
+    ]
+
+
 def submit_refusal(
     ctx: ToolContext,
     findings: list[ShrunkWindow],
     sql: str,
     resubmit: str = "submit this version",
 ) -> str | None:
-    """Why ``submit`` refuses *sql*, the first time only; ``None`` to accept it.
+    """Why ``submit`` refuses *sql*, or ``None`` to accept it.
 
-    *resubmit* says how to send the same query again, as in ``submit``. On the
-    last answer attempt there is no turn to send it again in, so it is accepted.
-    The refusal is a tool result, so it stays within the observation ceiling:
-    each finding is rendered with its window and filters clipped, so a
-    finding always keeps its shape and its advice, and the listing as a
-    whole is cut only as a backstop, never the instruction for how to
-    proceed — unless the ceiling is smaller than the instruction itself.
+    Held only under the wider-population contract, and held every time
+    the same finding is resubmitted. On the last answer attempt the
+    query is accepted and marked unresolved rather than leaving the
+    episode with no answer.
     """
-    if (
-        not config.window_population_check_enabled()
-        or not findings
-        or ctx.last_answer_attempt
-        or sql in ctx.window_population_refused
-    ):
+    held = _held(ctx, findings)
+    if not held:
         return None
-    ctx.window_population_refused.add(sql)
+    if ctx.last_answer_attempt:
+        ctx.window_population_unresolved = True
+        logger.warning("window population: accepting held query on last attempt")
+        return None
+    ctx.window_population_held.update(f.fingerprint for f in held)
+    contract = window_scope.contract(ctx)
     head = (
-        "Not accepted. Does the question measure over all rows, or only the "
-        "filtered ones? A filter in the same SELECT narrows the population a "
-        "window aggregate reads:\n- "
+        "Not accepted. The question measures over the wider population "
+        f'("{contract.measure_phrase}") and only restricts which rows are '
+        "shown, but this query filters before the window:\n- "
     )
     tail = (
-        f"\nIf the question does want the measure over the filtered rows only, "
-        f"{resubmit} again unchanged."
+        "\nRestructure it as above and submit that version; resubmitting "
+        "this shape will be refused again."
     )
-    listed = _listed(findings)
+    listed = _listed(held)
     limit = config.max_observation_chars()
     if len(head) + len(listed) + len(tail) <= limit:
         return head + listed + tail
@@ -292,12 +561,27 @@ def submit_refusal(
     return head + listed[:room] + "…" + tail
 
 
-def run_sql_hint(findings: list[ShrunkWindow], limit: int) -> str:
-    """A note of at most *limit* chars for ``run_sql``'s result; it only warns."""
-    if not config.window_population_check_enabled() or not findings or limit < 2:
+def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> str:
+    """A note of at most *limit* chars for ``run_sql``'s result.
+
+    Strong under the wider contract, neutral when the contract is
+    unclear, and nothing when the filtered set is the named input.
+    """
+    if config.window_population_mode() == "off" or not findings or limit < 2:
         return ""
-    hint = (
-        "\n\nNote: a filter in the same SELECT narrows the population a "
-        f"window aggregate reads:\n- {_listed(findings)}"
-    )
+    contract = window_scope.contract(ctx)
+    if contract.scope == "displayed":
+        return ""
+    if contract.scope == "all":
+        hint = (
+            "\n\nNote: the question measures over the wider population "
+            f'("{contract.measure_phrase}"), but a filter narrows this '
+            f"window before it reads:\n- {_listed(findings)}"
+        )
+    else:
+        hint = (
+            "\n\nNote: a filter narrows this window aggregate's population "
+            f"before it reads:\n- {_listed(findings)}\n"
+            "Decide which population the question names before submitting."
+        )
     return hint if len(hint) <= limit else hint[: limit - 1] + "…"

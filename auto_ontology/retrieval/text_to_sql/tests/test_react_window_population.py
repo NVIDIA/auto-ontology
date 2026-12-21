@@ -20,7 +20,12 @@ import sqlite3
 import pytest
 import sqlglot
 
-from auto_ontology.retrieval.text_to_sql.react import config, loop, window_population
+from auto_ontology.retrieval.text_to_sql.react import (
+    config,
+    loop,
+    window_population,
+    window_scope,
+)
 from auto_ontology.retrieval.text_to_sql.react import run_sql as run_sql_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
@@ -42,9 +47,11 @@ ROWS = [
     ("gym", 8),
 ]
 SCRIPT = "\n".join(
-    ["CREATE TABLE courses (department TEXT, units INTEGER);"]
+    [
+        "CREATE TABLE courses (department TEXT, units INTEGER, status TEXT DEFAULT 'active');"
+    ]
     + [
-        f"INSERT INTO courses VALUES ('{department}', "
+        f"INSERT INTO courses (department, units) VALUES ('{department}', "
         f"{'NULL' if units is None else units});"
         for department, units in ROWS
     ]
@@ -251,14 +258,15 @@ def test_a_ranking_window_does_not_hide_an_aggregate_window() -> None:
     ]
 
 
-def test_a_grouped_query_is_left_alone() -> None:
+def test_a_grouped_query_is_a_candidate() -> None:
+    """WHERE runs before GROUP BY and the window, so it can narrow both."""
     sql = """
         SELECT department, SUM(units) AS total, MIN(SUM(units)) OVER () AS best
         FROM courses
         WHERE units > 5
         GROUP BY department
     """
-    assert _findings(sql) == []
+    assert len(_findings(sql)) == 1
 
 
 def test_each_window_is_judged_against_its_own_partition() -> None:
@@ -322,24 +330,29 @@ def test_a_filter_on_a_namesake_column_of_another_table_narrows() -> None:
 
 @pytest.fixture
 def ctx(monkeypatch: pytest.MonkeyPatch) -> ToolContext:
-    catalog = FakeCatalog({"courses": ["department", "units"]})
+    catalog = FakeCatalog({"courses": ["department", "units", "status"]})
     monkeypatch.setattr(run_sql_module, "catalog_for", lambda *_: catalog)
-    context = ToolContext(connectors=[SQLiteConnector(SCRIPT)])
+    context = ToolContext(
+        connectors=[SQLiteConnector(SCRIPT)],
+        question=(
+            "Show only courses above their department average, with the "
+            "department minimum over all courses."
+        ),
+    )
     context.show_table(None, "courses")
     return context
 
 
-def test_submit_refuses_once_then_accepts_the_same_sql(ctx: ToolContext) -> None:
-    """The opposite control: a measure meant over the filtered rows is one
-    resubmission away, never blocked."""
-    observation, submission = loop.submit(ctx, SINGLE_SELECT, "x")
+def test_submit_refuses_the_same_wrong_sql_every_time(ctx: ToolContext) -> None:
+    """The question names the wider population, so resending cannot pass."""
+    for _ in range(2):
+        observation, submission = loop.submit(ctx, SINGLE_SELECT, "x")
+        assert submission is None
+        assert observation.startswith("Not accepted.")
+        assert "over all courses" in observation
+        assert "again unchanged" not in observation
 
-    assert submission is None
-    assert observation.startswith("Not accepted. Does the question measure")
-    assert "submit this version again unchanged" in observation
-
-    observation, submission = loop.submit(ctx, SINGLE_SELECT, "x")
-
+    observation, submission = loop.submit(ctx, CTE, "x")
     assert observation == "Accepted."
     assert submission is not None
 
@@ -356,12 +369,11 @@ def test_submit_asks_which_population_before_prescribing(ctx: ToolContext) -> No
         WHERE units >= 8
     """
     assert len(_findings(sql)) == 1
-
-    observation, submission = loop.submit(ctx, sql, "x")
-
-    assert submission is None
-    assert observation.startswith("Not accepted. Does the question measure")
-    assert "only the filtered ones" in observation
+    ctx.question = (
+        "Show courses with at least 8 units and a running total of units "
+        "among those courses."
+    )
+    ctx.window_scope = None
 
     observation, submission = loop.submit(ctx, sql, "x")
 
@@ -400,12 +412,11 @@ def test_submit_refusal_stays_within_the_observation_ceiling(
     observation, submission = loop.submit(ctx, sql, "x")
 
     assert submission is None
-    assert observation.startswith("Not accepted. Does the question measure")
+    assert observation.startswith("Not accepted.")
     assert len(observation) <= config.max_observation_chars()
     assert "…" in observation
     assert "OVER (PARTITION BY department)" in observation
     assert "CTE or derived table" in observation
-    assert "submit this version again unchanged" in observation
 
 
 def test_submit_refusal_backstop_cuts_the_listing_not_the_instruction(
@@ -430,8 +441,7 @@ def test_submit_refusal_backstop_cuts_the_listing_not_the_instruction(
     assert refusal is not None
     assert len(refusal) <= 2000
     assert refusal.count("CTE or derived table") == 1
-    assert "…\nIf the question does want" in refusal
-    assert refusal.endswith("submit this version again unchanged.")
+    assert "…" in refusal
 
 
 def test_a_finding_with_many_filters_still_keeps_its_advice() -> None:
@@ -444,8 +454,9 @@ def test_a_finding_with_many_filters_still_keeps_its_advice() -> None:
     described = finding.describe()
     assert "and 17 more" in described
     assert described.endswith(
-        "compute the window in a CTE or derived table over it first, "
-        "then apply the filter outside it."
+        "Compute the window in a CTE or derived table over the wider "
+        "population first (keeping any population-defining filter "
+        "inside it), then apply the display filter outside it."
     )
 
 
@@ -458,3 +469,372 @@ def test_the_check_can_be_turned_off(
 
     assert observation == "Accepted."
     assert submission is not None
+
+
+# -- both contracts on the same source (cafzal's opposing-control gate) -----
+
+Q_ALL = (
+    "Show courses above the cohort average with their department's "
+    "minimum units across all courses."
+)
+Q_DISP = (
+    "Show courses above the cohort average with the department minimum "
+    "among those courses."
+)
+_ABOVE_COHORT = "units > (SELECT AVG(units) FROM courses)"
+W1 = f"""
+SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+FROM courses WHERE {_ABOVE_COHORT}
+"""
+PREFILTER = f"""
+WITH f AS (SELECT * FROM courses WHERE {_ABOVE_COHORT})
+SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m FROM f
+"""
+CTE_ALL = f"""
+WITH measured AS (
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses
+)
+SELECT department, units, m FROM measured WHERE {_ABOVE_COHORT}
+"""
+DERIVED_ALL = f"""
+SELECT department, units, m FROM (
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses
+) measured WHERE {_ABOVE_COHORT}
+"""
+
+
+def _ctx_for(ctx: ToolContext, question: str) -> ToolContext:
+    ctx.question = question
+    ctx.window_scope = None
+    ctx.window_population_held.clear()
+    return ctx
+
+
+@pytest.mark.parametrize("sql", [W1, PREFILTER])
+def test_same_source_both_contracts(
+    ctx: ToolContext, db: sqlite3.Connection, sql: str
+) -> None:
+    """Same SQL, same rows: held under the wider contract, accepted under
+    the filtered one. The values are the filtered minimum either way."""
+    assert _rows(db, sql) != _rows(db, CTE_ALL)
+    _ctx_for(ctx, Q_ALL)
+    assert loop.submit(ctx, sql, "x")[1] is None
+    assert loop.submit(ctx, sql, "x")[1] is None  # unchanged resubmission
+    _ctx_for(ctx, Q_DISP)
+    assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+@pytest.mark.parametrize("sql", [CTE_ALL, DERIVED_ALL])
+def test_correct_alternatives_accepted_under_both_contracts(
+    ctx: ToolContext, db: sqlite3.Connection, sql: str
+) -> None:
+    assert _findings(sql) == []
+    for question in (Q_ALL, Q_DISP):
+        _ctx_for(ctx, question)
+        assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_unknown_contract_never_holds(ctx: ToolContext) -> None:
+    _ctx_for(ctx, "Show courses above the cohort average with a minimum.")
+    assert loop.submit(ctx, W1, "x")[1] is not None
+
+
+def test_no_question_never_holds(ctx: ToolContext) -> None:
+    _ctx_for(ctx, "")
+    assert loop.submit(ctx, W1, "x")[1] is not None
+
+
+def test_eligibility_prefilter_with_display_outside_is_not_held(
+    ctx: ToolContext,
+) -> None:
+    sql = f"""
+    WITH eligible AS (SELECT * FROM courses WHERE units >= 2),
+    measured AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m FROM eligible
+    )
+    SELECT department, units, m FROM measured WHERE {_ABOVE_COHORT}
+    """
+    _ctx_for(ctx, Q_ALL)
+    assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_duplicate_filter_after_prefilter_is_still_held(ctx: ToolContext) -> None:
+    sql = f"""
+    WITH f AS (SELECT * FROM courses WHERE {_ABOVE_COHORT})
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM f WHERE {_ABOVE_COHORT}
+    """
+    _ctx_for(ctx, Q_ALL)
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_named_window_partition_only_filter_is_left_alone() -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER w AS m FROM courses
+    WHERE department = 'math'
+    WINDOW w AS (PARTITION BY department)
+    """
+    assert _findings(sql) == []
+
+
+def test_inner_join_on_filter_is_a_candidate() -> None:
+    sql = """
+    SELECT c.department, c.units,
+           MIN(c.units) OVER (PARTITION BY c.department) AS m
+    FROM courses c JOIN (SELECT AVG(units) AS a FROM courses) k
+      ON c.units > k.a
+    """
+    assert len(_findings(sql)) == 1
+
+
+def test_filter_clause_is_a_candidate() -> None:
+    sql = f"""
+    SELECT department, units,
+           MIN(units) FILTER (WHERE {_ABOVE_COHORT})
+               OVER (PARTITION BY department) AS m
+    FROM courses
+    """
+    assert len(_findings(sql)) == 1
+
+
+def test_last_attempt_accepts_but_marks_unresolved(ctx: ToolContext) -> None:
+    _ctx_for(ctx, Q_ALL)
+    ctx.last_answer_attempt = True
+    assert loop.submit(ctx, W1, "x")[1] is not None
+    assert ctx.window_population_unresolved is True
+
+
+def test_top_n_limit_is_the_post_window_restriction(ctx: ToolContext) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE units > 5
+    ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses with the department minimum across all courses.",
+    )
+    # The LIMIT does not excuse the WHERE narrowing the window first.
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_grouped_having_narrows_before_the_window(ctx: ToolContext) -> None:
+    sql = """
+    SELECT department, SUM(units) AS total, MIN(SUM(units)) OVER () AS best
+    FROM courses GROUP BY department HAVING SUM(units) > 20
+    """
+    assert len(_findings(sql)) == 1
+    _ctx_for(
+        ctx,
+        "Show departments with total units over 20, with the smallest "
+        "department total across all departments.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_llm_extraction_can_state_the_wider_contract(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Model:
+        def with_structured_output(self, *_a: object, **_k: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        window_scope,
+        "invoke_with_structured_output",
+        lambda *_: window_scope.WindowScope(
+            scope="all",
+            measure="min",
+            measure_phrase="smallest course size overall",
+            display_phrase="list courses bigger than average",
+            display_kind="condition",
+        ),
+    )
+    ctx.prediction_llm = _Model()
+    _ctx_for(
+        ctx,
+        "For each department, what is its smallest course size overall? "
+        "List courses bigger than average.",
+    )
+    assert loop.submit(ctx, W1, "x")[1] is None
+
+
+def test_ungrounded_llm_extraction_never_holds(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Model:
+        def with_structured_output(self, *_a: object, **_k: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        window_scope,
+        "invoke_with_structured_output",
+        lambda *_: window_scope.WindowScope(
+            scope="all",
+            measure="min",
+            measure_phrase="minimum across all courses",
+            display_phrase="show only some",
+            display_kind="condition",
+        ),
+    )
+    ctx.prediction_llm = _Model()
+    _ctx_for(ctx, "Show courses with a department minimum.")
+    assert loop.submit(ctx, W1, "x")[1] is not None
+
+
+def test_hint_mode_never_holds(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_WINDOW_POPULATION_CHECK", "hint")
+    _ctx_for(ctx, Q_ALL)
+    assert loop.submit(ctx, W1, "x")[1] is not None
+
+
+def test_scalar_subquery_is_not_a_source(ctx: ToolContext) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m,
+           (SELECT COUNT(*) FROM courses c2 WHERE c2.units > 10) AS big
+    FROM courses
+    """
+    assert _findings(sql) == []
+    _ctx_for(ctx, Q_ALL)
+    assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_qualifying_population_is_not_held(ctx: ToolContext) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE units >= 8
+    """
+    _ctx_for(
+        ctx,
+        "Show courses with at least 8 units and, for each department, "
+        "the minimum over all qualifying courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_broad_word_quantifying_shown_rows_is_not_all(ctx: ToolContext) -> None:
+    _ctx_for(ctx, "List all big courses with the minimum per department.")
+    assert loop.submit(ctx, W1, "x")[1] is not None
+
+
+def test_grouped_partition_filter_still_narrows() -> None:
+    sql = """
+    SELECT department, SUM(units) AS total, MIN(SUM(units)) OVER () AS best
+    FROM courses WHERE department NOT IN ('chem', 'gym')
+    GROUP BY department
+    """
+    assert len(_findings(sql)) == 1
+
+
+def test_qualified_duplicate_filter_is_still_held(ctx: ToolContext) -> None:
+    sql = f"""
+    WITH f AS (SELECT * FROM courses WHERE {_ABOVE_COHORT}),
+    m AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m FROM f
+    )
+    SELECT * FROM m WHERE m.{_ABOVE_COHORT}
+    """
+    _ctx_for(ctx, Q_ALL)
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_trivial_outer_filter_does_not_clear_hold(ctx: ToolContext) -> None:
+    sql = f"""
+    WITH f AS (SELECT * FROM courses WHERE {_ABOVE_COHORT}),
+    m AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m FROM f
+    )
+    SELECT * FROM m WHERE units IS NOT NULL
+    """
+    _ctx_for(ctx, Q_ALL)
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_per_group_wording_is_not_the_wider_contract(ctx: ToolContext) -> None:
+    sql = """
+    SELECT department, units, AVG(units) OVER (PARTITION BY department) AS a
+    FROM courses WHERE units >= 8
+    """
+    _ctx_for(
+        ctx,
+        "Show only courses with at least 8 units and the average units "
+        "for every department among those courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_matching_population_is_not_held(ctx: ToolContext) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE units >= 8
+    """
+    _ctx_for(
+        ctx,
+        "Show only courses with at least 8 units and the minimum over "
+        "all matching courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_is_null_display_filter_outside_is_not_held(ctx: ToolContext) -> None:
+    sql = """
+    WITH eligible AS (
+        SELECT * FROM courses WHERE units >= 2 OR units IS NULL
+    ),
+    measured AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m FROM eligible
+    )
+    SELECT department, units, m FROM measured WHERE units IS NULL
+    """
+    _ctx_for(ctx, Q_ALL)
+    assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_null_guard_on_measured_column_does_not_narrow(ctx: ToolContext) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE units IS NOT NULL ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses with the department minimum across all courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_left_joined_derived_filter_does_not_narrow(ctx: ToolContext) -> None:
+    sql = """
+    SELECT c.department, c.units,
+           MIN(c.units) OVER (PARTITION BY c.department) AS m
+    FROM courses c
+    LEFT JOIN (SELECT department FROM courses WHERE units > 10) big
+      ON big.department = c.department
+    ORDER BY c.units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses with the department minimum across all courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_top_n_eligibility_filter_is_not_held(ctx: ToolContext) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE status = 'active'
+    ORDER BY units DESC LIMIT 5
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 5 active courses by units with their department minimum across "
+        "all active courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None

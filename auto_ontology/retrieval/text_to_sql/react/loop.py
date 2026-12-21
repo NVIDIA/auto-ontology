@@ -420,7 +420,9 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.requirements_checked.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
-    ctx.window_population_refused.clear()
+    ctx.window_scope = None
+    ctx.window_population_held.clear()
+    ctx.window_population_unresolved = False
     ctx.snapshot_checked.clear()
     ctx.saw_empty_source_probe = False
     ctx.last_run = None

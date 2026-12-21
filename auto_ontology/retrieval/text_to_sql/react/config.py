@@ -194,13 +194,25 @@ def fanout_check_enabled() -> bool:
     return _bool_env("TEXT_TO_SQL_REACT_FANOUT_CHECK", True)
 
 
-def window_population_check_enabled() -> bool:
-    """Whether window-population refusals and advisory notes are enabled.
+def window_population_mode() -> str:
+    """``hold``, ``hint`` or ``off`` for the window-population check.
 
-    On by default; ``TEXT_TO_SQL_REACT_WINDOW_POPULATION_CHECK=false`` turns
-    both off so deployments can opt out or measure an evaluation arm.
+    ``hold`` by default: a query is refused only when the question
+    explicitly measures over a wider population than it shows, so an
+    unclear question only earns a hint. ``hint`` never refuses, ``off``
+    disables both. ``true`` and ``false`` keep their old meanings.
     """
-    return _bool_env("TEXT_TO_SQL_REACT_WINDOW_POPULATION_CHECK", True)
+    value = os.environ.get("TEXT_TO_SQL_REACT_WINDOW_POPULATION_CHECK", "")
+    value = value.strip().lower()
+    if value in ("off", "false", "0", "no"):
+        return "off"
+    if value in ("hint", "hold", "true", "1", "yes", ""):
+        return "hint" if value == "hint" else "hold"
+    return "hint"  # an unrecognised value never refuses
+
+
+def window_population_check_enabled() -> bool:
+    return window_population_mode() != "off"
 
 
 def empty_result_check_enabled() -> bool:

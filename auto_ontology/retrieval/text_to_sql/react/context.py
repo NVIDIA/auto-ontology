@@ -168,10 +168,11 @@ class ToolContext:
     that repeats an aggregate's rows; the same text is accepted the second time,
     and on the last answer attempt the first.
 
-    ``window_population_refused`` holds the SQL texts ``submit`` refused once
-    for a filter in the same SELECT narrowing a window aggregate's population;
-    the same text is accepted the second time, and on the last answer attempt
-    the first.
+    ``window_scope`` is the population the question names for a window
+    measure, read once; ``window_population_held`` holds the fingerprints
+    ``submit`` refused under the wider-population contract, and
+    ``window_population_unresolved`` marks a held query accepted on the
+    last answer attempt.
 
     ``last_run`` is the latest ``run_sql`` call that returned rows, kept so a
     ``submit`` of the same SQL on the same connector takes its result instead
@@ -266,7 +267,9 @@ class ToolContext:
     empty_result_checked: dict[str, Any] = field(default_factory=dict)
     last_answer_attempt: bool = False
     fanout_refused: set[str] = field(default_factory=set)
-    window_population_refused: set[str] = field(default_factory=set)
+    window_scope: Any = None
+    window_population_held: set[str] = field(default_factory=set)
+    window_population_unresolved: bool = False
     last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
