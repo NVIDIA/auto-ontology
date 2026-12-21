@@ -263,6 +263,16 @@ def _grounded(requirement: Requirement, question: str) -> bool:
         )
         final = []
         for instruction in instructions:
+            # A negated output verb governs all its alternatives, including
+            # "the unrounded value or a value rounded to two decimals".
+            # Only the text before it can state a positive requirement.
+            # A new instruction above can independently request rounding.
+            instruction = re.split(
+                r"\b(?:not|never|don['’]t) (?:(?:return|show|report|give|display)\b"
+                r"|(?:(?:the|an|any) )?unrounded\b)",
+                instruction,
+                maxsplit=1,
+            )[0]
             targets = [
                 part
                 for part in re.split(r"\band\b", instruction)
@@ -270,18 +280,9 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             ]
             if not targets:
                 continue
-            # "Do not return the unrounded value" prohibits unrounded
-            # output. Remove just that phrase, leaving other instructions
-            # (including an actual "do not round") in force.
-            directive = re.sub(
-                r"\b(?:not|never|don['’]t) (?:(?:return|show|report|give|display) )?"
-                r"(?:(?:the|an|any) )?unrounded\b",
-                "",
-                instruction,
-            )
             if re.search(
                 r"\b(?:unrounded|without rounding|(?:not|never|don['’]t) round)\b",
-                directive,
+                instruction,
             ):
                 return False
             final.extend(targets)

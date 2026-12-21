@@ -522,6 +522,25 @@ def test_precision_hold_does_not_suppress_empty_result_diagnostic(
         ("Return unrounded sales instead of rounding to two decimals.", False),
         ("Do not return the unrounded value. Do not round to two decimals.", False),
         ("Round to two decimals but keep the unrounded total.", False),
+        (
+            "Return total sales. Do not return the unrounded value or a value rounded to two decimals.",
+            False,
+        ),
+        (
+            "Do not show sales rounded to two decimals or the unrounded total.",
+            False,
+        ),
+        ("Never report an unrounded value or sales to two decimals.", False),
+        (
+            "Do not return the unrounded value or sales to three decimals. "
+            "Report sales to two decimals.",
+            True,
+        ),
+        ("Report sales to two decimals not the unrounded value.", True),
+        (
+            "Do not return the unrounded value and give total sales to two decimals.",
+            True,
+        ),
     ],
 )
 def test_ground_precision_in_the_final_answer(
