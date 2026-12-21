@@ -81,7 +81,7 @@ on in **Settings → Management**.
   the UI or through the API, and certify them once they're correct. Edits are
   re-embedded and persisted.
 
-<p>
+<p align="center">
 <img src="./docs/assets/build-lifecycle.png" alt="Build lifecycle: inputs feed generation tools, then experts test and edit in a certify loop with feedback" width="800">
 </p>
 
@@ -92,7 +92,7 @@ The results are graphs you can explore in the UI. In this example, the people
 table and its joins are on the left, and its semantic object with relationships
 is on the right:
 
-<p>
+<p align="center">
 <img src="./docs/assets/ontology-graph.jpg" alt="Graph of Wide World Importers tables and joins on the left, and the matching ontology terms and relationships on the right" width="800">
 </p>
 
@@ -115,7 +115,7 @@ tool at a time:
 - **Result:** the answer comes back with its SQL and the steps it took, and a
   chart in Chat.
 
-<p>
+<p align="center">
 <img src="./docs/assets/answer-evaluation-loop.png" alt="Answer flow: the Q&A agent uses retrieve, run SQL, predict, and submit tools against the ontology, database, and Kumo, with certify and feedback loops" width="800">
 </p>
 
@@ -127,7 +127,7 @@ its tools, and its limits.
 In Chat, check the ontology against your data: each answer shows its SQL, and you can view the rows, download them as
 CSV, or read them as a chart:
 
-<p>
+<p align="center">
 <img src="./docs/assets/qa-example.png" alt="Chat answering which products drive the most revenue and highest customer count, with the generated SQL and a revenue chart" width="550">
 </p>
 
