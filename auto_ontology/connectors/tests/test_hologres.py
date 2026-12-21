@@ -9,7 +9,12 @@ from unittest.mock import patch
 import psycopg
 import pytest
 
-from auto_ontology.connectors.hologres import HologresSession, _settings, _version
+from auto_ontology.connectors.hologres import (
+    HologresSession,
+    _select,
+    _settings,
+    _version,
+)
 
 URL = "hologres://user%24:p%40%23%2B+@example.org:80/db%20name"
 
@@ -61,3 +66,38 @@ def test_failed_probe_closes_pool_and_hides_driver_details(error, expected):
         assert URL not in str(caught.value)
         assert caught.value.__suppress_context__
         pool.return_value.close.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "BEGIN",
+        "DELETE FROM t",
+        "SELECT 1; SELECT 2",
+        "SELECT * INTO t FROM x",
+        "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x",
+        "SELECT * FROM t FOR UPDATE",
+        "SELECT set_config('default_transaction_read_only', 'off', false)",
+        "SELECT nextval('seq')",
+    ],
+)
+def test_reject_writes(sql):
+    with pytest.raises(ValueError, match="read-only"):
+        _select(sql)
+
+
+def test_close_session_if_restore_fails():
+    with patch("auto_ontology.connectors.hologres.ConnectionPool") as pool:
+        conn = pool.return_value.connection.return_value.__enter__.return_value
+        conn.execute.return_value.fetchone.return_value = ("Hologres 4.0", "db")
+        client = HologresSession(URL)
+        conn.execute.side_effect = [
+            conn.execute.return_value,
+            None,
+            psycopg.errors.QueryCanceled(),
+            psycopg.Error(),
+        ]
+        with pytest.raises(TimeoutError):
+            client.execute("SELECT 1", timeout_s=1)
+        conn.close.assert_called_once()
+        client.close()

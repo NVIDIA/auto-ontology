@@ -7,11 +7,17 @@
 from __future__ import annotations
 
 import re
+import time
 import weakref
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+import pandas as pd
 import psycopg
+import sqlglot
+from sqlglot import exp
 from psycopg_pool import ConnectionPool, PoolTimeout
+
+from auto_ontology.connectors.base import StatementTimeout
 
 
 def _version(value: str) -> tuple[int, int]:
@@ -60,13 +66,50 @@ def _settings(url: str) -> dict:
     )
 
 
+def _configure(conn: psycopg.Connection) -> None:
+    conn.execute("SET default_transaction_read_only = on")
+
+
+def _select(sql: str) -> exp.Query:
+    try:
+        statements = sqlglot.parse(sql, read="postgres")
+    except sqlglot.errors.SqlglotError:
+        statements = []
+    if len(statements) == 1 and isinstance(tree := statements[0], exp.Query):
+        if not tree.find(exp.DML, exp.DDL, exp.Into, exp.Lock) and not any(
+            func.name.lower() in {"set_config", "nextval", "setval"}
+            for func in tree.find_all(exp.Anonymous)
+        ):
+            return tree
+    raise ValueError("Hologres requires one read-only SELECT")
+
+
+def _frame(cursor: psycopg.Cursor) -> pd.DataFrame:
+    # Build by position so duplicate labels survive. Never coerce nullable bigints
+    # through float64, which loses precision before a cast back to integers.
+    rows = cursor.fetchall()
+    columns = [col.name for col in cursor.description]
+    result = pd.DataFrame(rows, columns=columns)
+    for i, col in enumerate(cursor.description):
+        if (
+            col.type_code == psycopg.postgres.types["int8"].oid
+            and result.dtypes.iloc[i] == "float64"
+        ):
+            result.isetitem(i, pd.Series([row[i] for row in rows], dtype=object))
+    return result
+
+
 class HologresSession:
     """Validate the engine before making a connection available to ingestion."""
+
+    supports_read_only = True
+    supports_statement_timeout = True
 
     def __init__(self, connection_string: str) -> None:
         self._pool = ConnectionPool(
             kwargs=_settings(connection_string),
             min_size=1,
+            configure=_configure,
             max_size=4,
             max_idle=300,
             max_lifetime=1800,
@@ -96,6 +139,43 @@ class HologresSession:
     @property
     def database_name(self) -> str:
         return self._database_name
+
+    def execute(
+        self,
+        sql: str,
+        parameters: list | None = None,
+        *,
+        timeout_s: float | None = None,
+        read_only: bool = True,
+    ) -> pd.DataFrame:
+        # All sessions are read-only, including calls outside agent execution.
+        _select(sql)
+        return self._query(sql, parameters, timeout_s)
+
+    def _query(
+        self, sql: str, parameters=None, timeout_s: float | None = None
+    ) -> pd.DataFrame:
+        with self._pool.connection() as conn:
+            if timeout_s is None:
+                return _frame(conn.execute(sql, parameters))
+            started = time.monotonic()
+            previous = conn.execute("SHOW statement_timeout").fetchone()[0]
+            try:
+                conn.execute(
+                    "SELECT set_config('statement_timeout', %s, false)",
+                    (f"{max(1, int(timeout_s * 1000))}ms",),
+                )
+                return _frame(conn.execute(sql, parameters))
+            except psycopg.errors.QueryCanceled:
+                raise StatementTimeout.since(timeout_s, started) from None
+            finally:
+                try:
+                    conn.execute(
+                        "SELECT set_config('statement_timeout', %s, false)", (previous,)
+                    )
+                except psycopg.Error:
+                    # No session with a caller's timeout can go back to the pool.
+                    conn.close()
 
     def close(self) -> None:
         self._finalizer()
