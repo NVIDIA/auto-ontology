@@ -6,6 +6,7 @@
 
 from unittest.mock import patch
 
+import pandas as pd
 import psycopg
 import pytest
 
@@ -17,6 +18,8 @@ from auto_ontology.connectors.hologres import (
     _settings,
     _version,
 )
+
+from auto_ontology.connectors.hologres_history import _template, templates
 
 URL = "hologres://user%24:p%40%23%2B+@example.org:80/db%20name"
 
@@ -149,3 +152,73 @@ def test_dynamic_type_failure_does_not_downgrade_to_table():
                 db.get_tables()
             assert "hg_dynamic_table_properties" in query.call_args.args[0]
             query.assert_called_once()
+
+
+def test_template_masking_and_scope():
+    allowed = {("demo", "orders")}
+    raw = """/* secret */ SELECT id FROM demo.orders WHERE x='secret' AND n=987654
+        AND v=$$secret$$ AND b=E'secret' AND f=true -- secret"""
+    safe = _template(raw, allowed, "db")
+    assert safe and "secret" not in safe and "987654" not in safe and "TRUE" not in safe
+    for raw in [
+        "SELECT * FROM other.orders",
+        "SELECT * FROM other.demo.orders",
+        "SELECT * FROM demo.orders JOIN other.t ON true",
+        "SELECT 'secret",
+        "DELETE FROM demo.orders",
+        "SELECT * FROM demo.orders; SELECT 1",
+        "SELECT id FROM demo.orders -- " + "x" * 51200,
+    ]:
+        assert _template(raw, allowed, "db") is None
+
+
+def test_history_ranking_and_deduplication():
+    t = pd.Timestamp("2025-01-02")
+    rows = pd.DataFrame(
+        [
+            ("bad", "SELECT * FROM invalid.table", 200, t),
+            ("b", "SELECT b FROM demo.orders", 5, t),
+            (None, "SELECT id FROM demo.orders WHERE a=1", 4, t),
+            (None, "SELECT id FROM demo.orders WHERE a=2", 4, t),
+            ("a", "SELECT a FROM demo.orders", 5, t),
+            ("c", "SELECT c FROM demo.orders", 5, t + pd.Timedelta(1, "h")),
+        ],
+        columns=["fingerprint", "sample", "frequency", "end_time"],
+    )
+    frame = templates(rows, {("demo", "orders")}, "db", 3)
+    assert list(frame.columns) == ["end_time", "query_text"]
+    assert [q.split()[1] for q in frame.query_text] == ["id", "c", "a"]
+
+
+def test_history_configuration_and_failure(caplog):
+    with patch.object(HologresSession, "__init__", return_value=None):
+        off = HologresDatabase(URL + "?include_query_history=false")
+        assert off.get_queries().empty
+        db = HologresDatabase(URL)
+        assert db.include_query_history
+        with (
+            patch.object(
+                db,
+                "get_tables",
+                return_value=pd.DataFrame(
+                    {"table_schema": ["demo"], "table_name": ["orders"]}
+                ),
+            ),
+            patch.object(db, "_query") as query,
+        ):
+            for error in (
+                psycopg.errors.InsufficientPrivilege("secret"),
+                RuntimeError("secret"),
+            ):
+                query.side_effect = error
+                assert db.get_queries().empty
+            stmt, params = query.call_args.args
+            assert (
+                "SUM(calls)" in stmt
+                and "frequency DESC, end_time DESC, fingerprint" in stmt
+            )
+            assert "datname=current_database()" in stmt and params == [
+                24,
+                ["demo.orders"],
+            ]
+            assert "secret" not in caplog.text and "Permission denied" in caplog.text

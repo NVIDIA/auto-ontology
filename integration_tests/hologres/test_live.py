@@ -94,7 +94,9 @@ def test_catalog(hg_url, sandbox, sandbox_factory, catalog):
     sandbox.conn.execute(f"COMMENT ON TABLE {ref} IS 'orders'")
     sandbox.conn.execute(f"COMMENT ON COLUMN {ref}.label IS 'item'")
     sandbox.create("VIEW", "report", f"AS SELECT a FROM {ref}")
-    with create_connector(hg_url, schemas=[sandbox.name]) as db:
+    with create_connector(
+        hg_url + "?include_query_history=false", schemas=[sandbox.name]
+    ) as db:
         assert db.get_schemas() == [sandbox.name]
         assert db.dialect == "postgres"
         for _ in range(2):
@@ -133,7 +135,9 @@ def test_partitions_and_ddl(hg_url, sandbox):
         "(id int NOT NULL, ds text NOT NULL, PRIMARY KEY (id,ds)) LOGICAL PARTITION BY LIST (ds)",
     )
     sandbox.create("TABLE", "plain", "(id int)")
-    with create_connector(hg_url, schemas=[sandbox.name]) as db:
+    with create_connector(
+        hg_url + "?include_query_history=false", schemas=[sandbox.name]
+    ) as db:
         data = data_for_populate_tabular(db)
         parts = data["partitions"].set_index("table_name").partition_columns.to_dict()
         assert parts == {
@@ -169,7 +173,9 @@ def test_dynamic_tables(hg_url, sandbox, sandbox_factory, catalog):
         "daily",
         f"WITH (freshness='1 hour', auto_refresh_mode='full',auto_refresh_enable=false) AS SELECT id FROM {ref}",
     )
-    with create_connector(hg_url, schemas=[sandbox.name, other.name]) as db:
+    with create_connector(
+        hg_url + "?include_query_history=false", schemas=[sandbox.name, other.name]
+    ) as db:
         for _ in range(2):
             data = data_for_populate_tabular(db)
             assert len(data["tables"]) == 3
@@ -191,3 +197,61 @@ def test_dynamic_tables(hg_url, sandbox, sandbox_factory, catalog):
             "daily"
         ]
         assert db.execute(f"SELECT count(*) FROM {dynamic}").iat[0, 0] == 0
+
+
+def test_history(hg_url, sandbox, catalog, caplog):
+    import time
+    from sqlalchemy import select
+    from auto_ontology.connectors.hologres_history import read_history
+    from auto_ontology.dal.schema import sql_query, sql_query__table, sql_query__column
+    from auto_ontology.dal.session import get_engine
+
+    ref = sandbox.create("TABLE", "orders", "(id int, label text)")
+    items = sandbox.create("TABLE", "items", "(id int)")
+    sandbox.conn.execute(f"INSERT INTO {ref} VALUES (1,'demo')")
+    sandbox.conn.execute(f"INSERT INTO {items} VALUES (1)")
+    app = sandbox.conn.execute("SHOW application_name").fetchone()[0]
+    # The synthetic delay clears the default slow-log threshold even when
+    # aggregation of short statements is disabled on the test server.
+    for _ in range(3):
+        sandbox.conn.execute(f"""SELECT o.id, i.id FROM {ref} o JOIN {items} i ON o.id=i.id
+           WHERE pg_sleep(0.2) IS NULL OR o.label='private_value' /*private_note*/""").fetchall()
+    sandbox.conn.execute(
+        f"SELECT id FROM {items} WHERE pg_sleep(0.2) IS NULL"
+    ).fetchall()
+    with create_connector(hg_url, schemas=[sandbox.name]) as db:
+        assert db.include_query_history
+        for _ in range(32):
+            history = read_history(db, 1, app)
+            if len(history) == 2:
+                break
+            time.sleep(3)
+        assert len(history) == 2
+        assert "JOIN" in history.query_text.iloc[0]
+        assert "private_" not in str(history.query_text.tolist()) + caplog.text
+        db.include_query_history = False
+        data = data_for_populate_tabular(db)
+        data.update(database_name=catalog, queries=history)
+        engine = get_engine()
+        own = sql_query.c.sql_full_query.contains(sandbox.name, autoescape=True)
+        try:
+            for _ in range(2):
+                populate_tabular_data(data, 1, db.dialect)
+            with engine.connect() as conn:
+                stored = conn.execute(select(sql_query).where(own)).mappings().all()
+                assert len(stored) == 2 and all(
+                    "private_" not in r["sql_full_query"] for r in stored
+                )
+                join = next(r for r in stored if r["join_count"] == 1)
+                for links in (sql_query__table, sql_query__column):
+                    assert (
+                        len(
+                            conn.execute(
+                                select(links).where(links.c.sql_query_id == join["id"])
+                            ).all()
+                        )
+                        >= 2
+                    )
+        finally:
+            with engine.begin() as conn:
+                conn.execute(sql_query.delete().where(own))

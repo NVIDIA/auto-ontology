@@ -10,7 +10,7 @@ import csv
 import re
 import time
 import weakref
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlsplit
 
 import pandas as pd
 import psycopg
@@ -18,6 +18,7 @@ import sqlglot
 from sqlglot import exp
 from psycopg_pool import ConnectionPool, PoolTimeout
 
+from auto_ontology.connectors.hologres_history import read_history
 from auto_ontology.catalog.constants import TableTypes
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
@@ -190,6 +191,15 @@ def _partition_names(value: str) -> list[str]:
     return next(csv.reader([value], skipinitialspace=True, strict=True))
 
 
+def _flag(options, name, default):
+    values = options.pop(name, None)
+    if values is None:
+        return default
+    if len(values) != 1 or values[0].lower() not in {"false", "true"}:
+        raise ValueError(f"{name} must be true or false")
+    return values[0].lower() == "true"
+
+
 _SCHEMA_SCOPE = """
     left(n.nspname, 3) <> 'pg_'
     AND n.nspname NOT IN ('information_schema', 'hologres', 'hologres_streaming_mv',
@@ -204,10 +214,10 @@ class HologresDatabase(HologresSession, SQLDatabase):
     def __init__(
         self, connection_string: str, schemas: list[str] | None = None
     ) -> None:
-        from urllib.parse import parse_qs, urlencode
 
         parsed = urlsplit(connection_string)
         options = parse_qs(parsed.query, keep_blank_values=True)
+        self.include_query_history = _flag(options, "include_query_history", True)
         requested = options.pop("schema", None)
         if schemas is not None and requested is not None:
             raise ValueError("Conflicting Hologres schema filters")
@@ -306,7 +316,7 @@ class HologresDatabase(HologresSession, SQLDatabase):
         )
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
-        return pd.DataFrame(columns=["end_time", "query_text"])
+        return read_history(self, hours)
 
     def get_partition_columns(self) -> pd.DataFrame:
         # int2vector subscripts in the Hologres catalog start at zero.
