@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { pageQuery, requests } from './requests';
-import { TableType } from '@/enums/datasources';
+import { getTableType } from '@/components/dataPage/get-table-type';
 import { ExplorationLayer } from '@/enums/exploration';
 import type {
 	ColumnAttributeExplorationDetails,
@@ -117,7 +117,7 @@ export const explorationApi = {
 				name: node.name,
 				description: null,
 				layer: ExplorationLayer.Data,
-				nodeType: (node.table_type || TableType.BASE_TABLE) as TableType,
+				nodeType: getTableType(node.table_type),
 				relationshipCount: node.relationship_count,
 				databaseId: node.database_id ?? '',
 				databaseName: '',

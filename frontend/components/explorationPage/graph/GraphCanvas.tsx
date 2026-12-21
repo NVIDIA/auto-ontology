@@ -131,6 +131,7 @@ const NODE_KIND_ICON: Record<NodeType, IconName> = {
 	term: IconName.Terms,
 	table: IconName.Table,
 	view: IconName.View,
+	dynamicTable: IconName.Table,
 	materializedView: IconName.MaterializedView,
 	schema: IconName.Schema,
 	column: IconName.Column,

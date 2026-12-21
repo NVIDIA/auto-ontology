@@ -39,11 +39,13 @@ class TableTypes:
 
     VIEW = "view"
     MATERIALIZED_VIEW = "materialized view"
+    DYNAMIC_TABLE = "dynamic table"
     BASE_TABLE = "base table"
 
     LIST_OF_ALL = [
         VIEW,
         MATERIALIZED_VIEW,
+        DYNAMIC_TABLE,
         BASE_TABLE,
     ]
 

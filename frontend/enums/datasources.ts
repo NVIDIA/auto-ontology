@@ -8,6 +8,7 @@ export enum DataModels {
 	TABLE = 'base table',
 	VIEW = 'view',
 	MATERIALIZED_VIEW = 'materialized view',
+	DYNAMIC_TABLE = 'dynamic table',
 	COLUMN = 'column',
 }
 
@@ -16,6 +17,7 @@ export enum TableType {
 	BASE_TABLE = 'base table',
 	VIEW = 'view',
 	MATERIALIZED_VIEW = 'materialized view',
+	DYNAMIC_TABLE = 'dynamic table',
 }
 
 /** Tree focus resolution before a catalog entity is matched. */

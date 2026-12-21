@@ -63,6 +63,13 @@ const DATA_STYLE: Record<
 		stroke: 'stroke-obj-published-ds',
 		text: 'text-obj-published-ds',
 	},
+	dynamicTable: {
+		icon: IconName.Table,
+		halo: 'fill-teal-600/20',
+		fill: 'fill-teal-600/15',
+		stroke: 'stroke-teal-600',
+		text: 'text-teal-600',
+	},
 	materializedView: {
 		icon: IconName.MaterializedView,
 		halo: 'fill-obj-database/20',
@@ -73,7 +80,9 @@ const DATA_STYLE: Record<
 };
 
 const dataStyle = (kind: NodeType | undefined) =>
-	DATA_STYLE[kind === 'view' || kind === 'materializedView' ? kind : 'table'];
+	DATA_STYLE[
+		kind === 'dynamicTable' || kind === 'view' || kind === 'materializedView' ? kind : 'table'
+	];
 
 /**
  * The "View in Exploration" card of a Term's page: a small map of the Term and the Terms it is

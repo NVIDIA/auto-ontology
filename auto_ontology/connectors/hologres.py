@@ -254,12 +254,17 @@ class HologresDatabase(HologresSession, SQLDatabase):
 
     def get_tables(self) -> pd.DataFrame:
         return self._relations(f"""
-            SELECT table_schema, table_name, CASE relkind
-              WHEN 'v' THEN '{TableTypes.VIEW}'
-              WHEN 'm' THEN '{TableTypes.MATERIALIZED_VIEW}'
+            SELECT table_schema, table_name, CASE
+              WHEN dt.dynamic_table_name IS NOT NULL THEN '{TableTypes.DYNAMIC_TABLE}'
+              WHEN relkind='v' THEN '{TableTypes.VIEW}'
+              WHEN relkind='m' THEN '{TableTypes.MATERIALIZED_VIEW}'
               ELSE '{TableTypes.BASE_TABLE}' END AS table_type,
               obj_description(relid, 'pg_class') AS description
-            FROM visible ORDER BY 1, 2
+            FROM visible LEFT JOIN (
+                SELECT DISTINCT dynamic_table_namespace, dynamic_table_name
+                FROM hologres.hg_dynamic_table_properties
+            ) dt ON dt.dynamic_table_namespace=table_schema AND dt.dynamic_table_name=table_name
+            ORDER BY 1, 2
         """)
 
     def get_columns(self) -> pd.DataFrame:

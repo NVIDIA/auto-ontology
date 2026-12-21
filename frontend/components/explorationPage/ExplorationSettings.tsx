@@ -48,6 +48,7 @@ type ExplorationSettingsProps = {
 	allowBulkReveal: boolean;
 	/** Whether the loaded data graph has any materialized view; false switches that row off. */
 	hasMaterializedViews: boolean;
+	hasDynamicTables: boolean;
 	onToggleKind: (kind: NodeType) => void;
 	showDetails: boolean;
 	onShowDetailsChange: (next: boolean) => void;
@@ -173,6 +174,7 @@ const SettingSelect = ({
 const DATA_KIND_ROWS: { kind: NodeType; icon: IconName; label: string }[] = [
 	{ kind: 'table', icon: IconName.Table, label: 'Tables' },
 	{ kind: 'view', icon: IconName.View, label: 'Views' },
+	{ kind: 'dynamicTable', icon: IconName.Table, label: 'Dynamic Tables' },
 	{ kind: 'materializedView', icon: IconName.MaterializedView, label: 'Materialized Views' },
 	{ kind: 'column', icon: IconName.Column, label: 'Columns' },
 ];
@@ -197,6 +199,7 @@ export const ExplorationSettings = ({
 	autoRevealAttributeKinds,
 	allowBulkReveal,
 	hasMaterializedViews,
+	hasDynamicTables,
 	onToggleKind,
 	showDetails,
 	onShowDetailsChange,
@@ -362,6 +365,7 @@ export const ExplorationSettings = ({
 					<SectionLabel>Data to View</SectionLabel>
 					{(isDataLayer ? DATA_KIND_ROWS : SEMANTIC_KIND_ROWS).map((row) => {
 						const { kind } = row;
+						if (kind === 'dynamicTable' && !hasDynamicTables) return null;
 						const isTermAttribute = isTermAttributeKind(kind);
 						if (!allowBulkReveal && (kind === 'column' || isTermAttribute)) return null;
 						const checked = isTermAttribute

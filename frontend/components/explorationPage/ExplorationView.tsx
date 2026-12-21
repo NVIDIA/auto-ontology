@@ -1132,6 +1132,15 @@ export const ExplorationView = () => {
 					),
 		[connectionLink, dataGraph.nodes],
 	);
+	const hasDynamicTables = useMemo(
+		() =>
+			dataGraph.nodes.some(
+				(node) =>
+					node.layer === ExplorationLayer.Data &&
+					node.nodeType === TableType.DYNAMIC_TABLE,
+			),
+		[dataGraph.nodes],
+	);
 	const hasMaterializedViews = useMemo(
 		() =>
 			dataGraph.nodes.some(
@@ -1429,7 +1438,7 @@ export const ExplorationView = () => {
 
 	// Counts every Data-layer node's `nodeType` in one pass over `graph.nodes`
 	// rather than the bottom-right legend running its own separate
-	// `graph.nodes.filter(...).length` per `TableType` (three full scans) —
+	// `graph.nodes.filter(...).length` per `TableType` (multiple full scans) —
 	// same "recomputed on every hover" waste `semanticEdgeSourceName`/
 	// `semanticEdgeTargetName` above had, since this component re-renders on
 	// every `handleHoverNode` call. Only actually used by the Data-layer
@@ -1440,6 +1449,7 @@ export const ExplorationView = () => {
 			[TableType.BASE_TABLE]: 0,
 			[TableType.VIEW]: 0,
 			[TableType.MATERIALIZED_VIEW]: 0,
+			[TableType.DYNAMIC_TABLE]: 0,
 		};
 		graph.nodes.forEach((node) => {
 			if (node.layer === ExplorationLayer.Data) counts[node.nodeType] += 1;
@@ -1582,6 +1592,7 @@ export const ExplorationView = () => {
 						autoRevealAttributeKinds={autoRevealAttributeKinds}
 						allowBulkReveal={allowBulkReveal}
 						hasMaterializedViews={hasMaterializedViews}
+						hasDynamicTables={hasDynamicTables}
 						onToggleKind={toggleSettingsKind}
 						showDetails={showDetails}
 						onShowDetailsChange={setShowDetails}
@@ -1736,6 +1747,7 @@ export const ExplorationView = () => {
 						<>
 							{[
 								{ type: TableType.BASE_TABLE, label: 'Tables' },
+								{ type: TableType.DYNAMIC_TABLE, label: 'Dynamic Tables' },
 								{ type: TableType.VIEW, label: 'Views' },
 								{ type: TableType.MATERIALIZED_VIEW, label: 'Materialized' },
 							].map((item) =>

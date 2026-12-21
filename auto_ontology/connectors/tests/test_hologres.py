@@ -137,3 +137,15 @@ def test_partition_names_and_permission_failure():
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 db.get_partition_columns()
             assert "hg_dump_script" not in query.call_args.args[0]
+
+
+def test_dynamic_type_failure_does_not_downgrade_to_table():
+    with patch.object(HologresSession, "__init__", return_value=None):
+        db = HologresDatabase(URL)
+        with patch.object(
+            db, "_query", side_effect=psycopg.errors.InsufficientPrivilege()
+        ) as query:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                db.get_tables()
+            assert "hg_dynamic_table_properties" in query.call_args.args[0]
+            query.assert_called_once()

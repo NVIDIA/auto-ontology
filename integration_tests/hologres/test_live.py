@@ -153,3 +153,41 @@ def test_partitions_and_ddl(hg_url, sandbox):
             has_key = f"primarykey({','.join(pk)})" in normalized
             has_partition = f"partitionbylist({parts[table][0]})" in normalized
             assert has_columns and has_key and has_partition
+
+
+def test_dynamic_tables(hg_url, sandbox, sandbox_factory, catalog):
+    from auto_ontology.server.exploration.router import get_data_exploration_graph
+    from auto_ontology.dal.schema import catalog_database
+    from auto_ontology.dal.session import get_engine
+    from sqlalchemy import select
+
+    other = sandbox_factory()
+    other.create("TABLE", "daily", "(id int)")
+    ref = sandbox.create("TABLE", "orders", "(id int)")
+    dynamic = sandbox.create(
+        "DYNAMIC TABLE",
+        "daily",
+        f"WITH (freshness='1 hour', auto_refresh_mode='full',auto_refresh_enable=false) AS SELECT id FROM {ref}",
+    )
+    with create_connector(hg_url, schemas=[sandbox.name, other.name]) as db:
+        for _ in range(2):
+            data = data_for_populate_tabular(db)
+            assert len(data["tables"]) == 3
+            types = (
+                data["tables"]
+                .set_index(["table_schema", "table_name"])
+                .table_type.to_dict()
+            )
+            assert types[(sandbox.name, "daily")] == "dynamic table"
+            assert types[(other.name, "daily")] == "base table"
+            data["database_name"] = catalog
+            populate_tabular_data(data, 1, db.dialect)
+        with get_engine().connect() as conn:
+            dbid = conn.scalar(
+                select(catalog_database.c.id).where(catalog_database.c.name == catalog)
+            )
+        nodes = get_data_exploration_graph(limit=20, database_id=dbid)["data"]["nodes"]
+        assert [n["name"] for n in nodes if n["table_type"] == "dynamic table"] == [
+            "daily"
+        ]
+        assert db.execute(f"SELECT count(*) FROM {dynamic}").iat[0, 0] == 0
