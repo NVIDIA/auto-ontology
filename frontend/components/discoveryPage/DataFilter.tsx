@@ -208,18 +208,20 @@ export const DataFilter = ({ selected, onChange }: DataFilterProps) => {
 							{emptyMessage}
 						</p>
 					) : (
-						<DataTreeSelect
-							databases={shownDatabases}
-							selectedItems={treeSelection}
-							onSelectedItemsChange={handleSelectionChange}
-							onLoadSchemas={loadSchemas}
-							// Never called: tables are not shown, so nothing
-							// asks for them.
-							onLoadTables={async () => {}}
-							showTables={false}
-							framed={false}
-							menu
-						/>
+						<div className="max-h-72 overflow-y-auto">
+							<DataTreeSelect
+								databases={shownDatabases}
+								selectedItems={treeSelection}
+								onSelectedItemsChange={handleSelectionChange}
+								onLoadSchemas={loadSchemas}
+								// Never called: tables are not shown, so nothing
+								// asks for them.
+								onLoadTables={async () => {}}
+								showTables={false}
+								framed={false}
+								menu
+							/>
+						</div>
 					)}
 				</div>
 			)}

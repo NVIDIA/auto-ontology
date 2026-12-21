@@ -272,7 +272,9 @@ export const Popover = ({
 	// Keeps the panel inside the window's bottom edge, whatever opened it. One that does not fit
 	// where it was put hangs the other side of its trigger when that has more room (`auto` and
 	// `below`), and one that fits on neither side takes the room it has and scrolls.
+	const sideSettled = useRef(false);
 	useLayoutEffect(() => {
+		if (position == null) sideSettled.current = false;
 		const rect = triggerRect;
 		const panel = panelRef.current;
 		if (placement === 'side' || position == null || rect == null || panel == null) return;
@@ -280,9 +282,17 @@ export const Popover = ({
 		const natural = Math.max(panel.offsetHeight, panel.scrollHeight);
 		if (position.top != null) {
 			const room = window.innerHeight - EDGE_MARGIN - position.top;
-			if (natural <= room) return;
+			if (natural <= room) {
+				sideSettled.current = true;
+				return;
+			}
 			const above = rect.top - GAP - EDGE_MARGIN;
-			if (above > room) {
+			// Which side it hangs on is settled once, as it opens: a panel that grows afterwards
+			// (a tree row expanding) scrolls in the room it has rather than flipping over its trigger.
+			if (sideSettled.current) {
+				setPosition({ ...position, maxHeight: room, overflowY: 'auto' });
+			} else if (above > room) {
+				sideSettled.current = true;
 				setPosition({
 					...position,
 					top: undefined,
