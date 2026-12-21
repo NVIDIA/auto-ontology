@@ -60,6 +60,10 @@ from auto_ontology.utils.llm_invoke import (
 
 logger = logging.getLogger(__name__)
 
+# A scalar and its label should be small. Avoid copying and decoding a
+# large answer a second time for an optional diagnostic.
+_MAX_SCALAR_JSON_CHARS = 4096
+
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _DATE_TEXT = re.compile(r"\d{4}-\d{2}")
@@ -251,17 +255,27 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             return _stated_numbers(_YEAR.sub(" ", _DATE.sub(" ", phrase))) <= {1}
         return number is not None and _says_number(phrase, number)
     if kind == "precision":
-        # A short quote may omit "do not round". Check the surrounding
-        # instructions, excluding those about intermediate calculations.
-        clauses = re.split(r"[.!?;,]|\b(?:but|and)\b", _normalized(question))
-        final = [c for c in clauses if not re.search(r"\bintermediate\b", c)]
-        if any(
-            re.search(
-                r"\b(?:unrounded|without rounding|(?:not|never|don['’]t) round)\b", c
-            )
-            for c in final
-        ):
-            return False
+        # A quote may omit "do not round". A new verb starts a new
+        # instruction, but two objects can share the same prohibition.
+        instructions = re.split(
+            r"[.!?;,]|\bbut\b|\band\s+(?=(?:then )?(?:round|return|report|show|give|keep|leave|do|never)\b)",
+            _normalized(question),
+        )
+        final = []
+        for instruction in instructions:
+            targets = [
+                part
+                for part in re.split(r"\band\b", instruction)
+                if not re.search(r"\bintermediate\b", part)
+            ]
+            if not targets:
+                continue
+            if re.search(
+                r"\b(?:unrounded|without rounding|(?:not|never|don['’]t) round)\b",
+                instruction,
+            ):
+                return False
+            final.extend(targets)
         places = _int(value)
         return places is not None and any(
             _says_number(match[1], places) and any(match[0] in c for c in final)
@@ -454,8 +468,10 @@ def precision_rejection(
     if places is None:
         return None
     try:
+        if sum(map(len, result)) > _MAX_SCALAR_JSON_CHARS:
+            return None
         rows = json.loads("".join(result), parse_float=Decimal)
-    except (TypeError, ValueError, InvalidOperation):
+    except (TypeError, ValueError, InvalidOperation, RecursionError):
         return None
     if not isinstance(rows, list) or len(rows) != 1:
         return None

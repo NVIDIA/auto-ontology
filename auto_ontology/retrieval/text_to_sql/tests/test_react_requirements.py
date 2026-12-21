@@ -504,6 +504,12 @@ def test_precision_hold_does_not_suppress_empty_result_diagnostic(
             "Round intermediate values to two decimals and the final total to three decimals.",
             False,
         ),
+        ("Do not round intermediate values and final totals to two decimals.", False),
+        (
+            "Do not round intermediate values and return total sales rounded to two decimals.",
+            True,
+        ),
+        ("Do not round intermediate values or final totals to two decimals.", False),
         ("Round intermediate values to two decimals. Return the sales total.", False),
         ("Do not round to two decimals. Return the sales total.", False),
     ],
@@ -563,6 +569,40 @@ def test_refreshing_a_precision_hold_only_renders_a_preview(
     _, retry = loop.submit(sales, sql)
     assert json.loads(retry.db_response.result[0]) == [{"total": 7.5}]
     assert sales.connectors[0].executed == [sql, sql]
+
+
+def test_precision_reread_survives_whitespace_and_an_exhausted_budget(
+    sales: ToolContext, extracted: list[list[Requirement]]
+) -> None:
+    sales.question = "Return total sales rounded to two decimals."
+    extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
+    sql = "SELECT SUM(amount) AS total FROM sales_orders"
+    spaced = sql.replace("FROM", "  FROM")
+    assert loop.submit(sales, sql)[1] is None
+    sales.connectors[0]._conn.execute("UPDATE sales_orders SET amount = 2.5")
+    run_sql_module.run_sql(sales, spaced)
+    sales.can_run_queries = lambda: False
+    _, retry = loop.submit(sales, sql)
+    assert json.loads(retry.db_response.result[0]) == [{"total": 7.5}]
+    assert sales.connectors[0].executed == [sql, spaced]
+
+
+def test_precision_skips_large_results_before_json_decoding(
+    sales: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sales.requirements = [
+        Requirement(kind="precision", phrase="two decimals", value="2")
+    ]
+    statement = sqlglot.parse_one("SELECT amount FROM sales_orders")
+    rows = json.dumps([{"amount": 3.7035}] * 500)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            json, "loads", lambda *_a, **_kw: pytest.fail("decoded a large result")
+        )
+        assert (
+            requirements.precision_rejection(sales, statement, [rows], "resubmit")
+            is None
+        )
 
 
 def test_explicit_precision_checks_the_returned_scalar_once(

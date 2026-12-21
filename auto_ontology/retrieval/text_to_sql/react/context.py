@@ -176,8 +176,8 @@ class ToolContext:
     ``requirements`` is what the question states, read once on the first SQL
     submission (``None`` until then); ``requirements_checked`` holds the queries
     ``submit`` held back once for missing one of them. ``precision_results``
-    stores a scalar sent back over decimal places until the next successful
-    read of that query. It is independent of the empty-result diagnostic.
+    stores a scalar sent back over decimal places or the frame from a
+    subsequent read. It is independent of the empty-result diagnostic.
 
     ``shown`` and ``received`` are what the episode has been given to read, as
     evidence references. ``shown`` is everything a search printed, the turns
@@ -279,7 +279,7 @@ class ToolContext:
     last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
-    precision_results: dict[str, tuple[SQLDatabase, QueryResponse]] = field(
+    precision_results: dict[str, tuple[SQLDatabase, QueryResponse | SqlRun]] = field(
         default_factory=dict
     )
     saw_empty_source_probe: bool = False

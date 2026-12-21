@@ -54,7 +54,11 @@ from auto_ontology.retrieval.text_to_sql.react import (
     prompts,
     replayable,
 )
-from auto_ontology.retrieval.text_to_sql.react.context import SubmitStatus, ToolContext
+from auto_ontology.retrieval.text_to_sql.react.context import (
+    SqlRun,
+    SubmitStatus,
+    ToolContext,
+)
 from auto_ontology.retrieval.text_to_sql.react.conversation import (
     citations,
     conversation,
@@ -227,7 +231,12 @@ def submit(
             )
         except chat_sql.ReadOnlyViolation as error:
             return f"Not accepted. The database returned an error: {error}", None
-        db_response = held[1]
+        result = held[1]
+        db_response = (
+            response_for_frame(result.sql, connector, result.frame)
+            if isinstance(result, SqlRun)
+            else result
+        )
     else:
         db_response = held_back_result(ctx, connector, check.statement)
     if db_response is None:
