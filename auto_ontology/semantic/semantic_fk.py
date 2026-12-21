@@ -171,6 +171,10 @@ _MIN_MATCHED_VALUES = 3
 # Distinct FK values a containment count is capped to once the full count
 # has timed out.
 _CAPPED_FK_VALUES = 1000
+# Characters in the longest integer's text (a signed 64-bit one). A key column
+# whose stored values are mostly longer, none of them an integer, is prose —
+# a post's body, a comment — that happens to be unique, and holds no integer FK.
+_MAX_INTEGER_TEXT_LEN = 20
 # Words every key name may carry; sharing one says nothing about the entity.
 _GENERIC_NAME_WORDS = frozenset(
     {"id", "ids", "key", "pk", "fk", "code", "no", "num", "number", "the", "of"}
@@ -902,6 +906,17 @@ def _confirm_by_values(
             ordered.append(hit_id)
     for attribute_id in ordered:
         key_values = keys.values(attribute_id)
+        if _is_prose_for_integers(fk_values, key_values):
+            # The values cannot be compared, so the full columns would decide:
+            # a scan of the text column per comparison, to find nothing.
+            logger.info(
+                "resolve_semantic_fks [values]: %s.%s — hit %s holds text, not "
+                "integers; not counted",
+                col.get("table_name"),
+                col.get("name"),
+                attribute_id,
+            )
+            continue
         share = containment(fk_values, key_values, limit=KEY_DISTINCT_VALUES_LIMIT)
         if share is not None and share < MIN_CONTAINMENT:
             # The pick's stored values are only the key's lowest: when they are
@@ -1392,6 +1407,22 @@ def _all_integers(values: list[Any]) -> bool:
     return bool(values) and all(
         isinstance(v, numbers.Integral) and not isinstance(v, bool) for v in values
     )
+
+
+def _is_prose_for_integers(fk_values: list[Any], key_values: list[Any] | None) -> bool:
+    """Whether *key_values* are text no integer FK value can equal.
+
+    True when every FK value is an integer and the key's stored values are
+    mostly longer than any integer's text, none of them an integer. Those are
+    the key's lowest values only, but text that starts long and holds no
+    number in its lowest values is prose, not a column of numeric codes.
+    """
+    if not _all_integers(fk_values) or not key_values:
+        return False
+    if any(re.fullmatch(r"\s*[-+]?\d+\s*", str(v)) for v in key_values):
+        return False
+    median = _median_length(key_values)
+    return median is not None and median > _MAX_INTEGER_TEXT_LEN
 
 
 def _median_length(values: list[Any] | None) -> float | None:
