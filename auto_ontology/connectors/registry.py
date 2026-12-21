@@ -314,7 +314,7 @@ def get_connectors() -> list[SQLDatabase]:
 
         # Each spec is (connection_string, schema_allowlist, table_filter). The
         # schema filter is honoured only during ingestion introspection
-        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Fabric, and Oracle); it is
+        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Fabric, Hologres, and Oracle); it is
         # inert for retrieval, which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
         try:
@@ -347,7 +347,16 @@ def get_connectors() -> list[SQLDatabase]:
         loaded: list[SQLDatabase] = []
         seen_database_names: set[str] = set()
         for cs, schemas, table_filter in specs:
-            connector = create_connector(cs, schemas=schemas, table_filter=table_filter)
+            try:
+                connector = create_connector(
+                    cs, schemas=schemas, table_filter=table_filter
+                )
+            except (ValueError, ConnectionError, PermissionError):
+                if cs.partition(":")[0].lower() != "hologres":
+                    raise
+                # An unsupported Hologres release must not break existing routes.
+                logger.warning("Skipping unavailable Hologres connection")
+                continue
             database_name = connector.database_name
             if database_name in seen_database_names:
                 logger.warning(

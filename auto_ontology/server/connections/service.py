@@ -107,6 +107,10 @@ def _with_stored_secrets(
     a hostname, and would silently wipe the credential of anyone who didn't.
     """
     merged = dict(connection)
+    if str(stored.get("type", "")).lower() == "hologres":
+        for key in ("include_query_history", "include_foreign_tables", "sslmode"):
+            if key in stored:
+                merged.setdefault(key, stored[key])
     for field in SECRET_FIELDS:
         if not str(merged.get(field) or "").strip() and stored.get(field):
             merged[field] = stored[field]
@@ -220,7 +224,10 @@ def test_connection(
     _validate_required_fields(connection)
 
     connection_string = build_connection_string(connection)
-    connector = create_connector(connection_string)
+    if requested_schema and str(connection.get("type", "")).lower() == "hologres":
+        connector = create_connector(connection_string, schemas=[requested_schema])
+    else:
+        connector = create_connector(connection_string)
     try:
         # ``get_schemas`` runs a real query, so it validates connectivity and
         # credentials just like ``ping`` while also returning the schema list.
@@ -245,7 +252,7 @@ def test_connection(
 def _validate_required_fields(connection: dict[str, Any]) -> None:
     """Reject invalid connection settings before testing or persisting."""
     conn_type = str(connection.get("type") or "").strip().lower()
-    if conn_type == "fabric":
+    if conn_type in {"fabric", "hologres"}:
         build_connection_string(connection)
     elif conn_type == "oracle":
         validate_oracle_schemas(schema_filter(connection))
@@ -332,6 +339,8 @@ def update_connection(
         },
         stored,
     )
+    if str(updated.get("type", "")).lower() == "hologres":
+        from_connection(updated)
     _validate_required_fields(updated)
 
     if is_vault_configured():

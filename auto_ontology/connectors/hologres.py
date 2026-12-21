@@ -297,7 +297,7 @@ class HologresDatabase(HologresSession, SQLDatabase):
 
     def get_columns(self) -> pd.DataFrame:
         return self._relations("""
-            SELECT table_schema, table_name, a.attname AS column_name,
+            SELECT table_schema, table_name, a.attname AS column_name, a.attnum AS ordinal_position,
                    format_type(a.atttypid, a.atttypmod) AS data_type,
                    NOT a.attnotnull AS is_nullable,
                    col_description(relid, a.attnum) AS description

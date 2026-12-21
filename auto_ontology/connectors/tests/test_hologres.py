@@ -241,3 +241,56 @@ def test_foreign_tables_are_opt_in_and_trigger_reingestion():
         with patch.object(default, "_query", side_effect=psycopg.OperationalError()):
             with pytest.raises(psycopg.OperationalError):
                 default.excluded_relations()
+
+
+def test_structured_connection_and_omitted_options():
+    from auto_ontology.connectors.connection_string_factory import (
+        build_connection_string,
+    )
+    from auto_ontology.server.connections.service import _with_stored_secrets
+
+    fields = dict(
+        type="hologres",
+        host="db.example",
+        user="BASIC$u",
+        password="p#+@",
+        database="db/foo",
+    )
+    url = build_connection_string(fields)
+    assert (
+        url
+        == "hologres://BASIC%24u:p%23%2B%40@db.example:80/db%2Ffoo?include_query_history=true&include_foreign_tables=false"
+    )
+    saved = dict(fields, include_query_history=False, include_foreign_tables=True)
+    edited = _with_stored_secrets(dict(fields, password=""), saved)
+    assert build_connection_string(edited).endswith(
+        "include_query_history=false&include_foreign_tables=true"
+    )
+    for invalid in (
+        {"host": "x?bad"},
+        {"port": 0},
+        {"schemas": [" "]},
+        {"include_query_history": "nope"},
+        {"password": ""},
+    ):
+        with pytest.raises(ValueError):
+            build_connection_string({**fields, **invalid})
+
+
+def test_unavailable_hologres_does_not_disable_other_connectors(monkeypatch, tmp_path):
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(registry, "_connectors", None)
+    db_file = tmp_path / "other.sqlite"
+    db_file.touch()
+    monkeypatch.setenv("CONNECTION_STRINGS", URL + f",sqlite://{db_file}")
+    with (
+        patch("auto_ontology.dal.connections.list_connections", return_value=[]),
+        patch.object(
+            HologresDatabase, "__init__", side_effect=ValueError("unsupported version")
+        ),
+    ):
+        try:
+            assert [c.dialect for c in registry.get_connectors()] == ["sqlite"]
+        finally:
+            registry.invalidate_connectors_cache()
