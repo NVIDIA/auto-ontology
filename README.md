@@ -7,7 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 # Auto Ontology
 
 [![#1 on the BEAVER leaderboard](https://img.shields.io/badge/BEAVER_leaderboard-%231-76b900)](https://beaverbench.github.io/#leaderboard)
-[![#1 on the BIRD-Interact leaderboard](https://img.shields.io/badge/BIRD--Interact_leaderboard-%231-76b900)](https://bird-interact.github.io/)
+[![#2 on the BIRD-Interact leaderboard](https://img.shields.io/badge/BIRD--Interact_leaderboard-%232-76b900)](https://bird-interact.github.io/)
+
+## Introduction
 
 Agents can retrieve documents and query databases, but reliability gates agentic analytics: a revenue metric answered faster is worth nothing if the number is wrong. Agents need context to answer accurately: what each business concept means, where it lives, how it connects, how to calculate it, where it comes from, and whether to trust it. An ontology holds that context: a shared, governed map from the concepts people ask about to the data behind them.
 
@@ -15,15 +17,21 @@ NVIDIA Auto Ontology is an open library that drafts an ontology from existing co
 
 The *Auto* in the name covers the first draft. Expert edits and certification remain essential, especially for business logic that schemas and metadata don't capture, such as how finance recognizes revenue or which customers count as active. Auto Ontology reduces the effort so experts spend their time on the judgment calls.
 
-Judge an ontology by the lift it gives agent answers over the same agent without it: higher accuracy, with fewer tool calls and tokens. Measuring that lift takes evals, and good evals take domain expertise: the questions your users actually ask, with answers someone who knows the business has verified. On public benchmarks, Auto Ontology leads [BIRD-Interact](https://bird-interact.github.io/) and [BEAVER](https://beaverbench.github.io/#leaderboard), which test text-to-SQL accuracy in interactive flows with ambiguous user inputs and on large, messy databases.
+Judge an ontology by the lift it gives agent answers over the same agent without it: higher accuracy, with fewer tool calls and tokens. Measuring that lift takes evals, and good evals take domain expertise: the questions your users actually ask, with answers someone who knows the business has verified. On public benchmarks, Auto Ontology ranks #2 on [BIRD-Interact](https://bird-interact.github.io/) and #1 on [BEAVER](https://beaverbench.github.io/#leaderboard), which test text-to-SQL accuracy in interactive flows with ambiguous user inputs and on large, messy databases.
 
-It enables developers to:
+Auto Ontology has four toolkits:
 
-- **Discover:** generate enterprise ontologies from metadata; connect existing ontologies and semantic models; build AI-ready knowledge graphs.
-- **Ground:** give agents trusted business meaning for metrics, entities, and relationships; reconcile inconsistent definitions across systems.
-- **Validate:** test a draft with real questions before experts certify it; check generated queries against the catalog and the definitions retrieval surfaced; return the SQL and steps with every answer.
-- **Expose:** serve context to any agent harness through MCP, CLI, and API.
-- **Learn:** fold certified corrections and usage back into the ontology, so shared context improves with use.
+- **Build:** draft an ontology from schemas, keys, query history, and sampled
+  values; experts test, refine, and certify it. See [How it works](#how-it-works).
+- **Answer:** serve that context to any agent through MCP, the REST API, or
+  agent skills; each answer returns its SQL and steps. See
+  [Use it from your agent](#use-it-from-your-agent).
+- **Evaluate:** measure accuracy lift over the same model without the ontology,
+  on public benchmarks or your own questions. See [Evaluate](#evaluate) and the
+  [auto-ontology-eval repository](https://github.com/NVIDIA/auto-ontology-eval).
+- **Exchange:** import and export definitions as Apache Ossie YAML with the
+  [Auto Ontology converter](https://github.com/apache/ossie-converters/tree/main/nvidia).
+  See [Interoperability](#interoperability).
 
 An ontology matters most when:
 
@@ -34,7 +42,7 @@ An ontology matters most when:
 - the model or its context budget can't hold the full documentation
 - users ask in business terms and need routing to the right source and grain
 
-With one well-modeled source and a fixed set of questions, direct SQL may be
+For a single well-modeled source and a fixed set of questions, direct SQL may be
 enough.
 
 ## Quickstart
@@ -157,7 +165,7 @@ The ontology answers six questions, each with its own element:
 | Where does it come from? | Lineage       | Each term and attribute links to its source tables and columns, and each answer returns its SQL                  |
 | Should I use it?         | Certification | Experts certify names, descriptions, and attributes, and certified elements are marked as reviewed               |
 
-**Generate:** the ingestion service builds a first draft from the source
+**Build:** the ingestion service builds a first draft from the source
 databases, and people refine it. Semantic compilation starts once you turn it
 on in **Settings → Management**.
 
@@ -177,21 +185,25 @@ on in **Settings → Management**.
   the UI or through the API, and certify them once they're correct. Edits are
   re-embedded and persisted.
 
+<p>
+<img src="./docs/assets/build-lifecycle.png" alt="Build lifecycle: inputs feed generation tools, then experts test and edit in a certify loop with feedback" width="800">
+</p>
+
 The [Generate tool flow](./docs/architecture.md#generate-an-ontology) shows
 which steps call a model and which are SQL or rules.
 
-The result is a semantic graph you can explore in the UI. In this example, one
-compilation of Wide World Importers produced 31 terms; selecting **Order** shows
-its description, related terms, mapped columns, and SQL attributes:
+The results are graphs you can explore in the UI. In this example, the people
+table and its joins are on the left, and its semantic object with relationships
+is on the right:
 
 <p>
-<img src="./docs/assets/ontology-graph.png" alt="Semantic graph of the Wide World Importers ontology, with the Order term selected" width="800">
+<img src="./docs/assets/ontology-graph.jpg" alt="Graph of Wide World Importers tables and joins on the left, and the matching ontology terms and relationships on the right" width="800">
 </p>
 
 **Answer:** the reasoning model answers each question in a loop, choosing one
 tool at a time:
 
-- **`retrieve`:** search the semantic layer by meaning and by name for business
+- **`retrieve`:** search the ontology by meaning and by name for business
   concepts, column meanings, and named calculations. Results come back as
   tables and columns with their descriptions and stored values, definitions
   with their SQL, and join paths. The model searches again whenever something
@@ -207,42 +219,23 @@ tool at a time:
 - **Result:** the answer comes back with its SQL and the steps it took, and a
   chart in Chat.
 
-No tool calls a language model except `predict`, which answers predictive
-questions when predictions are enabled; see [Predictions](#predictions). If
-the model reaches its tool-call limit without an accepted query, the agent
+<p>
+<img src="./docs/assets/answer-evaluation-loop.png" alt="Answer flow: the Q&A agent uses retrieve, run SQL, predict, and submit tools against the ontology, database, and Kumo, with certify and feedback loops" width="800">
+</p>
+
+If the model reaches its tool-call limit without an accepted query, the agent
 reports that the question can't be answered from this data. The
 [Answer tool flow](./docs/architecture.md#answer-a-question) shows the loop,
 its tools, and its limits.
 
-In Chat, each answer shows its SQL, and you can view the rows, download them as
+In Chat, check the ontology against your data: each answer shows its SQL, and you can view the rows, download them as
 CSV, or read them as a chart:
 
 <p>
 <img src="./docs/assets/qa-example.png" alt="Chat answering which products drive the most revenue and highest customer count, with the generated SQL and a revenue chart" width="550">
 </p>
 
-Auto Ontology is compatible with [Apache Ossie](https://ossie.apache.org/), the
-open standard for exchanging semantic models. Ossie includes a
-[converter for Auto Ontology](https://github.com/apache/ossie-converters/tree/main/nvidia),
-which Auto Ontology uses to import and export model definitions as Ossie YAML.
-Use **Settings → Import / Export**, or `POST /api/model/import` and
-`POST /api/model/export`.
-
-If an import returns HTTP 409 with `detail.code: model_import_conflict`, inspect
-`detail.conflicts` for the proposed IDs, existing IDs, and object paths. Export
-the target catalog and use its IDs for the matching objects, updating all
-references in the incoming document as well. Same-name catalog objects are never
-implicitly merged. Catalog and semantic identity conflicts are checked before
-writes; integrity conflicts encountered during the import roll back the entire
-transaction. If export omits an object, confirm that the reported path is the
-intended match before binding the document to its single `existing_ids` value.
-Do not apply that shortcut to `identity_path_mismatch`: inspect the existing
-object's exported path first, then either correct the incoming object's parent
-path and references or give a genuinely new object a distinct ID and path. When
-the conflict is ambiguous or requires catalog repair, follow
-`detail.resolution` instead.
-
-The services behind both stages, and how clients reach them:
+Architecture:
 
 ```mermaid
 flowchart LR
@@ -260,7 +253,7 @@ flowchart LR
     ing["Ingestion and semantic compilation (FastAPI, port 3002)"]
     pg[("Postgres + pgvector: app data, catalog, ontology, embeddings")]
   end
-  src[("Source databases: 11 connectors")]
+  src[("Source databases: 12 connectors")]
   models["Model endpoints: NVIDIA NIM or OpenAI-compatible (reasoning, non-reasoning, embed, rerank)"]
   vault["Vault (optional): connection credentials"]
   kumo["KumoRFM (optional): predictions"]
@@ -300,6 +293,14 @@ service refuse to boot without one.
 
 Full pipeline detail, with tool-flow diagrams for generating an ontology and
 answering a question: [docs/architecture.md](./docs/architecture.md).
+
+## Evaluate
+
+[auto-ontology-eval](https://github.com/NVIDIA/auto-ontology-eval)
+measures the accuracy lift: it asks one model a fixed question set with and
+without the ontology on [NeMo Gym](https://github.com/NVIDIA-NeMo/Gym) and
+scores both, as the Answer diagram above shows. Run it on a public benchmark such as BIRD, or on
+[your own questions and gold SQL](https://github.com/NVIDIA/auto-ontology-eval#evaluate-your-own-data).
 
 ## Use it from your agent
 
@@ -407,11 +408,24 @@ Event types, multi-turn conversations, and the gateway trust boundary are in
 [docs/conversation-api.md](./docs/conversation-api.md). Every other operation is
 in the [OpenAPI spec](./docs/openapi/auto-ontology-api.json).
 
-## Connectors, models, and predictions
+## Interoperability
+
+Auto Ontology is compatible with [Apache Ossie](https://ossie.apache.org/), the
+open standard for exchanging semantic models. Ossie includes a
+[converter for Auto Ontology](https://github.com/apache/ossie-converters/tree/main/nvidia),
+which Auto Ontology uses to import and export model definitions as Ossie YAML.
+Use **Settings → Import / Export**, or `POST /api/model/import` and
+`POST /api/model/export`.
+
+If an import reports conflicts (HTTP 409), the response lists each one and how
+to resolve it. See the [`nvidia-ontology-management`](./skills/nvidia-ontology-management/)
+skill for the full workflow.
+
+## Connectors and models
 
 ### Sources
 
-Auto Ontology connects to 12 engines:
+Auto Ontology supports these data sources:
 
 - PostgreSQL
 - MySQL
@@ -465,13 +479,9 @@ agent sends it the rows of the tables its search turned up, up to
 memory, or time budget is refused rather than truncated. Review what that
 sends, and complete your organization's data review, before you enable it.
 
-## Evaluate
+## Examples
 
-[auto-ontology-eval](https://github.com/NVIDIA/auto-ontology-eval)
-measures the accuracy lift: it asks one model a fixed question set with and
-without the ontology on [NeMo Gym](https://github.com/NVIDIA-NeMo/Gym) and
-scores both. Run it on a public benchmark such as BIRD, or on
-[your own questions and gold SQL](https://github.com/NVIDIA/auto-ontology-eval#evaluate-your-own-data).
+The [Agent Knowledge Foundation examples](https://github.com/NVIDIA/agent-knowledge-foundation-examples) show Auto Ontology working with other NVIDIA tools for optimization, retrieval, and prediction.
 
 ## Contributing
 
@@ -488,7 +498,7 @@ Auto Ontology,
 
 | Topic                                   | Doc                                                  |
 | --------------------------------------- | ---------------------------------------------------- |
-| Kubernetes deployment with Helm         | [DEPLOYMENT.md](./DEPLOYMENT.md)                     |
+| Services, ports, and Kubernetes deployment with Helm       | [DEPLOYMENT.md](./DEPLOYMENT.md)                     |
 | Architecture and pipeline steps         | [docs/architecture.md](./docs/architecture.md)       |
 | Connections, scoping, and Vault         | [docs/connections.md](./docs/connections.md)         |
 | Authentication, SSO, and API tokens     | [docs/authentication.md](./docs/authentication.md)   |
