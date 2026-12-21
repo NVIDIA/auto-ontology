@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import pytest
+from langchain_core.messages import BaseMessage
+from pydantic import BaseModel
 
 from auto_ontology.semantic.models import (
     ColumnAttributeSpec,
@@ -14,6 +16,7 @@ from auto_ontology.semantic.models import (
     RawColumnAssignments,
     RawTableTermsResult,
     RawTermProposal,
+    TableTermsResult,
     TermColumnRef,
 )
 from auto_ontology.semantic import term_extractor
@@ -198,10 +201,15 @@ class _FakeModel:
         self.follow_ups = list(follow_ups)
         self.calls: list[tuple[str, str, int]] = []
 
-    def client(self, **kwargs) -> dict:
+    def client(self, **kwargs: object) -> dict[str, object]:
         return kwargs
 
-    def invoke(self, llm, messages, schema):
+    def invoke(
+        self,
+        llm: dict[str, object],
+        messages: list[BaseMessage],
+        schema: type[BaseModel],
+    ) -> RawTableTermsResult | RawColumnAssignments | None:
         self.calls.append((schema.__name__, messages[-1].content, llm["max_tokens"]))
         if schema is RawTableTermsResult:
             return RawTableTermsResult(
@@ -224,16 +232,21 @@ class _FakeModel:
         return self.follow_ups.pop(0)
 
 
-def _labels(result) -> dict[str, tuple[str, str]]:
-    return {
-        attr.source_column: (term.name, attr.display_name)
+def _labels(result: TableTermsResult) -> dict[str, tuple[str, str]]:
+    """Each labelled column's Term and display name; a column may have only one."""
+    pairs = [
+        (attr.source_column, (term.name, attr.display_name))
         for term in result.terms
         for attr in term.attributes
-    }
+    ]
+    columns = [column for column, _ in pairs]
+    duplicates = sorted({column for column in columns if columns.count(column) > 1})
+    assert not duplicates, f"assigned to more than one Term: {duplicates}"
+    return dict(pairs)
 
 
 def test_columns_past_the_first_batch_are_labelled_by_follow_up_calls(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = _FakeModel(
         [
@@ -295,7 +308,7 @@ def test_columns_past_the_first_batch_are_labelled_by_follow_up_calls(
 
 
 def test_a_failed_follow_up_keeps_column_names_and_is_not_a_placeholder(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = _FakeModel([None])
     monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 2)
@@ -309,7 +322,9 @@ def test_a_failed_follow_up_keeps_column_names_and_is_not_a_placeholder(
     assert _labels(result)["c4"] == ("Sales Order", "c4")
 
 
-def test_a_follow_up_ignores_unknown_columns_and_terms(monkeypatch) -> None:
+def test_a_follow_up_ignores_unknown_columns_and_terms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     fake = _FakeModel(
         [
             RawColumnAssignments(
@@ -347,7 +362,7 @@ def test_a_follow_up_ignores_unknown_columns_and_terms(monkeypatch) -> None:
 
 
 def test_narrow_tables_make_one_call_with_the_configured_token_cap(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = _FakeModel([])
     monkeypatch.setattr(term_extractor, "TERM_MAX_TOKENS", 12000)
@@ -365,7 +380,9 @@ def test_narrow_tables_make_one_call_with_the_configured_token_cap(
     ("raw", "expected"),
     [("", 40), ("80", 80), ("abc", 40), ("3", 40), ("201", 40), (" 120 ", 120)],
 )
-def test_batch_size_setting(monkeypatch, raw: str, expected: int) -> None:
+def test_batch_size_setting(
+    monkeypatch: pytest.MonkeyPatch, raw: str, expected: int
+) -> None:
     monkeypatch.setenv("TERM_COLUMN_BATCH_SIZE", raw)
     assert (
         term_extractor._env_int("TERM_COLUMN_BATCH_SIZE", 40, low=5, high=200)
