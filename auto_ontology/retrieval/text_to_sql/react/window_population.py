@@ -32,9 +32,10 @@ episode's last answer attempt is accepted, marked unresolved, because
 refusing it would leave no answer at all.
 
 Not read: ``QUALIFY`` and ``DISTINCT`` (both run after the window; a
-``QUALIFY`` counts as the post-window restriction), set-operation
-branches, and a
-display condition written as a semi-join inside the window's scope.
+``QUALIFY`` counts as the post-window restriction), windows whose value
+never reaches the answer (an unused CTE, a semi-join),
+and a display condition written as a semi-join inside the window's scope.
+Set-operation branches are read as roots.
 Grouped queries are read: ``WHERE`` and ``HAVING`` both run before a
 grouped window. Named windows resolve to their definition's partition.
 An order-by frame aggregate is read like any other window aggregate.
@@ -100,6 +101,19 @@ _MEASURE_OF = {
 
 
 @dataclass(frozen=True)
+class PopulationPredicate:
+    """What kind of population a narrowing filter defines, if any.
+
+    The kind is kept, not collapsed to a bool: ``units > 0`` defines the
+    positive population and ``units <> 0`` the nonzero one, and only the
+    qualifier the question names can establish either.
+    """
+
+    kind: str = "other"
+    value: str = ""
+
+
+@dataclass(frozen=True)
 class ShrunkWindow:
     """One window aggregate narrowed before it, with nothing after it."""
 
@@ -107,8 +121,7 @@ class ShrunkWindow:
     filters: tuple[str, ...]
     measure: str = "other"
     post_limit: bool = False
-    narrows_measured: bool = False
-    eligibility_only: bool = False
+    predicates: tuple[PopulationPredicate, ...] = ()
 
     @property
     def fingerprint(self) -> str:
@@ -146,32 +159,56 @@ class _Check:
     def __init__(self, statement: exp.Expression) -> None:
         self.statement = statement
         self.selects = list(statement.find_all(exp.Select))
-        self.ctes: dict[str, exp.Select] = {}
+        self.cte_bodies: dict[str, exp.Expression] = {}
         for cte in statement.find_all(exp.CTE):
-            if isinstance(cte.this, exp.Select):
-                self.ctes[cte.alias.lower()] = cte.this
-        # Consumer graph: which selects read each select's output.
+            self.cte_bodies[cte.alias.lower()] = cte.this
+        # Two graphs, two questions. Row flow (_inputs, inner joins
+        # only): which filters narrow a window's input rows. Value flow
+        # (_value_inputs, every join side): which selects carry a
+        # window's value towards the answer. A left-joined source's
+        # filters do not narrow the outer rows, but its window value
+        # still reaches the answer when projected.
         self.consumers: dict[int, list[exp.Select]] = {}
+        self.value_consumers: dict[int, list[exp.Select]] = {}
         for select in self.selects:
             for source in self._inputs(select):
                 self.consumers.setdefault(id(source), []).append(select)
-        # Selects on the output path: the statement's own select and
-        # everything feeding it. A scalar subquery reading a CTE is not
-        # on that path, so its filters restrict nothing shown.
-        self.output_path: set[int] = set()
-        root = statement if isinstance(statement, exp.Select) else None
-        stack = [root] if root is not None else []
+            for source in self._value_inputs(select):
+                self.value_consumers.setdefault(id(source), []).append(select)
+        self.roots = _root_selects(statement)
+        # Later set-operation branches take their column names from the
+        # first branch by position, so a window there cannot be
+        # followed by name; treat it as reaching.
+        self.later_branches: set[int] = set()
+        for node in statement.find_all(exp.SetOperation):
+            branches = _root_selects(node)
+            self.later_branches |= {id(b) for b in branches[1:]}
+        # Selects whose values can reach the answer: the roots,
+        # everything feeding them through FROM/JOIN, and scalar
+        # subqueries in their projections (their value is shown). A
+        # semi-join subquery or an unused CTE is not on that path.
+        self.answer_path: set[int] = set()
+        self.scalar_roots: set[int] = set()
+        self.scalar_enclosing: dict[int, list[exp.Select]] = {}
+        stack = list(self.roots)
         while stack:
             select = stack.pop()
-            if id(select) in self.output_path:
+            if id(select) in self.answer_path:
                 continue
-            self.output_path.add(id(select))
-            stack += self._inputs(select)
+            self.answer_path.add(id(select))
+            stack += self._value_inputs(select)
+            for proj in select.expressions:
+                for sub in proj.find_all(exp.Subquery):
+                    for scalar in _root_selects(sub.this):
+                        self.scalar_roots.add(id(scalar))
+                        self.scalar_enclosing.setdefault(id(scalar), []).append(select)
+                        stack.append(scalar)
 
     def candidates(self) -> list[ShrunkWindow]:
         found: list[ShrunkWindow] = []
         for select in self.selects:
-            found += self._in_select(select)
+            if id(select) in self.answer_path:
+                found += self._in_select(select)
         return list(dict.fromkeys(found))
 
     def _in_select(self, select: exp.Select) -> list[ShrunkWindow]:
@@ -196,20 +233,8 @@ class _Check:
             measured = _targets(_measured_column_objs(window))
             direct = _targets(_direct_measured_column_objs(window))
 
-            def reads_measured(conjunct: exp.Expression, origin: exp.Select) -> bool:
-                # Conservative, unlike the partition exemption: a filter
-                # lineage cannot trace (a CAST projection, a self-join)
-                # still counts as reading the measured column when the
-                # name matches, so top-N cannot exempt it by accident.
-                return any(
-                    col.name.lower() in measured
-                    or self._renames_to(
-                        col, origin, select, measured, through_expressions=True
-                    )
-                    for col in conjunct.find_all(exp.Column)
-                    if not _inside_subquery(col, conjunct)
-                )
-
+            if not self._reaches_answer(window, select):
+                continue
             narrowing_pairs = [
                 (conjunct, origin)
                 for conjunct, origin in pre
@@ -231,6 +256,7 @@ class _Check:
                         col, select, select, partition, partition_names
                     ),
                 )
+                and not self._is_null_guard(c, select, select, direct)
             ]
             narrowing = tuple(dict.fromkeys(c.sql() for c, _ in narrowing_pairs))
             if not narrowing:
@@ -243,11 +269,7 @@ class _Check:
                     narrowing,
                     _MEASURE_OF.get(type(_aggregate(window)), "other"),
                     self._has_limit(select),
-                    any(reads_measured(c, origin) for c, origin in pre),
-                    all(
-                        _eligibility(c) or not reads_measured(c, origin)
-                        for c, origin in narrowing_pairs
-                    ),
+                    tuple(_predicate_kind(c) for c, _ in narrowing_pairs),
                 )
             )
         return found
@@ -408,21 +430,31 @@ class _Check:
 
     def _alias_of(self, source: exp.Select, consumer: exp.Select) -> str | None:
         """The name *consumer* knows *source* by, or ``None`` if unnamed."""
+        aliases = self._aliases_of(source, consumer)
+        return next(iter(sorted(aliases)), None)
+
+    def _aliases_of(self, source: exp.Select, consumer: exp.Select) -> set[str]:
+        """Every name *consumer* knows *source* by (a self-join has two)."""
         roots: list[exp.Expression] = []
         from_clause = consumer.args.get("from_")
         if from_clause:
             roots.append(from_clause.this)
         for join in consumer.args.get("joins") or []:
             roots.append(join.this)
+        aliases: set[str] = set()
         for root in roots:
-            if isinstance(root, exp.Subquery) and root.this is source:
-                return root.alias.lower() if root.alias else None
-            if (
-                isinstance(root, exp.Table)
-                and self.ctes.get(root.name.lower()) is source
+            if isinstance(root, exp.Subquery) and any(
+                branch is source for branch in _root_selects(root.this)
             ):
-                return (root.alias or root.name).lower()
-        return None
+                if root.alias:
+                    aliases.add(root.alias.lower())
+            if isinstance(root, exp.Table):
+                body = self.cte_bodies.get(root.name.lower())
+                if body is not None and any(
+                    branch is source for branch in _root_selects(body)
+                ):
+                    aliases.add((root.alias or root.name).lower())
+        return aliases
 
     def _join_conjuncts(self, select: exp.Select) -> list[exp.Expression]:
         """Inner-join ``ON`` conjuncts that filter, not merely match.
@@ -448,28 +480,124 @@ class _Check:
                 conjuncts.append(conjunct)
         return conjuncts
 
-    def _inputs(self, select: exp.Select) -> list[exp.Select]:
+    def _value_inputs(self, select: exp.Select) -> list[exp.Select]:
+        """Sources whose values *select* can carry, whatever the join side."""
+        return self._inputs(select, all_joins=True)
+
+    def _reaches_answer(self, window: exp.Window, select: exp.Select) -> bool:
+        """Whether *window*'s value can affect the answer rows or values.
+
+        A window in a root select does. Otherwise its projection name
+        must be referenced, directly or through renames and stars, by
+        consumers on the answer path; a reference outside a projection
+        (WHERE, ORDER BY, QUALIFY) affects which rows are shown. An
+        unused CTE, or a window column nobody projects, never reaches.
+        """
+        if any(select is root for root in self.roots) or (
+            id(select) in self.scalar_roots
+        ):
+            return True
+        carried = {
+            (proj.alias if isinstance(proj, exp.Alias) else proj.name).lower()
+            for proj in select.expressions
+            if any(node is window for node in proj.find_all(exp.Window))
+        }
+        if not carried or "" in carried or id(select) in self.later_branches:
+            # Outside the projection (ORDER BY, QUALIFY, ...), or
+            # projected without a name we can follow (a column-alias
+            # list, a later set-operation branch): reached unless
+            # proved otherwise, never dropped for an untrackable name.
+            return True
+        stack = [(select, frozenset(carried), frozenset())]
+        while stack:
+            current, names, seen = stack.pop()
+            if id(current) in seen:
+                continue
+            seen = seen | {id(current)}
+            for consumer in self.value_consumers.get(id(current), []):
+                if id(consumer) not in self.answer_path:
+                    continue
+                aliases = self._aliases_of(current, consumer)
+                matching = [
+                    col
+                    for col in consumer.find_all(exp.Column)
+                    if col.find_ancestor(exp.Select) is consumer
+                    and col.name.lower() in names
+                    and (not col.table or col.table.lower() in aliases)
+                ]
+                stars = [
+                    proj
+                    for proj in consumer.expressions
+                    if isinstance(
+                        proj.this if isinstance(proj, exp.Alias) else proj, exp.Star
+                    )
+                    or (
+                        isinstance(proj, exp.Column)
+                        and isinstance(proj.this, exp.Star)
+                        and (not proj.table or proj.table.lower() in aliases)
+                    )
+                ]
+                if any(consumer is root for root in self.roots) or (
+                    id(consumer) in self.scalar_roots
+                ):
+                    if matching or stars:
+                        return True
+                    continue
+                projected = {
+                    id(col)
+                    for proj in consumer.expressions
+                    for col in proj.find_all(exp.Column)
+                }
+                if any(id(col) not in projected for col in matching):
+                    return True
+                carried_on: set[str] = set()
+                if stars:
+                    carried_on |= names
+                for proj in consumer.expressions:
+                    if any(
+                        id(col) in {id(c) for c in proj.find_all(exp.Column)}
+                        for col in matching
+                    ):
+                        carried_on.add(
+                            (
+                                proj.alias if isinstance(proj, exp.Alias) else proj.name
+                            ).lower()
+                        )
+                if carried_on:
+                    stack.append((consumer, frozenset(carried_on), seen))
+        return False
+
+    def _inputs(self, select: exp.Select, all_joins: bool = False) -> list[exp.Select]:
         """CTEs and derived tables in *select*'s own FROM/JOIN, only.
 
         A subquery in the SELECT list or WHERE is not a source feeding
-        the window, however its own filters read.
+        the window, however its own filters read. Outer joins are
+        excluded for row flow (their filters do not narrow the outer
+        rows) and included for value flow.
         """
         roots: list[exp.Expression] = []
         from_clause = select.args.get("from_")
         if from_clause:
             roots.append(from_clause.this)
         for join in select.args.get("joins") or []:
-            if (join.args.get("side") or "").upper() in ("LEFT", "RIGHT", "FULL"):
+            if not all_joins and (join.args.get("side") or "").upper() in (
+                "LEFT",
+                "RIGHT",
+                "FULL",
+            ):
                 continue
             roots.append(join.this)
         inputs: list[exp.Select] = []
         for root in roots:
-            if isinstance(root, exp.Subquery) and isinstance(root.this, exp.Select):
-                inputs.append(root.this)
+            if isinstance(root, exp.Subquery):
+                # A set-operation body contributes its branch selects.
+                inputs += _root_selects(root.this)
             elif isinstance(root, exp.Table):
-                cte = self.ctes.get(root.name.lower())
-                if cte is not None and cte is not select:
-                    inputs.append(cte)
+                body = self.cte_bodies.get(root.name.lower())
+                if body is not None:
+                    inputs += [
+                        branch for branch in _root_selects(body) if branch is not select
+                    ]
         return list({id(s): s for s in inputs}.values())
 
     # -- restrictions after the window ---------------------------------
@@ -478,18 +606,23 @@ class _Check:
         """WHERE conjuncts of selects reading *select*'s output, transitively."""
         conjuncts: list[exp.Expression] = []
         seen: set[int] = set()
-        stack = list(self.consumers.get(id(select), []))
+        stack = list(self.value_consumers.get(id(select), []))
         while stack:
             consumer = stack.pop()
-            if id(consumer) in seen or id(consumer) not in self.output_path:
+            if id(consumer) in seen or id(consumer) not in self.answer_path:
                 continue
             seen.add(id(consumer))
+            if id(consumer) in self.scalar_roots:
+                # Its WHERE/LIMIT picks the shown value; the enclosing
+                # select's restriction is the one after the window.
+                stack += self.scalar_enclosing.get(id(consumer), [])
+                continue
             for key in ("where", "having"):
                 clause = consumer.args.get(key)
                 if clause:
                     conjuncts += _conjuncts(clause.this)
             conjuncts += self._join_conjuncts(consumer)
-            stack += self.consumers.get(id(consumer), [])
+            stack += self.value_consumers.get(id(consumer), [])
         return conjuncts
 
     def _restricted_after(
@@ -510,35 +643,60 @@ class _Check:
             return True
         # A consumer's QUALIFY also restricts after the window.
         seen: set[int] = set()
-        stack = list(self.consumers.get(id(select), []))
+        stack = list(self.value_consumers.get(id(select), []))
         while stack:
             consumer = stack.pop()
-            if id(consumer) in seen or id(consumer) not in self.output_path:
+            if id(consumer) in seen or id(consumer) not in self.answer_path:
                 continue
             seen.add(id(consumer))
+            if id(consumer) in self.scalar_roots:
+                # Its WHERE/LIMIT picks the shown value; the enclosing
+                # select's restriction is the one after the window.
+                stack += self.scalar_enclosing.get(id(consumer), [])
+                continue
             if consumer.args.get("qualify"):
                 return True
-            stack += self.consumers.get(id(consumer), [])
+            stack += self.value_consumers.get(id(consumer), [])
         return False
 
     def _has_limit(self, select: exp.Select) -> bool:
-        """A LIMIT on the window's select or an output-path consumer."""
+        """A LIMIT on the window's select or an answer-path consumer.
+
+        A scalar subquery's LIMIT picks one shown value; it is not the
+        top-N display restriction.
+        """
         if select.args.get("limit"):
             return True
         seen: set[int] = set()
-        stack = list(self.consumers.get(id(select), []))
+        stack = list(self.value_consumers.get(id(select), []))
         while stack:
             consumer = stack.pop()
-            if id(consumer) in seen or id(consumer) not in self.output_path:
+            if id(consumer) in seen or id(consumer) not in self.answer_path:
                 continue
             seen.add(id(consumer))
+            if id(consumer) in self.scalar_roots:
+                # Its WHERE/LIMIT picks the shown value; the enclosing
+                # select's restriction is the one after the window.
+                stack += self.scalar_enclosing.get(id(consumer), [])
+                continue
             if consumer.args.get("limit"):
                 return True
-            stack += self.consumers.get(id(consumer), [])
+            stack += self.value_consumers.get(id(consumer), [])
         return False
 
     def _local(self, node: exp.Expression, select: exp.Select) -> bool:
         return node.find_ancestor(exp.Select) is select
+
+
+def _root_selects(statement: exp.Expression) -> list[exp.Select]:
+    """The statement's own selects; set-operation branches are roots."""
+    if isinstance(statement, exp.Select):
+        return [statement]
+    if isinstance(statement, exp.SetOperation):
+        return _root_selects(statement.this) + _root_selects(statement.expression)
+    if isinstance(statement, exp.Subquery):
+        return _root_selects(statement.this)
+    return []
 
 
 def _is_named_definition(node: exp.Window) -> bool:
@@ -673,32 +831,76 @@ def _measured_column_objs(window: exp.Window) -> list[exp.Column]:
 
 
 def _direct_measured_column_objs(window: exp.Window) -> list[exp.Column]:
-    agg = _aggregate(window)
-    return [agg.this] if isinstance(agg.this, exp.Column) else []
+    """The aggregate's direct argument column, for the null guard.
 
-
-def _eligibility(conjunct: exp.Expression) -> bool:
-    """A predicate that defines a population rather than displaying part
-    of it: ``price > 0`` (the paid courses). A threshold like
-    ``price > 100`` is a display restriction instead, and ``0 > price``
-    is a different population altogether.
+    ``COUNT(*)`` has none: it counts rows, so ``x IS NOT NULL`` before
+    it changes the count and is never a guard. ``COUNT(DISTINCT x)``
+    unwraps to ``x``, which the aggregate already ignores when NULL.
     """
-    if isinstance(conjunct, exp.GT):
-        column, value = conjunct.this, conjunct.expression
-    elif isinstance(conjunct, exp.LT):
-        value, column = conjunct.this, conjunct.expression
-    elif isinstance(conjunct, exp.NEQ):
-        column, value = conjunct.this, conjunct.expression
-        if isinstance(value, exp.Column) and isinstance(column, exp.Literal):
-            column, value = value, column
-    else:
-        return False
+    agg = _aggregate(window)
+    if isinstance(agg, exp.Count) and isinstance(agg.this, exp.Star):
+        return []
+    arg = agg.this
+    if isinstance(arg, exp.Distinct) and len(arg.expressions) == 1:
+        arg = arg.expressions[0]
+    return [arg] if isinstance(arg, exp.Column) else []
+
+
+def _predicate_kind(conjunct: exp.Expression) -> PopulationPredicate:
+    """The population *conjunct* defines, by kind.
+
+    ``price > 0`` is the positive (paid) population, ``price <> 0`` the
+    nonzero one, ``status = 'active'`` the active one, a bare boolean
+    column its own name. A threshold like ``price > 100``, a reversed
+    ``0 > price``, and anything unrecognised define no named
+    population: kind ``other``, which no qualifier establishes.
+    """
+    if isinstance(conjunct, exp.Column):
+        name = conjunct.name.lower()
+        return PopulationPredicate("flag", re.sub(r"^(is|has)_", "", name))
+    if (
+        isinstance(conjunct, exp.Is)
+        and isinstance(conjunct.this, exp.Column)
+        and isinstance(conjunct.expression, exp.Boolean)
+        and conjunct.expression.this
+    ):
+        name = conjunct.this.name.lower()
+        return PopulationPredicate("flag", re.sub(r"^(is|has)_", "", name))
+    if isinstance(conjunct, exp.Not):
+        node = conjunct.this
+        if (
+            isinstance(node, exp.Is)
+            and isinstance(node.expression, exp.Null)
+            and isinstance(node.this, exp.Column)
+        ):
+            return PopulationPredicate("not_null", node.this.name.lower())
+        return PopulationPredicate()
+    ops = {exp.GT: "gt", exp.LT: "lt", exp.NEQ: "ne", exp.EQ: "eq"}
+    op = ops.get(type(conjunct))
+    if op is None:
+        return PopulationPredicate()
+    column, value = conjunct.this, conjunct.expression
+    if isinstance(value, exp.Column) and isinstance(column, (exp.Literal, exp.Boolean)):
+        column, value = value, column
+        op = {"gt": "lt", "lt": "gt"}.get(op, op)
+    if op == "eq" and isinstance(column, exp.Column) and isinstance(value, exp.Boolean):
+        if not value.this:
+            return PopulationPredicate()
+        name = column.name.lower()
+        return PopulationPredicate("flag", re.sub(r"^(is|has)_", "", name))
     if not isinstance(column, exp.Column) or not isinstance(value, exp.Literal):
-        return False
+        return PopulationPredicate()
+    if op == "eq":
+        if value.name.lower() == "true":
+            name = column.name.lower()
+            return PopulationPredicate("flag", re.sub(r"^(is|has)_", "", name))
+        return PopulationPredicate("eq_literal", value.name.lower())
     try:
-        return float(value.name) == 0
+        if float(value.name) != 0:
+            return PopulationPredicate()
     except ValueError:
-        return False
+        return PopulationPredicate()
+    return PopulationPredicate(f"{op}_zero")
 
 
 def _null_guard(conjunct: exp.Expression, measured: frozenset[str]) -> bool:
@@ -735,22 +937,68 @@ def _listed(findings: list[ShrunkWindow]) -> str:
     return "\n- ".join(f.describe() for f in findings[:_MAX_REPORTED])
 
 
-_QUALIFIERS = frozenset({"paid", "nonzero", "positive", "billable", "priced"})
+_BROAD_WORDS = frozenset(
+    {"all", "every", "whole", "entire", "overall", "full", "complete"}
+)
+# Qualifier words that establish a gt_zero predicate. ``nonzero``
+# establishes ne_zero only; the two populations differ by the negative
+# rows, so neither establishes the other.
+_GT_ZERO_QUALIFIERS = frozenset({"paid", "priced", "billable", "positive"})
 
 
-def _named_qualifier(measure_phrase: str) -> bool:
-    """Whether the phrase names a positivity population ("all paid
-    courses"), so a positivity predicate can be its definition. Under
-    a plain "all courses", or a qualifier positivity does not define
-    ("all active courses"), the same predicate drops candidates.
-    """
+def _qualifiers(measure_phrase: str) -> frozenset[str]:
+    """Qualifier words the phrase names: "all paid online courses"
+    gives {paid, online}, "all courses" gives {}. Every broad word's
+    run counts ("for every department across all paid courses"); the
+    head noun is dropped, the run stops at a preposition, and a run
+    naming both sides ("all paid and unpaid courses") establishes
+    nothing."""
     words = re.findall(r"[a-z-]+", measure_phrase.lower())
-    return any(
-        word in ("all", "every", "whole", "entire", "overall", "full")
-        and index + 1 < len(words)
-        and words[index + 1] in _QUALIFIERS
-        for index, word in enumerate(words)
-    )
+    qualifiers: set[str] = set()
+    for index, word in enumerate(words):
+        if word not in _BROAD_WORDS:
+            continue
+        run = []
+        for following in words[index + 1 :]:
+            if not run and following in ("of", "the"):
+                continue
+            if following in (
+                "across",
+                "over",
+                "among",
+                "for",
+                "of",
+                "with",
+                "by",
+                "in",
+                "from",
+                "at",
+                "per",
+                "that",
+            ):
+                break
+            run.append(following)
+        if any(
+            w in ("and", "or", "not")
+            or w in ("unpaid", "inactive", "unavailable")
+            or w.startswith("non-")
+            for w in run
+        ):
+            continue
+        if len(run) > 1:
+            qualifiers |= set(run[:-1])
+    return frozenset(qualifiers)
+
+
+def _established(predicate: PopulationPredicate, qualifiers: frozenset[str]) -> bool:
+    """Whether the named qualifiers define this predicate's population."""
+    if predicate.kind == "gt_zero":
+        return bool(qualifiers & _GT_ZERO_QUALIFIERS)
+    if predicate.kind == "ne_zero":
+        return "nonzero" in qualifiers
+    if predicate.kind in ("eq_literal", "flag"):
+        return predicate.value in qualifiers
+    return False
 
 
 def _held(ctx: ToolContext, findings: list[ShrunkWindow]) -> list[ShrunkWindow]:
@@ -764,19 +1012,22 @@ def _held(ctx: ToolContext, findings: list[ShrunkWindow]) -> list[ShrunkWindow]:
         f
         for f in findings
         if (contract.measure == "other" or f.measure in ("other", *contract.measures))
-        # A top-N LIMIT restricts after the window, so an eligibility
-        # filter before it is not held. That covers a measured-column
-        # predicate defining the named population ("all paid courses",
-        # ``price > 0``) as well as a different-column one; a display
-        # threshold on the measured column (``price > 100``) still is
-        # held, since that is the display restriction moved before the
-        # measure.
+        # A top-N LIMIT restricts after the window, so a filter before
+        # it that defines the population the question names ("all paid
+        # courses", ``price > 0``; "all active courses",
+        # ``status = 'active'``) is not held. Every narrowing filter
+        # must be established that way: dropping rows on any column
+        # changes the measure, so a filter on a column the aggregate
+        # does not read, a display threshold, or a predicate kind the
+        # qualifier does not define (``> 0`` under "all nonzero") is
+        # the display restriction moved before the measure, and held.
         and not (
             f.post_limit
             and contract.display_kind == "top_n"
-            and (
-                not f.narrows_measured
-                or (f.eligibility_only and _named_qualifier(contract.measure_phrase))
+            and f.predicates
+            and all(
+                _established(predicate, _qualifiers(contract.measure_phrase))
+                for predicate in f.predicates
             )
         )
     ]

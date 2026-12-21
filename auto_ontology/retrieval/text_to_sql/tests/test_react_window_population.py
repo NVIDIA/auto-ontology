@@ -1059,3 +1059,268 @@ def test_top_n_measured_filter_behind_renamed_cast_is_held(
         "across all courses.",
     )
     assert loop.submit(ctx, sql, "x")[1] is None
+
+
+# -- round 3: answer reachability, sensitivity, predicate kinds -------------
+
+
+def test_unused_cte_window_does_not_hold_correct_answer(ctx: ToolContext) -> None:
+    sql = """
+    WITH junk AS (
+        SELECT department, MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    ),
+    measured AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses
+    )
+    SELECT department, units, m FROM measured WHERE units > 5
+    """
+    assert _findings(sql) == []
+    _ctx_for(ctx, Q_ALL)
+    ctx.last_answer_attempt = True
+    _, submission = loop.submit(ctx, sql, "x")
+    assert submission is not None
+    assert submission.window_population_unresolved is False
+    # Read only by another unused CTE, and never projected: same.
+    chained = """
+    WITH junk AS (
+        SELECT department, MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    ),
+    also_junk AS (SELECT department, m FROM junk)
+    SELECT department, units FROM courses
+    """
+    assert _findings(chained) == []
+    unprojected = """
+    WITH measured AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    )
+    SELECT department, units FROM measured
+    """
+    assert _findings(unprojected) == []
+
+
+def test_used_cte_and_left_joined_window_still_narrow() -> None:
+    used = """
+    WITH measured AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    )
+    SELECT department, units, m FROM measured
+    """
+    assert len(_findings(used)) == 1
+    renamed = used.replace(
+        "SELECT department, units, m", "SELECT department, units, m AS best"
+    )
+    assert len(_findings(renamed)) == 1
+    left_joined = """
+    SELECT c.department, c.units, s.m
+    FROM courses c
+    LEFT JOIN (
+        SELECT department, MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    ) s ON s.department = c.department
+    """
+    assert len(_findings(left_joined)) == 1
+
+
+def test_top_n_filter_clause_and_count_star_are_held(ctx: ToolContext) -> None:
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "across all courses.",
+    )
+    filtered = """
+    SELECT department, units,
+           MIN(units) FILTER (WHERE units > 5)
+               OVER (PARTITION BY department) AS m
+    FROM courses ORDER BY units DESC LIMIT 3
+    """
+    assert loop.submit(ctx, filtered, "x")[1] is None
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department count across all courses.",
+    )
+    counted = """
+    SELECT department, units, COUNT(*) OVER (PARTITION BY department) AS n
+    FROM courses WHERE units > 5
+    ORDER BY units DESC LIMIT 3
+    """
+    assert loop.submit(ctx, counted, "x")[1] is None
+    assert (
+        loop.submit(ctx, counted.replace("units > 5", "units IS NOT NULL"), "x")[1]
+        is None
+    )
+
+
+def test_filter_null_guard_and_distinct_count_are_not_held() -> None:
+    assert (
+        _findings(
+            """
+        SELECT department, units,
+               MIN(units) FILTER (WHERE units IS NOT NULL)
+                   OVER (PARTITION BY department) AS m
+        FROM courses
+        """
+        )
+        == []
+    )
+    assert (
+        _findings(
+            """
+        SELECT department, units,
+               COUNT(DISTINCT units) OVER (PARTITION BY department) AS n
+        FROM courses WHERE units IS NOT NULL
+        """
+        )
+        == []
+    )
+
+
+def test_top_n_predicate_kind_must_match_named_qualifier(
+    ctx: ToolContext,
+) -> None:
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE {condition}
+    ORDER BY units DESC LIMIT 3
+    """
+    cases = [
+        ("all nonzero courses", "units > 0", False),
+        ("all nonzero courses", "units <> 0", True),
+        ("all positive courses", "units <> 0", False),
+        ("all positive courses", "0 < units", True),
+        ("all paid courses", "units <> 0", False),
+        ("all courses", "status = 'active'", False),
+        ("all active courses", "status = 'inactive'", False),
+        ("all active courses", "status = 'active'", True),
+        ("all active courses", "units IS NOT NULL AND status = 'active'", True),
+    ]
+    for population, condition, accepted in cases:
+        _ctx_for(
+            ctx,
+            "Show the top 3 courses by units with the department minimum "
+            f"across {population}.",
+        )
+        observation, submission = loop.submit(ctx, sql.format(condition=condition), "x")
+        assert (submission is not None) is accepted, (population, condition)
+        if not accepted:
+            assert "measures over the wider population" in observation
+
+
+def test_union_cte_and_scalar_projection_windows_still_narrow() -> None:
+    union_cte = """
+    WITH m AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+        UNION ALL
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    )
+    SELECT department, units, m FROM m
+    """
+    assert _findings(union_cte)
+    scalar = """
+    WITH r AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS dmin
+        FROM courses WHERE units > 5
+    )
+    SELECT c.department, c.units,
+           (SELECT r.dmin FROM r WHERE r.department = c.department
+            LIMIT 1) AS dmin
+    FROM courses c WHERE c.units > 5
+    """
+    assert _findings(scalar)
+
+
+def test_top_n_boolean_flag_and_second_broad_word(ctx: ToolContext) -> None:
+    for condition in ("is_active = TRUE", "TRUE = is_active", "is_active IS TRUE"):
+        conjunct = (
+            sqlglot.parse_one(f"SELECT * FROM courses WHERE {condition}")
+            .args["where"]
+            .this
+        )
+        assert window_population._predicate_kind(conjunct) == (
+            window_population.PopulationPredicate("flag", "active")
+        ), condition
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE units > 0
+    ORDER BY units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the minimum units for "
+        "every department across all paid courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_derived_union_alias_and_scalar_display_filter(ctx: ToolContext) -> None:
+    derived = """
+    SELECT t.department, t.units, t.m
+    FROM (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+        UNION ALL
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    ) t
+    """
+    assert _findings(derived)
+    null_guard = """
+    SELECT t.department, t.units,
+           MIN(t.units) OVER (PARTITION BY t.department) AS m
+    FROM (
+        SELECT department, units FROM courses WHERE units IS NOT NULL
+        UNION ALL
+        SELECT department, units FROM courses WHERE units IS NOT NULL
+    ) t
+    """
+    assert _findings(null_guard) == []
+    scalar = """
+    WITH r AS (
+        SELECT department, MIN(units) OVER (PARTITION BY department) AS dmin
+        FROM courses WHERE status = 'active'
+    )
+    SELECT c.department, c.units,
+           (SELECT r.dmin FROM r WHERE r.department = c.department
+            LIMIT 1) AS dmin
+    FROM courses c WHERE c.units > 5
+    """
+    _ctx_for(
+        ctx,
+        "Show only courses above 5 units with the department minimum "
+        "across all active courses.",
+    )
+    assert loop.submit(ctx, scalar, "x")[1] is not None
+
+
+def test_unaliased_window_column_list_and_self_join_reach() -> None:
+    column_list = """
+    WITH w(department, units, m) AS (
+        SELECT department, units, MIN(units) OVER (PARTITION BY department)
+        FROM courses WHERE units > 5
+    )
+    SELECT department, units, m FROM w
+    """
+    assert _findings(column_list)
+    self_join = """
+    WITH w AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    )
+    SELECT a.department, b.m FROM w a JOIN w b ON a.department = b.department
+    """
+    assert _findings(self_join)
