@@ -517,7 +517,9 @@ def test_fk_stages_wait_for_a_declared_target_that_rolled_back(
     } == expected_edges
 
 
-def test_table_keys_include_termed_tables_and_scope_to_one_database(world) -> None:
+def test_table_keys_include_termed_tables_and_scope_to_one_database(
+    world: World,
+) -> None:
     """Every table's key, compiled or not, and only from the database asked for."""
     _add(s.catalog_table, schema_id=world.schema, name="ledger", pk=["entry_id"])
     _link(
