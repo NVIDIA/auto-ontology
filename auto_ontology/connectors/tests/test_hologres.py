@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Hologres connector contract tests, independent of a live instance."""
+
+from unittest.mock import patch
+
+import psycopg
+import pytest
+
+from auto_ontology.connectors.hologres import HologresSession, _settings, _version
+
+URL = "hologres://user%24:p%40%23%2B+@example.org:80/db%20name"
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("Hologres 4.0", (4, 0)),
+        ("Hologres 4.1.7-beta", (4, 1)),
+        ("Hologres 10.12.1 (tag: compiler) compatible with PostgreSQL 11.3", (10, 12)),
+    ],
+)
+def test_version(value, expected):
+    assert _version(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value", ["Hologres 3.99.1", "PostgreSQL 11.3", "", "Hologres 4"]
+)
+def test_refuse_unverified_or_old_versions(value):
+    with pytest.raises(ValueError):
+        _version(value)
+
+
+def test_options():
+    settings = _settings(URL + "?sslmode=require")
+    assert settings["user"] == "user$"
+    assert settings["password"] == "p@#++"
+    assert settings["dbname"] == "db name"
+    assert settings["autocommit"] is True
+    assert settings["sslmode"] == "require"
+    with pytest.raises(ValueError):
+        _settings(URL + "?host=override")
+
+
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        (psycopg.OperationalError(URL), ConnectionError),
+        (psycopg.errors.UndefinedFunction(URL), ValueError),
+        (psycopg.errors.InsufficientPrivilege(URL), PermissionError),
+    ],
+)
+def test_failed_probe_closes_pool_and_hides_driver_details(error, expected):
+    with patch("auto_ontology.connectors.hologres.ConnectionPool") as pool:
+        pool.return_value.connection.side_effect = error
+        with pytest.raises(expected) as caught:
+            HologresSession(URL)
+        assert URL not in str(caught.value)
+        assert caught.value.__suppress_context__
+        pool.return_value.close.assert_called_once()
