@@ -6,6 +6,7 @@
 export enum ConnectionType {
 	DATABRICKS = 'databricks',
 	POSTGRESQL = 'postgresql',
+	HOLOGRES = 'hologres',
 	MYSQL = 'mysql',
 	ORACLE = 'oracle',
 	SNOWFLAKE = 'snowflake',
@@ -20,6 +21,7 @@ export enum ConnectionType {
 export const connectionDisplayName: Record<ConnectionType, string> = {
 	[ConnectionType.DATABRICKS]: 'Databricks',
 	[ConnectionType.POSTGRESQL]: 'PostgreSQL',
+	[ConnectionType.HOLOGRES]: 'Hologres',
 	[ConnectionType.MYSQL]: 'MySQL',
 	[ConnectionType.ORACLE]: 'Oracle',
 	[ConnectionType.SNOWFLAKE]: 'Snowflake',
@@ -63,6 +65,7 @@ export type ConnectionFieldKey =
 	| 'tenant_id'
 	| 'token_auth'
 	| 'include_query_history'
+	| 'include_foreign_tables'
 	| 'table_allow_regex'
 	| 'table_deny_regex';
 
@@ -140,6 +143,34 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			hint: 'Chat queries run with the signed-in user’s own Databricks privileges instead of the access token above. Requires a Databricks federation policy trusting your SSO issuer. Ingestion always uses the access token.',
 			optional: true,
 			boolean: true,
+		},
+	],
+	[ConnectionType.HOLOGRES]: [
+		{ key: 'host', label: 'Host', placeholder: 'Instance endpoint' },
+		{ key: 'port', label: 'Port', defaultValue: '80' },
+		{ key: 'user', label: 'User' },
+		{ key: 'password', label: 'Password', secret: true },
+		{ key: 'database', label: 'Database' },
+		{
+			key: 'schema',
+			label: 'Schema',
+			placeholder: 'Leave Empty to Choose from a List',
+			optional: true,
+		},
+		{
+			key: 'include_query_history',
+			label: 'Ingest Query History',
+			optional: true,
+			boolean: true,
+			defaultValue: 'true',
+			hint: 'Use frequent SELECT templates from the last 24 hours. Literal values and comments are removed.',
+		},
+		{
+			key: 'include_foreign_tables',
+			label: 'Include Foreign Tables',
+			optional: true,
+			boolean: true,
+			hint: 'Profiling and queries can read upstream data and incur charges. The account needs access to the external source.',
 		},
 	],
 	[ConnectionType.POSTGRESQL]: [

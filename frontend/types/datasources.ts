@@ -66,6 +66,7 @@ export type Database = {
 	owner_id?: string | null;
 	/** The connector kind, e.g. `snowflake`, when one was recorded. */
 	dialect?: string | null;
+	connector_type?: string | null;
 	/** ISO timestamp the database was added to the catalog. */
 	created?: string | null;
 	/** ISO timestamp of the last catalog pull. Null when never pulled. */

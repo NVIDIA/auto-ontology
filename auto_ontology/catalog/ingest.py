@@ -57,6 +57,16 @@ def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame
     if not schemas:
         return empty
 
+    engine_type = getattr(connector, "connector_type", None)
+    if isinstance(engine_type, str):
+        from auto_ontology.dal.schema import catalog_database
+        from auto_ontology.dal.session import store
+
+        store().query_write(
+            catalog_database.update()
+            .where(catalog_database.c.name == database_name)
+            .values(connector_type=engine_type, dialect=connector.dialect)
+        )
     _flag_incompatible_reviews(database_name)
     if database_name:
         _backfill_sql_reviews(database_name, flag_invalid=True, retry=deferred)

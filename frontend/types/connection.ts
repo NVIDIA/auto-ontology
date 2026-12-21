@@ -34,6 +34,19 @@ export type PostgresConnectionParams = {
 	database: string;
 };
 
+export type HologresConnectionParams = {
+	type: ConnectionType.HOLOGRES;
+	host: string;
+	port: string;
+	user: string;
+	password: string;
+	database: string;
+	schema?: string;
+	schemas?: string[];
+	include_query_history?: boolean;
+	include_foreign_tables?: boolean;
+};
+
 export type MySqlConnectionParams = {
 	type: ConnectionType.MYSQL;
 	host: string;
@@ -125,6 +138,7 @@ export type TableFilterParams = {
 export type ConnectionParams = (
 	| DatabricksConnectionParams
 	| PostgresConnectionParams
+	| HologresConnectionParams
 	| MySqlConnectionParams
 	| OracleConnectionParams
 	| SnowflakeConnectionParams

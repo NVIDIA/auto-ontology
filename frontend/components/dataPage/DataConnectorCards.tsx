@@ -17,7 +17,7 @@ import { ConnectionType } from '@/enums/connection';
 import { ConnectorView } from '@/enums/connectorList';
 import { catalogPathFromFocusId } from '@/lib/data/data-catalog-path';
 import { useCatalogView } from '@/lib/data/use-catalog-view';
-import { searchConnectors } from '@/lib/data/connector-list';
+import { connectorKey, connectorLabel, searchConnectors } from '@/lib/data/connector-list';
 import type { SortMenuOption } from '@/types/sortMenu';
 import { findOwner, ownerChoices } from '@/lib/owners';
 import { OwnersSelect } from '@/common/OwnersSelect';
@@ -50,7 +50,7 @@ export const connectorIcon = (database: Database): IconName =>
 
 /** The connector's type as text, for assistive technology. */
 const connectorTypeLabel = (database: Database): string =>
-	database.dialect === ConnectionType.SNOWFLAKE ? 'Snowflake' : 'Database';
+	connectorKey(database) ? connectorLabel(connectorKey(database)) : 'Database';
 
 const CONNECTOR_SORT_OPTIONS: SortMenuOption<'name' | 'created' | 'pulled'>[] = [
 	{ key: 'name', label: 'Name' },
@@ -76,6 +76,11 @@ const ConnectorCard = ({ database, owners, disabled = false }: ConnectorCardProp
 						className="h-6 w-6 shrink-0 text-heading"
 					/>
 					<span className="truncate text-sm text-heading">{database.name}</span>
+					{database.connector_type === ConnectionType.HOLOGRES && (
+						<span className="text-xs text-secondary">
+							{connectorTypeLabel(database)}
+						</span>
+					)}
 				</div>
 			</div>
 			<div className="flex flex-col px-5 pb-5">
@@ -110,6 +115,11 @@ const ConnectorEditCard = ({
 						className="h-6 w-6 shrink-0 text-heading"
 					/>
 					<span className="truncate text-sm text-heading">{database.name}</span>
+					{database.connector_type === ConnectionType.HOLOGRES && (
+						<span className="text-xs text-secondary">
+							{connectorTypeLabel(database)}
+						</span>
+					)}
 				</div>
 			</div>
 			<div className="flex flex-col px-5 pb-5">
@@ -148,7 +158,15 @@ const ConnectorList = ({ databases, owners, edit }: ConnectorListProps) => {
 			cell: (database) => (
 				<>
 					<Icon name={connectorIcon(database)} className="h-6 w-6" aria-hidden />
-					<span className="sr-only">{connectorTypeLabel(database)}</span>
+					<span
+						className={
+							database.connector_type === ConnectionType.HOLOGRES
+								? 'ml-1 text-xs'
+								: 'sr-only'
+						}
+					>
+						{connectorTypeLabel(database)}
+					</span>
 				</>
 			),
 		},

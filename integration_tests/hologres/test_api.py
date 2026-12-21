@@ -16,6 +16,8 @@ from auto_ontology.connectors.connection_string_factory import build_connection_
 from auto_ontology.connectors.registry import create_connector, schema_filter
 from auto_ontology.catalog.table_filter import from_connection
 from auto_ontology.dal import connections
+from auto_ontology.dal.datasources import fetch_databases
+from auto_ontology.server.models import DatabaseSummary
 from auto_ontology.dal.schema import catalog_database
 from auto_ontology.dal.session import get_engine
 from auto_ontology.server.connections import service
@@ -74,6 +76,12 @@ def test_connection_api(sandbox, catalog, monkeypatch):
             ]
             created = client.post("/connections", json={"connection": payload})
             assert created.status_code == 201
+            row = next(r for r in fetch_databases() if r["name"] == database)
+            summary = DatabaseSummary.model_validate(row)
+            assert (
+                summary.connector_type == "hologres" and summary.dialect == "postgres"
+            )
+            assert "password" not in summary.model_dump_json()
             assert "password" not in created.json()["data"]["connection"]
             assert list(get_schema_tables(database, sandbox.name).table_name) == [
                 "orders"

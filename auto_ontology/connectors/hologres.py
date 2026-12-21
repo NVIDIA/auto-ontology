@@ -211,6 +211,8 @@ _SCHEMA_SCOPE = """
 class HologresDatabase(HologresSession, SQLDatabase):
     """Batch catalog reads share one permission and namespace predicate."""
 
+    connector_type = "hologres"
+
     def __init__(
         self, connection_string: str, schemas: list[str] | None = None
     ) -> None:
