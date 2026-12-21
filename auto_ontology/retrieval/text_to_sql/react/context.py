@@ -21,6 +21,7 @@ from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.evidence import Citations, Reference
 
 if TYPE_CHECKING:
+    from auto_ontology.retrieval.text_to_sql.agents.sql_execution import QueryResponse
     from auto_ontology.retrieval.text_to_sql.react.loop import Submission
 
 
@@ -174,7 +175,9 @@ class ToolContext:
 
     ``requirements`` is what the question states, read once on the first SQL
     submission (``None`` until then); ``requirements_checked`` holds the queries
-    ``submit`` held back once for missing one of them.
+    ``submit`` held back once for missing one of them. ``precision_results``
+    holds the latest read for each query sent back over decimal places,
+    independently of whether its filters have had an empty-result check.
 
     ``shown`` and ``received`` are what the episode has been given to read, as
     evidence references. ``shown`` is everything a search printed, the turns
@@ -276,6 +279,9 @@ class ToolContext:
     last_run: SqlRun | None = None
     requirements: list[Any] | None = None
     requirements_checked: set[str] = field(default_factory=set)
+    precision_results: dict[str, tuple[SQLDatabase, QueryResponse]] = field(
+        default_factory=dict
+    )
     saw_empty_source_probe: bool = False
     snapshot_checked: set[str] = field(default_factory=set)
     value_anchors_shown: bool = False

@@ -36,6 +36,7 @@ from auto_ontology.retrieval.data_access.graph_schemas import get_schemas_by_ids
 from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     _deduplicate_result_columns,
     _sanitize_sql_for_dialect,
+    response_for_frame,
 )
 from auto_ontology.retrieval.text_to_sql.chat_sql import execute_chat_sql
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
@@ -537,6 +538,16 @@ def run_sql(ctx: ToolContext, sql: str) -> str:
     ):
         ctx.saw_empty_source_probe = True
     ctx.last_run = SqlRun(sql, connector, frame)
+    # Refresh only a successful re-read of a held query. Updating it here
+    # preserves read order even when the two SQL texts differ in whitespace.
+    if ctx.precision_results and check.statement is not None:
+        key = check.statement.sql()
+        held = ctx.precision_results.get(key)
+        if held is not None and held[0] is connector:
+            ctx.precision_results[key] = (
+                connector,
+                response_for_frame(sql, connector, frame),
+            )
     frame = _deduplicate_result_columns(frame)
     hint = fanout.run_sql_hint(
         join_fanouts(ctx, connector, check.statement),

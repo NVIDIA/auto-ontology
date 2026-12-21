@@ -251,17 +251,21 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             return _stated_numbers(_YEAR.sub(" ", _DATE.sub(" ", phrase))) <= {1}
         return number is not None and _says_number(phrase, number)
     if kind == "precision":
-        # An extracted quote like "two decimals" can omit "do not round".
-        # Abstain when the question also asks to keep an unrounded value.
-        if re.search(
-            r"\b(?:unrounded|without rounding|(?:not|never|don['’]t) round)\b",
-            _normalized(question),
+        # A short quote may omit "do not round". Check the surrounding
+        # instructions, excluding those about intermediate calculations.
+        clauses = re.split(r"[.!?;,]|\bbut\b", _normalized(question))
+        final = [c for c in clauses if not re.search(r"\bintermediate\b", c)]
+        if any(
+            re.search(
+                r"\b(?:unrounded|without rounding|(?:not|never|don['’]t) round)\b", c
+            )
+            for c in final
         ):
             return False
         places = _int(value)
         return places is not None and any(
-            _says_number(n, places)
-            for n in re.findall(r"\b(\w+) decimal(?:s| places?)?\b", phrase)
+            _says_number(match[1], places) and any(match[0] in c for c in final)
+            for match in re.finditer(r"\b(\w+) decimal(?:s| places?)?\b", phrase)
         )
     if kind == "scale":
         return value in _SCALES and value in phrase

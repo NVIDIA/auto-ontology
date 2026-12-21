@@ -211,11 +211,18 @@ def submit(
         and (refusal := precision.submit_refusal(ctx, check.statement))
     ):
         return refusal, None
-    # A matching run_sql may have read newer rows since the precision check.
-    # With no intervening read, retrying a held query still costs no extra run.
-    db_response = _last_run_response(ctx, sql, connector)
+    held = (
+        ctx.precision_results.get(check.statement.sql())
+        if ctx.precision_results and check.statement is not None
+        else None
+    )
+    db_response = (
+        held[1]
+        if held is not None and held[0] is connector
+        else held_back_result(ctx, connector, check.statement)
+    )
     if db_response is None:
-        db_response = held_back_result(ctx, connector, check.statement)
+        db_response = _last_run_response(ctx, sql, connector)
         if db_response is None:
             graded = ctx.submit_sql is not None
             if graded or not _can_run_queries(ctx):
@@ -256,7 +263,7 @@ def submit(
             ctx, check.statement, db_response.result, resubmit
         )
     ):
-        ctx.empty_result_checked[check.statement.sql()] = (connector, db_response)
+        ctx.precision_results[check.statement.sql()] = (connector, db_response)
         return rejection, None
     response = (response or "").strip()
     submission = Submission(sql, response, assumptions, db_response, snapshot)
@@ -512,6 +519,7 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.question = question
     ctx.requirements = None
     ctx.requirements_checked.clear()
+    ctx.precision_results.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
     ctx.snapshot_checked.clear()

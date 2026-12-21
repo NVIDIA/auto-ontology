@@ -438,6 +438,71 @@ def test_precision_retry_prefers_a_newer_run_on_the_same_database(
     assert connector.executed == [sql, sql]
 
 
+def test_a_newer_precision_hold_supersedes_an_earlier_run(
+    sales: ToolContext, extracted: list[list[Requirement]]
+) -> None:
+    sales.question = "Return total sales rounded to two decimals."
+    extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
+    sql = "SELECT SUM(amount) AS total FROM sales_orders"
+    connector = sales.connectors[0]
+    connector._conn.execute("UPDATE sales_orders SET amount = 2.5")
+    run_sql_module.run_sql(sales, sql)
+    connector._conn.execute("INSERT INTO sales_orders VALUES (0.125)")
+    _, submission = loop.submit(sales, sql.replace("FROM", "  FROM"))
+    assert submission is None
+    _, retry = loop.submit(sales, sql)
+    assert json.loads(retry.db_response.result[0]) == [{"total": 7.625}]
+    assert len(connector.executed) == 2
+
+
+def test_precision_hold_does_not_suppress_empty_result_diagnostic(
+    sales: ToolContext,
+    extracted: list[list[Requirement]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEXT_TO_SQL_REACT_EMPTY_RESULT_CHECK", "true")
+    sales.question = "Return sales rounded to two decimals."
+    sales.can_run_queries = lambda: True
+    extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
+    sql = "SELECT amount FROM sales_orders WHERE amount > 3"
+    observation, submission = loop.submit(sales, sql)
+    assert submission is None and "two decimals" in observation
+    sales.connectors[0]._conn.execute("DELETE FROM sales_orders")
+    run_sql_module.run_sql(sales, sql)
+    observation, submission = loop.submit(sales, sql)
+    assert submission is None and "0 rows" in observation
+    _, retry = loop.submit(sales, sql)
+    assert json.loads(retry.db_response.result[0]) == []
+    assert sales.connectors[0].executed == [sql, sql]
+
+
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        (
+            "Do not round intermediate values. Return total sales rounded to two decimals.",
+            True,
+        ),
+        (
+            "Return total sales rounded to two decimals, without rounding intermediate values.",
+            True,
+        ),
+        ("Round intermediate values to two decimals. Return the sales total.", False),
+        ("Do not round to two decimals. Return the sales total.", False),
+    ],
+)
+def test_ground_precision_in_the_final_answer(
+    sales: ToolContext,
+    extracted: list[list[Requirement]],
+    question: str,
+    expected: bool,
+) -> None:
+    sales.question = question
+    extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
+    _, submission = loop.submit(sales, "SELECT SUM(amount) FROM sales_orders")
+    assert (submission is None) is expected
+
+
 def test_explicit_precision_checks_the_returned_scalar_once(
     sales: ToolContext, extracted: list[list[Requirement]]
 ) -> None:
