@@ -55,6 +55,10 @@ from auto_ontology.ingestion_service.conversation_graph_scheduler import (  # no
     ConversationGraphScheduler,
 )
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler  # noqa: E402
+from auto_ontology.infra.gateway_auth import (  # noqa: E402
+    GatewayAuthMiddleware,
+    require_gateway_secret,
+)
 from auto_ontology.ingestion_service.router import router  # noqa: E402
 from auto_ontology.ingestion_service.semantic_scheduler import SemanticScheduler  # noqa: E402
 from auto_ontology.ingestion_service.slack_sync_scheduler import (  # noqa: E402
@@ -74,6 +78,7 @@ async def lifespan(app: FastAPI):
     # nobody is watching a request come back 500, so the failure surfaces as an
     # empty catalog hours later.
     require_current_schema()
+    require_gateway_secret()
 
     # uvicorn owns SIGINT/SIGTERM; each scheduler exposes a stop() that unwinds
     # its in-flight wait promptly on shutdown. Schedulers are stored on
@@ -130,6 +135,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Auto Ontology Ingestion Service", lifespan=lifespan)
+# Its endpoints start ingests, deletes and resets, so only the API server may
+# call them. The probes stay open.
+app.add_middleware(GatewayAuthMiddleware, exempt_paths=("/health", "/health/live"))
 app.include_router(router)
 
 

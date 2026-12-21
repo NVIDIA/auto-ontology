@@ -38,7 +38,6 @@ from auto_ontology.server.models import (
     DatabaseSummary,
     DeletedConversationUpload,
     GlobalSearchItem,
-    EntityCoverageResult,
     ExplorationEdge,
     ExplorationLinkPath,
     ExplorationRelatedNodes,
@@ -100,7 +99,6 @@ __all__ = [
     "DatabaseListResponse",
     "DeletedConversationUploadResponse",
     "DescriptionSuggestionResponse",
-    "EntityCoverageResponse",
     "EnvConnectionListResponse",
     "ExplorationEdgeListResponse",
     "ExplorationRelatedNodesResponse",
@@ -391,6 +389,3 @@ ConnectionResponse = DataResponse[PublicConnection]
 ConnectionListResponse = ListResponse[PublicConnection]
 EnvConnectionListResponse = ListResponse[str]
 SsoFederationResponse = DataResponse[SsoFederationState]
-
-# Metadata
-EntityCoverageResponse = DataResponse[EntityCoverageResult]
