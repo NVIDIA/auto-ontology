@@ -710,6 +710,38 @@ def test_retry_after_is_read_as_a_date_and_through_a_chained_cause() -> None:
     assert seconds is not None and 15 <= seconds <= 20
 
 
+def test_a_retry_after_date_without_a_zone_is_read_as_utc() -> None:
+    later = datetime.now(timezone.utc) + timedelta(seconds=20)
+    asctime = later.strftime("%a %b %d %H:%M:%S %Y")
+
+    seconds = llm_invoke._retry_after_seconds(
+        _HttpError("429", {"retry-after": asctime})
+    )
+
+    assert seconds is not None and 15 <= seconds <= 20
+
+
+def test_invoke_with_retry_keeps_its_max_wait_over_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replies = iter([_HttpError("429", {"retry-after": "30"}), "ok"])
+
+    class _Llm:
+        def invoke(self, _messages: object) -> str:
+            reply = next(replies)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+    waits: list[float] = []
+    monkeypatch.setattr(llm_invoke.time, "sleep", waits.append)
+    monkeypatch.setattr(llm_invoke, "_is_retryable", lambda _e: True)
+    monkeypatch.setattr(llm_invoke.random, "uniform", lambda _a, _b: 0.0)
+
+    assert llm_invoke.invoke_with_retry(_Llm(), [], max_wait=5.0) == "ok"
+    assert waits == [5.0]
+
+
 def test_retry_waits_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke.random, "uniform", lambda _a, _b: 0.0)
 

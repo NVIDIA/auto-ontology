@@ -213,6 +213,9 @@ def _retry_after_seconds(e: BaseException | None) -> float | None:
             except ValueError:
                 try:
                     when = email.utils.parsedate_to_datetime(value)
+                    # An asctime date carries no zone; HTTP dates are in UTC.
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
                     seconds = (when - datetime.now(timezone.utc)).total_seconds()
                 except (TypeError, ValueError):
                     seconds = None
@@ -655,7 +658,8 @@ def invoke_with_retry(
             wait = min(max_wait, base_wait * 2**attempt)
             retry_after = _retry_after_seconds(e)
             if retry_after is not None:
-                wait = max(wait, retry_after)
+                # Longer than the backoff when asked, but never past max_wait.
+                wait = min(max_wait, max(wait, retry_after))
             wait += random.uniform(0, 1)
             logger.warning(
                 "Retryable LLM error on attempt %d/%d — retrying in %.1fs: %s",
