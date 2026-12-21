@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 DEFAULT_POSTGRES_PORT = "5432"
 DEFAULT_MYSQL_PORT = "3306"
+DEFAULT_STARROCKS_PORT = "9030"
 DEFAULT_ORACLE_PORT = "1521"
 DEFAULT_HEAVYDB_PORT = "6274"
 DEFAULT_KYUUBI_PORT = "10000"
@@ -114,6 +115,34 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         database = _require(connection, "database")
         port = str(connection.get("port") or "").strip() or DEFAULT_MYSQL_PORT
         return f"mysql://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
+
+    if conn_type == "starrocks":
+        host = _require(connection, "host").rstrip("/")
+        user = _require(connection, "user")
+        password = _require(connection, "password")
+        database = _require(connection, "database")
+        raw_port = connection.get("port")
+        port = (
+            str("" if raw_port is None else raw_port).strip() or DEFAULT_STARROCKS_PORT
+        )
+        if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+            raise ValueError("StarRocks port must be an integer between 1 and 65535")
+        # The endpoint goes into the URL verbatim. Do not let it supply
+        # credentials or override the selected database with a path.
+        if not re.fullmatch(r"[A-Za-z0-9_.:\[\]-]+", host):
+            raise ValueError("StarRocks host must be a host name or IP address")
+        if any(c in host for c in ":[]"):
+            if host.startswith("[") and host.endswith("]"):
+                host = host[1:-1]
+            try:
+                host = f"[{ipaddress.IPv6Address(host)}]"
+            except ValueError:
+                raise ValueError(
+                    "StarRocks host must be a host name or IP address"
+                ) from None
+        return (
+            f"starrocks://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
+        )
 
     if conn_type == "oracle":
         host = _require(connection, "host").rstrip("/")
