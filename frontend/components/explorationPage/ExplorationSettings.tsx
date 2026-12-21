@@ -312,19 +312,25 @@ export const ExplorationSettings = ({
 						label={isDataLayer ? 'Databases' : 'Data'}
 					>
 						<MultiSelectFilter
-							canDeselectAll={false}
 							label={isDataLayer ? 'Databases' : 'Data'}
-							selected={selectedDatabaseId == null ? null : [selectedDatabaseId]}
+							selected={
+								selectedDatabaseId == null
+									? null
+									: selectedDatabaseId === NOTHING_SELECTED
+										? []
+										: [selectedDatabaseId]
+							}
 							onChange={(next) => {
 								// The graph shows one database at a time, so of several ticked
-								// the one just ticked wins; ticking every database is "All".
+								// the one just ticked wins; every one ticked is "All", none "nothing".
 								const held = next ?? [];
 								onSelectedDatabaseIdChange(
-									held.length === databases.length
+									next === null || held.length === databases.length
 										? null
-										: (held.find((id) => id !== selectedDatabaseId) ??
-												held[0] ??
-												null),
+										: held.length === 0
+											? NOTHING_SELECTED
+											: (held.find((id) => id !== selectedDatabaseId) ??
+												held[0]),
 								);
 							}}
 							options={databases.map((db) => ({ value: db.id, label: db.name }))}

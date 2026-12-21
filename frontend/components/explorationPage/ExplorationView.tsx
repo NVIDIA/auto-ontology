@@ -531,6 +531,13 @@ export const ExplorationView = () => {
 		const loadGraph = async () => {
 			setSemanticLoading(true);
 			setSemanticError(null);
+			if (selectedDatabaseId === NOTHING_SELECTED) {
+				// No database ticked: an empty graph, with nothing to ask the server for.
+				setSemanticGraph(buildSemanticGraph({ nodes: [], links: [] }));
+				loadedSemanticDatabaseIdRef.current = selectedDatabaseId;
+				setSemanticLoading(false);
+				return;
+			}
 			const response = await explorationApi.getSemanticExplorationGraph(
 				selectedDatabaseId ?? undefined,
 			);
@@ -570,6 +577,12 @@ export const ExplorationView = () => {
 		const loadGraph = async () => {
 			setDataLoading(true);
 			setDataError(null);
+			if (selectedDatabaseId === NOTHING_SELECTED) {
+				setDataGraph(buildDataGraph({ nodes: [], links: [] }));
+				loadedDatabaseIdRef.current = selectedDatabaseId;
+				setDataLoading(false);
+				return;
+			}
 			try {
 				const response = await explorationApi.getDataExplorationGraph(
 					selectedDatabaseId ?? undefined,
