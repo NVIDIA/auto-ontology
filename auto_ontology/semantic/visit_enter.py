@@ -93,8 +93,13 @@ KEY_DISTINCT_VALUES_LIMIT = 20
 # as unique. Below 1 so a stray duplicate or a dirty row does not hide a key;
 # under 20 values it still means every value distinct.
 _UNIQUE_RATIO = 0.95
-# String sample values longer than this are not persisted.
+# String sample values longer than this are persisted only when the column's
+# values repeat: in a mostly-distinct column a long value is prose (a comment,
+# a note), while in a repeating one it is a category or a name.
 _MAX_SAMPLE_VALUE_LEN = 30
+# String sample values longer than this are never persisted, so a blob never
+# reaches a prompt.
+_MAX_REPEATED_SAMPLE_VALUE_LEN = 200
 # Declared data-type substrings whose sample values are not persisted.
 _EXCLUDED_SAMPLE_TYPES = ("date", "time", "timestamp", "datetime", "uuid")
 # A text column with at most this many distinct values is treated as
@@ -487,19 +492,21 @@ def _sample_key(value: Any) -> str:
         return str(value)
 
 
-def _keep_persisted_sample(value: Any) -> bool:
+def _keep_persisted_sample(value: Any, *, repeats: bool = False) -> bool:
     """Whether a profiled value is short enough to persist as a sample.
 
     The length cap exists to keep prose and blobs out of prompts, so it only
     means anything for text: numbers and booleans are always worth persisting
     however many digits they have. Non-scalars are judged by their rendered
-    length, since that is what a reader ultimately sees.
+    length, since that is what a reader ultimately sees. *repeats* says the
+    column's sampled values repeat, so a long value is a category or a name
+    rather than prose, and gets the higher cap.
     """
     if isinstance(value, (bool, int, float)):
         return True
-    if isinstance(value, str):
-        return len(value) <= _MAX_SAMPLE_VALUE_LEN
-    return len(_sample_key(value)) <= _MAX_SAMPLE_VALUE_LEN
+    text = value if isinstance(value, str) else _sample_key(value)
+    limit = _MAX_REPEATED_SAMPLE_VALUE_LEN if repeats else _MAX_SAMPLE_VALUE_LEN
+    return len(text) <= limit
 
 
 def _distinct_values_if_low_cardinality(
@@ -1276,7 +1283,8 @@ def calculate_columns_profiling(
                 sample_values[col_name] = json_keys[:20]
             continue
 
-        filtered = [v for v in col_values if _keep_persisted_sample(v)]
+        repeats = distinct_ratio is not None and distinct_ratio < _UNIQUE_RATIO
+        filtered = [v for v in col_values if _keep_persisted_sample(v, repeats=repeats)]
         if _is_text_sample_type(declared_type):
             # Checked against the full up-to-1000-row sample, not just the
             # top-5/distinct values kept for display — a minority format can
