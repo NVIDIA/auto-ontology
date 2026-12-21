@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import csv
 import re
 import time
 import weakref
@@ -182,6 +183,13 @@ class HologresSession:
         self._finalizer()
 
 
+def _partition_names(value: str) -> list[str]:
+    value = value.strip()
+    if value.startswith("{") and value.endswith("}"):
+        value = value[1:-1]
+    return next(csv.reader([value], skipinitialspace=True, strict=True))
+
+
 _SCHEMA_SCOPE = """
     left(n.nspname, 3) <> 'pg_'
     AND n.nspname NOT IN ('information_schema', 'hologres', 'hologres_streaming_mv',
@@ -294,3 +302,42 @@ class HologresDatabase(HologresSession, SQLDatabase):
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         return pd.DataFrame(columns=["end_time", "query_text"])
+
+    def get_partition_columns(self) -> pd.DataFrame:
+        # int2vector subscripts in the Hologres catalog start at zero.
+        frame = self._relations("""
+            SELECT v.table_schema, v.table_name, v.relkind,
+                   a.attname AS physical, p.property_key, p.property_value
+            FROM visible v LEFT JOIN pg_catalog.pg_partitioned_table part ON part.partrelid=v.relid
+            LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=v.relid
+                AND a.attnum=part.partattrs[0] AND part.partstrat='l'
+            LEFT JOIN hologres.hg_table_properties p ON p.table_namespace=v.table_schema
+                AND p.table_name=v.table_name
+                AND p.property_key IN ('is_logical_partitioned_table','logical_partition_columns')
+            ORDER BY 1, 2
+        """)
+        rows = []
+        for key, group in frame.groupby(["table_schema", "table_name"], sort=False):
+            first = group.iloc[0]
+            props = dict(zip(group.property_key, group.property_value))
+            if (props.get("is_logical_partitioned_table") or "").lower() in {
+                "true",
+                "t",
+            }:
+                names = _partition_names(props.get("logical_partition_columns") or "")
+                if not names:
+                    raise ValueError(
+                        f"Missing Hologres logical partition columns for {key}"
+                    )
+            elif first.relkind == "p":
+                if not first.physical:
+                    raise ValueError(
+                        f"Missing Hologres physical partition column for {key}"
+                    )
+                names = [first.physical]
+            else:
+                names = []
+            rows.append((*key, names))
+        return pd.DataFrame(
+            rows, columns=["table_schema", "table_name", "partition_columns"]
+        )

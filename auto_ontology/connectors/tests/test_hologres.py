@@ -12,6 +12,7 @@ import pytest
 from auto_ontology.connectors.hologres import (
     HologresDatabase,
     HologresSession,
+    _partition_names,
     _select,
     _settings,
     _version,
@@ -124,3 +125,15 @@ def test_catalog_scope():
 def test_empty_scope_never_broadens_to_all_schemas(schemas):
     with pytest.raises(ValueError):
         HologresDatabase(URL, schemas=schemas)
+
+
+def test_partition_names_and_permission_failure():
+    assert _partition_names('{"region, code", "日期"}') == ["region, code", "日期"]
+    with patch.object(HologresSession, "__init__", return_value=None):
+        db = HologresDatabase(URL)
+        with patch.object(
+            db, "_query", side_effect=psycopg.errors.InsufficientPrivilege()
+        ) as query:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                db.get_partition_columns()
+            assert "hg_dump_script" not in query.call_args.args[0]

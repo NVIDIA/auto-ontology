@@ -7,6 +7,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import os
+import re
 
 import psycopg
 
@@ -117,3 +118,38 @@ def test_catalog(hg_url, sandbox, sandbox_factory, catalog):
                 "Orders",
                 "report",
             }
+
+
+def test_partitions_and_ddl(hg_url, sandbox):
+    physical = sandbox.create(
+        "TABLE",
+        "Physical Orders",
+        '(id int NOT NULL, "日期" text NOT NULL, PRIMARY KEY ("日期", id)) PARTITION BY LIST ("日期")',
+    )
+    sandbox.create("TABLE", "child", f"PARTITION OF {physical} FOR VALUES IN ('today')")
+    logical = sandbox.create(
+        "TABLE",
+        "logical_orders",
+        "(id int NOT NULL, ds text NOT NULL, PRIMARY KEY (id,ds)) LOGICAL PARTITION BY LIST (ds)",
+    )
+    sandbox.create("TABLE", "plain", "(id int)")
+    with create_connector(hg_url, schemas=[sandbox.name]) as db:
+        data = data_for_populate_tabular(db)
+        parts = data["partitions"].set_index("table_name").partition_columns.to_dict()
+        assert parts == {
+            "Physical Orders": ["日期"],
+            "logical_orders": ["ds"],
+            "plain": [],
+        }
+        for table, ref in [("Physical Orders", physical), ("logical_orders", logical)]:
+            ddl = sandbox.conn.execute("SELECT hg_dump_script(%s)", (ref,)).fetchone()[
+                0
+            ]
+            normalized = re.sub(r'[\s"]+', "", ddl.lower())
+            cols = data["columns"].query("table_name == @table").column_name.tolist()
+            pk = data["pks"].query("table_name == @table").column_name.tolist()
+            # Assert booleans separately to avoid printing scripts in test output.
+            has_columns = all(name in normalized for name in cols)
+            has_key = f"primarykey({','.join(pk)})" in normalized
+            has_partition = f"partitionbylist({parts[table][0]})" in normalized
+            assert has_columns and has_key and has_partition
