@@ -70,7 +70,7 @@ export const POST = withPermission({ chat: ['use'] })(async (req, { user }) => {
 		...buildGatewayHeaders(),
 	};
 
-	const subjectToken = await resolveSubjectToken(req.headers, user.id);
+	const subjectToken = await resolveSubjectToken(user.id);
 	if (subjectToken) upstreamHeaders.Authorization = `Bearer ${subjectToken}`;
 
 	let upstream: Response;
