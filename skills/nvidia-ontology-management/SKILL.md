@@ -6,7 +6,7 @@ description: >-
   or querying.
 license: Apache-2.0
 metadata:
-  version: "0.2.3"
+  version: "0.2.4"
   author: "NVIDIA <opensource@nvidia.com>"
   tags:
     - nvidia-ontology
