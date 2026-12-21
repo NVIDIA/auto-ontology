@@ -890,9 +890,7 @@ def test_column_descriptions_never_replace_a_certified_one(world: World) -> None
 # --------------------------------------------------------------------------
 
 
-def test_descriptions_are_replaced_only_while_unchanged_and_uncertified(
-    world: World,
-) -> None:
+def test_descriptions_are_replaced_only_while_unchanged(world: World) -> None:
     world.table("ledger")
     world.column("ledger", "kind", 1, description="Kind. Possible values: A, B.")
     world.column("ledger", "edited", 2, description="Edited since it was read")
@@ -913,16 +911,20 @@ def test_descriptions_are_replaced_only_while_unchanged_and_uncertified(
         },
     )
 
-    assert written == ["kind"]
+    assert sorted(written) == ["certified", "kind"]
     rows = store().query_read(
-        select(s.catalog_column.c.name, s.catalog_column.c.description).where(
-            s.catalog_column.c.table_id == world.tables["ledger"]
-        )
+        select(
+            s.catalog_column.c.name,
+            s.catalog_column.c.description,
+            s.catalog_column.c.description_certified,
+        ).where(s.catalog_column.c.table_id == world.tables["ledger"])
     )
-    assert {r["name"]: r["description"] for r in rows} == {
-        "kind": "Kind.",
-        "edited": "Edited since it was read",
-        "certified": "Certified. Possible values: X.",
+    assert {
+        r["name"]: (r["description"], r["description_certified"]) for r in rows
+    } == {
+        "kind": ("Kind.", False),
+        "edited": ("Edited since it was read", False),
+        "certified": ("Certified.", True),
     }
 
 

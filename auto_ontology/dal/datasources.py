@@ -642,8 +642,11 @@ def replace_column_descriptions(
 ) -> list[str]:
     """Replace columns' descriptions, each given as ``name: (current, new)``.
 
-    A column is written only while its description still reads *current* and
-    is not certified, so an edit saved in the meantime is never replaced.
+    A column is written only while its description still reads *current*, so
+    an edit saved in the meantime is never replaced. Certification is not a
+    reason to skip one, and is left as it is: a metadata batch certifies the
+    source's own documentation (``apply_metadata_batch(certify=True)``), which
+    is exactly the text these replacements shorten.
     Returns the names of the columns written.
     """
     names: list[str] = []
@@ -654,7 +657,6 @@ def replace_column_descriptions(
                 s.catalog_column.c.table_id == table_id,
                 s.catalog_column.c.name == name,
                 s.catalog_column.c.description == current,
-                s.catalog_column.c.description_certified.is_(False),
             )
             .values(description=new)
             .returning(s.catalog_column.c.name)
