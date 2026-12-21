@@ -211,9 +211,11 @@ def submit(
         and (refusal := precision.submit_refusal(ctx, check.statement))
     ):
         return refusal, None
-    db_response = held_back_result(ctx, connector, check.statement)
+    # A matching run_sql may have read newer rows since the precision check.
+    # With no intervening read, retrying a held query still costs no extra run.
+    db_response = _last_run_response(ctx, sql, connector)
     if db_response is None:
-        db_response = _last_run_response(ctx, sql, connector)
+        db_response = held_back_result(ctx, connector, check.statement)
         if db_response is None:
             graded = ctx.submit_sql is not None
             if graded or not _can_run_queries(ctx):

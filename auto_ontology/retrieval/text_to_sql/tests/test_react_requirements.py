@@ -410,6 +410,34 @@ def test_a_repeated_sum_is_not_the_requested_count(
         ]
 
 
+def test_precision_accepts_singular_decimal(
+    sales: ToolContext, extracted: list[list[Requirement]]
+) -> None:
+    sales.question = "Return total sales rounded to one decimal."
+    extracted[0] = [
+        Requirement(kind="precision", phrase="rounded to one decimal", value="1")
+    ]
+    observation, submission = loop.submit(sales, "SELECT SUM(amount) FROM sales_orders")
+    assert submission is None
+    assert "one decimal" in observation
+
+
+def test_precision_retry_prefers_a_newer_run_on_the_same_database(
+    sales: ToolContext, extracted: list[list[Requirement]]
+) -> None:
+    sales.question = "Return total sales rounded to two decimals."
+    extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
+    sql = "SELECT SUM(amount) AS total FROM sales_orders"
+    _, submission = loop.submit(sales, sql)
+    assert submission is None
+    connector = sales.connectors[0]
+    connector._conn.execute("UPDATE sales_orders SET amount = 2.5")
+    run_sql_module.run_sql(sales, sql)
+    _, retry = loop.submit(sales, sql)
+    assert json.loads(retry.db_response.result[0]) == [{"total": 7.5}]
+    assert connector.executed == [sql, sql]
+
+
 def test_explicit_precision_checks_the_returned_scalar_once(
     sales: ToolContext, extracted: list[list[Requirement]]
 ) -> None:
@@ -486,3 +514,27 @@ def test_precision_only_checks_an_unambiguous_scalar(
     sales.last_answer_attempt = mode == "last"
     output = "SUM(amount), COUNT(*)" if mode == "multiple" else "SUM(amount)"
     assert loop.submit(sales, f"SELECT {output} FROM sales_orders")[0] == "Accepted."
+
+
+def test_a_short_quote_cannot_drop_a_negation(
+    sales: ToolContext, extracted: list[list[Requirement]]
+) -> None:
+    sales.question = "Return total sales. Do not round to two decimals."
+    extracted[0] = [Requirement(kind="precision", phrase="two decimals", value="2")]
+    assert extract_requirements(_Model(), sales.question) == []
+
+
+@pytest.mark.parametrize("number", ["1e1000000", "6.7000", "0.000"])
+def test_precision_ignores_insignificant_zeroes(
+    sales: ToolContext, number: str
+) -> None:
+    sales.requirements = [
+        Requirement(kind="precision", phrase="two decimals", value="2")
+    ]
+    statement = sqlglot.parse_one("SELECT SUM(amount) FROM sales_orders")
+    assert (
+        requirements.precision_rejection(
+            sales, statement, ['[{"total":' + number + "}]"], "resubmit"
+        )
+        is None
+    )

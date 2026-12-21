@@ -251,15 +251,17 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             return _stated_numbers(_YEAR.sub(" ", _DATE.sub(" ", phrase))) <= {1}
         return number is not None and _says_number(phrase, number)
     if kind == "precision":
-        # A number elsewhere (e.g. "the last two months") is not a scale.
+        # An extracted quote like "two decimals" can omit "do not round".
+        # Abstain when the question also asks to keep an unrounded value.
         if re.search(
-            r"\b(?:unrounded|without rounding|(?:not|never|don't) round)\b", phrase
+            r"\b(?:unrounded|without rounding|(?:not|never|don['’]t) round)\b",
+            _normalized(question),
         ):
             return False
         places = _int(value)
         return places is not None and any(
             _says_number(n, places)
-            for n in re.findall(r"\b(\w+) decimal(?:s| places?)\b", phrase)
+            for n in re.findall(r"\b(\w+) decimal(?:s| places?)?\b", phrase)
         )
     if kind == "scale":
         return value in _SCALES and value in phrase
@@ -457,10 +459,13 @@ def precision_rejection(
     if not isinstance(row, dict) or len(row) != 1:
         return None
     value = next(iter(row.values()))
-    if (
-        not isinstance(value, Decimal)
-        or value.normalize().as_tuple().exponent >= -places
-    ):
+    if not isinstance(value, Decimal) or not value.is_finite():
+        return None
+    # Inspect the coefficient directly. Decimal.normalize() can round under
+    # the active context or overflow for an otherwise valid JSON exponent.
+    _, digits, exponent = value.as_tuple()
+    excess = -int(exponent) - places
+    if excess <= 0 or not any(digits[-excess:]):
         return None
     query = statement.sql()
     if query in ctx.requirements_checked:
