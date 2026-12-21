@@ -806,8 +806,9 @@ class ODBCDatabase(SQLDatabase):
         # (shown schema, table), exactly as listed, of tables with a NULL
         # TABLE_SCHEM: their shown schema is the catalog's name, not a schema.
         self._standin_tables: set[tuple[str, str]] = set()
-        # (when listed, rows) from the last SQLTables call; see _tables_listing.
-        self._tables_cache: tuple[float, list[Any]] | None = None
+        # scoped -> (when listed, rows) of the last SQLTables call for that
+        # scope (the allowlisted schemas, or everything); see _tables_listing.
+        self._tables_cache: dict[bool, tuple[float, list[Any]]] = {}
         self._schema_filter = (
             {name.strip().casefold() for name in schemas if name.strip()} or None
             if schemas
@@ -1321,7 +1322,9 @@ class ODBCDatabase(SQLDatabase):
             finally:
                 cursor.close()
 
-    def _tables_listing(self, *, refresh: bool = False) -> list[Any]:
+    def _tables_listing(
+        self, *, refresh: bool = False, scoped: bool = True
+    ) -> list[Any]:
         """The covered catalog's ``SQLTables`` rows, reused within one pass.
 
         Ingestion reads tables, columns, views and keys in turn, and each needs
@@ -1329,9 +1332,13 @@ class ODBCDatabase(SQLDatabase):
         (what :meth:`get_tables` and :meth:`get_schemas` ask for) starts a new
         pass; a listing older than ``_TABLES_LISTING_TTL_S`` is read again
         anyway, so a long-lived connection never answers from an old one.
+
+        ``scoped`` lists only the allowlisted schemas when there is an
+        allowlist (see :meth:`_allowlisted_schema_names`); the schema picker
+        asks for everything with ``scoped=False``. Each scope is cached apart.
         """
         with self._lock:
-            cached = self._tables_cache
+            cached = self._tables_cache.get(scoped)
             now = time.monotonic()
             if (
                 not refresh
@@ -1339,11 +1346,41 @@ class ODBCDatabase(SQLDatabase):
                 and now - cached[0] < _TABLES_LISTING_TTL_S
             ):
                 return cached[1]
-            rows = self._list_tables()
-            self._tables_cache = (now, rows)
+            names = self._allowlisted_schema_names() if scoped else None
+            if names is None:
+                rows = self._list_tables()
+            else:
+                rows = [row for name in names for row in self._list_tables(name)]
+            self._tables_cache[scoped] = (now, rows)
             return rows
 
-    def _list_tables(self) -> list[Any]:
+    def _allowlisted_schema_names(self) -> list[str] | None:
+        """The schemas to list, as the driver spells them, or None for all.
+
+        With a schema allowlist, tables and columns are listed one allowlisted
+        schema at a time rather than for the whole catalog and filtered
+        afterwards. On an engine with a large dictionary the difference is
+        large: through OpenLink UDA, Oracle's ``SQLTables`` for one schema
+        took 0.2 s and for every schema did not finish in minutes.
+
+        The allowlist is matched ignoring case, so the driver's own spelling is
+        read from ``SQLTables(catalog="", schema="%", table="")``
+        (``SQL_ALL_SCHEMAS``). None, meaning list everything and filter
+        afterwards as before, when there is no allowlist, when the engine has
+        no schemas (the shown name is then the catalog's) or when the driver
+        lists no schemas that way.
+        """
+        if not self._schema_filter or not self._has_schemas:
+            return None
+        rows = self._catalog_rows(
+            "tables", probe=True, catalog="", schema="%", table=""
+        )
+        listed = {str(_text(row[1])) for row in rows if len(row) > 1 and _text(row[1])}
+        if not listed:
+            return None
+        return sorted(name for name in listed if name.casefold() in self._schema_filter)
+
+    def _list_tables(self, schema: str | None = None) -> list[Any]:
         """``SQLTables`` for the covered catalog, whose name is a pattern there.
 
         In ODBC 3 ``SQLTables``' catalog argument is a search pattern, so the
@@ -1352,6 +1389,8 @@ class ODBCDatabase(SQLDatabase):
         a name the escape changed is tried again as given when that finds no
         rows: ``_in_scope`` drops any other catalog's rows it may then match.
         """
+        if schema is not None:
+            return self._list_tables_in(schema)
         if not self._catalog:
             return self._catalog_rows("tables")
         escaped = self._pattern(self._catalog)
@@ -1366,6 +1405,23 @@ class ODBCDatabase(SQLDatabase):
             )
             rows = self._catalog_rows("tables", catalog=self._catalog)
         return rows
+
+    def _list_tables_in(self, schema: str) -> list[Any]:
+        """``SQLTables`` for one schema of the covered catalog.
+
+        Both are pattern arguments, so both are escaped; a driver that takes
+        them literally is asked again with the names as given, as for the
+        catalog alone (:meth:`_list_tables`).
+        """
+        catalog = {"catalog": self._pattern(self._catalog)} if self._catalog else {}
+        escaped = self._pattern(schema)
+        rows = self._catalog_rows("tables", schema=escaped, **catalog)
+        literal = {"catalog": self._catalog} if self._catalog else {}
+        if (catalog != literal or escaped != schema) and not any(
+            self._in_scope(r[0]) and _text(r[1]) == schema for r in rows
+        ):
+            rows = self._catalog_rows("tables", schema=schema, **literal)
+        return [r for r in rows if _text(r[1]) == schema]
 
     def _table_rows(
         self, *, allowlisted: bool = True, refresh: bool = False
@@ -1388,7 +1444,7 @@ class ODBCDatabase(SQLDatabase):
         # would otherwise share one identity.
         shown_real: set[tuple[str, str]] = set()
         shown_standin: set[tuple[str, str]] = set()
-        for row in self._tables_listing(refresh=refresh):
+        for row in self._tables_listing(refresh=refresh, scoped=allowlisted):
             catalog, schema, name, raw_type = row[0], row[1], row[2], row[3]
             if not self._in_scope(catalog):
                 continue
@@ -1477,7 +1533,7 @@ class ODBCDatabase(SQLDatabase):
         # has nowhere to attach, so only ingested tables' columns are kept.
         ingested = {(schema, name) for schema, name, _, _ in self._table_rows()}
         out = []
-        for row in self._catalog_rows("columns", **self._catalog_args()):
+        for row in self._column_rows():
             # 0 cat, 1 schem, 2 table, 3 column, 5 type_name, 10 nullable, 16 ordinal
             if not self._in_scope(row[0]):
                 continue
@@ -1504,6 +1560,29 @@ class ODBCDatabase(SQLDatabase):
         return frame.sort_values(
             ["table_schema", "table_name", "ordinal_position"], kind="stable"
         ).reset_index(drop=True)
+
+    def _column_rows(self) -> list[Any]:
+        """``SQLColumns`` rows: per allowlisted schema when there is an allowlist.
+
+        As for tables (:meth:`_allowlisted_schema_names`). The schema argument
+        is a pattern and is escaped, with the literal name tried again when the
+        escaped one finds nothing.
+        """
+        names = self._allowlisted_schema_names()
+        if names is None:
+            return self._catalog_rows("columns", **self._catalog_args())
+        rows: list[Any] = []
+        for name in names:
+            escaped = self._pattern(name)
+            found = self._catalog_rows(
+                "columns", schema=escaped, **self._catalog_args()
+            )
+            if escaped != name and not any(_text(r[1]) == name for r in found):
+                found = self._catalog_rows(
+                    "columns", schema=name, **self._catalog_args()
+                )
+            rows.extend(r for r in found if _text(r[1]) == name)
+        return rows
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """ODBC has no query-history call; always empty."""

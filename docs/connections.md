@@ -382,6 +382,9 @@ qualifiers, need one connection per catalog. Schema names repeat across catalogs
 (on the Virtuoso instance tested, `DBA` appears in most of 38 catalogs), so the catalog is what tells
 them apart. The schema picker lists the covered catalog's schemas, and the
 `schemas` allowlist is case-insensitive. `INFORMATION_SCHEMA` is never ingested.
+With an allowlist, tables and columns are read one allowlisted schema at a time
+rather than for the whole catalog, which matters on engines with a large data
+dictionary: through OpenLink UDA, Oracle answered for one schema in under a second.
 
 **The connector leaves driver-manager settings to the driver manager.** It passes
 pyodbc no encodings, DSN overrides or wide-character options, so a DSN,
@@ -427,6 +430,7 @@ once per driver manager against any reachable DBMS:
 ```sh
 export AUTO_ONTOLOGY_ODBC_TEST_URL='odbc://user:password@/?dsn=MyDSN'
 export AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL='<a statement that runs for several seconds>'  # optional: timeout test
+export AUTO_ONTOLOGY_ODBC_TEST_SCHEMAS=HR  # optional: schema allowlist; use it on Oracle
 # Only if the URL adds attributes to the DSN (e.g. &WideAsUTF16=Yes): allow them
 export ODBC_DSN_ATTRIBUTES=WideAsUTF16
 
@@ -440,29 +444,40 @@ PYTHONPATH=/path/to/iodbc-pyodbc ODBC_APP_UNICODE_TYPE=utf16 \
 
 They cover the catalog calls, that every column belongs to an ingested table, that
 keys reference ingested tables, non-ASCII text, that the connection stays usable after
-repeated failed statements, decimal values and the statement timeout. Without the
+repeated failed statements, decimal values and the statement timeout. The statements
+adapt to the engine: Oracle and Informix get the `FROM` clause a one-row query needs
+there, and the cast a bound string needs to be selected back; the decimal tests are
+skipped on SQLite, which has no exact decimal type. Without the
 URL the whole module is skipped as one test, and CI does not install the extra.
 
 #### Caveats
 
-- **What was tested.** All on macOS (arm64) with pyodbc 5.5.0:
-  - **[OpenLink Virtuoso 8.3](https://virtuoso.openlinksw.com/)**, through its own
-    ODBC driver, with unixODBC 2.3.14 and iODBC 3.52.16: the full live test suite. On both driver managers the same
-    checks gave identical results across 38 catalogs: tables, columns, primary and
-    foreign keys, view text, schemas, queries, decimals, timeouts.
-  - **SQLite**, through the OpenLink SQLite driver: connection, catalog and
-    qualified-name checks.
-  - **[Informix 11](https://www.openlinksw.com/drivers/informix/odbc/),
-    [Oracle 18](https://www.openlinksw.com/drivers/oracle/odbc/),
-    [SQL Server 2017](https://www.openlinksw.com/drivers/sql-server/odbc/),
-    [PostgreSQL 12](https://www.openlinksw.com/drivers/postgresql/odbc/) and
-    [MySQL 8.0](https://www.openlinksw.com/drivers/mysql/odbc/)**,
-    through OpenLink UDA Multi-Tier on iODBC: connection, catalog and
-    qualified-name checks. SQL Server, PostgreSQL and MySQL were also exercised for
-    dialect choice, statement timeouts and view text.
+- **What was tested.** All on macOS (arm64) with pyodbc 5.5.0. The full live test
+  suite (`test_odbc_live.py`) passed against:
+  - **[OpenLink Virtuoso 8.3](https://virtuoso.openlinksw.com/)**, through its own ODBC driver, on both
+    unixODBC 2.3.14 and iODBC 3.52.16. On both driver managers the same checks also
+    gave identical results across 38 catalogs: tables, columns, primary and foreign
+    keys, view text, schemas, queries, decimals, timeouts.
+  - **[Informix 11](https://www.openlinksw.com/drivers/informix/odbc/)**, **[Oracle 18](https://www.openlinksw.com/drivers/oracle/odbc/)**
+    (with a schema allowlist) and **[SQL Server 2017](https://www.openlinksw.com/drivers/sql-server/odbc/)**,
+    through OpenLink UDA Multi-Tier on iODBC.
+  - **SQLite**, through the OpenLink SQLite driver on iODBC, with the decimal tests
+    skipped: SQLite has no exact decimal type.
 
-  The full live suite has only been run against Virtuoso. Other drivers, including
-  each engine's own vendor driver, are untested.
+  **[PostgreSQL 12](https://www.openlinksw.com/drivers/postgresql/odbc/)** and **[MySQL 8.0](https://www.openlinksw.com/drivers/mysql/odbc/)**,
+  through OpenLink UDA Multi-Tier on iODBC, had connection, catalog and
+  qualified-name checks, and were exercised for dialect choice, statement timeouts and
+  view text, but have not had the full live suite: at the last attempt neither test
+  DSN could connect (a broker that did not answer, and a DSN the driver refused), for
+  reasons outside the connector. Other drivers, including each engine's own vendor
+  driver, are untested.
+- **Bound strings need OpenLink's Unicode Generic driver.** Through UDA, the
+  non-Unicode Generic driver (`oplodbc.so`) returned only the first character of
+  every bound string parameter (`'Plain ASCII'` came back as `'P'`); the Unicode one
+  (`oplodbcu.so`) returned them intact. Point the DSN at the Unicode driver.
+- **The Oracle schema picker times out through UDA.** Listing every table in the
+  database, which the picker needs, ended in `RPC: Timed out` (`08S01`) after several
+  minutes, while one schema's tables took 0.2 s. Set the schema allowlist instead.
 - **Not run through the ingestion pipeline.** Verification was at the connector
   level. The full ingest (catalog extraction into Postgres plus embeddings) was not
   run with this connector.

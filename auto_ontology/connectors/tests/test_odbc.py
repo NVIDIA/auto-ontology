@@ -2214,3 +2214,92 @@ def test_a_view_text_query_timeout_leaves_views_without_text(
     views = db.get_views()
     assert list(views.table_name) == ["OrderView"]
     assert views.view_definition.isna().all()
+
+
+# ----------------------------------------------------------------------
+# With a schema allowlist, tables and columns are listed per schema
+# ----------------------------------------------------------------------
+
+
+def _is_all_schemas(kwargs: dict[str, Any]) -> bool:
+    """SQL_ALL_SCHEMAS or SQL_ALL_CATALOGS: a listing of names, not of tables."""
+    return kwargs.get("table") == "" and (
+        (kwargs.get("catalog") == "" and kwargs.get("schema") == "%")
+        or (kwargs.get("catalog") == "%" and kwargs.get("schema") == "")
+    )
+
+
+def test_an_allowlist_lists_tables_and_columns_one_schema_at_a_time(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL, schemas=["SALES"])  # the driver spells it "sales"
+    assert set(db.get_tables()["table_schema"]) == {"sales"}
+    db.get_columns()
+    scoped = [
+        (name, kwargs)
+        for name, kwargs in fake.conn.catalog_calls
+        if name in ("tables", "columns") and not _is_all_schemas(kwargs)
+    ]
+    assert scoped
+    # Every table and column listing named the schema, in the driver's spelling.
+    assert {kwargs.get("schema") for _, kwargs in scoped} == {"sales"}
+    assert {name for name, _ in scoped} == {"tables", "columns"}
+
+
+def test_the_schema_picker_still_lists_every_schema(fake: SimpleNamespace) -> None:
+    _populate(fake.conn)
+    db = ODBCDatabase(URL, schemas=["sales"])
+    db.get_tables()  # caches the scoped listing first
+    assert db.get_schemas() == ["demo", "sales"]
+
+
+def test_without_a_schema_list_from_the_driver_everything_is_listed_and_filtered(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    _populate(fake.conn)
+    original = FakeCursor._catalog
+
+    def no_schema_list(self: FakeCursor, name: str, **kwargs: Any) -> FakeCursor:
+        if name == "tables" and _is_all_schemas(kwargs):
+            self._rows = []
+            return self
+        return original(self, name, **kwargs)
+
+    monkeypatch.setattr(FakeCursor, "_catalog", no_schema_list)
+    db = ODBCDatabase(URL, schemas=["sales"])
+    assert set(db.get_tables()["table_schema"]) == {"sales"}
+    listings = [
+        kwargs
+        for name, kwargs in fake.conn.catalog_calls
+        if name == "tables" and not _is_all_schemas(kwargs)
+    ]
+    assert listings and all("schema" not in kwargs for kwargs in listings)
+
+
+def test_an_allowlisted_schema_name_is_escaped_as_a_pattern(
+    fake: SimpleNamespace,
+) -> None:
+    _populate(fake.conn)
+    fake.conn.info[14] = "\\"  # SQL_SEARCH_PATTERN_ESCAPE
+    fake.conn.catalog["tables"].append(("Demo", "my_app", "Things", "TABLE", None))
+    db = ODBCDatabase(URL, schemas=["my_app"])
+    assert db.get_tables()["table_name"].tolist() == ["Things"]
+    schemas = {
+        kwargs.get("schema")
+        for name, kwargs in fake.conn.catalog_calls
+        if name == "tables" and not _is_all_schemas(kwargs)
+    }
+    assert schemas == {"my\\_app"}
+
+
+def test_an_allowlist_on_an_engine_without_schemas_lists_everything(
+    schemaless: SimpleNamespace,
+) -> None:
+    db = ODBCDatabase("odbc://u@/?dsn=MySQL", schemas=["shop"])
+    assert set(db.get_tables()["table_schema"]) == {"shop"}
+    assert not any(
+        "schema" in kwargs
+        for name, kwargs in schemaless.conn.catalog_calls
+        if name in ("tables", "columns") and not _is_all_schemas(kwargs)
+    )
