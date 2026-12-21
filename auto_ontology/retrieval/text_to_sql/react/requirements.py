@@ -270,9 +270,18 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             ]
             if not targets:
                 continue
+            # "Do not return the unrounded value" prohibits unrounded
+            # output. Remove just that phrase, leaving other instructions
+            # (including an actual "do not round") in force.
+            directive = re.sub(
+                r"\b(?:not|never|don['’]t) (?:(?:return|show|report|give|display) )?"
+                r"(?:(?:the|an|any) )?unrounded\b",
+                "",
+                instruction,
+            )
             if re.search(
                 r"\b(?:unrounded|without rounding|(?:not|never|don['’]t) round)\b",
-                instruction,
+                directive,
             ):
                 return False
             final.extend(targets)
