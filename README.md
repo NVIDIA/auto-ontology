@@ -45,110 +45,6 @@ An ontology matters most when:
 For a single well-modeled source and a fixed set of questions, direct SQL may be
 enough.
 
-## Quickstart
-
-This runs Auto Ontology with Docker Compose against Wide World Importers,
-Microsoft's sample sales database. You need Docker with Compose v2,
-[uv](https://docs.astral.sh/uv/), and an NVIDIA API key (`nvapi-...`) from
-[build.nvidia.com](https://build.nvidia.com).
-
-1. Clone the repository and create `.env`:
-
-   ```bash
-   git clone https://github.com/NVIDIA/auto-ontology.git && cd auto-ontology
-   cp .env.example .env
-   ```
-
-   Then set these values in `.env`:
-
-   ```dotenv
-   DEFAULT_MODELS_API_KEY=nvapi-...
-   AUTH_SECRET=<a long random string, e.g. from openssl rand -base64 32>
-   APP_URL=http://localhost:3000
-   POSTGRES_PASSWORD=<a new password>
-   CONNECTION_STRINGS=postgresql://postgres:<the same password>@postgres:5432/wideworldimporters
-   AUTO_ONTOLOGY_ADMIN_PASSWORD=<a new password>
-   PGADMIN_PASSWORD=<a new password>
-   ```
-
-   Compose publishes every service on the host: the web app (3000), backend
-   (3001), ingestion service (3002), pgAdmin (5050), and Postgres. Run it on a
-   trusted machine, and replace each default password before you start it.
-   `.env.example` also sets an API key per model role: replace each
-   `nvapi-your-api-key-here` with your key, or delete those lines so they fall
-   back to `DEFAULT_MODELS_API_KEY`.
-
-2. Start Postgres and load the sample database. The seed script lives in
-   auto-ontology-eval; pass it the Postgres password you set:
-
-   ```bash
-   docker compose up -d --wait postgres
-   git clone https://github.com/NVIDIA/auto-ontology-eval.git ../auto-ontology-eval
-   (cd ../auto-ontology-eval && uv sync && cp .env.example .env && \
-     POSTGRES_PASSWORD='<the same password>' \
-     uv run python scripts/seed/seed_wwi.py --database-name wideworldimporters --drop)
-   ```
-
-3. Build and start the rest of the stack:
-
-   ```bash
-   docker compose up -d --build
-   ```
-
-4. Open <http://localhost:3000> and sign in with `AUTO_ONTOLOGY_ADMIN_EMAIL` and
-   `AUTO_ONTOLOGY_ADMIN_PASSWORD` from `.env`. Go to **Settings → Semantic
-   Compilation** and turn it on. Ingestion runs at startup; compilation starts
-   immediately and reports **Semantic compilation is ready** when it finishes.
-
-5. Ask a question in **Chat**:
-
-   > What was revenue for the USB food flash drive - sushi roll in Pennsylvania
-   > in June 2015?
-
-   The agent resolves *revenue*, *product*, and *state* to terms in the
-   ontology, follows their relationships to the joins it needs, and runs the
-   query. The answer comes back with its SQL and the steps that produced it,
-   so you can check the result against the source:
-
-   ```text
-   Answer:  Revenue for USB food flash drive - sushi roll in Pennsylvania in
-            June 2015 was $588.80, from 3 invoice lines.
-
-   SQL:     SELECT SUM(il.extendedprice) AS revenue, COUNT(*) AS invoice_lines
-            FROM sales.invoicelines il
-            JOIN sales.invoices i             ON il.invoiceid = i.invoiceid
-            JOIN warehouse.stockitems si      ON il.stockitemid = si.stockitemid
-            JOIN sales.customers c            ON i.customerid = c.customerid
-            JOIN application.cities ct        ON c.deliverycityid = ct.cityid
-            JOIN application.stateprovinces sp ON ct.stateprovinceid = sp.stateprovinceid
-            WHERE si.stockitemname = 'USB food flash drive - sushi roll'
-              AND sp.stateprovincename = 'Pennsylvania'
-              AND i.invoicedate >= '2015-06-01' AND i.invoicedate < '2015-07-01'
-
-   Steps:   Resolved terms: Invoice Line (revenue), Stock Item, State Province, Invoice
-            Joined: invoice line -> invoice -> customer -> city -> state province
-            Validated the filter values against the data, then executed
-   ```
-
-6. Ask something the data can't answer. Wide World Importers has no
-   advertising data, so a question about ad spend has nothing to resolve
-   against. An agent connected through [MCP](#mcp-server) looks up the
-   question's terms first and asks you to clarify:
-
-   ```text
-   You:    What was return on ad spend for the sushi roll flash drive in June 2015?
-   Agent:  search_terms "ad spend" -> no term covers it
-   Agent:  I can find revenue for that product, but this data has no
-           advertising spend, so I can't compute return on ad spend. Do you
-           want June 2015 revenue instead, or is ad spend tracked in another
-           source I should connect?
-   ```
-
-If the UI loads without its left navigation after a restart, the browser is
-holding a stale session cookie. Clear site data for `localhost:3000` and sign in
-again. For other setup failures, see the
-[setup skill's troubleshooting guide](./skills/nvidia-ontology-setup/references/troubleshooting.md).
-
 ## How it works
 
 Auto Ontology works in two stages: it generates an ontology that people
@@ -478,6 +374,110 @@ agent sends it the rows of the tables its search turned up, up to
 `KUMO_MAX_TABLES` (20 by default). A prediction that exceeds its table,
 memory, or time budget is refused rather than truncated. Review what that
 sends, and complete your organization's data review, before you enable it.
+
+## Quickstart
+
+This runs Auto Ontology with Docker Compose against Wide World Importers,
+Microsoft's sample sales database. You need Docker with Compose v2,
+[uv](https://docs.astral.sh/uv/), and an NVIDIA API key (`nvapi-...`) from
+[build.nvidia.com](https://build.nvidia.com).
+
+1. Clone the repository and create `.env`:
+
+   ```bash
+   git clone https://github.com/NVIDIA/auto-ontology.git && cd auto-ontology
+   cp .env.example .env
+   ```
+
+   Then set these values in `.env`:
+
+   ```dotenv
+   DEFAULT_MODELS_API_KEY=nvapi-...
+   AUTH_SECRET=<a long random string, e.g. from openssl rand -base64 32>
+   APP_URL=http://localhost:3000
+   POSTGRES_PASSWORD=<a new password>
+   CONNECTION_STRINGS=postgresql://postgres:<the same password>@postgres:5432/wideworldimporters
+   AUTO_ONTOLOGY_ADMIN_PASSWORD=<a new password>
+   PGADMIN_PASSWORD=<a new password>
+   ```
+
+   Compose publishes every service on the host: the web app (3000), backend
+   (3001), ingestion service (3002), pgAdmin (5050), and Postgres. Run it on a
+   trusted machine, and replace each default password before you start it.
+   `.env.example` also sets an API key per model role: replace each
+   `nvapi-your-api-key-here` with your key, or delete those lines so they fall
+   back to `DEFAULT_MODELS_API_KEY`.
+
+2. Start Postgres and load the sample database. The seed script lives in
+   auto-ontology-eval; pass it the Postgres password you set:
+
+   ```bash
+   docker compose up -d --wait postgres
+   git clone https://github.com/NVIDIA/auto-ontology-eval.git ../auto-ontology-eval
+   (cd ../auto-ontology-eval && uv sync && cp .env.example .env && \
+     POSTGRES_PASSWORD='<the same password>' \
+     uv run python scripts/seed/seed_wwi.py --database-name wideworldimporters --drop)
+   ```
+
+3. Build and start the rest of the stack:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+4. Open <http://localhost:3000> and sign in with `AUTO_ONTOLOGY_ADMIN_EMAIL` and
+   `AUTO_ONTOLOGY_ADMIN_PASSWORD` from `.env`. Go to **Settings → Semantic
+   Compilation** and turn it on. Ingestion runs at startup; compilation starts
+   immediately and reports **Semantic compilation is ready** when it finishes.
+
+5. Ask a question in **Chat**:
+
+   > What was revenue for the USB food flash drive - sushi roll in Pennsylvania
+   > in June 2015?
+
+   The agent resolves *revenue*, *product*, and *state* to terms in the
+   ontology, follows their relationships to the joins it needs, and runs the
+   query. The answer comes back with its SQL and the steps that produced it,
+   so you can check the result against the source:
+
+   ```text
+   Answer:  Revenue for USB food flash drive - sushi roll in Pennsylvania in
+            June 2015 was $588.80, from 3 invoice lines.
+
+   SQL:     SELECT SUM(il.extendedprice) AS revenue, COUNT(*) AS invoice_lines
+            FROM sales.invoicelines il
+            JOIN sales.invoices i             ON il.invoiceid = i.invoiceid
+            JOIN warehouse.stockitems si      ON il.stockitemid = si.stockitemid
+            JOIN sales.customers c            ON i.customerid = c.customerid
+            JOIN application.cities ct        ON c.deliverycityid = ct.cityid
+            JOIN application.stateprovinces sp ON ct.stateprovinceid = sp.stateprovinceid
+            WHERE si.stockitemname = 'USB food flash drive - sushi roll'
+              AND sp.stateprovincename = 'Pennsylvania'
+              AND i.invoicedate >= '2015-06-01' AND i.invoicedate < '2015-07-01'
+
+   Steps:   Resolved terms: Invoice Line (revenue), Stock Item, State Province, Invoice
+            Joined: invoice line -> invoice -> customer -> city -> state province
+            Validated the filter values against the data, then executed
+   ```
+
+6. Ask something the data can't answer. Wide World Importers has no
+   advertising data, so a question about ad spend has nothing to resolve
+   against. An agent connected through [MCP](#mcp-server) looks up the
+   question's terms first and asks you to clarify:
+
+   ```text
+   You:    What was return on ad spend for the sushi roll flash drive in June 2015?
+   Agent:  search_terms "ad spend" -> no term covers it
+   Agent:  I can find revenue for that product, but this data has no
+           advertising spend, so I can't compute return on ad spend. Do you
+           want June 2015 revenue instead, or is ad spend tracked in another
+           source I should connect?
+   ```
+
+If the UI loads without its left navigation after a restart, the browser is
+holding a stale session cookie. Clear site data for `localhost:3000` and sign in
+again. For other setup failures, see the
+[setup skill's troubleshooting guide](./skills/nvidia-ontology-setup/references/troubleshooting.md).
 
 ## Examples
 
