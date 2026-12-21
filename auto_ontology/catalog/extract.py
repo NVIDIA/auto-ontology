@@ -119,6 +119,10 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
         "fks": fks,
         "queries": queries,
     }
+    if tables.empty and hasattr(type(connector), "excluded_relations"):
+        excluded = connector.excluded_relations()
+        if excluded:
+            data["excluded_relations"] = excluded
     # After the other reads, which a connector may answer it from. A connector
     # that reports nothing (None) or fails to, or settles no table (a frame
     # with no rows), leaves the stored table lists as they are: they are a

@@ -214,10 +214,10 @@ class HologresDatabase(HologresSession, SQLDatabase):
     def __init__(
         self, connection_string: str, schemas: list[str] | None = None
     ) -> None:
-
         parsed = urlsplit(connection_string)
         options = parse_qs(parsed.query, keep_blank_values=True)
         self.include_query_history = _flag(options, "include_query_history", True)
+        self.include_foreign_tables = _flag(options, "include_foreign_tables", False)
         requested = options.pop("schema", None)
         if schemas is not None and requested is not None:
             raise ValueError("Conflicting Hologres schema filters")
@@ -247,15 +247,33 @@ class HologresDatabase(HologresSession, SQLDatabase):
         )
         return frame["nspname"].tolist()
 
-    def _relations(self, query: str) -> pd.DataFrame:
+    @classmethod
+    def ingest_scope_terms(cls, connection, schemas) -> list[str]:
+        include = str(connection.get("include_foreign_tables", False)).lower() == "true"
+        return ["include_foreign_tables=true"] if include else []
+
+    def excluded_relations(self) -> set[tuple[str, str]]:
+        if self.include_foreign_tables:
+            return set()
+        excluded = self._relations(
+            "SELECT table_schema,table_name FROM visible", foreign_only=True
+        )
+        return set(excluded.itertuples(index=False, name=None))
+
+    def _relations(self, query: str, *, foreign_only: bool = False) -> pd.DataFrame:
+        kinds = "'r','p','m','v'"
+        if foreign_only:
+            kinds = "'f'"
+        elif self.include_foreign_tables:
+            kinds += ",'f'"
         return self._scoped(
-            """
+            f"""
           WITH visible AS (
             SELECT c.oid AS relid, c.relkind, n.nspname AS table_schema, c.relname AS table_name
             FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE {scope} AND NOT c.relispartition
-              AND c.relkind IN ('r','p','m','v')
+            WHERE {{scope}} AND NOT c.relispartition
+              AND c.relkind IN ({kinds})
               AND has_table_privilege(c.oid, 'SELECT')
           )
         """

@@ -222,3 +222,22 @@ def test_history_configuration_and_failure(caplog):
                 ["demo.orders"],
             ]
             assert "secret" not in caplog.text and "Permission denied" in caplog.text
+
+
+def test_foreign_tables_are_opt_in_and_trigger_reingestion():
+    with patch.object(HologresSession, "__init__", return_value=None):
+        default = HologresDatabase(URL)
+        enabled = HologresDatabase(URL + "?include_foreign_tables=true")
+        assert default.ingest_scope_terms({}, []) != enabled.ingest_scope_terms(
+            {"include_foreign_tables": True}, []
+        )
+        with pytest.raises(ValueError):
+            HologresDatabase(URL + "?include_foreign_tables=maybe")
+        for db in (default, enabled):
+            with patch.object(db, "_query") as read:
+                for method in (db.get_tables, db.get_columns, db.get_pks, db.get_views):
+                    method()
+                    assert ("'f'" in read.call_args.args[0]) == (db is enabled)
+        with patch.object(default, "_query", side_effect=psycopg.OperationalError()):
+            with pytest.raises(psycopg.OperationalError):
+                default.excluded_relations()

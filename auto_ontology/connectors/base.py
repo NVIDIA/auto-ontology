@@ -258,6 +258,14 @@ class SQLDatabase(ABC):
         ``referenced_column``.
         """
 
+    def excluded_relations(self) -> set[tuple[str, str]]:
+        """Visible relations explicitly excluded by an engine setting.
+
+        When an extraction returns no tables, only these verified names
+        may be removed from an existing catalog.
+        """
+        return set()
+
     def get_partition_columns(self) -> pd.DataFrame | None:
         """Return the partition columns of the tables the extraction read.
 

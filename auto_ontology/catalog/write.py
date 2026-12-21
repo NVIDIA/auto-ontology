@@ -14,6 +14,7 @@ from auto_ontology.catalog.store.db import (
     db_exists,
     update_node_property,
     delete_schema,
+    delete_excluded_relations,
     update_diff_from_existing_schema,
 )
 from auto_ontology.catalog.store.indexes import add_indices
@@ -43,7 +44,12 @@ def populate_tabular_data(data, num_workers, dialect):
     columns_df = data["columns"]
 
     if tables_df is None or tables_df.empty:
-        logger.warning("No tables found in source database; skipping graph population.")
+        if data.get("excluded_relations"):
+            delete_excluded_relations(data["database_name"], data["excluded_relations"])
+        else:
+            logger.warning(
+                "No tables found in source database; skipping graph population."
+            )
         return {}
 
     database = data["database_name"]

@@ -125,6 +125,34 @@ def delete_schema(schema_node_id):
         )
 
 
+def delete_excluded_relations(
+    database_name: str, excluded: set[tuple[str, str]]
+) -> None:
+    """Prune only confirmed exclusions when the ordinary empty-read guard applies."""
+    from auto_ontology.vdb import get_data_vdb
+
+    with write_transaction():
+        rows = store().query_read(
+            select(
+                s.catalog_table.c.id,
+                s.catalog_schema.c.name.label("schema"),
+                s.catalog_table.c.name,
+            )
+            .select_from(
+                s.catalog_table.join(s.catalog_schema).join(s.catalog_database)
+            )
+            .where(s.catalog_database.c.name == database_name)
+        )
+        ids = [r["id"] for r in rows if (r["schema"], r["name"]) in excluded]
+        if ids:
+            # Empty catalogs skip vector sync. Remove the corresponding vectors
+            # while the catalog still has both the table and column identities.
+            columns = [cid for tid in ids for cid in _column_ids_of_table(tid)]
+            get_data_vdb().delete_by_ids(ids + columns)
+            for tid in ids:
+                delete_table(tid)
+
+
 def delete_table(table_id):
     """Delete a table. Its columns cascade.
 

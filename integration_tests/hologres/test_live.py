@@ -255,3 +255,57 @@ def test_history(hg_url, sandbox, catalog, caplog):
         finally:
             with engine.begin() as conn:
                 conn.execute(sql_query.delete().where(own))
+
+
+def test_foreign_scope_and_empty_catalog(hg_url, sandbox, catalog):
+    from auto_ontology.vdb import get_data_vdb
+    from auto_ontology.vdb.postgres import _embed_dimensions
+    import pandas as pd
+
+    sandbox.create("TABLE", "keep", "(id int)")
+    sandbox.create("TABLE", "previous", "(id int)")
+    for option in ("", "&include_foreign_tables=true", "&include_foreign_tables=false"):
+        with create_connector(
+            hg_url + "?include_query_history=false" + option, schemas=[sandbox.name]
+        ) as db:
+            assert db.include_foreign_tables == option.endswith("true")
+            assert not db.excluded_relations()
+            data = data_for_populate_tabular(db)
+            assert set(data["tables"].table_name) == {"keep", "previous"}
+            data["database_name"] = catalog
+            populate_tabular_data(data, 1, db.dialect)
+    # Exercise the catalog's empty-result safeguard independently from the
+    # upstream foreign server. Only a positive exclusion may remove a row.
+    old = (
+        get_schema_tables(catalog, sandbox.name)
+        .set_index("table_name")
+        .loc["previous", "id"]
+    )
+    vdb = get_data_vdb()
+    try:
+        vdb.run(
+            [
+                {
+                    "content": "previous",
+                    "metadata": {
+                        "id": old,
+                        "label": "Table",
+                        "database_name": catalog,
+                        "embedding": [1.0] * _embed_dimensions(),
+                    },
+                }
+            ]
+        )
+        empty = {
+            "database_name": catalog,
+            "tables": pd.DataFrame(),
+            "columns": pd.DataFrame(),
+        }
+        populate_tabular_data(empty, 1, "postgres")
+        assert old in vdb.fetch_rows_for_diff(catalog, ["Table"])
+        empty["excluded_relations"] = {(sandbox.name, "previous")}
+        populate_tabular_data(empty, 1, "postgres")
+        assert old not in vdb.fetch_rows_for_diff(catalog, ["Table"])
+        assert list(get_schema_tables(catalog, sandbox.name).table_name) == ["keep"]
+    finally:
+        vdb.delete_by_ids([old])
