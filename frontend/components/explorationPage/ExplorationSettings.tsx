@@ -401,11 +401,15 @@ export const ExplorationSettings = ({
 					{(isDataLayer ? DATA_KIND_ROWS : SEMANTIC_KIND_ROWS).map((row) => {
 						const { kind } = row;
 						const isTermAttribute = isTermAttributeKind(kind);
-						if (!allowBulkReveal && (kind === 'column' || isTermAttribute)) return null;
 						const checked = isTermAttribute
 							? autoRevealAttributeKinds.has(kind)
 							: !hiddenKinds.has(kind);
+						// Switched off rather than left out: the rows come and go with every filter
+						// reload otherwise, and the whole menu jumps with them.
+						const revealUnavailable =
+							!allowBulkReveal && (kind === 'column' || isTermAttribute);
 						const unavailable =
+							revealUnavailable ||
 							(row.kind === 'customAnalysis' && hasAnalyses === false) ||
 							(row.kind === 'materializedView' && !hasMaterializedViews);
 						return (
@@ -415,9 +419,11 @@ export const ExplorationSettings = ({
 								label={row.label}
 								title={
 									unavailable
-										? row.kind === 'materializedView'
-											? 'There are no materialized views'
-											: 'There are no analyses'
+										? revealUnavailable
+											? 'Not available while the graph is loading or too large'
+											: row.kind === 'materializedView'
+												? 'There are no materialized views'
+												: 'There are no analyses'
 										: isTermAttribute
 											? 'Automatically show attributes for every visible term'
 											: undefined
