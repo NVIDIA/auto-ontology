@@ -3,11 +3,11 @@
 # Read-only on purpose: no write scopes, and no im:/mpim: scopes, so direct
 # messages are never readable.
 display_information:
-  name: Auto Ontology
-  description: Reads chosen channels so chat can recall their discussions.
+  name: Auto Ontology Listener
+  description: Read-only bot that syncs channels you invite it to, so Auto Ontology chat can recall past discussions for the person who set it up.
 features:
   bot_user:
-    display_name: Auto Ontology
+    display_name: Auto Ontology Listener
     always_online: false
 oauth_config:
   scopes:

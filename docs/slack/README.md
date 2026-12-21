@@ -44,7 +44,7 @@ Notes:
 
 1. Create the Slack app and get its bot token (see
    [Get the Bot User OAuth Token](#get-the-bot-user-oauth-token-xoxb-)).
-2. In Slack, `/invite @Auto Ontology` in every channel to learn from. A bot reads
+2. In Slack, `/invite @Auto Ontology Listener` in every channel to learn from. A bot reads
    only where it was invited; a private channel is invisible until then.
 3. Turn on **Learn from Slack Channels** under Settings → Configurations
    (feature flag `slack_conversation_enabled`, off by default).
