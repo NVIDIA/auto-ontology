@@ -454,6 +454,7 @@ def test_a_newer_precision_hold_supersedes_an_earlier_run(
     _, retry = loop.submit(sales, sql)
     assert json.loads(retry.db_response.result[0]) == [{"total": 7.625}]
     assert len(connector.executed) == 2
+    assert retry.sql == retry.db_response.statement == connector.executed[-1]
 
 
 def test_precision_hold_does_not_suppress_empty_result_diagnostic(
@@ -541,6 +542,16 @@ def test_precision_hold_does_not_suppress_empty_result_diagnostic(
         ("Do not return total sales unless it is rounded to two decimals.", True),
         ("Do not return total sales unless it is not rounded to two decimals.", False),
         ("Never show totals until they are not rounded to two decimals.", False),
+        (
+            "Source amounts are not rounded before aggregation. "
+            "Return the total rounded to two decimals.",
+            True,
+        ),
+        (
+            "Return the total rounded to two decimals. "
+            "Source amounts are not rounded before aggregation.",
+            True,
+        ),
         ("Never show totals until they are rounded to two decimals.", True),
         ("Don't report total sales without rounding to two decimals.", True),
         (
@@ -633,6 +644,7 @@ def test_precision_reread_survives_whitespace_and_an_exhausted_budget(
     _, retry = loop.submit(sales, sql)
     assert json.loads(retry.db_response.result[0]) == [{"total": 7.5}]
     assert sales.connectors[0].executed == [sql, spaced]
+    assert retry.sql == retry.db_response.statement == spaced
 
 
 def test_precision_cache_does_not_extend_the_lifetime_of_a_reread(

@@ -280,11 +280,15 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             ]
             if not targets:
                 continue
+            if re.search(r"\bunrounded\b", instruction):
+                return False
+            # A prohibition covers the objects of this instruction, not
+            # a separate request to round the final answer.
             if re.search(
-                r"\b(?:unrounded|without rounding|(?:not|never|don['’]t) round(?:ed)?)\b",
+                r"\b(?:without rounding|(?:not|never|don['’]t) round(?:ed)?)\b",
                 instruction,
             ):
-                return False
+                continue
             final.extend(targets)
         places = _int(value)
         return places is not None and any(

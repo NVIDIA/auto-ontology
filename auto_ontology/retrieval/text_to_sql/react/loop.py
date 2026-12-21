@@ -253,6 +253,8 @@ def submit(
             if isinstance(result, SqlRun)
             else result
         )
+        # The retry passed the checks, but the held execution produced the rows.
+        sql = db_response.statement or sql
     else:
         db_response = held_back_result(ctx, connector, check.statement)
     if db_response is None:
