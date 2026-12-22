@@ -1733,3 +1733,38 @@ def test_chat_env_connectors_dropped_beside_corrupt_record(
 
     with pytest.raises(DatabricksOAuthError, match="route safely"):
         registry.get_chat_connectors(None, None)
+
+
+def test_get_connectors_incomplete_record_skipped_not_fatal(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """One readable-but-incomplete record must not take down every
+    connector: it is skipped, the load is partial, healthy ones load."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    healthy = {**_federated_connection(), "sso_federation": False, "password": "pat"}
+    records = [
+        dal.ConnectionRecord(name="catalog", connection=healthy),
+        dal.ConnectionRecord(
+            name="broken",
+            connection={"type": "postgres", "database": "broken", "host": "h"},
+        ),
+    ]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_ephemeral_connectors", {})
+    monkeypatch.setattr(
+        registry,
+        "create_connector",
+        lambda cs, **kwargs: SimpleNamespace(
+            database_name="catalog", close=lambda: None
+        ),
+    )
+
+    loaded = registry.get_connectors()
+    assert [c.database_name for c in loaded] == ["catalog"]
+    assert registry._connectors is None
+    registry.close_ephemeral_connectors(loaded)

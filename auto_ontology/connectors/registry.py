@@ -234,8 +234,9 @@ def _close_ephemeral_except(keep: list[SQLDatabase]) -> None:
     keep_ids = {id(connector) for connector in keep}
     for connector_id, connector in list(_ephemeral_connectors.items()):
         if connector_id not in keep_ids:
-            del _ephemeral_connectors[connector_id]
-            _close_connector(connector)
+            # pop, not del: a concurrent close may have removed it.
+            if _ephemeral_connectors.pop(connector_id, None) is connector:
+                _close_connector(connector)
 
 
 def invalidate_connectors_cache() -> None:
@@ -591,21 +592,29 @@ def get_connectors() -> list[SQLDatabase]:
         partial = any(
             record.lookup_failed or record.corrupt for record in connection_records
         )
-        specs: list[tuple[str, list[str] | None, TableFilter, str]] = [
-            (
-                build_connection_string(conn),
-                schema_filter(conn),
-                _table_filter(conn),
-                "databricks" if _spec_is_databricks(conn) else "other",
-            )
-            for conn in _readable_connections(
-                [
-                    record.connection
-                    for record in connection_records
-                    if record.connection
-                ]
-            )
-        ]
+        specs: list[tuple[str, list[str] | None, TableFilter, str]] = []
+        for conn in _readable_connections(
+            [record.connection for record in connection_records if record.connection]
+        ):
+            try:
+                specs.append(
+                    (
+                        build_connection_string(conn),
+                        schema_filter(conn),
+                        _table_filter(conn),
+                        "databricks" if _spec_is_databricks(conn) else "other",
+                    )
+                )
+            except Exception:
+                # One incomplete record (legacy row, hand-written
+                # secret) must not take down every connector: skip
+                # it, mark the load partial so the next call retries,
+                # and let readable connections decide the outcome.
+                logger.exception(
+                    "Skipping connection %r that cannot build a connection string",
+                    _name_key(conn.get("database")),
+                )
+                partial = True
         if not specs and (not has_records or store_failed):
             # CONNECTION_STRINGS carries no connection dict, so an env-configured
             # connection cannot express a table filter or SSO federation.
