@@ -162,6 +162,14 @@ def _status_detail(status: Any) -> str:
     return " | ".join(str(p) for p in parts if p) or "no error detail reported"
 
 
+def _preview_names(names: list[str], limit: int = 10) -> str:
+    """Format at most *limit* names for an error message, noting any remainder."""
+    preview = ", ".join(names[:limit])
+    if len(names) > limit:
+        preview += f" (+{len(names) - limit} more)"
+    return preview
+
+
 def _quoted_identifier(name: str) -> str:
     """Return a Spark SQL backtick-quoted identifier."""
     return "`" + name.replace("`", "``") + "`"
@@ -817,13 +825,13 @@ class KyuubiDatabase(SQLDatabase):
     def _ingested_schemas(self) -> list[str]:
         return [s for s in self.get_schemas() if self._keep_schema(s)]
 
-    def _table_names(self, schema: str) -> list[str]:
-        """Return the table names in *schema*, or an empty list if unreadable."""
+    def _table_names(self, schema: str) -> list[str] | None:
+        """Return the table names in *schema*, or ``None`` if listing failed."""
         try:
             frame = self.execute(f"SHOW TABLES IN {_qualified(self._catalog, schema)}")
         except Exception:
             logger.exception("Failed to list Kyuubi tables in %s", schema)
-            return []
+            return None
         if frame.empty:
             return []
         # SHOW TABLES yields (namespace, tableName, isTemporary).
@@ -856,12 +864,13 @@ class KyuubiDatabase(SQLDatabase):
         This is the same contract
         :func:`auto_ontology.catalog.extract._validate_relation_column_coverage` enforces
         for every connector: never report a relation you have no columns for.
-        Dropping is right for *one* unreadable table, but it cannot be right for
-        all of them -- a dead session or a revoked catalog grant fails every
-        ``DESCRIBE`` alike, and silently dropping the lot yields an empty catalog
-        that looks exactly like a database with nothing in it. So if tables were
-        listed and not one could be described, that is raised rather than
-        dropped.
+        Dropping is right for *one* unreadable table or schema, but it cannot be
+        right when nothing at all is ingested -- a dead session or a revoked
+        catalog grant fails every ``SHOW TABLES`` or ``DESCRIBE`` alike, and
+        silently dropping the lot yields an empty catalog that looks exactly
+        like a database with nothing in it. So if listing failed in one or more
+        schemas or tables were listed and not one could be described, and
+        nothing was ingested, that is raised rather than dropped.
 
         Results are cached for the connector's lifetime: introspection is a read
         of slow-moving metadata, and each DESCRIBE is a separate Spark round
@@ -874,12 +883,17 @@ class KyuubiDatabase(SQLDatabase):
             table_rows: list[dict[str, str]] = []
             column_rows: list[dict[str, Any]] = []
             views_by_schema: dict[str, set[str]] = {}
+            failed_schemas: list[str] = []
             skipped: list[str] = []
 
             for schema in self._ingested_schemas():
-                views = self._view_names(schema)
+                table_names = self._table_names(schema)
+                if table_names is None:
+                    failed_schemas.append(schema)
+                    continue
+                views = self._view_names(schema) if table_names else set()
                 kept_views: set[str] = set()
-                for table in self._table_names(schema):
+                for table in table_names:
                     columns = self._describe(schema, table)
                     if not columns:
                         skipped.append(f"{schema}.{table}")
@@ -908,12 +922,27 @@ class KyuubiDatabase(SQLDatabase):
                         )
                 views_by_schema[schema] = kept_views
 
-            if skipped and not table_rows:
+            if not table_rows and (failed_schemas or skipped):
+                reasons: list[str] = []
+                if failed_schemas:
+                    reasons.append(
+                        f"could not list tables in {len(failed_schemas)} schema(s): "
+                        f"{_preview_names(failed_schemas)}"
+                    )
+                if skipped:
+                    reasons.append(
+                        f"listed {len(skipped)} relation(s) and could not describe "
+                        f"any of them: {_preview_names(skipped)}"
+                    )
                 raise IncompleteCatalogExtractionError(
-                    f"Kyuubi listed {len(skipped)} relation(s) and could not describe "
-                    f"any of them: {', '.join(skipped[:10])}"
-                    f"{'' if len(skipped) <= 10 else f' (+{len(skipped) - 10} more)'}. "
+                    f"Kyuubi {'; and '.join(reasons)}. "
                     "Refusing to ingest an empty catalog."
+                )
+            if failed_schemas:
+                logger.warning(
+                    "Skipped %d Kyuubi schema(s) whose tables could not be listed: %s",
+                    len(failed_schemas),
+                    ", ".join(failed_schemas),
                 )
             if skipped:
                 logger.warning(
