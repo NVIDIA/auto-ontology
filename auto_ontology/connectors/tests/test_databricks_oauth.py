@@ -570,7 +570,12 @@ def _patch_stored(monkeypatch: MonkeyPatch, service: Any, stored: Any) -> None:
             name=str(stored.get("database") or ""), connection=stored
         )
     )
-    monkeypatch.setattr(service, "read_connection_record", lambda name: record)
+    monkeypatch.setattr(
+        service,
+        "find_connection_records",
+        lambda name: [] if record is None else [record],
+        raising=False,
+    )
 
 
 def test_registry_federated_readable_wins_over_corrupt_sibling(
@@ -1340,7 +1345,7 @@ def test_set_sso_federation_store_failure_writes_nothing(
     def boom(name: str) -> Any:
         raise ConnectionError("vault unreachable")
 
-    monkeypatch.setattr(service, "read_connection_record", boom)
+    monkeypatch.setattr(service, "find_connection_records", boom)
     monkeypatch.setattr(
         service,
         "write_secret",
@@ -1419,9 +1424,9 @@ def test_management_reads_only_own_record(monkeypatch: MonkeyPatch) -> None:
         asked.append(name)
         import auto_ontology.dal.connections as dal
 
-        return dal.ConnectionRecord(name=name, connection=stored)
+        return [dal.ConnectionRecord(name=name, connection=stored)]
 
-    monkeypatch.setattr(service, "read_connection_record", read_record)
+    monkeypatch.setattr(service, "find_connection_records", read_record)
     monkeypatch.setattr(service, "is_vault_configured", lambda: True)
     monkeypatch.setattr(service, "write_secret", lambda name, conn: None)
     monkeypatch.setattr(service, "clear_connection", lambda **kwargs: True)
@@ -1812,12 +1817,15 @@ def test_chat_unbuildable_record_untargeted_and_targeted_refuse(
     assert [c.database_name for c in loaded] == ["catalog"]
 
 
-def test_get_connectors_env_fallback_beside_lookup_failed_record(
+def test_get_connectors_env_fallback_blocked_beside_lookup_failed_record(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """One per-name Vault lookup failure (e.g. on an ingested env
-    database row) must not stall env ingestion when no readable UI
-    connection exists; the env set stays partial and uncached."""
+    """Fail closed (round 8): a same-name record whose Vault lookup
+    failed proves a UI connection exists, so env credentials must not
+    substitute for it in ingestion and widen scope past its saved
+    schema/table filters. This replaces the earlier envdb expectation
+    that env ingestion continued beside the failed record. An empty
+    successfully-read row beside it does not change that."""
     from types import SimpleNamespace
 
     import auto_ontology.dal.connections as dal
@@ -1837,10 +1845,8 @@ def test_get_connectors_env_fallback_beside_lookup_failed_record(
         lambda cs, **kwargs: SimpleNamespace(database_name="envdb", close=lambda: None),
     )
 
-    loaded = registry.get_connectors()
-    assert [c.database_name for c in loaded] == ["envdb"]
+    assert registry.get_connectors() == []
     assert registry._connectors is None
-    registry.close_ephemeral_connectors(loaded)
 
 
 def test_partial_load_leased_set_survives_rebuild(
@@ -1895,6 +1901,7 @@ def test_queued_reset_stands_down_when_successor_exists(
     result = reset.delete_all_data("catalog")
     assert result.data_rows == 0
     assert result.semantic_rows == 0
+    assert result.status == "skipped_successor"
 
 
 def test_cached_set_leased_survives_invalidation(
@@ -1927,4 +1934,251 @@ def test_cached_set_leased_survives_invalidation(
     registry.invalidate_connectors_cache()
     assert closed == []
     registry.close_ephemeral_connectors(loaded)
+    assert closed == ["catalog"]
+
+
+def test_get_connectors_env_fallback_beside_empty_rows_only(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Empty successfully-read catalog rows are not UI connections:
+    env ingestion still runs beside them (the ingested env database
+    is exactly such a row)."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    records = [dal.ConnectionRecord(name="envdb", connection=None)]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    monkeypatch.setenv("CONNECTION_STRINGS", "postgresql://envuser@envhost/envdb")
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_ephemeral_connectors", {})
+    monkeypatch.setattr(
+        registry,
+        "create_connector",
+        lambda cs, **kwargs: SimpleNamespace(database_name="envdb", close=lambda: None),
+    )
+
+    loaded = registry.get_connectors()
+    assert [c.database_name for c in loaded] == ["envdb"]
+    registry.close_ephemeral_connectors(loaded)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"name": "envdb", "connection": None, "corrupt": True},
+        {
+            "name": "envdb",
+            "connection": {
+                "type": "postgres",
+                "database": "envdb",
+                "host": "h",
+                "password": "SECRETXYZ",
+            },
+        },
+    ],
+)
+def test_get_connectors_env_blocked_by_corrupt_or_unbuildable(
+    monkeypatch: MonkeyPatch, record: dict[str, Any], caplog: Any
+) -> None:
+    """Corrupt and readable-but-unbuildable UI records block env
+    substitution in ingestion, like a failed lookup. The unbuildable
+    log carries the name and exception type only, never the raw
+    message or any credential fragment."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    monkeypatch.setattr(
+        dal, "read_connection_records", lambda: [dal.ConnectionRecord(**record)]
+    )
+    monkeypatch.setenv("CONNECTION_STRINGS", "postgresql://envuser@envhost/envdb")
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_ephemeral_connectors", {})
+    monkeypatch.setattr(
+        registry,
+        "create_connector",
+        lambda cs, **kwargs: SimpleNamespace(database_name="envdb", close=lambda: None),
+    )
+
+    with caplog.at_level(logging.WARNING):
+        assert registry.get_connectors() == []
+    assert "SECRETXYZ" not in caplog.text
+    if record.get("connection"):
+        assert "envdb" in caplog.text
+        assert "ValueError" in caplog.text
+
+
+def test_chat_env_connector_kept_beside_empty_catalog_row(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """After the first env ingest creates the catalog row, chat must
+    keep the env connector: an empty row is not a UI connection.
+    Targeted (any case) and untargeted turns both run."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    env = SimpleNamespace(database_name="envdb", close=lambda: None)
+    records = [dal.ConnectionRecord(name="EnvDB", connection=None)]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    monkeypatch.setattr(registry, "get_connectors", lambda **kwargs: [env])
+    monkeypatch.setattr(registry, "_connectors_meta", [("envdb", "env")])
+
+    assert registry.get_chat_connectors(None, None) == [env]
+    assert registry.get_chat_connectors(None, "ENVDB") == [env]
+
+
+def test_chat_store_outage_fallback_release_never_closes_cached(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """The outage fallback must lease the cached set it hands out:
+    the worker's release (even twice) must not close connectors the
+    cache still holds."""
+    from types import SimpleNamespace
+
+    closed: list[str] = []
+    cached = SimpleNamespace(
+        database_name="warehouse", close=lambda: closed.append("warehouse")
+    )
+    registry = _chat_registry(monkeypatch, [], [cached], [("warehouse", "other")])
+    monkeypatch.setattr(registry, "_connectors", [cached])
+    monkeypatch.setattr(registry, "_ephemeral_connectors", {})
+    monkeypatch.setattr(registry, "_ephemeral_leases", {})
+    monkeypatch.setattr(registry, "_ephemeral_retired", set())
+    # A prior leased turn returned this set: tracked, zero leases.
+    registry._track_ephemeral([cached], lease=True)
+    registry.close_ephemeral_connectors([cached])
+    _strict_read_fails(monkeypatch)
+
+    loaded = registry.get_chat_connectors(None, None)
+    assert loaded == [cached]
+    registry.close_ephemeral_connectors(loaded)
+    registry.close_ephemeral_connectors(loaded)
+    assert closed == []
+    assert registry._connectors == [cached]
+
+
+def test_delete_cleanup_check_failure_raises_instead_of_standing_down(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Unknown is not successor: a transient existence-check failure
+    must raise so the caller can retry, never return a silent zero."""
+    from contextlib import nullcontext
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.dal import reset
+
+    monkeypatch.setattr(reset, "hold_scope", lambda name: nullcontext())
+    monkeypatch.setattr(
+        reset, "hold_operator_reset", lambda name: nullcontext(), raising=False
+    )
+
+    def boom(name: str) -> bool:
+        raise ConnectionError("vault unreachable")
+
+    monkeypatch.setattr(dal, "connection_exists", boom)
+
+    with pytest.raises(ConnectionError, match="vault unreachable"):
+        reset.delete_all_data("catalog")
+
+
+@pytest.mark.parametrize(
+    "payload", [{"type": "postgres", "database": "catalog", "host": "h"}, None]
+)
+def test_operator_reset_preserves_connection_identity(
+    monkeypatch: MonkeyPatch, payload: Any
+) -> None:
+    """Operator reset wipes ingested data for a connected database
+    but preserves its identity row payload (legacy copy here); the
+    successor guard does not apply and the secret is untouched."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.dal import reset
+
+    monkeypatch.setattr(reset, "hold_scope", lambda name: nullcontext())
+    monkeypatch.setattr(
+        reset, "hold_operator_reset", lambda name: nullcontext(), raising=False
+    )
+    monkeypatch.setattr(
+        reset,
+        "store",
+        lambda: SimpleNamespace(
+            query_read=lambda stmt: [{"name": "catalog", "connection": payload}]
+        ),
+    )
+    monkeypatch.setattr(reset, "write_transaction", lambda: nullcontext())
+    monkeypatch.setattr(reset, "_delete_semantic_rows", lambda name: 1)
+    monkeypatch.setattr(reset, "_delete_data_rows", lambda name: 1)
+    monkeypatch.setattr(reset, "_delete_semantic_vectors", lambda name: 2)
+    monkeypatch.setattr(reset, "_delete_data_vectors", lambda name: 3)
+    monkeypatch.setattr(
+        dal,
+        "connection_exists",
+        lambda name: (_ for _ in ()).throw(AssertionError("guard must not run")),
+    )
+    inserted: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        dal, "insert_connection", lambda **kwargs: inserted.append(kwargs)
+    )
+
+    result = reset.delete_all_data("catalog", mode=reset.ResetMode.OPERATOR_RESET)
+
+    assert result.status == "deleted"
+    assert result.data_rows == 3
+    assert result.semantic_rows == 2
+    assert len(inserted) == 1
+    assert inserted[0]["database_name"] == "catalog"
+    if payload is None:
+        # Vault-backed: empty payload, identity row alone restored.
+        assert inserted[0]["connection"] == ""
+    else:
+        assert json.loads(inserted[0]["connection"]) == payload
+
+
+def test_concurrent_lease_release_invalidate_closes_exactly_once(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Lease counters under one lock: concurrent lease/release plus
+    invalidation never closes under a holder and closes exactly once
+    after the last release."""
+    import threading
+    from types import SimpleNamespace
+
+    from auto_ontology.connectors import registry
+
+    closed: list[str] = []
+    connector = SimpleNamespace(
+        database_name="catalog", close=lambda: closed.append("catalog")
+    )
+    monkeypatch.setattr(registry, "_connectors", [connector])
+    monkeypatch.setattr(registry, "_connectors_meta", [("catalog", "other")])
+    monkeypatch.setattr(registry, "_ephemeral_connectors", {})
+    monkeypatch.setattr(registry, "_ephemeral_leases", {})
+    monkeypatch.setattr(registry, "_ephemeral_retired", set())
+
+    borrowers = 16
+    tracked = threading.Barrier(borrowers + 1)
+    release = threading.Event()
+
+    def borrow() -> None:
+        registry._track_ephemeral([connector], lease=True)
+        tracked.wait(timeout=10)
+        release.wait(timeout=10)
+        registry.close_ephemeral_connectors([connector])
+
+    threads = [threading.Thread(target=borrow) for _ in range(borrowers)]
+    for thread in threads:
+        thread.start()
+    tracked.wait(timeout=10)
+    registry.invalidate_connectors_cache()
+    assert closed == []
+    release.set()
+    for thread in threads:
+        thread.join(timeout=10)
     assert closed == ["catalog"]

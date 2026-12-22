@@ -39,7 +39,13 @@ from auto_ontology.dal import session
 from auto_ontology.dal.session import store
 from auto_ontology.infra.postgres import get_postgres_connection_string
 
-__all__ = ["hold_connection_writer", "hold_scope", "share_scope", "wait_for_reset"]
+__all__ = [
+    "hold_connection_writer",
+    "hold_operator_reset",
+    "hold_scope",
+    "share_scope",
+    "wait_for_reset",
+]
 
 _ALL_SCOPES_LOCK = 0x414F5253  # AORS: Auto-Ontology reset scope.
 
@@ -54,13 +60,15 @@ _shared: ContextVar[frozenset[str]] = ContextVar("_shared_scopes", default=froze
 
 
 def _connection_key(database_name: str) -> str:
-    return f"auto_ontology.connection:{database_name.lower()}"
+    # Canonical (trimmed, case-folded) like every other name match, so
+    # a legacy padded spelling locks with its canonical name.
+    return f"auto_ontology.connection:{database_name.strip().casefold()}"
 
 
 def _scope_key(database_name: str) -> str:
     # Lower case because chat and the upload resolver match names that way, and
     # locking two spellings as one only costs an occasional needless wait.
-    return f"auto_ontology.scope:{database_name.lower()}"
+    return f"auto_ontology.scope:{database_name.strip().casefold()}"
 
 
 @contextmanager
@@ -166,3 +174,28 @@ def hold_connection_writer(database_name: str) -> Iterator[None]:
             yield
         finally:
             _shared.reset(token)
+
+
+@contextmanager
+def hold_operator_reset(database_name: str) -> Iterator[None]:
+    """Hold an operator reset's scope and connection identity together.
+
+    An operator reset deletes the catalog row and re-inserts the
+    identity row; a concurrent connection edit must not interleave
+    with that, and writers must stay out of the scope as for any
+    reset. One statement, same lock order as
+    :func:`hold_connection_writer` (all, scope, connection), so the
+    two cannot deadlock: whoever holds the scope side first wins and
+    the other waits before touching the connection lock.
+    """
+    with _locked(
+        "SELECT pg_advisory_lock_shared(%s), "
+        "pg_advisory_lock(hashtextextended(%s, 0)), "
+        "pg_advisory_lock(hashtextextended(%s, 0))",
+        (
+            _ALL_SCOPES_LOCK,
+            _scope_key(database_name),
+            _connection_key(database_name),
+        ),
+    ):
+        yield

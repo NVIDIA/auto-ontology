@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from auto_ontology.dal.connections import ConnectionRecord
 from auto_ontology.server.connections import service
 from auto_ontology.server.connections.router import _serialize_connection
 
@@ -398,9 +399,18 @@ def test_delete_connection_clears_the_stored_record() -> None:
     service meant a delete did nothing whenever that service was unreachable,
     and the connection came back on the next page load."""
     with (
+        patch.object(
+            service,
+            "find_connection_records",
+            return_value=[
+                ConnectionRecord(name="database", connection={"database": "database"})
+            ],
+        ),
         patch.object(service, "connection_exists", return_value=True),
         patch.object(service, "is_vault_configured", return_value=False),
-        patch.object(service, "clear_connection") as clear_connection,
+        patch.object(
+            service, "clear_connection", return_value=True
+        ) as clear_connection,
         patch.object(service, "_refresh_connection_caches"),
         patch.object(service, "trigger_reset") as trigger_reset,
     ):
@@ -419,13 +429,22 @@ def test_delete_connection_clears_the_row_before_the_vault_secret() -> None:
     calls: list[str] = []
 
     with (
+        patch.object(
+            service,
+            "find_connection_records",
+            return_value=[
+                ConnectionRecord(name="database", connection={"database": "database"})
+            ],
+        ),
         patch.object(service, "connection_exists", return_value=True),
         patch.object(service, "is_vault_configured", return_value=True),
         patch.object(
             service, "delete_secrets", side_effect=lambda *_: calls.append("vault")
         ),
         patch.object(
-            service, "clear_connection", side_effect=lambda **_: calls.append("row")
+            service,
+            "clear_connection",
+            side_effect=lambda **_: calls.append("row") or True,
         ),
         patch.object(service, "_refresh_connection_caches"),
         patch.object(service, "trigger_reset"),
@@ -437,6 +456,7 @@ def test_delete_connection_clears_the_row_before_the_vault_secret() -> None:
 
 def test_delete_connection_reports_an_unknown_database_as_missing() -> None:
     with (
+        patch.object(service, "find_connection_records", return_value=[]),
         patch.object(service, "connection_exists", return_value=False),
         patch.object(service, "clear_connection") as clear_connection,
         patch.object(service, "trigger_reset") as trigger_reset,
@@ -918,6 +938,7 @@ def test_delete_orphaned_vault_secret_queues_no_reset() -> None:
     identity; a name-keyed reset queued for it could erase a same-name
     successor created and ingested before the reset runs."""
     with (
+        patch.object(service, "find_connection_records", return_value=[]),
         patch.object(service, "connection_exists", return_value=True),
         patch.object(service, "is_vault_configured", return_value=True),
         patch.object(service, "delete_secrets") as delete_secrets,
@@ -1000,3 +1021,107 @@ def test_update_strips_client_supplied_legacy_copy_cleared() -> None:
             connection=_databricks_connection(legacy_copy_cleared=False),
         )
     assert "legacy_copy_cleared" not in commit.call_args.args[1]
+
+
+def test_create_connection_trims_padded_database_name() -> None:
+    """A padded name is stored canonical, so it stays editable."""
+    connection = {**_snowflake_connection(), "database": " demo "}
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        result = service.create_connection(connection=connection)
+
+    assert insert_connection.call_args.kwargs["database_name"] == "demo"
+    stored = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert stored["database"] == "demo"
+    assert result["database"] == "demo"
+    assert trigger_ingest.call_args.args[0]["database"] == "demo"
+
+
+def test_stored_connection_reads_legacy_padded_row() -> None:
+    """A legacy padded row is readable under its canonical name, in
+    any case; a payload naming a genuinely different database is not."""
+    stored = {**_snowflake_connection(), "database": " demo "}
+    with patch.object(
+        service,
+        "find_connection_records",
+        return_value=[ConnectionRecord(name=" demo ", connection=stored)],
+    ):
+        assert service._stored_connection("DEMO")["user"] == "user"
+
+    other = {**_snowflake_connection(), "database": "other"}
+    with patch.object(
+        service,
+        "find_connection_records",
+        return_value=[ConnectionRecord(name="demo", connection=other)],
+    ):
+        assert service._stored_connection("demo") is None
+
+
+def test_update_and_toggle_legacy_padded_connection() -> None:
+    """Update/toggle compare canonically and commit under the actual
+    stored identity, so a legacy padded connection is editable."""
+    stored = {**_snowflake_connection(), "database": " demo "}
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(stored)),
+        patch.object(service, "_commit_connection", return_value=True) as commit,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="demo",
+            connection={**_snowflake_connection(), "database": " demo "},
+        )
+    assert commit.call_args.args[0] == " demo "
+    assert commit.call_args.args[1]["database"] == "demo"
+
+    databricks = {**_databricks_connection(), "database": " main "}
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(databricks)),
+        patch.object(service, "_commit_connection", return_value=True) as commit,
+        patch.object(service, "_refresh_connection_caches"),
+    ):
+        service.set_sso_federation(database_name="main", enabled=True)
+    assert commit.call_args.args[0] == " main "
+
+
+def test_delete_connection_requeues_cleanup_for_empty_row() -> None:
+    """Repeat DELETE after the connection is gone but its catalog
+    row remains re-queues cleanup instead of 404ing: the supported
+    recovery verb when the first cleanup was lost."""
+    with (
+        patch.object(
+            service,
+            "find_connection_records",
+            return_value=[ConnectionRecord(name="demo", connection=None)],
+        ),
+        patch.object(service, "connection_exists", return_value=False),
+        patch.object(service, "clear_connection") as clear_connection,
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        result = service.delete_connection(" demo ")
+
+    assert result == {"database_name": "demo"}
+    trigger_reset.assert_called_once_with("demo")
+    clear_connection.assert_not_called()
+
+
+def test_trigger_reset_proxy_cannot_set_operator_mode() -> None:
+    """Delete-cleanup proxy hard-codes delete_cleanup mode; it takes
+    no mode argument an operator reset could be smuggled through."""
+    from unittest.mock import MagicMock
+
+    from auto_ontology.server.ingestion import proxy
+
+    response = MagicMock()
+    with patch.object(proxy.httpx, "post", return_value=response) as post:
+        proxy.trigger_reset("demo")
+
+    assert post.call_args.kwargs["params"] == {
+        "database_name": "demo",
+        "mode": "delete_cleanup",
+    }

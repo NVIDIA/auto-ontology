@@ -16,6 +16,7 @@ import json
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -31,6 +32,22 @@ from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
 
 logger = logging.getLogger(__name__)
+
+
+def canonical_database_name(name: Any) -> str:
+    """The one canonical spelling of a database name: trimmed.
+
+    Case is preserved for display/identity; comparisons that are
+    case-insensitive use :func:`database_name_key`. New names are
+    stored canonical (create trims); legacy padded rows are matched
+    canonically on read so they stay manageable.
+    """
+    return str(name or "").strip()
+
+
+def database_name_key(name: Any) -> str:
+    """Comparison key for a database name: trimmed and case-folded."""
+    return canonical_database_name(name).casefold()
 
 
 def list_connections() -> list[dict[str, Any]]:
@@ -61,6 +78,57 @@ class ConnectionRecord:
     lookup_failed: bool = False
     corrupt: bool = False
     legacy_catalog_copy: bool = False
+
+    @property
+    def state(self) -> ConnectionRecordState:
+        """What state this record is in, classified once here.
+
+        Consumers switch on this instead of re-deriving predicates
+        over ``connection``/``lookup_failed``/``corrupt`` -- the
+        re-derivation is how ingestion and chat came to disagree
+        about env fallback in opposite directions.
+        """
+        if self.lookup_failed:
+            return ConnectionRecordState.UNREADABLE
+        if self.corrupt:
+            return ConnectionRecordState.CORRUPT
+        if self.connection is not None:
+            return ConnectionRecordState.UI
+        return ConnectionRecordState.EMPTY_ROW
+
+
+class ConnectionRecordState(StrEnum):
+    """State of one catalog row resolved against Vault.
+
+    ``EMPTY_ROW``: row exists, read succeeded, no payload and no
+    secret -- an ingested env database or a delete awaiting cleanup.
+    It is not a UI connection and blocks nothing. ``UI``: readable
+    payload. ``UNREADABLE``/``CORRUPT``: a UI connection exists but
+    its contents are unknown or known-bad. A readable payload that
+    cannot build a connection string is ``UI`` here (unbuildable is
+    derived at spec-building time); it blocks env fallback the same
+    way, since the record proves a UI connection exists.
+    """
+
+    EMPTY_ROW = "empty_row"
+    UI = "ui"
+    UNREADABLE = "unreadable"
+    CORRUPT = "corrupt"
+
+
+def env_fallback_admissible(records: list[ConnectionRecord]) -> bool:
+    """Whether env credentials may stand in for UI connections.
+
+    The shared predicate for ingestion source selection and chat
+    env keep/drop, so the two cannot diverge: env is admissible
+    only when no UI, unreadable, corrupt, or unbuildable record
+    exists -- i.e. every successfully-read record is an empty row.
+    A per-record failure proves a UI connection exists, so env
+    substitution is forbidden (fail closed, even for a same-name
+    record). A whole-store failure proves nothing and is the named
+    degraded exception handled by the caller, not here.
+    """
+    return all(record.state is ConnectionRecordState.EMPTY_ROW for record in records)
 
 
 def _record_from_row(
@@ -112,10 +180,17 @@ def read_connection_records() -> list[ConnectionRecord]:
 
 
 def find_connection_records(database_name: str) -> list[ConnectionRecord]:
-    """Records whose name matches case-insensitively, reading only those."""
+    """Records whose name matches canonically, reading only those.
+
+    Trimmed and case-insensitive, so a legacy padded row (``" demo "``)
+    is found under ``"demo"`` in any case.
+    """
     rows = store().query_read(
         select(s.catalog_database.c.name, s.catalog_database.c.connection)
-        .where(func.lower(s.catalog_database.c.name) == database_name.lower())
+        .where(
+            func.lower(func.trim(s.catalog_database.c.name))
+            == database_name_key(database_name)
+        )
         .order_by(s.catalog_database.c.name)
     )
     secrets, failed, corrupt = read_secrets_partial(str(row["name"]) for row in rows)
@@ -136,22 +211,16 @@ def read_connection_record(database_name: str) -> ConnectionRecord | None:
     Only this name is read, so an unrelated Vault failure cannot block
     managing a healthy connection. This name's own lookup failure is
     reported on the record rather than masked by the catalog copy.
+    Matching is canonical (trimmed, case-insensitive); an exact-name
+    row wins over a case/padding variant.
     """
-    rows = store().query_read(
-        select(s.catalog_database.c.name, s.catalog_database.c.connection).where(
-            s.catalog_database.c.name == database_name
-        )
-    )
-    if not rows:
+    records = find_connection_records(database_name)
+    if not records:
         return None
-    row = rows[0]
-    secrets, failed, corrupt = read_secrets_partial([database_name])
-    return _record_from_row(
-        row,
-        secrets.get(database_name),
-        database_name in failed,
-        database_name in corrupt,
-    )
+    for record in records:
+        if record.name == database_name:
+            return record
+    return records[0]
 
 
 def connection_exists(database_name: str) -> bool:
@@ -159,16 +228,22 @@ def connection_exists(database_name: str) -> bool:
 
     Delete is how an admin removes a corrupt record, so corrupt contents
     must not block it; only a failed Vault lookup raises (via
-    :func:`has_secret`).
+    :func:`has_secret`). Matching is canonical: a successor created
+    under a case or padding variant of the name still counts, and its
+    secret is checked under the actual row name as well as the
+    canonical one.
     """
     rows = store().query_read(
-        select(s.catalog_database.c.connection).where(
-            s.catalog_database.c.name == database_name
+        select(s.catalog_database.c.name, s.catalog_database.c.connection).where(
+            func.lower(func.trim(s.catalog_database.c.name))
+            == database_name_key(database_name)
         )
     )
-    if rows and rows[0]["connection"]:
+    if any(row["connection"] for row in rows):
         return True
-    return has_secret(database_name)
+    names = {canonical_database_name(database_name)}
+    names.update(str(row["name"]) for row in rows)
+    return any(has_secret(name) for name in sorted(names) if name)
 
 
 def list_connections_strict() -> list[dict[str, Any]]:

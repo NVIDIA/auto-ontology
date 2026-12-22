@@ -53,8 +53,12 @@
   },
   "connections": {
     "ConnectionRecord": "class(object)",
+    "ConnectionRecordState": "class(StrEnum)",
+    "canonical_database_name": "(name: 'Any') -> 'str'",
     "clear_connection": "(*, database_name: 'str') -> 'bool'",
     "connection_exists": "(database_name: 'str') -> 'bool'",
+    "database_name_key": "(name: 'Any') -> 'str'",
+    "env_fallback_admissible": "(records: 'list[ConnectionRecord]') -> 'bool'",
     "find_connection_records": "(database_name: 'str') -> 'list[ConnectionRecord]'",
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
@@ -224,8 +228,9 @@
     "upsert_pql_analysis_node": "(analysis_id: 'str', name: 'str', description: 'str', pql: 'str') -> 'None'"
   },
   "reset": {
+    "ResetMode": "class(StrEnum)",
     "ResetResult": "class(object)",
-    "delete_all_data": "(database_name: 'str | None' = None) -> 'ResetResult'",
+    "delete_all_data": "(database_name: 'str | None' = None, mode: 'ResetMode' = <ResetMode.DELETE_CLEANUP: 'delete_cleanup'>) -> 'ResetResult'",
     "delete_data_layer": "(database_name: 'str | None' = None) -> 'int'",
     "delete_semantic_layer": "(database_name: 'str | None' = None) -> 'int'"
   },
@@ -251,6 +256,7 @@
   },
   "scope_lock": {
     "hold_connection_writer": "(database_name: 'str') -> 'Iterator[None]'",
+    "hold_operator_reset": "(database_name: 'str') -> 'Iterator[None]'",
     "hold_scope": "(database_name: 'str | None') -> 'Iterator[None]'",
     "share_scope": "(database_name: 'str') -> 'Iterator[None]'",
     "wait_for_reset": "(database_name: 'str') -> 'None'"

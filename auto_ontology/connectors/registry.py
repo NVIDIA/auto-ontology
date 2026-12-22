@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import unquote_plus, urlparse
@@ -88,10 +89,17 @@ _ephemeral_connectors: dict[int, SQLDatabase] = {}
 # closed at once, so short callers cannot leak a set per partial load.
 _ephemeral_leases: dict[int, int] = {}
 _ephemeral_retired: set[int] = set()
+# One lock guards every lease/cache mutation above. The ingestion
+# process really does call these from multiple threads (scheduler
+# pass, trigger threads, chat turns); unsynchronised read-modify-write
+# on the counters could lose an increment and close a connector
+# another borrower holds. close() calls happen outside the lock.
+_lease_lock = threading.RLock()
 
 
 def _name_key(name: Any) -> str:
-    return str(name or "").strip()
+    """Canonical comparison key: trimmed and case-folded."""
+    return str(name or "").strip().casefold()
 
 
 def _readable_connections(connections: list[Any]) -> list[Mapping[str, Any]]:
@@ -217,14 +225,19 @@ def _close_connector(connector: SQLDatabase) -> None:
 def _track_ephemeral(
     connectors: list[SQLDatabase], *, lease: bool = False, retired: bool = False
 ) -> None:
-    for connector in connectors:
-        _ephemeral_connectors[id(connector)] = connector
-        if lease:
-            _ephemeral_leases[id(connector)] = (
-                _ephemeral_leases.get(id(connector), 0) + 1
-            )
-        if retired:
-            _ephemeral_retired.add(id(connector))
+    with _lease_lock:
+        for connector in connectors:
+            _ephemeral_connectors[id(connector)] = connector
+            if lease:
+                _ephemeral_leases[id(connector)] = (
+                    _ephemeral_leases.get(id(connector), 0) + 1
+                )
+            if retired:
+                _ephemeral_retired.add(id(connector))
+
+
+def _cached_ids_locked() -> set[int]:
+    return {id(connector) for connector in (_connectors or [])}
 
 
 def close_ephemeral_connectors(connectors: list[SQLDatabase]) -> None:
@@ -233,27 +246,61 @@ def close_ephemeral_connectors(connectors: list[SQLDatabase]) -> None:
     Partial-load and exchanged connectors have no cache owner; whoever
     borrowed them for one turn or pass releases them here. A connector
     still current (not retired) stays open for the next borrower; a
-    retired one closes exactly once, when its last lease goes. Cached
-    connectors in the same list are left open for reuse.
+    retired one closes exactly once, when its last lease goes. A
+    connector still in the cache is never closed by an ephemeral
+    release, leased or not: releasing a set you never leased (or
+    releasing twice) must not poison the cache for later turns.
     """
-    for connector in connectors:
-        connector_id = id(connector)
-        if _ephemeral_connectors.get(connector_id) is not connector:
+    to_close: list[SQLDatabase] = []
+    with _lease_lock:
+        cached_ids = _cached_ids_locked()
+        for connector in connectors:
+            connector_id = id(connector)
+            if _ephemeral_connectors.get(connector_id) is not connector:
+                continue
+            leases = _ephemeral_leases.get(connector_id, 0)
+            if leases > 0:
+                leases -= 1
+                if leases:
+                    _ephemeral_leases[connector_id] = leases
+                else:
+                    _ephemeral_leases.pop(connector_id, None)
+            elif connector_id not in cached_ids:
+                # No lease to release: an explicit close of an
+                # unleased ephemeral set.
+                _ephemeral_retired.add(connector_id)
+            if (
+                connector_id in _ephemeral_retired
+                and not leases
+                and connector_id not in cached_ids
+            ):
+                _ephemeral_retired.discard(connector_id)
+                if _ephemeral_connectors.pop(connector_id, None) is connector:
+                    to_close.append(connector)
+    for connector in to_close:
+        _close_connector(connector)
+
+
+def _retire_ephemeral_except_locked(keep: list[SQLDatabase]) -> list[SQLDatabase]:
+    """Retire tracked ephemeral connectors not in *keep* (lock held).
+
+    Returns the connectors to close, for the caller to close outside
+    the lock. A set a borrower still leases closes on release, not
+    here, so a concurrent load cannot close a pooled connector
+    mid-ingest. Connectors still in the cache are left alone.
+    """
+    keep_ids = {id(connector) for connector in keep}
+    cached_ids = _cached_ids_locked()
+    to_close: list[SQLDatabase] = []
+    for connector_id, connector in list(_ephemeral_connectors.items()):
+        if connector_id in keep_ids or connector_id in cached_ids:
             continue
-        leases = _ephemeral_leases.get(connector_id, 0)
-        if not leases:
-            # No lease to release: an explicit close of an unleased set.
-            _ephemeral_retired.add(connector_id)
-        if leases > 0:
-            leases -= 1
-            if leases:
-                _ephemeral_leases[connector_id] = leases
-            else:
-                _ephemeral_leases.pop(connector_id, None)
-        if connector_id in _ephemeral_retired and not leases:
+        _ephemeral_retired.add(connector_id)
+        if not _ephemeral_leases.get(connector_id):
             _ephemeral_retired.discard(connector_id)
             if _ephemeral_connectors.pop(connector_id, None) is connector:
-                _close_connector(connector)
+                to_close.append(connector)
+    return to_close
 
 
 def _close_ephemeral_except(keep: list[SQLDatabase]) -> None:
@@ -261,36 +308,41 @@ def _close_ephemeral_except(keep: list[SQLDatabase]) -> None:
 
     A rebuild replaces the previous partial set; retiring it here is
     what stops a corrupt record leaking a connector set per call.
-    A set a borrower still leases closes on release, not here, so a
-    concurrent load cannot close a pooled connector mid-ingest.
     """
-    keep_ids = {id(connector) for connector in keep}
-    for connector_id, connector in list(_ephemeral_connectors.items()):
-        if connector_id not in keep_ids:
-            _ephemeral_retired.add(connector_id)
-            if not _ephemeral_leases.get(connector_id):
-                _ephemeral_retired.discard(connector_id)
-                # pop, not del: a concurrent close may have removed it.
-                if _ephemeral_connectors.pop(connector_id, None) is connector:
-                    _close_connector(connector)
+    with _lease_lock:
+        to_close = _retire_ephemeral_except_locked(keep)
+    for connector in to_close:
+        _close_connector(connector)
 
 
 def invalidate_connectors_cache() -> None:
     """Drop cached connectors so the next :func:`get_connectors` reloads."""
     global _connectors, _connectors_databricks_names, _connectors_meta
-    if _connectors is not None:
-        for connector in _connectors:
-            if _ephemeral_leases.get(id(connector)):
+    to_close: list[SQLDatabase] = []
+    seen: set[int] = set()
+    with _lease_lock:
+        cached = list(_connectors or [])
+        _connectors = None
+        _connectors_databricks_names = set()
+        _connectors_meta = []
+        for connector in cached:
+            connector_id = id(connector)
+            if _ephemeral_leases.get(connector_id):
                 # A borrower still holds this set; retiring below
                 # closes it on release instead of mid-use.
+                _ephemeral_connectors[connector_id] = connector
                 continue
-            _ephemeral_connectors.pop(id(connector), None)
-            _ephemeral_retired.discard(id(connector))
-            _close_connector(connector)
-    _close_ephemeral_except([])
-    _connectors = None
-    _connectors_databricks_names = set()
-    _connectors_meta = []
+            _ephemeral_connectors.pop(connector_id, None)
+            _ephemeral_retired.discard(connector_id)
+            if connector_id not in seen:
+                seen.add(connector_id)
+                to_close.append(connector)
+        for connector in _retire_ephemeral_except_locked([]):
+            if id(connector) not in seen:
+                seen.add(id(connector))
+                to_close.append(connector)
+    for connector in to_close:
+        _close_connector(connector)
 
 
 def create_connector(
@@ -371,7 +423,9 @@ def get_chat_connectors(
     at most one connector with no target, which could silently reroute).
     A true flag on a non-Databricks connection likewise drops its stored
     credentials; it never receives the caller's token. Env connectors have
-    no stored flag and are kept unless a same-name record is flagged.
+    no stored flag and are kept only when env fallback is admissible
+    (no UI/unreadable/corrupt/unbuildable record; empty catalog rows
+    do not block), the same shared predicate ingestion uses.
     With a target, the token is exchanged only with that workspace.
 
     Records are decided per name: a connector runs only when its own
@@ -392,34 +446,50 @@ def get_chat_connectors(
         is_databricks_connection,
         uses_sso_federation,
     )
-    from auto_ontology.dal.connections import read_connection_records
+    from auto_ontology.dal.connections import (
+        ConnectionRecordState,
+        env_fallback_admissible,
+        read_connection_records,
+    )
 
     try:
         connection_records = read_connection_records()
     except Exception:
         logger.exception("Failed to load connections for per-user Databricks auth")
-        if (
-            subject_token
-            or _connectors is None
-            or len(_connectors_meta) != len(_connectors)
-            or any(
-                kind != "other" or _name_key(name) != _name_key(connector.database_name)
-                for (name, kind), connector in zip(
-                    _connectors_meta, _connectors, strict=True
+        with _lease_lock:
+            cached_snapshot = list(_connectors or [])
+            meta_snapshot = list(_connectors_meta)
+            if (
+                subject_token
+                or _connectors is None
+                or len(meta_snapshot) != len(cached_snapshot)
+                or any(
+                    kind != "other"
+                    or _name_key(name) != _name_key(connector.database_name)
+                    for (name, kind), connector in zip(
+                        meta_snapshot, cached_snapshot, strict=True
+                    )
                 )
-            )
-        ):
-            raise
-        return list(_connectors)
+            ):
+                raise
+            # Lease the set being handed out, like every other
+            # borrower path: the worker releases unconditionally,
+            # and an unleased return let that release close
+            # connectors the cache still held.
+            _track_ephemeral(cached_snapshot, lease=True)
+            return cached_snapshot
 
     target = _name_key(target_db) if target_db else None
     undecidable = {
         _name_key(record.name)
         for record in connection_records
-        if record.lookup_failed or record.corrupt
+        if record.state
+        in (ConnectionRecordState.UNREADABLE, ConnectionRecordState.CORRUPT)
     }
     lookup_failed = {
-        _name_key(record.name) for record in connection_records if record.lookup_failed
+        _name_key(record.name)
+        for record in connection_records
+        if record.state is ConnectionRecordState.UNREADABLE
     }
     if lookup_failed and (not target or target in lookup_failed):
         raise ConnectionError(
@@ -432,7 +502,11 @@ def get_chat_connectors(
             "refusing to fall back to its stored access token"
         )
     readable = _readable_connections(
-        [record.connection for record in connection_records if record.connection]
+        [
+            record.connection
+            for record in connection_records
+            if record.connection is not None
+        ]
     )
     flags = []
     for conn in readable:
@@ -452,7 +526,14 @@ def get_chat_connectors(
     for conn in readable:
         try:
             build_connection_string(conn)
-        except Exception:
+        except Exception as exc:
+            # Type and name only: connection-string builders can echo
+            # host/credential fragments in the raw message.
+            logger.warning(
+                "Connection %r cannot build a connection string (%s)",
+                _name_key(conn.get("database")),
+                type(exc).__name__,
+            )
             unbuildable.add(_name_key(conn.get("database")))
     if target and target in unbuildable:
         raise DatabricksOAuthError(
@@ -512,7 +593,8 @@ def get_chat_connectors(
         {_name_key(c.get("database")) for c in selected} if subject_token else set()
     )
     cached = get_connectors(lease=True)
-    meta = _connectors_meta
+    with _lease_lock:
+        meta = list(_connectors_meta)
     dropped: set[str] = set()
     for index, connector in enumerate(cached):
         name = _name_key(connector.database_name)
@@ -533,12 +615,14 @@ def get_chat_connectors(
                 is_db and not flag for _, flag, is_db in same_name
             )
         elif kind == "env":
-            # An env connector is only confirmed when no UI record
-            # exists at all: get_connectors never mixes the two, so
-            # beside records it can only be a store-failure fallback,
-            # and running env credentials in place of a connection's
-            # own is exactly the identity switch that must not happen.
-            keep = not connection_records
+            # Shared env-admissibility predicate with ingestion:
+            # empty successfully-read rows (an ingested env database)
+            # do not block, but any UI/unreadable/corrupt/unbuildable
+            # record does -- beside one, an env connector can only be
+            # a store-failure fallback, and running env credentials
+            # in place of a connection's own is exactly the identity
+            # switch that must not happen.
+            keep = env_fallback_admissible(connection_records) and not unbuildable
         else:
             # Other connectors keep stored credentials unless a
             # same-name record demands per-user auth they cannot provide.
@@ -567,7 +651,9 @@ def get_chat_connectors(
     # them out of the cached list before this loop could drop them:
     # one healthy survivor must not look unambiguous either way.
     corrupt_names = {
-        _name_key(record.name) for record in connection_records if record.corrupt
+        _name_key(record.name)
+        for record in connection_records
+        if record.state is ConnectionRecordState.CORRUPT
     }
     final_count = len(loaded) + (len(selected) if subject_token else 0)
     if (dropped or corrupt_names or unbuildable) and not target and final_count <= 1:
@@ -630,14 +716,17 @@ def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
     """
     global _connectors, _connectors_databricks_names, _connectors_meta
     if _connectors is None:
-        from auto_ontology.dal.connections import read_connection_records
+        from auto_ontology.dal.connections import (
+            ConnectionRecordState,
+            env_fallback_admissible,
+            read_connection_records,
+        )
 
         # Each spec is (connection_string, schema_allowlist, table_filter). The
         # schema filter is honoured only during ingestion introspection
         # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Fabric, and Oracle); it is
         # inert for retrieval, which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
-        has_records = False
         partial = False
         store_failed = False
         try:
@@ -650,23 +739,27 @@ def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
             logger.exception("Failed to load connection strings from the catalog")
             connection_records = []
             store_failed = True
-        # Env fallback is only for "no UI connections configured". If
-        # records exist but could not be read, falling back to env
-        # credentials would switch identity during a Vault outage.
-        # Only a readable UI record blocks the env fallback. A record
-        # that could not be read (lookup failed, corrupt) or an empty
-        # catalog row is not evidence a UI connection is configured --
-        # an ingested env database is exactly such a row -- and a
-        # whole-store failure already falls back to env so ingestion
-        # does not stall. Chat still refuses env connectors beside
-        # any record, so this cannot switch a chat identity.
-        has_records = any(record.connection for record in connection_records)
+        # Shared env-admissibility predicate with chat: env only when
+        # no UI/unreadable/corrupt/unbuildable record exists. Empty
+        # successfully-read rows do not block (an ingested env
+        # database is exactly such a row). A per-record failure proves
+        # a UI connection exists, so env substitution is forbidden
+        # even when it is the same name: ingestion would widen past
+        # that connection's saved schema/table filters. Fail closed:
+        # no readable spec means an empty/partial set, not env.
+        env_admissible = env_fallback_admissible(connection_records)
         partial = any(
-            record.lookup_failed or record.corrupt for record in connection_records
+            record.state
+            in (ConnectionRecordState.UNREADABLE, ConnectionRecordState.CORRUPT)
+            for record in connection_records
         )
         specs: list[tuple[str, list[str] | None, TableFilter, str]] = []
         for conn in _readable_connections(
-            [record.connection for record in connection_records if record.connection]
+            [
+                record.connection
+                for record in connection_records
+                if record.connection is not None
+            ]
         ):
             try:
                 specs.append(
@@ -677,27 +770,28 @@ def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
                         "databricks" if _spec_is_databricks(conn) else "other",
                     )
                 )
-            except Exception:
+            except Exception as exc:
                 # One incomplete record (legacy row, hand-written
                 # secret) must not take down every connector: skip
                 # it, mark the load partial so the next call retries,
                 # and let readable connections decide the outcome.
-                logger.exception(
-                    "Skipping connection %r that cannot build a connection string",
+                # Type and name only: the raw message can echo
+                # host/credential fragments.
+                logger.warning(
+                    "Skipping connection %r that cannot build a connection string (%s)",
                     _name_key(conn.get("database")),
+                    type(exc).__name__,
                 )
                 partial = True
-        if not specs and (not has_records or store_failed):
+        if not specs and (env_admissible or store_failed):
             # CONNECTION_STRINGS carries no connection dict, so an env-configured
             # connection cannot express a table filter or SSO federation.
-            # On a whole-store failure the env declaration is the only
-            # readable source, matching resolve_connection_strings
-            # (env when set, otherwise the catalog): env-backed
-            # ingestion must not stall on a Vault login when catalog
-            # rows exist but none carries a UI connection. The result
-            # is partial, never cached, so recovery is automatic, and
-            # chat still refuses an env connector beside a same-name
-            # record or a failed store read.
+            # Whole-store failure is the named degraded exception:
+            # nothing is known, not even whether UI connections exist,
+            # so env ingestion continues for this call only, uncached,
+            # while chat still refuses. Per-record failure above is
+            # known-unknown and blocks env; that asymmetry is
+            # deliberate and must not be "fixed" into either direction.
             raw = os.environ.get("CONNECTION_STRINGS", "")
             specs = [
                 (connection_string, None, TableFilter(), "env")
@@ -709,6 +803,13 @@ def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
                     "Connection store unreadable; using CONNECTION_STRINGS "
                     "env connectors for this call only"
                 )
+        elif not specs and not env_admissible:
+            logger.error(
+                "No readable UI connection and env fallback is blocked "
+                "by an unreadable/corrupt/unbuildable record; "
+                "returning no connectors rather than substituting "
+                "env credentials"
+            )
         if not specs:
             logger.warning(
                 "No connections configured. Add CONNECTION_STRINGS to your .env "
@@ -727,14 +828,14 @@ def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
                     cs, schemas=schemas, table_filter=table_filter
                 )
                 database_name = connector.database_name
-                if database_name in seen_database_names:
+                if _name_key(database_name) in seen_database_names:
                     logger.warning(
                         "Duplicate connector database_name %r — NeMo routes SQL by "
                         "database_name, so only one connector per name can be used. "
                         "Set metadata_database on the connection string to disambiguate.",
                         database_name,
                     )
-                seen_database_names.add(database_name)
+                seen_database_names.add(_name_key(database_name))
                 if kind == "databricks":
                     databricks_names.add(database_name)
                 meta.append((database_name, kind))
@@ -752,18 +853,26 @@ def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
             # set is ephemeral: tracked so the next rebuild (or the
             # borrower's close_ephemeral_connectors) closes it instead
             # of leaking a set per call while a record stays broken.
-            _close_ephemeral_except(loaded)
-            _track_ephemeral(loaded, lease=lease)
-            _connectors_meta = meta
-            _connectors_databricks_names = databricks_names
+            with _lease_lock:
+                to_close = _retire_ephemeral_except_locked(loaded)
+                _track_ephemeral(loaded, lease=lease)
+                _connectors_meta = meta
+                _connectors_databricks_names = databricks_names
+            for connector in to_close:
+                _close_connector(connector)
             return loaded
-        _close_ephemeral_except(loaded)
-        _connectors = loaded
-        _connectors_databricks_names = databricks_names
-        _connectors_meta = meta
-        if lease:
-            _track_ephemeral(loaded, lease=True)
+        with _lease_lock:
+            to_close = _retire_ephemeral_except_locked(loaded)
+            _connectors = loaded
+            _connectors_databricks_names = databricks_names
+            _connectors_meta = meta
+            if lease:
+                _track_ephemeral(loaded, lease=True)
+        for connector in to_close:
+            _close_connector(connector)
         return list(loaded)
-    if lease:
-        _track_ephemeral(_connectors, lease=True)
-    return list(_connectors)
+    with _lease_lock:
+        cached = list(_connectors or [])
+        if lease:
+            _track_ephemeral(cached, lease=True)
+    return cached

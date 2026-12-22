@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse
+from auto_ontology.dal.reset import ResetMode
 from auto_ontology.ingestion_service.history import (
     get_last_failure_if_most_recent,
     get_last_successful_run,
@@ -79,12 +80,18 @@ async def ingest_connection(connection: dict[str, Any] = Body(...)) -> dict[str,
 
 
 @router.post("/ingest/delete", status_code=202, response_model=StatusResponse)
-async def ingest_delete(database_name: str) -> dict[str, str]:
+async def ingest_delete(
+    database_name: str, mode: ResetMode = ResetMode.OPERATOR_RESET
+) -> dict[str, str]:
     """Trigger a non-blocking reset of a database's ingested data.
 
     ``database_name`` is required: this endpoint always targets one database.
+    By default this is an operator reset: it wipes the ingested data
+    even for a connected database, preserving the connection identity.
+    ``mode=delete_cleanup`` is the delete-queued variant, which stands
+    down if a same-name successor connection exists.
     """
-    trigger_delete_ingest(database_name)
+    trigger_delete_ingest(database_name, ResetMode(mode))
     return {"status": "accepted"}
 
 

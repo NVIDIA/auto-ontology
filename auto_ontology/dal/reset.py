@@ -24,8 +24,10 @@ Two consequences worth knowing:
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
+from enum import StrEnum
 
 from sqlalchemy import delete, select, union
 
@@ -33,7 +35,7 @@ from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import (
     mark_column_reviews_of_deleted_sources,
 )
-from auto_ontology.dal.scope_lock import hold_scope
+from auto_ontology.dal.scope_lock import hold_operator_reset, hold_scope
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import (
     flag_untracked_of_sources,
@@ -50,6 +52,20 @@ from auto_ontology.vdb import (
 logger = logging.getLogger(__name__)
 
 
+class ResetMode(StrEnum):
+    """Why a reset is running.
+
+    ``DELETE_CLEANUP``: queued by a connection delete; the successor
+    guard applies, because a same-name connection created since the
+    delete owns the graph now. ``OPERATOR_RESET``: an operator asked
+    to wipe this database's ingested data (``POST /ingest/delete``);
+    no guard, and the connection identity row/secret are preserved.
+    """
+
+    DELETE_CLEANUP = "delete_cleanup"
+    OPERATOR_RESET = "operator_reset"
+
+
 @dataclass
 class ResetResult:
     """Summary of what a :func:`delete_all_data` call removed."""
@@ -59,6 +75,11 @@ class ResetResult:
     database_name: str | None
     data_rows: int
     semantic_rows: int
+    #: ``"deleted"``, or ``"skipped_successor"`` when delete-cleanup
+    #: stood down for a proven successor -- distinguishable from a
+    #: reset that ran and found nothing, so "202 but kept
+    #: everything" is observable.
+    status: str = "deleted"
 
 
 def _table_ids(database_name: str):
@@ -411,7 +432,10 @@ def _delete_data_vectors(database_name: str | None) -> int:
     return data_deleted
 
 
-def delete_all_data(database_name: str | None = None) -> ResetResult:
+def delete_all_data(
+    database_name: str | None = None,
+    mode: ResetMode = ResetMode.DELETE_CLEANUP,
+) -> ResetResult:
     """Delete every trace of a database, both layers included.
 
     **Order matters**: the semantic rows are identified *through* the catalog — a Term by the tables that
@@ -422,9 +446,29 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
     The scope is held across both halves (:func:`hold_scope`), so an upload
     cannot recreate it between the commit and the vector deletes and lose its
     vectors to the second half.
+
+    *mode* says why this reset is running (see :class:`ResetMode`).
+    Delete-cleanup is guarded: a proven same-name successor stands it
+    down, and a failed successor check raises (unknown is not
+    successor) so the caller can retry instead of losing the cleanup
+    forever. Operator reset is unguarded and preserves the connection
+    identity row/secret. Residual risk, by design: there is no durable
+    cleanup tombstone, so a process restart between delete and
+    cleanup, or recreating the name before cleanup runs, can still
+    orphan the old graph; a repeat DELETE re-queues cleanup while the
+    empty catalog row remains, and operator reset before recreating
+    is the recovery once a successor exists.
     """
-    with hold_scope(database_name):
-        if database_name is not None:
+    mode = ResetMode(mode)
+    if mode is ResetMode.OPERATOR_RESET and database_name is None:
+        raise ValueError("operator reset requires a database_name")
+    lock = (
+        hold_operator_reset(database_name)
+        if mode is ResetMode.OPERATOR_RESET and database_name is not None
+        else hold_scope(database_name)
+    )
+    with lock:
+        if database_name is not None and mode is ResetMode.DELETE_CLEANUP:
             # The reset is queued by name alone, so by the time it runs
             # a same-name successor may already exist and be ingested.
             # Writers share the scope across their row+Vault halves, so
@@ -432,24 +476,23 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
             # against create: a live connection (row JSON or Vault
             # secret, corrupt included) means the reset's incarnation
             # is gone and the successor's graph must not be erased.
+            # Tri-state: absent -> proceed, proven successor -> stand
+            # down, check failure -> raise for a bounded retry. The
+            # old code collapsed unknown into successor and dropped
+            # the cleanup forever, with no supported way to resubmit.
             from auto_ontology.dal.connections import connection_exists
 
-            try:
-                successor = connection_exists(database_name)
-            except Exception:
-                logger.exception(
-                    "delete_all_data: cannot prove no successor for %s; standing down",
-                    database_name,
-                )
-                successor = True
-            if successor:
+            if connection_exists(database_name):
                 logger.info(
                     "delete_all_data: a live connection named %s exists; "
                     "skipping the queued reset",
                     database_name,
                 )
                 return ResetResult(
-                    database_name=database_name, data_rows=0, semantic_rows=0
+                    database_name=database_name,
+                    data_rows=0,
+                    semantic_rows=0,
+                    status="skipped_successor",
                 )
         # Both layers in one transaction. Previously each delete autocommitted,
         # so a failure part-way through left the semantic layer gone and the
@@ -458,8 +501,15 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
         # ordering rule exists to avoid, and the ordering alone could not
         # prevent it.
         with write_transaction():
+            identity = (
+                _capture_identity_row(database_name)
+                if mode is ResetMode.OPERATOR_RESET and database_name is not None
+                else None
+            )
             _delete_semantic_rows(database_name)
             _delete_data_rows(database_name)
+            if identity is not None and database_name is not None:
+                _restore_identity_row(database_name, identity)
 
         # Outside the transaction on purpose: pgvector is reached over its own
         # connection and cannot be rolled back with the rows. Doing it after
@@ -472,6 +522,7 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
         database_name=database_name,
         data_rows=data_rows,
         semantic_rows=semantic_rows,
+        status="deleted",
     )
     logger.info(
         "delete_all_data: removed %d pgvector rows for database %s "
@@ -482,3 +533,41 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
         result.semantic_rows,
     )
     return result
+
+
+def _capture_identity_row(database_name: str) -> object:
+    """The catalog row's connection payload, or ``None`` if no row.
+
+    Operator reset deletes the row itself (cascade), which is where
+    legacy connection JSON lives; capturing the payload first is what
+    lets the identity survive the wipe. ``None`` here means no row
+    existed at all, distinct from a row with an empty (Vault-backed)
+    payload, which is captured as ``""``.
+    """
+    rows = store().query_read(
+        select(s.catalog_database.c.connection).where(
+            s.catalog_database.c.name == database_name
+        )
+    )
+    if not rows:
+        return None
+    return rows[0]["connection"] if rows[0]["connection"] is not None else ""
+
+
+def _restore_identity_row(database_name: str, identity: object) -> None:
+    """Re-insert the identity row an operator reset just deleted.
+
+    The Vault secret is untouched throughout; for a Vault-backed
+    connection the payload is empty and the row alone is the
+    identity listing iterates. Runs inside the reset transaction,
+    under the operator lock, so no edit can interleave.
+    """
+    from auto_ontology.dal.connections import insert_connection
+
+    if isinstance(identity, str):
+        payload = identity
+    elif identity:
+        payload = json.dumps(identity)
+    else:
+        payload = ""
+    insert_connection(connection=payload, database_name=database_name)

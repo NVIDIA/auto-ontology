@@ -146,12 +146,17 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
 
 
 def trigger_reset(database_name: str) -> None:
-    """Ask the ingestion service to reset a database's data (best-effort)."""
+    """Ask the ingestion service to clean up after a delete (best-effort).
+
+    Always delete-cleanup mode, hard-coded: this proxy queues cleanup
+    for a connection that was just deleted and must never be able to
+    request an operator reset, which would wipe a successor's graph.
+    """
     url = f"{_base_url()}/ingest/delete"
     try:
         httpx.post(
             url,
-            params={"database_name": database_name},
+            params={"database_name": database_name, "mode": "delete_cleanup"},
             headers=gateway_headers(),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
