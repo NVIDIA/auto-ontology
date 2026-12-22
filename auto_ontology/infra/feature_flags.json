@@ -30,7 +30,7 @@
       "group": "Catalog Ingest",
       "category": "Structured - population",
       "default": false,
-      "description": "Takes each column's sample values from its description (e.g. 'Possible values: …', 'Example: …') and removes them from it. No sample or distinct values are queried from the warehouse or stored."
+      "description": "Takes each column's sample values from its description (e.g. 'Possible values: …', 'Example: …') and removes them from it. Sample values are no longer taken from the warehouse, and the distinct and key value probes are skipped. Data Profiling and Date Time Fields - Date Format may still read a bounded sample of rows."
     },
     {
       "key": "description_generation_enabled",

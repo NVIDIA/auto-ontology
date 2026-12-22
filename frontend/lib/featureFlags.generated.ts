@@ -62,7 +62,7 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		name: "Sample Values From Descriptions",
 		group: "Catalog Ingest",
 		category: "Structured - population",
-		description: "Takes each column's sample values from its description (e.g. 'Possible values: \u2026', 'Example: \u2026') and removes them from it. No sample or distinct values are queried from the warehouse or stored.",
+		description: "Takes each column's sample values from its description (e.g. 'Possible values: \u2026', 'Example: \u2026') and removes them from it. Sample values are no longer taken from the warehouse, and the distinct and key value probes are skipped. Data Profiling and Date Time Fields - Date Format may still read a bounded sample of rows.",
 	},
 	description_generation_enabled: {
 		name: "Description Generation",
