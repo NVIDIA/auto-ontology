@@ -168,7 +168,7 @@ export const ConnectionModal = ({
 			(field) =>
 				field.secret !== true &&
 				!KEEPS_STORED_CREDENTIAL.has(field.key) &&
-				(values[field.key] ?? '') !== (initial[field.key] ?? ''),
+				(values[field.key] ?? '').trim() !== (initial[field.key] ?? '').trim(),
 		);
 		if (serverSettingsChanged) return new Set();
 		const stored = connection.connection as Record<string, unknown>;

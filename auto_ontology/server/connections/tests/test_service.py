@@ -346,6 +346,21 @@ def _postgres_connection(**changes: object) -> dict[str, object]:
                 "auth_mode": "service_account",
             },
         ),
+        # Flags the connectors read as on or off in more than one spelling.
+        (
+            {**_fabric_connection(), "token_auth": "1"},
+            {**_fabric_connection(), "token_auth": "true"},
+        ),
+        (
+            {**_fabric_connection(), "include_query_history": "yes"},
+            {**_fabric_connection(), "include_query_history": "1"},
+        ),
+        # A pasted URL is the host to the connectors that take one.
+        (
+            _databricks_connection(host="https://example.databricks.com/"),
+            _databricks_connection(host="example.databricks.com"),
+        ),
+        (_postgres_connection(host="db.example.com/"), _postgres_connection()),
         # A stored setting the request leaves out is not carried into the save.
         (_postgres_connection(ssl_verify="false"), _postgres_connection()),
     ],
@@ -365,6 +380,17 @@ def test_stored_secret_is_reused_when_only_defaults_or_scope_differ(
         (_postgres_connection(port="5432"), {"port": "5433"}),
         ({**_fabric_connection(), "token_auth": "true"}, {"token_auth": "false"}),
         (_fabric_connection(), {"include_query_history": "true"}),
+        (_databricks_connection(), {"host": "https://other.databricks.com/"}),
+        (
+            {
+                "type": "clickhouse",
+                "host": "https://ch.example.com",
+                "user": "u",
+                "password": "secret",
+                "database": "d",
+            },
+            {"host": "ch.example.com"},
+        ),
     ],
 )
 def test_a_genuinely_different_port_or_flag_is_still_a_change(

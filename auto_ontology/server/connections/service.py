@@ -149,26 +149,41 @@ _SETTING_DEFAULTS = {
     "include_query_history": "false",
     "auth_mode": "service_account",
 }
+# The spellings the connectors read as a flag, for the settings that are one.
+_BOOLEAN_SETTINGS = frozenset({"token_auth", "include_query_history"})
 _BOOLEAN_WORDS = {
     "true": "true",
     "yes": "true",
-    "on": "true",
+    "1": "true",
     "false": "false",
     "no": "false",
-    "off": "false",
+    "0": "false",
 }
+# Connectors that read a pasted URL as a host: they drop the scheme, and every
+# connector drops a trailing slash. ClickHouse keeps the scheme as its transport.
+_SCHEME_STRIPPING_TYPES = frozenset({"databricks", "kyuubi", "trino", "fabric"})
 
 
 def _setting(source: Mapping[str, Any], key: str) -> str:
-    """A setting as the connector reads it: trimmed, booleans spelled one way,
-    and a missing value replaced by the connector's default."""
+    """A setting as the connector reads it: trimmed, a flag spelled one way, a
+    pasted host reduced to the host, and a missing value replaced by the
+    connector's default."""
     value = source.get(key)
     text = "" if value is None else str(value).strip()
-    if text:
-        return _BOOLEAN_WORDS.get(text.lower(), text) if key != "port" else text
-    if key == "port":
-        return _DEFAULT_PORTS.get(str(source.get("type") or "").strip().lower(), "")
-    return _SETTING_DEFAULTS.get(key, "")
+    conn_type = str(source.get("type") or "").strip().lower()
+    if not text:
+        if key == "port":
+            return _DEFAULT_PORTS.get(conn_type, "")
+        return _SETTING_DEFAULTS.get(key, "")
+    if key in _BOOLEAN_SETTINGS:
+        return _BOOLEAN_WORDS.get(text.lower(), text)
+    if key == "host":
+        text = text.rstrip("/")
+        if conn_type in _SCHEME_STRIPPING_TYPES and text.startswith(
+            ("https://", "http://")
+        ):
+            text = text.split("://", 1)[1]
+    return text
 
 
 def _changed_settings(
@@ -180,7 +195,8 @@ def _changed_settings(
     default: a stored setting the request leaves out is not carried into the
     saved connection, so it cannot send the credential anywhere. A missing
     setting equals its default, surrounding whitespace is ignored, and booleans
-    compare by meaning; anything else, case included, must match exactly.
+    compare by meaning, a host compares as the connector reads it; anything
+    else, case included, must match exactly.
     """
     keys = {
         str(key)
