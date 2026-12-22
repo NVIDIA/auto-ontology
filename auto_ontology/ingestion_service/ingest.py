@@ -257,7 +257,10 @@ def _run_delete_ingest(
                 # env dormant (a UI sibling lives), env cannot own
                 # the graph, so a broken unrelated env connector
                 # must not block cleanup. Evaluated by
-                # delete_all_data under the scope lock.
+                # delete_all_data under the scope lock. Trade: the
+                # probe opens env connectors in-lock, unbounded;
+                # cleanup is rare and writers wait, rather than the
+                # decision reading a stale instant.
                 if preexisting_identities is not None and not _env_is_eligible():
                     return False
                 return env_owns_database(database_name)  # type: ignore[arg-type]

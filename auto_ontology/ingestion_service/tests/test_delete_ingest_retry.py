@@ -446,3 +446,35 @@ def test_env_probe_failure_before_match_is_logged(
     with caplog.at_level(logging.WARNING):
         assert conn_mod.env_owns_database("catalog") is True
     assert "ConnectionError" in caplog.text
+
+
+def test_env_callback_evaluated_by_real_delete_all_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The in-lock env callback is honored by real delete_all_data,
+    not just by test fakes: True stands down with no wipe, a probe
+    failure propagates with no wipe."""
+    from contextlib import contextmanager
+
+    from auto_ontology.dal import connections as dal_connections
+    from auto_ontology.dal import reset as reset_mod
+
+    @contextmanager
+    def noop(*a: Any, **k: Any) -> Any:
+        yield
+
+    monkeypatch.setattr(reset_mod, "hold_scope", noop)
+    monkeypatch.setattr(dal_connections, "connection_exists", lambda name: False)
+    monkeypatch.setattr(
+        reset_mod,
+        "write_transaction",
+        lambda: (_ for _ in ()).throw(AssertionError("must not wipe")),
+    )
+    result = reset_mod.delete_all_data("catalog", env_successor_check=lambda: True)
+    assert result.status == "skipped_successor"
+
+    def probe_fails() -> bool:
+        raise ConnectionError("env ownership unknown")
+
+    with pytest.raises(ConnectionError, match="unknown"):
+        reset_mod.delete_all_data("catalog", env_successor_check=probe_fails)
