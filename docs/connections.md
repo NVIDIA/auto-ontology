@@ -131,7 +131,7 @@ athena://eu-west-1?output_location=s3://my-bucket/athena/&profile=analytics
 | `profile`           | Named AWS profile to take credentials from. |
 | `include_query_history` | `true` to ingest query history. Off by default. |
 | `history_workgroup` | Workgroup to read query history from, when it is on. Repeat it for several. Defaults to `workgroup`. |
-| `endpoint_url`      | Athena endpoint override, for a VPC interface endpoint. |
+| `endpoint_url`      | Athena endpoint override, for a VPC interface endpoint. Must be `https://`; `http://` is accepted only for a loopback address, for a local emulator. |
 | `max_rows`          | Most rows read from one query's result. Defaults to 50000. |
 
 **Credentials.** A `CONNECTION_STRINGS` URL normally carries none: the AWS

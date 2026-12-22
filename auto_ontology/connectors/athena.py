@@ -106,9 +106,8 @@ _QUERY_HISTORY_LIMIT = 10_000
 # Executions looked at, per workgroup, before giving up on a very busy one;
 # each batch of 50 is one API call.
 _QUERY_HISTORY_SCAN_LIMIT = 50_000
-# The longest a DML query may run (the service quota can be raised to 4 hours).
-# A query that ended inside the window can have been submitted this long before.
-_MAX_QUERY_HOURS = 4
+# Hosts an ``endpoint_url`` may name over plain HTTP.
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 _REGION = re.compile(r"^[a-z]{2,}(-[a-z0-9]+)+$")
 _ENDPOINT_HOST = re.compile(r"^athena(?:-fips)?\.([a-z0-9-]+)\.")
@@ -276,6 +275,22 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
             f"Athena output_location must be an s3:// URI, got {output_location!r}"
         )
 
+    endpoint_url = _first(query, "endpoint_url")
+    if endpoint_url:
+        # Over plain HTTP the SQL, the results and a session token's header
+        # would cross the network in the clear. A loopback address is the
+        # exception, for a local emulator.
+        endpoint = urlparse(endpoint_url)
+        scheme = endpoint.scheme.lower()
+        loopback = endpoint.hostname in _LOOPBACK_HOSTS
+        if not endpoint.hostname or not (
+            scheme == "https" or (scheme == "http" and loopback)
+        ):
+            raise ValueError(
+                "Athena endpoint_url must be an https:// URL (http:// is "
+                "accepted only for a loopback address)"
+            )
+
     workgroup = _first(query, "workgroup", "work_group") or DEFAULT_WORKGROUP
     # Repeatable rather than comma-separated: CONNECTION_STRINGS itself is split
     # on commas, so a comma inside one URL would cut it in two.
@@ -293,7 +308,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         "secret_access_key": secret_access_key,
         "session_token": session_token,
         "profile": profile,
-        "endpoint_url": _first(query, "endpoint_url"),
+        "endpoint_url": endpoint_url,
         "include_query_history": (_first(query, "include_query_history") or "").lower()
         in ("1", "true", "yes"),
         "history_workgroups": history_workgroups or [workgroup],
@@ -1022,8 +1037,6 @@ class AthenaDatabase(SQLDatabase):
         the allowance and leave the next contributing only its first page.
         """
         client = self._client()
-        # Nothing submitted this long before the window can have ended inside it.
-        oldest_submission = window_start - timedelta(hours=_MAX_QUERY_HOURS)
 
         rows: list[tuple[datetime, str]] = []
         examined = 0
@@ -1041,9 +1054,9 @@ class AthenaDatabase(SQLDatabase):
             # batches must still reach the scan limit.
             examined += len(ids)
             for execution in batch.get("QueryExecutions", []):
-                submitted = execution.get("Status", {}).get("SubmissionDateTime")
-                if submitted is not None and submitted < oldest_submission:
-                    continue
+                # Judged by when it ended, never by when it was submitted: a
+                # query can wait in a capacity reservation's queue for hours
+                # and still finish inside the window.
                 row = self._history_row(execution, window_start)
                 if row is not None:
                     rows.append(row)

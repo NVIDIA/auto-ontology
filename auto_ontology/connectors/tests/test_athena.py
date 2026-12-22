@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
+from urllib.parse import quote
 
 import numpy as np
 import pandas as pd
@@ -257,6 +258,39 @@ def test_a_profile_and_an_access_key_are_exclusive() -> None:
 def test_a_session_token_needs_an_access_key() -> None:
     with pytest.raises(ValueError, match="session_token"):
         _parse_connection_string("athena://us-east-1?session_token=abc")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://vpce-0abc.athena.us-east-1.vpce.amazonaws.com",
+        "HTTPS://athena.us-east-1.amazonaws.com",
+        "http://localhost:4566",
+        "http://127.0.0.1:4566",
+        "http://[::1]:4566",
+    ],
+)
+def test_an_endpoint_override_is_https_or_loopback(endpoint: str) -> None:
+    settings = _parse_connection_string(
+        f"{URL}?endpoint_url={quote(endpoint, safe='')}"
+    )
+
+    assert settings["endpoint_url"] == endpoint
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://vpce-0abc.athena.us-east-1.vpce.amazonaws.com",
+        "http://localhost.example.com:4566",
+        "vpce-0abc.athena.us-east-1.vpce.amazonaws.com",
+        "ftp://localhost",
+        "https://",
+    ],
+)
+def test_an_endpoint_override_over_plain_http_is_refused(endpoint: str) -> None:
+    with pytest.raises(ValueError, match="https://"):
+        _parse_connection_string(f"{URL}?endpoint_url={quote(endpoint, safe='')}")
 
 
 def test_output_location_must_be_s3() -> None:
@@ -1422,6 +1456,20 @@ def test_history_returns_recent_successful_selects_newest_first() -> None:
         "WITH a AS (SELECT 3) SELECT * FROM a",
         "SELECT 1",
     ]
+
+
+def test_history_keeps_a_query_that_waited_long_before_it_ran() -> None:
+    """An execution is in the window by when it ended. One queued for hours in
+    a capacity reservation was submitted long before and still belongs."""
+    queued = _execution("SELECT queued", ended_hours_ago=1)
+    queued["Status"]["SubmissionDateTime"] = NOW - timedelta(hours=40)
+    old = _execution("SELECT old", ended_hours_ago=30)
+    database = AthenaDatabase(HISTORY_URL)
+    _with_history(database, "primary", [queued, old])
+
+    frame = database.get_queries(hours=24)
+
+    assert frame["query_text"].tolist() == ["SELECT queued"]
 
 
 def test_history_leaves_out_what_is_not_worth_learning_from() -> None:
