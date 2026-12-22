@@ -121,7 +121,10 @@ def run_ingest(connector: SQLDatabase) -> None:
         and tables_df.empty
     ):
         rows_written = sync_catalog_embeddings(
-            database_name, embed_params, confirmed_empty=True
+            database_name,
+            embed_params,
+            confirmed_empty=True,
+            authorized_scope_token=getattr(connector, "authorized_scope_token", None),
         )
     else:
         rows_written = sync_catalog_embeddings(database_name, embed_params)

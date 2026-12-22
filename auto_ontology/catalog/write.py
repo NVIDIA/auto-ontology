@@ -29,6 +29,8 @@ from auto_ontology.catalog.store.schemas import (
     reset_pks,
 )
 from auto_ontology.catalog.services.schema import add_schema
+from auto_ontology.connectors.registry import is_empty_scope_authorized
+from auto_ontology.dal.scope_lock import hold_scope, share_scope
 from auto_ontology.dal.session import write_transaction
 
 logger = logging.getLogger(__name__)
@@ -43,12 +45,23 @@ def populate_tabular_data(data, num_workers, dialect):
     columns_df = data["columns"]
 
     if tables_df is not None and tables_df.empty and data.get("replace_empty"):
-        # Reuse the normal schema diff and its cascading cleanup, preserving
-        # the database row, connection, and uploads. No key/query work remains.
-        with write_transaction():
-            return populate_db(
-                tables_df, columns_df, data["database_name"], num_workers
-            )
+        # Fence destructive empty-scope reconciliation under the exclusive scope
+        # lock so a stale refresh cannot erase a newer widened scope or race
+        # with a concurrent catalog write.
+        database = data["database_name"]
+        with hold_scope(database):
+            if not is_empty_scope_authorized(
+                database, data.get("authorized_scope_token")
+            ):
+                data["replace_empty_skipped"] = True
+                logger.warning(
+                    "Skipping stale empty-scope catalog cleanup for %s: "
+                    "saved connection scope changed",
+                    database,
+                )
+                return {}
+            with write_transaction():
+                return populate_db(tables_df, columns_df, database, num_workers)
     if tables_df is None or tables_df.empty:
         logger.warning("No tables found in source database; skipping graph population.")
         return {}
@@ -56,19 +69,20 @@ def populate_tabular_data(data, num_workers, dialect):
     database = data["database_name"]
     logger.info(f"Started parsing db {database}.")
 
-    all_schemas = populate_db(tables_df, columns_df, database, num_workers)
+    with share_scope(database):
+        all_schemas = populate_db(tables_df, columns_df, database, num_workers)
 
-    if "fks" in data:
-        populate_fks(fks=data["fks"], database_name=database)
+        if "fks" in data:
+            populate_fks(fks=data["fks"], database_name=database)
 
-    if "pks" in data:
-        populate_pks(pks=data["pks"], database_name=database)
+        if "pks" in data:
+            populate_pks(pks=data["pks"], database_name=database)
 
-    if "partitions" in data:
-        populate_partition_columns(data["partitions"], database_name=database)
+        if "partitions" in data:
+            populate_partition_columns(data["partitions"], database_name=database)
 
-    if "queries" in data:
-        populate_queries(all_schemas, data["queries"], num_workers, [dialect])
+        if "queries" in data:
+            populate_queries(all_schemas, data["queries"], num_workers, [dialect])
 
     return all_schemas
 

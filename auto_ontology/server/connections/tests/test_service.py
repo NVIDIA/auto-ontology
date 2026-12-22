@@ -1862,3 +1862,59 @@ def test_sql_server_rejects_folded_catalog_only_names(
         store.return_value.query_read.return_value = [{"name": saved}]
         service.test_connection(_mssql_connection(database=incoming))
     connect.assert_not_called()
+
+
+def test_scope_version_is_server_managed_and_stripped_from_public_payload() -> None:
+    from auto_ontology.server.connections.router import _serialize_connection
+
+    stored_payloads: list[dict[str, object]] = []
+
+    def fake_insert(*, connection: str, database_name: str) -> dict[str, object]:
+        stored_payloads.append(json.loads(connection))
+        return {"name": database_name}
+
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "find_catalog_name_for_connection", return_value=None),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection", side_effect=fake_insert),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        created = service.create_connection(
+            connection=_mssql_connection(schemas=["hidden"], scope_version="forged")
+        )
+
+    assert created["scope_version"] != "forged"
+    assert isinstance(created["scope_version"], str) and created["scope_version"]
+    assert "scope_version" not in _serialize_connection(created)["connection"]
+
+    # Credential-only edit keeps the saved scope_version and allows blank password reuse.
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(created)),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection", side_effect=fake_insert),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        rotated = service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(password="new-secret", schemas=["hidden"]),
+        )
+    assert rotated["scope_version"] == created["scope_version"]
+    trigger_ingest.assert_not_called()
+
+    # Widening the schema allowlist stamps a new scope_version and triggers re-ingest.
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(rotated)),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection", side_effect=fake_insert),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        widened = service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(password="", schemas=[]),
+        )
+    assert widened["scope_version"] != rotated["scope_version"]
+    trigger_ingest.assert_called_once()

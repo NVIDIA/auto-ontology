@@ -70,11 +70,13 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
 }
 
 _Spec = tuple[str, "list[str] | None", TableFilter]
+ScopeToken = tuple[str | None, tuple[str, ...], str, str]
 
 
 class _Source(NamedTuple):
     database: str
     build: Callable[[], _Spec]
+    scope_token: ScopeToken | None = None
 
 
 _connectors: list[SQLDatabase] | None = None
@@ -168,6 +170,55 @@ def schema_filter(connection: Mapping[str, Any]) -> list[str] | None:
         return None
     schemas = [str(s).strip() for s in raw if str(s).strip()]
     return schemas or None
+
+
+def connection_scope_token(connection: Mapping[str, Any]) -> ScopeToken:
+    """Return the saved scope revision and filter tuple for *connection*.
+
+    Used to fence destructive empty-scope reconciliation so an older refresh
+    cannot erase a catalog published under a newer or deleted connection config.
+    """
+    version = connection.get("scope_version")
+    schemas = tuple(sorted(schema_filter(connection) or ()))
+    allow = str(connection.get("table_allow_regex") or "")
+    deny = str(connection.get("table_deny_regex") or "")
+    return (None if version is None else str(version), schemas, allow, deny)
+
+
+def saved_connection_scope_token(database_name: str) -> ScopeToken | None:
+    """Return the current saved scope token for *database_name*, or ``None``."""
+    from auto_ontology.dal.connections import list_connections
+
+    target = database_name.strip()
+    if not target:
+        return None
+    connections = list_connections()
+    for conn in connections:
+        if str(conn.get("database") or "").strip() == target:
+            return connection_scope_token(conn)
+    folded = target.casefold()
+    for conn in connections:
+        if str(conn.get("database") or "").strip().casefold() == folded:
+            return connection_scope_token(conn)
+    return None
+
+
+def is_empty_scope_authorized(
+    database_name: str, authorized_token: ScopeToken | None
+) -> bool:
+    """Whether *authorized_token* still matches the saved connection for *database_name*.
+
+    Connectors built from the registry always carry a non-``None`` token, so any
+    scope change, scope revision bump, or connection deletion fails closed.
+    Direct/standalone callers without a token are permitted only when no saved
+    connection manages *database_name*.
+    """
+    if not database_name or not database_name.strip():
+        return False
+    current_token = saved_connection_scope_token(database_name)
+    if authorized_token is None:
+        return current_token is None
+    return current_token == authorized_token
 
 
 def _table_filter(connection: dict) -> TableFilter:
@@ -268,23 +319,10 @@ def create_connector(
         raise
 
 
-def get_connectors_for_subject_token(
+def get_connector_snapshot_for_subject_token(
     subject_token: str | None,
-) -> list[SQLDatabase]:
-    """Build connectors, authenticating federated connections as the caller.
-
-    Connections with "Authenticate as signed-in user" enabled get their stored
-    PAT replaced by a token exchanged from *subject_token* (the caller's SSO
-    JWT), so SQL runs under that user's Unity Catalog grants. Every other
-    connection is untouched and reuses the shared cache.
-
-    Fail-closed: a federated connection with no usable subject token raises
-    rather than falling back to the stored PAT — otherwise the query would
-    silently run with the PAT's broader privileges.
-
-    Raises:
-        DatabricksOAuthError: no subject token, or the exchange was rejected.
-    """
+) -> "ConnectorSnapshot":
+    """Like :func:`get_connectors_for_subject_token`, keeping unavailable names."""
     from auto_ontology.connectors.databricks_oauth import (
         DatabricksOAuthError,
         exchange_subject_token,
@@ -300,7 +338,7 @@ def get_connectors_for_subject_token(
 
     federated = [conn for conn in connections if uses_sso_federation(conn)]
     if not federated:
-        return get_connectors()
+        return get_connector_snapshot()
 
     if not subject_token:
         raise DatabricksOAuthError(
@@ -325,14 +363,39 @@ def get_connectors_for_subject_token(
         federated_names.add(connector.database_name)
         loaded.append(connector)
 
-    # Non-federated connections keep their own credentials; reuse the shared
-    # cache rather than rebuilding them per request.
+    shared = get_connector_snapshot()
     loaded.extend(
         connector
-        for connector in get_connectors()
+        for connector in shared.loaded
         if connector.database_name not in federated_names
     )
-    return loaded
+    federated_folded = {name.strip().casefold() for name in federated_names}
+    pending = tuple(
+        name
+        for name in shared.pending
+        if not name or name.strip().casefold() not in federated_folded
+    )
+    return ConnectorSnapshot(tuple(loaded), pending)
+
+
+def get_connectors_for_subject_token(
+    subject_token: str | None,
+) -> list[SQLDatabase]:
+    """Build connectors, authenticating federated connections as the caller.
+
+    Connections with "Authenticate as signed-in user" enabled get their stored
+    PAT replaced by a token exchanged from *subject_token* (the caller's SSO
+    JWT), so SQL runs under that user's Unity Catalog grants. Every other
+    connection is untouched and reuses the shared cache.
+
+    Fail-closed: a federated connection with no usable subject token raises
+    rather than falling back to the stored PAT — otherwise the query would
+    silently run with the PAT's broader privileges.
+
+    Raises:
+        DatabricksOAuthError: no subject token, or the exchange was rejected.
+    """
+    return list(get_connector_snapshot_for_subject_token(subject_token).loaded)
 
 
 def _load_connector(
@@ -361,6 +424,8 @@ def _load_connector(
             redact_connection_string(cs),
         )
         return False
+    if source.scope_token is not None:
+        connector.authorized_scope_token = source.scope_token
     database_name = connector.database_name
     if (existing_names and database_name in existing_names) or any(
         other.database_name == database_name for other in loaded
@@ -512,6 +577,7 @@ def get_connector_snapshot() -> ConnectorSnapshot:
                             schema_filter(conn),
                             _table_filter(conn),
                         ),
+                        connection_scope_token(conn),
                     )
                     for conn in list_connections()
                 ]

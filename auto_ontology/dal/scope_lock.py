@@ -46,10 +46,14 @@ _ALL_SCOPES_LOCK = 0x414F5253  # AORS: Auto-Ontology reset scope.
 #: database must fail the lock, not hang the request holding it.
 _CONNECT_TIMEOUT_S = 3
 
-#: Scopes this context already shares. Asking again from a transaction would
-#: queue behind a waiting reset, which waits on the lock already held here --
-#: a deadlock Postgres cannot see, since one side of it is this process.
+#: Scopes this context already shares or holds exclusively. Asking again from a
+#: transaction or nested block would queue behind a waiting reset or our own
+#: exclusive session lock -- a deadlock Postgres cannot see, since one side of
+#: it is this process.
 _shared: ContextVar[frozenset[str]] = ContextVar("_shared_scopes", default=frozenset())
+_held: ContextVar[frozenset[str | None]] = ContextVar(
+    "_held_scopes", default=frozenset()
+)
 
 
 def _scope_key(database_name: str) -> str:
@@ -76,22 +80,39 @@ def _locked(statement: str, parameters: tuple[object, ...]) -> Iterator[None]:
 @contextmanager
 def hold_scope(database_name: str | None) -> Iterator[None]:
     """Hold writers out of *database_name*, or every scope, for the block."""
+    held = _held.get()
     if database_name is None:
-        with _locked("SELECT pg_advisory_lock(%s)", (_ALL_SCOPES_LOCK,)):
+        if None in held:
             yield
+            return
+        with _locked("SELECT pg_advisory_lock(%s)", (_ALL_SCOPES_LOCK,)):
+            token = _held.set(held | {None})
+            try:
+                yield
+            finally:
+                _held.reset(token)
+        return
+    key = _scope_key(database_name)
+    if None in held or key in held:
+        yield
         return
     with _locked(
         "SELECT pg_advisory_lock_shared(%s), pg_advisory_lock(hashtextextended(%s, 0))",
-        (_ALL_SCOPES_LOCK, _scope_key(database_name)),
+        (_ALL_SCOPES_LOCK, key),
     ):
-        yield
+        token = _held.set(held | {key})
+        try:
+            yield
+        finally:
+            _held.reset(token)
 
 
 @contextmanager
 def share_scope(database_name: str) -> Iterator[None]:
     """Write to *database_name* for the block with no reset of it in between."""
     key = _scope_key(database_name)
-    if key in _shared.get():
+    held = _held.get()
+    if None in held or key in held or key in _shared.get():
         yield
         return
     with _locked(
@@ -108,7 +129,9 @@ def share_scope(database_name: str) -> Iterator[None]:
 
 def wait_for_reset(database_name: str) -> None:
     """Inside a write transaction: wait while a reset is clearing this scope."""
-    if _scope_key(database_name) in _shared.get():
+    key = _scope_key(database_name)
+    held = _held.get()
+    if None in held or key in held or key in _shared.get():
         return
     if session.get_engine().dialect.name != "postgresql":
         return
@@ -117,5 +140,5 @@ def wait_for_reset(database_name: str) -> None:
             "SELECT pg_advisory_xact_lock_shared(:all_scopes), "
             "pg_advisory_xact_lock_shared(hashtextextended(:scope, 0))"
         ),
-        {"all_scopes": _ALL_SCOPES_LOCK, "scope": _scope_key(database_name)},
+        {"all_scopes": _ALL_SCOPES_LOCK, "scope": key},
     )

@@ -377,3 +377,75 @@ def test_filtered_sql_server_empty_refresh_removes_stale_catalog(
     vdb.fetch_rows_for_diff.return_value = {}
     ingest.run_ingest(db)
     assert catalog.tables(source_db) == set()
+
+
+def test_stale_empty_sql_server_refresh_cannot_erase_widened_scope(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older empty-scope refresh must not wipe a catalog published under a newer config."""
+    import json
+    from unittest.mock import Mock
+
+    from auto_ontology.connectors import registry
+    from auto_ontology.connectors.mssql import MSSQLDatabase
+    from auto_ontology.dal.connections import insert_connection
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.utils import catalog_embed_sync
+
+    _ingest(source_db)
+    assert catalog.tables(source_db) == {"customer", "orders"}
+
+    narrow = {
+        "type": "mssql",
+        "host": "db.example.com",
+        "port": "1433",
+        "user": "user",
+        "password": "secret",
+        "database": source_db,
+        "schemas": ["hidden"],
+        "scope_version": "rev-1",
+    }
+    insert_connection(connection=json.dumps(narrow), database_name=source_db)
+
+    monkeypatch.setattr(MSSQLDatabase, "ping", lambda self: None)
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: False)
+    monkeypatch.setattr(ingest, "get_embed_params", lambda: {})
+    vdb = Mock()
+    vdb.fetch_rows_for_diff.return_value = {"live-table": [], "live-column": []}
+    monkeypatch.setattr(catalog_embed_sync, "get_data_vdb", lambda: vdb)
+
+    # Simulate an ingest run that captured the narrow rev-1 scope.
+    stale_connector = MSSQLDatabase(
+        f"mssql://user:secret@db.example.com/{source_db}", schemas=["hidden"]
+    )
+    stale_connector.authorized_scope_token = registry.connection_scope_token(narrow)
+    monkeypatch.setattr(stale_connector, "_list_user_schemas", lambda: ["shop"])
+
+    # Before the stale run commits, the operator widens the connection (rev-2).
+    widened = {**narrow, "schemas": [], "scope_version": "rev-2"}
+    insert_connection(connection=json.dumps(widened), database_name=source_db)
+
+    # Stale empty run finishes after the widened scope is active: must be fenced.
+    ingest.run_ingest(stale_connector)
+    assert catalog.tables(source_db) == {"customer", "orders"}
+    vdb.delete_by_ids.assert_not_called()
+
+    # Even if the operator later narrows back to ["hidden"] (ABA: rev-3), the
+    # rev-1 connector is still fenced because its saved version is superseded.
+    renarrowed = {**narrow, "schemas": ["hidden"], "scope_version": "rev-3"}
+    insert_connection(connection=json.dumps(renarrowed), database_name=source_db)
+    ingest.run_ingest(stale_connector)
+    assert catalog.tables(source_db) == {"customer", "orders"}
+    vdb.delete_by_ids.assert_not_called()
+
+    # A fresh connector carrying the current rev-3 token IS authorized to clear.
+    current_connector = MSSQLDatabase(
+        f"mssql://user:secret@db.example.com/{source_db}", schemas=["hidden"]
+    )
+    current_connector.authorized_scope_token = registry.connection_scope_token(
+        renarrowed
+    )
+    monkeypatch.setattr(current_connector, "_list_user_schemas", lambda: ["shop"])
+    ingest.run_ingest(current_connector)
+    assert catalog.tables(source_db) == set()
+    vdb.delete_by_ids.assert_called_once_with(["live-column", "live-table"])

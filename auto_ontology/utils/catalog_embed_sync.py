@@ -43,11 +43,21 @@ it removes the catalog and the user-authored semantic layer too.) Every writer o
 :func:`~auto_ontology.utils.embedding.stamp_embed_model`, or it hides the next
 model change the same way.
 
-Nothing serialises two syncs of one database. Their writes are upserts under a
-deterministic row id, so overlapping runs cannot duplicate a row, but one that read
-the catalog before the other added a node, then read the vectors after, takes
-the new node's vector for a removed one and deletes it. That is a narrow window
-and the next sync re-embeds the node; it is accepted rather than locked against.
+Nothing serialises two normal incremental syncs of one database. Their writes
+are upserts under a deterministic row id, so overlapping runs cannot duplicate
+a row, but one that read the catalog before the other added a node, then read
+the vectors after, takes the new node's vector for a removed one and deletes
+it. That is a narrow single-node window and the next sync re-embeds the node;
+it is accepted rather than locked against.
+
+Whole-database cleanup for an intentionally empty filtered catalog
+(``confirmed_empty=True``) is *not* covered by that acceptance: deleting every
+Table/Column vector for a concurrently restored catalog would leave the whole
+database unsearchable until a later sync. That branch therefore acquires the
+exclusive scope lock (:func:`auto_ontology.dal.scope_lock.hold_scope`),
+serialising against concurrent catalog writes (which hold ``share_scope``) and
+connection-scope edits, re-verifies the authorizing scope token when supplied,
+and deletes vectors only if the stored catalog is still empty under the lock.
 
 A changed row is replaced without a gap: the new row is written first (upsert),
 and only then are the older copies of that node deleted, so a crash between the
@@ -62,7 +72,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from auto_ontology.catalog.constants import Labels
+from auto_ontology.connectors.registry import is_empty_scope_authorized
 from auto_ontology.dal.datasources import fetch_tables_and_columns_by_database
+from auto_ontology.dal.scope_lock import hold_scope
 from auto_ontology.utils.embedding import (
     EmbedParams,
     batch_embed_chunks,
@@ -75,6 +87,7 @@ from auto_ontology.vdb.records import to_vdb_records
 logger = logging.getLogger(__name__)
 
 _LABELS = [Labels.TABLE, Labels.COLUMN]
+_UNSET = object()
 
 # Databases already warned about unstamped rows, so a long-lived scheduler
 # says it once per process rather than on every ingest.
@@ -197,6 +210,7 @@ def sync_catalog_embeddings(
     force: bool = False,
     strict: bool = False,
     confirmed_empty: bool = False,
+    authorized_scope_token: Any = _UNSET,
 ) -> int:
     """Embed what changed in *database_name*'s catalog; returns rows written.
 
@@ -212,14 +226,37 @@ def sync_catalog_embeddings(
     caller that reports completion (the rebuild command): written rows alone say
     nothing about the ones that were not.
     """
-    tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
-    if confirmed_empty and tables_df.empty and columns_df.empty:
-        # Only an explicit empty extraction followed by an empty store read
-        # authorizes removing the last Table/Column vectors. Preserve uploads.
-        vdb = get_data_vdb()
-        stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
-        vdb.delete_by_ids(sorted(stored))
+    if confirmed_empty:
+        # Hold the exclusive scope lock across authorization, catalog emptiness
+        # check, and Table/Column vector deletion so a concurrent ingest cannot
+        # restore tables between the empty read and the vector delete.
+        with hold_scope(database_name):
+            if authorized_scope_token is not _UNSET and not is_empty_scope_authorized(
+                database_name, authorized_scope_token
+            ):
+                logger.warning(
+                    "Skipping stale confirmed-empty vector cleanup for %s: "
+                    "saved connection scope changed",
+                    database_name,
+                )
+                return 0
+            tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
+            if tables_df.empty and columns_df.empty:
+                # Only an explicit empty extraction followed by an empty store
+                # read under the scope lock authorizes removing the last
+                # Table/Column vectors. Preserve uploads.
+                vdb = get_data_vdb()
+                stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
+                vdb.delete_by_ids(sorted(stored))
+                return 0
+        logger.info(
+            "Catalog for database %s was populated before confirmed-empty "
+            "vector cleanup; leaving its embeddings untouched",
+            database_name,
+        )
         return 0
+
+    tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
     if tables_df.empty:
         # An empty catalog is a failed or empty extract far more often than a
         # database with no tables, and acting on it would delete every row.

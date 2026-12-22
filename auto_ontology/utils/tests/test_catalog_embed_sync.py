@@ -448,3 +448,101 @@ def test_stamped_rows_are_not_warned_about(
         mod.sync_catalog_embeddings("db", _params())
 
     assert not [r for r in caplog.records if "no embed_model" in r.message]
+
+
+def test_confirmed_empty_cleanup_serializes_under_scope_lock_and_checks_catalog_under_lock(
+    catalog: dict[str, list],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+
+    events: list[str] = []
+    vdb = _Vdb(catalog)
+    monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: vdb)
+
+    @contextmanager
+    def fake_hold_scope(database_name: str):
+        events.append(f"lock:{database_name}")
+        try:
+            yield
+        finally:
+            events.append(f"unlock:{database_name}")
+
+    def empty_catalog(_db: str):
+        events.append("read_catalog")
+        return pd.DataFrame(), pd.DataFrame()
+
+    orig_fetch = vdb.fetch_rows_for_diff
+    orig_delete = vdb.delete_by_ids
+
+    def tracked_fetch(db: str, labels: list[str]):
+        events.append("read_vdb")
+        return orig_fetch(db, labels)
+
+    def tracked_delete(ids: list[str]):
+        events.append("delete_vdb")
+        return orig_delete(ids)
+
+    vdb.fetch_rows_for_diff = tracked_fetch  # type: ignore[method-assign]
+    vdb.delete_by_ids = tracked_delete  # type: ignore[method-assign]
+    monkeypatch.setattr(mod, "hold_scope", fake_hold_scope)
+    monkeypatch.setattr(mod, "fetch_tables_and_columns_by_database", empty_catalog)
+
+    assert mod.sync_catalog_embeddings("db", _params(), confirmed_empty=True) == 0
+    assert events == [
+        "lock:db",
+        "read_catalog",
+        "read_vdb",
+        "delete_vdb",
+        "unlock:db",
+    ]
+    assert vdb.deleted == [sorted(catalog)]
+
+
+def test_confirmed_empty_cleanup_does_not_delete_when_catalog_was_restored(
+    catalog: dict[str, list],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+
+    vdb = _Vdb(catalog)
+    monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: vdb)
+    monkeypatch.setattr(mod, "hold_scope", lambda _db: nullcontext())
+    monkeypatch.setattr(
+        mod, "fetch_tables_and_columns_by_database", lambda _db: _frames()
+    )
+
+    assert mod.sync_catalog_embeddings("db", _params(), confirmed_empty=True) == 0
+    assert vdb.deleted == []
+
+
+def test_confirmed_empty_cleanup_does_not_delete_when_scope_token_is_stale(
+    catalog: dict[str, list],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+
+    vdb = _Vdb(catalog)
+    monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: vdb)
+    monkeypatch.setattr(mod, "hold_scope", lambda _db: nullcontext())
+    monkeypatch.setattr(
+        mod,
+        "is_empty_scope_authorized",
+        lambda _db, _token: False,
+    )
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda _db: (pd.DataFrame(), pd.DataFrame()),
+    )
+
+    assert (
+        mod.sync_catalog_embeddings(
+            "db",
+            _params(),
+            confirmed_empty=True,
+            authorized_scope_token=("rev-1", ("hidden",), "", ""),
+        )
+        == 0
+    )
+    assert vdb.deleted == []
