@@ -490,7 +490,16 @@ def delete_all_data(
     cleanup, or recreating the name before cleanup runs, can still
     orphan the old graph; operator reset is the recovery, since an
     empty catalog row alone is not evidence of a prior detach (an
-    ingested env database is exactly such a row).
+    ingested env database is exactly such a row). The same applies
+    when a distinct variant sibling (``Demo`` beside ``demo``)
+    already existed at delete time: the queued reset carries the
+    name alone, so it cannot tell that sibling from a variant
+    successor created after the delete, and the guard stands down
+    rather than risk wiping a live graph that ingestion keys by the
+    physical connector name. Distinguishing them needs the
+    tombstone/incarnation token above; until then operator reset
+    of the exact detached name is the recovery, after verifying
+    the sibling does not own that graph.
     """
     mode = ResetMode(mode)
     if mode is ResetMode.OPERATOR_RESET and database_name is None:

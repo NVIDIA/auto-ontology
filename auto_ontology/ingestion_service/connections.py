@@ -17,6 +17,7 @@ import os
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.registry import (
+    configured_connection_strings,
     create_connector,
     parse_connection_strings,
 )
@@ -85,7 +86,7 @@ def env_owns_database(database_name: str) -> bool:
     global _env_names_cache
     from auto_ontology.dal.connections import database_name_key
 
-    connections = parse_connection_strings(os.environ.get("CONNECTION_STRINGS", ""))
+    connections = configured_connection_strings()
     if not connections:
         return False
     cache_key = tuple(connections)

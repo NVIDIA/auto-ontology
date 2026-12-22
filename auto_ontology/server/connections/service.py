@@ -637,15 +637,31 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
     # Exactly one identity: canonical matching is an equivalence
     # class (straße/strasse share a key), and deleting every match
     # would destroy distinct connections. Ambiguity refuses here,
-    # before anything is cleared, unsecreted, or reset.
+    # before anything is cleared, unsecreted, or reset. The caller's
+    # original spelling goes to the selector, as on every other verb:
+    # trimming first would make the unpadded sibling the apparent
+    # exact match for a padded request and delete the wrong identity.
     record = select_connection_record(
-        find_connection_records(canonical_name), canonical_name
+        find_connection_records(database_name), database_name
     )
     _refuse_split_identity(record, database_name)
-    if record is None and not connection_exists(canonical_name):
-        # No connection (empty row only, or nothing): not ours to
-        # delete, and no graph cleanup is queued. See docstring.
-        return None
+    # No record: an orphan secret may still carry the identity. An
+    # exact-spelling secret wins, mirroring the selector; otherwise
+    # the canonical orphan is the identity, as before.
+    orphan_name = None
+    if record is None:
+        if (
+            database_name != canonical_name
+            and is_vault_configured()
+            and has_secret(database_name)
+        ):
+            orphan_name = database_name
+        elif connection_exists(canonical_name):
+            orphan_name = canonical_name
+        else:
+            # No connection (empty row only, or nothing): not ours to
+            # delete, and no graph cleanup is queued. See docstring.
+            return None
 
     # Catalog first, then the secret. Clearing failure deletes nothing
     # and errors honestly. Secret-delete failure after the clear leaves
@@ -655,8 +671,8 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
     # when the clear failed after the secret was gone. The actual
     # stored name is cleared, so a legacy padded identity is removed;
     # only that identity's secret is deleted, never a variant's. With
-    # no record, the identity is the canonical name's orphan secret.
-    actual_name = record.name if record is not None else canonical_name
+    # no record, the identity is the orphan secret resolved above.
+    actual_name = record.name if record is not None else (orphan_name or canonical_name)
     cleared = record is not None and clear_connection(database_name=actual_name)
 
     if is_vault_configured():

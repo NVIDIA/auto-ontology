@@ -1285,3 +1285,67 @@ def test_stored_connection_variant_with_canonical_orphan_is_ambiguous() -> None:
         patch.object(service, "has_secret", return_value=True),
     ):
         assert service._stored_connection("Demo")["database"] == "Demo"
+
+
+def test_delete_exact_padded_name_acts_on_padded_identity_only() -> None:
+    """Exact spelling wins on DELETE too: requesting the legacy padded
+    identity must not clear, unsecret, or reset its unpadded sibling.
+    Trimming before selection made the sibling the apparent exact
+    match."""
+    records = [_record(" demo "), _record("demo")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "clear_connection", return_value=True) as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        service.delete_connection(" demo ")
+
+    clear.assert_called_once_with(database_name=" demo ")
+    delete_secrets.assert_called_once_with(" demo ")
+    trigger_reset.assert_called_once_with(" demo ")
+
+
+def test_delete_exact_padded_name_with_case_variant_sibling() -> None:
+    """A padded exact request succeeds without ambiguity when the
+    sibling is a case variant, and acts only on the padded identity."""
+    records = [_record(" demo "), _record("DEMO")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "clear_connection", return_value=True) as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        service.delete_connection(" demo ")
+
+    clear.assert_called_once_with(database_name=" demo ")
+    delete_secrets.assert_called_once_with(" demo ")
+    trigger_reset.assert_called_once_with(" demo ")
+
+
+def test_delete_exact_padded_orphan_secret() -> None:
+    """A padded-only orphan secret is deletable by its exact name;
+    trimming first made it a 404 (or deleted the unpadded orphan)."""
+    with (
+        patch.object(service, "find_connection_records", return_value=[]),
+        patch.object(service, "connection_exists", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", side_effect=lambda name: name == " demo "),
+        patch.object(service, "clear_connection", return_value=False),
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        result = service.delete_connection(" demo ")
+
+    assert result == {"database_name": "demo"}
+    delete_secrets.assert_called_once_with(" demo ")
+    trigger_reset.assert_not_called()
