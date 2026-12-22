@@ -454,6 +454,7 @@ def test_confirmed_empty_cleanup_serializes_under_scope_lock_and_checks_catalog_
     catalog: dict[str, list],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from collections.abc import Iterator
     from contextlib import contextmanager
 
     events: list[str] = []
@@ -461,25 +462,27 @@ def test_confirmed_empty_cleanup_serializes_under_scope_lock_and_checks_catalog_
     monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: vdb)
 
     @contextmanager
-    def fake_hold_scope(database_name: str):
+    def fake_hold_scope(database_name: str) -> Iterator[None]:
         events.append(f"lock:{database_name}")
         try:
             yield
         finally:
             events.append(f"unlock:{database_name}")
 
-    def empty_catalog(_db: str):
+    def empty_catalog(_db: str) -> tuple[pd.DataFrame, pd.DataFrame]:
         events.append("read_catalog")
         return pd.DataFrame(), pd.DataFrame()
 
     orig_fetch = vdb.fetch_rows_for_diff
     orig_delete = vdb.delete_by_ids
 
-    def tracked_fetch(db: str, labels: list[str]):
+    def tracked_fetch(
+        db: str, labels: list[str]
+    ) -> dict[str, list[tuple[str, str | None, str]]]:
         events.append("read_vdb")
         return orig_fetch(db, labels)
 
-    def tracked_delete(ids: list[str]):
+    def tracked_delete(ids: list[str]) -> int:
         events.append("delete_vdb")
         return orig_delete(ids)
 
@@ -505,6 +508,8 @@ def test_confirmed_empty_cleanup_does_not_delete_when_catalog_was_restored(
 ) -> None:
     from contextlib import nullcontext
 
+    from auto_ontology.connectors.registry import StaleScopeError
+
     vdb = _Vdb(catalog)
     monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: vdb)
     monkeypatch.setattr(mod, "hold_scope", lambda _db: nullcontext())
@@ -512,7 +517,8 @@ def test_confirmed_empty_cleanup_does_not_delete_when_catalog_was_restored(
         mod, "fetch_tables_and_columns_by_database", lambda _db: _frames()
     )
 
-    assert mod.sync_catalog_embeddings("db", _params(), confirmed_empty=True) == 0
+    with pytest.raises(StaleScopeError, match="catalog was populated concurrently"):
+        mod.sync_catalog_embeddings("db", _params(), confirmed_empty=True)
     assert vdb.deleted == []
 
 
@@ -522,12 +528,14 @@ def test_confirmed_empty_cleanup_does_not_delete_when_scope_token_is_stale(
 ) -> None:
     from contextlib import nullcontext
 
+    from auto_ontology.connectors.registry import StaleScopeError
+
     vdb = _Vdb(catalog)
     monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: vdb)
     monkeypatch.setattr(mod, "hold_scope", lambda _db: nullcontext())
     monkeypatch.setattr(
         mod,
-        "is_empty_scope_authorized",
+        "is_scope_authorized",
         lambda _db, _token: False,
     )
     monkeypatch.setattr(
@@ -536,13 +544,90 @@ def test_confirmed_empty_cleanup_does_not_delete_when_scope_token_is_stale(
         lambda _db: (pd.DataFrame(), pd.DataFrame()),
     )
 
-    assert (
+    with pytest.raises(StaleScopeError, match="saved connection scope"):
         mod.sync_catalog_embeddings(
             "db",
             _params(),
             confirmed_empty=True,
-            authorized_scope_token=("rev-1", ("hidden",), "", ""),
+            authorized_scope_token=("rev-1", ("hidden",), "", "", "old_user"),
         )
-        == 0
-    )
+    assert vdb.deleted == []
+
+
+def test_ordinary_sync_holds_share_scope_from_catalog_read_through_delete_superseded(
+    catalog: dict[str, list],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+
+    events: list[str] = []
+    # Force one changed row so delete_superseded runs on the ordinary sync path.
+    stale_catalog = {
+        **catalog,
+        "t1": [("old text", MODEL, "row-t1-old")],
+    }
+    vdb = _Vdb(stale_catalog)
+    _use(monkeypatch, vdb)
+    _embed_everything(monkeypatch)
+
+    @contextmanager
+    def fake_share_scope(database_name: str) -> Iterator[None]:
+        events.append(f"share_lock:{database_name}")
+        try:
+            yield
+        finally:
+            events.append(f"share_unlock:{database_name}")
+
+    orig_fetch_catalog = mod.fetch_tables_and_columns_by_database
+    orig_run = vdb.run
+    orig_delete_superseded = vdb.delete_superseded
+
+    def tracked_catalog(db: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+        events.append("read_catalog")
+        return orig_fetch_catalog(db)
+
+    def tracked_run(records: Any, *, upsert: bool = False) -> int:
+        events.append("vdb_run")
+        return orig_run(records, upsert=upsert)
+
+    def tracked_delete_superseded(old_rows: dict[str, list[str]]) -> int:
+        events.append("delete_superseded")
+        return orig_delete_superseded(old_rows)
+
+    monkeypatch.setattr(mod, "share_scope", fake_share_scope)
+    monkeypatch.setattr(mod, "fetch_tables_and_columns_by_database", tracked_catalog)
+    vdb.run = tracked_run  # type: ignore[method-assign]
+    vdb.delete_superseded = tracked_delete_superseded  # type: ignore[method-assign]
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 1
+    assert events == [
+        "share_lock:db",
+        "read_catalog",
+        "vdb_run",
+        "delete_superseded",
+        "share_unlock:db",
+    ]
+
+
+def test_ordinary_sync_raises_stale_scope_error_before_touching_vdb(
+    catalog: dict[str, list],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+
+    from auto_ontology.connectors.registry import StaleScopeError
+
+    vdb = _Vdb(catalog)
+    monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: vdb)
+    monkeypatch.setattr(mod, "share_scope", lambda _db: nullcontext())
+    monkeypatch.setattr(mod, "is_scope_authorized", lambda _db, _token: False)
+
+    with pytest.raises(StaleScopeError, match="saved connection scope"):
+        mod.sync_catalog_embeddings(
+            "db",
+            _params(),
+            authorized_scope_token=("rev-1", (), "", "", "old_user"),
+        )
+    assert vdb.written == []
     assert vdb.deleted == []

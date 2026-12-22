@@ -705,7 +705,12 @@ def update_connection(
         _check_odbc_connects(updated)
 
         scope_changed = _ingest_scope(updated) != _ingest_scope(stored)
-        if scope_changed or not stored.get("scope_version"):
+        principal_or_target_changed = bool(_changed_destination(updated, stored))
+        if (
+            scope_changed
+            or principal_or_target_changed
+            or not stored.get("scope_version")
+        ):
             updated["scope_version"] = uuid.uuid4().hex
         else:
             updated["scope_version"] = stored["scope_version"]

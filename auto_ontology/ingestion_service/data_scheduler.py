@@ -25,6 +25,7 @@ from collections.abc import Callable
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
+    StaleScopeError,
     get_connectors,
     invalidate_connectors_cache,
 )
@@ -88,12 +89,19 @@ class DataScheduler(IntervalScheduler):
 
         logger.info("ingest: starting (%s connection(s))", len(connectors))
         started = time.monotonic()
-        succeeded = failed = 0
+        succeeded = failed = skipped = 0
         for connector in connectors:
             database_name = getattr(connector, "database_name", "?")
             try:
                 await asyncio.to_thread(run_ingest, connector)
                 succeeded += 1
+            except StaleScopeError as exc:
+                skipped += 1
+                logger.warning(
+                    "ingest: skipped stale run for connection %s: %s",
+                    database_name,
+                    exc,
+                )
             except Exception:
                 failed += 1
                 logger.exception("ingest: failed for connection %s", database_name)
@@ -108,18 +116,30 @@ class DataScheduler(IntervalScheduler):
         if not is_flag_enabled("semantic_compilation_enabled"):
             await replay_rules_in_thread(self.name)
 
-        # A per-connection failure is caught above so the remaining connections
-        # still run, which means reaching this point says nothing on its own.
-        # Report the tally rather than a bare "finished": the old line was
-        # indistinguishable whether all connections ingested or all of them threw.
+        # A per-connection failure or stale skip is caught above so the
+        # remaining connections still run, which means reaching this point says
+        # nothing on its own. Report the tally rather than a bare "finished":
+        # the old line was indistinguishable whether all connections ingested or
+        # some failed/were superseded.
         elapsed = time.monotonic() - started
         if failed:
+            skipped_suffix = f", {skipped} skipped" if skipped else ""
             logger.warning(
                 "ingest: finished with errors — %d of %d connection(s) succeeded, "
-                "%d failed in %.1fs",
+                "%d failed%s in %.1fs",
                 succeeded,
                 len(connectors),
                 failed,
+                skipped_suffix,
+                elapsed,
+            )
+        elif skipped:
+            logger.warning(
+                "ingest: finished with skipped stale runs — %d of %d connection(s) "
+                "ingested, %d skipped in %.1fs",
+                succeeded,
+                len(connectors),
+                skipped,
                 elapsed,
             )
         else:

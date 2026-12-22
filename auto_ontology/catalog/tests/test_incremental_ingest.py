@@ -426,7 +426,8 @@ def test_stale_empty_sql_server_refresh_cannot_erase_widened_scope(
     insert_connection(connection=json.dumps(widened), database_name=source_db)
 
     # Stale empty run finishes after the widened scope is active: must be fenced.
-    ingest.run_ingest(stale_connector)
+    with pytest.raises(registry.StaleScopeError):
+        ingest.run_ingest(stale_connector)
     assert catalog.tables(source_db) == {"customer", "orders"}
     vdb.delete_by_ids.assert_not_called()
 
@@ -434,18 +435,47 @@ def test_stale_empty_sql_server_refresh_cannot_erase_widened_scope(
     # rev-1 connector is still fenced because its saved version is superseded.
     renarrowed = {**narrow, "schemas": ["hidden"], "scope_version": "rev-3"}
     insert_connection(connection=json.dumps(renarrowed), database_name=source_db)
-    ingest.run_ingest(stale_connector)
+    with pytest.raises(registry.StaleScopeError):
+        ingest.run_ingest(stale_connector)
     assert catalog.tables(source_db) == {"customer", "orders"}
     vdb.delete_by_ids.assert_not_called()
 
-    # A fresh connector carrying the current rev-3 token IS authorized to clear.
-    current_connector = MSSQLDatabase(
+    # A saved SQL Server login change (without changing filters) also fences the
+    # earlier login's delayed empty refresh even if the scope_version were equal.
+    new_login = {**renarrowed, "user": "privileged_reader"}
+    insert_connection(connection=json.dumps(new_login), database_name=source_db)
+    old_login_connector = MSSQLDatabase(
         f"mssql://user:secret@db.example.com/{source_db}", schemas=["hidden"]
     )
-    current_connector.authorized_scope_token = registry.connection_scope_token(
+    old_login_connector.authorized_scope_token = registry.connection_scope_token(
         renarrowed
+    )
+    monkeypatch.setattr(old_login_connector, "_list_user_schemas", lambda: ["shop"])
+    with pytest.raises(registry.StaleScopeError):
+        ingest.run_ingest(old_login_connector)
+    assert catalog.tables(source_db) == {"customer", "orders"}
+    vdb.delete_by_ids.assert_not_called()
+
+    # A fresh connector carrying the current token IS authorized to clear.
+    current_connector = MSSQLDatabase(
+        f"mssql://privileged_reader:secret@db.example.com/{source_db}",
+        schemas=["hidden"],
+    )
+    current_connector.authorized_scope_token = registry.connection_scope_token(
+        new_login
     )
     monkeypatch.setattr(current_connector, "_list_user_schemas", lambda: ["shop"])
     ingest.run_ingest(current_connector)
     assert catalog.tables(source_db) == set()
     vdb.delete_by_ids.assert_called_once_with(["live-column", "live-table"])
+
+    # After the contraction emptied the catalog, an older non-empty refresh
+    # captured under the prior widened scope must NOT republish excluded tables.
+    stale_non_empty = registry.create_connector(_pg_dsn(source_db))
+    stale_non_empty.authorized_scope_token = registry.connection_scope_token(widened)
+    try:
+        with pytest.raises(registry.StaleScopeError):
+            ingest.run_ingest(stale_non_empty)
+    finally:
+        stale_non_empty.close()
+    assert catalog.tables(source_db) == set()

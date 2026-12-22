@@ -130,13 +130,14 @@ def data_for_populate_tabular(connector: "SQLDatabase") -> dict[str, Any]:
         "fks": fks,
         "queries": queries,
     }
+    authorized_scope_token = getattr(connector, "authorized_scope_token", None)
+    if authorized_scope_token is not None:
+        data["authorized_scope_token"] = authorized_scope_token
     if filtered and tables.empty:
         # A complete, explicitly filtered extraction can remove the last schema,
         # fenced at write time to the saved connection scope that authorized it.
         data["replace_empty"] = True
-        data["authorized_scope_token"] = getattr(
-            connector, "authorized_scope_token", None
-        )
+        data["authorized_scope_token"] = authorized_scope_token
     # After the other reads, which a connector may answer it from. A connector
     # that reports nothing (None) or fails to, or settles no table (a frame
     # with no rows), leaves the stored table lists as they are: they are a

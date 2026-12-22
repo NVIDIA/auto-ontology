@@ -70,7 +70,11 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
 }
 
 _Spec = tuple[str, "list[str] | None", TableFilter]
-ScopeToken = tuple[str | None, tuple[str, ...], str, str]
+ScopeToken = tuple[str | None, tuple[str, ...], str, str, str]
+
+
+class StaleScopeError(RuntimeError):
+    """A catalog write or embedding sync was superseded by a newer connection config."""
 
 
 class _Source(NamedTuple):
@@ -173,16 +177,19 @@ def schema_filter(connection: Mapping[str, Any]) -> list[str] | None:
 
 
 def connection_scope_token(connection: Mapping[str, Any]) -> ScopeToken:
-    """Return the saved scope revision and filter tuple for *connection*.
+    """Return the saved scope revision, filter, and principal tuple for *connection*.
 
-    Used to fence destructive empty-scope reconciliation so an older refresh
-    cannot erase a catalog published under a newer or deleted connection config.
+    Used to fence catalog writes and embedding syncs so an older refresh
+    (including one running under an earlier login or broader/narrower filter)
+    cannot overwrite or erase a catalog published under a newer or deleted
+    connection config.
     """
     version = connection.get("scope_version")
     schemas = tuple(sorted(schema_filter(connection) or ()))
     allow = str(connection.get("table_allow_regex") or "")
     deny = str(connection.get("table_deny_regex") or "")
-    return (None if version is None else str(version), schemas, allow, deny)
+    user = str(connection.get("user") or "").strip()
+    return (None if version is None else str(version), schemas, allow, deny, user)
 
 
 def saved_connection_scope_token(database_name: str) -> ScopeToken | None:
@@ -203,15 +210,15 @@ def saved_connection_scope_token(database_name: str) -> ScopeToken | None:
     return None
 
 
-def is_empty_scope_authorized(
+def is_scope_authorized(
     database_name: str, authorized_token: ScopeToken | None
 ) -> bool:
     """Whether *authorized_token* still matches the saved connection for *database_name*.
 
     Connectors built from the registry always carry a non-``None`` token, so any
-    scope change, scope revision bump, or connection deletion fails closed.
-    Direct/standalone callers without a token are permitted only when no saved
-    connection manages *database_name*.
+    filter edit, principal/login change, scope revision bump, or connection
+    deletion fails closed. Direct/standalone callers without a token are
+    permitted only when no saved connection manages *database_name*.
     """
     if not database_name or not database_name.strip():
         return False
@@ -219,6 +226,9 @@ def is_empty_scope_authorized(
     if authorized_token is None:
         return current_token is None
     return current_token == authorized_token
+
+
+is_empty_scope_authorized = is_scope_authorized
 
 
 def _table_filter(connection: dict) -> TableFilter:

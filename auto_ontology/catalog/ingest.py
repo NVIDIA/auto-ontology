@@ -54,9 +54,7 @@ def ingest_catalog(connector: "SQLDatabase") -> tuple[pd.DataFrame, pd.DataFrame
     database_name = data.get("database_name")
     deferred = _record_review_baselines(database_name)
     schemas = populate_tabular_data(data, num_workers=4, dialect=connector.dialect)
-    if not schemas and (
-        not data.get("replace_empty") or data.get("replace_empty_skipped")
-    ):
+    if not schemas and not data.get("replace_empty"):
         return empty
 
     _flag_incompatible_reviews(database_name)

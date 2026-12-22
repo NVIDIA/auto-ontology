@@ -29,7 +29,7 @@ from auto_ontology.catalog.store.schemas import (
     reset_pks,
 )
 from auto_ontology.catalog.services.schema import add_schema
-from auto_ontology.connectors.registry import is_empty_scope_authorized
+from auto_ontology.connectors.registry import StaleScopeError, is_scope_authorized
 from auto_ontology.dal.scope_lock import hold_scope, share_scope
 from auto_ontology.dal.session import write_transaction
 
@@ -50,16 +50,11 @@ def populate_tabular_data(data, num_workers, dialect):
         # with a concurrent catalog write.
         database = data["database_name"]
         with hold_scope(database):
-            if not is_empty_scope_authorized(
-                database, data.get("authorized_scope_token")
-            ):
-                data["replace_empty_skipped"] = True
-                logger.warning(
-                    "Skipping stale empty-scope catalog cleanup for %s: "
-                    "saved connection scope changed",
-                    database,
+            if not is_scope_authorized(database, data.get("authorized_scope_token")):
+                raise StaleScopeError(
+                    f"Skipped stale empty-scope catalog cleanup for {database}: "
+                    "saved connection scope or principal changed"
                 )
-                return {}
             with write_transaction():
                 return populate_db(tables_df, columns_df, database, num_workers)
     if tables_df is None or tables_df.empty:
@@ -69,7 +64,15 @@ def populate_tabular_data(data, num_workers, dialect):
     database = data["database_name"]
     logger.info(f"Started parsing db {database}.")
 
+    authorized_scope_token = data.get("authorized_scope_token")
     with share_scope(database):
+        if authorized_scope_token is not None and not is_scope_authorized(
+            database, authorized_scope_token
+        ):
+            raise StaleScopeError(
+                f"Skipped stale catalog write for {database}: "
+                "saved connection scope or principal changed"
+            )
         all_schemas = populate_db(tables_df, columns_df, database, num_workers)
 
         if "fks" in data:

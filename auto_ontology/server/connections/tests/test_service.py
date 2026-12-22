@@ -1918,3 +1918,21 @@ def test_scope_version_is_server_managed_and_stripped_from_public_payload() -> N
         )
     assert widened["scope_version"] != rotated["scope_version"]
     trigger_ingest.assert_called_once()
+
+    # Changing the SQL Server login (without changing filters) also stamps a
+    # new scope_version so the old login cannot erase the new login's catalog.
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(widened)),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection", side_effect=fake_insert),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+    ):
+        reassigned = service.update_connection(
+            database_name="main",
+            connection=_mssql_connection(
+                user="other-reader", password="other-password", schemas=[]
+            ),
+        )
+    assert reassigned["scope_version"] != widened["scope_version"]
+    trigger_ingest.assert_not_called()
