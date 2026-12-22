@@ -217,12 +217,15 @@ def test_update_connection_keeps_the_stored_secret_when_left_blank() -> None:
     ):
         service.update_connection(
             database_name="database",
-            connection={**_snowflake_connection(), "password": "", "user": "renamed"},
+            connection={
+                **_snowflake_connection(),
+                "password": "",
+                "warehouse": "warehouse",
+            },
         )
 
     updated = json.loads(insert_connection.call_args.kwargs["connection"])
     assert updated["password"] == "secret"
-    assert updated["user"] == "renamed"
     # The schema allowlist is untouched, so the ingested graph is still correct.
     trigger_ingest.assert_not_called()
 
@@ -242,13 +245,11 @@ def test_update_connection_keeps_the_stored_truststore_password() -> None:
             connection={
                 **_kyuubi_connection(),
                 "truststore_password": "",
-                "user": "renamed",
             },
         )
 
     updated = json.loads(insert_connection.call_args.kwargs["connection"])
     assert updated["truststore_password"] == "secret"
-    assert updated["user"] == "renamed"
 
 
 @pytest.mark.parametrize(
@@ -265,6 +266,9 @@ def test_update_connection_keeps_the_stored_truststore_password() -> None:
         # A setting no one thought of: anything outside the identity and scope
         # fields counts as a possible destination.
         (_snowflake_connection, "password", {"warehouse": "other"}),
+        # The user too: a stored password is not tried for another account.
+        (_snowflake_connection, "password", {"user": "other"}),
+        (_kyuubi_connection, "truststore_password", {"user": "other"}),
         (_databricks_connection, "password", {"token_url": "https://attacker.example"}),
         # Case matters: paths and some hosts are case-sensitive.
         (_databricks_connection, "password", {"http_path": "/SQL/1.0/warehouses/W"}),
@@ -320,16 +324,16 @@ def test_a_changed_destination_is_accepted_when_the_secret_is_typed_again() -> N
     "changes",
     [
         {"host": " example.databricks.com "},
-        {"user": "renamed"},
         {"schemas": ["sales"]},
+        {"sso_federation": True},
     ],
 )
 def test_stored_secret_is_still_reused_when_the_destination_is_unchanged(
     changes: dict[str, object],
 ) -> None:
-    """Surrounding whitespace and the identity and scope fields are not a new
-    destination, so editing them does not force the secret to be retyped."""
-    stored = _databricks_connection(user="svc")
+    """Surrounding whitespace and the scope fields do not change where the secret
+    goes, so editing them does not force it to be retyped."""
+    stored = _databricks_connection()
     merged = service._with_stored_secrets({**stored, **changes, "password": ""}, stored)
     assert merged["password"] == "secret"
 

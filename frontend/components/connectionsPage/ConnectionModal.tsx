@@ -139,7 +139,7 @@ export const ConnectionModal = ({
 	/**
 	 * Credentials are stripped from everything the API hands back, so an edit
 	 * form cannot show them. Blank therefore means "keep the stored one", which
-	 * is how the backend reads it too, until a server setting changes: then the
+	 * is how the backend reads it too, until a server setting or the user changes: then the
 	 * backend refuses a blank credential and it has to be entered again.
 	 */
 	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {

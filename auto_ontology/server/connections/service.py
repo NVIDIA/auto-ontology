@@ -98,14 +98,14 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
     )
 
 
-# Settings an edit can change without moving where a credential is sent: the
-# connection's identity, the account it signs in as, and what it ingests. Every
-# other setting (host, port, account, TLS, truststore, ...) may name the server
-# that receives the credential, so a stored credential is only reused while all
-# of them are unchanged. Listing what is safe rather than what is dangerous means
-# a connector added later fails closed instead of leaking the stored secret.
+# Settings an edit can change without the stored credential going anywhere new:
+# the connection's identity and what it ingests. Every other setting (host, port,
+# account, TLS, truststore, and the user the credential belongs to) may change who
+# or what receives it, so a stored credential is only reused while all of them are
+# unchanged. Listing what is safe rather than what is dangerous means a connector
+# added later fails closed instead of leaking the stored secret.
 _NOT_DESTINATION = frozenset(
-    {"database", "type", "user", "schema", "schemas", "sso_federation", *FILTER_KEYS}
+    {"database", "type", "schema", "schemas", "sso_federation", *FILTER_KEYS}
 )
 
 
@@ -152,12 +152,13 @@ def _with_stored_secrets(
     The UI never gets credentials back, so it cannot send them back either, and
     taking blank literally would silently wipe the credential of anyone who
     saved the form without retyping it. So blank means "unchanged" for edits
-    that leave the connection's server settings alone (the user, the schema
-    allowlist and the table filters are not server settings).
+    that leave the connection's server settings and user alone (the schema
+    allowlist and the table filters are not).
 
-    Changing a server setting (host, port, account, TLS, truststore, ...) is the
-    deliberate exception: the credential has to be typed again. This is intended,
-    even for fixing a typo in a hostname. Reusing a stored credential for a
+    Changing a server setting or the user (host, port, account, TLS, truststore,
+    user, ...) is the deliberate exception: the credential has to be typed
+    again. This is intended, even for fixing a typo in a hostname. Reusing a
+    stored credential for a
     changed server would let a caller name a host it controls, leave the secret
     blank, and read it off the connection attempt, which the test route does
     without saving anything. A request that would need a stored credential it did
