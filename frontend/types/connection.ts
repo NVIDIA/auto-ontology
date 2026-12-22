@@ -175,3 +175,9 @@ export type Connection = {
 
 /** User-provided fields for testing or creating a connection. */
 export type ConnectionInput = ConnectionParams;
+
+/** One entry rendered in the connection schema/database picker step. */
+export type SelectableDatabaseItem = {
+	name: string;
+	available: boolean;
+};

@@ -2,10 +2,7 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-export type SelectableDatabaseItem = {
-	name: string;
-	available: boolean;
-};
+import type { SelectableDatabaseItem } from '../../../types/connection';
 
 /**
  * Combine discovered entries with any saved or currently selected allowlist
