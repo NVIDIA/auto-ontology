@@ -991,11 +991,11 @@ input:-webkit-autofill:focus {
 
 /* The field being edited in a settings row: the text-edit ground and a dotted
    line, a shade deeper on hover. */
-.settings-edit-field :is(input, button[aria-haspopup]):not(:disabled) {
+.settings-edit-field :is(input, textarea, button[aria-haspopup]):not(:disabled) {
 	border: 1px dashed var(--color-text-edit);
 	background-color: var(--color-surface-text-edit);
 }
-.settings-edit-field :is(input, button[aria-haspopup]):not(:disabled):hover {
+.settings-edit-field :is(input, textarea, button[aria-haspopup]):not(:disabled):hover {
 	background-color: color-mix(
 		in srgb,
 		var(--color-text-edit) 30%,

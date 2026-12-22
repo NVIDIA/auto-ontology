@@ -42,8 +42,11 @@ services:
       dockerfile: Dockerfile
       # Off by default; set WITH_FABRIC=true in .env to install pyodbc and
       # azure-identity. The system driver must be installed separately.
+      # WITH_ODBC=true installs the generic ODBC connector's pyodbc and the
+      # unixODBC driver manager; the DBMS's driver and DSNs are separate.
       args:
         WITH_FABRIC: ${WITH_FABRIC:-false}
+        WITH_ODBC: ${WITH_ODBC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology
     restart: unless-stopped
@@ -78,6 +81,7 @@ services:
       dockerfile: Dockerfile
       args:
         WITH_FABRIC: ${WITH_FABRIC:-false}
+        WITH_ODBC: ${WITH_ODBC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology-ingestion-service
     restart: unless-stopped
@@ -120,9 +124,11 @@ services:
       context: .
       dockerfile: Dockerfile
       # Shares the auto-ontology:latest tag with the services above; built
-      # with a different WITH_FABRIC, the last one built would silently win.
+      # with a different WITH_FABRIC or WITH_ODBC, the last one built would
+      # silently win.
       args:
         WITH_FABRIC: ${WITH_FABRIC:-false}
+        WITH_ODBC: ${WITH_ODBC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology-migrate
     env_file:
