@@ -104,11 +104,17 @@ login read access only to the allowed objects in the configured database.
 #### Editing a SQL Server connection
 
 An existing UI-managed SQL Server connection is bound to its saved host and
-port. You can rotate credentials in place. An update that omits a saved
-`schemas` field preserves it; an API update can clear the stored value with
-`"schemas": []`. The SQL Server connector applies a non-empty `schemas`
-allowlist during catalog extraction (tables, views, columns, primary keys, and
-foreign keys); an absent or empty list ingests all visible non-system schemas.
+port. You can rotate credentials in place. After a successful connection test,
+choose **Next → Select Schemas** to restrict extraction to specific schemas.
+Leave the selection empty to include all visible non-system schemas. On an API
+update, omitting `schemas` preserves the saved selection. Send `"schemas": []`
+to clear it.
+
+The allowlist applies to tables, views, columns, primary keys and foreign keys.
+If the selected schemas or table filters match no tables, a successful refresh
+removes the previous catalog schemas and their table and column embeddings.
+The connection and conversation uploads remain. Check the selected names and
+the login's metadata visibility before narrowing the scope.
 
 #### Replacing a SQL Server endpoint
 
@@ -136,16 +142,27 @@ in-flight conversation uploads for that name to finish, and pause or block
 conversation uploads (`POST /api/conversation-uploads`) and model imports for
 that name until the replacement connection is created.
 
+Before disconnecting, arrange the reset with a deployment operator who can
+make authenticated service calls from the trusted backend environment.
+Connection management permission alone does not grant this access. Have the
+operator verify a `200` from `GET /semantic/status` on the target ingestion
+service using the same service client and gateway headers as the reset
+(see [the ingestion proxy](../auto_ontology/server/ingestion/proxy.py)).
+The public health probes cannot establish this permission. If verification
+fails, keep the old connection attached. Keep gateway authentication enabled
+and keep service credentials inside the deployment.
+
 1. Stop every ingestion-service instance and wait for all to exit. Keep the
    API service available only for the administrative calls below and delete
    the old connection with `DELETE /api/connections/{database_name}`. A `200`
    confirms removal of the connection record. The automatic cleanup request
    cannot run while the ingestion service is stopped.
 2. Start the ingestion service with the old connection still deleted. When
-   its `/health` endpoint reports ready, submit one
-   `POST /ingest/delete?database_name={database_name}` directly to the ingestion
-   service, with the database name URL-encoded. A `202` confirms acceptance of
-   the request.
+   its `/health` endpoint reports ready, have the operator repeat the
+   authenticated status check. Only after it succeeds, use the same authorized
+   client to submit one `POST /ingest/delete?database_name={database_name}`
+   with the database name URL-encoded. A `401` requires restoring service
+   authorization before proceeding. A `202` confirms acceptance only.
 3. Confirm a fresh `delete_all_data: removed ... for database {database_name}`
    entry in the ingestion-service logs for that attempt. Check that the name
    is absent from both `GET /api/datasources/dbs` and
