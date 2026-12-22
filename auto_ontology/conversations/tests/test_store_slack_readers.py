@@ -4,9 +4,10 @@
 
 """A Slack channel's transcript is read by the channel's readers alone.
 
-Not by whoever chose the channel, and not by a reader once they are no longer
-one. Read beside another memory, both are named as a read across memories
-names them. Needs a migrated database and skips without one.
+Not by whoever chose the channel, not by a reader once they are no longer
+one, and by nobody while learning from Slack is off. Read beside another
+memory, both are named as a read across memories names them. Needs a migrated
+database and skips without one.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from collections.abc import Iterator
 import pytest
 from sqlalchemy import delete, select
 
+from auto_ontology.conversations import store as store_mod
 from auto_ontology.conversations.store import (
     fetch_turns,
     owned_transcripts,
@@ -70,8 +72,12 @@ def _transcript(
 
 
 @pytest.fixture
-def slack() -> Iterator[dict[str, str]]:
-    """A Slack memory holding one channel, chosen by CHOOSER, read by MEMBER."""
+def slack(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, str]]:
+    """A Slack memory holding one channel, chosen by CHOOSER, read by MEMBER.
+
+    Learning from Slack is on, as it must be for anyone to read it.
+    """
+    monkeypatch.setattr(store_mod, "is_memory_source_enabled", lambda _key: True)
     if not os.environ.get("POSTGRES_USER"):
         pytest.skip("POSTGRES_* not set")
     try:
@@ -138,6 +144,19 @@ def test_a_member_who_left_reads_the_channel_no_more(slack: dict[str, str]) -> N
     slack_dal.set_channel_readers(slack["channel"], [])
 
     assert turn_count(slack["memory"], owner=MEMBER) == 0
+
+
+def test_nobody_reads_slack_while_learning_from_it_is_off(
+    slack: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store_mod, "is_memory_source_enabled", lambda _key: False)
+    memory, other = slack["memory"], slack["other"]
+
+    # Whatever is searched: every memory (no database chosen), or Slack's by name.
+    assert owned_transcripts(MEMBER, None) >= {(other, "notes")}
+    assert (memory, slack["conversation"]) not in owned_transcripts(MEMBER, None)
+    assert turn_count(memory, owner=MEMBER) == 0
+    assert owned_transcripts(MEMBER, (other, memory)) == {(other, "notes")}
 
 
 def test_a_chosen_database_and_the_slack_memory_are_read_together(

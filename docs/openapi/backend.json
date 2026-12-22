@@ -4602,7 +4602,7 @@
       },
       "SlackChannelSync": {
         "additionalProperties": true,
-        "description": "A channel chosen for sync, and how its last sync went.\n\n``status`` is ``idle``, ``syncing``, ``ok``, ``failed`` or ``needs_invite``\n(the bot is not in the channel). ``created_by`` owns the channel's memory:\nchat recalls it for that user alone.",
+        "description": "A channel chosen for sync, and how its last sync went.\n\n``status`` is ``idle``, ``syncing``, ``ok``, ``failed`` or ``needs_invite``\n(the bot is not in the channel). ``created_by`` is who chose the channel;\nchat recalls what it taught for the channel's members alone.",
         "properties": {
           "channel_id": {
             "title": "Channel Id",

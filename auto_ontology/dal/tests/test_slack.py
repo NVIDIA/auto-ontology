@@ -17,7 +17,7 @@ import logging
 import os
 import uuid
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -229,8 +229,32 @@ def test_deleting_threads_reports_how_many_went(tag: str) -> None:
     dal.store_threads(
         channel["id"], [_thread("1.1"), _thread("2.1")], oldest_ts=None, now=_NOW
     )
-    assert dal.delete_threads(channel["id"], ["1.1", "9.9"]) == 1
-    assert dal.delete_threads(channel["id"], []) == 0
+    later = _NOW + timedelta(hours=1)
+    assert dal.delete_threads(channel["id"], ["1.1", "9.9"], now=later) == 1
+    assert dal.delete_threads(channel["id"], [], now=later) == 0
+
+
+def test_deleting_a_thread_moves_the_cache_version(tag: str) -> None:
+    channel = _channel(tag, _connection(tag))
+    dal.store_threads(
+        channel["id"], [_thread("1.1"), _thread("2.1")], oldest_ts=None, now=_NOW
+    )
+    later = _NOW + timedelta(hours=1)
+    dal.delete_threads(channel["id"], ["9.9"], now=later)
+    assert dal.latest_fetch(channel["id"]) == _NOW
+    dal.delete_threads(channel["id"], ["1.1"], now=later)
+    assert dal.latest_fetch(channel["id"]) == later
+    dal.delete_threads(channel["id"], ["2.1"], now=later)
+    assert dal.latest_fetch(channel["id"]) is None
+
+
+def test_a_channel_is_synced_by_one_pass_at_a_time(tag: str) -> None:
+    channel = _channel(tag, _connection(tag))
+    with dal.sync_lock(channel["id"]) as first:
+        with dal.sync_lock(channel["id"]) as second:
+            assert (first, second) == (True, False)
+    with dal.sync_lock(channel["id"]) as again:
+        assert again is True
 
 
 def test_a_sync_records_its_outcome_and_keeps_the_watermark_on_failure(
@@ -276,6 +300,15 @@ def test_disabling_a_channel_keeps_its_threads(tag: str) -> None:
     assert dal.set_channel_enabled(channel["id"], False)["enabled"] is False
     assert len(dal.channel_threads(channel["id"])) == 1
     assert dal.set_channel_enabled("missing", True) is None
+
+
+def test_enabling_a_channel_starts_its_unreadable_grace_again(tag: str) -> None:
+    channel = _channel(tag, _connection(tag))
+    dal.record_sync(
+        channel["id"], status="needs_invite", now=_NOW, unreadable_since=_NOW
+    )
+    assert dal.set_channel_enabled(channel["id"], False)["unreadable_since"] == _NOW
+    assert dal.set_channel_enabled(channel["id"], True)["unreadable_since"] is None
 
 
 def test_deleting_a_connection_takes_its_channels_and_threads(tag: str) -> None:

@@ -13,7 +13,10 @@ import { TOOLTIP_CLASS } from '@/common/Text';
 type InfoHintProps = {
 	/** The explanation, shown in a tooltip on hover or focus and used as the button's label. */
 	hint: string | string[];
-	/** Richer tooltip content, such as steps with links; `hint` stays the button's label. */
+	/**
+	 * Richer tooltip content, such as steps; `hint` stays the button's label. Nothing in it may be
+	 * interactive: the tooltip closes when the button loses focus, so a keyboard cannot reach a link.
+	 */
 	content?: ReactNode;
 };
 

@@ -239,6 +239,21 @@ def test_a_thread_with_a_new_reply_is_fetched_again() -> None:
     assert [t.thread_ts for t in found] == [_ROOT]
 
 
+def test_a_thread_whose_root_was_edited_is_fetched_again() -> None:
+    fake = _threaded()
+    fake.history_pages[0][0]["edited"] = {"user": "U1", "ts": "1765000099.000000"}
+    found = list(
+        _client(fake).threads("C1", oldest=0, known_latest_reply={_ROOT: _REPLY})
+    )
+    assert [t.latest_reply_ts for t in found] == [f"{_REPLY}~1765000099.000000"]
+    again = list(
+        _client(fake).threads(
+            "C1", oldest=0, known_latest_reply={_ROOT: found[0].latest_reply_ts}
+        )
+    )
+    assert again == []
+
+
 def test_every_root_in_the_window_is_seen_changed_or_not() -> None:
     fake = _threaded()
     seen: set[str] = set()

@@ -285,7 +285,7 @@
     "channel_threads": "(channel_sync_id: 'str') -> 'list[dict[str, Any]]'",
     "delete_channel": "(channel_sync_id: 'str') -> 'bool'",
     "delete_connection": "(connection_id: 'str') -> 'bool'",
-    "delete_threads": "(channel_sync_id: 'str', thread_ts: 'Sequence[str]') -> 'int'",
+    "delete_threads": "(channel_sync_id: 'str', thread_ts: 'Sequence[str]', *, now: 'datetime') -> 'int'",
     "ensure_database": "(name: 'str') -> 'str'",
     "get_channel": "(channel_sync_id: 'str') -> 'dict[str, Any] | None'",
     "get_connection": "(connection_id: 'str') -> 'dict[str, Any] | None'",
@@ -301,6 +301,7 @@
     "set_token": "(name: 'str', token: 'str | None') -> 'None'",
     "set_user_link": "(connection_id: 'str', user_id: 'str', *, email: 'str', slack_user_id: 'str | None', checked_at: 'datetime') -> 'None'",
     "store_threads": "(channel_sync_id: 'str', threads: 'Sequence[Mapping[str, Any]]', *, oldest_ts: 'str | None', now: 'datetime') -> 'int'",
+    "sync_lock": "(channel_sync_id: 'str') -> 'Iterator[bool]'",
     "user_links": "(connection_id: 'str') -> 'dict[str, dict[str, Any]]'",
     "verified_users": "() -> 'list[dict[str, str]]'"
   },

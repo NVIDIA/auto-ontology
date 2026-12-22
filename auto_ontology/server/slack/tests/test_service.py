@@ -64,7 +64,9 @@ def test_a_configured_workspace_is_an_address_or_a_team_id(
     assert service.configured_workspace(raw) == configured
 
 
-@pytest.mark.parametrize("raw", ["", "example.com", "https://slack.com/", ".slack.com"])
+@pytest.mark.parametrize(
+    "raw", ["", "example.com", "https://slack.com/", ".slack.com", "https://["]
+)
 def test_a_workspace_that_is_not_slack_is_refused(raw: str) -> None:
     with pytest.raises(service.InvalidSlackRequestError, match="workspace"):
         service.configured_workspace(raw)
@@ -146,11 +148,14 @@ def test_connection_is_rolled_back_when_the_token_cannot_be_kept(
         raise RuntimeError("vault down")
 
     monkeypatch.setattr(service.slack_token, "store_token", boom)
+    monkeypatch.setattr(
+        service.slack_token, "delete_token", lambda name: deleted.append(name)
+    )
     with pytest.raises(RuntimeError):
         service.create_connection(
             workspace="nvidia.slack.com", token="xoxb-1", created_by="u"
         )
-    assert deleted == ["c1"]
+    assert deleted == ["nvidia", "c1"]
 
 
 def test_choosing_a_channel_the_bot_is_not_in_is_refused(
@@ -201,27 +206,31 @@ def test_deleting_a_channel_forgets_only_its_own_conversation(
     monkeypatch.setattr(
         service.slack_dal, "get_connection", lambda _id: {"id": "c1", "team_id": "T1"}
     )
-    monkeypatch.setattr(
-        service.uploads_dal,
-        "list_uploads",
-        lambda: [
-            {"id": "u1", "database_name": "ops", "conversation_id": "slack:T1:C1"},
-            {"id": "u2", "database_name": "ops", "conversation_id": "slack:T1:C2"},
-            {"id": "u3", "database_name": "other", "conversation_id": "slack:T1:C1"},
-        ],
-    )
+    uploads = [
+        {"id": "u1", "database_name": "ops", "conversation_id": "slack:T1:C1"},
+        {"id": "u2", "database_name": "ops", "conversation_id": "slack:T1:C2"},
+        {"id": "u3", "database_name": "other", "conversation_id": "slack:T1:C1"},
+    ]
+    monkeypatch.setattr(service.uploads_dal, "list_uploads", lambda: list(uploads))
 
     def forget(upload_id: str) -> None:
         gone.append(upload_id)
         order.append("memory")
+        uploads[:] = [u for u in uploads if u["id"] != upload_id]
 
     monkeypatch.setattr(service.uploads_service, "delete_conversation_upload", forget)
-    monkeypatch.setattr(
-        service.slack_dal, "delete_channel", lambda _id: order.append("row")
-    )
+
+    def delete_row(_id: str) -> None:
+        order.append("row")
+        # A sync that wrote between the first sweep and the row's delete.
+        uploads.append(
+            {"id": "u4", "database_name": "ops", "conversation_id": "slack:T1:C1"}
+        )
+
+    monkeypatch.setattr(service.slack_dal, "delete_channel", delete_row)
     service.delete_channel("s1")
-    assert gone == ["u1"]
-    assert order == ["memory", "row"]
+    assert gone == ["u1", "u4"]
+    assert order == ["memory", "row", "memory"]
 
 
 def test_deleting_a_connection_drops_its_token(
@@ -241,4 +250,25 @@ def test_deleting_a_connection_drops_its_token(
         service.slack_token, "delete_token", lambda name: calls.append(f"token:{name}")
     )
     service.delete_connection("c1")
-    assert calls == ["row", "token:nvidia"]
+    assert calls == ["token:nvidia", "row"]
+
+
+def test_a_connection_whose_token_cannot_be_deleted_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deleted: list[str] = []
+    monkeypatch.setattr(
+        service.slack_dal,
+        "get_connection",
+        lambda _id: {"id": "c1", "name": "nvidia", "team_id": "T1"},
+    )
+    monkeypatch.setattr(service.slack_dal, "list_channels", lambda _id: [])
+    monkeypatch.setattr(service.slack_dal, "delete_connection", deleted.append)
+
+    def boom(_name: str) -> None:
+        raise RuntimeError("vault down")
+
+    monkeypatch.setattr(service.slack_token, "delete_token", boom)
+    with pytest.raises(RuntimeError):
+        service.delete_connection("c1")
+    assert deleted == []

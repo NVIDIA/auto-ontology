@@ -81,6 +81,45 @@ def test_a_token_on_the_row_moves_to_vault_once_vault_is_configured(
     assert rows["nvidia"] is None
 
 
+def test_a_failed_move_to_vault_keeps_the_token_on_the_row(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    vault = _vault(monkeypatch, configured=False)
+    slack_token.store_token("nvidia", "xoxb-1")
+    vault.configured = True
+
+    def down(_path: str, _secret: dict[str, str]) -> None:
+        raise RuntimeError("vault down")
+
+    monkeypatch.setattr(vault, "write_secret", down)
+    with caplog.at_level(logging.WARNING):
+        assert slack_token.read_token("nvidia") == "xoxb-1"
+    assert rows["nvidia"] == "xoxb-1"
+    assert "xoxb-1" not in caplog.text
+
+
+def test_a_move_that_reached_vault_but_not_the_row_is_finished_on_read(
+    monkeypatch: pytest.MonkeyPatch, rows: dict[str, Any]
+) -> None:
+    vault = _vault(monkeypatch, configured=True)
+    vault.secrets["slack-nvidia"] = {"token": "xoxb-1"}
+    rows["nvidia"] = "xoxb-1"
+    assert slack_token.read_token("nvidia") == "xoxb-1"
+    assert rows["nvidia"] is None
+
+
+@pytest.mark.parametrize(
+    ("name", "reserved"),
+    [("slack", True), ("Slack-nvidia", True), ("slackers", False), ("sales", False)],
+)
+def test_database_names_that_would_meet_a_slack_token_are_reserved(
+    name: str, reserved: bool
+) -> None:
+    assert slack_token.is_reserved_name(name) is reserved
+
+
 def test_a_connection_with_no_token_reads_none(
     monkeypatch: pytest.MonkeyPatch, rows: dict[str, Any]
 ) -> None:

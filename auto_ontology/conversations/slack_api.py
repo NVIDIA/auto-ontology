@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -179,9 +179,11 @@ class SlackThread:
 
     channel_id: str
     thread_ts: str
-    #: ``latest_reply`` of the root, or its own ``ts`` when nobody replied.
+    #: ``latest_reply`` of the root, or its own ``ts`` when nobody replied,
+    #: then ``~`` and the root's ``edited.ts`` once the root was edited.
     #: Compared to the stored value to decide whether the replies are fetched
-    #: again.
+    #: again. An edited reply does not change it: ``conversations.history``
+    #: shows nothing of one, so that is not seen until a backfill.
     latest_reply_ts: str
     messages: tuple[SlackMessage, ...]
 
@@ -220,6 +222,12 @@ def render_text(text: str, names: Callable[[str], str]) -> str:
 
 def _error_code(exc: SlackApiError) -> str:
     return str(exc.response.get("error") or "unknown")
+
+
+def _version(root: Mapping[str, Any], latest_reply: str) -> str:
+    """:attr:`SlackThread.latest_reply_ts` for *root*."""
+    edited = (root.get("edited") or {}).get("ts")
+    return f"{latest_reply}~{edited}" if edited else latest_reply
 
 
 class SlackApiClient:
@@ -344,7 +352,7 @@ class SlackApiClient:
             ts = str(root["ts"])
             if seen is not None:
                 seen.add(ts)
-            latest_reply = str(root.get("latest_reply") or ts)
+            latest_reply = _version(root, str(root.get("latest_reply") or ts))
             if ts in known and known[ts] == latest_reply:
                 continue
             raw = (
@@ -366,7 +374,7 @@ class SlackApiClient:
             raise
         if not raw:
             return None
-        latest = str(raw[0].get("latest_reply") or raw[-1]["ts"])
+        latest = _version(raw[0], str(raw[0].get("latest_reply") or raw[-1]["ts"]))
         thread = self._build(channel_id, thread_ts, latest, raw)
         return thread if thread.messages else None
 

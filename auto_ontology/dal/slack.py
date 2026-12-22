@@ -24,17 +24,22 @@ are one transaction, so a sync that dies part way leaves both as they were.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
+import psycopg
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from auto_ontology.dal import schema as s
-from auto_ontology.dal.session import store, write_transaction
-from auto_ontology.infra.postgres import FRONTEND_SCHEMA
+from auto_ontology.dal.session import get_engine, store, write_transaction
+from auto_ontology.infra.postgres import (
+    FRONTEND_SCHEMA,
+    get_postgres_connection_string,
+)
 
 __all__ = [
     "SlackConnectionExistsError",
@@ -60,6 +65,7 @@ __all__ = [
     "set_token",
     "set_user_link",
     "store_threads",
+    "sync_lock",
     "user_links",
     "verified_users",
 ]
@@ -241,11 +247,18 @@ def get_channel(channel_sync_id: str) -> dict[str, Any] | None:
 
 
 def set_channel_enabled(channel_sync_id: str, enabled: bool) -> dict[str, Any] | None:
-    """Turn a channel's sync on or off, keeping what it has synced."""
+    """Turn a channel's sync on or off, keeping what it has synced.
+
+    Turning it on starts its unreadable grace again: a channel turned off for
+    staying unreadable would otherwise be turned off by the very next pass.
+    """
+    values: dict[str, Any] = {"enabled": enabled}
+    if enabled:
+        values["unreadable_since"] = None
     rows = store().query_write(
         update(_CHANNEL)
         .where(_CHANNEL.c.id == channel_sync_id)
-        .values(enabled=enabled)
+        .values(**values)
         .returning(_CHANNEL.c.id)
     )
     return get_channel(str(rows[0]["id"])) if rows else None
@@ -384,19 +397,51 @@ def channel_threads(channel_sync_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def delete_threads(channel_sync_id: str, thread_ts: Sequence[str]) -> int:
-    """Forget threads Slack no longer has. Returns how many were deleted."""
+def delete_threads(
+    channel_sync_id: str, thread_ts: Sequence[str], *, now: datetime
+) -> int:
+    """Forget threads Slack no longer has. Returns how many were deleted.
+
+    The threads left are stamped *now*, so :func:`latest_fetch` moves and the
+    transcript, which still holds the deleted ones, is written again.
+    """
     if not thread_ts:
         return 0
-    rows = store().query_write(
-        delete(_THREAD)
-        .where(
-            _THREAD.c.channel_sync_id == channel_sync_id,
-            _THREAD.c.thread_ts.in_(list(thread_ts)),
+    with write_transaction():
+        rows = store().query_write(
+            delete(_THREAD)
+            .where(
+                _THREAD.c.channel_sync_id == channel_sync_id,
+                _THREAD.c.thread_ts.in_(list(thread_ts)),
+            )
+            .returning(_THREAD.c.id)
         )
-        .returning(_THREAD.c.id)
-    )
+        if rows:
+            store().query_write(
+                update(_THREAD)
+                .where(_THREAD.c.channel_sync_id == channel_sync_id)
+                .values(fetched_at=now)
+            )
     return len(rows)
+
+
+@contextmanager
+def sync_lock(channel_sync_id: str) -> Iterator[bool]:
+    """Hold a channel for one sync; yields whether it was free.
+
+    Two passes over one channel (the timer's and a "Sync now") would each move
+    the watermark and overwrite the other's threads with what it read earlier.
+    """
+    if get_engine().dialect.name != "postgresql":
+        yield True
+        return
+    with psycopg.connect(get_postgres_connection_string(), autocommit=True) as conn:
+        row = conn.execute(
+            "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))",
+            (f"auto_ontology.slack_sync:{channel_sync_id}",),
+        ).fetchone()
+        # Closing the connection releases the lock.
+        yield bool(row and row[0])
 
 
 # -- readers ---------------------------------------------------------------

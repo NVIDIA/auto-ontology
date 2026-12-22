@@ -188,7 +188,7 @@ def fetch_channel(
     ]
     # In the cache, inside the window and gone from Slack: deleted there.
     gone = [ts for ts in known if (_epoch(ts) or 0.0) >= oldest and ts not in seen]
-    slack_dal.delete_threads(sync_id, gone)
+    slack_dal.delete_threads(sync_id, gone, now=now)
     slack_dal.store_threads(sync_id, fetched, oldest_ts=f"{started:.6f}", now=now)
     return len(fetched) + len(gone)
 
@@ -279,6 +279,17 @@ def should_remember(
     return row["uploaded_at"] <= now - every
 
 
+def _forget_transcript(row: Mapping[str, Any]) -> None:
+    """Delete a transcript, or leave it to the next pass while a build holds it."""
+    try:
+        uploads_service.delete_conversation_upload(str(row["id"]))
+    except (
+        uploads_service.UploadSupersededError,
+        uploads_service.UploadInProgressError,
+    ):
+        pass
+
+
 def remember_channel(
     channel: Mapping[str, Any],
     *,
@@ -286,19 +297,28 @@ def remember_channel(
     version: datetime | None,
     every: timedelta = REMEMBER_EVERY,
 ) -> bool:
-    """Write the channel as a transcript if it is due. Returns whether it was."""
+    """Write the channel as a transcript if it is due. Returns whether it was.
+
+    A channel whose cache no longer holds a turn has its transcript deleted
+    rather than left recalling threads Slack deleted.
+    """
     owner = channel.get("created_by")
     if not owner:
         # Every transcript names who put it in memory.
         raise RuntimeError("the channel has no owner to remember it for")
     source = SlackApiSource(str(channel["id"]))
     conversation = source.conversation_id
-    if not should_remember(
-        _row_for(channel, conversation), version=version, now=now, every=every
-    ):
+    row = _row_for(channel, conversation)
+    if version is None:
+        if row is not None:
+            _forget_transcript(row)
+        return False
+    if not should_remember(row, version=version, now=now, every=every):
         return False
     turns = source.get_turns(conversation)
     if not turns:
+        if row is not None:
+            _forget_transcript(row)
         return False
     try:
         uploads_service.remember_conversation(
@@ -318,6 +338,12 @@ def remember_channel(
         # A newer write, or a build holding the transcript: a wait. The cache
         # is ahead of the row, so the next pass finds it behind and tries again.
         return False
+    if slack_dal.get_channel(str(channel["id"])) is None:
+        # Removed while this wrote: its delete may have swept before the write.
+        written = _row_for(channel, conversation)
+        if written is not None:
+            _forget_transcript(written)
+        return False
     return True
 
 
@@ -334,31 +360,36 @@ def sync_channel(
 
     *app_users* is :func:`link_users` for the channel's workspace; without it
     the readers are left as they were. Records the outcome on the channel's
-    row. The status is ``ok`` or ``needs_invite``; anything else is raised for
-    the caller to record.
+    row. The status is ``ok``, ``needs_invite``, or ``busy`` when another pass
+    is syncing the channel; anything else is raised for the caller to record.
+    A channel the bot cannot read has no readers: its members cannot be listed.
     """
     sync_id = str(channel["id"])
-    slack_dal.record_sync(sync_id, status="syncing", now=now)
-    try:
-        fetch_channel(channel, client, now=now, since=since)
-    except SlackAccessError:
-        since_when = channel.get("unreadable_since") or now
-        slack_dal.record_sync(
-            sync_id,
-            status="needs_invite",
-            now=now,
-            error="The bot is not in this channel. Run /invite in it.",
-            unreadable_since=since_when,
-        )
-        return "needs_invite", False
-    if app_users is not None:
-        refresh_readers(channel, client, app_users)
-    slack_dal.record_sync(sync_id, status="ok", now=now, unreadable_since=None)
-    remembered = False
-    if remember:
-        version = slack_dal.latest_fetch(sync_id)
-        remembered = remember_channel(channel, now=now, version=version)
-    return "ok", remembered
+    with slack_dal.sync_lock(sync_id) as free:
+        if not free:
+            return "busy", False
+        slack_dal.record_sync(sync_id, status="syncing", now=now)
+        try:
+            fetch_channel(channel, client, now=now, since=since)
+        except SlackAccessError:
+            slack_dal.set_channel_readers(sync_id, [])
+            since_when = channel.get("unreadable_since") or now
+            slack_dal.record_sync(
+                sync_id,
+                status="needs_invite",
+                now=now,
+                error="The bot is not in this channel. Run /invite in it.",
+                unreadable_since=since_when,
+            )
+            return "needs_invite", False
+        if app_users is not None:
+            refresh_readers(channel, client, app_users)
+        slack_dal.record_sync(sync_id, status="ok", now=now, unreadable_since=None)
+        remembered = False
+        if remember:
+            version = slack_dal.latest_fetch(sync_id)
+            remembered = remember_channel(channel, now=now, version=version)
+        return "ok", remembered
 
 
 def sync_slack_channels(
@@ -393,7 +424,9 @@ def sync_slack_channels(
         unreadable = channel.get("unreadable_since")
         if unreadable is not None and unreadable <= now - UNREADABLE_GRACE:
             # Not forgotten: what it holds stays, and re-enabling it tries again.
+            # Nobody's membership can be checked meanwhile, so nobody recalls it.
             slack_dal.set_channel_enabled(sync_id, False)
+            slack_dal.set_channel_readers(sync_id, [])
             slack_dal.record_sync(
                 sync_id,
                 status="needs_invite",
@@ -413,6 +446,7 @@ def sync_slack_channels(
             clients[name] = client_for(token) if token else None
         client = clients[name]
         if client is None:
+            slack_dal.set_channel_readers(sync_id, [])
             slack_dal.record_sync(
                 sync_id,
                 status="failed",
@@ -434,6 +468,8 @@ def sync_slack_channels(
                 app_users=app_users[name],
             )
         except SlackAuthError as exc:
+            # A revoked token or a missing scope: membership cannot be checked.
+            slack_dal.set_channel_readers(sync_id, [])
             slack_dal.record_sync(sync_id, status="failed", now=now, error=str(exc))
             failed += 1
             continue
@@ -451,6 +487,8 @@ def sync_slack_channels(
                 error=f"{type(exc).__name__}: {exc}"[:500],
             )
             failed += 1
+            continue
+        if status == "busy":
             continue
         if status == "needs_invite":
             needs_invite += 1
@@ -487,7 +525,7 @@ class SlackSyncScheduler(IntervalScheduler):
     ) -> bool:
         """Sync one channel, or all, now, from *since* if given.
 
-        For a person asking: the scheduler's own timer is not moved.         Returns
+        For a person asking: the scheduler's own timer is not moved. Returns
         ``False`` without reading anything while the feature is off.
         """
         if not await self.enabled():

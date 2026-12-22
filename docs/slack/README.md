@@ -65,7 +65,11 @@ Notes:
   token (`xapp-`) is refused.
 - Treat the token like a password; anyone who has it can read every channel the
   bot is in. If it leaks, click **Revoke Tokens** (or reinstall the app) in
-  Slack, then connect again with the new token.
+  Slack. A connected workspace keeps the token it was connected with, so to use
+  the new one click **Disconnect**, then connect again with it and turn its
+  channels back on. Disconnecting removes everything the channels taught; it
+  is learned again from Slack on the next syncs, back as far as the first sync
+  reads (30 days).
 - If you change the scopes later, reinstall the app so the token picks them up.
   An app created before `users:read.email` was in the manifest needs it added
   and the app reinstalled: until then every channel fails with
@@ -78,9 +82,11 @@ Notes:
    [Get the Bot User OAuth Token](#get-the-bot-user-oauth-token-xoxb-)).
 2. In Slack, `/invite @Auto Ontology Listener` in every channel to learn from. A bot reads
    only where it was invited; a private channel is invisible until then.
-3. Turn on **Learn from Slack Channels** under Settings → Configurations →
-   Retrieval (feature flag `slack_conversation_enabled`, off by default). The
-   Slack settings appear under the toggle while it is on.
+3. Under Settings → Configurations → Conversation Memory, turn on
+   **Conversation Memory** and then **Learn from Slack Channels** (feature flag
+   `slack_conversation_enabled`, off by default). The Slack settings appear
+   under the toggle while both are on. Turning either off stops the sync and
+   recalls no Slack memory, whichever database chat searches.
 4. Enter the **Workspace** (its address, `your-workspace.slack.com`, or its
    team id `T…`), paste the **Bot token**, and click **Connect**. The info (i)
    icon beside each field shows how to find it. Slack says which workspace the token
@@ -121,11 +127,16 @@ and matches them to Auto Ontology users by email (`users.lookupByEmail`):
 
 - Admins do not see Slack memory in File Management; it is managed in the Slack
   settings under Configurations.
-- **Edits and deletes** are seen only within the trailing 7-day window.
+- **Edits and deletes** are seen only within the trailing 7-day window, and an
+  edited reply (not the thread's first message) only by a backfill.
 - **Sessions are UTC days** — a conversation is split by UTC calendar day.
 - **Unreadable channels.** If the bot is removed from a channel the status shows
-  _Invite the bot_. Past 7 days unreadable the channel is disabled, and what it
-  taught is kept until the channel is removed.
+  _Invite the bot_, and nobody gets the channel recalled until a sync can list
+  its members again; the same goes for a revoked token or a missing scope.
+  Past 7 days unreadable the channel is disabled, and what it taught is kept
+  until the channel is removed. Enabling it again starts the 7 days over.
+- **One workspace.** The settings connect one workspace; disconnect it to
+  connect another.
 - **Free-plan workspaces** only expose the last 90 days of history.
 - **Removing** a channel or disconnecting a workspace deletes the memory it wrote
   (turns, graph, vectors) and, for a workspace, the stored token.

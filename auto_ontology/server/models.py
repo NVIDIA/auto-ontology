@@ -1359,8 +1359,8 @@ class SlackChannelSync(ApiModel):
     """A channel chosen for sync, and how its last sync went.
 
     ``status`` is ``idle``, ``syncing``, ``ok``, ``failed`` or ``needs_invite``
-    (the bot is not in the channel). ``created_by`` owns the channel's memory:
-    chat recalls it for that user alone.
+    (the bot is not in the channel). ``created_by`` is who chose the channel;
+    chat recalls what it taught for the channel's members alone.
     """
 
     id: str

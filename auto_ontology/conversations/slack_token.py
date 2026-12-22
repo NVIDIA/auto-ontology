@@ -6,7 +6,8 @@
 
 The token arrives only through the API, never from the environment. It is a
 credential, so Vault holds it, as it holds a database connection's password,
-under ``slack-<connection name>``. Where Vault is not configured it is kept on
+under ``slack-<connection name>``, a name no database connection may take
+(:func:`is_reserved_name`). Where Vault is not configured it is kept on
 the connection's row instead, unencrypted, as a database connection's
 credentials are then; that is logged as a warning and the connection says so
 (``token_in_database``), so it is a known trade-off rather than a silent one.
@@ -22,7 +23,13 @@ import logging
 from auto_ontology.connectors import vault
 from auto_ontology.dal import slack as slack_dal
 
-__all__ = ["delete_token", "read_token", "store_token", "vault_path"]
+__all__ = [
+    "delete_token",
+    "is_reserved_name",
+    "read_token",
+    "store_token",
+    "vault_path",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -56,17 +63,40 @@ def read_token(connection_name: str) -> str | None:
     """The token for a connection, from Vault and then the connection's row.
 
     A token on the row is moved to Vault the first time it is read with Vault
-    configured, so configuring Vault later is all it takes to secure it.
+    configured, so configuring Vault later is all it takes to secure it. A move
+    that fails keeps the row's copy and is tried again on the next read; one
+    that wrote Vault but not the row is finished by clearing the row then.
     """
     secret = vault.read_secret(vault_path(connection_name))
     if isinstance(secret, dict):
         token = secret.get(_TOKEN_KEY)
         if token:
+            if slack_dal.read_token(connection_name):
+                slack_dal.set_token(connection_name, None)
             return token
     token = slack_dal.read_token(connection_name)
     if token and vault.is_vault_configured():
-        store_token(connection_name, token)
+        try:
+            store_token(connection_name, token)
+        except Exception:
+            logger.warning(
+                "Could not move the Slack bot token of connection %r to Vault; "
+                "it stays in the database for now.",
+                connection_name,
+                exc_info=True,
+            )
     return token
+
+
+def is_reserved_name(database_name: str) -> bool:
+    """Whether a database connection may not be called *database_name*.
+
+    Database credentials and Slack tokens share one Vault namespace, keyed by
+    name, so a database called ``slack-<name>`` would overwrite a token; and
+    ``slack`` is the scope Slack memory is filed under.
+    """
+    name = database_name.lower()
+    return name == "slack" or name.startswith("slack-")
 
 
 def delete_token(connection_name: str) -> None:

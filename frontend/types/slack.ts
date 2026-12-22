@@ -34,7 +34,7 @@ export type SlackChannelSync = {
 	/** The memory scope the channel is learned into. */
 	database_name: string;
 	enabled: boolean;
-	/** The user who chose it: chat recalls the channel for them alone. */
+	/** The user who chose it. Chat recalls the channel for its members alone. */
 	created_by: string | null;
 	status: SlackSyncStatus;
 	error: string | null;

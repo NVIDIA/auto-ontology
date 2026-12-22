@@ -12,7 +12,8 @@ alone.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -87,7 +88,11 @@ class _World:
         self.app_users: list[dict[str, str]] = []
         self.links: dict[str, dict[str, Any]] = {}
         self.readers: dict[str, set[str]] = {}
+        self.forgotten: list[str] = []
+        self.lock_free = True
+        self.during_remember: Callable[[], None] | None = None
         d = mod.slack_dal
+        monkeypatch.setattr(d, "sync_lock", self._lock)
         monkeypatch.setattr(d, "verified_users", lambda: self.app_users)
         monkeypatch.setattr(d, "user_links", lambda cid: dict(self.links))
         monkeypatch.setattr(d, "set_user_link", self._link)
@@ -130,6 +135,9 @@ class _World:
         monkeypatch.setattr(
             mod.uploads_service, "remember_conversation", self._remember
         )
+        monkeypatch.setattr(
+            mod.uploads_service, "delete_conversation_upload", self._forget
+        )
 
     def add_channel(self, sid: str = "cs-1", **values: Any) -> dict[str, Any]:
         channel = {
@@ -148,9 +156,21 @@ class _World:
         self.channels[sid] = channel
         return channel
 
-    def _delete(self, sid: str, ts: list[str]) -> int:
+    @contextmanager
+    def _lock(self, sid: str) -> Iterator[bool]:
+        yield self.lock_free
+
+    def _delete(self, sid: str, ts: list[str], *, now: datetime) -> int:
         gone = [t for t in ts if self.cache.get(sid, {}).pop(t, None) is not None]
+        if gone and self.cache.get(sid):
+            self.fetched_at[sid] = now
+        elif not self.cache.get(sid):
+            self.fetched_at.pop(sid, None)
         return len(gone)
+
+    def _forget(self, upload_id: str) -> None:
+        self.forgotten.append(upload_id)
+        self.uploads = [u for u in self.uploads if u["id"] != upload_id]
 
     def _store(
         self,
@@ -192,9 +212,12 @@ class _World:
     def _remember(self, turns: list[Any], **kw: Any) -> dict[str, Any]:
         if self.remember_error is not None:
             raise self.remember_error
+        if self.during_remember is not None:
+            self.during_remember()
         self.remembered.append({"turns": turns, **kw})
         self.uploads = [
             {
+                "id": f"up-{len(self.remembered)}",
                 "origin": "slack",
                 "conversation_id": kw["transcript"],
                 "database_name": kw["scope"],
@@ -605,4 +628,90 @@ def test_a_token_without_the_email_scope_fails_the_channel_and_names_it(
     assert result.failed == 1
     assert channel["status"] == "failed"
     assert "users:read.email" in channel["error"]
-    assert world.readers == {} and world.remembered == []
+    assert world.readers == {"cs-1": set()} and world.remembered == []
+
+
+def _readers_before(world: _World, client: _FakeClient) -> None:
+    """A first pass that makes ada a reader of cs-1."""
+    world.app_users = [{"id": "ada", "email": "ada@nvidia.com"}]
+    client.emails = {"ada@nvidia.com": "U1"}
+    client.members = {"U1"}
+    _pass(world, client)
+    assert world.readers == {"cs-1": {"ada"}}
+
+
+def test_a_channel_the_bot_was_removed_from_has_no_readers(world: _World) -> None:
+    world.add_channel()
+    client = _FakeClient([_thread(_TS)])
+    _readers_before(world, client)
+    client.error = SlackAccessError("C1", "not_in_channel")
+    assert _pass(world, client, now=_NOW + timedelta(minutes=30)).needs_invite == 1
+    assert world.readers == {"cs-1": set()}
+
+
+def test_a_revoked_token_leaves_a_channel_no_readers(world: _World) -> None:
+    world.add_channel()
+    client = _FakeClient([_thread(_TS)])
+    _readers_before(world, client)
+    client.error = SlackAuthError("token_revoked")
+    assert _pass(world, client, now=_NOW + timedelta(minutes=30)).failed == 1
+    assert world.readers == {"cs-1": set()}
+
+
+def test_a_lost_token_leaves_a_channel_no_readers(world: _World) -> None:
+    world.add_channel()
+    client = _FakeClient([_thread(_TS)])
+    _readers_before(world, client)
+    world.tokens["nvidia"] = None
+    assert _pass(world, client, now=_NOW + timedelta(minutes=30)).failed == 1
+    assert world.readers == {"cs-1": set()}
+
+
+def test_a_channel_turned_off_past_the_grace_has_no_readers(world: _World) -> None:
+    channel = world.add_channel()
+    client = _FakeClient([_thread(_TS)])
+    _readers_before(world, client)
+    channel["unreadable_since"] = _NOW - mod.UNREADABLE_GRACE
+    _pass(world, client, now=_NOW + timedelta(minutes=30))
+    assert channel["enabled"] is False and world.readers == {"cs-1": set()}
+
+
+def test_a_deleted_thread_is_dropped_from_the_transcript_when_due(
+    world: _World,
+) -> None:
+    world.add_channel()
+    _pass(world, _FakeClient([_thread(_TS), _thread(_TS_B)]))
+    due = _NOW + mod.REMEMBER_EVERY + timedelta(minutes=1)
+    assert _pass(world, _FakeClient([_thread(_TS)]), now=due).remembered == 1
+    assert len(world.remembered) == 2
+
+
+def test_a_channel_whose_threads_were_all_deleted_is_forgotten(world: _World) -> None:
+    world.add_channel()
+    _pass(world, _FakeClient([_thread(_TS)]))
+    _pass(world, _FakeClient([]), now=_NOW + timedelta(hours=1))
+    assert world.forgotten == ["up-1"] and world.uploads == []
+
+
+def test_a_due_channel_with_no_turns_left_is_forgotten(world: _World) -> None:
+    world.add_channel()
+    _pass(world, _FakeClient([_thread(_TS)]))
+    empty = SlackThread("C1", _TS_B, _TS_B, ())
+    due = _NOW + mod.REMEMBER_EVERY + timedelta(minutes=1)
+    assert _pass(world, _FakeClient([empty]), now=due).remembered == 0
+    assert world.forgotten == ["up-1"]
+
+
+def test_a_channel_another_pass_is_syncing_is_skipped(world: _World) -> None:
+    channel = world.add_channel()
+    world.lock_free = False
+    client = _FakeClient([_thread(_TS)])
+    assert _pass(world, client) == mod.SyncResult()
+    assert client.calls == [] and channel["status"] == "idle"
+
+
+def test_a_channel_removed_while_it_was_written_is_forgotten(world: _World) -> None:
+    world.add_channel()
+    world.during_remember = lambda: world.channels.pop("cs-1")
+    result = _pass(world, _FakeClient([_thread(_TS)]))
+    assert result.remembered == 0 and world.forgotten == ["up-1"]

@@ -5,14 +5,15 @@
 """Connecting a Slack workspace and choosing the channels learned from.
 
 A connection is a bot token and the workspace it belongs to; the token lives in
-Vault (:mod:`auto_ontology.conversations.slack_token`), never in the database.
-A chosen channel is a memory scope plus an owner: the ingestion service's sync
-reads the channel and writes its threads as one conversation recalled for the
-owner alone.
+Vault (:mod:`auto_ontology.conversations.slack_token`), or on the connection's
+row where Vault is not configured. A chosen channel is learned into the shared
+Slack memory: the ingestion service's sync reads the channel and writes its
+threads as one conversation, recalled only for the channel's members.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -29,6 +30,8 @@ from auto_ontology.conversations.store import SLACK_MEMORY
 from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.dal import slack as slack_dal
 from auto_ontology.server.conversation_uploads import service as uploads_service
+
+logger = logging.getLogger(__name__)
 
 SlackConnectionExistsError = slack_dal.SlackConnectionExistsError
 SlackAuthError = SlackAuthError
@@ -73,7 +76,10 @@ def configured_workspace(raw: str) -> str:
     if _TEAM_ID.match(value):
         return value
     value = value.lower()
-    host = _host(value if "://" in value else f"https://{value}")
+    try:
+        host = _host(value if "://" in value else f"https://{value}")
+    except ValueError:
+        host = ""
     if host and "." not in host:
         host = f"{host}.slack.com"
     if not host.endswith(".slack.com") or host == ".slack.com":
@@ -135,6 +141,9 @@ def create_connection(
     try:
         in_vault = slack_token.store_token(name, token)
     except Exception:
+        # Vault may hold the token even though keeping it failed after. Until
+        # it is gone the connection stays, so disconnecting it tries again.
+        slack_token.delete_token(name)
         slack_dal.delete_connection(str(connection["id"]))
         raise
     return {**connection, "token_in_database": not in_vault}
@@ -251,22 +260,48 @@ def _forget(channel: Mapping[str, Any], team_id: str) -> None:
             uploads_service.delete_conversation_upload(str(upload["id"]))
 
 
+def _forget_late_writes(channels: list[dict[str, Any]], team_id: str) -> None:
+    """Sweep channels already removed; what is left is recalled by nobody.
+
+    Their readers went with their rows, so a transcript this cannot delete yet
+    (a build holds it) is not recalled, and is not worth failing the delete.
+    """
+    for channel in channels:
+        try:
+            _forget(channel, team_id)
+        except Exception:
+            logger.warning(
+                "Could not delete what Slack channel %s wrote while it was removed",
+                channel["channel_name"],
+                exc_info=True,
+            )
+
+
 def delete_channel(channel_sync_id: str) -> None:
     """Stop learning from a channel and forget what it taught.
 
     The memory goes first: a failed delete leaves the channel chosen, so
-    deleting again retries, rather than orphaning memory nothing lists.
+    deleting again retries, rather than orphaning memory nothing lists. It is
+    swept again after the row goes, for a sync that wrote in between; one
+    writing later finds the row gone and deletes what it wrote.
     """
     channel = _channel(channel_sync_id)
     connection = _connection(str(channel["connection_id"]))
     _forget(channel, str(connection["team_id"]))
     slack_dal.delete_channel(channel_sync_id)
+    _forget_late_writes([channel], str(connection["team_id"]))
 
 
 def delete_connection(connection_id: str) -> None:
-    """Remove a connection, its channels' memory, and its token."""
+    """Remove a connection, its channels' memory, and its token.
+
+    The token goes before the row, so a failure leaves the connection listed
+    and disconnecting it again retries, rather than a token nothing names.
+    """
     connection = _connection(connection_id)
-    for channel in slack_dal.list_channels(connection_id):
+    channels = slack_dal.list_channels(connection_id)
+    for channel in channels:
         _forget(channel, str(connection["team_id"]))
-    slack_dal.delete_connection(connection_id)
     slack_token.delete_token(str(connection["name"]))
+    slack_dal.delete_connection(connection_id)
+    _forget_late_writes(channels, str(connection["team_id"]))

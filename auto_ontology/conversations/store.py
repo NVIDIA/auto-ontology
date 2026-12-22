@@ -50,6 +50,10 @@ from auto_ontology.conversations.sources.slack_api import SLACK_PREFIX
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.schema import ConversationOrigin
 from auto_ontology.dal.session import store
+from auto_ontology.infra.feature_flags import (
+    SLACK_CONVERSATION_ENABLED_KEY,
+    is_memory_source_enabled,
+)
 
 __all__ = [
     "EVERYONE",
@@ -200,10 +204,15 @@ def _reads(owner: str) -> ColumnElement[bool]:
     """Whether *owner* may read the transcript of a ``conversation_upload`` row.
 
     A Slack channel's is read by the channel's readers, its members as of the
-    last sync, and not by whoever chose the channel unless they are one. Any
-    other is read by its uploader.
+    last sync, and not by whoever chose the channel unless they are one, and
+    by nobody while learning from Slack is off, whatever memory is searched.
+    Any other is read by its uploader.
     """
     upload = s.conversation_upload
+    slack = upload.c.origin == ConversationOrigin.SLACK.value
+    mine = and_(~slack, upload.c.uploaded_by == owner)
+    if not is_memory_source_enabled(SLACK_CONVERSATION_ENABLED_KEY):
+        return mine
     reader = s.slack_channel_reader
     channel = s.slack_channel_sync
     connection = s.slack_connection
@@ -221,11 +230,7 @@ def _reads(owner: str) -> ColumnElement[bool]:
             == SLACK_PREFIX + connection.c.team_id + ":" + channel.c.channel_id,
         )
     )
-    slack = upload.c.origin == ConversationOrigin.SLACK.value
-    return or_(
-        and_(~slack, upload.c.uploaded_by == owner),
-        and_(slack, member),
-    )
+    return or_(mine, and_(slack, member))
 
 
 def owned_transcripts(

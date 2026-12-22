@@ -10,6 +10,7 @@ import { slackApi } from '@/api/slack';
 import { Button } from '@/common/Button';
 import { formatDate } from '@/common/date';
 import { InfoHint } from '@/common/InfoHint';
+import { FIELD_LABEL } from '@/common/Input/fieldStyles';
 import { TextInput } from '@/common/Input/TextInput';
 import { ConfirmModal } from '@/common/modal';
 import { Spinner } from '@/common/Spinner';
@@ -18,7 +19,7 @@ import { Toast } from '@/common/Toast';
 import { Toggle } from '@/common/Toggle';
 import { ButtonTheme, Size } from '@/enums/button';
 import { ToastVariant } from '@/enums/toast';
-import { invalidateSlack, slackQueries } from '@/lib/queries/slack';
+import { expectSync, invalidateSlack, slackQueries } from '@/lib/queries/slack';
 import type { SlackChannelSync, SlackConnection, SlackSyncStatus } from '@/types/slack';
 
 const TOAST_MS = 5000;
@@ -53,6 +54,8 @@ const workspaceOf = (connection: SlackConnection): string => {
 	}
 };
 
+const WORKSPACE_ID = 'slack-workspace';
+const TOKEN_ID = 'slack-bot-token';
 const WORKSPACE_HINT = 'How to find the workspace';
 const TOKEN_HINT = 'How to get the bot token';
 
@@ -72,17 +75,9 @@ const WORKSPACE_HELP = (
 const TOKEN_HELP = (
 	<ol className="list-decimal space-y-1 pl-4">
 		<li>
-			Open{' '}
-			<a
-				href={SLACK_APPS_URL}
-				target="_blank"
-				rel="noopener noreferrer"
-				className="text-action-text hover:text-action-fill-hover underline"
-			>
-				api.slack.com/apps
-			</a>{' '}
-			in that workspace and choose <strong>Create New App → From a manifest</strong>, using
-			the app manifest in the Slack connector docs (read-only scopes: {SLACK_SCOPES}).
+			Open <code>{SLACK_APPS_URL}</code> in that workspace and choose{' '}
+			<strong>Create New App → From a manifest</strong>, using the app manifest in the Slack
+			connector docs (read-only scopes: {SLACK_SCOPES}).
 		</li>
 		<li>
 			Choose <strong>Install to Workspace</strong>, then <strong>Allow</strong> (or request an
@@ -98,11 +93,14 @@ const TOKEN_HELP = (
 	</ol>
 );
 
-const fieldLabel = (text: string, hint: string, help: ReactNode) => (
-	<span className="flex items-center gap-1">
-		{text}
+/** A field's label with its hint beside it, outside the label so the label names the input. */
+const fieldLabel = (id: string, text: string, hint: string, help: ReactNode) => (
+	<div className="flex items-center gap-1">
+		<label htmlFor={id} className={FIELD_LABEL}>
+			{text}
+		</label>
 		<InfoHint hint={hint} content={help} />
-	</span>
+	</div>
 );
 
 /** Shown under "Learn from Slack Channels" when it is on: connect a workspace, choose its channels. */
@@ -152,10 +150,10 @@ export const SlackPanel = () => {
 		const res = await slackApi.choose(connectionId, channelId);
 		if (res.error) return fail(res.message, 'The channel could not be chosen.');
 		const sync = await slackApi.syncNow(res.data?.id);
+		if (!sync.error) expectSync();
 		refresh();
 		if (sync.error) return ok('Channel chosen. It syncs at the next pass.');
 		ok('Channel chosen. Syncing now.');
-		window.setTimeout(refresh, 1500);
 	};
 
 	const toggle = async (channel: SlackChannelSync, enabled: boolean) => {
@@ -167,8 +165,9 @@ export const SlackPanel = () => {
 	const syncNow = async () => {
 		const res = await slackApi.syncNow();
 		if (res.error) return fail(res.message, 'The sync could not be started.');
+		expectSync();
+		refresh();
 		ok('Sync started');
-		window.setTimeout(refresh, 1500);
 	};
 
 	const confirmRemoval = async () => {
@@ -184,7 +183,7 @@ export const SlackPanel = () => {
 
 	const connected = connections.data?.[0];
 
-	if (connections.isPending || channels.isPending) return <Spinner />;
+	if (connections.isPending || channels.isPending) return <Spinner aria-label="Loading Slack" />;
 	if (connections.isError || channels.isError) {
 		return (
 			<div className="p-6">
@@ -202,21 +201,27 @@ export const SlackPanel = () => {
 					<h3 className="text-heading text-sm font-semibold">
 						Connect a Slack workspace
 					</h3>
-					<TextInput
-						label={fieldLabel('Workspace', WORKSPACE_HINT, WORKSPACE_HELP)}
-						value={workspace}
-						placeholder="your-workspace.slack.com"
-						autoComplete="off"
-						onChange={(e) => setWorkspace(e.target.value)}
-					/>
-					<TextInput
-						label={fieldLabel('Bot token', TOKEN_HINT, TOKEN_HELP)}
-						type="password"
-						value={token}
-						placeholder="xoxb-…"
-						autoComplete="off"
-						onChange={(e) => setToken(e.target.value)}
-					/>
+					<div className="space-y-1">
+						{fieldLabel(WORKSPACE_ID, 'Workspace', WORKSPACE_HINT, WORKSPACE_HELP)}
+						<TextInput
+							id={WORKSPACE_ID}
+							value={workspace}
+							placeholder="your-workspace.slack.com"
+							autoComplete="off"
+							onChange={(e) => setWorkspace(e.target.value)}
+						/>
+					</div>
+					<div className="space-y-1">
+						{fieldLabel(TOKEN_ID, 'Bot token', TOKEN_HINT, TOKEN_HELP)}
+						<TextInput
+							id={TOKEN_ID}
+							type="password"
+							value={token}
+							placeholder="xoxb-…"
+							autoComplete="off"
+							onChange={(e) => setToken(e.target.value)}
+						/>
+					</div>
 					<div>
 						<Button
 							theme={ButtonTheme.Primary}
@@ -320,7 +325,7 @@ type ChannelRow = {
  */
 const Channels = ({ connectionId, chosen, onChoose, onToggle }: ChannelsProps) => {
 	const available = useQuery(slackQueries.available(connectionId));
-	if (available.isPending) return <Spinner />;
+	if (available.isPending) return <Spinner aria-label="Loading the Slack channels" />;
 
 	const byId = new Map(chosen.map((c) => [c.channel_id, c]));
 	const rows: ChannelRow[] = (available.data ?? []).map((c) => ({
@@ -339,9 +344,11 @@ const Channels = ({ connectionId, chosen, onChoose, onToggle }: ChannelsProps) =
 				<p className="text-danger text-sm">{available.error.message}</p>
 			) : null}
 			{rows.length === 0 ? (
-				<p className="text-body text-sm">
-					The bot is in no channel yet. Type /invite in a Slack channel to add it.
-				</p>
+				available.isSuccess ? (
+					<p className="text-body text-sm">
+						The bot is in no channel yet. Type /invite in a Slack channel to add it.
+					</p>
+				) : null
 			) : (
 				<ul className="flex flex-col gap-2">
 					{rows.map(({ channel_id, channel_name, is_private, sync }) => (

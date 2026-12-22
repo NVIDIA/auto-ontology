@@ -5,7 +5,7 @@
 """CLI: re-embed every stored vector under the configured embedding model.
 
 Usage:
-    python -m auto_ontology.utils.reembed_vectors [--dry-run]
+    python -m auto_ontology.utils.reembed_vectors [--dry-run] [--force]
 
 Each vector table keeps the text its vectors were embedded from, so switching
 ``EMBED_MODEL`` (and ``EMBED_DIMENSIONS``) needs no re-ingest: this embeds each
@@ -15,7 +15,8 @@ semantic layer and the conversation graphs are untouched.
 A table is embedded in full before anything is written, then its column is
 retyped and filled in one transaction, so a failed embed leaves it as it was.
 Tables already at the configured width are skipped, which makes a rerun after a
-partial failure pick up where it stopped. Stop the API server and the ingestion
+partial failure pick up where it stopped; a switch to a model of the same width
+needs ``--force``, which re-embeds them all. Stop the API server and the ingestion
 service first: a vector they write mid-run has the old width.
 """
 
@@ -138,6 +139,11 @@ def main() -> None:
         action="store_true",
         help="list the tables that would be re-embedded and stop",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="re-embed tables already at the configured width too",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
 
@@ -160,15 +166,18 @@ def main() -> None:
             for table, _, _ in tables
         }
 
+    def skipped(current: int) -> bool:
+        return current == width and not args.force
+
     print(f"Model {params.model_name} at {width} dimensions")
     for table, base, current in tables:
-        state = "skip (already at width)" if current == width else "re-embed"
+        state = "skip (already at width)" if skipped(current) else "re-embed"
         print(f"  {table}: {base}({current}), {counts[table]} row(s) -> {state}")
     if args.dry_run:
         return
 
     for table, base, current in tables:
-        if current == width:
+        if skipped(current):
             continue
         written = _reembed_table(engine, VDB_SCHEMA, table, base, width, params)
         print(f"{table}: {written} row(s) re-embedded at {width} dimensions")
