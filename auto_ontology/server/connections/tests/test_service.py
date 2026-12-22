@@ -533,17 +533,35 @@ def _updated_athena_connection(
 
 
 def test_update_connection_keeps_the_stored_session_token() -> None:
-    """Correcting another field must not cost the operator their credentials."""
-    updated = _updated_athena_connection(workgroup="analytics")
+    """An edit that leaves the server settings alone must not cost the operator
+    their credentials."""
+    updated = _updated_athena_connection(schemas=["sales"])
 
     assert updated["password"] == "secret"
     assert updated["session_token"] == "token"
 
 
+def test_update_connection_asks_for_the_credentials_when_a_setting_changes() -> None:
+    """Athena follows the rule every connector has: a stored credential is not
+    reused once a server setting differs, and the token is one of them."""
+    for changes, named in (
+        ({"workgroup": "analytics"}, ("workgroup", "password", "session_token")),
+        ({"region": "eu-west-1"}, ("region", "password", "session_token")),
+        # The pair typed in again is the stored one, so only its token is missing.
+        ({"workgroup": "analytics", "password": "secret"}, ("session_token",)),
+    ):
+        try:
+            _updated_athena_connection(**changes)
+        except ValueError as exc:
+            assert all(name in str(exc) for name in named), (changes, str(exc))
+        else:
+            raise AssertionError(f"expected a ValueError for {changes}")
+
+
 def test_update_connection_keeps_the_token_of_a_pair_typed_in_again() -> None:
     """The edit form opens with the secret blank, so an operator may re-enter
     the same pair to change something else. Its token still belongs to it."""
-    updated = _updated_athena_connection(password="secret", workgroup="analytics")
+    updated = _updated_athena_connection(password="secret", schemas=["sales"])
 
     assert updated["session_token"] == "token"
 
@@ -552,7 +570,9 @@ def test_update_connection_reingests_when_the_region_changes() -> None:
     """The same catalog name is other data in another region; new keys are not."""
     stored = _athena_connection()
     for changes, reingests in (
-        ({"region": "eu-west-1"}, True),
+        # A changed region is a changed server setting, so the pair and its
+        # token are typed in again.
+        ({"region": "eu-west-1", "password": "secret", "session_token": "token"}, True),
         ({"user": "AKIAROTATED", "password": "rotated"}, False),
     ):
         with (
@@ -589,7 +609,7 @@ def test_update_connection_refuses_a_new_access_key_id_without_its_secret() -> N
         try:
             _updated_athena_connection(stored_type, user="AKIALONGLIVED")
         except ValueError as exc:
-            assert "secret access key" in str(exc)
+            assert "user changed" in str(exc) and "password" in str(exc)
         else:
             raise AssertionError("expected a ValueError for the unpaired key ID")
 
@@ -721,7 +741,7 @@ def test_testing_an_edit_refuses_a_new_access_key_id_without_its_secret() -> Non
                 replacing="database",
             )
         except ValueError as exc:
-            assert "secret access key" in str(exc)
+            assert "user changed" in str(exc) and "password" in str(exc)
         else:
             raise AssertionError("expected a ValueError for the unpaired access key ID")
 

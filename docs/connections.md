@@ -160,7 +160,10 @@ therefore cannot both be connected under that name: register the second
 account's Glue catalog in Athena as a data catalog with its own name, and
 point the second connection at that. A saved connection whose catalog name is
 already connected is rejected. Changing a saved connection's region re-ingests
-it, because the same catalog name is a different catalog there. Changing its
+it, because the same catalog name is a different catalog there. An edit to the
+region, the workgroup or the result location has to carry the access key pair
+again, and the session token if the connection has one: as for every connector,
+a stored credential is not reused once a server setting changes. Changing its
 access key does not, so do not use an edit to point a connection at another
 account's catalog: delete it, wait until its catalog is gone from the UI, and
 then create a new one. Deleting removes the ingested catalog in the background,
