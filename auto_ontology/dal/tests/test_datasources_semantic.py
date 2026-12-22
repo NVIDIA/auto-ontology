@@ -908,6 +908,49 @@ def test_column_descriptions_never_replace_a_certified_one(world: World) -> None
 
 
 # --------------------------------------------------------------------------
+# replace_column_descriptions
+# --------------------------------------------------------------------------
+
+
+def test_descriptions_are_replaced_only_while_unchanged(world: World) -> None:
+    world.table("ledger")
+    world.column("ledger", "kind", 1, description="Kind. Possible values: A, B.")
+    world.column("ledger", "edited", 2, description="Edited since it was read")
+    world.column(
+        "ledger",
+        "certified",
+        3,
+        description="Certified. Possible values: X.",
+        description_certified=True,
+    )
+
+    written = d.replace_column_descriptions(
+        world.tables["ledger"],
+        {
+            "kind": ("Kind. Possible values: A, B.", "Kind."),
+            "edited": ("As it was read", "Stale"),
+            "certified": ("Certified. Possible values: X.", "Certified."),
+        },
+    )
+
+    assert sorted(written) == ["certified", "kind"]
+    rows = store().query_read(
+        select(
+            s.catalog_column.c.name,
+            s.catalog_column.c.description,
+            s.catalog_column.c.description_certified,
+        ).where(s.catalog_column.c.table_id == world.tables["ledger"])
+    )
+    assert {
+        r["name"]: (r["description"], r["description_certified"]) for r in rows
+    } == {
+        "kind": ("Kind.", False),
+        "edited": ("Edited since it was read", False),
+        "certified": ("Certified.", True),
+    }
+
+
+# --------------------------------------------------------------------------
 # fetch_tables_and_columns_by_node_ids
 # --------------------------------------------------------------------------
 

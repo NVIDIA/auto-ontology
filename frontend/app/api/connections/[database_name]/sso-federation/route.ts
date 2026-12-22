@@ -7,4 +7,6 @@ import { proxyToBackend } from '@/auth/proxy-backend';
 
 // connectionsApi.setSsoFederation — toggle "authenticate as signed-in user"
 // on an existing connection (admin only).
-export const PATCH = withPermission({ connection: ['manage'] })((req) => proxyToBackend(req));
+export const PATCH = withPermission({ connection: ['manage'] })((req, { user }) =>
+	proxyToBackend(req, { userId: user.id }),
+);

@@ -334,7 +334,11 @@ def _resolve_semantic_fks(
     else:
         connector = _resolve_connector(database_name)
         if connector is not None:
-            keys = _KeyIndex(database_name, connector)
+            keys = _KeyIndex(
+                database_name,
+                connector,
+                probe=not is_flag_enabled("description_sample_values_enabled"),
+            )
 
     families = _Families(fetch_table_families(database_name))
     inferred_written = 0
@@ -628,11 +632,16 @@ class _KeyIndex:
 
     A candidate whose values were never stored — compiled before the values
     existed, or its probe failed — is probed when first compared, and the
-    result stored so the next compile need not ask again.
+    result stored so the next compile need not ask again. With *probe* off
+    (the ``description_sample_values_enabled`` flag) it is never probed and
+    only stored values are compared.
     """
 
-    def __init__(self, database_name: str, connector: SQLDatabase) -> None:
+    def __init__(
+        self, database_name: str, connector: SQLDatabase, *, probe: bool = True
+    ) -> None:
         self.connector = connector
+        self._probe = probe
         self._rows = {
             row["attribute_id"]: row
             for row in fetch_value_key_candidates(database_name)
@@ -654,6 +663,8 @@ class _KeyIndex:
             cached = self._values.get(attribute_id)
         if cached is not None:
             return cached or None
+        if not self._probe:
+            return None
         probed = probe_ascending_distinct_values(
             self.connector,
             row.get("schema_name"),

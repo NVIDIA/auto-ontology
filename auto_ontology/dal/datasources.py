@@ -622,6 +622,34 @@ def clear_column_values(table_id: str, column_names: Sequence[str]) -> None:
     )
 
 
+def replace_column_descriptions(
+    table_id: str, replacements: dict[str, tuple[str, str]]
+) -> list[str]:
+    """Replace columns' descriptions, each given as ``name: (current, new)``.
+
+    A column is written only while its description still reads *current*, so
+    an edit saved in the meantime is never replaced. Certification is not a
+    reason to skip one, and is left as it is: a metadata batch certifies the
+    source's own documentation (``apply_metadata_batch(certify=True)``), which
+    is exactly the text these replacements shorten.
+    Returns the names of the columns written.
+    """
+    names: list[str] = []
+    for name, (current, new) in replacements.items():
+        rows = store().query_write(
+            update(s.catalog_column)
+            .where(
+                s.catalog_column.c.table_id == table_id,
+                s.catalog_column.c.name == name,
+                s.catalog_column.c.description == current,
+            )
+            .values(description=new)
+            .returning(s.catalog_column.c.name)
+        )
+        names.extend(row["name"] for row in rows)
+    return names
+
+
 def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:
     """Write ``is_unique`` flags onto a table's columns."""
     if not uniqueness:
