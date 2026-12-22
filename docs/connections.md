@@ -80,8 +80,10 @@ enables HTTP Basic authentication and requires HTTPS. With no explicit
 `http_scheme`, the connector uses HTTPS for a password or ports 443 and 8443.
 Certificate verification is on by default. For a private CA, provide its PEM
 bundle path on the Auto Ontology server as `ca_bundle` in the URL or **TLS CA
-Bundle** in the UI. URL values containing reserved characters must be
-percent-encoded.
+Bundle** in the UI. The PEM file must be readable by each Auto Ontology service
+that opens the connection. A CA bundle requires HTTPS with certificate verification
+enabled and takes precedence over `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`.
+URL values containing reserved characters must be percent-encoded.
 
 Auto Ontology reads tables, columns, and view definitions from the catalog's
 `information_schema`. PrestoDB does not expose primary or foreign keys through

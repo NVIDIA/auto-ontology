@@ -79,7 +79,7 @@ def _fabric_endpoint(connection: Mapping[str, Any]) -> tuple[str, str]:
     return host, _fabric_port(port) if port else pasted_port or DEFAULT_FABRIC_PORT
 
 
-def _presto_endpoint(connection: Mapping[str, Any]) -> tuple[str, str, str]:
+def parse_presto_endpoint(connection: Mapping[str, Any]) -> tuple[str, str, str]:
     """Parse a bare or pasted endpoint without accepting connector URL options."""
     authority = _require(connection, "host")
     scheme = ""
@@ -294,7 +294,7 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
 
     if conn_type in ("trino", "presto"):
         if conn_type == "presto":
-            host, port, scheme_from_host = _presto_endpoint(connection)
+            host, port, scheme_from_host = parse_presto_endpoint(connection)
         else:
             host = _require(connection, "host").rstrip("/")
             if host.startswith(("https://", "http://")):

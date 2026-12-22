@@ -23,6 +23,7 @@ from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_POSTGRES_PORT,
     DEFAULT_TRINO_PORT,
     build_connection_string,
+    parse_presto_endpoint,
 )
 from auto_ontology.connectors.oracle import validate_oracle_schemas
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
@@ -183,6 +184,13 @@ def _setting(source: Mapping[str, Any], key: str) -> str:
     value = source.get(key)
     text = "" if value is None else str(value).strip()
     conn_type = str(source.get("type") or "").strip().lower()
+    if key == "port" and conn_type == "presto":
+        try:
+            _, port, _ = parse_presto_endpoint(source)
+        except ValueError:
+            # An invalid stored endpoint must still be editable.
+            return text
+        return str(int(port))
     if not text:
         if key == "port":
             # A pasted endpoint carries its own port (and, for ClickHouse, its

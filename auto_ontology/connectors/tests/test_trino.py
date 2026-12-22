@@ -172,9 +172,16 @@ def test_unknown_http_scheme_is_rejected() -> None:
 
 @pytest.mark.parametrize(
     ("query", "expected"),
-    [("verify_ssl=", True), ("verify_ssl=&verify_ssl=false", False)],
+    [
+        ("verify_ssl=", True),
+        ("verify_ssl=&verify_ssl=false", False),
+        ("verify_ssl=disabled", False),
+        ("verify_ssl=ture", False),
+        ("verify_ssl=%20", False),
+        ("verify_ssl=YES", True),
+    ],
 )
-def test_blank_verify_ssl_keeps_existing_trino_url_behavior(
+def test_verify_ssl_keeps_existing_trino_url_behavior(
     query: str, expected: bool
 ) -> None:
     settings = _parse_connection_string(f"trino://analyst@{HOST}:8080/hive?{query}")

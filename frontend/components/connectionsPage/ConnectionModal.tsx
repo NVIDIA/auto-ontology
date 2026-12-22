@@ -18,6 +18,7 @@ import {
 	type ConnectionFieldKey,
 } from '@/enums/connection';
 import type { Connection, ConnectionInput, ConnectionParams } from '@/types/connection';
+import { effectiveSetting } from './effectiveSetting';
 
 const TYPE_STEP = 'Select Connector';
 const CONNECT_STEP = 'Connect';
@@ -84,61 +85,6 @@ const KEEPS_STORED_CREDENTIAL: ReadonlySet<string> = new Set([
 	'table_allow_regex',
 	'table_deny_regex',
 ]);
-
-// What the backend compares, so the form asks for the credential exactly when
-// the backend would refuse to reuse the stored one (see `_setting` in the
-// connections service): a missing port or HeavyDB protocol is the connector's
-// default, and a pasted URL is its host for the connectors that take one.
-const DEFAULT_PORTS: Partial<Record<ConnectionType, string>> = {
-	[ConnectionType.POSTGRESQL]: '5432',
-	[ConnectionType.MYSQL]: '3306',
-	[ConnectionType.ORACLE]: '1521',
-	[ConnectionType.HEAVYDB]: '6274',
-	[ConnectionType.KYUUBI]: '10000',
-	[ConnectionType.TRINO]: '8080',
-	[ConnectionType.CLICKHOUSE]: '8123',
-	[ConnectionType.FABRIC]: '1433',
-};
-const SCHEME_STRIPPING_TYPES: ReadonlySet<ConnectionType> = new Set([
-	ConnectionType.DATABRICKS,
-	ConnectionType.KYUUBI,
-	ConnectionType.TRINO,
-	ConnectionType.FABRIC,
-]);
-
-// Connectors whose host can be a pasted endpoint (`host:port`, a URL), which
-// carries its own port, so a blank port is not the connector's default there.
-const ENDPOINT_IN_HOST_TYPES: ReadonlySet<ConnectionType> = new Set([
-	ConnectionType.CLICKHOUSE,
-	ConnectionType.FABRIC,
-]);
-
-const effectiveSetting = (
-	type: ConnectionType,
-	key: string,
-	raw: string | undefined,
-	host: string | undefined,
-): string => {
-	let value = (raw ?? '').trim();
-	if (value === '') {
-		if (key === 'port') {
-			if (
-				ENDPOINT_IN_HOST_TYPES.has(type) &&
-				/[:,/]/.test((host ?? '').trim().replace(/\/+$/, ''))
-			) {
-				return '';
-			}
-			return DEFAULT_PORTS[type] ?? '';
-		}
-		if (key === 'protocol' && type === ConnectionType.HEAVYDB) return 'binary';
-		return '';
-	}
-	if (key === 'host') {
-		value = value.replace(/\/+$/, '');
-		if (SCHEME_STRIPPING_TYPES.has(type)) value = value.replace(/^https?:\/\//, '');
-	}
-	return value;
-};
 
 const toFieldValues = (params: ConnectionParams): FieldValues => {
 	const stored = params as Record<string, unknown>;

@@ -82,15 +82,15 @@ def _first(query: dict[str, list[str]], key: str) -> str | None:
     return query.get(key, [None])[0]
 
 
-def _parse_verify_ssl(value: str | None) -> bool:
+def _parse_verify_ssl(value: str | None, *, strict: bool) -> bool:
     if value is None:
         return True
     normalized = value.strip().lower()
     if normalized in ("1", "true", "yes", "on"):
         return True
-    if normalized in ("0", "false", "no", "off"):
-        return False
-    raise ValueError("verify_ssl must be true or false")
+    if strict and normalized not in ("0", "false", "no", "off"):
+        raise ValueError("verify_ssl must be true or false")
+    return False
 
 
 def _parse_catalog_url(
@@ -145,7 +145,9 @@ def _parse_catalog_url(
         "schema": _first(query, "schema"),
         "http_scheme": http_scheme,
         "source": _first(query, "source") or DEFAULT_SOURCE,
-        "verify_ssl": _parse_verify_ssl(_first(query, "verify_ssl")),
+        "verify_ssl": _parse_verify_ssl(
+            _first(query, "verify_ssl"), strict=scheme == "presto"
+        ),
     }
 
 

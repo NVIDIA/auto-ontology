@@ -6,8 +6,13 @@
 from __future__ import annotations
 
 import logging
+import math
+import ssl
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
@@ -39,6 +44,18 @@ class _RejectCleartext(HTTPAdapter):
         raise InvalidSchema("PrestoDB HTTPS connections refuse cleartext HTTP requests")
 
 
+class _PrestoHTTPSAdapter(HTTPAdapter):
+    """Apply the configured CA after Requests merges environment settings."""
+
+    def __init__(self, ca_bundle: str) -> None:
+        super().__init__()
+        self._ca_bundle = ca_bundle
+
+    def send(self, request: PreparedRequest, **kwargs: Any) -> Response:
+        kwargs["verify"] = self._ca_bundle
+        return super().send(request, **kwargs)
+
+
 class PrestoDatabase(PrestoFamilyDatabase):
     """Connect to one catalog via ``presto://user[:password]@host:8080/catalog``."""
 
@@ -57,16 +74,26 @@ class PrestoDatabase(PrestoFamilyDatabase):
 
         query = parse_qs(urlparse(connection_string).query)
         ca_bundle = query.get("ca_bundle", [None])[0]
+        if ca_bundle and settings["http_scheme"] != "https":
+            raise ValueError("PrestoDB ca_bundle requires HTTPS")
+        if ca_bundle and not settings["verify_ssl"]:
+            raise ValueError("PrestoDB ca_bundle requires certificate verification")
         self._verify: bool | str = ca_bundle or settings["verify_ssl"]
         self._connection: Connection | None = None
         # The DB-API driver keeps a mutable client session across cursors.
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._metadata_schemas: ContextVar[tuple[str, ...] | None] = ContextVar(
+            "presto_metadata_schemas", default=None
+        )
 
     @property
     def dialect(self) -> str:
         return "presto"
 
     def _metadata_schema_names(self) -> list[str]:
+        cached = self._metadata_schemas.get()
+        if cached is not None:
+            return list(cached)
         # Match the connection form's case-insensitive schema check, then use
         # the catalog's spelling so the metadata predicate can be pushed down.
         allowlist = self._schema_filter or set()
@@ -75,6 +102,18 @@ class PrestoDatabase(PrestoFamilyDatabase):
             for name in self.get_schemas(timeout_s=None)
             if name.casefold() in allowlist
         ]
+
+    @contextmanager
+    def reuse_connection(self) -> Iterator[None]:
+        """Reuse the schema allowlist resolution within one ingestion run."""
+        if not self._schema_filter or self._metadata_schemas.get() is not None:
+            yield
+            return
+        token = self._metadata_schemas.set(tuple(self._metadata_schema_names()))
+        try:
+            yield
+        finally:
+            self._metadata_schemas.reset(token)
 
     def get_schemas(
         self, *, timeout_s: float | None = _SCHEMA_LIST_TIMEOUT_S
@@ -90,6 +129,15 @@ class PrestoDatabase(PrestoFamilyDatabase):
         settings = self._settings
         password = settings["password"]
         host = settings["host"]
+        if isinstance(self._verify, str):
+            try:
+                ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(
+                    cafile=self._verify
+                )
+            except OSError as exc:
+                raise ValueError(
+                    f"PrestoDB cannot load CA bundle {self._verify!r}: {exc}"
+                ) from exc
         # The Presto driver interpolates host and port directly into its URL.
         if ":" in host:
             host = f"[{host}]"
@@ -109,6 +157,8 @@ class PrestoDatabase(PrestoFamilyDatabase):
         # prestodb 0.8 has no public session or TLS verification argument.
         session = connection._http_session  # noqa: SLF001
         session.verify = self._verify
+        if isinstance(self._verify, str):
+            session.mount("https://", _PrestoHTTPSAdapter(self._verify))
         if settings["http_scheme"] == "https":
             session.mount("http://", _RejectCleartext())
         return connection
@@ -150,15 +200,16 @@ class PrestoDatabase(PrestoFamilyDatabase):
 
         # A separate session keeps the coordinator cap scoped to this statement.
         started = time.monotonic()
+        effective_timeout_s = max(1, math.ceil(timeout_s))
         connection = self._open(
-            session_properties={_RUN_TIME_PROPERTY: f"{max(1, int(timeout_s))}s"}
+            session_properties={_RUN_TIME_PROPERTY: f"{effective_timeout_s}s"}
         )
         try:
             return self._execute_on(connection, sql, parameters)
         except Exception as exc:
             error_name = getattr(exc, "error_name", None)
             if error_name == "EXCEEDED_TIME_LIMIT":
-                raise StatementTimeout.since(timeout_s, started) from exc
+                raise StatementTimeout.since(effective_timeout_s, started) from exc
             if error_name == "PERMISSION_DENIED" and _RUN_TIME_PROPERTY in str(exc):
                 raise PermissionError(
                     f"PrestoDB requires permission to set {_RUN_TIME_PROPERTY}. "

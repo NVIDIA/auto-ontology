@@ -1,8 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, Rahul Singh.
 # SPDX-License-Identifier: Apache-2.0
 
+from pathlib import Path
+from shutil import copyfile
 from unittest.mock import Mock
+from urllib.parse import urlencode
 
+import certifi
 import duckdb
 import pytest
 from prestodb import dbapi
@@ -11,6 +15,7 @@ from requests.adapters import HTTPAdapter
 from requests.exceptions import InvalidSchema
 
 from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.catalog.normalize import normalize_columns, normalize_tables
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.presto import PrestoDatabase
@@ -63,7 +68,11 @@ def test_registered_connector_uses_official_client(connect: Mock) -> None:
     assert connect.return_value._http_session.verify is True
 
 
-def test_tls_credentials_and_ca_bundle_round_trip(connect: Mock) -> None:
+def test_tls_credentials_and_ca_bundle_round_trip(
+    connect: Mock, tmp_path: Path
+) -> None:
+    ca_bundle = tmp_path / "Custom CA.pem"
+    copyfile(certifi.where(), ca_bundle)
     url = build_connection_string(
         {
             "type": "presto",
@@ -73,7 +82,7 @@ def test_tls_credentials_and_ca_bundle_round_trip(connect: Mock) -> None:
             "password": "p:55@%",
             "database": "memory",
             "http_scheme": "https",
-            "ssl_ca_file": "/certs/Custom CA.pem",
+            "ssl_ca_file": str(ca_bundle),
         }
     )
     PrestoDatabase(url).ping()
@@ -82,7 +91,74 @@ def test_tls_credentials_and_ca_bundle_round_trip(connect: Mock) -> None:
     assert kwargs["port"] == 9443
     assert kwargs["http_scheme"] == "https"
     assert (auth._username, auth._password) == ("a+b", "p:55@%")
-    assert connect.return_value._http_session.verify == "/certs/Custom CA.pem"
+    assert connect.return_value._http_session.verify == str(ca_bundle)
+
+
+@pytest.fixture
+def transport(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    # Use the real DB-API driver's request construction, intercepting only I/O.
+    response = Response()
+    response.status_code = 200
+    response._content = b'{"id":"query","stats":{},"infoUri":""}'  # noqa: SLF001
+    transport = Mock(return_value=response)
+    monkeypatch.setattr(HTTPAdapter, "send", transport)
+    return transport
+
+
+@pytest.mark.parametrize("variable", ["REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"])
+def test_explicit_ca_bundle_wins_at_dispatch(
+    monkeypatch: pytest.MonkeyPatch, variable: str, tmp_path: Path, transport: Mock
+) -> None:
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    monkeypatch.setenv(variable, str(tmp_path / "environment.pem"))
+    ca_bundle = tmp_path / "custom.pem"
+    copyfile(certifi.where(), ca_bundle)
+    url = _URL + "&http_scheme=https&" + urlencode({"ca_bundle": str(ca_bundle)})
+    connector = PrestoDatabase(url)
+    try:
+        connector.execute("SELECT 1")
+    finally:
+        connector.close()
+    assert transport.call_args.kwargs["verify"] == str(ca_bundle)
+
+
+def test_default_https_preserves_environment_ca(
+    monkeypatch: pytest.MonkeyPatch, transport: Mock
+) -> None:
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "environment.pem")
+    connector = PrestoDatabase(_URL + "&http_scheme=https")
+    try:
+        connector.execute("SELECT 1")
+    finally:
+        connector.close()
+    assert transport.call_args.kwargs["verify"] == "environment.pem"
+
+
+@pytest.mark.parametrize("scheme", ["", "&http_scheme=http"])
+def test_ca_bundle_requires_https(scheme: str) -> None:
+    with pytest.raises(ValueError, match="requires HTTPS"):
+        PrestoDatabase(_URL + scheme + "&ca_bundle=ca.pem")
+
+
+def test_ca_bundle_cannot_disable_verification(connect: Mock) -> None:
+    with pytest.raises(ValueError, match="requires certificate verification"):
+        PrestoDatabase(_URL + "&http_scheme=https&ca_bundle=ca.pem&verify_ssl=false")
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_invalid_ca_bundle_fails_before_connecting(
+    connect: Mock, tmp_path: Path, exists: bool
+) -> None:
+    ca_bundle = tmp_path / "invalid.pem"
+    if exists:
+        ca_bundle.write_text("Not a certificate")
+    connector = PrestoDatabase(
+        _URL + "&http_scheme=https&" + urlencode({"ca_bundle": str(ca_bundle)})
+    )
+    with pytest.raises(ValueError, match="cannot load CA bundle"):
+        connector.ping()
+    connect.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -137,14 +213,8 @@ def test_pasted_endpoint_scheme_and_port(
     ],
 )
 def test_driver_builds_statement_url(
-    monkeypatch: pytest.MonkeyPatch, host: str, statement_url: str
+    transport: Mock, host: str, statement_url: str
 ) -> None:
-    # Use the real DB-API driver's request construction, intercepting only I/O.
-    response = Response()
-    response.status_code = 200
-    response._content = b'{"id":"query","stats":{},"infoUri":""}'  # noqa: SLF001
-    transport = Mock(return_value=response)
-    monkeypatch.setattr(HTTPAdapter, "send", transport)
     url = build_connection_string(
         {"type": "presto", "host": host, "user": "analyst", "database": "memory"}
     )
@@ -260,21 +330,40 @@ def test_verify_ssl_parses_explicit_booleans(
     assert connect.return_value._http_session.verify is expected
 
 
-@pytest.mark.parametrize(
-    ("scheme", "value"),
-    [
-        ("trino", "ture"),
-        ("trino", "%20"),
-        ("presto", "ture"),
-        ("presto", ""),
-        ("presto", "%20"),
-    ],
-)
-def test_invalid_verify_ssl_is_rejected(scheme: str, value: str) -> None:
+@pytest.mark.parametrize("value", ["ture", "", "%20", "disabled"])
+def test_invalid_verify_ssl_is_rejected(value: str) -> None:
     with pytest.raises(ValueError, match="verify_ssl must be true or false"):
-        create_connector(
-            f"{scheme}://analyst@cluster.example/memory?verify_ssl={value}"
-        )
+        create_connector(f"presto://analyst@cluster.example/memory?verify_ssl={value}")
+
+
+def test_schema_resolution_is_scoped_to_ingestion(connect: Mock) -> None:
+    connector = PrestoDatabase(_URL, schemas=["ORDER'S"])
+    cursor = connect.return_value.cursor.return_value
+    schemas = Mock()
+    schemas.description = [("schema_name", "varchar")]
+    schemas.fetchall.return_value = [("order's",), ("excluded",)]
+    connect.return_value.cursor.side_effect = [schemas, cursor, cursor, cursor]
+    with connector.reuse_connection():
+        connector.get_tables()
+        connector.get_columns()
+        connector.get_views()
+    schemas.execute.assert_called_once()
+    assert all(
+        "WHERE table_schema IN ('order''s')" in call.args[0]
+        for call in cursor.execute.call_args_list
+    )
+
+    schemas.fetchall.return_value = []
+    connect.return_value.cursor.side_effect = [schemas, cursor, schemas, cursor]
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with connector.reuse_connection():
+            connector.get_tables()
+            assert "WHERE FALSE" in cursor.execute.call_args.args[0]
+            raise RuntimeError("interrupted")
+    schemas.fetchall.return_value = [("ORDER'S",)]
+    connector.get_tables()
+    assert "WHERE table_schema IN ('ORDER''S')" in cursor.execute.call_args.args[0]
+    assert schemas.execute.call_count == 3
 
 
 def test_ingestion_metadata_filters_and_empty_shapes(connect: Mock) -> None:
@@ -324,10 +413,13 @@ def test_ingestion_metadata_filters_and_empty_shapes(connect: Mock) -> None:
         assert "WHERE table_schema IN ('order''s')" in sql
 
 
+@pytest.mark.parametrize("scheme", ["presto", "trino"])
 def test_populated_metadata_classifies_views_and_normalizes_nullability(
-    connect: Mock,
+    connect: Mock, scheme: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    database = PrestoDatabase("presto://analyst@cluster.example/memory")
+    if scheme == "trino":
+        monkeypatch.setattr("trino.dbapi.connect", connect)
+    database = create_connector(f"{scheme}://analyst@cluster.example/memory")
     cursor = connect.return_value.cursor.return_value
     with duckdb.connect() as fixture:
         fixture.execute("""
@@ -347,7 +439,7 @@ def test_populated_metadata_classifies_views_and_normalizes_nullability(
                 ('analytics', 'orders', 'note', 'varchar', 'YES', 2);
         """)
 
-        def execute(sql: str, _parameters: object) -> None:
+        def execute(sql: str, _parameters: object = None) -> None:
             sql = sql.replace(
                 '"memory"."information_schema"."tables"', "table_metadata"
             )
@@ -359,7 +451,7 @@ def test_populated_metadata_classifies_views_and_normalizes_nullability(
             cursor.fetchall.return_value = result.fetchall()
 
         cursor.execute.side_effect = execute
-        assert database.get_tables().set_index("table_name")[
+        assert normalize_tables(database.get_tables()).set_index("table_name")[
             "table_type"
         ].to_dict() == {
             "orders": TableTypes.BASE_TABLE,
@@ -369,6 +461,7 @@ def test_populated_metadata_classifies_views_and_normalizes_nullability(
         columns = database.get_columns()
         assert columns["is_nullable"].dtype.kind == "b"
         assert columns["is_nullable"].tolist() == [False, True]
+        assert normalize_columns(columns)["is_nullable"].tolist() == [False, True]
 
 
 @pytest.mark.parametrize(
@@ -431,7 +524,10 @@ def test_connection_validation_checks_statement_cap_permission(
     connect.return_value._http_session.close.assert_called_once()
 
 
-def test_statement_cap_is_scoped_and_failure_closes_the_session(connect: Mock) -> None:
+@pytest.mark.parametrize(("requested", "effective"), [(2, 2), (2.9, 3), (0.1, 1)])
+def test_statement_cap_is_scoped_and_failure_closes_the_session(
+    connect: Mock, requested: float, effective: int
+) -> None:
     capped, ordinary = Mock(), Mock()
     connect.side_effect = [capped, ordinary]
     timed_cursor = capped.cursor.return_value
@@ -442,10 +538,11 @@ def test_statement_cap_is_scoped_and_failure_closes_the_session(connect: Mock) -
     connector = PrestoDatabase(_URL)
 
     with pytest.raises(StatementTimeout) as timeout:
-        connector.execute("SELECT slow", timeout_s=2)
+        connector.execute("SELECT slow", timeout_s=requested)
     assert timeout.value.__cause__ is error
+    assert timeout.value.timeout_s == effective
     assert connect.call_args.kwargs["session_properties"] == {
-        "query_max_run_time": "2s"
+        "query_max_run_time": f"{effective}s"
     }
     timed_cursor.cancel.assert_called_once()
     timed_cursor.close.assert_called_once()
