@@ -303,3 +303,33 @@ def test_env_dormant_beside_ui_sibling_does_not_veto(
         preexisting_identities=["Demo"],
     )
     assert result.status == "skipped_successor"
+
+
+def test_router_snapshot_translation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Marker distinguishes empty snapshot from no snapshot."""
+    seen = []
+    monkeypatch.setattr(
+        router,
+        "trigger_delete_ingest",
+        lambda name, mode=None, preexisting_identities=None: seen.append(
+            preexisting_identities
+        ),
+    )
+    asyncio.run(router.ingest_delete("demo", mode=ResetMode.DELETE_CLEANUP))
+    asyncio.run(
+        router.ingest_delete(
+            "demo",
+            mode=ResetMode.DELETE_CLEANUP,
+            preexisting_snapshot=True,
+            preexisting=None,
+        )
+    )
+    asyncio.run(
+        router.ingest_delete(
+            "demo",
+            mode=ResetMode.DELETE_CLEANUP,
+            preexisting_snapshot=True,
+            preexisting=["Demo"],
+        )
+    )
+    assert seen == [None, [], ["Demo"]]

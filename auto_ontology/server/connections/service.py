@@ -746,13 +746,17 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
         for r in records
         if r.state is not ConnectionRecordState.EMPTY_ROW and r.name != actual_name
     }
+    # Canonical of the actual identity, matching how the reset guard
+    # recomputes it live; canonicalizing the requested alias instead
+    # would snapshot a different name than the guard looks for.
+    actual_canonical = canonical_database_name(actual_name)
     if (
-        canonical_name != actual_name
-        and canonical_name not in preexisting
+        actual_canonical != actual_name
+        and actual_canonical not in preexisting
         and is_vault_configured()
-        and has_secret(canonical_name)
+        and has_secret(actual_canonical)
     ):
-        preexisting.add(canonical_name)
+        preexisting.add(actual_canonical)
     cleared = record is not None and clear_connection(database_name=actual_name)
 
     if is_vault_configured():
