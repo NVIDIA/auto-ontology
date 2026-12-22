@@ -242,13 +242,92 @@ def test_update_connection_keeps_the_stored_truststore_password() -> None:
             connection={
                 **_kyuubi_connection(),
                 "truststore_password": "",
-                "host": "hive2.example.com",
+                "user": "renamed",
             },
         )
 
     updated = json.loads(insert_connection.call_args.kwargs["connection"])
     assert updated["truststore_password"] == "secret"
-    assert updated["host"] == "hive2.example.com"
+    assert updated["user"] == "renamed"
+
+
+@pytest.mark.parametrize(
+    ("stored", "secret", "changes"),
+    [
+        (_snowflake_connection, "password", {"account": "attacker"}),
+        (_fabric_connection, "password", {"host": "attacker.example.com"}),
+        (_fabric_connection, "password", {"tenant_id": "other-tenant"}),
+        (_kyuubi_connection, "truststore_password", {"host": "attacker.example.com"}),
+        (_kyuubi_connection, "truststore_password", {"port": "10001"}),
+        (_kyuubi_connection, "truststore_password", {"truststore": "/tmp/own.jks"}),
+        (_databricks_connection, "password", {"host": "attacker.databricks.com"}),
+        (_databricks_connection, "password", {"http_path": "/sql/1.0/other"}),
+        # A field no one listed, but whose name addresses a server.
+        (_databricks_connection, "password", {"token_url": "https://attacker.example"}),
+    ],
+)
+@pytest.mark.parametrize("operation", ["test_replacing", "update"])
+def test_stored_secret_is_not_sent_to_a_changed_destination(
+    stored: object, secret: str, changes: dict[str, object], operation: str
+) -> None:
+    """A blank credential is "unchanged" only while the connection still points at
+    the server it was saved for. Otherwise a caller could name its own host, leave
+    the secret blank and read it off the wire, nothing persisted."""
+    stored_connection = stored()  # type: ignore[operator]
+    incoming = {**stored_connection, **changes, secret: ""}
+    # A database name unchanged and no type change: only the destination moves.
+    with (
+        patch.object(service, "_stored_connection", return_value=stored_connection),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "create_connector") as create_connector,
+        patch.object(service, "insert_connection") as insert_connection,
+    ):
+        with pytest.raises(ValueError, match="is not reused"):
+            if operation == "test_replacing":
+                service.test_connection(
+                    incoming, replacing=str(stored_connection["database"])
+                )
+            else:
+                service.update_connection(
+                    database_name=str(stored_connection["database"]),
+                    connection=incoming,
+                )
+    create_connector.assert_not_called()
+    insert_connection.assert_not_called()
+
+
+def test_a_changed_destination_is_accepted_when_the_secret_is_typed_again() -> None:
+    stored = _databricks_connection()
+    incoming = {**stored, "host": "other.databricks.com", "password": "new-secret"}
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "build_connection_string", return_value="unused"
+        ) as build,
+        patch.object(
+            service, "create_connector", return_value=_StubConnector(["sales"])
+        ),
+    ):
+        assert service.test_connection(incoming, replacing="main") == ["sales"]
+    assert build.call_args.args[0]["password"] == "new-secret"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"host": "EXAMPLE.databricks.com "},
+        {"user": "renamed"},
+        {"schemas": ["sales"]},
+    ],
+)
+def test_stored_secret_is_still_reused_when_the_destination_is_unchanged(
+    changes: dict[str, object],
+) -> None:
+    """Case, whitespace and fields that do not name a server are not a new
+    destination, so correcting them does not force the secret to be retyped."""
+    stored = _databricks_connection(user="svc")
+    merged = service._with_stored_secrets({**stored, **changes, "password": ""}, stored)
+    assert merged["password"] == "secret"
 
 
 def test_update_connection_reingests_even_when_a_cache_refresh_fails() -> None:
@@ -617,7 +696,7 @@ def test_replacement_test_rejects_type_change_before_reusing_secrets(
 
 def test_replacement_test_inherits_type_and_accepts_a_new_host() -> None:
     stored = _databricks_connection()
-    incoming = {**stored, "host": "other.databricks.com", "password": ""}
+    incoming = {**stored, "host": "other.databricks.com", "password": "typed"}
     incoming.pop("type")
     with (
         patch.object(service, "_stored_connection", return_value=stored),
@@ -632,7 +711,7 @@ def test_replacement_test_inherits_type_and_accepts_a_new_host() -> None:
     tested = build.call_args.args[0]
     assert tested["type"] == "databricks"
     assert tested["host"] == "other.databricks.com"
-    assert tested["password"] == stored["password"]
+    assert tested["password"] == "typed"
 
 
 @pytest.mark.parametrize("editing", [False, True])

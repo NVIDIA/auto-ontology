@@ -98,6 +98,67 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
     )
 
 
+# Fields that decide where a credential is sent, or what vouches for the server
+# that receives it. A stored credential is only reused while these are unchanged:
+# otherwise a caller could point the connection at a host it controls and read the
+# secret off the wire, which is the one thing SECRET_FIELDS exists to prevent.
+DESTINATION_FIELDS = frozenset(
+    {
+        "account",
+        "auth",
+        "client_id",
+        "host",
+        "http_path",
+        "http_scheme",
+        "location",
+        "port",
+        "project",
+        "protocol",
+        "ssa_url",
+        "ssl_ca_file",
+        "ssl_server_cert_dn",
+        "tenant_id",
+        "token_auth",
+        "truststore",
+        "truststore_data",
+        "truststore_file",
+        "use_ssl",
+        "verify_ssl",
+    }
+)
+# A field we have not listed but whose name says it addresses a server counts too,
+# so a connector added later fails closed instead of leaking the stored secret.
+_DESTINATION_NAME_HINTS = ("host", "url", "endpoint", "server", "domain", "address")
+
+
+def _is_destination_field(name: str) -> bool:
+    lowered = name.strip().lower()
+    return lowered in DESTINATION_FIELDS or any(
+        hint in lowered for hint in _DESTINATION_NAME_HINTS
+    )
+
+
+def _changed_destination_fields(
+    connection: Mapping[str, Any], stored: Mapping[str, Any]
+) -> list[str]:
+    """Names of destination fields whose value differs from the stored one.
+
+    A missing field and a blank one are the same, and case and surrounding
+    whitespace do not make a different server.
+    """
+
+    def normalised(source: Mapping[str, Any], key: str) -> str:
+        value = source.get(key)
+        return "" if value is None else str(value).strip().casefold()
+
+    keys = {key for key in (*connection, *stored) if _is_destination_field(str(key))}
+    return sorted(
+        str(key)
+        for key in keys
+        if normalised(connection, key) != normalised(stored, key)
+    )
+
+
 def _with_stored_secrets(
     connection: dict[str, Any], stored: dict[str, Any]
 ) -> dict[str, Any]:
@@ -106,8 +167,26 @@ def _with_stored_secrets(
     The UI never gets credentials back, so it cannot send them back either.
     Taking blank literally would mean re-typing an access token just to correct
     a hostname, and would silently wipe the credential of anyone who didn't.
+
+    Only while the destination is unchanged, though: a stored credential is never
+    sent to a different host, port or server. Changing one means typing the
+    credential again.
     """
     merged = dict(connection)
+    if not _is_odbc(merged):
+        changed = _changed_destination_fields(merged, stored)
+        if changed:
+            blank = sorted(
+                field
+                for field in SECRET_FIELDS
+                if stored.get(field) and not str(merged.get(field) or "").strip()
+            )
+            if blank:
+                raise ValueError(
+                    f"The connection's {', '.join(changed)} changed, so the stored "
+                    f"{', '.join(blank)} is not reused: enter it again"
+                )
+            return merged
     if _is_odbc(merged) and _odbc_target(merged) != _odbc_target(stored):
         # An ODBC driver connection names its server in free-form attributes,
         # so a changed DSN, driver or attribute may be another host: the
