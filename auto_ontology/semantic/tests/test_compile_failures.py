@@ -84,7 +84,7 @@ def test_compile_does_not_attach_columns_with_inconclusive_key_checks(
     )
     monkeypatch.setattr(compile_mod, "is_flag_enabled", lambda _key: False)
 
-    def defer(_database, *, deferred_column_ids, **_kw):
+    def defer(_database: str, *, deferred_column_ids: set[str], **_kw: Any) -> int:
         deferred_column_ids.add("retryable")
         return 0
 

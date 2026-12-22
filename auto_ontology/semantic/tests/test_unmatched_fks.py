@@ -214,7 +214,7 @@ def test_table_without_a_term_gets_one(store) -> None:
     store["merge"].assert_not_called()
 
 
-def test_inconclusive_column_is_left_unlinked(store) -> None:
+def test_inconclusive_column_is_left_unlinked(store: dict[str, MagicMock]) -> None:
     deferred = {**_unlinked("employees", "manager_id"), "id": "deferred"}
     other = {**_unlinked("employees", "department_id"), "id": "ready"}
     store["unlinked"].return_value = [deferred, other]

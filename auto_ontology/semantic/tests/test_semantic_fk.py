@@ -881,15 +881,17 @@ def test_inferred_join_requires_unique_non_null_target_keys(
 
 
 @pytest.mark.parametrize("outcome", [True, False, None])
-def test_concurrent_uniqueness_checks_share_one_scan(monkeypatch, outcome):
+def test_concurrent_uniqueness_checks_share_one_scan(
+    monkeypatch: pytest.MonkeyPatch, outcome: bool | None
+) -> None:
     keys = _keys([_key_row("attr", "table-2", [1, 2])])
     waiters = 0
     all_waiting = threading.Event()
     lock = threading.Lock()
     start = threading.Barrier(4)
 
-    class WatchedFuture(Future):
-        def result(self, timeout=None):
+    class WatchedFuture(Future[bool | None]):
+        def result(self, timeout: float | None = None) -> bool | None:
             nonlocal waiters
             with lock:
                 waiters += 1
@@ -897,7 +899,7 @@ def test_concurrent_uniqueness_checks_share_one_scan(monkeypatch, outcome):
                     all_waiting.set()
             return super().result(timeout=5)
 
-    def scan(*_a):
+    def scan(*_a: Any) -> pd.DataFrame:
         if not all_waiting.wait(3):
             raise TimeoutError("test did not see three waiters")
         if outcome is None:
@@ -908,7 +910,7 @@ def test_concurrent_uniqueness_checks_share_one_scan(monkeypatch, outcome):
     monkeypatch.setattr(semantic_fk, "Future", WatchedFuture)
     monkeypatch.setattr(semantic_fk, "execute_capped", run)
 
-    def work(_i):
+    def work(_i: int) -> bool | None:
         start.wait(3)
         return keys.target_key_is_unique("attr", as_text=True, trim=True)
 
@@ -918,7 +920,9 @@ def test_concurrent_uniqueness_checks_share_one_scan(monkeypatch, outcome):
 
 
 @pytest.mark.parametrize("retry", [True, False, None])
-def test_timeout_allows_one_later_key_check_without_caching_a_rejection(retry):
+def test_timeout_allows_one_later_key_check_without_caching_a_rejection(
+    retry: bool | None,
+) -> None:
     keys = _keys([_key_row("attr", "table-2", [1, 2])])
     second = (
         pd.DataFrame()
@@ -1927,7 +1931,7 @@ def test_inferred_fk_is_dropped_when_the_join_returns_nothing() -> None:
     merge.assert_not_called()
 
 
-def test_inconclusive_inferred_key_defers_the_source_column():
+def test_inconclusive_inferred_key_defers_the_source_column() -> None:
     deferred: set[str] = set()
     created, _, _, merge = _run_inferred_resolution(join_ok=None, deferred=deferred)
     assert created == 0
