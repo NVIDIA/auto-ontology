@@ -179,6 +179,7 @@ def test_unknown_http_scheme_is_rejected() -> None:
         ("verify_ssl=ture", False),
         ("verify_ssl=%20", False),
         ("verify_ssl=YES", True),
+        ("verify_ssl=%2574rue", True),
     ],
 )
 def test_verify_ssl_keeps_existing_trino_url_behavior(
@@ -186,6 +187,17 @@ def test_verify_ssl_keeps_existing_trino_url_behavior(
 ) -> None:
     settings = _parse_connection_string(f"trino://analyst@{HOST}:8080/hive?{query}")
     assert settings["verify_ssl"] is expected
+
+
+def test_double_encoded_trino_query_options() -> None:
+    settings = _parse_connection_string(
+        f"trino://analyst@{HOST}/?catalog=%2568ive&schema=sales%2520data"
+        "&http_scheme=%2568ttps&source=app%252Fclient"
+    )
+    assert settings["http_scheme"] == "https"
+    assert settings["catalog"] == "hive"
+    assert settings["schema"] == "sales data"
+    assert settings["source"] == "app/client"
 
 
 def test_catalog_is_required() -> None:

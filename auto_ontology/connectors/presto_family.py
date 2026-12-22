@@ -77,11 +77,6 @@ def _quoted_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _first(query: dict[str, list[str]], key: str) -> str | None:
-    """Return the first value already decoded by parse_qs."""
-    return query.get(key, [None])[0]
-
-
 def _parse_verify_ssl(value: str | None, *, strict: bool) -> bool:
     if value is None:
         return True
@@ -118,7 +113,13 @@ def _parse_catalog_url(
     # Trino historically ignored blank query options. PrestoDB retains them
     # so an explicitly blank verify_ssl value is rejected.
     query = parse_qs(parsed.query, keep_blank_values=scheme == "presto")
-    catalog = unquote(parsed.path.lstrip("/")) or _first(query, "catalog") or ""
+
+    def first(key: str) -> str | None:
+        # Legacy Trino URLs rely on a second decode after parse_qs.
+        value = query.get(key, [None])[0]
+        return unquote(value) if scheme == "trino" and value else value
+
+    catalog = unquote(parsed.path.lstrip("/")) or first("catalog") or ""
     if not catalog:
         raise ValueError(
             f"{engine} connection string requires a catalog, e.g. {example}"
@@ -126,7 +127,7 @@ def _parse_catalog_url(
 
     port = parsed.port or DEFAULT_PORT
 
-    http_scheme = (_first(query, "http_scheme") or "").strip().lower()
+    http_scheme = (first("http_scheme") or "").strip().lower()
     if http_scheme and http_scheme not in ("http", "https"):
         raise ValueError(
             f"Unsupported {engine} http_scheme: {http_scheme!r} (use http or https)"
@@ -142,12 +143,10 @@ def _parse_catalog_url(
         "catalog": catalog,
         "username": username,
         "password": password,
-        "schema": _first(query, "schema"),
+        "schema": first("schema"),
         "http_scheme": http_scheme,
-        "source": _first(query, "source") or DEFAULT_SOURCE,
-        "verify_ssl": _parse_verify_ssl(
-            _first(query, "verify_ssl"), strict=scheme == "presto"
-        ),
+        "source": first("source") or DEFAULT_SOURCE,
+        "verify_ssl": _parse_verify_ssl(first("verify_ssl"), strict=scheme == "presto"),
     }
 
 

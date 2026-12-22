@@ -330,7 +330,7 @@ def test_verify_ssl_parses_explicit_booleans(
     assert connect.return_value._http_session.verify is expected
 
 
-@pytest.mark.parametrize("value", ["ture", "", "%20", "disabled"])
+@pytest.mark.parametrize("value", ["ture", "", "%20", "disabled", "%2574rue"])
 def test_invalid_verify_ssl_is_rejected(value: str) -> None:
     with pytest.raises(ValueError, match="verify_ssl must be true or false"):
         create_connector(f"presto://analyst@cluster.example/memory?verify_ssl={value}")

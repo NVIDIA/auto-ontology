@@ -95,6 +95,19 @@ Queries use the Presto SQL dialect. The client returns values such as
 the configured user can set this property. If the coordinator denies it, ask
 a PrestoDB administrator to grant the user that permission.
 
+#### Rolling back to a release without PrestoDB
+
+A single PrestoDB connection can prevent an older ingestion service from
+loading the other connections in the same list. Before downgrading:
+
+1. Delete each saved PrestoDB connection with
+   `DELETE /api/connections/{database_name}`. This also requests removal of
+   its ingested catalog data. Cleanup is best effort.
+2. Remove all `presto://` entries from `CONNECTION_STRINGS`.
+
+After upgrading again, recreate the saved connections, restore any removed
+URLs, and re-ingest the PrestoDB catalogs.
+
 ### BigQuery
 
 A BigQuery connection binds one project, and its datasets are the schemas.
