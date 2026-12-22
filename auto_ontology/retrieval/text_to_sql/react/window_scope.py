@@ -16,7 +16,11 @@ measure's input. So the hold needs the question's contract, read two ways:
 
 Anything else is ``unknown`` and never holds. A negated or attached broad
 phrase ("minimum over all courses above average") is not evidence for the
-wider population, and a question stating both contracts is unknown.
+wider population, and a question stating both contracts is unknown. The
+display restriction must also name a set narrower than the measure's
+population: "list paid courses with the department minimum across all
+paid courses" names one population twice, so filtering for paid courses
+before the minimum is correct there and never holds.
 """
 
 from __future__ import annotations
@@ -152,15 +156,23 @@ _BROAD_CUE_PHRASE = re.compile(
 def identity_terms(text: str) -> frozenset[str]:
     """Normalised identity tokens for a measure phrase or column name.
 
-    ``materials_fee`` and "materials fees" both give
-    ``{material, fee}``; measure and broad words carry no identity.
+    Singular and plural stem alike (``materials_fee``/``materials
+    fees``, ``company``/``companies``, ``movie``/``movies``,
+    ``class``/``classes``, ``employee``/``employees``,
+    ``warehouse``/``warehouses``), because a display side usually names the
+    plural while "every paid X" names the singular. Measure and
+    broad words carry no identity.
     """
     terms = set()
     for word in re.findall(r"[a-z]+", text.lower()):
         if len(word) <= 1 or word in _IDENTITY_STOP_WORDS:
             continue
-        if len(word) > 3 and word.endswith("s"):
+        if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us")):
             word = word[:-1]
+        if len(word) >= 3 and word.endswith("e"):
+            word = word[:-1]
+        if len(word) > 2 and word.endswith("y"):
+            word = word[:-1] + "i"
         terms.add(word)
     return frozenset(terms)
 
@@ -275,6 +287,11 @@ def _deterministic(text: str) -> WindowContract | None:
         )
     if broad:
         measure, phrase = broad
+        if not _narrower_display(normalized, phrase, None):
+            # The display names the measure's own population, not a
+            # narrower set. Unknown, and not None: the extractor
+            # would only repeat the same reading at LLM cost.
+            return WindowContract()
         return WindowContract(
             scope="all",
             measure=measure,
@@ -438,6 +455,8 @@ def _grounded(result: WindowScope, text: str) -> WindowContract:
     broad = _BROAD_MEASURE.search(measure_phrase)
     if broad and _ATTACHED.match(broad.group("rest") or ""):
         return WindowContract()
+    if not _narrower_display(normalized, measure_phrase, display_phrase):
+        return WindowContract()
     return WindowContract(
         scope="all",
         measure=result.measure,
@@ -445,3 +464,123 @@ def _grounded(result: WindowScope, text: str) -> WindowContract:
         display_phrase=display_phrase,
         display_kind=result.display_kind,
     )
+
+
+_DISPLAY_FILLER = frozenset(
+    {
+        "show",
+        "list",
+        "display",
+        "return",
+        "give",
+        "find",
+        "get",
+        "only",
+        "their",
+        "its",
+        "which",
+        "what",
+        "me",
+        "please",
+        "along",
+        "together",
+        "but",
+        "also",
+        "include",
+        "includes",
+        "including",
+        "one",
+        "ones",
+    }
+)
+_CLAUSE_BOUNDARY = re.compile(r"[,;.?!]|\b(?:with|and|alongside)\b")
+
+
+def _narrower_display(
+    normalized: str, measure_phrase: str, display_text: str | None
+) -> bool:
+    """Whether the display restriction names a set narrower than the measure's.
+
+    "List paid courses with the department minimum across all paid
+    courses" names one population for display and measure; a display
+    phrase copied from that population is not independent evidence
+    for the wider contract, wherever in the question it sits. The
+    measure clause (extended left to its boundary, so the group noun
+    the deterministic phrase leaves out still counts) is cut out;
+    what remains must carry a term the clause does not, or a display
+    cue stronger than a bare "only" ("top 3", "above average",
+    "over 5"). An extractor's display phrase must occur in the
+    remainder, not only inside the measure clause. Synonyms are not
+    seen: "courses with price > 0" under "all paid courses" passes,
+    which is the safe direction only while the SQL filter that
+    defines the population stays established elsewhere.
+    """
+    spans: list[tuple[int, int]] = []
+    clause_terms: set[str] = set()
+    start = normalized.find(measure_phrase)
+    while start != -1:
+        if re.match(r"(?:with|and|alongside)\b", measure_phrase):
+            span_start = start
+        else:
+            boundaries = list(_CLAUSE_BOUNDARY.finditer(normalized[:start]))
+            span_start = boundaries[-1].end() if boundaries else 0
+        span_end = start + len(measure_phrase)
+        spans.append((span_start, span_end))
+        clause_terms |= identity_terms(normalized[span_start:span_end])
+        start = normalized.find(measure_phrase, span_end)
+    if not spans:
+        clause_terms = set(identity_terms(measure_phrase))
+    remainder = normalized
+    for span_start, span_end in sorted(spans, reverse=True):
+        remainder = remainder[:span_start] + " " + remainder[span_end:]
+    if display_text is None:
+        display_text = remainder
+    elif display_text not in remainder:
+        return False
+    strong = any(
+        match.group(0) not in ("only",)
+        and not re.fullmatch(r"(?:show|list|display|return) only", match.group(0))
+        for match in _DISPLAY.finditer(display_text)
+    )
+    # A qualified population ("all paid courses") repeated in the
+    # remainder is the same set named twice, however the sentence is
+    # padded ("along with", "per department", "please"): only a
+    # strong display cue (top N, above, over N) proves a narrower
+    # set there. The term difference decides unqualified populations.
+    cue = _BROAD_CUE_PHRASE.search(measure_phrase)
+    if cue:
+        tail = measure_phrase[cue.end() :].split()
+        remainder_terms = identity_terms(remainder)
+        # Every prefix of the tail is a candidate qualifier run: the
+        # noun may carry a modifier after it ("all paid courses from
+        # the catalog", "at this school"), and a closed cut-word
+        # list would leave those words in the qualifiers and fall
+        # through. A prefix repeated in the remainder is the same
+        # population named twice; only a strong cue proves narrower.
+        for end in range(2, len(tail) + 1):
+            qualifiers = identity_terms(" ".join(tail[: end - 1]))
+            if tail[end - 1].strip(",.;") in (
+                "in",
+                "at",
+                "from",
+                "on",
+                "to",
+                "of",
+                "this",
+                "that",
+                "the",
+            ):
+                continue
+            noun = identity_terms(tail[end - 1])
+            if (
+                qualifiers
+                and qualifiers <= remainder_terms
+                and noun
+                and noun <= remainder_terms
+            ):
+                return strong
+    filler = frozenset(
+        term for word in _DISPLAY_FILLER for term in identity_terms(word)
+    )
+    terms = identity_terms(display_text) - clause_terms - filler
+    return bool(terms) or strong

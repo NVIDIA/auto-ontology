@@ -2048,3 +2048,381 @@ def test_rival_sharing_measured_name_is_not_window_input(
         "units across all courses.",
     )
     assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+# -- round 6: proofs carried across scopes and populations ------------------
+
+
+def test_post_window_guard_and_repeat_follow_lineage_not_names() -> None:
+    # The inner filter rejects NULL source units; the consumer's units
+    # is price renamed, so its guard is a genuine display restriction.
+    renamed = """
+    WITH measured AS (
+        SELECT department, price AS units,
+               MIN(COALESCE(price, 0)) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    )
+    SELECT department, units, m FROM measured WHERE units IS NOT NULL
+    """
+    assert _findings(renamed) == []
+    same_name = renamed.replace("price AS units", "units").replace(
+        "MIN(COALESCE(price, 0))", "MIN(units)"
+    )
+    assert len(_findings(same_name)) == 1
+    # Direct argument, both directions: a namesake rename proves
+    # nothing, the renamed direct column itself is still trivial.
+    namesake = """
+    WITH m AS (
+        SELECT department, price AS units,
+               MIN(units) OVER (PARTITION BY department) AS mm
+        FROM courses WHERE status = 'active'
+    )
+    SELECT department, units, mm FROM m WHERE units IS NOT NULL
+    """
+    assert _findings(namesake) == []
+    direct = namesake.replace("MIN(units)", "MIN(price)")
+    assert len(_findings(direct)) == 1
+    # A repeat across a rename is a different column; the same-name
+    # repeat is the narrowed population shown again.
+    repeat_renamed = """
+    WITH m AS (
+        SELECT department, price AS units,
+               MIN(price) OVER (PARTITION BY department) AS mm
+        FROM courses WHERE units > 5
+    )
+    SELECT department, units, mm FROM m WHERE units > 5
+    """
+    assert _findings(repeat_renamed) == []
+    assert len(_findings(repeat_renamed.replace("price AS units", "units"))) == 1
+    # Two hops through a rename still prove the guard.
+    two_hop = """
+    WITH a AS (SELECT department, units AS u FROM courses),
+    m AS (
+        SELECT department, u, MIN(u) OVER (PARTITION BY department) AS mm
+        FROM a WHERE u > 5
+    )
+    SELECT department, u, mm FROM m WHERE u IS NOT NULL
+    """
+    assert len(_findings(two_hop)) == 1
+
+
+def test_nullable_side_guard_is_display_repeat_is_not() -> None:
+    # Filtering the nullable source proves no non-NULL output rows:
+    # null-extended rows survive, so the outer guard restricts.
+    guard = """
+    WITH w AS (
+        SELECT c.department, b.units AS units,
+               COUNT(*) OVER (PARTITION BY c.department) AS n
+        FROM courses c
+        LEFT JOIN (SELECT department, units FROM courses WHERE units > 5) b
+            ON b.department = c.department
+    )
+    SELECT department, units, n FROM w WHERE units IS NOT NULL
+    """
+    assert _findings(guard) == []
+    # Identity does carry through: repeating the filter shows exactly
+    # the narrowed population.
+    repeat = guard.replace("COUNT(*)", "MIN(b.units)").replace(
+        "units IS NOT NULL", "units > 5"
+    )
+    assert len(_findings(repeat)) == 1
+
+
+def test_plain_rival_population_must_be_the_named_one(
+    ctx: ToolContext, db: sqlite3.Connection
+) -> None:
+    # Both measures are narrowed by the display filter; the rival's
+    # empty fingerprint no longer downgrades the hold to a hint.
+    narrowed = """
+    SELECT c.department, c.units,
+           MIN(c.units) OVER (PARTITION BY c.department) AS m,
+           (SELECT MIN(s.units) FROM courses s
+            WHERE s.department = c.department AND s.units > 5) AS rival
+    FROM courses c WHERE c.units > 5 ORDER BY c.units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    assert loop.submit(ctx, narrowed, "x")[1] is None
+    rows = db.execute(narrowed.replace("LIMIT 3", "")).fetchall()
+    assert ("math", 12, 8, 8) in rows  # broad minimum is 4, both read 8
+    # A rival computing the broader population stays ambiguous.
+    broad = narrowed.replace(" AND s.units > 5", "")
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    assert loop.submit(ctx, broad, "x")[1] is not None
+    assert "check whether" in _hint(ctx, broad)
+    # A FILTER-narrowed rival is narrowed too; a null guard is not.
+    filtered = narrowed.replace(
+        "MIN(s.units) FROM courses s\n            WHERE s.department = c.department AND s.units > 5",
+        "MIN(s.units) FILTER (WHERE s.units > 5) FROM courses s\n"
+        "            WHERE s.department = c.department",
+    )
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    assert loop.submit(ctx, filtered, "x")[1] is None
+    guarded = narrowed.replace("s.units > 5", "s.units IS NOT NULL")
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    assert loop.submit(ctx, guarded, "x")[1] is not None
+    # A rival narrowed by the named population itself computes the
+    # measure the question names, so the tie stays advisory.
+    paid = narrowed.replace("s.units > 5", "s.price > 0")
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all paid courses.",
+    )
+    assert loop.submit(ctx, paid, "x")[1] is not None
+    # Grouped rival in a CTE, narrowed before grouping.
+    grouped = """
+    WITH s AS (
+        SELECT department, MIN(units) AS rival FROM courses
+        WHERE units > 5 GROUP BY department
+    )
+    SELECT c.department, c.units,
+           MIN(c.units) OVER (PARTITION BY c.department) AS m, s.rival
+    FROM courses c JOIN s ON s.department = c.department
+    WHERE c.units > 5 ORDER BY c.units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    assert loop.submit(ctx, grouped, "x")[1] is None
+
+
+def test_nullable_side_multiplicity(db: sqlite3.Connection) -> None:
+    counted = """
+    SELECT c.department, c.units, a.units AS paired_units,
+           COUNT(*) OVER (PARTITION BY c.department) AS n
+    FROM (SELECT department, units FROM courses WHERE units > 10) a
+    RIGHT JOIN courses c ON a.department = c.department
+    ORDER BY c.units DESC LIMIT 3
+    """
+    assert len(_findings(counted)) == 1
+    # The filtered nullable side cuts the math pair count from 9 to 3.
+    math = db.execute(
+        "SELECT COUNT(*) FROM (SELECT department, units FROM courses "
+        "WHERE units > 10) a RIGHT JOIN courses c "
+        "ON a.department = c.department WHERE c.department = 'math'"
+    ).fetchone()
+    assert math == (3,)
+    # MIN over the preserved side reads the same set of values.
+    assert _findings(counted.replace("COUNT(*)", "MIN(c.units)")) == []
+    summed = """
+    SELECT c.department, SUM(c.units) OVER (PARTITION BY c.department) AS n
+    FROM courses c
+    LEFT JOIN (SELECT department, units FROM courses WHERE units > 10) a
+        ON a.department = c.department
+    ORDER BY c.units DESC LIMIT 3
+    """
+    assert len(_findings(summed)) == 1
+    assert _findings(summed.replace("SUM(c.units)", "COUNT(DISTINCT c.units)")) == []
+    # A positional frame moves even for MIN: removed matches shift rows.
+    framed = summed.replace(
+        "SUM(c.units) OVER (PARTITION BY c.department)",
+        "MIN(c.units) OVER (PARTITION BY c.department ORDER BY c.units "
+        "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+    )
+    assert len(_findings(framed)) == 1
+    # An outer join's ON filter on a base-table side does the same.
+    on_count = """
+    SELECT c.department, COUNT(*) OVER (PARTITION BY c.department) AS n
+    FROM courses c
+    LEFT JOIN courses a ON a.department = c.department AND a.units > 10
+    ORDER BY c.units DESC LIMIT 3
+    """
+    assert len(_findings(on_count)) == 1
+    assert _findings(on_count.replace("COUNT(*)", "MIN(a.units)")) != []
+    assert _findings(on_count.replace("COUNT(*)", "MIN(c.units)")) == []
+    full = """
+    SELECT b.department, COUNT(*) OVER (PARTITION BY b.department) AS n
+    FROM (SELECT department, units FROM courses WHERE units > 10) a
+    FULL JOIN courses b ON a.department = b.department
+    ORDER BY b.units DESC LIMIT 3
+    """
+    assert len(_findings(full)) == 1
+    assert _findings(full.replace("COUNT(*)", "MIN(b.units)")) == []
+
+
+def test_display_must_name_a_narrower_set_than_the_measure(
+    ctx: ToolContext,
+) -> None:
+    # One population named twice: filtering for paid courses before
+    # the minimum is correct and never holds, on either contract path.
+    sql = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE price > 0
+    """
+    _ctx_for(
+        ctx,
+        "Show paid courses only, with the department minimum across all paid courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+    extracted = window_scope._grounded(
+        window_scope.WindowScope(
+            scope="all",
+            measure="min",
+            measure_phrase="department minimum across all paid courses",
+            display_phrase="paid courses",
+            display_kind="condition",
+        ),
+        "List paid courses with the department minimum across all paid courses",
+    )
+    assert extracted.scope == "unknown"
+    # Controls: a genuinely narrower display still states the wider
+    # contract, including top-N over the same population.
+    for question in (
+        "Show the top 3 paid courses with the department minimum "
+        "across all paid courses.",
+        "Show remote courses only, with the department minimum across "
+        "all paid courses.",
+        "Show courses over 5 units with the department minimum units "
+        "across all courses.",
+    ):
+        _ctx_for(ctx, question)
+        assert window_scope.contract(ctx).scope == "all", question
+    _ctx_for(
+        ctx,
+        "Show remote courses only, with the department minimum across "
+        "all paid courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is None
+
+
+def test_multiplicity_only_finding_advises_never_holds(ctx: ToolContext) -> None:
+    # A grouped lookup returns one row per key, so filtering it cannot
+    # change multiplicity; nothing proves a hold here.
+    lookup = """
+    WITH stats AS (
+        SELECT department, MAX(units) AS active_max FROM courses
+        WHERE status = 'active' GROUP BY department
+    )
+    SELECT c.department, c.units, s.active_max,
+           SUM(c.units) OVER (PARTITION BY c.department) AS dept_total
+    FROM courses c LEFT JOIN stats s ON s.department = c.department
+    ORDER BY c.units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department total "
+        "units across all courses and the department's active maximum.",
+    )
+    assert loop.submit(ctx, lookup, "x")[1] is not None
+    assert "one row per key" in _hint(ctx, lookup)
+    # Same for a primary-key style ON filter.
+    on_lookup = """
+    SELECT c.department, COUNT(*) OVER (PARTITION BY c.department) AS n
+    FROM courses c
+    LEFT JOIN courses d ON d.department = c.department AND d.status = 'active'
+    ORDER BY c.units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department count across all courses.",
+    )
+    assert loop.submit(ctx, on_lookup, "x")[1] is not None
+
+
+def test_same_population_padding_does_not_state_wider_contract(
+    ctx: ToolContext,
+) -> None:
+    for question in (
+        "List only paid courses along with the department minimum "
+        "across all paid courses.",
+        "Show only paid courses per department with the minimum units "
+        "across all paid courses.",
+        "Show paid courses only, but with the department minimum "
+        "across all paid courses.",
+        "Please show only paid courses with the department minimum "
+        "across all paid courses.",
+        "Show only paid courses per department with the minimum units "
+        "across all paid courses from the catalog.",
+        "Show only paid courses with the department minimum across "
+        "all paid courses at this school.",
+        "Show each paid company only, with the industry maximum "
+        "revenue across all paid companies.",
+        "Show only the paid ones, with the department minimum across all paid courses.",
+    ):
+        _ctx_for(ctx, question)
+        assert window_scope.contract(ctx).scope == "unknown", question
+    _ctx_for(
+        ctx,
+        "Show remote courses only, with the department minimum across "
+        "all courses in the catalog.",
+    )
+    assert window_scope.contract(ctx).scope == "all"
+    # A display sentence before the measure sentence still counts.
+    _ctx_for(
+        ctx,
+        "Show only courses above their department average. Include "
+        "the department minimum over all courses.",
+    )
+    assert window_scope.contract(ctx).scope == "all"
+
+
+def test_multiplicity_rival_does_not_unlock_hold(ctx: ToolContext) -> None:
+    # The broad total is only multiplicity-narrowed, so it is not a
+    # proved-narrowed rival for the active total beside it.
+    sql = """
+    WITH a AS (
+        SELECT DISTINCT department,
+               SUM(units) OVER (PARTITION BY department) AS active_total
+        FROM courses WHERE status = 'active'
+    )
+    SELECT c.department, c.units,
+           SUM(c.units) OVER (PARTITION BY c.department) AS dept_total,
+           a.active_total
+    FROM courses c LEFT JOIN a ON a.department = c.department
+    ORDER BY c.units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department total "
+        "units across all courses and the active total per department.",
+    )
+    findings = _findings(sql)
+    assert any(f.advise_only for f in findings)
+    assert loop.submit(ctx, sql, "x")[1] is not None
+
+
+def test_identity_terms_singular_plural_stem_alike(ctx: ToolContext) -> None:
+    for singular, plural in (
+        ("company", "companies"),
+        ("movie", "movies"),
+        ("class", "classes"),
+        ("employee", "employees"),
+        ("warehouse", "warehouses"),
+        ("bus", "buses"),
+        ("campus", "campuses"),
+        ("hero", "heroes"),
+        ("course", "courses"),
+        ("status", "statuses"),
+    ):
+        assert window_scope.identity_terms(singular) == window_scope.identity_terms(
+            plural
+        ), (singular, plural)
+    for question in (
+        "Show only paid movies with the studio minimum budget across every paid movie.",
+        "Show only paid classes with the department minimum fee "
+        "across every paid class.",
+        "Show each paid employee only, with the department maximum "
+        "bonus across all paid employees.",
+        "Show each paid warehouse only, with the region minimum rent "
+        "across all paid warehouses.",
+    ):
+        _ctx_for(ctx, question)
+        assert window_scope.contract(ctx).scope == "unknown", question

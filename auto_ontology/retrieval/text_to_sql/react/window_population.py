@@ -35,13 +35,17 @@ Not read: ``QUALIFY`` and ``DISTINCT`` (both run after the window; a
 ``QUALIFY`` counts as the post-window restriction), windows whose value
 never reaches the answer (an unused CTE, a semi-join),
 a display condition written as a semi-join inside the window's scope,
-a repeated filter compared across a rename (the repeat is compared as
-text with qualifiers dropped), an unqualified correlated reference
+a repeat written under a new name (counted as a restriction, the safe
+direction), an unqualified correlated reference
 inside a subquery that has its own ``FROM`` (assumed to bind there),
 a nullable-side source nested inside a CTE or derived table (only the
 window select's own join roots are judged per window), and an inner
 join after an outer one promoting a nullable side by null-rejecting
-it. Set-operation branches are read as roots.
+it. Set-operation branches are read as roots. A nullable join side
+narrows a window that reads its columns, and also one whose value
+depends on how many times each preserved row appears (``COUNT``,
+``SUM``, a positional frame); ``MIN``/``MAX`` and ``DISTINCT``
+aggregates over preserved columns do not depend on that multiplicity.
 Grouped queries are read: ``WHERE`` and ``HAVING`` both run before a
 grouped window. Named windows resolve through their inheritance chain
 to the partition and frame they copy. An order-by frame aggregate is
@@ -139,9 +143,13 @@ class ShrunkWindow:
 
     ``names`` are the measure's identity tokens (its argument columns,
     the source columns they rename, its exposed name); ``others`` are
-    ``(kind, names, fingerprint)`` for every other measure reaching
-    the answer, fingerprint empty when that measure is not itself a
-    finding. ``statement_terms`` are the identity tokens of every
+    ``(kind, names, fingerprint, population)`` for every other measure
+    reaching the answer, fingerprint empty when that measure is not
+    itself a finding. ``population`` is ``None`` when a plain
+    aggregate's narrowing is not proved, else the predicates its own
+    input is narrowed by: a plain aggregate is a correct alternative
+    only when its population is the one the question names.
+    ``statement_terms`` are the identity tokens of every
     column and alias in the statement outside the partition/group
     columns. The hold decision compares the question's measure phrase
     against all of them: kind alone does not identify a measure.
@@ -153,8 +161,15 @@ class ShrunkWindow:
     post_limit: bool = False
     predicates: tuple[PopulationPredicate, ...] = ()
     names: frozenset[str] = frozenset()
-    others: tuple[tuple[str, frozenset[str], str], ...] = ()
+    others: tuple[
+        tuple[str, frozenset[str], str, tuple[PopulationPredicate, ...] | None], ...
+    ] = ()
     statement_terms: frozenset[str] = frozenset()
+    # Narrowing proved only through join multiplicity: filtering a
+    # nullable side changes the value only if it can match a
+    # preserved row more than once, which no schema here proves (a
+    # grouped lookup never does). Such a finding advises, never holds.
+    advise_only: bool = False
 
     @property
     def fingerprint(self) -> str:
@@ -339,7 +354,7 @@ class _Check:
                 else None
             )
             others = tuple(
-                (kind, names, fingerprint)
+                (kind, names, fingerprint, population)
                 for (
                     kind,
                     names,
@@ -349,6 +364,7 @@ class _Check:
                     plain,
                     exposed,
                     arg_names,
+                    population,
                 ) in measures
                 if node_id != id(window)
                 and not (
@@ -394,6 +410,7 @@ class _Check:
                 self._measure_names(window, select),
                 others,
                 statement_terms - grouped_terms,
+                finding.advise_only,
             )
         return list(tagged.values())
 
@@ -534,16 +551,39 @@ class _Check:
             if not self._reaches_answer(window, select):
                 continue
             # A nullable join side is row flow for this window when
-            # the window reads its columns: filtering that source
-            # turns its values NULL or removes the matched rows.
+            # the window reads its columns (filtering that source
+            # turns its values NULL or removes the matched rows) or
+            # when its value depends on join multiplicity (filtering
+            # that source changes how often each preserved row
+            # appears). An outer join's ON filter on that side does
+            # the same, so it joins the pre-window conjuncts too.
             extras = self._nullable_extras(window, select)
             pre_w = list(pre)
             feeding_w = set(feeding)
-            for extra in extras:
+            multiplicity_only: set[int] = set()
+
+            def add_pair(
+                pair: tuple[exp.Expression, exp.Select], only_multiplicity: bool
+            ) -> None:
+                if pair not in pre_w:
+                    pre_w.append(pair)
+                    if only_multiplicity:
+                        multiplicity_only.add(id(pair[0]))
+                elif not only_multiplicity:
+                    # An equal conjunct from a source the window reads
+                    # is proved narrowing, whatever arrived first.
+                    for known in pre_w:
+                        if known == pair:
+                            multiplicity_only.discard(id(known[0]))
+
+            for extra, only_multiplicity in extras:
                 feeding_w |= self._feeding(extra)
                 for pair in self._pre_conjuncts(extra, depth=1):
-                    if pair not in pre_w:
-                        pre_w.append(pair)
+                    add_pair(pair, only_multiplicity)
+            for conjunct, origin, only_multiplicity in self._outer_on_conjuncts(
+                window, select
+            ):
+                add_pair((conjunct, origin), only_multiplicity)
             feeding_w = frozenset(feeding_w)
             if not pre_w and not _filter_conjuncts(window):
                 continue
@@ -592,9 +632,8 @@ class _Check:
             if self._restricted_after(
                 select,
                 post,
-                narrowing,
-                frozenset(direct),
-                _null_rejected_columns([c for c, _ in pre_narrowing]),
+                narrowing_pairs,
+                self._null_free_guards(pre_narrowing, window, select, feeding),
             ):
                 continue
             found.append(
@@ -613,6 +652,9 @@ class _Check:
                             )
                             for c, origin in narrowing_pairs
                         ),
+                        advise_only=all(
+                            id(c) in multiplicity_only for c, _ in narrowing_pairs
+                        ),
                     ),
                     window,
                     select,
@@ -625,15 +667,27 @@ class _Check:
     def _measures(
         self, found: list[tuple[ShrunkWindow, exp.Window, exp.Select]]
     ) -> list[
-        tuple[str, frozenset[str], str, int, exp.Select, bool, str, frozenset[str]]
+        tuple[
+            str,
+            frozenset[str],
+            str,
+            int,
+            exp.Select,
+            bool,
+            str,
+            frozenset[str],
+            tuple[PopulationPredicate, ...] | None,
+        ]
     ]:
         """Every measure reaching the answer, finding or not.
 
         ``(kind, names, fingerprint, node id, owner, plain, exposed,
-        argument names)``;
+        argument names, population)``;
         fingerprint is empty for a measure that is not a finding.
         Plain (non-window) aggregates count too: a scalar or grouped
-        aggregate may already compute the named measure. A plain
+        aggregate may already compute the named measure, but only
+        when its own input is the named population, so its narrowing
+        predicates ride along. A plain
         aggregate in the finding's own select is excluded per finding
         in :meth:`candidates`: beside ``MIN(SUM(units)) OVER ()`` the
         ``SUM`` is the window's input, not a rival.
@@ -662,6 +716,7 @@ class _Check:
                         False,
                         "",
                         frozenset(),
+                        None,
                     )
                 )
             for index, proj in enumerate(select.expressions):
@@ -693,11 +748,103 @@ class _Check:
                                 True,
                                 self._exposed_name(select, index) or "",
                                 frozenset(arg_names),
+                                self._plain_population(agg, select),
                             )
                         )
                         continue
                     stack += list(node.iter_expressions())
         return measures
+
+    def _plain_population(
+        self, agg: exp.Expression, owner: exp.Select
+    ) -> tuple[PopulationPredicate, ...] | None:
+        """Predicates narrowing a plain aggregate's own input, if proved.
+
+        ``None`` means narrowing is not proved: the aggregate may
+        compute the broader population, so it can still block a hold
+        on a tie. A proved tuple means every candidate the phrase
+        could name is narrowed, unless the predicates define the
+        named population itself (``price > 0`` under "all paid"),
+        which :func:`_verdicts` judges. The owner's ``HAVING`` runs
+        after aggregation and does not narrow the value; a correlated
+        equality is grouping, not narrowing; a conjunct reading only
+        outer columns restricts the enclosing rows, not this input.
+        """
+        feeding = self._feeding(owner)
+        group = owner.args.get("group")
+        partition = []
+        for part in group.expressions if group else []:
+            node = part.this if isinstance(part, exp.Paren) else part
+            if isinstance(node, exp.Column):
+                partition.append(node)
+        aliases = {_root_alias(root) for root in self._roots(owner)}
+
+        def outer(column: exp.Column) -> bool:
+            return bool(column.table) and column.table.lower() not in aliases
+
+        conjuncts: list[tuple[exp.Expression, exp.Select, bool]] = []
+        where = owner.args.get("where")
+        if where:
+            conjuncts += [(c, owner) for c in _conjuncts(where.this)]
+        conjuncts += [(c, owner) for c in self._join_conjuncts(owner)]
+        for source in self._inputs(owner):
+            conjuncts += self._pre_conjuncts(source, depth=1)
+        if isinstance(agg.parent, exp.Filter):
+            clause = agg.parent.expression
+            if isinstance(clause, exp.Where):
+                conjuncts += [(c, owner) for c in _conjuncts(clause.this)]
+        # Correlation equalities name the group: the inner side joins
+        # the partition, and the conjunct itself does not narrow.
+        kept: list[tuple[exp.Expression, exp.Select]] = []
+        for conjunct, origin in conjuncts:
+            if origin is owner and isinstance(conjunct, exp.EQ):
+                sides = (conjunct.this, conjunct.expression)
+                correlated = False
+                for inner, other in (sides, sides[::-1]):
+                    other_columns = list(other.find_all(exp.Column))
+                    if (
+                        isinstance(inner, exp.Column)
+                        and not outer(inner)
+                        and other_columns
+                        and all(outer(column) for column in other_columns)
+                    ):
+                        partition.append(inner)
+                        correlated = True
+                        break
+                if correlated:
+                    continue
+                if all(
+                    isinstance(side, exp.Column) and not outer(side) for side in sides
+                ):
+                    continue  # a join match inside the owner
+            kept.append((conjunct, origin))
+        partition_names = _targets(partition)
+        direct = _targets(_direct_arg_objs(agg))
+        narrowing = [
+            (conjunct, origin)
+            for conjunct, origin in kept
+            if _narrows(
+                conjunct,
+                lambda col, origin=origin: (
+                    (origin is owner and outer(col))
+                    or self._is_partition(
+                        col, origin, owner, partition, partition_names, feeding
+                    )
+                ),
+            )
+            and not self._is_null_guard(conjunct, origin, owner, direct, feeding)
+        ]
+        if not narrowing:
+            return None
+        return tuple(
+            _predicate_kind(
+                conjunct,
+                lambda col, origin=origin: self._renames_to(
+                    col, origin, owner, direct, feeding
+                ),
+            )
+            for conjunct, origin in narrowing
+        )
 
     def _measure_names(self, window: exp.Window, select: exp.Select) -> frozenset[str]:
         index = next(
@@ -794,23 +941,98 @@ class _Check:
 
     def _nullable_extras(
         self, window: exp.Window, select: exp.Select
-    ) -> list[exp.Select]:
-        """Nullable join sources this window reads, as source selects."""
+    ) -> list[tuple[exp.Select, bool]]:
+        """Nullable join sources this window depends on, as selects.
+
+        Dependence is reading the side's columns, or a value that
+        changes with join multiplicity: filtering the nullable
+        source changes how many times each preserved row appears,
+        which moves ``COUNT``/``SUM`` and any positional frame, but
+        not ``MIN``/``MAX`` or a ``DISTINCT`` aggregate over
+        preserved columns.
+        """
         roots = _row_roots(select)
         nullable = [root for root, is_nullable in roots if is_nullable]
         if not nullable:
             return []
+        sensitive = _multiplicity_sensitive(window, select)
         # The window node itself carries the aggregate, partition and
         # order columns; chain definitions add inherited ones.
         columns = list(window.find_all(exp.Column))
         for definition in _window_chain(window, select)[1:]:
             columns += list(definition.find_all(exp.Column))
-        extras: list[exp.Select] = []
+        extras: dict[int, tuple[exp.Select, bool]] = {}
         for root in nullable:
-            if not self._window_reads_root(columns, root, roots, select):
+            reads = self._window_reads_root(columns, root, roots, select)
+            if not sensitive and not reads:
                 continue
-            extras += self._root_selects_of(root, select)
-        return list({id(s): s for s in extras}.values())
+            for source in self._root_selects_of(root, select):
+                # A source reached by reading its columns is proved
+                # narrowing even if another root reaches it only
+                # through multiplicity.
+                known = extras.get(id(source))
+                extras[id(source)] = (
+                    source,
+                    bool(known and known[1]) and not reads if known else not reads,
+                )
+        return list(extras.values())
+
+    def _outer_on_conjuncts(
+        self, window: exp.Window, select: exp.Select
+    ) -> list[tuple[exp.Expression, exp.Select, bool]]:
+        """Outer-join ``ON`` filters on a side this window depends on.
+
+        ``LEFT JOIN a ON a.department = c.department AND a.units > 10``
+        removes matches exactly as filtering ``a`` in a derived table
+        does, so a window reading ``a`` or depending on multiplicity
+        is narrowed by it. Pure column equalities only match rows.
+        A conjunct reading only partition columns still exempts,
+        although it collapses multiplicity; that stays unread.
+        """
+        joins = select.args.get("joins") or []
+        if not any(_join_flow(join) in ("left", "right", "full") for join in joins):
+            return []
+        sensitive = _multiplicity_sensitive(window, select)
+        columns = list(window.find_all(exp.Column))
+        for definition in _window_chain(window, select)[1:]:
+            columns += list(definition.find_all(exp.Column))
+        roots = _row_roots(select)
+        # Roots each join makes nullable, left-associatively.
+        earlier: list[exp.Expression] = []
+        from_clause = select.args.get("from_")
+        if from_clause:
+            earlier.append(from_clause.this)
+        conjuncts: list[tuple[exp.Expression, exp.Select, bool]] = []
+        for join in joins:
+            flow = _join_flow(join)
+            if flow in ("semi", "anti"):
+                continue
+            if flow in ("left", "right", "full"):
+                nullable = (
+                    [join.this]
+                    if flow == "left"
+                    else earlier
+                    if flow == "right"
+                    else earlier + [join.this]
+                )
+                reads = any(
+                    self._window_reads_root(columns, root, roots, select)
+                    for root in nullable
+                )
+                if sensitive or reads:
+                    on = join.args.get("on")
+                    if on:
+                        conjuncts += [
+                            (c, select, not reads)
+                            for c in _conjuncts(on)
+                            if not (
+                                isinstance(c, exp.EQ)
+                                and isinstance(c.this, exp.Column)
+                                and isinstance(c.expression, exp.Column)
+                            )
+                        ]
+            earlier.append(join.this)
+        return conjuncts
 
     def _window_reads_root(
         self,
@@ -856,7 +1078,7 @@ class _Check:
         renames the partition column (``department AS d``) is judged
         against that source's projections, not the outer select's.
         """
-        conjuncts: list[tuple[exp.Expression, exp.Select]] = []
+        conjuncts: list[tuple[exp.Expression, exp.Select, bool]] = []
         for key in ("where", "having"):
             clause = select.args.get(key)
             if clause:
@@ -949,6 +1171,7 @@ class _Check:
         select: exp.Select,
         targets: dict[str, frozenset[str]],
         feeding: frozenset[int],
+        row_only: bool = False,
     ) -> bool:
         """Whether *column*, written in *origin*, is a *targets* column of
         *select* after following bare-projection renames up the source
@@ -958,9 +1181,14 @@ class _Check:
         binding a consumer knows the source by (a self-join has two),
         and every consumer feeding *select*. One binding landing on
         the target while another drops the column, or lands on a
-        namesake, proves nothing.
+        namesake, proves nothing. With ``row_only`` every hop must
+        also be a row-flow edge: identity survives a nullable join,
+        but a non-NULL proof does not, because null-extended rows
+        reach the consumer with NULLs the source filter rejected.
         """
         if not targets:
+            return False
+        if row_only and origin is not select and id(origin) not in feeding:
             return False
         if origin is select:
             qualifiers = targets.get(column.name.lower())
@@ -1018,6 +1246,12 @@ class _Check:
                 consumer
                 for consumer in self.value_consumers.get(id(current), [])
                 if id(consumer) in feeding
+                and (
+                    not row_only
+                    or any(
+                        id(source) == id(current) for source in self._inputs(consumer)
+                    )
+                )
             ]
             if not consumers:
                 return False
@@ -1253,9 +1487,15 @@ class _Check:
 
     # -- restrictions after the window ---------------------------------
 
-    def _post_conjuncts(self, select: exp.Select) -> list[exp.Expression]:
-        """WHERE conjuncts of selects reading *select*'s output, transitively."""
-        conjuncts: list[exp.Expression] = []
+    def _post_conjuncts(
+        self, select: exp.Select
+    ) -> list[tuple[exp.Expression, exp.Select]]:
+        """WHERE conjuncts of selects reading *select*'s output, transitively.
+
+        Each conjunct keeps the consumer it lives in: names are only
+        meaningful in that scope, so lineage checks need it.
+        """
+        conjuncts: list[tuple[exp.Expression, exp.Select, bool]] = []
         seen: set[int] = set()
         stack = list(self.value_consumers.get(id(select), []))
         while stack:
@@ -1271,35 +1511,77 @@ class _Check:
             for key in ("where", "having"):
                 clause = consumer.args.get(key)
                 if clause:
-                    conjuncts += _conjuncts(clause.this)
-            conjuncts += self._join_conjuncts(consumer)
+                    conjuncts += [(c, consumer) for c in _conjuncts(clause.this)]
+            conjuncts += [(c, consumer) for c in self._join_conjuncts(consumer)]
             stack += self.value_consumers.get(id(consumer), [])
         return conjuncts
+
+    def _null_free_guards(
+        self,
+        pre_narrowing: list[tuple[exp.Expression, exp.Select]],
+        window: exp.Window,
+        select: exp.Select,
+        feeding: frozenset[int],
+    ) -> list[tuple[exp.Column, exp.Select]]:
+        """Columns proved non-NULL in the window select's output rows.
+
+        The aggregate's direct argument (it already ignores NULL
+        rows) and direct operands of narrowing filters that remove
+        rows: a filter in a nullable source or an anti join's ON
+        proves nothing about output rows, because null-extended or
+        unmatched rows survive with NULLs. Each column keeps its
+        origin select so lineage can carry it into a consumer's
+        scope; a bare name would match a namesake rename.
+        """
+        guards = [(column, select) for column in _direct_measured_column_objs(window)]
+        for conjunct, origin in pre_narrowing:
+            if id(origin) not in feeding:
+                continue
+            join = conjunct.find_ancestor(exp.Join)
+            if join is not None and _join_flow(join) not in ("inner", "semi"):
+                continue
+            guards += [(column, origin) for column in _null_rejected_operands(conjunct)]
+        return guards
 
     def _restricted_after(
         self,
         select: exp.Select,
-        post: list[exp.Expression],
-        narrowing: tuple[str, ...],
-        direct: frozenset[str] = frozenset(),
-        null_rejected: frozenset[str] = frozenset(),
+        post: list[tuple[exp.Expression, exp.Select]],
+        narrowing_pairs: list[tuple[exp.Expression, exp.Select]],
+        guards: list[tuple[exp.Column, exp.Select]],
     ) -> bool:
         """Whether rows are restricted after the window, duplicates aside.
 
-        A post-window ``x IS NOT NULL`` is trivial only when ``x`` is
-        the aggregate's direct argument (it already ignores those
-        rows) or a narrowing filter already null-rejects ``x`` (the
-        guard repeats it). For ``MIN(COALESCE(units, 0))`` the outer
-        guard is a display restriction and counts.
+        A post-window ``x IS NOT NULL`` is trivial only when a guard
+        column reaches ``x`` through row-flow lineage: the
+        aggregate's direct argument, or a column a narrowing filter
+        already null-rejects. For ``MIN(COALESCE(units, 0))`` the
+        outer guard is a display restriction and counts, and a
+        namesake rename (``price AS units``) proves nothing. A post
+        conjunct repeating a narrowing filter is not a restriction
+        either, but only when each of its columns is the same column
+        by identity lineage, not merely the same name or text.
         """
         if select.args.get("qualify"):
             return True
-        narrowed = {_normalize(f) for f in narrowing}
-        if any(
-            _normalize(c.sql()) not in narrowed
-            and not _trivial(c, direct | null_rejected)
-            for c in post
-        ):
+        for conjunct, consumer in post:
+            if self._is_repeat(conjunct, consumer, narrowing_pairs):
+                continue
+            if not list(conjunct.find_all(exp.Column)):
+                continue
+            guarded = _null_guard_column(conjunct)
+            if guarded is not None and any(
+                self._renames_to(
+                    column,
+                    origin,
+                    consumer,
+                    _targets([guarded]),
+                    self._feeding(consumer),
+                    row_only=True,
+                )
+                for column, origin in guards
+            ):
+                continue
             return True
         # A consumer's QUALIFY also restricts after the window.
         seen: set[int] = set()
@@ -1318,6 +1600,102 @@ class _Check:
                 return True
             stack += self.value_consumers.get(id(consumer), [])
         return False
+
+    def _is_repeat(
+        self,
+        conjunct: exp.Expression,
+        consumer: exp.Select,
+        narrowing_pairs: list[tuple[exp.Expression, exp.Select]],
+    ) -> bool:
+        """Whether *conjunct* repeats a narrowing filter on the same columns.
+
+        Text equality (qualifiers dropped) plus identity lineage for
+        each aligned column pair. An anti join's ON text means "no
+        match", not the filter itself, so it never repeats. A repeat
+        written under a new name is not recognised and counts as a
+        restriction, the safe direction.
+        """
+        text = _normalize(conjunct.sql())
+        post_columns = [
+            column
+            for column in conjunct.find_all(exp.Column)
+            if not _inside_subquery(column, conjunct)
+        ]
+        for narrowing, origin in narrowing_pairs:
+            join = narrowing.find_ancestor(exp.Join)
+            if join is not None and _join_flow(join) == "anti":
+                continue
+            if _normalize(narrowing.sql()) != text:
+                continue
+            columns = [
+                column
+                for column in narrowing.find_all(exp.Column)
+                if not _inside_subquery(column, narrowing)
+            ]
+            if len(columns) != len(post_columns):
+                continue
+            if all(
+                self._renames_to(
+                    column,
+                    origin,
+                    consumer,
+                    _targets([post_column]),
+                    self._feeding(consumer),
+                )
+                or (
+                    self._base_column(column, origin) is not None
+                    and self._base_column(column, origin)
+                    == self._base_column(post_column, consumer)
+                )
+                for column, post_column in zip(columns, post_columns)
+            ):
+                return True
+        return False
+
+    def _base_column(
+        self, column: exp.Column, select: exp.Select, depth: int = 0
+    ) -> tuple[str, str] | None:
+        """The base table column *column* reads, through bare projections.
+
+        A scalar subquery breaks lineage (the window CTE's ``units``
+        never projects into the enclosing select), but a repeat there
+        is still the same population when both sides read
+        ``courses.units``. A rename resolves to its source, so
+        ``price AS units`` is ``courses.price``, never a namesake
+        match. Unresolvable or ambiguous is ``None``.
+        """
+        if depth >= _MAX_SOURCE_DEPTH:
+            return None
+        roots = self._roots(select)
+        if column.table:
+            roots = [
+                root for root in roots if _root_alias(root) == column.table.lower()
+            ]
+            if len(roots) != 1:
+                return None
+        elif len(roots) != 1:
+            return None
+        root = roots[0]
+        branches = self._root_selects_of(root, select)
+        if not branches:
+            if isinstance(root, exp.Table):
+                return (root.name.lower(), column.name.lower())
+            return None
+        resolved = set()
+        for branch in branches:
+            for index, projection in enumerate(branch.expressions):
+                if self._exposed_name(branch, index) != column.name.lower():
+                    continue
+                node = (
+                    projection.this if isinstance(projection, exp.Alias) else projection
+                )
+                if not isinstance(node, exp.Column) or isinstance(node.this, exp.Star):
+                    return None
+                base = self._base_column(node, branch, depth + 1)
+                if base is None:
+                    return None
+                resolved.add(base)
+        return resolved.pop() if len(resolved) == 1 else None
 
     def _has_limit(self, select: exp.Select) -> bool:
         """A LIMIT on the window's select or an answer-path consumer.
@@ -1612,13 +1990,16 @@ def _measured_column_objs(window: exp.Window) -> list[exp.Column]:
 
 
 def _direct_measured_column_objs(window: exp.Window) -> list[exp.Column]:
+    return _direct_arg_objs(_aggregate(window))
+
+
+def _direct_arg_objs(agg: exp.Expression) -> list[exp.Column]:
     """The aggregate's direct argument column, for the null guard.
 
     ``COUNT(*)`` has none: it counts rows, so ``x IS NOT NULL`` before
     it changes the count and is never a guard. ``COUNT(DISTINCT x)``
     unwraps to ``x``, which the aggregate already ignores when NULL.
     """
-    agg = _aggregate(window)
     if isinstance(agg, exp.Count) and isinstance(agg.this, exp.Star):
         return []
     arg = agg.this
@@ -1697,24 +2078,18 @@ def _predicate_kind(
     return make(f"{op}_zero", "", column)
 
 
-def _null_guard(conjunct: exp.Expression, measured: frozenset[str]) -> bool:
-    """``measured IS NOT NULL``: aggregates already ignore those rows."""
+def _null_guard_column(conjunct: exp.Expression) -> exp.Column | None:
+    """The column of an ``x IS NOT NULL`` conjunct, else ``None``."""
     if not isinstance(conjunct, exp.Not):
-        return False
+        return None
     node = conjunct.this
-    return (
+    if (
         isinstance(node, exp.Is)
         and isinstance(node.expression, exp.Null)
         and isinstance(node.this, exp.Column)
-        and node.this.name.lower() in measured
-    )
-
-
-def _trivial(conjunct: exp.Expression, guarded: frozenset[str] = frozenset()) -> bool:
-    """A conjunct that restricts nothing a window measure reads."""
-    if _null_guard(conjunct, guarded):
-        return True
-    return not list(conjunct.find_all(exp.Column))
+    ):
+        return node.this
+    return None
 
 
 _NULL_REJECTING = (
@@ -1731,29 +2106,42 @@ _NULL_REJECTING = (
 )
 
 
-def _null_rejected_columns(conjuncts: list[exp.Expression]) -> frozenset[str]:
-    """Columns a narrowing conjunct already proves non-NULL.
+def _null_rejected_operands(conjunct: exp.Expression) -> list[exp.Column]:
+    """Direct operands a conjunct proves non-NULL.
 
-    ``units > 5`` before the window means a later ``units IS NOT
-    NULL`` repeats it rather than restricting displayed rows. Only a
+    ``units > 5`` before the window means a later guard on the same
+    column repeats it rather than restricting displayed rows. Only a
     direct operand counts: ``COALESCE(units, 10) > 5`` lets NULL
     rows through.
     """
-    names: set[str] = set()
-    for conjunct in conjuncts:
-        operands: list[exp.Expression] = []
-        if isinstance(conjunct, _NULL_REJECTING):
-            operands = [conjunct.this, conjunct.expression]
-        elif isinstance(conjunct, exp.Is) and isinstance(
-            conjunct.expression, exp.Boolean
-        ):
-            operands = [conjunct.this]
-        names |= {
-            operand.name.lower()
-            for operand in operands
-            if isinstance(operand, exp.Column)
-        }
-    return frozenset(names)
+    operands: list[exp.Expression] = []
+    if isinstance(conjunct, _NULL_REJECTING):
+        operands = [conjunct.this, conjunct.expression]
+    elif isinstance(conjunct, exp.Is) and isinstance(conjunct.expression, exp.Boolean):
+        operands = [conjunct.this]
+    return [operand for operand in operands if isinstance(operand, exp.Column)]
+
+
+def _multiplicity_sensitive(window: exp.Window, select: exp.Select) -> bool:
+    """Whether the window's value depends on join multiplicity.
+
+    Filtering a nullable join side changes how many times each
+    preserved row appears. ``COUNT``/``SUM``/``AVG`` and unknown
+    aggregates move with that; ``MIN``/``MAX``, boolean aggregates
+    and ``ANY_VALUE`` read the same set of values, and a
+    ``DISTINCT`` aggregate deduplicates the copies. A positional
+    frame moves for every aggregate, because removed matches shift
+    row positions. The exemption must be proved, so anything
+    unrecognised counts as sensitive.
+    """
+    if _positional_frame(window, select):
+        return True
+    agg = _aggregate(window)
+    if isinstance(agg.this, exp.Distinct):
+        return False
+    return not isinstance(
+        agg, (exp.Min, exp.Max, exp.LogicalAnd, exp.LogicalOr, exp.AnyValue)
+    )
 
 
 def safe_find_shrunk_windows(statement: exp.Expression) -> list[ShrunkWindow]:
@@ -1882,7 +2270,10 @@ def _verdicts(
     match elsewhere makes this finding a different measure (skip);
     a tie with a measure computed correctly, or with an exempt one,
     is ambiguous (advise); no token match at all falls back to kind
-    alone, as before.
+    alone, as before. A plain aggregate rival blocks the hold only
+    when its own population is not proved narrowed, or its narrowing
+    defines the named population (``price > 0`` under "all paid"):
+    a rival narrowed by the display filter is wrong the same way.
     """
     by_fingerprint = {f.fingerprint: f for f in findings}
     verdicts = []
@@ -1890,20 +2281,24 @@ def _verdicts(
         if _top_n_exempt(contract, finding):
             verdicts.append((finding, "skip"))
             continue
-        # (kind, names, finding or None, exempt)
-        candidates: list[tuple[str, frozenset[str], ShrunkWindow | None, bool]] = [
-            (finding.measure, finding.names, finding, False)
+        # (kind, names, is_self, blocks_hold)
+        candidates: list[tuple[str, frozenset[str], bool, bool]] = [
+            (finding.measure, finding.names, True, False)
         ]
-        for kind, names, fingerprint in finding.others:
+        qualifiers = _qualifiers(contract.measure_phrase)
+        for kind, names, fingerprint, population in finding.others:
             other = by_fingerprint.get(fingerprint) if fingerprint else None
-            candidates.append(
-                (
-                    kind,
-                    names,
-                    other,
-                    bool(other is not None and _top_n_exempt(contract, other)),
+            if other is not None:
+                # A multiplicity-only rival is not proved narrowed
+                # either, so it cannot unlock a hold on this window.
+                blocks = other.advise_only or _top_n_exempt(contract, other)
+            elif population is None:
+                blocks = True
+            else:
+                blocks = all(
+                    _established(predicate, qualifiers) for predicate in population
                 )
-            )
+            candidates.append((kind, names, False, blocks))
         compatible = [
             candidate
             for position, candidate in enumerate(candidates)
@@ -1913,7 +2308,7 @@ def _verdicts(
             # unknown-kind rival (STRING_AGG and kin) may not.
             or (position == 0 and candidate[0] == "other")
         ]
-        if not compatible or compatible[0][2] is not finding:
+        if not compatible or not compatible[0][2]:
             verdicts.append((finding, "skip"))
             continue
         terms = contract.measure_terms
@@ -1934,9 +2329,11 @@ def _verdicts(
             continue
         else:
             best = compatible
-        if all(candidate[2] is not finding for candidate in best):
+        if all(not candidate[2] for candidate in best):
             verdicts.append((finding, "skip"))
-        elif all(candidate[2] is not None and not candidate[3] for candidate in best):
+        elif finding.advise_only:
+            verdicts.append((finding, "advise"))
+        elif all(not candidate[3] for candidate in best):
             verdicts.append((finding, "hold"))
         else:
             verdicts.append((finding, "advise"))
@@ -2021,7 +2418,12 @@ def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> 
     if contract.scope == "all":
         verdicts = _verdicts(contract, findings)
         held = [f for f, verdict in verdicts if verdict == "hold"]
-        advised = [f for f, verdict in verdicts if verdict == "advise"]
+        advised = [
+            f for f, verdict in verdicts if verdict == "advise" and not f.advise_only
+        ]
+        multiplicity = [
+            f for f, verdict in verdicts if verdict == "advise" and f.advise_only
+        ]
         parts = []
         if held:
             parts.append(
@@ -2042,11 +2444,38 @@ def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> 
                     for f in advised[:_MAX_REPORTED]
                 )
             )
+        if multiplicity:
+            parts.append(
+                "\n\nNote: an outer join may repeat rows before this "
+                "window reads; check whether the joined side has one "
+                "row per key before submitting:\n- "
+                + "\n- ".join(
+                    f"{f.window} is computed after a filter on the joined "
+                    f"side ({', '.join(f.filters)})."
+                    for f in multiplicity[:_MAX_REPORTED]
+                )
+            )
         hint = "".join(parts)
     else:
-        hint = (
-            "\n\nNote: a filter narrows this window aggregate's population "
-            f"before it reads:\n- {_listed(findings)}\n"
-            "Decide which population the question names before submitting."
-        )
+        plain = [f for f in findings if not f.advise_only]
+        multiplicity = [f for f in findings if f.advise_only]
+        parts = []
+        if plain:
+            parts.append(
+                "\n\nNote: a filter narrows this window aggregate's population "
+                f"before it reads:\n- {_listed(plain)}\n"
+                "Decide which population the question names before submitting."
+            )
+        if multiplicity:
+            parts.append(
+                "\n\nNote: an outer join may repeat rows before this "
+                "window reads; check whether the joined side has one "
+                "row per key before submitting:\n- "
+                + "\n- ".join(
+                    f"{f.window} is computed after a filter on the joined "
+                    f"side ({', '.join(f.filters)})."
+                    for f in multiplicity[:_MAX_REPORTED]
+                )
+            )
+        hint = "".join(parts)
     return hint if len(hint) <= limit else hint[: limit - 1] + "…"
