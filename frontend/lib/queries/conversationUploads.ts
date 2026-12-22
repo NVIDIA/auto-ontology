@@ -70,7 +70,15 @@ export const conversationUploadQueries = {
 			queryFn: () => readUploads(params),
 			// Another page, search or order keeps the rows on screen until it lands.
 			placeholderData: keepPreviousData,
-			refetchInterval: (query) => ((query.state.data?.processing ?? 0) > 0 ? POLL_MS : false),
+			// The rows and the count are two reads, so a file can finish between them:
+			// a row still showing it as processing keeps the poll going too.
+			refetchInterval: (query) => {
+				const page = query.state.data;
+				const pending =
+					(page?.processing ?? 0) > 0 ||
+					(page?.data ?? []).some((upload) => isProcessing(upload));
+				return pending ? POLL_MS : false;
+			},
 		}),
 };
 

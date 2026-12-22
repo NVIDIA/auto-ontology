@@ -829,19 +829,27 @@ _PROCESSING_STATES = frozenset({"ingesting", "ingested", "building", "deleting"}
 def _file_type() -> ColumnElement[str]:
     """The extension in upper case (``CSV``), or :data:`NO_FILE_TYPE`.
 
-    The text after the last dot, when something precedes the dot and follows
-    it: ``.env`` is a name without an extension, as on the page.
+    The letters, digits, ``_`` and ``-`` after the last dot, when something
+    precedes the dot: ``.env`` is a name without an extension, as on the page.
+    So is ``report.data,old``, whose type a comma-separated filter could not
+    carry.
     """
     return func.coalesce(
-        func.upper(func.substring(s.conversation_upload.c.file_name, r"^.+\.([^.]+)$")),
+        func.upper(
+            func.substring(s.conversation_upload.c.file_name, _EXTENSION_PATTERN)
+        ),
         NO_FILE_TYPE,
     )
+
+
+#: A name ending in an extension, captured; the page reads names the same way.
+_EXTENSION_PATTERN = r"^.+\.([A-Za-z0-9_-]+)$"
 
 
 def _base_name() -> ColumnElement[str]:
     """The file name without the extension :func:`_file_type` reads."""
     return func.regexp_replace(
-        s.conversation_upload.c.file_name, r"^(.+)\.[^.]+$", r"\1"
+        s.conversation_upload.c.file_name, r"^(.+)\.[A-Za-z0-9_-]+$", r"\1"
     )
 
 

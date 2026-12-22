@@ -141,6 +141,8 @@ export const FileManagementView = () => {
 	// Another search, filter or order starts the list over at page one.
 	const listingKey = JSON.stringify([debouncedQuery, sortBy, direction, filter]);
 	const [pageState, setPageState] = useState({ key: listingKey, page: 1 });
+	// Stored, not only read as page one, so going back to an earlier listing starts it over too.
+	if (pageState.key !== listingKey) setPageState({ key: listingKey, page: 1 });
 	const page = pageState.key === listingKey ? pageState.page : 1;
 	const setPage = (next: number) => setPageState({ key: listingKey, page: next });
 

@@ -76,10 +76,17 @@ export const NO_FILE_TYPE = 'none';
 /** A File type filter option as the column shows it. */
 export const fileTypeLabel = (value: string): string => (value === NO_FILE_TYPE ? '—' : value);
 
-/** Index of the extension's dot; -1 when there is none. A leading dot (".env") is a name, not an extension. */
+/** What can follow the last dot for it to be an extension; the backend reads names the same way. */
+const EXTENSION = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Index of the extension's dot; -1 when there is none. A leading dot (".env") is
+ * a name, not an extension, and so is text a comma-separated filter could not
+ * carry ("report.data,old").
+ */
 const extensionDot = (fileName: string): number => {
 	const dot = fileName.lastIndexOf('.');
-	return dot > 0 && dot < fileName.length - 1 ? dot : -1;
+	return dot > 0 && EXTENSION.test(fileName.slice(dot + 1)) ? dot : -1;
 };
 
 /** The file name without its last extension: "notes.final.csv" is "notes.final". */

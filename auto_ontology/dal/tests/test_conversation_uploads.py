@@ -1125,3 +1125,13 @@ def test_the_summary_offers_what_the_files_have(scope: str) -> None:
         state for state in dal.UPLOAD_STATES if state in summary["states"]
     ]
     assert summary["processing"] == before + 1
+
+
+def test_a_type_a_filter_could_not_carry_is_no_type(scope: str) -> None:
+    _start(scope, "a", file_name=f"{scope}.data,old")
+    _start(scope, "b", file_name=f"{scope}. txt")
+
+    assert sorted(_page(scope, file_types=[dal.NO_FILE_TYPE])) == [
+        f"{scope}. txt",
+        f"{scope}.data,old",
+    ]
