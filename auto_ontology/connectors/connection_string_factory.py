@@ -453,6 +453,9 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             value = str(connection.get(key) or "").strip()
             if value:
                 params.append(f"{key}={_enc(value)}")
+        include_query_history = connection.get("include_query_history")
+        if str(include_query_history).strip().lower() in ("1", "true", "yes"):
+            params.append("include_query_history=true")
         url = (
             f"athena://{_enc(access_key_id)}:{_enc(secret_access_key)}"
             f"@{_enc(region)}/{_enc(catalog)}"

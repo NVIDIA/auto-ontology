@@ -38,6 +38,8 @@ from auto_ontology.connectors.registry import (
 )
 
 URL = "athena://us-east-1/AwsDataCatalog"
+# Query history is opt-in; the history tests ask for it.
+HISTORY_URL = URL + "?include_query_history=true"
 MARKER = "-- auto-ontology\n"
 
 
@@ -271,6 +273,30 @@ def test_pyathena_parameter_names_are_accepted() -> None:
     assert settings["output_location"] == "s3://bucket/out/"
 
 
+@pytest.mark.parametrize(
+    ("option", "enabled"),
+    [
+        ("", False),
+        ("&include_query_history=false", False),
+        ("&include_query_history=0", False),
+        ("&include_query_history=true", True),
+        ("&include_query_history=TRUE", True),
+        ("&include_query_history=1", True),
+        ("&include_query_history=yes", True),
+    ],
+)
+def test_query_history_is_off_unless_asked_for(option: str, enabled: bool) -> None:
+    settings = _parse_connection_string("athena://us-east-1?workgroup=wg" + option)
+
+    assert settings["include_query_history"] is enabled
+
+
+def test_naming_a_history_workgroup_does_not_turn_history_on() -> None:
+    settings = _parse_connection_string("athena://us-east-1?history_workgroup=analysts")
+
+    assert settings["include_query_history"] is False
+
+
 def test_history_is_read_from_the_connection_workgroup_by_default() -> None:
     settings = _parse_connection_string("athena://us-east-1?workgroup=ontology")
 
@@ -303,6 +329,28 @@ def test_a_saved_connection_round_trips() -> None:
     assert settings["workgroup"] == "ontology"
     assert settings["output_location"] == "s3://bucket/athena results/"
     assert settings["schema"] == "sales"
+
+
+@pytest.mark.parametrize(
+    ("value", "enabled"),
+    [
+        (None, False),
+        (False, False),
+        ("", False),
+        ("false", False),
+        (True, True),
+        ("true", True),
+        ("yes", True),
+        ("1", True),
+    ],
+)
+def test_a_saved_connection_carries_its_query_history_choice(
+    value: object, enabled: bool
+) -> None:
+    url = build_connection_string(_connection(include_query_history=value))
+
+    assert ("include_query_history=true" in url) is enabled
+    assert _parse_connection_string(url)["include_query_history"] is enabled
 
 
 def test_a_secret_with_reserved_characters_survives_the_round_trip() -> None:
@@ -1321,8 +1369,29 @@ def _with_history(
     return fake
 
 
-def test_history_returns_recent_successful_selects_newest_first() -> None:
+def test_history_is_not_read_unless_the_connection_opts_in() -> None:
     database = AthenaDatabase(URL)
+    fake = _with_history(database, "primary", [_execution("SELECT 1")])
+
+    frame = database.get_queries(hours=24)
+
+    assert list(frame.columns) == ["end_time", "query_text"]
+    assert frame.empty
+    # Not asked for, so AWS is not asked either.
+    assert fake.paginated == []
+    assert fake.batches == []
+
+
+def test_a_named_history_workgroup_is_not_read_without_opting_in() -> None:
+    database = AthenaDatabase(URL + "?history_workgroup=analysts")
+    fake = _with_history(database, "analysts", [_execution("SELECT 1")])
+
+    assert database.get_queries().empty
+    assert fake.paginated == []
+
+
+def test_history_returns_recent_successful_selects_newest_first() -> None:
+    database = AthenaDatabase(HISTORY_URL)
     _with_history(
         database,
         "primary",
@@ -1344,7 +1413,7 @@ def test_history_returns_recent_successful_selects_newest_first() -> None:
 
 
 def test_history_leaves_out_what_is_not_worth_learning_from() -> None:
-    database = AthenaDatabase(URL)
+    database = AthenaDatabase(HISTORY_URL)
     _with_history(
         database,
         "primary",
@@ -1367,7 +1436,7 @@ def test_history_leaves_out_what_is_not_worth_learning_from() -> None:
 
 def test_history_leaves_out_queries_run_in_a_schema_that_was_not_ingested() -> None:
     """``orders`` in ``finance`` is not the ``orders`` that was ingested."""
-    database = AthenaDatabase(URL, schemas=["Sales"])
+    database = AthenaDatabase(HISTORY_URL, schemas=["Sales"])
     _with_history(
         database,
         "primary",
@@ -1385,7 +1454,7 @@ def test_history_leaves_out_queries_run_in_a_schema_that_was_not_ingested() -> N
 
 
 def test_history_is_not_narrowed_without_a_schema_allowlist() -> None:
-    database = AthenaDatabase(URL)
+    database = AthenaDatabase(HISTORY_URL)
     _with_history(
         database, "primary", [_execution("SELECT 1 FROM orders", database="finance")]
     )
@@ -1406,7 +1475,7 @@ def test_history_reads_the_text_of_executions_without_a_substatement_type() -> N
         "-- select\nDELETE FROM t",
         "SELECTED",
     ]
-    database = AthenaDatabase(URL)
+    database = AthenaDatabase(HISTORY_URL)
     _with_history(
         database,
         "primary",
@@ -1419,7 +1488,7 @@ def test_history_reads_the_text_of_executions_without_a_substatement_type() -> N
 def test_one_old_execution_does_not_end_the_history_walk() -> None:
     """The API does not promise newest-first, so an old execution says
     nothing about the ones listed after it."""
-    database = AthenaDatabase(URL)
+    database = AthenaDatabase(HISTORY_URL)
     fake = _with_history(
         database,
         "primary",
@@ -1440,7 +1509,7 @@ def test_one_old_execution_does_not_end_the_history_walk() -> None:
 def test_a_page_with_nothing_recent_does_not_end_the_history_walk() -> None:
     """Nor does a whole page of old executions: one inside the window can
     still be listed after it."""
-    database = AthenaDatabase(URL)
+    database = AthenaDatabase(HISTORY_URL)
     fake = _with_history(
         database,
         "primary",
@@ -1466,7 +1535,7 @@ def test_old_executions_count_toward_the_scan_limit(
     """With no stop at old executions, the scan limit is what bounds a
     workgroup whose history is long."""
     monkeypatch.setattr(athena, "_QUERY_HISTORY_SCAN_LIMIT", 4)
-    database = AthenaDatabase(URL)
+    database = AthenaDatabase(HISTORY_URL)
     fake = _with_history(
         database,
         "primary",
@@ -1489,7 +1558,7 @@ def test_old_executions_count_toward_the_scan_limit(
 def test_a_batch_that_returns_no_executions_does_not_end_the_history_walk() -> None:
     """Athena can hand a whole batch back unprocessed, which says nothing
     about how old its executions are."""
-    database = AthenaDatabase(URL)
+    database = AthenaDatabase(HISTORY_URL)
     fake = _with_history(
         database,
         "primary",
@@ -1522,7 +1591,8 @@ def test_a_batch_that_returns_no_executions_does_not_end_the_history_walk() -> N
 
 def test_history_is_read_from_the_named_workgroups() -> None:
     database = AthenaDatabase(
-        URL + "?workgroup=ontology&history_workgroup=analysts&history_workgroup=dbt"
+        HISTORY_URL
+        + "&workgroup=ontology&history_workgroup=analysts&history_workgroup=dbt"
     )
     fake = _wire(database)
     fake.executions = {
@@ -1539,7 +1609,7 @@ def test_history_is_read_from_the_named_workgroups() -> None:
 
 def test_an_unreadable_workgroup_does_not_discard_the_others() -> None:
     database = AthenaDatabase(
-        URL + "?history_workgroup=locked&history_workgroup=analysts"
+        HISTORY_URL + "&history_workgroup=locked&history_workgroup=analysts"
     )
     fake = _wire(database)
     fake.history_errors = {
@@ -1557,7 +1627,9 @@ def test_a_busy_workgroup_does_not_use_up_the_next_ones_allowance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(athena, "_QUERY_HISTORY_SCAN_LIMIT", 2)
-    database = AthenaDatabase(URL + "?history_workgroup=busy&history_workgroup=quiet")
+    database = AthenaDatabase(
+        HISTORY_URL + "&history_workgroup=busy&history_workgroup=quiet"
+    )
     fake = _wire(database)
     fake.executions = {
         "b1": _execution("SELECT b1", ended_hours_ago=5),
@@ -1585,7 +1657,7 @@ def test_unprocessed_batches_still_count_toward_the_scan_limit(
     """A batch handed back unprocessed does not end the walk, so it has to
     count: otherwise a run of them would be walked without any bound."""
     monkeypatch.setattr(athena, "_QUERY_HISTORY_SCAN_LIMIT", 4)
-    database = AthenaDatabase(URL)
+    database = AthenaDatabase(HISTORY_URL)
     fake = _wire(database)
     fake.history = {"primary": [["h0", "h1"], ["h2", "h3"], ["h4", "h5"]]}
 
@@ -1608,7 +1680,7 @@ def test_unprocessed_batches_still_count_toward_the_scan_limit(
 
 
 def test_history_that_cannot_be_read_does_not_fail_ingestion() -> None:
-    database = AthenaDatabase(URL)
+    database = AthenaDatabase(HISTORY_URL)
     fake = _wire(database)
     fake.history_errors = {
         "primary": RuntimeError("AccessDenied: athena:ListQueryExecutions")
@@ -1621,7 +1693,7 @@ def test_history_that_cannot_be_read_does_not_fail_ingestion() -> None:
 
 
 def test_history_is_empty_for_a_quiet_workgroup() -> None:
-    database = AthenaDatabase(URL)
+    database = AthenaDatabase(HISTORY_URL)
     _wire(database)
 
     frame = database.get_queries()
@@ -1727,7 +1799,9 @@ def test_a_timeout_matches_the_athena_api_model(clock: _Clock) -> None:
 
 
 def test_query_history_matches_the_athena_api_model() -> None:
-    database, stub = _stubbed("athena://AKIAEXAMPLE:secret@us-east-1?workgroup=wg")
+    database, stub = _stubbed(
+        "athena://AKIAEXAMPLE:secret@us-east-1?workgroup=wg&include_query_history=true"
+    )
     stub.add_response(
         "list_query_executions",
         {"QueryExecutionIds": ["q-1"]},

@@ -558,6 +558,41 @@ def test_update_connection_asks_for_the_credentials_when_a_setting_changes() -> 
             raise AssertionError(f"expected a ValueError for {changes}")
 
 
+def test_update_athena_query_history_is_saved_without_ingesting() -> None:
+    """The choice is stored as sent and, as for Fabric, changing it does not
+    start an ingestion by itself."""
+    for previous, enabled in [(None, True), (True, False), (None, False)]:
+        with (
+            patch.object(
+                service,
+                "_stored_connection",
+                return_value=_athena_connection(include_query_history=previous),
+            ),
+            patch.object(service, "is_vault_configured", return_value=False),
+            patch.object(service, "insert_connection") as insert_connection,
+            patch.object(service, "_refresh_connection_caches"),
+            patch.object(service, "trigger_ingest") as trigger_ingest,
+        ):
+            service.update_connection(
+                database_name="database",
+                connection=_athena_connection(include_query_history=enabled),
+            )
+        saved = json.loads(insert_connection.call_args.kwargs["connection"])
+        assert saved["include_query_history"] == enabled
+        assert trigger_ingest.call_count == 0
+
+
+def test_turning_athena_query_history_on_asks_for_the_credentials() -> None:
+    """Turning history on widens what the stored key is used for, so it is a
+    setting change like any other: the key pair is typed again."""
+    try:
+        _updated_athena_connection(include_query_history=True)
+    except ValueError as exc:
+        assert "include_query_history" in str(exc)
+    else:
+        raise AssertionError("expected a ValueError")
+
+
 def test_update_connection_keeps_the_token_of_a_pair_typed_in_again() -> None:
     """The edit form opens with the secret blank, so an operator may re-enter
     the same pair to change something else. Its token still belongs to it."""

@@ -487,6 +487,13 @@ export const CONNECTION_FIELDS: Record<ConnectionType, ConnectionField[]> = {
 			hint: 'Leave empty when the workgroup sets its own location or uses Athena-managed query results.',
 		},
 		{
+			key: 'include_query_history',
+			label: 'Ingest Query History',
+			optional: true,
+			boolean: true,
+			hint: 'Off by default. A workgroup’s history can include other users’ SQL and sensitive literal values, which are stored in the catalog and used in embeddings. Schema and table filters do not reliably restrict this history.',
+		},
+		{
 			key: 'schema',
 			label: 'Schema',
 			placeholder: 'Leave Empty to Choose from a List',

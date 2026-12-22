@@ -26,10 +26,12 @@ the SQL, and those differences shape this connector:
   workgroup with a per-query data usage limit. The bounded profiling sample is
   cheap; the ``SELECT DISTINCT`` probes read whole columns, which is what the
   Distinct Value Scanning setting turns off.
-* **Query history from the API.** Unlike Trino, Athena keeps each workgroup's
-  recent executions, so :meth:`AthenaDatabase.get_queries` returns real
-  history. Statements this connector issues are prefixed with a marker comment
-  and left out, so profiling probes never come back as "saved SQL".
+* **Query history from the API, opt-in.** Unlike Trino, Athena keeps each
+  workgroup's recent executions, so :meth:`AthenaDatabase.get_queries` can
+  return real history. A workgroup is shared, so that history is other users'
+  SQL: it is read only with ``include_query_history=true``. Statements this
+  connector issues are prefixed with a marker comment and left out, so
+  profiling probes never come back as "saved SQL".
 * **No constraints.** The Glue Data Catalog declares neither primary nor
   foreign keys; :meth:`AthenaDatabase.get_pks` and
   :meth:`AthenaDatabase.get_fks` return correctly shaped empty frames.
@@ -231,8 +233,8 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
 
         athena://[ACCESS_KEY_ID:SECRET_ACCESS_KEY@]REGION[/CATALOG]
             [?workgroup=...&output_location=s3://...&schema=...&profile=...
-             &session_token=...&history_workgroup=...&endpoint_url=...
-             &max_rows=...]
+             &session_token=...&include_query_history=true
+             &history_workgroup=...&endpoint_url=...&max_rows=...]
 
     The host is the region (``us-east-1``); a full service endpoint
     (``athena.us-east-1.amazonaws.com``) is accepted and reduced to it. With no
@@ -292,6 +294,8 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         "session_token": session_token,
         "profile": profile,
         "endpoint_url": _first(query, "endpoint_url"),
+        "include_query_history": (_first(query, "include_query_history") or "").lower()
+        in ("1", "true", "yes"),
         "history_workgroups": history_workgroups or [workgroup],
         "max_rows": _positive_int(
             _first(query, "max_rows"), DEFAULT_MAX_ROWS, "max_rows"
@@ -973,6 +977,10 @@ class AthenaDatabase(SQLDatabase):
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """Return recent successful ``SELECT`` statements from the workgroup history.
 
+        Empty unless the connection opts in with ``include_query_history=true``:
+        the statements may be other users' SQL, with the literal values they
+        typed, and ingestion stores and embeds them.
+
         History is per workgroup. It is read from this connection's workgroup
         unless the URL names others with ``history_workgroup=``, which is what a
         connector running in its own cost-capped workgroup needs in order to see
@@ -985,6 +993,8 @@ class AthenaDatabase(SQLDatabase):
         run with another catalog as its context, or with a database outside the
         schema allowlist, is left out.
         """
+        if not self._settings["include_query_history"]:
+            return pd.DataFrame(columns=_QUERY_SCHEMA)
         window_start = datetime.now(timezone.utc) - timedelta(hours=int(hours))
         rows: list[tuple[datetime, str]] = []
         for workgroup in self._settings["history_workgroups"]:
