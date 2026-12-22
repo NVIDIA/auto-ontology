@@ -104,10 +104,30 @@ const SCHEME_STRIPPING_TYPES: ReadonlySet<ConnectionType> = new Set([
 	ConnectionType.FABRIC,
 ]);
 
-const effectiveSetting = (type: ConnectionType, key: string, raw: string | undefined): string => {
+// Connectors whose host can be a pasted endpoint (`host:port`, a URL), which
+// carries its own port, so a blank port is not the connector's default there.
+const ENDPOINT_IN_HOST_TYPES: ReadonlySet<ConnectionType> = new Set([
+	ConnectionType.CLICKHOUSE,
+	ConnectionType.FABRIC,
+]);
+
+const effectiveSetting = (
+	type: ConnectionType,
+	key: string,
+	raw: string | undefined,
+	host: string | undefined,
+): string => {
 	let value = (raw ?? '').trim();
 	if (value === '') {
-		if (key === 'port') return DEFAULT_PORTS[type] ?? '';
+		if (key === 'port') {
+			if (
+				ENDPOINT_IN_HOST_TYPES.has(type) &&
+				/[:,/]/.test((host ?? '').trim().replace(/\/+$/, ''))
+			) {
+				return '';
+			}
+			return DEFAULT_PORTS[type] ?? '';
+		}
 		if (key === 'protocol' && type === ConnectionType.HEAVYDB) return 'binary';
 		return '';
 	}
@@ -203,8 +223,18 @@ export const ConnectionModal = ({
 			(field) =>
 				field.secret !== true &&
 				!KEEPS_STORED_CREDENTIAL.has(field.key) &&
-				effectiveSetting(connection.connection.type, field.key, values[field.key]) !==
-					effectiveSetting(connection.connection.type, field.key, initial[field.key]),
+				effectiveSetting(
+					connection.connection.type,
+					field.key,
+					values[field.key],
+					values.host,
+				) !==
+					effectiveSetting(
+						connection.connection.type,
+						field.key,
+						initial[field.key],
+						initial.host,
+					),
 		);
 		if (serverSettingsChanged) return new Set();
 		const stored = connection.connection as Record<string, unknown>;

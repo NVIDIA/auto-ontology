@@ -166,6 +166,16 @@ _BOOLEAN_WORDS = {
 _SCHEME_STRIPPING_TYPES = frozenset({"databricks", "kyuubi", "trino", "fabric"})
 
 
+# Connectors whose host can be a pasted endpoint (``host:port``, a URL) that the
+# builder reads the port and scheme from.
+_ENDPOINT_IN_HOST_TYPES = frozenset({"clickhouse", "fabric"})
+
+
+def _host_has_endpoint(source: Mapping[str, Any]) -> bool:
+    host = str(source.get("host") or "").strip().rstrip("/")
+    return any(mark in host for mark in (":", ",", "/"))
+
+
 def _setting(source: Mapping[str, Any], key: str) -> str:
     """A setting as the connector reads it: trimmed, a flag spelled one way, a
     pasted host reduced to the host, and a missing value replaced by the
@@ -175,6 +185,10 @@ def _setting(source: Mapping[str, Any], key: str) -> str:
     conn_type = str(source.get("type") or "").strip().lower()
     if not text:
         if key == "port":
+            # A pasted endpoint carries its own port (and, for ClickHouse, its
+            # scheme), so a blank port is not the connector's default there.
+            if conn_type in _ENDPOINT_IN_HOST_TYPES and _host_has_endpoint(source):
+                return ""
             return _DEFAULT_PORTS.get(conn_type, "")
         if key == "protocol" and conn_type == "heavydb":
             return DEFAULT_HEAVYDB_PROTOCOL
@@ -195,18 +209,14 @@ def _changed_settings(
 ) -> list[str]:
     """Names of the settings, other than credentials and scope, that differ.
 
-    Only settings the request sets are compared, plus the ones that have a
-    default: a stored setting the request leaves out is not carried into the
-    saved connection, so it cannot send the credential anywhere. A missing
-    setting equals its default, surrounding whitespace is ignored, and booleans
-    compare by meaning, a host compares as the connector reads it; anything
-    else, case included, must match exactly.
+    The union of both sides is compared, so a stored setting the request clears or
+    omits is a change: the connector fills in a default for it, which can be a
+    different account (a cleared ClickHouse user) or a weaker transport (a cleared
+    protocol). A missing setting equals its default, surrounding whitespace is
+    ignored, booleans compare by meaning and a host compares as the connector
+    reads it; anything else, case included, must match exactly.
     """
-    keys = {
-        str(key)
-        for key, value in connection.items()
-        if value is not None and str(value).strip()
-    }
+    keys = {str(key) for key in (*connection, *stored)}
     keys |= {"port", "protocol", *_SETTING_DEFAULTS}
     keys -= SECRET_FIELDS | _NOT_DESTINATION
     return sorted(
@@ -256,8 +266,8 @@ def _with_stored_secrets(
 
     Which settings count is decided by ``_NOT_DESTINATION``: everything not on
     that list does, so a connector added later fails closed. A setting the
-    request leaves out, or sends as the connector's default, is the same as the
-    stored one (see ``_changed_settings``).
+    request clears or leaves out is a change, unless the connector's default is
+    what it was stored as (see ``_changed_settings``).
     """
     merged = dict(connection)
     changed = _changed_destination(merged, stored)

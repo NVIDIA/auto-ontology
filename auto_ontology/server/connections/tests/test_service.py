@@ -304,6 +304,17 @@ def test_stored_secret_is_not_sent_to_a_changed_destination(
     insert_connection.assert_not_called()
 
 
+def _clickhouse_connection(**changes: object) -> dict[str, object]:
+    return {
+        "type": "clickhouse",
+        "host": "ch.example.com",
+        "user": "ro",
+        "password": "secret",
+        "database": "d",
+        **changes,
+    }
+
+
 def _postgres_connection(**changes: object) -> dict[str, object]:
     return {
         "type": "postgresql",
@@ -379,8 +390,10 @@ def _postgres_connection(**changes: object) -> dict[str, object]:
             _databricks_connection(host="example.databricks.com"),
         ),
         (_postgres_connection(host="db.example.com/"), _postgres_connection()),
-        # A stored setting the request leaves out is not carried into the save.
-        (_postgres_connection(ssl_verify="false"), _postgres_connection()),
+        (
+            _clickhouse_connection(host="ch.example.com:9440"),
+            _clickhouse_connection(host="ch.example.com:9440"),
+        ),
     ],
 )
 def test_stored_secret_is_reused_when_only_defaults_or_scope_differ(
@@ -395,6 +408,16 @@ def test_stored_secret_is_reused_when_only_defaults_or_scope_differ(
     ("stored", "changes"),
     [
         (_postgres_connection(), {"port": "5433"}),
+        # A setting the request clears is not "unchanged": the connector fills in
+        # a default, which can be another account or a weaker transport.
+        (
+            {**_clickhouse_connection(), "protocol": "https"},
+            {"protocol": ""},
+        ),
+        (_clickhouse_connection(), {"user": ""}),
+        (_postgres_connection(ssl_verify="false"), {"ssl_verify": ""}),
+        # A host that pastes its own port is not the connector's default port.
+        (_clickhouse_connection(host="ch.example.com:9440"), {"port": "8123"}),
         (_postgres_connection(port="5432"), {"port": "5433"}),
         ({**_fabric_connection(), "token_auth": "true"}, {"token_auth": "false"}),
         (_fabric_connection(), {"include_query_history": "true"}),
