@@ -14,6 +14,7 @@
 // is what every proxied call gets.
 
 import { buildInternalIdentityHeaders } from '@/lib/internalIdentity';
+import { buildGatewayHeaders } from '@/lib/server/gatewayAuth';
 
 const PYTHON_API_URL = process.env.PYTHON_API_URL ?? 'http://127.0.0.1:3001';
 
@@ -48,13 +49,20 @@ export async function proxyToBackend(
 	const incoming = new URL(req.url);
 	const target = `${PYTHON_API_URL}${incoming.pathname}${incoming.search}`;
 
-	const headers: Record<string, string> = { Accept: 'application/json' };
+	// The gateway token goes on every call, with or without a user: the backend
+	// refuses anything that lacks it.
+	const headers: Record<string, string> = {
+		Accept: 'application/json',
+		...buildGatewayHeaders(),
+	};
 	const contentType = req.headers.get('content-type');
 	if (contentType) headers['Content-Type'] = contentType;
 	if (userId) Object.assign(headers, buildInternalIdentityHeaders(userId));
 
 	const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
-	const body = hasBody ? await req.text() : undefined;
+	// As bytes, both ways: a file upload that is not valid UTF-8 must reach the
+	// backend as sent, to be refused there, not silently repaired here.
+	const body = hasBody ? await req.arrayBuffer() : undefined;
 
 	const upstream = await fetch(target, { method: req.method, headers, body });
 

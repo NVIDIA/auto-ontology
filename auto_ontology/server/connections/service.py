@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
 from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.oracle import validate_oracle_schemas
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
     CONNECTOR_REGISTRY,
@@ -106,10 +108,64 @@ def _with_stored_secrets(
     a hostname, and would silently wipe the credential of anyone who didn't.
     """
     merged = dict(connection)
+    if _is_odbc(merged) and _odbc_target(merged) != _odbc_target(stored):
+        # An ODBC driver connection names its server in free-form attributes,
+        # so a changed DSN, driver or attribute may be another host: the
+        # stored credentials are not sent to it unless they are typed again.
+        blank = sorted(
+            field
+            for field in SECRET_FIELDS
+            if stored.get(field) and not str(merged.get(field) or "").strip()
+        )
+        if blank:
+            raise ValueError(
+                "The ODBC data source changed, so the stored "
+                f"{', '.join(blank)} is not reused: enter it again"
+            )
+        return merged
     for field in SECRET_FIELDS:
         if not str(merged.get(field) or "").strip() and stored.get(field):
             merged[field] = stored[field]
     return merged
+
+
+def _is_odbc(connection: Mapping[str, Any]) -> bool:
+    return str(connection.get("type") or "").strip().lower() == "odbc"
+
+
+def _odbc_target(connection: Mapping[str, Any]) -> tuple[Any, ...]:
+    """What an ODBC connection connects to: its DSN, File DSN or driver, and
+    the driver attributes, compared without regard to order or name case."""
+    attributes = connection.get("attributes") or {}
+    if isinstance(attributes, str):
+        pairs = [
+            line.partition("=")[::2] for line in attributes.splitlines() if line.strip()
+        ]
+    elif isinstance(attributes, Mapping):
+        pairs = list(attributes.items())
+    else:
+        pairs = [("", repr(attributes))]
+    return (
+        *(
+            str(connection.get(key) or "").strip()
+            for key in ("dsn", "filedsn", "driver")
+        ),
+        sorted(
+            (str(name).strip().casefold(), str(value).strip()) for name, value in pairs
+        ),
+    )
+
+
+def _check_odbc_connects(connection: dict[str, Any]) -> None:
+    """Connect once before an ODBC connection is saved.
+
+    The connector settles the catalog when it connects, from what the driver
+    reports, and refuses one it cannot use (several listed and none named, or
+    one the driver will not switch to). Found here, that shows in the form;
+    found at load time, the saved connection would fail on every use.
+    """
+    if _is_odbc(connection):
+        create_connector(build_connection_string(connection)).close()
 
 
 def _ingest_scope(connection: dict[str, Any]) -> list[str]:
@@ -216,6 +272,7 @@ def test_connection(
     # at the form. Left to ingestion it would be logged and skipped, and the
     # tables they meant to exclude would be ingested anyway.
     from_connection(connection)
+    _validate_required_fields(connection)
 
     connection_string = build_connection_string(connection)
     connector = create_connector(connection_string)
@@ -241,9 +298,19 @@ def test_connection(
 
 
 def _validate_required_fields(connection: dict[str, Any]) -> None:
-    """Reject invalid Fabric settings before they can break the registry load."""
-    if str(connection.get("type") or "").strip().lower() == "fabric":
+    """Reject invalid connection settings before testing or persisting."""
+    conn_type = str(connection.get("type") or "").strip().lower()
+    if conn_type == "fabric":
         build_connection_string(connection)
+    elif conn_type == "oracle":
+        validate_oracle_schemas(schema_filter(connection))
+    elif conn_type == "odbc":
+        # The connector checks this again at connect time; checking at save
+        # keeps an unapproved driver, File DSN or DSN override out of the
+        # catalog altogether.
+        from auto_ontology.connectors.odbc import validate_connection_string
+
+        validate_connection_string(build_connection_string(connection))
 
 
 def create_connection(
@@ -268,6 +335,7 @@ def create_connection(
 
     if _database_already_connected(database_name):
         raise ValueError(f"A connection for database {database_name!r} already exists")
+    _check_odbc_connects(connection)
 
     # With Vault configured, store credentials in Vault and keep them off the
     # catalog row; otherwise fall back to persisting the JSON on the row.
@@ -328,6 +396,7 @@ def update_connection(
         stored,
     )
     _validate_required_fields(updated)
+    _check_odbc_connects(updated)
 
     if is_vault_configured():
         write_secret(database_name, updated)

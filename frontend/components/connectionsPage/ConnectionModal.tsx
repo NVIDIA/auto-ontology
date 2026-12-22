@@ -35,6 +35,7 @@ const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
 	ConnectionType.TRINO,
 	ConnectionType.FABRIC,
 	ConnectionType.ORACLE,
+	ConnectionType.ODBC,
 ]);
 
 type FieldValues = Partial<Record<ConnectionFieldKey, string>>;
@@ -250,6 +251,11 @@ export const ConnectionModal = ({
 		setSelectedSchemas(initialSchemas);
 	}, [initialSchemas]);
 
+	const handleSchemaSelectionChange = useCallback((schemas: string[]): void => {
+		setSelectedSchemas(schemas);
+		setAlert(null);
+	}, []);
+
 	const handleSelectType = (type: ConnectionType): void => {
 		testRevisionRef.current += 1;
 		setConnectionType(type);
@@ -357,7 +363,7 @@ export const ConnectionModal = ({
 						<ConnectionSelectDataStep
 							availableDatabases={availableSchemas}
 							selectedDatabases={selectedSchemas}
-							onSelectionChange={setSelectedSchemas}
+							onSelectionChange={handleSchemaSelectionChange}
 						/>
 					</div>
 				);

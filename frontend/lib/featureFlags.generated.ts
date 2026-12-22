@@ -25,6 +25,9 @@ export const FEATURE_FLAG_DEFAULTS = {
 	result_explanation_enabled: false,
 	kumo_prediction_enabled: false,
 	conversation_verify_enabled: false,
+	conversation_enabled: false,
+	app_conversation_enabled: false,
+	conversation_briefing_enabled: true,
 };
 
 export type FeatureFlagKey = keyof typeof FEATURE_FLAG_DEFAULTS;
@@ -144,5 +147,23 @@ export const FEATURE_FLAG_DETAILS: Record<FeatureFlagKey, FeatureFlagDetails> = 
 		group: "Retrieval",
 		category: "Conversations - population",
 		description: "Double-checks memory built from past conversations against the original turns. Slower builds.",
+	},
+	conversation_enabled: {
+		name: "Conversation Memory",
+		group: "Retrieval",
+		category: "Conversations - retrieval",
+		description: "Lets the chat agent answer from conversation memory: the asking user's own remembered app chats and the transcripts they uploaded, never another user's.",
+	},
+	app_conversation_enabled: {
+		name: "Learn from App Chats",
+		group: "Retrieval",
+		category: "Conversations - population",
+		description: "Turns app chats into conversation memory for their database once a chat has had no new answers for 30 minutes. Each chat is recalled only for the user who had it: one user's questions, answers and SQL are never shown to another. Deleting a chat removes its memory.",
+	},
+	conversation_briefing_enabled: {
+		name: "Conversation Overview",
+		group: "Retrieval",
+		category: "Conversations - retrieval",
+		description: "Writes dated notes on each past conversation when its memory is built, and lets the agent list its subjects, outline and notes before searching it.",
 	},
 };

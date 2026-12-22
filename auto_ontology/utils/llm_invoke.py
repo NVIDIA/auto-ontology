@@ -145,6 +145,11 @@ _RETRYABLE_TOKENS = (
     "429",
     "Too Many Requests",
     "503",
+    # A reverse proxy in front of a self-hosted model answers 502 while the
+    # model server restarts or reloads. The SDK puts the status in brackets,
+    # so "[502]" does not match a 502 that is only part of the message text.
+    "[502]",
+    "Bad Gateway",
     "ResourceExhausted",
     "Service Unavailable",
     "timed out",
@@ -723,74 +728,6 @@ def invoke_text(llm: BaseChatModel, prompt: str) -> str:
         return _invoke_text_once(fallback, prompt)
 
 
-def _safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
-    """invoke_text with retry/backoff for 503/429 and the inflight semaphore."""
-    messages = [HumanMessage(content=prompt)]
-    stage, action = _current_stage_action("Generating text")
-    model_label = _llm_model_label(llm)
-    call_id = uuid.uuid4().hex[:12]
-    started = time.perf_counter()
-    _emit_llm_event(
-        call_id=call_id,
-        phase="start",
-        stage=stage,
-        action=action,
-        model=model_label,
-    )
-    try:
-        for attempt in range(RETRY_MAX_ATTEMPTS):
-            try:
-                with _inflight_guard():
-                    response = llm.invoke(messages)
-                content = getattr(response, "content", response)
-                _emit_llm_event(
-                    call_id=call_id,
-                    phase="end",
-                    stage=stage,
-                    action=action,
-                    model=model_label,
-                    duration_ms=int((time.perf_counter() - started) * 1000),
-                )
-                return content if isinstance(content, str) else str(content)
-            except _requests.exceptions.ReadTimeout:
-                logger.error(
-                    "LLM invoke timed out after %ds on attempt %d/%d",
-                    LLM_INVOKE_TIMEOUT_S,
-                    attempt + 1,
-                    RETRY_MAX_ATTEMPTS,
-                )
-                if attempt < RETRY_MAX_ATTEMPTS - 1:
-                    time.sleep(2 ** (attempt + 1) + random.uniform(0, 1))
-                    continue
-                raise
-            except Exception as e:
-                is_retryable = _is_retryable(e)
-                if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
-                    wait = 2 ** (attempt + 1) + random.uniform(0, 1)
-                    logger.warning(
-                        "Retryable LLM error on attempt %d/%d — retrying in %.1fs: %s",
-                        attempt + 1,
-                        RETRY_MAX_ATTEMPTS,
-                        wait,
-                        str(e)[:120],
-                    )
-                    time.sleep(wait)
-                    continue
-                raise
-        raise RuntimeError("safe_invoke_text exhausted retries")
-    except Exception as exc:
-        _emit_llm_event(
-            call_id=call_id,
-            phase="error",
-            stage=stage,
-            action=action,
-            model=model_label,
-            detail=_client_error_detail(exc),
-            duration_ms=int((time.perf_counter() - started) * 1000),
-        )
-        raise
-
-
 class LLMCallCancelled(Exception):
     """Raised by :func:`invoke_with_retry` when its ``cancelled`` event is set."""
 
@@ -882,18 +819,6 @@ def invoke_with_retry(
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
         raise
-
-
-def safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
-    """invoke_text with retry/backoff, then the reasoning model if this client is non-reasoning."""
-    try:
-        return _safe_invoke_text(llm, prompt)
-    except Exception as exc:
-        fallback = _reasoning_fallback_client(llm)
-        if fallback is None:
-            raise
-        _log_non_reasoning_fallback(exc)
-        return _safe_invoke_text(fallback, prompt)
 
 
 def safe_invoke_with_structured_output(
@@ -1076,20 +1001,6 @@ def invoke_with_structured_output(
             exc_info=True,
         )
         return None
-
-
-def safe_invoke_text_nr(prompt: str) -> str:
-    """Free-text call on the non-reasoning LLM.
-
-    ``safe_invoke_text`` retries, then falls back to the reasoning model for
-    that single call when the non-reasoning endpoint stays down.
-    """
-    try:
-        client = get_non_reasoning_llm_client()
-    except Exception as exc:
-        _log_non_reasoning_fallback(exc)
-        client = _get_reasoning_fallback_client()
-    return safe_invoke_text(client, prompt)
 
 
 def safe_invoke_structured_nr(

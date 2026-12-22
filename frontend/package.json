@@ -1,6 +1,6 @@
 {
 	"name": "auto-ontology",
-	"version": "1.4.0",
+	"version": "1.5.0",
 	"private": true,
 	"type": "module",
 	"packageManager": "pnpm@10.34.3",
@@ -33,7 +33,6 @@
 		"dayjs": "^1.11.21",
 		"dotenv": "^17.4.2",
 		"graphology": "^0.26.0",
-		"jose": "^6.1.0",
 		"next": "16.4.6",
 		"pg": "^8.20.0",
 		"react": "19.2.9",

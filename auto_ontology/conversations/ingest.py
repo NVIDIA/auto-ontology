@@ -83,12 +83,18 @@ def ingest_conversation(
     """
     if not conversation.turns:
         return pd.DataFrame(columns=TURN_COLUMNS)
+    if not conversation.source:
+        raise ValueError(
+            f"Conversation {conversation.conversation_id!r} has no source; say "
+            "which format it was read from (e.g. 'chat', 'slack')."
+        )
 
     rows: list[dict[str, object]] = []
     with write_transaction():
         database_id = upsert_row(
             Labels.DB, {"name": database_name}, {"name": database_name}
         )
+        before = _stored_turns(database_id, conversation.conversation_id)
         for turn in conversation.turns:
             match = {
                 "conversation_id": conversation.conversation_id,
@@ -96,6 +102,7 @@ def ingest_conversation(
             }
             values = {
                 **match,
+                "source": conversation.source,
                 "session_index": turn.session_index,
                 "question": turn.question,
                 "answer": turn.answer,
@@ -120,12 +127,57 @@ def ingest_conversation(
             conversation_id=conversation.conversation_id,
             keep=[turn.index for turn in conversation.turns],
         )
+        # The notes cite turns by index and quote what they said, so notes on
+        # a transcript whose stored turns changed would describe turns it no
+        # longer has. Turns only appended leave every note true.
+        after = _as_stored(rows)
+        if any(after.get(index) != turn for index, turn in before.items()):
+            _delete_notes(database_id, conversation.conversation_id)
 
     # After the commit: a rolled-back write still has these turns, and their
     # vectors with them.
     if removed:
         _forget_turn_vectors(database_name=database_name, turn_ids=removed)
     return pd.DataFrame(rows, columns=TURN_COLUMNS)
+
+
+_COMPARED = ("turn_index", "session_index", "question", "answer", "time_anchor")
+
+
+def _as_stored(rows: list[dict[str, object]]) -> dict[object, tuple[object, ...]]:
+    return {row["turn_index"]: tuple(row[c] for c in _COMPARED) for row in rows}
+
+
+def _stored_turns(
+    database_id: str, conversation_id: str
+) -> dict[object, tuple[object, ...]]:
+    """The conversation's turns as stored, keyed by index, to tell an edit."""
+    from sqlalchemy import select
+
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.session import store
+
+    c = s.conversation
+    rows = store().query_read(
+        select(*(c.c[name] for name in _COMPARED)).where(
+            c.c.database_id == database_id, c.c.conversation_id == conversation_id
+        )
+    )
+    return _as_stored([dict(row) for row in rows])
+
+
+def _delete_notes(database_id: str, conversation_id: str) -> None:
+    from sqlalchemy import delete
+
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.session import store
+
+    d = s.conversation_digest
+    store().query_write(
+        delete(d).where(
+            d.c.database_id == database_id, d.c.conversation_id == conversation_id
+        )
+    )
 
 
 def _delete_turns_not_in(
@@ -149,6 +201,37 @@ def _delete_turns_not_in(
         .returning(s.conversation.c.id)
     )
     return [str(row["id"]) for row in rows]
+
+
+def _indexable_turn_ids(database_name: str, conversation_id: str) -> list[str]:
+    """The ids of the conversation's stored turns that have something said.
+
+    The turns that should have a vector, whichever run wrote them last. A turn
+    the embed endpoint refused is one of them; an emptied turn is not. Blank is
+    decided in Python, by the helper :class:`ConversationEmbeddingRowsOp` uses,
+    so the prune and the embedder cannot disagree on what is whitespace.
+    """
+    from sqlalchemy import select
+
+    from auto_ontology.conversations.embedding_rows import _as_text
+    from auto_ontology.dal import schema as s
+    from auto_ontology.dal.session import store
+
+    turn, database = s.conversation, s.catalog_database
+    rows = store().query_read(
+        select(turn.c.id, turn.c.question, turn.c.answer)
+        .select_from(turn.join(database, database.c.id == turn.c.database_id))
+        .where(
+            database.c.name == database_name,
+            turn.c.conversation_id == conversation_id,
+        )
+        .order_by(turn.c.turn_index)
+    )
+    return [
+        str(row["id"])
+        for row in rows
+        if _as_text(row["question"]) or _as_text(row["answer"])
+    ]
 
 
 def _forget_turn_vectors(*, database_name: str, turn_ids: list[str]) -> None:
@@ -182,7 +265,9 @@ def run_conversation_ingest(
 
     A turn's vector is written under its turn's id, so a re-ingest replaces it
     rather than adding a copy. *reset* also clears this conversation's other
-    vectors before the first write; the other conversations sharing the
+    vectors, once every chunk is written: those whose id is not one of its
+    current, non-empty turns. A turn the embed endpoint refused is still one,
+    so it keeps its previous vector (#967). The other conversations sharing the
     ``database_name`` keep theirs either way.
     """
     database_name = database_name.strip()
@@ -210,16 +295,37 @@ def run_conversation_ingest(
             # logged as a warning by the embed step; nothing to write.
             continue
         if vdb is None:
-            # Reset lazily, on the first chunk that actually has something to
-            # write -- resetting up front would delete the stored turns and
-            # then spend minutes embedding, so a bad key or a dead endpoint
-            # would leave retrieval with nothing instead of the previous run.
             vdb = get_conversation_vdb()
-            if reset:
-                vdb.delete_by_conversation(
-                    database_name, str(conversation.conversation_id)
-                )
         rows_written += vdb.run(records, upsert=True)
+
+    if reset and vdb is not None:
+        # After the writes, and only of ids that are not current turns. Clearing
+        # the conversation before writing dropped the previous vector of any
+        # turn the endpoint refused, and left nothing if a write failed in
+        # between (#967). A dead endpoint writes nothing and so deletes nothing,
+        # leaving retrieval the previous run rather than an empty index.
+        #
+        # The ids kept are read from the store now, not taken from this run's
+        # transcript: an attempt that outlived its lease and was replaced by a
+        # longer upload would otherwise delete the newer turns' vectors.
+        #
+        # Best effort: every turn is indexed by now, so a failed prune leaves
+        # stale vectors for the next reset to clear rather than failing an
+        # upload whose transcript is already searchable.
+        conversation_id = str(conversation.conversation_id)
+        try:
+            vdb.delete_by_conversation(
+                database_name,
+                conversation_id,
+                keep_ids=_indexable_turn_ids(database_name, conversation_id),
+            )
+        except Exception:
+            logger.exception(
+                "Could not prune the stale vectors of conversation %s "
+                "(database %s); its turns are indexed, the next reset retries.",
+                conversation_id,
+                database_name,
+            )
 
     logger.info(
         "Conversation ingestion finished for %s -- %d turn(s), "
