@@ -98,15 +98,14 @@ a PrestoDB administrator to grant the user that permission.
 #### Rolling back to a release without PrestoDB
 
 A single PrestoDB connection can prevent an older ingestion service from
-loading the other connections in the same list. Before downgrading:
+loading other connections. Before downgrading:
 
-1. Delete each saved PrestoDB connection with
-   `DELETE /api/connections/{database_name}`. This also requests removal of
-   its ingested catalog data. Cleanup is best effort.
-2. Remove all `presto://` entries from `CONNECTION_STRINGS`.
+1. Remove all `presto://` entries from `CONNECTION_STRINGS`.
+2. Avoid downgrading while saved PrestoDB connections exist.
 
-After upgrading again, recreate the saved connections, restore any removed
-URLs, and re-ingest the PrestoDB catalogs.
+Deleting a saved connection can permanently remove user-authored semantic
+definitions that re-ingestion cannot restore. Cleanup is asynchronous and
+can also affect a replacement connection with the same database name.
 
 ### BigQuery
 
