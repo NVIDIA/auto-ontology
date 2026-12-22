@@ -33,12 +33,24 @@ def _base_url() -> str:
     return url.rstrip("/")
 
 
+def _ingest_request_body(connection: dict[str, Any]) -> dict[str, str]:
+    """Send only the database identity and optional non-secret scope revision."""
+    body = {"database": str(connection.get("database") or "")}
+    scope_version = str(connection.get("scope_version") or "").strip()
+    if scope_version:
+        body["scope_version"] = scope_version
+    return body
+
+
 def trigger_ingest(connection: dict[str, Any]) -> None:
     """Ask the ingestion service to ingest a connection (best-effort)."""
     url = f"{_base_url()}/ingest"
     try:
         httpx.post(
-            url, json=connection, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT
+            url,
+            json=_ingest_request_body(connection),
+            headers=gateway_headers(),
+            timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()
     except Exception:
         logger.exception("Failed to trigger ingest via %s", url)

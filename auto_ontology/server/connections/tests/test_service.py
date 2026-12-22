@@ -80,7 +80,9 @@ def test_create_connection_persists_connection_without_vault() -> None:
     stored = json.loads(insert_connection.call_args.kwargs["connection"])
     assert stored["password"] == "secret"
     assert stored["schemas"] == ["GPU_FLEET"]
-    trigger_ingest.assert_called_once_with(connection)
+    trigger_ingest.assert_called_once_with(
+        {"database": "database", "scope_version": stored["scope_version"]}
+    )
 
 
 def test_public_connection_payload_redacts_credentials() -> None:
@@ -1555,7 +1557,10 @@ def test_create_sql_server_succeeds_when_catalog_database_is_absent() -> None:
     find_db.assert_called_once_with("Shop")
     insert_connection.assert_called_once()
     refresh_caches.assert_called_once_with()
-    trigger_ingest.assert_called_once_with(connection)
+    saved = json.loads(insert_connection.call_args.kwargs["connection"])
+    trigger_ingest.assert_called_once_with(
+        {"database": "Shop", "scope_version": saved["scope_version"]}
+    )
 
 
 def test_test_connection_rejects_new_sql_server_when_catalog_database_exists() -> None:
@@ -1614,8 +1619,12 @@ def test_create_connection_trims_database_and_type_consistently(vault: bool) -> 
         assert saved["database"] == "Shop"
         assert saved["type"] == "mssql"
     ingested = trigger_ingest.call_args.args[0]
-    assert ingested["database"] == "Shop"
-    assert ingested["type"] == "mssql"
+    assert ingested == {
+        "database": "Shop",
+        "scope_version": created["scope_version"],
+    }
+    assert "password" not in ingested
+    assert "user" not in ingested
 
 
 @pytest.mark.parametrize("database", [None, "", "   "])
@@ -1936,3 +1945,26 @@ def test_scope_version_is_server_managed_and_stripped_from_public_payload() -> N
         )
     assert reassigned["scope_version"] != widened["scope_version"]
     trigger_ingest.assert_not_called()
+
+
+def test_ingestion_proxy_trigger_ingest_never_sends_credentials() -> None:
+    from unittest.mock import MagicMock
+
+    from auto_ontology.server.ingestion import proxy
+
+    response = MagicMock()
+    with patch.object(proxy.httpx, "post", return_value=response) as post:
+        proxy.trigger_ingest(
+            _mssql_connection(
+                database="Shop",
+                user="sa_reader",
+                password="top-secret-password",
+                scope_version="rev-42",
+            )
+        )
+
+    post.assert_called_once()
+    sent = post.call_args.kwargs["json"]
+    assert sent == {"database": "Shop", "scope_version": "rev-42"}
+    assert "password" not in sent
+    assert "user" not in sent

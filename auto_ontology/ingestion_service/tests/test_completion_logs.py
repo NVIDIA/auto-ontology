@@ -324,12 +324,17 @@ def _patch_data_scheduler(
     connectors: list[_Connector],
     run: Any,
     *,
+    pending: list[str] | tuple[str, ...] = (),
     semantic_enabled: bool = False,
 ) -> list[bool]:
     import auto_ontology.ingestion_service.data_scheduler as mod
 
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda: connectors)
+    monkeypatch.setattr(
+        mod,
+        "get_connector_snapshot",
+        lambda: ConnectorSnapshot(tuple(connectors), tuple(pending)),
+    )
     monkeypatch.setattr(mod, "run_ingest", run)
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)
@@ -406,6 +411,70 @@ def test_data_scheduler_distinguishes_skipped_stale_runs_from_success(
     )
 
 
+def test_data_scheduler_reports_all_unavailable_separately_from_unconfigured(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _patch_data_scheduler(
+        monkeypatch, [], lambda c: None, pending=["sales_mssql", "hr_mssql"]
+    )
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(DataScheduler()._run_once())
+
+    text = _messages(caplog)
+    assert "no connections configured" not in text
+    assert "finished successfully" not in text
+    assert (
+        "2 configured connection(s) unavailable (sales_mssql, hr_mssql); nothing ingested"
+        in text
+    )
+
+
+def test_data_scheduler_ingests_healthy_sources_and_reports_pending_sources(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    ingested: list[str] = []
+    _patch_data_scheduler(
+        monkeypatch,
+        [_Connector("healthy")],
+        lambda c: ingested.append(c.database_name),
+        pending=["broken_mssql"],
+    )
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(DataScheduler()._run_once())
+
+    assert ingested == ["healthy"]
+    text = _messages(caplog)
+    assert "finished successfully" not in text
+    assert "1 of 2 connection(s) loaded; 1 unavailable: broken_mssql" in text
+    assert (
+        "finished with unavailable sources — 1 of 2 connection(s) ingested, "
+        "1 unavailable" in text
+    )
+
+
+def test_data_scheduler_reports_failures_alongside_unavailable_sources(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def _boom(connector: Any) -> None:
+        raise RuntimeError("nope")
+
+    _patch_data_scheduler(
+        monkeypatch, [_Connector("healthy")], _boom, pending=["broken_mssql"]
+    )
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(DataScheduler()._run_once())
+
+    text = _messages(caplog)
+    assert "finished successfully" not in text
+    assert (
+        "finished with errors — 0 of 2 connection(s) succeeded, 1 failed, 1 unavailable"
+        in text
+    )
+
+
 def test_trigger_ingest_skips_rule_replay_when_superseded(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -445,10 +514,10 @@ def test_every_ingest_pass_calls_back_when_it_ends(
     _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: None)
     asyncio.run(scheduler._run_once())
 
-    def _no_catalog() -> list[Any]:
+    def _no_catalog() -> ConnectorSnapshot:
         raise RuntimeError("no database")
 
-    monkeypatch.setattr(mod, "get_connectors", _no_catalog)
+    monkeypatch.setattr(mod, "get_connector_snapshot", _no_catalog)
     with pytest.raises(RuntimeError):
         asyncio.run(scheduler._run_once())
 
@@ -463,7 +532,7 @@ def test_a_failing_callback_does_not_replace_the_pass_outcome(
     def _callback() -> None:
         raise ValueError("callback broke")
 
-    def _no_catalog() -> list[Any]:
+    def _no_catalog() -> ConnectorSnapshot:
         raise RuntimeError("no database")
 
     scheduler = DataScheduler(on_finished=_callback)
@@ -472,7 +541,7 @@ def test_a_failing_callback_does_not_replace_the_pass_outcome(
         asyncio.run(scheduler._run_once())
     assert "on_finished callback failed" in _messages(caplog)
 
-    monkeypatch.setattr(mod, "get_connectors", _no_catalog)
+    monkeypatch.setattr(mod, "get_connector_snapshot", _no_catalog)
     with pytest.raises(RuntimeError, match="no database"):
         asyncio.run(scheduler._run_once())
 

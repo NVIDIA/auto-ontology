@@ -472,6 +472,15 @@ def _ingest_scope(connection: dict[str, Any]) -> list[str]:
     return scope
 
 
+def _ingest_trigger_payload(connection: Mapping[str, Any]) -> dict[str, str]:
+    """Non-secret handoff payload for the ingestion service."""
+    payload = {"database": str(connection.get("database") or "")}
+    scope_version = str(connection.get("scope_version") or "").strip()
+    if scope_version:
+        payload["scope_version"] = scope_version
+    return payload
+
+
 def _refresh_connection_caches() -> None:
     """Rebuild everything holding a connector or a cached connection flag.
 
@@ -644,9 +653,7 @@ def create_connection(
 
     _refresh_connection_caches()
 
-    trigger_ingest(
-        {key: value for key, value in connection.items() if key not in INTERNAL_FIELDS}
-    )
+    trigger_ingest(_ingest_trigger_payload(connection))
 
     return connection
 
@@ -729,9 +736,7 @@ def update_connection(
     _refresh_connection_caches()
 
     if scope_changed:
-        trigger_ingest(
-            {key: value for key, value in updated.items() if key not in INTERNAL_FIELDS}
-        )
+        trigger_ingest(_ingest_trigger_payload(updated))
 
     return updated
 

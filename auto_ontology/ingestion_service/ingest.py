@@ -162,6 +162,7 @@ def run_ingest(connector: SQLDatabase) -> None:
 def trigger_ingest(connection: dict[str, Any]) -> None:
     """Run ingest for a newly created connection without blocking the caller."""
     database_name = str(connection.get("database") or "")
+    requested_scope_version = str(connection.get("scope_version") or "").strip()
 
     def _run() -> None:
         try:
@@ -183,6 +184,21 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
                     database_name,
                 )
                 return
+            loaded_token = getattr(connector, "authorized_scope_token", None)
+            if (
+                requested_scope_version
+                and isinstance(loaded_token, tuple)
+                and loaded_token
+                and loaded_token[0]
+                and loaded_token[0] != requested_scope_version
+            ):
+                logger.info(
+                    "Ingest for database %s requested for revision %s; "
+                    "running current revision %s",
+                    database_name,
+                    requested_scope_version,
+                    loaded_token[0],
+                )
             run_ingest(connector)
             # Unconditional, unlike the ingest pass's own replay: neither
             # scheduler covers this path. It is a bare thread, and creating a
