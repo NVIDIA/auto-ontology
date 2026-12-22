@@ -8,6 +8,13 @@ import type { ChartCell, ChartSpec } from './types';
 const FORMULA_TRIGGER = /^[=+\-@\t\r\n]/;
 
 /**
+ * A plain number written as text. Integers beyond browser precision travel
+ * as text so their digits stay exact; a leading `-` on one is a sign, not a
+ * formula, and prefixing it would corrupt the exported value.
+ */
+const PLAIN_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+/**
  * Serialize a cell to a CSV field: neutralize spreadsheet formula injection on
  * string cells (a leading `=`/`+`/`-`/`@` text becomes an inert `'`-prefixed
  * string), then quote per RFC 4180 when the field holds a comma, quote, or
@@ -16,7 +23,8 @@ const FORMULA_TRIGGER = /^[=+\-@\t\r\n]/;
 function escapeField(value: ChartCell): string {
 	if (value == null) return '';
 	let text = String(value);
-	if (typeof value === 'string' && FORMULA_TRIGGER.test(text)) text = `'${text}`;
+	if (typeof value === 'string' && FORMULA_TRIGGER.test(text) && !PLAIN_NUMBER.test(text))
+		text = `'${text}`;
 	if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
 	return text;
 }
