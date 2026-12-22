@@ -23,7 +23,6 @@ from auto_ontology.connectors.registry import (
 )
 from auto_ontology.dal.reset import (
     ResetMode,
-    ResetResult,
     ResetVectorsPendingError,
     delete_all_data,
     delete_semantic_layer,
@@ -239,44 +238,47 @@ def _run_delete_ingest(
     terminal too: the relational wipe already committed, and
     re-running the whole reset could delete data written since.
     Raises after the bound so the trigger thread logs the loss.
+    Operator reset runs once (see below).
     """
+    # Operator reset is never auto-retried: the operator verified
+    # the target at submit, and a retry after the scope lock
+    # releases could wipe a same-name replacement created during
+    # the backoff. Pre-commit failure wiped nothing; the operator
+    # re-verifies and resubmits. Delete-cleanup retries are safe
+    # because the successor guard re-evaluates on every attempt.
+    if mode is ResetMode.OPERATOR_RESET:
+        attempts = 1
     delay = _DELETE_INGEST_BACKOFF_S
     for attempt in range(1, attempts + 1):
         try:
-            if mode is ResetMode.DELETE_CLEANUP and database_name is not None:
-                # Env is a third graph owner the row/Vault successor
-                # check cannot see: after the last UI connection is
-                # deleted, an env connector for the same database
-                # becomes eligible and its graph is the successor's.
-                # Checked on every attempt, since a retry is exactly
-                # when env ingestion may have written since. A probe
-                # failure raises into the bounded retry: unknown
-                # ownership never proceeds to a wipe. Operator reset
-                # is unguarded by design and never probes. With a
-                # delete-time snapshot, env only counts when it is
-                # eligible now: while a UI sibling lives, env is
-                # dormant and cannot own the graph; if that sibling
-                # goes before the reset runs, admissibility catches
-                # env as a genuine successor.
-                if env_owns_database(database_name) and (
-                    preexisting_identities is None or _env_is_eligible()
-                ):
-                    logger.info(
-                        "Delete-ingest for database %s stands down: an "
-                        "env-configured connection owns this name now",
-                        database_name,
-                    )
-                    return ResetResult(
-                        database_name=database_name,
-                        data_rows=0,
-                        semantic_rows=0,
-                        status="skipped_successor",
-                    )
-            return delete_all_data(
+
+            def _env_successor() -> bool:
+                # Eligibility first: with a delete-time snapshot and
+                # env dormant (a UI sibling lives), env cannot own
+                # the graph, so a broken unrelated env connector
+                # must not block cleanup. Evaluated by
+                # delete_all_data under the scope lock.
+                if preexisting_identities is not None and not _env_is_eligible():
+                    return False
+                return env_owns_database(database_name)  # type: ignore[arg-type]
+
+            result = delete_all_data(
                 database_name,
                 mode=mode,
                 preexisting_identities=preexisting_identities,
+                env_successor_check=(
+                    _env_successor
+                    if mode is ResetMode.DELETE_CLEANUP and database_name is not None
+                    else None
+                ),
             )
+            if result.status == "skipped_successor":
+                logger.info(
+                    "Delete-ingest for database %s stands down: a "
+                    "successor owns this name now",
+                    database_name,
+                )
+            return result
         except ResetVectorsPendingError as partial:
             logger.error(
                 "Delete-ingest for database %s committed its rows; "

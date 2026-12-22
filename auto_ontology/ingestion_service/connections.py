@@ -66,9 +66,6 @@ def resolve_database_names() -> list[str]:
     return list(dict.fromkeys(names))
 
 
-_env_names_cache: tuple[tuple[str, ...], list[str]] | None = None
-
-
 def env_owns_database(database_name: str) -> bool:
     """Whether an env-configured connection owns *database_name*.
 
@@ -79,45 +76,65 @@ def env_owns_database(database_name: str) -> bool:
     no match plus any failure raises, so the caller retries bounded
     and then abandons the cleanup instead of wiping. Names come from
     ``connector.database_name`` -- the value ingestion keys the graph
-    by -- never URL parsing. A successful full scan is cached keyed
-    by the configured strings (deployment-static), so retries do not
-    reopen every connector; a match exits early.
+    by -- never URL parsing. Probed fresh on every call: the strings
+    are deployment-static but the reported names are not (an alias
+    remap can change ``current_database()`` under an unchanged
+    string), and a cached negative must never authorize a wipe.
+    All ingestion replicas are assumed to share ``CONNECTION_STRINGS``
+    (the chart's single secret); a replica with divergent env config
+    is outside what a local probe can see. Probe failures are logged
+    by exception type only, since messages can echo credentials.
     """
-    global _env_names_cache
     from auto_ontology.dal.connections import database_name_key
 
     connections = configured_connection_strings()
     if not connections:
         return False
-    cache_key = tuple(connections)
-    if _env_names_cache is not None and _env_names_cache[0] == cache_key:
-        names = _env_names_cache[1]
-        return database_name_key(database_name) in {
-            database_name_key(name) for name in names
-        }
     target = database_name_key(database_name)
-    names = []
     failure: Exception | None = None
     for connection_string in connections:
+        name = ""
         try:
             connector = create_connector(connection_string)
-            try:
-                name = str(connector.database_name or "").strip()
-            finally:
-                connector.close()
         except Exception as exc:  # noqa: BLE001 - re-raised below if no match
+            logger.warning(
+                "env ownership probe: connector failed (%s)",
+                type(exc).__name__,
+            )
             failure = failure or exc
             continue
-        if not name:
-            failure = failure or ConnectionError(
-                "an env-configured connection reports no database name; "
-                "its graph ownership is unknown"
+        try:
+            name = str(connector.database_name or "").strip()
+        except Exception as exc:  # noqa: BLE001 - re-raised below if no match
+            logger.warning(
+                "env ownership probe: name read failed (%s)",
+                type(exc).__name__,
             )
+            failure = failure or exc
+        finally:
+            try:
+                connector.close()
+            except Exception as exc:  # noqa: BLE001 - name already read counts
+                logger.warning(
+                    "env ownership probe: close failed (%s)",
+                    type(exc).__name__,
+                )
+                if not name:
+                    failure = failure or exc
+        if not name:
+            if failure is None:
+                failure = ConnectionError(
+                    "an env-configured connection reports no database name; "
+                    "its graph ownership is unknown"
+                )
             continue
-        names.append(name)
         if database_name_key(name) == target:
             return True
     if failure is not None:
-        raise failure
-    _env_names_cache = (cache_key, names)
+        # Sanitized: the original message can echo credentials and
+        # the caller's retry loop logs exceptions in full.
+        raise ConnectionError(
+            "env ownership probe failed "
+            f"({type(failure).__name__}); ownership unknown"
+        ) from None
     return False

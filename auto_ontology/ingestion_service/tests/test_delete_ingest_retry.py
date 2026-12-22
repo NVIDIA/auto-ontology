@@ -27,6 +27,14 @@ from auto_ontology.ingestion_service import ingest as mod
 from auto_ontology.ingestion_service import router
 
 
+def _honor_env_check(kwargs: dict[str, Any]) -> Any:
+    """Fake delete_all_data honoring the in-lock env callback."""
+    check = kwargs.get("env_successor_check")
+    if check is not None and check():
+        return SimpleNamespace(status="skipped_successor")
+    return SimpleNamespace(status="deleted")
+
+
 def test_delete_cleanup_retries_transient_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -144,11 +152,7 @@ def test_delete_cleanup_stands_down_for_env_successor(
     """An env-managed graph under the same name is a successor the
     row/Vault check cannot see: cleanup must stand down, not wipe it."""
     monkeypatch.setattr(mod, "env_owns_database", lambda name: True)
-    monkeypatch.setattr(
-        mod,
-        "delete_all_data",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not wipe")),
-    )
+    monkeypatch.setattr(mod, "delete_all_data", lambda *a, **k: _honor_env_check(k))
 
     result = mod._run_delete_ingest(
         "catalog", ResetMode.DELETE_CLEANUP, attempts=3, sleep=lambda _: None
@@ -169,11 +173,7 @@ def test_delete_cleanup_env_probe_failure_retries_then_abandons(
         raise ConnectionError("env connector unreachable")
 
     monkeypatch.setattr(mod, "env_owns_database", probe)
-    monkeypatch.setattr(
-        mod,
-        "delete_all_data",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not wipe")),
-    )
+    monkeypatch.setattr(mod, "delete_all_data", lambda *a, **k: _honor_env_check(k))
 
     with pytest.raises(ConnectionError, match="unreachable"):
         mod._run_delete_ingest(
@@ -279,9 +279,9 @@ def test_env_dormant_beside_ui_sibling_does_not_veto(
     monkeypatch.setattr(mod, "_env_is_eligible", lambda: False)
     seen = {}
 
-    def fake_delete(name, mode=None, preexisting_identities=None):
+    def fake_delete(name, mode=None, preexisting_identities=None, **kwargs):
         seen["preexisting"] = preexisting_identities
-        return SimpleNamespace(status="deleted")
+        return _honor_env_check(kwargs)
 
     monkeypatch.setattr(mod, "delete_all_data", fake_delete)
     result = mod._run_delete_ingest(
@@ -333,3 +333,116 @@ def test_router_snapshot_translation(monkeypatch: pytest.MonkeyPatch) -> None:
         )
     )
     assert seen == [None, [], ["Demo"]]
+
+
+def test_operator_reset_precommit_failure_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Operator verified the target at submit; an automatic retry
+    after the lock releases could wipe a same-name replacement."""
+    calls = {"n": 0}
+
+    def fails(name: str | None, mode: Any = None, **kwargs: Any) -> Any:
+        calls["n"] += 1
+        raise ConnectionError("db unreachable")
+
+    monkeypatch.setattr(mod, "delete_all_data", fails)
+    with pytest.raises(ConnectionError, match="unreachable"):
+        mod._run_delete_ingest(
+            "catalog",
+            ResetMode.OPERATOR_RESET,
+            attempts=3,
+            sleep=lambda _: (_ for _ in ()).throw(AssertionError("must not retry")),
+        )
+    assert calls["n"] == 1
+
+
+def test_dormant_env_cleanup_never_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With a delete-time snapshot and env dormant (a UI sibling
+    lives), env cannot own the graph: a broken env connector must
+    not block cleanup."""
+    monkeypatch.setattr(mod, "_env_is_eligible", lambda: False)
+    monkeypatch.setattr(
+        mod,
+        "env_owns_database",
+        lambda name: (_ for _ in ()).throw(ConnectionError("env broken")),
+    )
+    monkeypatch.setattr(
+        mod,
+        "delete_all_data",
+        lambda name, mode=None, **kwargs: _honor_env_check(kwargs),
+    )
+    result = mod._run_delete_ingest(
+        "catalog",
+        ResetMode.DELETE_CLEANUP,
+        attempts=1,
+        sleep=lambda _: None,
+        preexisting_identities=["sibling"],
+    )
+    assert result.status == "deleted"
+
+
+class _FakeConnector:
+    def __init__(self, name: str, close_fails: bool = False) -> None:
+        self.database_name = name
+        self.close_fails = close_fails
+
+    def close(self) -> None:
+        if self.close_fails:
+            raise ConnectionError("close failed")
+
+
+def _patch_env(monkeypatch: pytest.MonkeyPatch, connectors: list[Any]) -> None:
+    from auto_ontology.ingestion_service import connections as conn_mod
+
+    monkeypatch.setattr(
+        conn_mod,
+        "configured_connection_strings",
+        lambda: [f"cs{i}" for i in range(len(connectors))],
+    )
+    it = iter(connectors)
+
+    def create(_cs: str) -> Any:
+        item = next(it)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(conn_mod, "create_connector", create)
+
+
+def test_env_probe_is_not_cached_across_alias_remap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.ingestion_service import connections as conn_mod
+
+    _patch_env(monkeypatch, [_FakeConnector("other")])
+    assert conn_mod.env_owns_database("catalog") is False
+    # Same configured string, backend alias now reports the target.
+    _patch_env(monkeypatch, [_FakeConnector("catalog")])
+    assert conn_mod.env_owns_database("catalog") is True
+
+
+def test_env_probe_close_failure_after_match_still_stands_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.ingestion_service import connections as conn_mod
+
+    _patch_env(monkeypatch, [_FakeConnector("catalog", close_fails=True)])
+    assert conn_mod.env_owns_database("catalog") is True
+
+
+def test_env_probe_failure_before_match_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    from auto_ontology.ingestion_service import connections as conn_mod
+
+    _patch_env(
+        monkeypatch,
+        [ConnectionError("boom"), _FakeConnector("catalog")],
+    )
+    with caplog.at_level(logging.WARNING):
+        assert conn_mod.env_owns_database("catalog") is True
+    assert "ConnectionError" in caplog.text

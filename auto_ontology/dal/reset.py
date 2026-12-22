@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -492,6 +493,7 @@ def delete_all_data(
     database_name: str | None = None,
     mode: ResetMode = ResetMode.DELETE_CLEANUP,
     preexisting_identities: list[str] | None = None,
+    env_successor_check: Callable[[], bool] | None = None,
 ) -> ResetResult:
     """Delete every trace of a database, both layers included.
 
@@ -548,7 +550,13 @@ def delete_all_data(
             # down, check failure -> raise for a bounded retry. The
             # old code collapsed unknown into successor and dropped
             # the cleanup forever, with no supported way to resubmit.
-            if _successor_exists(database_name, preexisting_identities):
+            # Env ownership is evaluated here, under the same lock,
+            # so eligibility and the probe read the instant the wipe
+            # is authorized; the callback keeps dal free of an
+            # ingestion_service import.
+            if _successor_exists(database_name, preexisting_identities) or (
+                env_successor_check is not None and env_successor_check()
+            ):
                 logger.info(
                     "delete_all_data: a live connection named %s exists; "
                     "skipping the queued reset",
