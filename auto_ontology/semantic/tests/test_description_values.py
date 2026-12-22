@@ -180,7 +180,7 @@ def test_the_fk_call_asks_for_description_values_only_when_told_to(
         description_values=[
             DescriptionValues(
                 column_name="assess",
-                values=["Minor", " Minor", "Severe", ""],
+                values=["Minor", " Minor", "Critical", "Severe", ""],
                 value_text=["Possible values: Minor, Moderate, Severe."],
             ),
             DescriptionValues(column_name="ghost", values=["x"]),

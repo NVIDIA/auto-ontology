@@ -138,16 +138,27 @@ def _format_column_line(col: dict[str, Any], is_unique: bool | None = None) -> s
 
 
 def _sanitize_description_values(
-    raw: list[DescriptionValues], column_names: set[str]
+    raw: list[DescriptionValues], descriptions: dict[str, str]
 ) -> list[DescriptionValues]:
-    """The model's entries for known columns, one per column, with values to store."""
+    """The model's entries for known columns, one per column, with values to store.
+
+    Only values occurring in the column's description (ignoring case) are kept,
+    since stored samples steer the SQL literals text-to-SQL writes.
+    """
     kept: list[DescriptionValues] = []
     seen: set[str] = set()
     for item in raw:
         name = item.column_name.strip()
-        if name not in column_names or name in seen:
+        if name not in descriptions or name in seen:
             continue
-        values = list(dict.fromkeys(v.strip() for v in item.values if v.strip()))
+        description = descriptions[name].casefold()
+        values = list(
+            dict.fromkeys(
+                value
+                for v in item.values
+                if (value := v.strip()) and value.casefold() in description
+            )
+        )
         if not values:
             continue
         seen.add(name)
@@ -250,8 +261,11 @@ def suggest_potential_foreign_keys(
         return PotentialFkResult()
 
     column_names = {col.get("name") for col in columns}
+    descriptions = {
+        col["name"]: col.get("description") or "" for col in columns if col.get("name")
+    }
     description_values = (
-        _sanitize_description_values(result.description_values, column_names)
+        _sanitize_description_values(result.description_values, descriptions)
         if isinstance(result, FkAndPkWithValuesResult)
         else []
     )
