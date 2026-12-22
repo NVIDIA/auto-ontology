@@ -21,7 +21,12 @@ from auto_ontology.connectors.registry import (
     get_connectors,
     invalidate_connectors_cache,
 )
-from auto_ontology.dal.reset import ResetMode, delete_all_data, delete_semantic_layer
+from auto_ontology.dal.reset import (
+    ResetMode,
+    ResetVectorsPendingError,
+    delete_all_data,
+    delete_semantic_layer,
+)
 from auto_ontology.infra.feature_flags import (
     PII_DETECTION_ENABLED_KEY,
     is_flag_enabled,
@@ -200,8 +205,8 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
 # Bounded retry for delete-cleanup: a transient successor-check
 # failure (Vault blip) must not lose the cleanup forever, but a
 # permanently failing store must not spin a thread forever either.
-# After the bound, a repeat DELETE re-queues cleanup while the empty
-# catalog row remains. There is no durable tombstone, so a restart
+# After the bound, operator reset is the recovery (an empty catalog
+# row alone is not detach evidence). No durable tombstone, so a restart
 # between delete and cleanup can still orphan the old graph.
 _DELETE_INGEST_ATTEMPTS = 3
 _DELETE_INGEST_BACKOFF_S = 1.0
@@ -217,13 +222,22 @@ def _run_delete_ingest(
     """Run one reset, retrying transient failures with backoff.
 
     A proven-successor stand-down is a terminal result, not a
-    failure, and is never retried. Raises after the bound so the
-    trigger thread logs the loss honestly.
+    failure, and is never retried. A vectors-pending partial is
+    terminal too: the relational wipe already committed, and
+    re-running the whole reset could delete data written since.
+    Raises after the bound so the trigger thread logs the loss.
     """
     delay = _DELETE_INGEST_BACKOFF_S
     for attempt in range(1, attempts + 1):
         try:
             return delete_all_data(database_name, mode=mode)
+        except ResetVectorsPendingError as partial:
+            logger.error(
+                "Delete-ingest for database %s committed its rows; "
+                "vector cleanup pending, not retrying the wipe",
+                database_name,
+            )
+            return partial.result
         except Exception:
             if attempt >= attempts:
                 raise

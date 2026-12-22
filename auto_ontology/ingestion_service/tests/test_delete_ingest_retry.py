@@ -18,7 +18,11 @@ from typing import Any
 
 import pytest
 
-from auto_ontology.dal.reset import ResetMode
+from auto_ontology.dal.reset import (
+    ResetMode,
+    ResetResult,
+    ResetVectorsPendingError,
+)
 from auto_ontology.ingestion_service import ingest as mod
 from auto_ontology.ingestion_service import router
 
@@ -105,3 +109,30 @@ def test_ingest_delete_defaults_to_operator_reset(
         ("catalog", ResetMode.OPERATOR_RESET),
         ("catalog", ResetMode.DELETE_CLEANUP),
     ]
+
+
+def test_vectors_pending_partial_is_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Relational wipe already committed: never re-run the whole
+    reset, which could delete data written since."""
+    calls = {"n": 0}
+
+    def partial(database_name: str | None, mode: Any = None) -> Any:
+        calls["n"] += 1
+        raise ResetVectorsPendingError(
+            ResetResult(
+                database_name=database_name,
+                data_rows=0,
+                semantic_rows=0,
+                status="vectors_pending",
+            )
+        )
+
+    monkeypatch.setattr(mod, "delete_all_data", partial)
+    result = mod._run_delete_ingest(
+        "catalog",
+        ResetMode.OPERATOR_RESET,
+        attempts=3,
+        sleep=lambda _: (_ for _ in ()).throw(AssertionError("must not retry")),
+    )
+    assert result.status == "vectors_pending"
+    assert calls["n"] == 1

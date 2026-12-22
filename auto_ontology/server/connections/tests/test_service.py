@@ -1089,10 +1089,10 @@ def test_update_and_toggle_legacy_padded_connection() -> None:
     assert commit.call_args.args[0] == " main "
 
 
-def test_delete_connection_requeues_cleanup_for_empty_row() -> None:
-    """Repeat DELETE after the connection is gone but its catalog
-    row remains re-queues cleanup instead of 404ing: the supported
-    recovery verb when the first cleanup was lost."""
+def test_delete_connection_empty_row_is_not_detach_evidence() -> None:
+    """An empty catalog row alone (an ingested env database looks
+    exactly like this) must not queue graph cleanup: repeat DELETE
+    404s and no reset is triggered."""
     with (
         patch.object(
             service,
@@ -1105,9 +1105,27 @@ def test_delete_connection_requeues_cleanup_for_empty_row() -> None:
     ):
         result = service.delete_connection(" demo ")
 
-    assert result == {"database_name": "demo"}
-    trigger_reset.assert_called_once_with("demo")
+    assert result is None
+    trigger_reset.assert_not_called()
     clear_connection.assert_not_called()
+
+
+def test_update_alias_keeps_stored_database_spelling() -> None:
+    """An alias edit commits under the stored identity and the
+    payload keeps that spelling, not the caller's alias."""
+    stored = {**_snowflake_connection(), "database": "Demo"}
+    with (
+        patch.object(service, "_stored_connection", return_value=dict(stored)),
+        patch.object(service, "_commit_connection", return_value=True) as commit,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="DEMO",
+            connection={**_snowflake_connection(), "database": "DEMO"},
+        )
+    assert commit.call_args.args[0] == "Demo"
+    assert commit.call_args.args[1]["database"] == "Demo"
 
 
 def test_trigger_reset_proxy_cannot_set_operator_mode() -> None:

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -50,6 +51,10 @@ from auto_ontology.vdb import (
 )
 
 logger = logging.getLogger(__name__)
+
+_NO_IDENTITY_ROW = object()
+_VECTOR_ATTEMPTS = 3
+_VECTOR_RETRY_BACKOFF_S = 1.0
 
 
 class ResetMode(StrEnum):
@@ -80,6 +85,24 @@ class ResetResult:
     #: reset that ran and found nothing, so "202 but kept
     #: everything" is observable.
     status: str = "deleted"
+
+
+class ResetVectorsPendingError(RuntimeError):
+    """Relational wipe committed; vector cleanup did not finish.
+
+    Terminal for callers' retry loops: re-running the whole reset
+    would issue a second relational wipe by name and could delete
+    data written after the first commit. Orphaned vectors are the
+    documented tolerable direction; the next embed pass overwrites
+    them. ``result`` carries status ``"vectors_pending"``.
+    """
+
+    def __init__(self, result: ResetResult) -> None:
+        super().__init__(
+            f"reset of {result.database_name!r} committed its rows but "
+            "vector cleanup did not finish"
+        )
+        self.result = result
 
 
 def _table_ids(database_name: str):
@@ -455,9 +478,9 @@ def delete_all_data(
     identity row/secret. Residual risk, by design: there is no durable
     cleanup tombstone, so a process restart between delete and
     cleanup, or recreating the name before cleanup runs, can still
-    orphan the old graph; a repeat DELETE re-queues cleanup while the
-    empty catalog row remains, and operator reset before recreating
-    is the recovery once a successor exists.
+    orphan the old graph; operator reset is the recovery, since an
+    empty catalog row alone is not evidence of a prior detach (an
+    ingested env database is exactly such a row).
     """
     mode = ResetMode(mode)
     if mode is ResetMode.OPERATOR_RESET and database_name is None:
@@ -504,19 +527,46 @@ def delete_all_data(
             identity = (
                 _capture_identity_row(database_name)
                 if mode is ResetMode.OPERATOR_RESET and database_name is not None
-                else None
+                else _NO_IDENTITY_ROW
             )
             _delete_semantic_rows(database_name)
             _delete_data_rows(database_name)
-            if identity is not None and database_name is not None:
+            if database_name is not None:
                 _restore_identity_row(database_name, identity)
 
         # Outside the transaction on purpose: pgvector is reached over its own
         # connection and cannot be rolled back with the rows. Doing it after
         # the commit means a crash here leaves orphaned vectors, which the next
         # embed pass overwrites -- the tolerable direction of the two.
-        semantic_rows = _delete_semantic_vectors(database_name)
-        data_rows = _delete_data_vectors(database_name)
+        # Retry the vector phase here, still holding the scope lock,
+        # so writers stay out across the backoff and no caller retry
+        # ever re-runs the relational wipe above. Exhaustion raises
+        # the typed partial error: terminal, never a second wipe.
+        delay = _VECTOR_RETRY_BACKOFF_S
+        for attempt in range(1, _VECTOR_ATTEMPTS + 1):
+            try:
+                semantic_rows = _delete_semantic_vectors(database_name)
+                data_rows = _delete_data_vectors(database_name)
+                break
+            except Exception:
+                if attempt >= _VECTOR_ATTEMPTS:
+                    raise ResetVectorsPendingError(
+                        ResetResult(
+                            database_name=database_name,
+                            data_rows=0,
+                            semantic_rows=0,
+                            status="vectors_pending",
+                        )
+                    ) from None
+                logger.exception(
+                    "Vector cleanup attempt %d/%d failed for database %s; "
+                    "retrying under the scope lock",
+                    attempt,
+                    _VECTOR_ATTEMPTS,
+                    database_name,
+                )
+                time.sleep(delay)
+                delay *= 2
 
     result = ResetResult(
         database_name=database_name,
@@ -536,13 +586,14 @@ def delete_all_data(
 
 
 def _capture_identity_row(database_name: str) -> object:
-    """The catalog row's connection payload, or ``None`` if no row.
+    """The catalog row's stored connection value, exactly as stored.
 
     Operator reset deletes the row itself (cascade), which is where
-    legacy connection JSON lives; capturing the payload first is what
-    lets the identity survive the wipe. ``None`` here means no row
-    existed at all, distinct from a row with an empty (Vault-backed)
-    payload, which is captured as ``""``.
+    legacy connection JSON lives; capturing the value first is what
+    lets the identity survive the wipe. The sentinel means no row
+    existed at all, distinct from every stored JSON value -- SQL
+    NULL (Vault-backed), a bare string, false, 0, [] and {} are all
+    preserved as themselves, corrupt included.
     """
     rows = store().query_read(
         select(s.catalog_database.c.connection).where(
@@ -550,8 +601,8 @@ def _capture_identity_row(database_name: str) -> object:
         )
     )
     if not rows:
-        return None
-    return rows[0]["connection"] if rows[0]["connection"] is not None else ""
+        return _NO_IDENTITY_ROW
+    return rows[0]["connection"]
 
 
 def _restore_identity_row(database_name: str, identity: object) -> None:
@@ -564,10 +615,11 @@ def _restore_identity_row(database_name: str, identity: object) -> None:
     """
     from auto_ontology.dal.connections import insert_connection
 
-    if isinstance(identity, str):
-        payload = identity
-    elif identity:
-        payload = json.dumps(identity)
-    else:
-        payload = ""
+    if identity is _NO_IDENTITY_ROW:
+        return
+    # "" is insert_connection's spelling of SQL NULL; every other
+    # stored value round-trips through json.dumps, strings included,
+    # so a bare-string payload is not handed to json.loads raw and
+    # falsey values are not laundered into an empty row.
+    payload = "" if identity is None else json.dumps(identity)
     insert_connection(connection=payload, database_name=database_name)

@@ -386,7 +386,14 @@ def test_connection(
         if incoming_type and stored_type and incoming_type != stored_type:
             raise ValueError("A connection's type cannot be changed")
         connection = _with_stored_secrets(
-            {**connection, "type": stored_type or incoming_type}, stored
+            {
+                **connection,
+                "type": stored_type or incoming_type,
+                # Test the destination save would write: the stored
+                # identity's spelling, not the caller's alias.
+                "database": canonical_database_name(stored.get("database")),
+            },
+            stored,
         )
         # Test must mirror save: an omitted flag preserves the stored
         # credential mode, and a synthesised false over an invalid
@@ -514,7 +521,10 @@ def _update_connection(
     # Commit under the actual stored identity (a legacy padded row
     # keeps its row/secret key); the payload carries the canonical name.
     actual_name = str(stored.get("database") or database_name)
-    canonical_name = canonical_database_name(database_name)
+    # Payload name from the stored identity, not the caller's alias
+    # spelling: database is the physical destination, and an alias
+    # edit must not silently retarget it.
+    canonical_name = canonical_database_name(actual_name)
 
     stored_type = str(stored.get("type") or "").strip()
     incoming_type = str(connection.get("type") or "").strip()
@@ -581,13 +591,14 @@ def _set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
 def _delete_connection(database_name: str) -> dict[str, str] | None:
     """Delete a UI-managed connection and tear down its ingested database graph.
 
-    ``None`` when no connection and no catalog row carry that name,
-    which the route turns into a 404. A repeat DELETE after the
-    connection is gone but its empty catalog row remains re-queues
-    cleanup and returns the name instead: that is the supported
-    recovery verb when the first cleanup was lost (proxy failure,
-    transient successor-check failure, restart), and the
-    delete-cleanup successor guard still protects a recreated name.
+    ``None`` when no connection carries that name, which the route
+    turns into a 404. An empty catalog row alone is not a connection
+    and is not evidence of a prior detach -- an ingested
+    env-managed database is exactly such a row -- so a repeat
+    DELETE does not re-queue graph cleanup for it. If a first
+    cleanup was lost, operator reset is the recovery verb; a
+    durable detach tombstone would be needed to make repeat
+    DELETE safe, which is a maintainer schema decision.
 
     Removing the record is done here rather than delegated to the ingestion
     service: a connection is a catalog row carrying connection metadata, and
@@ -602,18 +613,10 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
     canonical_name = canonical_database_name(database_name)
     records = find_connection_records(canonical_name)
     exists = connection_exists(canonical_name)
-    if not records and not exists:
+    if not exists:
+        # No connection (empty row only, or nothing): not ours to
+        # delete, and no graph cleanup is queued. See docstring.
         return None
-    if (
-        records
-        and not exists
-        and all(record.state is ConnectionRecordState.EMPTY_ROW for record in records)
-    ):
-        # Idempotent re-queue: no connection, but a graph may remain
-        # under the empty row's actual name.
-        for record in records:
-            trigger_reset(record.name)
-        return {"database_name": canonical_name}
 
     # Catalog first, then the secret. Clearing failure deletes nothing
     # and errors honestly. Secret-delete failure after the clear leaves

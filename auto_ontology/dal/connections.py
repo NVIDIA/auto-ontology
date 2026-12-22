@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from auto_ontology.connectors.vault import (
@@ -148,8 +148,13 @@ def _record_from_row(
             # Present but not a connection object, empty included:
             # known-bad, never a reason to revive the catalog copy.
             return ConnectionRecord(name, None, corrupt=True)
-        return ConnectionRecord(name, secret, legacy_catalog_copy=bool(stored))
-    if stored:
+        return ConnectionRecord(
+            name, secret, legacy_catalog_copy=stored is not None and stored != ""
+        )
+    if stored is not None and stored != "":
+        # Any stored JSON value is a record, falsey included: false/0/[]
+        # are corrupt payloads, not an empty row. Reading them as empty
+        # would launder a known-bad record into env admissibility.
         try:
             decoded = json.loads(stored) if isinstance(stored, str) else stored
         except ValueError:
@@ -179,20 +184,26 @@ def read_connection_records() -> list[ConnectionRecord]:
     ]
 
 
+def _matching_rows(database_name: str) -> list[Any]:
+    """Catalog rows whose name matches *database_name* canonically.
+
+    Filtered in Python with :func:`database_name_key` on both sides:
+    SQL ``lower(trim(...))`` is not ``strip().casefold()`` (ß/ss,
+    ligatures, final sigma, tab padding), and a missed match here is
+    a successor the delete-cleanup guard cannot see. One row per
+    database, so the scan is small.
+    """
+    key = database_name_key(database_name)
+    return [row for row in _connection_rows() if database_name_key(row["name"]) == key]
+
+
 def find_connection_records(database_name: str) -> list[ConnectionRecord]:
     """Records whose name matches canonically, reading only those.
 
     Trimmed and case-insensitive, so a legacy padded row (``" demo "``)
     is found under ``"demo"`` in any case.
     """
-    rows = store().query_read(
-        select(s.catalog_database.c.name, s.catalog_database.c.connection)
-        .where(
-            func.lower(func.trim(s.catalog_database.c.name))
-            == database_name_key(database_name)
-        )
-        .order_by(s.catalog_database.c.name)
-    )
+    rows = _matching_rows(database_name)
     secrets, failed, corrupt = read_secrets_partial(str(row["name"]) for row in rows)
     return [
         _record_from_row(
@@ -233,13 +244,8 @@ def connection_exists(database_name: str) -> bool:
     secret is checked under the actual row name as well as the
     canonical one.
     """
-    rows = store().query_read(
-        select(s.catalog_database.c.name, s.catalog_database.c.connection).where(
-            func.lower(func.trim(s.catalog_database.c.name))
-            == database_name_key(database_name)
-        )
-    )
-    if any(row["connection"] for row in rows):
+    rows = _matching_rows(database_name)
+    if any(row["connection"] is not None and row["connection"] != "" for row in rows):
         return True
     names = {canonical_database_name(database_name)}
     names.update(str(row["name"]) for row in rows)

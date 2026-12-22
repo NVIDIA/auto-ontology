@@ -95,6 +95,10 @@ _ephemeral_retired: set[int] = set()
 # on the counters could lose an increment and close a connector
 # another borrower holds. close() calls happen outside the lock.
 _lease_lock = threading.RLock()
+# Cold loads serialize here: two concurrent loads (chat + scheduler)
+# must not publish rival sets, and a partial load finishing after a
+# complete one must not overwrite the installed cache's metadata.
+_load_lock = threading.RLock()
 
 
 def _name_key(name: Any) -> str:
@@ -320,7 +324,7 @@ def invalidate_connectors_cache() -> None:
     global _connectors, _connectors_databricks_names, _connectors_meta
     to_close: list[SQLDatabase] = []
     seen: set[int] = set()
-    with _lease_lock:
+    with _load_lock, _lease_lock:
         cached = list(_connectors or [])
         _connectors = None
         _connectors_databricks_names = set()
@@ -592,9 +596,10 @@ def get_chat_connectors(
     exchanged_names = (
         {_name_key(c.get("database")) for c in selected} if subject_token else set()
     )
-    cached = get_connectors(lease=True)
-    with _lease_lock:
-        meta = list(_connectors_meta)
+    # Meta bound to this exact set, captured with it: reading the
+    # global afterwards could pair these connectors with a rival
+    # load's metadata and misclassify their credential kind.
+    cached, meta = _get_connectors_with_meta(lease=True)
     dropped: set[str] = set()
     for index, connector in enumerate(cached):
         name = _name_key(connector.database_name)
@@ -705,6 +710,42 @@ def get_connectors_for_subject_token(
 
 
 def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
+    connectors, _meta = _get_connectors_with_meta(lease=lease)
+    return connectors
+
+
+def _get_connectors_with_meta(
+    *, lease: bool = False
+) -> tuple[list[SQLDatabase], list[tuple[str, str]]]:
+    """Connectors with the (name, kind) metadata describing that set.
+
+    Cold loads serialize on ``_load_lock`` and re-check the cache
+    inside it, so a second loader returns the installed set instead
+    of building a rival one. A partial load returns its own meta
+    without publishing it over an installed cache's.
+    """
+    while True:
+        if _connectors is None:
+            with _load_lock:
+                if _connectors is None:
+                    return _load_connectors(lease=lease)
+        with _lease_lock:
+            if _connectors is None:
+                # Invalidated between the check and the lock: reload
+                # rather than return a spurious empty set. An installed
+                # cache is never empty (empty/partial loads do not
+                # install), so this cannot spin on a legit empty.
+                continue
+            cached = list(_connectors)
+            meta = list(_connectors_meta)
+            if lease:
+                _track_ephemeral(cached, lease=True)
+        return cached, meta
+
+
+def _load_connectors(
+    *, lease: bool = False
+) -> tuple[list[SQLDatabase], list[tuple[str, str]]]:
     """Return cached connectors for all configured connections.
 
     Text-to-SQL resolves the execution connector from
@@ -816,7 +857,7 @@ def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
                 "or create a connection in Settings → Connections."
             )
             _close_ephemeral_except([])
-            return []
+            return [], []
 
         loaded: list[SQLDatabase] = []
         seen_database_names: set[str] = set()
@@ -856,11 +897,11 @@ def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
             with _lease_lock:
                 to_close = _retire_ephemeral_except_locked(loaded)
                 _track_ephemeral(loaded, lease=lease)
-                _connectors_meta = meta
-                _connectors_databricks_names = databricks_names
+                # Meta travels with this returned set only; publishing
+                # it globally would describe a cache it is not part of.
             for connector in to_close:
                 _close_connector(connector)
-            return loaded
+            return loaded, meta
         with _lease_lock:
             to_close = _retire_ephemeral_except_locked(loaded)
             _connectors = loaded
@@ -870,9 +911,10 @@ def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
                 _track_ephemeral(loaded, lease=True)
         for connector in to_close:
             _close_connector(connector)
-        return list(loaded)
+        return list(loaded), meta
     with _lease_lock:
         cached = list(_connectors or [])
+        meta = list(_connectors_meta)
         if lease:
             _track_ephemeral(cached, lease=True)
-    return cached
+    return cached, meta
