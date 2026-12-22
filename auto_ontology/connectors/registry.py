@@ -512,7 +512,9 @@ def get_connectors() -> list[SQLDatabase]:
                 record.connection or record.lookup_failed or record.corrupt
                 for record in connection_records
             )
-            partial = any(record.lookup_failed for record in connection_records)
+            partial = any(
+                record.lookup_failed or record.corrupt for record in connection_records
+            )
             specs: list[tuple[str, list[str] | None, TableFilter, str]] = [
                 (
                     build_connection_string(conn),
@@ -567,9 +569,10 @@ def get_connectors() -> list[SQLDatabase]:
             meta.append((database_name, kind))
             loaded.append(connector)
         if partial:
-            # A connector missing only because its Vault lookup failed
-            # must not stick in the cache after Vault recovers; the next
-            # call rebuilds. Meta still describes this returned list.
+            # A connector missing only because its record could not be
+            # read (failed lookup or corrupt contents) must not stick
+            # in the cache after the record is repaired; the next call
+            # rebuilds. Meta still describes this returned list.
             _connectors_meta = meta
             _connectors_databricks_names = databricks_names
             return loaded

@@ -222,7 +222,9 @@ def _refresh_connection_caches() -> None:
             logger.exception("Failed to refresh the %s cache", name)
 
 
-def _normalize_sso_federation(connection: dict[str, Any]) -> dict[str, Any]:
+def _normalize_sso_federation(
+    connection: dict[str, Any], *, stored: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Validate ``sso_federation`` on write and store it as a real bool.
 
     The runtime parser rejects unrecognised values, so accepting one here
@@ -231,9 +233,19 @@ def _normalize_sso_federation(connection: dict[str, Any]) -> dict[str, Any]:
     Settings and older readers in agreement with the effective mode.
     Per-user auth is Databricks-only, so an enabled flag on another type
     is rejected rather than stored where it could be acted on.
+
+    On an edit (*stored* given) the flag follows the blank-secret rule:
+    the form cannot represent an unrecognised stored value (the API
+    reports it as null plus ``sso_federation_invalid``), so omitting the
+    field preserves the stored value instead of silently turning
+    per-user auth off. An incoming ``false`` over an unrecognised stored
+    value is rejected for the same reason: ``false`` is what the form
+    synthesises for a value it could not seed, so it cannot be told
+    apart from an unrelated edit. Turning federation off from an invalid
+    state is the toggle endpoint's job, where the choice is explicit.
+    Ticking it on (``true``) requires an explicit action, so that repair
+    is allowed here.
     """
-    if "sso_federation" not in connection:
-        return connection
     # Local import, as in _refresh_connection_caches: databricks_oauth
     # reaches back into the server package.
     from auto_ontology.connectors.databricks_oauth import (
@@ -241,6 +253,43 @@ def _normalize_sso_federation(connection: dict[str, Any]) -> dict[str, Any]:
         uses_sso_federation,
     )
 
+    # The invalid marker and cleanup flag are API output, never stored
+    # config; a client echoing the whole connection back must not
+    # persist either.
+    connection = {
+        key: value
+        for key, value in connection.items()
+        if key not in ("sso_federation_invalid", "legacy_copy_cleared")
+    }
+
+    if stored is not None and "sso_federation" in stored:
+        try:
+            stored_enabled = uses_sso_federation(stored)
+        except ValueError:
+            stored_enabled = None
+        if "sso_federation" not in connection:
+            if stored_enabled is None or (
+                stored_enabled and not is_databricks_connection(stored)
+            ):
+                # Preserve the invalid value exactly: chat stays blocked
+                # (fail-closed) and Settings keeps warning, rather than
+                # this edit silently choosing a credential mode.
+                return {**connection, "sso_federation": stored["sso_federation"]}
+            return {**connection, "sso_federation": stored_enabled}
+        if stored_enabled is None:
+            try:
+                incoming_enabled = uses_sso_federation(connection)
+            except ValueError:
+                incoming_enabled = None
+            if incoming_enabled is False:
+                raise ValueError(
+                    "sso_federation has an unrecognised stored value; "
+                    "use the SSO federation toggle to turn it off "
+                    "explicitly instead of a general edit"
+                )
+
+    if "sso_federation" not in connection:
+        return connection
     enabled = uses_sso_federation(connection)
     if enabled and not is_databricks_connection(connection):
         raise ValueError("sso_federation is only supported for Databricks connections")
@@ -275,6 +324,7 @@ def test_connection(
             raise ValueError(
                 f"A connection for database {database_name!r} already exists"
             )
+        connection = _normalize_sso_federation(connection)
     else:
         stored = _stored_connection(replacing)
         if stored is None:
@@ -288,8 +338,10 @@ def test_connection(
         connection = _with_stored_secrets(
             {**connection, "type": stored_type or incoming_type}, stored
         )
-
-    connection = _normalize_sso_federation(connection)
+        # Test must mirror save: an omitted flag preserves the stored
+        # credential mode, and a synthesised false over an invalid
+        # stored value fails here rather than after a green test.
+        connection = _normalize_sso_federation(connection, stored=stored)
 
     requested_schema = str(connection.get("schema") or "").strip()
 
@@ -413,20 +465,24 @@ def update_connection(
                 "database": database_name,
             },
             stored,
-        )
+        ),
+        stored=stored,
     )
     _validate_required_fields(updated)
 
     # Commit first; cleanup failure must not skip cache refresh or the
     # re-ingest, or a retry would compare against itself and skip forever.
-    _commit_connection(database_name, updated)
+    # The cleanup result is reported, like the toggle reports it: success
+    # must not claim the obsolete catalog copy is gone when it is not,
+    # since a later Vault miss would revive its old flag and credentials.
+    legacy_copy_cleared = _commit_connection(database_name, updated)
 
     _refresh_connection_caches()
 
     if _ingest_scope(updated) != _ingest_scope(stored):
         trigger_ingest(updated)
 
-    return updated
+    return {**updated, "legacy_copy_cleared": legacy_copy_cleared}
 
 
 def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
@@ -482,10 +538,21 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     if is_vault_configured():
         delete_secrets(database_name)
 
-    clear_connection(database_name=database_name)
+    row_cleared = clear_connection(database_name=database_name)
 
     _refresh_connection_caches()
 
-    trigger_reset(database_name)
+    if row_cleared:
+        trigger_reset(database_name)
+    else:
+        # Secret-only orphan: no catalog row ever carried this identity,
+        # so there is no ingested graph of its own to tear down. The
+        # reset is keyed by name alone, and queueing one could erase a
+        # same-name successor created and ingested before it runs.
+        logger.info(
+            "deleted orphaned Vault secret for %r; no catalog row, "
+            "so no ingestion reset queued",
+            database_name,
+        )
 
     return {"database_name": database_name}

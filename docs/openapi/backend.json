@@ -3995,6 +3995,11 @@
           "database_name": {
             "title": "Database Name",
             "type": "string"
+          },
+          "legacy_copy_cleared": {
+            "default": true,
+            "title": "Legacy Copy Cleared",
+            "type": "boolean"
           }
         },
         "required": [
@@ -7623,7 +7628,7 @@
         ]
       },
       "put": {
-        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. Credentials left blank keep their stored\nvalue, since the UI is never given them to send back. Re-ingest is\ntriggered only when the ``schemas`` allowlist changed.\n\n404 when no connection carries that ``database_name``.",
+        "description": "Rewrite a connection's settings and return it credential-free.\n\n``database`` and ``type`` are the connection's identity and cannot change \u2014\nsending different ones is a 422. Credentials left blank keep their stored\nvalue, since the UI is never given them to send back. Re-ingest is\ntriggered only when the ``schemas`` allowlist changed.\n\n404 when no connection carries that ``database_name``.\n``legacy_copy_cleared`` is false when the update committed in Vault\nbut the obsolete catalog copy could not be blanked; retrying the\nupdate repeats the cleanup.",
         "operationId": "update_connection_api_connections__database_name__put",
         "parameters": [
           {

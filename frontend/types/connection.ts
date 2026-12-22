@@ -139,6 +139,11 @@ export type ConnectionParams = (
 export type Connection = {
 	database_name: string;
 	connection: ConnectionParams;
+	/**
+	 * False on an update that committed in Vault while the obsolete
+	 * catalog copy could not be blanked; retrying repeats the cleanup.
+	 */
+	legacy_copy_cleared?: boolean;
 };
 
 /** User-provided fields for testing or creating a connection. */

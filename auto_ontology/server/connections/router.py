@@ -174,6 +174,9 @@ def update_connection(
     triggered only when the ``schemas`` allowlist changed.
 
     404 when no connection carries that ``database_name``.
+    ``legacy_copy_cleared`` is false when the update committed in Vault
+    but the obsolete catalog copy could not be blanked; retrying the
+    update repeats the cleanup.
     """
     require_admin(request)
     try:
@@ -190,7 +193,13 @@ def update_connection(
             detail=f"Failed to update connection: {exc}",
         ) from exc
 
-    return {"data": _serialize_connection(row)}
+    legacy_copy_cleared = row.pop("legacy_copy_cleared", True)
+    return {
+        "data": {
+            **_serialize_connection(row),
+            "legacy_copy_cleared": legacy_copy_cleared,
+        }
+    }
 
 
 class SsoFederationBody(BaseModel):

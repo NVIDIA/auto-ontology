@@ -22,6 +22,16 @@ import hvac
 
 logger = logging.getLogger(__name__)
 
+
+class SecretDecodeError(ValueError):
+    """Vault answered, but the secret contents cannot be decoded.
+
+    Distinct from a failed lookup: the record is known-bad, so callers
+    drop exactly that record instead of treating the store as unreadable
+    and refusing unrelated work.
+    """
+
+
 REQUIRED_VAULT_ENV_VARS = (
     "VAULT_ADDR",
     "VAULT_NAMESPACE",
@@ -122,28 +132,34 @@ def read_secrets_strict(
 
 def read_secrets_partial(
     database_names: Iterable[str],
-) -> tuple[dict[str, dict[str, str] | None], set[str]]:
+) -> tuple[dict[str, dict[str, str] | None], set[str], set[str]]:
     """Read many secrets with one login, isolating per-name failures.
 
-    Returns ``(secrets, failed_names)``. A failed login still raises: then
-    nothing was read, and reporting every name as individually failed would
-    hide a whole-store outage behind per-record handling. A name whose own
-    lookup or decoding fails lands in ``failed_names`` so callers can drop
-    exactly that record instead of vetoing unrelated ones.
+    Returns ``(secrets, failed_names, corrupt_names)``. A failed login
+    still raises: then nothing was read, and reporting every name as
+    individually failed would hide a whole-store outage behind per-record
+    handling. A name whose own lookup fails lands in ``failed_names``;
+    a secret Vault returned but that cannot be decoded lands in
+    ``corrupt_names``, so callers can drop exactly that record instead
+    of vetoing unrelated ones.
     """
     names = list(database_names)
     if not names or not is_vault_configured():
-        return {name: None for name in names}, set()
+        return {name: None for name in names}, set(), set()
     client = get_client()
     secrets: dict[str, dict[str, str] | None] = {}
     failed: set[str] = set()
+    corrupt: set[str] = set()
     for name in names:
         try:
             secrets[name] = _read_secret_strict(client, name)
+        except SecretDecodeError:
+            logger.error("Vault secret for database %r cannot be decoded", name)
+            corrupt.add(name)
         except Exception:
             logger.exception("Failed to read Vault secret for database %r", name)
             failed.add(name)
-    return secrets, failed
+    return secrets, failed, corrupt
 
 
 def _read_secret_strict(
@@ -157,7 +173,20 @@ def _read_secret_strict(
         )
     except hvac.exceptions.InvalidPath:
         return None
-    return json.loads(response["data"]["connection"])
+    try:
+        decoded = json.loads(response["data"]["connection"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SecretDecodeError(
+            f"Vault secret for database {database_name!r} cannot be decoded"
+        ) from exc
+    if not isinstance(decoded, dict) or not decoded:
+        # Known-bad, empty/falsy values included: returning one as the secret
+        # would read as "no secret" downstream and revive the legacy
+        # catalog copy behind it.
+        raise SecretDecodeError(
+            f"Vault secret for database {database_name!r} is not a connection object"
+        )
+    return decoded
 
 
 def read_secret(database_name: str) -> dict[str, str] | str:

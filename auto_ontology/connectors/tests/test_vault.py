@@ -115,3 +115,42 @@ def test_read_secrets_strict_logs_in_once(
         "hr": {"database": "sales"},
         "mart": {"database": "sales"},
     }
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"data": {"connection": "not json"}},
+        {"data": {}},
+        {"data": {"connection": None}},
+    ],
+)
+def test_undecodable_secret_is_corrupt_not_a_failed_lookup(
+    client: MagicMock, response: dict
+) -> None:
+    """The secret was read; only its contents are bad. Like a corrupt
+    catalog row it drops that record alone, instead of blocking every
+    untargeted chat turn as a failed lookup would."""
+    client.secrets.kv.v1.read_secret.return_value = response
+
+    secrets, failed, corrupt = vault.read_secrets_partial(["sales"])
+
+    assert secrets == {}
+    assert failed == set()
+    assert corrupt == {"sales"}
+
+
+@pytest.mark.parametrize("stored", ['"x"', "[]", '""', "null", "0", "{}"])
+def test_non_object_secret_is_corrupt_not_missing(
+    client: MagicMock, stored: str
+) -> None:
+    """A secret decoding to a non-object is known-bad, falsy values
+    included: treating it as missing would revive the legacy catalog
+    copy behind it."""
+    client.secrets.kv.v1.read_secret.return_value = {"data": {"connection": stored}}
+
+    secrets, failed, corrupt = vault.read_secrets_partial(["sales"])
+
+    assert secrets == {}
+    assert failed == set()
+    assert corrupt == {"sales"}

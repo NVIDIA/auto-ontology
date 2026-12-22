@@ -909,3 +909,92 @@ def test_public_connection_payload_invalid_sso_federation() -> None:
     assert serialized["connection"]["sso_federation"] is None
     assert serialized["connection"]["sso_federation_invalid"] is True
     assert "SECRETVALUE123" not in str(serialized)
+
+
+def test_delete_orphaned_vault_secret_queues_no_reset() -> None:
+    """A secret with no catalog row has no ingested graph under this
+    identity; a name-keyed reset queued for it could erase a same-name
+    successor created and ingested before the reset runs."""
+    with (
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "clear_connection", return_value=False),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        result = service.delete_connection("orphan")
+
+    delete_secrets.assert_called_once_with("orphan")
+    trigger_reset.assert_not_called()
+    assert result == {"database_name": "orphan"}
+
+
+def test_update_connection_reports_legacy_copy_cleanup_failure() -> None:
+    """General update must not claim success while the obsolete catalog
+    copy remains; the toggle already reports this, update must too."""
+    with (
+        patch.object(
+            service, "_stored_connection", return_value=_databricks_connection()
+        ),
+        patch.object(service, "_commit_connection", return_value=False),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        result = service.update_connection(
+            database_name="main", connection=_databricks_connection()
+        )
+
+    assert result["legacy_copy_cleared"] is False
+
+
+def test_update_unrelated_edit_cannot_turn_off_unrecognised_sso_federation() -> None:
+    """The edit form seeds an invalid flag as off; saving an unrelated
+    change must not silently downgrade per-user auth to the stored token."""
+    stored = _databricks_connection(sso_federation="enabled")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "_commit_connection") as commit,
+        pytest.raises(ValueError, match="sso_federation"),
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_databricks_connection(sso_federation=False),
+        )
+    commit.assert_not_called()
+
+
+def test_update_without_sso_federation_preserves_the_stored_flag() -> None:
+    """Omitting the flag is not choosing off: an unrelated edit keeps the
+    stored credential mode, invalid values included (chat stays closed)."""
+    for stored_flag in (True, "enabled"):
+        stored = _databricks_connection(sso_federation=stored_flag)
+        with (
+            patch.object(service, "_stored_connection", return_value=stored),
+            patch.object(service, "_commit_connection", return_value=True) as commit,
+            patch.object(service, "_refresh_connection_caches"),
+            patch.object(service, "trigger_ingest"),
+        ):
+            service.update_connection(
+                database_name="main", connection=_databricks_connection()
+            )
+        committed = commit.call_args.args[1]
+        assert committed["sso_federation"] == stored_flag
+
+
+def test_update_strips_client_supplied_legacy_copy_cleared() -> None:
+    """The cleanup flag is API output; echoing it back must not persist
+    it into the stored connection."""
+    with (
+        patch.object(
+            service, "_stored_connection", return_value=_databricks_connection()
+        ),
+        patch.object(service, "_commit_connection", return_value=True) as commit,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="main",
+            connection=_databricks_connection(legacy_copy_cleared=False),
+        )
+    assert "legacy_copy_cleared" not in commit.call_args.args[1]

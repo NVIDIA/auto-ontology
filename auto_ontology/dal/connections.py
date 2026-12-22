@@ -63,13 +63,22 @@ class ConnectionRecord:
     legacy_catalog_copy: bool = False
 
 
-def _record_from_row(row: Any, secret: Any, lookup_failed: bool) -> ConnectionRecord:
+def _record_from_row(
+    row: Any, secret: Any, lookup_failed: bool, corrupt: bool = False
+) -> ConnectionRecord:
     name = str(row["name"])
     stored = row["connection"]
     if lookup_failed:
         return ConnectionRecord(name, None, lookup_failed=True)
-    if secret:
-        if not isinstance(secret, Mapping):
+    if corrupt:
+        # Vault answered with undecodable contents: known-bad record.
+        # The legacy catalog copy is not used, exactly as for a failed
+        # lookup, so stale credentials cannot revive behind it.
+        return ConnectionRecord(name, None, corrupt=True)
+    if secret is not None:
+        if not isinstance(secret, Mapping) or not secret:
+            # Present but not a connection object, empty included:
+            # known-bad, never a reason to revive the catalog copy.
             return ConnectionRecord(name, None, corrupt=True)
         return ConnectionRecord(name, secret, legacy_catalog_copy=bool(stored))
     if stored:
@@ -90,9 +99,14 @@ def read_connection_records() -> list[ConnectionRecord]:
     failed login or catalog read raises, since then nothing was read.
     """
     rows = _connection_rows()
-    secrets, failed = read_secrets_partial(str(row["name"]) for row in rows)
+    secrets, failed, corrupt = read_secrets_partial(str(row["name"]) for row in rows)
     return [
-        _record_from_row(row, secrets.get(str(row["name"])), str(row["name"]) in failed)
+        _record_from_row(
+            row,
+            secrets.get(str(row["name"])),
+            str(row["name"]) in failed,
+            str(row["name"]) in corrupt,
+        )
         for row in rows
     ]
 
@@ -104,9 +118,14 @@ def find_connection_records(database_name: str) -> list[ConnectionRecord]:
         .where(func.lower(s.catalog_database.c.name) == database_name.lower())
         .order_by(s.catalog_database.c.name)
     )
-    secrets, failed = read_secrets_partial(str(row["name"]) for row in rows)
+    secrets, failed, corrupt = read_secrets_partial(str(row["name"]) for row in rows)
     return [
-        _record_from_row(row, secrets.get(str(row["name"])), str(row["name"]) in failed)
+        _record_from_row(
+            row,
+            secrets.get(str(row["name"])),
+            str(row["name"]) in failed,
+            str(row["name"]) in corrupt,
+        )
         for row in rows
     ]
 
@@ -126,8 +145,13 @@ def read_connection_record(database_name: str) -> ConnectionRecord | None:
     if not rows:
         return None
     row = rows[0]
-    secrets, failed = read_secrets_partial([database_name])
-    return _record_from_row(row, secrets.get(database_name), database_name in failed)
+    secrets, failed, corrupt = read_secrets_partial([database_name])
+    return _record_from_row(
+        row,
+        secrets.get(database_name),
+        database_name in failed,
+        database_name in corrupt,
+    )
 
 
 def connection_exists(database_name: str) -> bool:

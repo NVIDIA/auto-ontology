@@ -1302,6 +1302,10 @@ class PublicConnection(ApiModel):
 
     database_name: str
     connection: dict[str, Any] | None = None
+    # False on an update whose Vault commit succeeded but whose legacy
+    # catalog copy could not be blanked; retrying the update repeats
+    # the cleanup. True on reads and when no legacy copy remains.
+    legacy_copy_cleared: bool = True
 
 
 class SsoFederationState(ApiModel):
