@@ -28,7 +28,8 @@ export const openapi: OpenApiRoute = {
 	patch: {
 		path: pathParams,
 		body: {
-			description: 'Only `content` is writable; a non-string value is ignored.',
+			description:
+				'Only `content` is writable; a non-string value is ignored. Changed content clears the digest fields.',
 			schema: z.object({ content: z.string().optional() }),
 		},
 		responses: {

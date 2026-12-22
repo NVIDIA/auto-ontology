@@ -3639,9 +3639,46 @@
                       },
                       "content": {
                         "type": "string"
+                      },
+                      "digested_at": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "When the semantic compile last digested this content; null until then."
+                      },
+                      "digest_result": {
+                        "anyOf": [
+                          {},
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "What the last digest made of the content: SQL attributes, notes, semantic FKs."
+                      },
+                      "digest_error": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Why the last digest failed, if it did."
                       }
                     },
-                    "required": ["id", "content"],
+                    "required": [
+                      "id",
+                      "content",
+                      "digested_at",
+                      "digest_result",
+                      "digest_error"
+                    ],
                     "additionalProperties": false
                   }
                 }
@@ -3701,9 +3738,46 @@
                     },
                     "content": {
                       "type": "string"
+                    },
+                    "digested_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "When the semantic compile last digested this content; null until then."
+                    },
+                    "digest_result": {
+                      "anyOf": [
+                        {},
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "What the last digest made of the content: SQL attributes, notes, semantic FKs."
+                    },
+                    "digest_error": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Why the last digest failed, if it did."
                     }
                   },
-                  "required": ["id", "content"],
+                  "required": [
+                    "id",
+                    "content",
+                    "digested_at",
+                    "digest_result",
+                    "digest_error"
+                  ],
                   "additionalProperties": false
                 }
               }
@@ -3800,9 +3874,46 @@
                     },
                     "content": {
                       "type": "string"
+                    },
+                    "digested_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "When the semantic compile last digested this content; null until then."
+                    },
+                    "digest_result": {
+                      "anyOf": [
+                        {},
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "What the last digest made of the content: SQL attributes, notes, semantic FKs."
+                    },
+                    "digest_error": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Why the last digest failed, if it did."
                     }
                   },
-                  "required": ["id", "content"],
+                  "required": [
+                    "id",
+                    "content",
+                    "digested_at",
+                    "digest_result",
+                    "digest_error"
+                  ],
                   "additionalProperties": false
                 }
               }
@@ -3846,11 +3957,11 @@
       "patch": {
         "tags": ["custom-prompts"],
         "summary": "Update a custom prompt's text.",
-        "description": "Update a custom prompt's text. `content` is the only writable field, and a\nbody without it leaves the prompt unchanged.",
+        "description": "Update a custom prompt's text. `content` is the only writable field, and a\nbody without it leaves the prompt unchanged. Changed content clears the\ndigest, so the next semantic compile digests the new text.",
         "operationId": "patch_api_custom_prompts_id_",
         "requestBody": {
           "required": true,
-          "description": "Only `content` is writable; a non-string value is ignored.",
+          "description": "Only `content` is writable; a non-string value is ignored. Changed content clears the digest fields.",
           "content": {
             "application/json": {
               "schema": {
@@ -3889,9 +4000,46 @@
                     },
                     "content": {
                       "type": "string"
+                    },
+                    "digested_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "When the semantic compile last digested this content; null until then."
+                    },
+                    "digest_result": {
+                      "anyOf": [
+                        {},
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "What the last digest made of the content: SQL attributes, notes, semantic FKs."
+                    },
+                    "digest_error": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Why the last digest failed, if it did."
                     }
                   },
-                  "required": ["id", "content"],
+                  "required": [
+                    "id",
+                    "content",
+                    "digested_at",
+                    "digest_result",
+                    "digest_error"
+                  ],
                   "additionalProperties": false
                 }
               }
@@ -14104,7 +14252,7 @@
       },
       "TableSemanticFk": {
         "additionalProperties": true,
-        "description": "One semantic FK leaving or reaching a table, and how it was made.\n\nThe edge runs from ``source_column`` to ``target_column``, the column that\nowns the referenced attribute. ``method`` is ``declared`` (a database\nconstraint), ``llm_pick`` (the model's pick among vector-search hits, not\nchecked against values), ``value_confirmed`` (a vector-search hit whose key\nholds the FK's values), ``value_match`` (the model's pick among keys\nfound by values alone), ``meaning_judged`` (the values matched only\nbecause the key holds nearly every value in the FK's range, so the model\njudged names and descriptions alone) or ``extension_key`` (the model\njudged the source table an extension of the target's, and demoted its\nkey to reference it). ``containment`` is the share of the\nFK's compared values found in the key, ``vector_distance`` the chosen\nhit's retriever distance, ``join_verified`` whether joining the two\ncolumns returned a row, and ``rationale`` the model's stated reason. Each\nis ``None`` when it was not measured or the edge predates them.\n``data_backed`` is whether the data backs the edge: false for\n``llm_pick``, ``meaning_judged`` and an edge with no method, even when\n``join_verified`` is true, since one shared value is not a key\nrelationship. The SQL agent is shown join routes over the first two as\nunverified.",
+        "description": "One semantic FK leaving or reaching a table, and how it was made.\n\nThe edge runs from ``source_column`` to ``target_column``, the column that\nowns the referenced attribute. ``method`` is ``declared`` (a database\nconstraint), ``llm_pick`` (the model's pick among vector-search hits, not\nchecked against values), ``value_confirmed`` (a vector-search hit whose key\nholds the FK's values), ``value_match`` (the model's pick among keys\nfound by values alone), ``meaning_judged`` (the values matched only\nbecause the key holds nearly every value in the FK's range, so the model\njudged names and descriptions alone), ``extension_key`` (the model\njudged the source table an extension of the target's, and demoted its\nkey to reference it) or ``supplement`` (a Supplement stated it, and the\nkey holds the FK's values). ``containment`` is the share of the\nFK's compared values found in the key, ``vector_distance`` the chosen\nhit's retriever distance, ``join_verified`` whether joining the two\ncolumns returned a row, and ``rationale`` the model's stated reason. Each\nis ``None`` when it was not measured or the edge predates them.\n``data_backed`` is whether the data backs the edge: false for\n``llm_pick``, ``meaning_judged`` and an edge with no method, even when\n``join_verified`` is true, since one shared value is not a key\nrelationship. The SQL agent is shown join routes over the first two as\nunverified.",
         "properties": {
           "column_attribute_id": {
             "title": "Column Attribute Id",

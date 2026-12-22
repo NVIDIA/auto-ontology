@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Prompt } from '@/api/settings';
-import { promptsAfterFailedCreate } from './customPrompts';
+import { clearsDigest, promptsAfterFailedCreate } from './customPrompts';
 
 const prompt = (id: string, content: string) => ({ id, content }) as Prompt;
 
@@ -20,5 +20,19 @@ describe('promptsAfterFailedCreate', () => {
 
 	it('keeps the create intent when the reload is empty', () => {
 		expect(promptsAfterFailedCreate([], 'mine')).toBeNull();
+	});
+});
+
+describe('clearsDigest', () => {
+	it('clears the digest when the text changed', () => {
+		expect(clearsDigest('Paid tiers are High.', 'Paid tiers are High and Highest.')).toBe(true);
+	});
+
+	it('keeps the digest when the same text is saved again', () => {
+		expect(clearsDigest('Paid tiers are High.', 'Paid tiers are High.')).toBe(false);
+	});
+
+	it('clears it when there is no current text', () => {
+		expect(clearsDigest(undefined, 'x')).toBe(true);
 	});
 });

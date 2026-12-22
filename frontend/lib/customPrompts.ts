@@ -14,3 +14,11 @@ import type { Prompt } from '@/api/settings';
  */
 export const promptsAfterFailedCreate = (current: Prompt[], content: string): Prompt[] | null =>
 	current.some((p) => p.content === content) ? current : null;
+
+/**
+ * Whether saving `next` over `current` voids the prompt's digest, so the next
+ * semantic compile digests the text again. Saving the same text does not; a
+ * prompt that is gone (`current` undefined) has nothing to keep.
+ */
+export const clearsDigest = (current: string | undefined, next: string): boolean =>
+	current !== next;

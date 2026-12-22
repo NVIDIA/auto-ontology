@@ -14,6 +14,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from auto_ontology.semantic.deterministic import _is_word_char, to_term_name
 from auto_ontology.semantic.domain import DomainSummary
+from auto_ontology.semantic.supplement_notes import notes_block
 from auto_ontology.utils.llm_invoke import (
     get_llm_client,
     invoke_with_structured_output,
@@ -275,6 +276,7 @@ def extract_term(
         f"Candidate columns (assign each to exactly one Term with a display_name):\n"
         f"{spec_lines}\n"
         f"{domain_block}"
+        f"{notes_block(ctx.get('notes', []))}"
     )
     result = invoke_with_structured_output(
         get_llm_client(temperature=0.0, max_tokens=4096),

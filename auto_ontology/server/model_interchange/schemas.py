@@ -152,6 +152,7 @@ class ModelSemanticFk(BaseModel):
             "value_match",
             "meaning_judged",
             "extension_key",
+            "supplement",
         ]
         | None
     ) = None

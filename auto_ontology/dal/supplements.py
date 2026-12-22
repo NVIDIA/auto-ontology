@@ -1,0 +1,356 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Supplements and what the semantic compile's digest makes of them.
+
+A Supplement is a row of Prisma's ``frontend.prompts``, written on the Semantic
+Input page. The digest (``auto_ontology.semantic.supplements``) reads the ones
+not yet digested, stamps each when done, and stores the definitions it finds
+as ``supplement_note`` rows; nothing here decides what a Supplement means.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections import defaultdict
+from collections.abc import Iterable
+from typing import Any
+
+from sqlalchemy import (
+    Text,
+    cast,
+    column,
+    delete,
+    func,
+    insert,
+    literal,
+    null,
+    select,
+    table,
+    update,
+)
+from sqlalchemy.dialects.postgresql import JSONB, aggregate_order_by
+from sqlalchemy.exc import ProgrammingError
+
+from auto_ontology.dal import schema as s
+from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.infra.postgres import FRONTEND_SCHEMA
+from auto_ontology.semantic.constants import SEMANTIC_SOURCE
+
+logger = logging.getLogger(__name__)
+
+_PROMPTS = table(
+    "prompts",
+    column("id"),
+    column("content", Text),
+    column("digested_at"),
+    column("digest_result", JSONB),
+    column("digest_error", Text),
+    schema=FRONTEND_SCHEMA,
+)
+
+
+def fetch_undigested_supplements() -> list[dict[str, Any]]:
+    """The Supplements not digested since they were written, oldest first.
+
+    Rows carry ``id`` and ``content``; blank ones are left out. An instance
+    whose frontend has not created the table or its digest columns yet has
+    nothing to digest.
+    """
+    try:
+        return store().query_read(
+            select(cast(_PROMPTS.c.id, Text).label("id"), _PROMPTS.c.content)
+            .where(
+                _PROMPTS.c.digested_at.is_(None),
+                func.trim(func.coalesce(_PROMPTS.c.content, "")) != "",
+            )
+            .order_by(_PROMPTS.c.id)
+        )
+    except ProgrammingError:
+        logger.warning(
+            "Supplements unavailable (%s.prompts or its digest columns missing); "
+            "nothing to digest",
+            FRONTEND_SCHEMA,
+        )
+        return []
+
+
+def mark_supplement_digested(prompt_id: str, result: dict[str, Any]) -> None:
+    """Stamp a Supplement as digested, with what it became."""
+    store().query_write(
+        update(_PROMPTS)
+        .where(cast(_PROMPTS.c.id, Text) == prompt_id)
+        .values(
+            digested_at=func.now(),
+            digest_result=cast(literal(json.dumps(result, default=str)), JSONB),
+            digest_error=null(),
+        )
+    )
+
+
+def mark_supplement_failed(prompt_id: str, error: str) -> None:
+    """Record why a Supplement's digest failed; it stays undigested."""
+    store().query_write(
+        update(_PROMPTS)
+        .where(cast(_PROMPTS.c.id, Text) == prompt_id)
+        .values(digest_error=error)
+    )
+
+
+def fetch_supplement_catalog(database_name: str) -> list[dict[str, Any]]:
+    """One row per column of *database_name*, for resolving a Supplement's names.
+
+    Rows carry ``table_id``, ``schema_name``, ``table_name``,
+    ``table_description``, ``column_id``, ``column_name``,
+    ``column_description`` and ``attribute_ids``: the column's semantic
+    ColumnAttributes, empty when it has none. A table with no columns has one
+    row with the column fields null.
+    """
+    attribute_ids = (
+        select(
+            func.coalesce(
+                func.array_agg(
+                    aggregate_order_by(
+                        s.column__has_attribute.c.attribute_id,
+                        s.column__has_attribute.c.attribute_id,
+                    )
+                ),
+                literal([]),
+            )
+        )
+        .select_from(
+            s.column__has_attribute.join(
+                s.column_attribute,
+                s.column_attribute.c.id == s.column__has_attribute.c.attribute_id,
+            )
+        )
+        .where(
+            s.column__has_attribute.c.column_id == s.catalog_column.c.id,
+            s.column_attribute.c.source == SEMANTIC_SOURCE,
+        )
+        .correlate(s.catalog_column)
+        .scalar_subquery()
+    )
+    return store().query_read(
+        select(
+            s.catalog_table.c.id.label("table_id"),
+            s.catalog_schema.c.name.label("schema_name"),
+            s.catalog_table.c.name.label("table_name"),
+            s.catalog_table.c.description.label("table_description"),
+            s.catalog_column.c.id.label("column_id"),
+            s.catalog_column.c.name.label("column_name"),
+            s.catalog_column.c.description.label("column_description"),
+            attribute_ids.label("attribute_ids"),
+        )
+        .select_from(
+            s.catalog_table.join(
+                s.catalog_schema, s.catalog_schema.c.id == s.catalog_table.c.schema_id
+            )
+            .join(
+                s.catalog_database,
+                s.catalog_database.c.id == s.catalog_schema.c.database_id,
+            )
+            .outerjoin(
+                s.catalog_column, s.catalog_column.c.table_id == s.catalog_table.c.id
+            )
+        )
+        .where(s.catalog_database.c.name == database_name)
+        .order_by(
+            s.catalog_schema.c.name,
+            s.catalog_table.c.name,
+            s.catalog_column.c.ordinal_position,
+        )
+    )
+
+
+def fetch_table_terms(table_ids: Iterable[str]) -> list[dict[str, Any]]:
+    """The semantic Terms of *table_ids*.
+
+    Rows carry ``table_id``, ``term_id``, ``term_name``, ``term_description``
+    and ``description_certified``.
+    """
+    ids = list(table_ids)
+    if not ids:
+        return []
+    return store().query_read(
+        select(
+            s.table__term.c.table_id,
+            s.term.c.id.label("term_id"),
+            s.term.c.name.label("term_name"),
+            s.term.c.description.label("term_description"),
+            s.term.c.description_certified,
+        )
+        .join(s.term, s.term.c.id == s.table__term.c.term_id)
+        .where(
+            s.table__term.c.table_id.in_(ids),
+            s.term.c.source == SEMANTIC_SOURCE,
+        )
+        .order_by(s.table__term.c.table_id, s.term.c.name)
+    )
+
+
+def fetch_attribute_terms(attribute_ids: Iterable[str]) -> dict[str, str]:
+    """``{attribute_id: term_id}`` for those of *attribute_ids* linked to a Term."""
+    ids = list(attribute_ids)
+    if not ids:
+        return {}
+    rows = store().query_read(
+        select(
+            s.column_attribute__term.c.attribute_id,
+            s.column_attribute__term.c.term_id,
+        ).where(s.column_attribute__term.c.attribute_id.in_(ids))
+    )
+    return {row["attribute_id"]: row["term_id"] for row in rows}
+
+
+def replace_supplement_notes(
+    prompt_id: str, table_ids: Iterable[str], notes: list[dict[str, Any]]
+) -> int:
+    """Replace a Supplement's notes on *table_ids* with *notes*.
+
+    *table_ids* are the tables of the database being compiled, so a digest
+    for one database leaves the Supplement's notes on another alone. Each note
+    carries ``table_id``, ``column_id`` (``None`` for a table note) and
+    ``text``. Returns the number of notes written.
+    """
+    ids = list(table_ids)
+    with write_transaction():
+        if ids:
+            store().query_write(
+                delete(s.supplement_note).where(
+                    s.supplement_note.c.prompt_id == prompt_id,
+                    s.supplement_note.c.table_id.in_(ids),
+                )
+            )
+        if notes:
+            store().query_write(
+                insert(s.supplement_note).values(
+                    [
+                        {
+                            "prompt_id": prompt_id,
+                            "table_id": note["table_id"],
+                            "column_id": note.get("column_id"),
+                            "text": note["text"],
+                        }
+                        for note in notes
+                    ]
+                )
+            )
+    return len(notes)
+
+
+def fetch_notes_for_tables(table_ids: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
+    """The notes on *table_ids* and their columns, by table id.
+
+    Each note carries ``column_id`` and ``column_name`` (both ``None`` for a
+    table note) and ``text``; table notes come first.
+    """
+    ids = list(table_ids)
+    if not ids:
+        return {}
+    rows = store().query_read(
+        select(
+            s.supplement_note.c.table_id,
+            s.supplement_note.c.column_id,
+            s.catalog_column.c.name.label("column_name"),
+            s.supplement_note.c.text,
+        )
+        .select_from(
+            s.supplement_note.outerjoin(
+                s.catalog_column,
+                s.catalog_column.c.id == s.supplement_note.c.column_id,
+            )
+        )
+        .where(s.supplement_note.c.table_id.in_(ids))
+        .order_by(
+            s.supplement_note.c.table_id,
+            s.supplement_note.c.column_id.is_not(None),
+            s.catalog_column.c.ordinal_position,
+            s.supplement_note.c.id,
+        )
+    )
+    notes: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        notes[row["table_id"]].append(
+            {
+                "column_id": row["column_id"],
+                "column_name": row["column_name"],
+                "text": row["text"],
+            }
+        )
+    return dict(notes)
+
+
+def fetch_attributes_of_columns(column_ids: Iterable[str]) -> list[dict[str, Any]]:
+    """The described semantic ColumnAttributes of *column_ids*.
+
+    Rows carry ``attribute_id``, ``attribute_name``, ``description``,
+    ``certified``, ``column_id``, ``column_name``, ``table_id``,
+    ``table_name``, ``term_name`` and ``term_description``. An attribute with
+    no description yet is left out: the attribute-description stage writes
+    one, and reads the notes itself.
+    """
+    ids = list(column_ids)
+    if not ids:
+        return []
+    return store().query_read(
+        select(
+            s.column_attribute.c.id.label("attribute_id"),
+            s.column_attribute.c.name.label("attribute_name"),
+            s.column_attribute.c.description,
+            s.column_attribute.c.certified,
+            s.catalog_column.c.id.label("column_id"),
+            s.catalog_column.c.name.label("column_name"),
+            s.catalog_table.c.id.label("table_id"),
+            s.catalog_table.c.name.label("table_name"),
+            s.term.c.name.label("term_name"),
+            s.term.c.description.label("term_description"),
+        )
+        .select_from(
+            s.column_attribute.join(
+                s.column__has_attribute,
+                s.column__has_attribute.c.attribute_id == s.column_attribute.c.id,
+            )
+            .join(
+                s.catalog_column,
+                s.catalog_column.c.id == s.column__has_attribute.c.column_id,
+            )
+            .join(s.catalog_table, s.catalog_table.c.id == s.catalog_column.c.table_id)
+            .outerjoin(
+                s.column_attribute__term,
+                s.column_attribute__term.c.attribute_id == s.column_attribute.c.id,
+            )
+            .outerjoin(s.term, s.term.c.id == s.column_attribute__term.c.term_id)
+        )
+        .where(
+            s.catalog_column.c.id.in_(ids),
+            s.column_attribute.c.source == SEMANTIC_SOURCE,
+            func.trim(func.coalesce(s.column_attribute.c.description, "")) != "",
+        )
+        .order_by(s.catalog_table.c.name, s.catalog_column.c.ordinal_position)
+    )
+
+
+def set_attribute_description(attribute_id: str, description: str) -> bool:
+    """Rewrite an uncertified attribute's description; ``False`` when certified."""
+    rows = store().query_write(
+        update(s.column_attribute)
+        .where(
+            s.column_attribute.c.id == attribute_id,
+            s.column_attribute.c.certified.is_(False),
+        )
+        .values(description=description)
+        .returning(s.column_attribute.c.id)
+    )
+    return bool(rows)
+
+
+def set_attribute_description_suggestion(attribute_id: str, suggestion: str) -> None:
+    """Offer a rewritten description for a person to accept."""
+    store().query_write(
+        update(s.column_attribute)
+        .where(s.column_attribute.c.id == attribute_id)
+        .values(description_suggestion=suggestion)
+    )

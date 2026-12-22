@@ -141,6 +141,43 @@ def test_a_failed_model_call_yields_a_placeholder_that_says_why(monkeypatch) -> 
     assert result.fallback_reason == "the model returned no structured result"
 
 
+def test_supplement_notes_reach_the_term_prompt(monkeypatch) -> None:
+    prompts: list[str] = []
+
+    def invoke(_llm, messages, _schema):
+        prompts.append(messages[1].content)
+        return None
+
+    monkeypatch.setattr(term_extractor, "get_llm_client", lambda **_: object())
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", invoke)
+    ctx = {
+        "notes": [
+            {"column_id": None, "column_name": None, "text": "One row per zone."},
+            {"column_id": "c1", "column_name": "ddlotsize", "text": "In units."},
+        ]
+    }
+
+    term_extractor.extract_term({"name": "ibp_location_product"}, ctx, _specs())
+
+    assert "Definitions from the data owner" in prompts[0]
+    assert "- One row per zone.\n- ddlotsize: In units." in prompts[0]
+
+
+def test_a_term_prompt_without_notes_has_no_definitions_section(monkeypatch) -> None:
+    prompts: list[str] = []
+
+    def invoke(_llm, messages, _schema):
+        prompts.append(messages[1].content)
+        return None
+
+    monkeypatch.setattr(term_extractor, "get_llm_client", lambda **_: object())
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", invoke)
+
+    term_extractor.extract_term({"name": "ibp_location_product"}, {}, _specs())
+
+    assert "Definitions from the data owner" not in prompts[0]
+
+
 def test_a_proposal_with_no_terms_yields_a_placeholder() -> None:
     """A proposed Term with a bad name is renamed after the table, not dropped,
     so only an empty proposal reaches this fallback."""

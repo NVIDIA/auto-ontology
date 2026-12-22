@@ -49,9 +49,17 @@ model Message {
   @@schema("frontend")
 }
 
+// A Supplement on the Semantic Input page. The semantic compile digests each
+// one into SQL attributes, description notes and semantic FKs, and stamps
+// digested_at; editing the content clears it, so the next compile digests the
+// new text. digest_result records what the supplement became, digest_error why
+// the last digest failed.
 model Prompt {
-  id      String @id @default(uuid()) @db.Uuid
-  content String @default("")
+  id            String    @id @default(uuid()) @db.Uuid
+  content       String    @default("")
+  digested_at   DateTime? @map("digested_at") @db.Timestamptz
+  digest_result Json?     @map("digest_result")
+  digest_error  String?   @map("digest_error")
 
   @@map("prompts")
   @@schema("frontend")

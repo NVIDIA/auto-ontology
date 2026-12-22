@@ -1036,7 +1036,9 @@ class SemanticFkEvidence:
     its values prove nothing, and the model judged names and descriptions
     alone; ``rationale`` is that judgement's reason) or ``extension_key`` (the
     model judged the column's table an extension of the target's, and
-    :func:`demote_extension_key` made its key reference the target's).
+    :func:`demote_extension_key` made its key reference the target's) or
+    ``supplement`` (a Supplement stated the reference, and the key holds the
+    FK's values).
     The other fields are whatever that method measured; ``None`` means it
     measured nothing of that kind. ``join_verified`` is ``True`` when joining
     the two columns in the warehouse returned a row, and ``None`` when that
@@ -1054,6 +1056,7 @@ class SemanticFkEvidence:
 #: written before methods were, ranks after all of them.
 SEMANTIC_FK_METHOD_ORDER = (
     "declared",
+    "supplement",
     "extension_key",
     "value_confirmed",
     "value_match",
@@ -1064,7 +1067,7 @@ SEMANTIC_FK_METHOD_ORDER = (
 SemanticFkRank = tuple[int, bool, float, float]
 
 _DATA_BACKED_SEMANTIC_FK_METHODS = frozenset(
-    {"declared", "extension_key", "value_confirmed", "value_match"}
+    {"declared", "supplement", "extension_key", "value_confirmed", "value_match"}
 )
 
 

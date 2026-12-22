@@ -13,6 +13,7 @@ SQL_ATTR_SOURCE_MANUAL = "manual"
 SQL_ATTR_SOURCE_SQL = "sql"
 SQL_ATTR_SOURCE_TABLE = "table"
 SQL_ATTR_SOURCE_BRIDGE = "bridgeTable"
+SQL_ATTR_SOURCE_SUPPLEMENT = "supplement"
 
 # Semantic node labels
 LABEL_TERM = "Term"

@@ -1,0 +1,275 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""``dal.supplements``: Prisma's Supplements and the notes digested from them."""
+
+from __future__ import annotations
+
+import os
+import uuid
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from sqlalchemy import text  # noqa: E402
+
+from auto_ontology.dal import datasources as d  # noqa: E402
+from auto_ontology.dal import schema as s  # noqa: E402
+from auto_ontology.dal import supplements as sup  # noqa: E402
+from auto_ontology.dal.session import store  # noqa: E402
+
+
+@pytest.fixture(scope="module", autouse=True)
+def require_schema():
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    try:
+        store().query_read("SELECT 1 FROM supplement_note LIMIT 1")
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"auto_ontology schema unavailable (alembic upgrade head): {exc}")
+
+
+@pytest.fixture
+def prompts():
+    """``frontend.prompts`` as Prisma creates it, emptied around each test."""
+    try:
+        store().query_read(
+            "SELECT id, content, digested_at, digest_result, digest_error "
+            "FROM frontend.prompts LIMIT 1"
+        )
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"frontend.prompts with digest columns unavailable: {exc}")
+    store().query_write("DELETE FROM frontend.prompts")
+    yield
+    store().query_write("DELETE FROM frontend.prompts")
+
+
+def _prompt(content: str, **values) -> str:
+    pid = str(uuid.uuid4())
+    store().query_write(
+        text("INSERT INTO frontend.prompts (id, content) VALUES (CAST(:id AS uuid), :c)"),
+        {"id": pid, "c": content},
+    )
+    if values:
+        sets = ", ".join(f"{k} = :{k}" for k in values)
+        store().query_write(
+            text(f"UPDATE frontend.prompts SET {sets} WHERE id = CAST(:id AS uuid)"),
+            {"id": pid, **values},
+        )
+    return pid
+
+
+def _row(pid: str) -> dict:
+    return store().query_read(
+        text(
+            "SELECT digested_at, digest_result, digest_error "
+            "FROM frontend.prompts WHERE id = CAST(:id AS uuid)"
+        ),
+        {"id": pid},
+    )[0]
+
+
+def _add(table, **values) -> str:
+    return store().query_write(table.insert().values(**values).returning(table.c.id))[
+        0
+    ]["id"]
+
+
+class World:
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+        db = _add(s.catalog_database, name=prefix)
+        self.schema = _add(s.catalog_schema, database_id=db, name="gfn")
+        self.tables: dict[str, str] = {}
+        self.columns: dict[str, str] = {}
+
+    def table(self, name: str) -> str:
+        tid = _add(
+            s.catalog_table, schema_id=self.schema, name=name, table_type="base table"
+        )
+        self.tables[name] = tid
+        return tid
+
+    def column(self, table: str, name: str, position: int) -> str:
+        cid = _add(
+            s.catalog_column,
+            table_id=self.tables[table],
+            name=name,
+            ordinal_position=position,
+        )
+        self.columns[f"{table}.{name}"] = cid
+        return cid
+
+    def attribute(self, column: str, *, description=None, certified=False) -> str:
+        aid = _add(
+            s.column_attribute,
+            name=f"{self.prefix}-{column}",
+            description=description,
+            certified=certified,
+            source_column=column,
+            term_name=column,
+            table_id="",
+        )
+        store().query_write(
+            s.column__has_attribute.insert().values(
+                column_id=self.columns[column], attribute_id=aid
+            )
+        )
+        return aid
+
+    def term(self, table: str, name: str) -> str:
+        tid = _add(s.term, name=f"{self.prefix}-{name}", description="d")
+        store().query_write(
+            s.table__term.insert().values(table_id=self.tables[table], term_id=tid)
+        )
+        return tid
+
+
+@pytest.fixture
+def world():
+    w = World(f"t-{uuid.uuid4().hex[:8]}")
+    w.table("balance_v")
+    w.column("balance_v", "zone", 1)
+    w.column("balance_v", "High_SeatsDesired", 2)
+    w.table("zones")
+    yield w
+    store().query_write(
+        s.catalog_database.delete().where(s.catalog_database.c.name == w.prefix)
+    )
+    for table in (s.term, s.column_attribute):
+        store().query_write(table.delete().where(table.c.name.like(f"{w.prefix}%")))
+
+
+# --------------------------------------------------------------------------
+# Supplements
+# --------------------------------------------------------------------------
+
+
+def test_only_undigested_nonblank_supplements_are_pulled(prompts) -> None:
+    fresh = _prompt("Paid tiers are High and Highest.")
+    _prompt("   ")
+    _prompt("Already in.", digested_at="2026-01-01")
+
+    assert sup.fetch_undigested_supplements() == [
+        {"id": fresh, "content": "Paid tiers are High and Highest."}
+    ]
+
+
+def test_a_digested_supplement_records_what_it_became(prompts) -> None:
+    pid = _prompt("x")
+    sup.mark_supplement_failed(pid, "LLM down")
+
+    sup.mark_supplement_digested(pid, {"notes": [{"text": "x"}]})
+
+    row = _row(pid)
+    assert row["digested_at"] is not None
+    assert row["digest_result"] == {"notes": [{"text": "x"}]}
+    assert row["digest_error"] is None
+    assert sup.fetch_undigested_supplements() == []
+
+
+def test_a_failed_supplement_stays_undigested(prompts) -> None:
+    pid = _prompt("x")
+
+    sup.mark_supplement_failed(pid, "names nothing")
+
+    assert _row(pid)["digest_error"] == "names nothing"
+    assert [r["id"] for r in sup.fetch_undigested_supplements()] == [pid]
+
+
+# --------------------------------------------------------------------------
+# Catalog, Terms and notes
+# --------------------------------------------------------------------------
+
+
+def test_the_catalog_lists_every_column_with_its_semantic_attributes(world) -> None:
+    attr = world.attribute("balance_v.High_SeatsDesired")
+
+    rows = sup.fetch_supplement_catalog(world.prefix)
+
+    by_column = {(r["table_name"], r["column_name"]): r for r in rows}
+    assert by_column[("balance_v", "High_SeatsDesired")]["attribute_ids"] == [attr]
+    assert by_column[("balance_v", "zone")]["attribute_ids"] == []
+    assert by_column[("zones", None)]["column_id"] is None
+    assert {r["schema_name"] for r in rows} == {"gfn"}
+
+
+def test_table_terms_and_attribute_terms(world) -> None:
+    term = world.term("balance_v", "Seats")
+    attr = world.attribute("balance_v.zone")
+    store().query_write(
+        s.column_attribute__term.insert().values(attribute_id=attr, term_id=term)
+    )
+
+    (row,) = sup.fetch_table_terms([world.tables["balance_v"]])
+    assert row["term_id"] == term and row["description_certified"] is False
+    assert sup.fetch_attribute_terms([attr, "nope"]) == {attr: term}
+
+
+def test_notes_are_replaced_per_supplement_and_read_table_first(world) -> None:
+    table = world.tables["balance_v"]
+    column = world.columns["balance_v.High_SeatsDesired"]
+    sup.replace_supplement_notes(
+        "p1", [table], [{"table_id": table, "column_id": None, "text": "old"}]
+    )
+    sup.replace_supplement_notes(
+        "p2", [table], [{"table_id": table, "column_id": None, "text": "other"}]
+    )
+
+    sup.replace_supplement_notes(
+        "p1",
+        [table],
+        [
+            {"table_id": table, "column_id": column, "text": "High is paid."},
+            {"table_id": table, "column_id": None, "text": "One row per zone."},
+        ],
+    )
+
+    notes = sup.fetch_notes_for_tables([table])[table]
+    assert {n["text"] for n in notes[:2]} == {"other", "One row per zone."}
+    assert notes[2] == {
+        "column_id": column,
+        "column_name": "High_SeatsDesired",
+        "text": "High is paid.",
+    }
+    assert d.fetch_table_context(table)["notes"] == notes
+
+
+def test_notes_go_with_their_table(world) -> None:
+    table = world.tables["zones"]
+    sup.replace_supplement_notes(
+        "p1", [table], [{"table_id": table, "column_id": None, "text": "x"}]
+    )
+
+    store().query_write(s.catalog_table.delete().where(s.catalog_table.c.id == table))
+
+    assert sup.fetch_notes_for_tables([table]) == {}
+
+
+# --------------------------------------------------------------------------
+# Attribute descriptions
+# --------------------------------------------------------------------------
+
+
+def test_only_described_attributes_of_the_columns_are_returned(world) -> None:
+    described = world.attribute("balance_v.High_SeatsDesired", description="Seats.")
+    world.attribute("balance_v.zone")
+
+    rows = sup.fetch_attributes_of_columns(world.columns.values())
+
+    assert [r["attribute_id"] for r in rows] == [described]
+
+
+def test_a_certified_description_is_not_overwritten(world) -> None:
+    attr = world.attribute("balance_v.zone", description="Zone.", certified=True)
+
+    assert sup.set_attribute_description(attr, "Rewritten.") is False
+    sup.set_attribute_description_suggestion(attr, "Rewritten.")
+
+    (row,) = store().query_read(
+        s.column_attribute.select().where(s.column_attribute.c.id == attr)
+    )
+    assert row["description"] == "Zone."
+    assert row["description_suggestion"] == "Rewritten."
