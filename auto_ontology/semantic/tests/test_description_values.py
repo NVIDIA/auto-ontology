@@ -58,6 +58,29 @@ def test_a_passage_copied_without_its_period_leaves_no_stray_one() -> None:
     )
 
 
+def test_a_passage_in_the_middle_keeps_one_sentence_break() -> None:
+    assert (
+        strip_value_text(
+            "TEXT. Mode. Possible values: A, B. NULL means unset.",
+            ["Possible values: A, B."],
+        )
+        == "TEXT. Mode. NULL means unset."
+    )
+
+
+def test_text_away_from_the_passage_is_left_as_it_was() -> None:
+    description = "TEXT.  Status...  e.g. Req..\n  Indented. Possible values: A, B."
+
+    assert (
+        strip_value_text(description, ["Possible values: A, B."])
+        == "TEXT.  Status...  e.g. Req..\n  Indented."
+    )
+
+
+def test_a_passage_at_the_start_leaves_no_leading_period() -> None:
+    assert strip_value_text("Example: X. Rest.", ["Example: X"]) == "Rest."
+
+
 def test_a_passage_not_in_the_description_changes_nothing() -> None:
     assert strip_value_text(_DAMAGE, ["Possible values: Minor, Severe."]) is None
 

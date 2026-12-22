@@ -32,10 +32,12 @@ _INTEGER_TYPE = re.compile(r"\b(?:int|integer|bigint|smallint|tinyint|int[248])\
 _NUMERIC_TYPE = re.compile(
     r"\b(?:real|float[48]?|double|numeric|decimal|number|money)\b"
 )
-# What removing a passage can leave behind: a run of periods ("x. . y") and
-# doubled spaces.
-_REPEATED_PERIODS = re.compile(r"\.(?:\s*\.)+")
-_SPACES = re.compile(r"\s{2,}")
+# Stands in for a removed passage until its boundary is tidied. A NUL never
+# occurs in catalog text.
+_REMOVED = "\x00"
+# A removed passage (or a run of adjacent ones) with the spaces and periods
+# around it: only these are rewritten, so text elsewhere keeps its own.
+_REMOVED_SPAN = re.compile(rf"[\s.]*{_REMOVED}(?:[\s.]*{_REMOVED})*[\s.]*")
 
 
 def strip_value_text(description: str, passages: Sequence[str]) -> str | None:
@@ -47,11 +49,18 @@ def strip_value_text(description: str, passages: Sequence[str]) -> str | None:
     """
     stripped = description
     for passage in sorted({p.strip() for p in passages if p.strip()}, key=len)[::-1]:
-        stripped = stripped.replace(passage, " ")
-    if stripped == description:
+        stripped = stripped.replace(passage, _REMOVED)
+    if _REMOVED not in stripped:
         return None
-    stripped = _REPEATED_PERIODS.sub(".", stripped)
-    return _SPACES.sub(" ", stripped).strip()
+
+    def _tidy(match: re.Match[str]) -> str:
+        at_start = match.start() == 0
+        at_end = match.end() == len(stripped)
+        period = "." if "." in match.group() and not at_start else ""
+        space = "" if at_start or at_end else " "
+        return period + space
+
+    return _REMOVED_SPAN.sub(_tidy, stripped)
 
 
 def typed_values(values: Sequence[str], data_type: str | None) -> list[Any]:
