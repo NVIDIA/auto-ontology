@@ -75,6 +75,9 @@ _connectors: list[SQLDatabase] | None = None
 _connectors_databricks_names: set[str] = set()
 # (database_name, kind) per cached connector, aligned with _connectors.
 # kind is "databricks", "env" (CONNECTION_STRINGS, no stored flag) or "other".
+# Consumers fail closed on anything outside this set: unknown provenance
+# must never be guessed stored, or an env connector skips revalidation.
+CONNECTOR_KINDS = frozenset({"databricks", "env", "other"})
 _connectors_meta: list[tuple[str, str]] = []
 # Connectors nobody owns through the cache: a partial load (a record
 # could not be read, so the list is rebuilt next call rather than
@@ -724,9 +727,10 @@ def get_connectors_with_meta(
 
     Kind is ``"env"`` for CONNECTION_STRINGS connectors, ``"databricks"``
     or ``"other"`` for stored connections. Ingestion needs it: an
-    env connector revalidates env admissibility before writing, so
-    queued env work stands down beside a UI connection created
-    since it loaded. The metadata describes exactly this set.
+    env connector revalidates env admissibility under the
+    connection-writer lock before writing, so queued env work
+    stands down beside a same-name UI connection created since it
+    loaded. The metadata describes exactly this set.
     """
     return _get_connectors_with_meta(lease=lease)
 

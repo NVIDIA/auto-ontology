@@ -1476,6 +1476,41 @@ def test_record_lookup_failure_ignores_legacy_catalog_copy() -> None:
     record = dal._record_from_row(row, None, lookup_failed=True)
     assert record.connection is None
     assert record.lookup_failed is True
+    # The row itself carries a payload, which is what proves a UI
+    # connection exists behind the failed lookup.
+    assert record.stored_payload is True
+
+
+def test_record_from_row_stored_payload_plumbing() -> None:
+    """stored_payload tracks the catalog row's own value through
+    every branch, so successor checks can tell a proven connection
+    from a genuinely unknown failed lookup."""
+    import auto_ontology.dal.connections as dal
+
+    secret = {"type": "postgres", "database": "catalog"}
+    empty = dal._record_from_row({"name": "x", "connection": None}, None, False)
+    assert empty.state is dal.ConnectionRecordState.EMPTY_ROW
+    assert empty.stored_payload is False
+
+    secret_only = dal._record_from_row({"name": "x", "connection": None}, secret, False)
+    assert secret_only.connection == secret
+    assert secret_only.stored_payload is False
+    assert secret_only.legacy_catalog_copy is False
+
+    both = dal._record_from_row({"name": "x", "connection": secret}, secret, False)
+    assert both.stored_payload is True
+    assert both.legacy_catalog_copy is True
+
+    corrupt_secret = dal._record_from_row(
+        {"name": "x", "connection": secret}, "not-a-mapping", False
+    )
+    assert corrupt_secret.state is dal.ConnectionRecordState.CORRUPT
+    assert corrupt_secret.stored_payload is True
+
+    unreadable_empty = dal._record_from_row(
+        {"name": "x", "connection": ""}, None, lookup_failed=True
+    )
+    assert unreadable_empty.stored_payload is False
 
 
 def test_chat_corrupt_record_cold_cache_untargeted_refuses(

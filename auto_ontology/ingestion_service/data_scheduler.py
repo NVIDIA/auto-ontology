@@ -25,6 +25,7 @@ from collections.abc import Callable
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
+    CONNECTOR_KINDS,
     close_ephemeral_connectors,
     get_connectors_with_meta,
     invalidate_connectors_cache,
@@ -104,16 +105,26 @@ class DataScheduler(IntervalScheduler):
             database_name = getattr(connector, "database_name", "?")
             # Kind from the metadata bound to this set, so an env
             # connector revalidates admissibility inside run_ingest.
-            # Name-checked: misaligned metadata must not label a
-            # stored connector env (or the reverse).
-            kind = (
-                meta[index][1]
-                if meta
-                and index < len(meta)
-                and meta[index][0].strip().casefold()
-                == str(database_name).strip().casefold()
-                else None
-            )
+            # Name-checked and fail closed, like the chat path:
+            # misaligned, missing or unrecognised metadata skips the
+            # connector rather than running it with an unknown kind,
+            # which is how an env connector would skip revalidation.
+            if (
+                not meta
+                or index >= len(meta)
+                or meta[index][0].strip().casefold()
+                != str(database_name).strip().casefold()
+                or not isinstance(meta[index][1], str)
+                or meta[index][1] not in CONNECTOR_KINDS
+            ):
+                failed += 1
+                logger.error(
+                    "ingest: skipping connection %s: connector metadata "
+                    "mismatch; refusing to guess its kind",
+                    database_name,
+                )
+                continue
+            kind = meta[index][1]
             try:
                 await asyncio.to_thread(run_ingest, connector, kind=kind)
                 succeeded += 1

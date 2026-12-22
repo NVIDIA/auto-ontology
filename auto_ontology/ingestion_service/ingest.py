@@ -17,6 +17,7 @@ from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.connectors.registry import (
+    CONNECTOR_KINDS,
     close_ephemeral_connectors,
     get_connectors_with_meta,
     invalidate_connectors_cache,
@@ -28,7 +29,7 @@ from auto_ontology.dal.reset import (
     delete_all_data,
     delete_semantic_layer,
 )
-from auto_ontology.dal.scope_lock import share_scope
+from auto_ontology.dal.scope_lock import hold_connection_writer, share_scope
 from auto_ontology.ingestion_service.connections import env_owns_database
 from auto_ontology.infra.feature_flags import (
     PII_DETECTION_ENABLED_KEY,
@@ -86,7 +87,7 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
-def run_ingest(connector: SQLDatabase, *, kind: str | None = None) -> None:
+def run_ingest(connector: SQLDatabase, *, kind: str) -> None:
     """Extract, embed, and persist a connector's tabular catalog.
 
     The connector's lifecycle is owned by the caller — ``run_ingest`` does not
@@ -110,19 +111,46 @@ def run_ingest(connector: SQLDatabase, *, kind: str | None = None) -> None:
     a thread pool that does not inherit the shared-scope context,
     so they must not take ``wait_for_reset`` themselves: a waiting
     reset would queue behind this share while the pool queued
-    behind the reset. An env-kind connector (*kind* from the
-    registry metadata) revalidates env admissibility inside the
-    share before writing, so queued env work stands down when a UI
-    connection has appeared since it loaded.
+    behind the reset.
+
+    *kind* is required and comes from the registry metadata bound to
+    the connector's set. Unknown provenance fails closed, as on the
+    chat path: guessing "stored" is exactly how an env connector
+    would skip revalidation, so an unrecognised kind skips the run.
+
+    An env-kind connector holds the connection-writer lock (the
+    same lock, in the same order, that create/update/delete take;
+    it includes the shared scope) for the whole run and revalidates
+    env admissibility inside it before writing. That makes the
+    recheck atomic against a same-name create: either the create
+    finished first and env stands down, or it waits for the run,
+    half-created empty row and all. The cost is that a same-name
+    create, edit or delete waits through embedding. A UI connection
+    created under a different name after the recheck is not
+    excluded by the per-name lock; the run rechecks after the
+    catalog phase and stops before tagging/embedding if one
+    appeared, and the next pass stands down.
     """
     if connector is None:
         raise ValueError("Connector is not set")
 
     database_name = connector.database_name
+    if not isinstance(kind, str) or kind not in CONNECTOR_KINDS:
+        logger.error(
+            "Data ingestion skipped for database %s: unknown connector "
+            "kind %r; refusing to guess its provenance",
+            database_name,
+            kind,
+        )
+        return
+    if kind == "env":
+        with hold_connection_writer(database_name):
+            if not _env_still_admissible(database_name):
+                return
+            _run_ingest_locked(connector, database_name, kind=kind)
+        return
     with share_scope(database_name):
-        if kind == "env" and not _env_still_admissible(database_name):
-            return
-        _run_ingest_locked(connector, database_name)
+        _run_ingest_locked(connector, database_name, kind=kind)
 
 
 def _env_still_admissible(database_name: str) -> bool:
@@ -132,6 +160,11 @@ def _env_still_admissible(database_name: str) -> bool:
     this run skips. A whole-store read failure keeps the registry's
     named degraded exception (env serves that call when nothing is
     known), so it logs and proceeds rather than reversing it here.
+    The catch is broad on purpose, mirroring the registry load:
+    per-record failures come back as records and block above, they
+    do not raise, so what raises here is the whole-store read or
+    Vault login, whose exception types span the catalog driver and
+    the Vault client. Type only is logged, never the message.
     """
     try:
         eligible = _env_is_eligible()
@@ -152,8 +185,10 @@ def _env_still_admissible(database_name: str) -> bool:
     return eligible
 
 
-def _run_ingest_locked(connector: SQLDatabase, database_name: str) -> None:
-    """Body of :func:`run_ingest`, shared scope already held."""
+def _run_ingest_locked(
+    connector: SQLDatabase, database_name: str, *, kind: str
+) -> None:
+    """Body of :func:`run_ingest`, scope/writer lock already held."""
     embed_params = get_embed_params()
 
     started = time.monotonic()
@@ -161,6 +196,19 @@ def _run_ingest_locked(connector: SQLDatabase, database_name: str) -> None:
 
     with _shared_connection(connector):
         tables_df, columns_df = ingest_catalog(connector)
+
+    # The writer lock excludes a same-name create for the whole env
+    # run, but not a different-name one, and not a writer bypassing
+    # the service (an older replica mid-rollout). Recheck before the
+    # tagging/embedding writes so a UI connection that appeared
+    # during the catalog phase stops the rest of the run.
+    if kind == "env" and not _env_still_admissible(database_name):
+        logger.info(
+            "Data ingestion for database %s stopped after the catalog "
+            "phase: env fallback is no longer admissible",
+            database_name,
+        )
+        return
 
     if is_flag_enabled(PII_DETECTION_ENABLED_KEY):
         _run_pii_detection(columns_df, database_name)
@@ -214,7 +262,7 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
             try:
                 found = next(
                     (
-                        (c, meta[index][1] if index < len(meta) else None)
+                        (index, c)
                         for index, c in enumerate(connectors)
                         if str(getattr(c, "database_name", "")).strip().casefold()
                         == key
@@ -227,8 +275,23 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
                         database_name,
                     )
                     return
-                connector, kind = found
-                run_ingest(connector, kind=kind)
+                index, connector = found
+                # Name-checked, fail closed like the scheduler and
+                # chat: misaligned metadata must not label this
+                # connector env or stored on a guess.
+                if (
+                    index >= len(meta)
+                    or meta[index][0].strip().casefold() != key
+                    or not isinstance(meta[index][1], str)
+                    or meta[index][1] not in CONNECTOR_KINDS
+                ):
+                    logger.error(
+                        "Ingest skipped for database %s: connector "
+                        "metadata mismatch; refusing to guess its kind",
+                        database_name,
+                    )
+                    return
+                run_ingest(connector, kind=meta[index][1])
             finally:
                 close_ephemeral_connectors(connectors)
             # Unconditional, unlike the ingest pass's own replay: neither

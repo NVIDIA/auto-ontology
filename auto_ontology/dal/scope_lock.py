@@ -18,7 +18,9 @@ single write takes the shared side with :func:`wait_for_reset` inside its own
 transaction. Shared on the writer's side, so uploads into one scope do not
 queue behind each other; per name, so resets of two scopes do not either. A
 reset of every scope takes the global key exclusively, which every writer
-shares.
+shares. Env ingestion is the one ingest that also holds
+:func:`hold_connection_writer` for its whole run, so its admissibility
+recheck is atomic against a same-name connection create.
 
 The held locks live on a dedicated connection, not a pooled one: an upload
 holds its lock while it embeds, and ten uploads at once would otherwise hold
@@ -57,6 +59,14 @@ _CONNECT_TIMEOUT_S = 3
 #: queue behind a waiting reset, which waits on the lock already held here --
 #: a deadlock Postgres cannot see, since one side of it is this process.
 _shared: ContextVar[frozenset[str]] = ContextVar("_shared_scopes", default=frozenset())
+
+#: Connection names this context already holds the writer lock for.
+#: Asking again would take the lock on a second connection and wait
+#: on the first, a self-deadlock Postgres cannot see. A nested hold
+#: for the same name joins the outer one instead.
+_connection_writers: ContextVar[frozenset[str]] = ContextVar(
+    "_connection_writers", default=frozenset()
+)
 
 
 def _connection_key(database_name: str) -> str:
@@ -155,7 +165,15 @@ def hold_connection_writer(database_name: str) -> Iterator[None]:
     lock serializes writers of this name; sharing the scope keeps a
     reset out for the whole write. The reset takes the scope
     exclusively and never the connection lock, so there is no cycle.
+
+    Reentrant for the same name in one context (a nested hold joins
+    the outer one); env ingestion holds this lock for its whole run,
+    so a caller already inside a writer must not self-deadlock.
     """
+    key = _connection_key(database_name)
+    if key in _connection_writers.get():
+        yield
+        return
     with _locked(
         "SELECT pg_advisory_lock_shared(%s), "
         "pg_advisory_lock_shared(hashtextextended(%s, 0)), "
@@ -163,16 +181,18 @@ def hold_connection_writer(database_name: str) -> Iterator[None]:
         (
             _ALL_SCOPES_LOCK,
             _scope_key(database_name),
-            _connection_key(database_name),
+            key,
         ),
     ):
         # Mark the scope shared in this context too, so a nested
         # share_scope/wait_for_reset does not queue behind a waiting
         # reset that is itself waiting on this writer.
         token = _shared.set(_shared.get() | {_scope_key(database_name)})
+        writer_token = _connection_writers.set(_connection_writers.get() | {key})
         try:
             yield
         finally:
+            _connection_writers.reset(writer_token)
             _shared.reset(token)
 
 
