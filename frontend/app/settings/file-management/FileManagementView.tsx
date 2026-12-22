@@ -32,7 +32,8 @@ import {
 	isProcessing,
 	nextIngestLapse,
 } from '@/lib/queries/conversationUploads';
-import type { ConversationUpload } from '@/types/conversationUploads';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import type { ConversationUpload, ConversationUploadState } from '@/types/conversationUploads';
 import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
 import type { TableColumn } from '@/types/table';
 import { TAGS_PANEL_PADDING } from '../tags/tags-path';
@@ -40,9 +41,12 @@ import {
 	baseName,
 	canRebuild,
 	fileType,
+	fileTypeLabel,
 	formatFileSize,
 	rebuildBlockedReason,
 	shownNames,
+	SORT_PARAM,
+	STATE_LABEL,
 	statusLabel,
 	uploaderName,
 	type FileSortField,
@@ -63,6 +67,9 @@ const successToast = (total: number): UploadToast => ({
 
 const errorToast = (message: string): UploadToast => ({ message, variant: ToastVariant.Error });
 
+/** Long enough that typing a name sends one search, not one per letter. */
+const SEARCH_DEBOUNCE_MS = 300;
+
 const SORT_OPTIONS: SortMenuOption<FileSortField>[] = [
 	{ key: 'name', label: 'File Name' },
 	{ key: 'type', label: 'File Type' },
@@ -71,25 +78,6 @@ const SORT_OPTIONS: SortMenuOption<FileSortField>[] = [
 	{ key: 'uploadedBy', label: 'Uploaded By' },
 	{ key: 'uploadedAt', label: 'Uploaded Date' },
 ];
-
-const sortText = (upload: ConversationUpload, field: FileSortField): string => {
-	if (field === 'status') return statusLabel(upload);
-	if (field === 'uploadedBy') return uploaderName(upload);
-	if (field === 'type') return fileType(upload.file_name);
-	return baseName(upload.file_name);
-};
-
-const compareUploads = (
-	a: ConversationUpload,
-	b: ConversationUpload,
-	field: FileSortField,
-): number => {
-	if (field === 'size') return a.size_bytes - b.size_bytes;
-	if (field === 'uploadedAt') return a.uploaded_at.localeCompare(b.uploaded_at);
-	return sortText(a, field).localeCompare(sortText(b, field), undefined, {
-		sensitivity: 'base',
-	});
-};
 
 /** Who uploaded, with the initial the rest of the app draws a person as. */
 const UploaderCell = ({ name, image }: { name: string; image?: string | null }) => (
@@ -140,9 +128,38 @@ const deleteMessage = (upload: ConversationUpload): string =>
 
 export const FileManagementView = () => {
 	const queryClient = useQueryClient();
-	const uploadsQuery = useQuery(conversationUploadQueries.list());
-	// App chats are remembered by the ingestion service, not uploaded, so only files are listed.
-	const uploads = (uploadsQuery.data ?? []).filter((upload) => upload.origin !== 'app');
+
+	const [query, setQuery] = useState('');
+	const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS);
+	const [sortBy, setSortBy] = useState<FileSortField>('uploadedAt');
+	const [direction, setDirection] = useState<SortDirection>('desc');
+	const [filter, setFilter] = useState<{ type: string[]; status: string[] }>({
+		type: [],
+		status: [],
+	});
+
+	// Another search, filter or order starts the list over at page one.
+	const listingKey = JSON.stringify([debouncedQuery, sortBy, direction, filter]);
+	const [pageState, setPageState] = useState({ key: listingKey, page: 1 });
+	const page = pageState.key === listingKey ? pageState.page : 1;
+	const setPage = (next: number) => setPageState({ key: listingKey, page: next });
+
+	const uploadsQuery = useQuery(
+		conversationUploadQueries.list({
+			query: debouncedQuery || undefined,
+			fileTypes: filter.type,
+			states: filter.status as ConversationUploadState[],
+			sortBy: SORT_PARAM[sortBy],
+			descending: direction === 'desc',
+			skip: (page - 1) * PAGE_SIZE,
+			limit: PAGE_SIZE,
+		}),
+	);
+	const listing = uploadsQuery.data;
+	const uploads = listing?.data ?? [];
+	const total = listing?.total ?? 0;
+	// The file types ignore the filters, so they say whether anything was uploaded at all.
+	const hasFiles = (listing?.file_types.length ?? 0) > 0;
 
 	const [uploadOpen, setUploadOpen] = useState(false);
 	const [confirmDelete, setConfirmDelete] = useState<ConversationUpload | null>(null);
@@ -155,25 +172,17 @@ export const FileManagementView = () => {
 		return () => window.clearTimeout(timer);
 	}, [toast]);
 
-	// A lapsed ingest reads as stalled, but polling has stopped by then and nothing
-	// else re-renders the list, so the next lapse is waited for here.
+	// A lapsed ingest reads as stalled on this clock, which the backend's need not
+	// agree with: polling can have stopped by then and nothing else re-renders the
+	// list, so the next lapse is waited for here.
 	const [lapsedAt, setLapsedAt] = useState(0);
 	useEffect(() => {
 		const now = Date.now();
-		const next = nextIngestLapse(uploadsQuery.data ?? [], now);
+		const next = nextIngestLapse(listing?.data ?? [], now);
 		if (next == null) return;
 		const timer = window.setTimeout(() => setLapsedAt(Date.now()), next - now + 1);
 		return () => window.clearTimeout(timer);
-	}, [uploadsQuery.data, lapsedAt]);
-
-	const [query, setQuery] = useState('');
-	const [sortBy, setSortBy] = useState<FileSortField>('uploadedAt');
-	const [direction, setDirection] = useState<SortDirection>('desc');
-	const [filter, setFilter] = useState<{ type: string[]; status: string[] }>({
-		type: [],
-		status: [],
-	});
-	const [page, setPage] = useState(1);
+	}, [listing, lapsedAt]);
 
 	const refresh = () => void invalidateConversationUploads(queryClient);
 
@@ -200,31 +209,25 @@ export const FileManagementView = () => {
 
 	const remove = async (upload: ConversationUpload) => {
 		const res = await conversationUploadsApi.delete(upload.id);
-		refresh();
 		if (res.error) {
+			refresh();
 			setToast(errorToast(res.message ?? 'The file could not be deleted.'));
 			return;
 		}
+		// The last file on a later page takes the list back a page rather than leave it empty.
+		if (uploads.length === 1 && page > 1) setPage(page - 1);
+		refresh();
 		setToast({ message: `"${upload.file_name}" deleted`, variant: ToastVariant.Success });
 	};
 
-	const needle = query.trim().toLowerCase();
-	const visible = uploads
-		.filter(
-			(upload) =>
-				(needle === '' || upload.file_name.toLowerCase().includes(needle)) &&
-				(filter.type.length === 0 || filter.type.includes(typeLabel(upload))) &&
-				(filter.status.length === 0 || filter.status.includes(statusLabel(upload))),
-		)
-		.sort((a, b) => compareUploads(a, b, sortBy) * (direction === 'asc' ? 1 : -1));
-
-	const lastPage = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
-	const currentPage = Math.min(page, lastPage);
-	const pageRows = visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-	const searching = needle !== '' || filter.status.length > 0 || filter.type.length > 0;
-
-	const types = [...new Set(uploads.map(typeLabel))].sort();
-	const statuses = [...new Set(uploads.map(statusLabel))].sort();
+	const types = (listing?.file_types ?? []).map((value) => ({
+		value,
+		label: fileTypeLabel(value),
+	}));
+	const statuses = (listing?.states ?? []).map((value) => ({
+		value,
+		label: STATE_LABEL[value],
+	}));
 	const names = shownNames(uploads);
 
 	const columns: TableColumn<ConversationUpload>[] = [
@@ -328,7 +331,7 @@ export const FileManagementView = () => {
 			onClick={() => setUploadOpen(true)}
 		>
 			<Icon name={IconName.File} className="h-6 w-6" />
-			{uploads.length === 0 ? 'Upload Files' : 'Upload New Files'}
+			{hasFiles ? 'Upload New Files' : 'Upload Files'}
 		</Button>
 	);
 
@@ -339,13 +342,13 @@ export const FileManagementView = () => {
 				<Spinner aria-label="Loading files" />
 			</div>
 		);
-	} else if (uploadsQuery.isError && uploads.length === 0) {
+	} else if (uploadsQuery.isError && listing == null) {
 		body = (
 			<div role="alert" className="flex flex-1 items-center justify-center">
 				<p className="text-sm text-error-text">{uploadsQuery.error.message}</p>
 			</div>
 		);
-	} else if (uploads.length === 0) {
+	} else if (!hasFiles) {
 		body = (
 			<div className="mx-auto flex w-full max-w-[900px] flex-1 flex-col gap-5">
 				{/* Same layout and art as the Zones empty state. */}
@@ -387,36 +390,21 @@ export const FileManagementView = () => {
 				<div className="flex items-center gap-3">
 					<InputsSearch
 						value={query}
-						onChange={(next) => {
-							setQuery(next);
-							setPage(1);
-						}}
+						onChange={setQuery}
 						placeholder="Search Files…"
 						aria-label="Search files"
 						className="min-w-0 flex-1"
 					/>
 					<FilterMenu
 						groups={[
-							{
-								key: 'type',
-								label: 'File Type',
-								options: types.map((value) => ({ value, label: value })),
-							},
-							{
-								key: 'status',
-								label: 'Status',
-								options: statuses.map((value) => ({ value, label: value })),
-							},
+							{ key: 'type', label: 'File Type', options: types },
+							{ key: 'status', label: 'Status', options: statuses },
 						]}
 						selected={filter}
-						onChange={(key, values) => {
-							setFilter((current) => ({ ...current, [key]: values }));
-							setPage(1);
-						}}
-						onReset={() => {
-							setFilter({ type: [], status: [] });
-							setPage(1);
-						}}
+						onChange={(key, values) =>
+							setFilter((current) => ({ ...current, [key]: values }))
+						}
+						onReset={() => setFilter({ type: [], status: [] })}
 					/>
 					<SortMenu
 						bordered
@@ -431,18 +419,18 @@ export const FileManagementView = () => {
 					{uploadButton}
 				</div>
 
-				{visible.length > 0 ? (
+				{uploads.length > 0 ? (
 					<Table
 						columns={columns}
 						layout="auto"
-						rows={pageRows}
+						rows={uploads}
 						rowKey={(upload) => upload.id}
 						pagination={
-							visible.length > PAGE_SIZE
+							total > PAGE_SIZE
 								? {
-										page: currentPage,
+										page,
 										pageSize: PAGE_SIZE,
-										totalItems: visible.length,
+										totalItems: total,
 										onPageChange: setPage,
 										rangeTextFormatFn: ({
 											firstItemIndex,
@@ -454,16 +442,16 @@ export const FileManagementView = () => {
 								: undefined
 						}
 					/>
-				) : searching ? (
+				) : (
 					<NoResults
 						className="flex-1"
 						message={
-							needle !== ''
-								? `'${query.trim()}' File Not Found`
+							debouncedQuery !== ''
+								? `'${debouncedQuery}' File Not Found`
 								: 'No Files Match The Filters'
 						}
 					/>
-				) : null}
+				)}
 			</div>
 		);
 	}
