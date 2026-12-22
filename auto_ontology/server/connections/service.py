@@ -159,6 +159,21 @@ def _changed_destination_fields(
     )
 
 
+def _changed_destination(
+    connection: Mapping[str, Any], stored: Mapping[str, Any]
+) -> list[str]:
+    """What about the destination differs from the stored connection, by name.
+
+    An ODBC connection names its server in free-form attributes, so a changed
+    DSN, driver or attribute may be another host and is compared as a whole.
+    """
+    if _is_odbc(connection):
+        if _odbc_target(connection) != _odbc_target(stored):
+            return ["DSN, driver or attributes"]
+        return []
+    return _changed_destination_fields(connection, stored)
+
+
 def _with_stored_secrets(
     connection: dict[str, Any], stored: dict[str, Any]
 ) -> dict[str, Any]:
@@ -173,24 +188,8 @@ def _with_stored_secrets(
     credential again.
     """
     merged = dict(connection)
-    if not _is_odbc(merged):
-        changed = _changed_destination_fields(merged, stored)
-        if changed:
-            blank = sorted(
-                field
-                for field in SECRET_FIELDS
-                if stored.get(field) and not str(merged.get(field) or "").strip()
-            )
-            if blank:
-                raise ValueError(
-                    f"The connection's {', '.join(changed)} changed, so the stored "
-                    f"{', '.join(blank)} is not reused: enter it again"
-                )
-            return merged
-    if _is_odbc(merged) and _odbc_target(merged) != _odbc_target(stored):
-        # An ODBC driver connection names its server in free-form attributes,
-        # so a changed DSN, driver or attribute may be another host: the
-        # stored credentials are not sent to it unless they are typed again.
+    changed = _changed_destination(merged, stored)
+    if changed:
         blank = sorted(
             field
             for field in SECRET_FIELDS
@@ -198,7 +197,7 @@ def _with_stored_secrets(
         )
         if blank:
             raise ValueError(
-                "The ODBC data source changed, so the stored "
+                f"The connection's {', '.join(changed)} changed, so the stored "
                 f"{', '.join(blank)} is not reused: enter it again"
             )
         return merged
