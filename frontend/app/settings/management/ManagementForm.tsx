@@ -33,6 +33,8 @@ const AGENT_FLAGS: FeatureFlagKey[] = [
 	'visualization_enabled',
 	'kumo_prediction_enabled',
 	'conversation_verify_enabled',
+	'conversation_enabled',
+	'app_conversation_enabled',
 	'conversation_briefing_enabled',
 ];
 

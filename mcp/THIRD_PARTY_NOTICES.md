@@ -96,6 +96,11 @@ built with `--build-arg WITH_FABRIC=true`) installs `pyodbc` and
 `azure-identity`; the latter pulls in `azure-core`, `msal` and
 `msal-extensions`, all MIT. The extra is not installed by default.
 
+The optional `odbc` extra (`uv sync --extra odbc`, or the backend image built
+with `--build-arg WITH_ODBC=true`) installs `pyodbc`, MIT. The image then also
+installs Ubuntu's `unixodbc` package (unixODBC; its libraries are LGPL-2.1),
+used unmodified. Neither is installed by default.
+
 ### Backend development dependencies (not redistributed)
 
 | Component | Version | License | Project URL |

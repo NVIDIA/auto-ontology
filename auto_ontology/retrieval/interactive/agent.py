@@ -4,9 +4,7 @@
 
 """One budget-aware ReAct episode per interactive task.
 
-The alternative to the coordinator (:mod:`.coordinator`): instead of deciding
-outside the model when to clarify, what to ground, and when to submit, the
-whole task -- both phases, every retry -- is one episode. The model looks up
+The whole task -- both phases, every retry -- is one episode. The model looks up
 column meanings and the task's knowledge base for free, asks the user only what
 those do not answer, and submits to the caller's grader, reading the budget
 after every tool call. The caller owns the budget and the grader, and gets the

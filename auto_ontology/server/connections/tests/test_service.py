@@ -217,12 +217,15 @@ def test_update_connection_keeps_the_stored_secret_when_left_blank() -> None:
     ):
         service.update_connection(
             database_name="database",
-            connection={**_snowflake_connection(), "password": "", "user": "renamed"},
+            connection={
+                **_snowflake_connection(),
+                "password": "",
+                "warehouse": "warehouse",
+            },
         )
 
     updated = json.loads(insert_connection.call_args.kwargs["connection"])
     assert updated["password"] == "secret"
-    assert updated["user"] == "renamed"
     # The schema allowlist is untouched, so the ingested graph is still correct.
     trigger_ingest.assert_not_called()
 
@@ -242,13 +245,254 @@ def test_update_connection_keeps_the_stored_truststore_password() -> None:
             connection={
                 **_kyuubi_connection(),
                 "truststore_password": "",
-                "host": "hive2.example.com",
             },
         )
 
     updated = json.loads(insert_connection.call_args.kwargs["connection"])
     assert updated["truststore_password"] == "secret"
-    assert updated["host"] == "hive2.example.com"
+
+
+@pytest.mark.parametrize(
+    ("stored", "secret", "changes"),
+    [
+        (_snowflake_connection, "password", {"account": "attacker"}),
+        (_fabric_connection, "password", {"host": "attacker.example.com"}),
+        (_fabric_connection, "password", {"tenant_id": "other-tenant"}),
+        (_kyuubi_connection, "truststore_password", {"host": "attacker.example.com"}),
+        (_kyuubi_connection, "truststore_password", {"port": "10001"}),
+        (_kyuubi_connection, "truststore_password", {"truststore": "/tmp/own.jks"}),
+        (_databricks_connection, "password", {"host": "attacker.databricks.com"}),
+        (_databricks_connection, "password", {"http_path": "/sql/1.0/other"}),
+        # A setting no one thought of: anything outside the identity and scope
+        # fields counts as a possible destination.
+        (_snowflake_connection, "password", {"warehouse": "other"}),
+        # The user too: a stored password is not tried for another account.
+        (_snowflake_connection, "password", {"user": "other"}),
+        (_kyuubi_connection, "truststore_password", {"user": "other"}),
+        (_databricks_connection, "password", {"token_url": "https://attacker.example"}),
+        # Case matters: paths and some hosts are case-sensitive.
+        (_databricks_connection, "password", {"http_path": "/SQL/1.0/warehouses/W"}),
+    ],
+)
+@pytest.mark.parametrize("operation", ["test_replacing", "update"])
+def test_stored_secret_is_not_sent_to_a_changed_destination(
+    stored: object, secret: str, changes: dict[str, object], operation: str
+) -> None:
+    """A blank credential is "unchanged" only while the connection still points at
+    the server it was saved for. Otherwise a caller could name its own host, leave
+    the secret blank and read it off the wire, nothing persisted."""
+    stored_connection = stored()  # type: ignore[operator]
+    incoming = {**stored_connection, **changes, secret: ""}
+    # A database name unchanged and no type change: only the destination moves.
+    with (
+        patch.object(service, "_stored_connection", return_value=stored_connection),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "create_connector") as create_connector,
+        patch.object(service, "insert_connection") as insert_connection,
+    ):
+        with pytest.raises(ValueError, match="is not reused"):
+            if operation == "test_replacing":
+                service.test_connection(
+                    incoming, replacing=str(stored_connection["database"])
+                )
+            else:
+                service.update_connection(
+                    database_name=str(stored_connection["database"]),
+                    connection=incoming,
+                )
+    create_connector.assert_not_called()
+    insert_connection.assert_not_called()
+
+
+def _clickhouse_connection(**changes: object) -> dict[str, object]:
+    return {
+        "type": "clickhouse",
+        "host": "ch.example.com",
+        "user": "ro",
+        "password": "secret",
+        "database": "d",
+        **changes,
+    }
+
+
+def _postgres_connection(**changes: object) -> dict[str, object]:
+    return {
+        "type": "postgresql",
+        "host": "db.example.com",
+        "user": "svc",
+        "password": "secret",
+        "database": "sales",
+        **changes,
+    }
+
+
+@pytest.mark.parametrize(
+    ("stored", "incoming"),
+    [
+        # A port left out is the connector's default.
+        (_postgres_connection(), _postgres_connection(port="5432")),
+        (_postgres_connection(port="5432"), _postgres_connection()),
+        # Booleans the form always sends but an older row may lack.
+        (
+            _fabric_connection(),
+            {
+                **_fabric_connection(),
+                "token_auth": "true",
+                "include_query_history": False,
+            },
+        ),
+        (
+            {**_fabric_connection(), "token_auth": "TRUE"},
+            {**_fabric_connection(), "token_auth": True},
+        ),
+        # BigQuery chooses what is read, not who receives the key.
+        (
+            {"type": "bigquery", "database": "p", "credentials_json": "{}"},
+            {
+                "type": "bigquery",
+                "database": "p",
+                "project": "p",
+                "datasets": ["new"],
+                "location": "EU",
+                "auth_mode": "service_account",
+            },
+        ),
+        # HeavyDB's protocol left out is "binary".
+        (
+            {
+                "type": "heavydb",
+                "host": "h",
+                "user": "u",
+                "password": "secret",
+                "database": "d",
+            },
+            {
+                "type": "heavydb",
+                "host": "h",
+                "user": "u",
+                "password": "",
+                "database": "d",
+                "protocol": "binary",
+            },
+        ),
+        # Flags the connectors read as on or off in more than one spelling.
+        (
+            {**_fabric_connection(), "token_auth": "1"},
+            {**_fabric_connection(), "token_auth": "true"},
+        ),
+        (
+            {**_fabric_connection(), "include_query_history": "yes"},
+            {**_fabric_connection(), "include_query_history": "1"},
+        ),
+        # A pasted URL is the host to the connectors that take one.
+        (
+            _databricks_connection(host="https://example.databricks.com/"),
+            _databricks_connection(host="example.databricks.com"),
+        ),
+        (_postgres_connection(host="db.example.com/"), _postgres_connection()),
+        (
+            _clickhouse_connection(host="ch.example.com:9440"),
+            _clickhouse_connection(host="ch.example.com:9440"),
+        ),
+    ],
+)
+def test_stored_secret_is_reused_when_only_defaults_or_scope_differ(
+    stored: dict[str, object], incoming: dict[str, object]
+) -> None:
+    secret = "password" if "password" in stored else "credentials_json"
+    merged = service._with_stored_secrets({**incoming, secret: ""}, stored)
+    assert merged[secret] == stored[secret]
+
+
+@pytest.mark.parametrize(
+    ("stored", "changes"),
+    [
+        (_postgres_connection(), {"port": "5433"}),
+        # A setting the request clears is not "unchanged": the connector fills in
+        # a default, which can be another account or a weaker transport.
+        (
+            {**_clickhouse_connection(), "protocol": "https"},
+            {"protocol": ""},
+        ),
+        (_clickhouse_connection(), {"user": ""}),
+        (_postgres_connection(ssl_verify="false"), {"ssl_verify": ""}),
+        # A host that pastes its own port is not the connector's default port.
+        (_clickhouse_connection(host="ch.example.com:9440"), {"port": "8123"}),
+        (_postgres_connection(port="5432"), {"port": "5433"}),
+        ({**_fabric_connection(), "token_auth": "true"}, {"token_auth": "false"}),
+        (_fabric_connection(), {"include_query_history": "true"}),
+        (_databricks_connection(), {"host": "https://other.databricks.com/"}),
+        (
+            {
+                "type": "heavydb",
+                "host": "h",
+                "user": "u",
+                "password": "secret",
+                "database": "d",
+            },
+            {"protocol": "http"},
+        ),
+        (
+            {
+                "type": "clickhouse",
+                "host": "https://ch.example.com",
+                "user": "u",
+                "password": "secret",
+                "database": "d",
+            },
+            {"host": "ch.example.com"},
+        ),
+    ],
+)
+def test_a_genuinely_different_port_or_flag_is_still_a_change(
+    stored: dict[str, object], changes: dict[str, object]
+) -> None:
+    with pytest.raises(ValueError, match="is not reused"):
+        service._with_stored_secrets({**stored, **changes, "password": ""}, stored)
+
+
+def test_an_odbc_user_change_does_not_reuse_the_stored_password() -> None:
+    stored = _odbc_connection()
+    with pytest.raises(ValueError, match="user changed"):
+        service._with_stored_secrets(
+            {**stored, "user": "admin", "password": ""}, stored
+        )
+    unchanged = service._with_stored_secrets({**stored, "password": ""}, stored)
+    assert unchanged["password"] == "secret"
+
+
+def test_a_changed_destination_is_accepted_when_the_secret_is_typed_again() -> None:
+    stored = _databricks_connection()
+    incoming = {**stored, "host": "other.databricks.com", "password": "new-secret"}
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(
+            service, "build_connection_string", return_value="unused"
+        ) as build,
+        patch.object(
+            service, "create_connector", return_value=_StubConnector(["sales"])
+        ),
+    ):
+        assert service.test_connection(incoming, replacing="main") == ["sales"]
+    assert build.call_args.args[0]["password"] == "new-secret"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"host": " example.databricks.com "},
+        {"schemas": ["sales"]},
+        {"sso_federation": True},
+    ],
+)
+def test_stored_secret_is_still_reused_when_the_destination_is_unchanged(
+    changes: dict[str, object],
+) -> None:
+    """Surrounding whitespace and the scope fields do not change where the secret
+    goes, so editing them does not force it to be retyped."""
+    stored = _databricks_connection()
+    merged = service._with_stored_secrets({**stored, **changes, "password": ""}, stored)
+    assert merged["password"] == "secret"
 
 
 def _athena_connection(**extra: object) -> dict[str, object]:
@@ -894,7 +1138,7 @@ def test_update_connection_reads_the_type_without_regard_to_case() -> None:
 
 def test_replacement_test_inherits_type_and_accepts_a_new_host() -> None:
     stored = _databricks_connection()
-    incoming = {**stored, "host": "other.databricks.com", "password": ""}
+    incoming = {**stored, "host": "other.databricks.com", "password": "typed"}
     incoming.pop("type")
     with (
         patch.object(service, "_stored_connection", return_value=stored),
@@ -909,7 +1153,7 @@ def test_replacement_test_inherits_type_and_accepts_a_new_host() -> None:
     tested = build.call_args.args[0]
     assert tested["type"] == "databricks"
     assert tested["host"] == "other.databricks.com"
-    assert tested["password"] == stored["password"]
+    assert tested["password"] == "typed"
 
 
 @pytest.mark.parametrize("editing", [False, True])
@@ -1089,3 +1333,113 @@ def test_oracle_explicit_schema_with_single_schema_is_accepted(
             assert "schema" not in stored
             assert stored["schemas"] == ["HR"]
             trigger_ingest.assert_called_once()
+
+
+def _odbc_connection(**changes: object) -> dict[str, object]:
+    return {
+        "type": "odbc",
+        "driver": "OpenLink Generic Unicode Driver",
+        "attributes": "Host=db.example.com\nPort=5000",
+        "user": "dba",
+        "password": "secret",
+        "database": "database",
+        **changes,
+    }
+
+
+@pytest.fixture(autouse=True)
+def _approved_odbc_drivers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "ODBC_ALLOWED_DRIVERS", "OpenLink Generic Unicode Driver,Another Driver"
+    )
+
+
+class _ClosingConnector:
+    closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _update_odbc(stored: dict[str, object], incoming: dict[str, object]) -> object:
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+        patch.object(service, "create_connector", return_value=_ClosingConnector()),
+    ):
+        service.update_connection(database_name="database", connection=incoming)
+    return json.loads(insert_connection.call_args.kwargs["connection"])
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"attributes": "Host=elsewhere.example.com\nPort=5000"},
+        {"driver": "Another Driver"},
+        {"driver": "", "dsn": "Other"},
+    ],
+)
+def test_an_odbc_edit_to_another_target_does_not_reuse_the_password(
+    changes: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError, match="password is not reused"):
+        _update_odbc(_odbc_connection(), _odbc_connection(password="", **changes))
+
+
+def test_an_odbc_edit_to_another_target_takes_a_typed_password() -> None:
+    incoming = _odbc_connection(
+        password="typed", attributes="Host=elsewhere.example.com\nPort=5000"
+    )
+    assert _update_odbc(_odbc_connection(), incoming)["password"] == "typed"
+
+
+def test_an_odbc_edit_to_the_same_target_keeps_the_stored_password() -> None:
+    # Same attributes, reordered and with the names in another case.
+    incoming = _odbc_connection(
+        password="", attributes="port=5000\n\nHOST=db.example.com"
+    )
+    assert _update_odbc(_odbc_connection(), incoming)["password"] == "secret"
+
+
+def test_an_odbc_connection_is_connected_once_before_it_is_saved() -> None:
+    connector = _ClosingConnector()
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+        patch.object(service, "create_connector", return_value=connector) as create,
+    ):
+        service.create_connection(connection=_odbc_connection())
+    assert create.call_args.args[0].startswith("odbc://")
+    assert connector.closed
+    insert_connection.assert_called_once()
+
+
+def test_an_odbc_connection_that_cannot_connect_is_not_saved() -> None:
+    refused = ValueError("The ODBC driver cannot work in catalog 'Other'")
+    with (
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+        patch.object(service, "create_connector", side_effect=refused),
+    ):
+        with pytest.raises(ValueError, match="cannot work in catalog"):
+            service.create_connection(connection=_odbc_connection(catalog="Other"))
+    insert_connection.assert_not_called()
+    trigger_ingest.assert_not_called()
+
+
+def test_an_odbc_edit_cannot_repeat_an_attribute() -> None:
+    stored = _odbc_connection(attributes="Host=db.example.com\nPort=5000")
+    incoming = _odbc_connection(
+        password="typed",
+        attributes="Host=other.example.com\nHost=db.example.com\nPort=5000",
+    )
+    with pytest.raises(ValueError, match="more than once"):
+        _update_odbc(stored, incoming)

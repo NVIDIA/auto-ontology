@@ -109,26 +109,30 @@ def test_a_range_keeps_both_end_days_and_drops_undated_notes() -> None:
 def test_a_listing_for_one_day_holds_only_that_day(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(digest, "fetch_digests", lambda _: DATED)
+    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: DATED)
 
-    text = digest_listing("db", 10_000, start="2026-11-04", end="2026-11-04")
+    text = digest_listing(
+        "db", 10_000, owner="u1", start="2026-11-04", end="2026-11-04"
+    )
 
     assert "[1] note" in text and "[2] note" in text
     assert "[0] note" not in text and "[3] note" not in text
 
 
 def test_no_dates_lists_every_note(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(digest, "fetch_digests", lambda _: DATED)
+    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: DATED)
 
-    assert digest_listing("db", 10_000).count(" note") == len(DATED)
+    assert digest_listing("db", 10_000, owner="u1").count(" note") == len(DATED)
 
 
 def test_an_empty_range_says_where_the_notes_are(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(digest, "fetch_digests", lambda _: DATED)
+    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: DATED)
 
-    text = digest_listing("db", 10_000, start="2025-11-04", end="2025-11-04")
+    text = digest_listing(
+        "db", 10_000, owner="u1", start="2025-11-04", end="2025-11-04"
+    )
 
     assert text.startswith("No notes are dated from 2025-11-04 through 2025-11-04")
     assert "2026-11-03 to 2026-11-05" in text
@@ -168,10 +172,12 @@ def test_notes_cut_past_half_give_way_to_the_level_above() -> None:
 def test_a_range_on_a_condensed_note_lists_the_notes_under_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(digest, "fetch_digests", lambda _: TREE)
+    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: TREE)
 
-    whole = digest_listing("db", 5_000)
-    one_day = digest_listing("db", 5_000, start="2026-11-02", end="2026-11-02")
+    whole = digest_listing("db", 5_000, owner="u1")
+    one_day = digest_listing(
+        "db", 5_000, owner="u1", start="2026-11-02", end="2026-11-02"
+    )
 
     assert "level 1" in whole and "Pass a note's dates" in whole
     assert "(November-01-2026 to November-03-2026)" in whole
@@ -183,9 +189,11 @@ def test_opening_a_condensed_note_too_long_to_fit_gives_the_notes_under_it(
 ) -> None:
     under = [_long(i, 1 + i // 30) for i in range(60)]
     above = [_long(0, 1, level=1, until=2)]
-    monkeypatch.setattr(digest, "fetch_digests", lambda _: under + above)
+    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: under + above)
 
-    text = digest_listing("db", 20_000, start="2026-11-01", end="2026-11-02")
+    text = digest_listing(
+        "db", 20_000, owner="u1", start="2026-11-01", end="2026-11-02"
+    )
 
     assert len(text) <= 20_000
     assert "level 1" not in text and "level 0" in text
@@ -225,7 +233,7 @@ def test_the_others_are_measured_at_their_top_level(
         + [_of("b", 0)]
         + [_of("new", i) for i in range(5)]
     )
-    monkeypatch.setattr(digest, "fetch_digests", lambda _: stored)
+    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: stored)
 
     size = digest._others_size("db", [("new", 0, 0)])
 
@@ -406,7 +414,7 @@ def test_a_full_rebuild_replaces_every_note_of_the_database(
 ) -> None:
     stored = {}
     monkeypatch.setattr(digest, "_database_id", lambda _: "db-1")
-    monkeypatch.setattr(digest, "fetch_turns", lambda _, spans: [])
+    monkeypatch.setattr(digest, "fetch_turns", lambda _, spans, **__: [])
     monkeypatch.setattr(
         digest, "_store", lambda *args, **kwargs: stored.update(kwargs) or True
     )
@@ -423,7 +431,7 @@ def test_a_rebuild_of_one_conversation_replaces_only_its_notes(
     monkeypatch.setattr(digest, "_database_id", lambda _: "db-1")
     monkeypatch.setattr(digest, "_others_size", lambda *_: 0)
     monkeypatch.setattr(
-        digest, "fetch_turns", lambda _, spans: asked.extend(spans) or []
+        digest, "fetch_turns", lambda _, spans, **__: asked.extend(spans) or []
     )
     monkeypatch.setattr(digest, "_store", lambda *a, **k: stored.update(k) or True)
 
@@ -433,18 +441,18 @@ def test_a_rebuild_of_one_conversation_replaces_only_its_notes(
 
 
 def test_a_reversed_range_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(digest, "fetch_digests", lambda _: DATED)
+    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: DATED)
 
     assert digest_listing(
-        "db", 10_000, start="2026-11-05", end="2026-11-03"
+        "db", 10_000, owner="u1", start="2026-11-05", end="2026-11-03"
     ).startswith("Error: start 2026-11-05 is after end")
 
 
 def test_an_unreadable_day_is_an_error_not_every_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(digest, "fetch_digests", lambda _: DATED)
+    monkeypatch.setattr(digest, "fetch_digests", lambda *_, **__: DATED)
 
-    assert digest_listing("db", 10_000, end="early November").startswith(
+    assert digest_listing("db", 10_000, owner="u1", end="early November").startswith(
         "Error: end must be one day"
     )

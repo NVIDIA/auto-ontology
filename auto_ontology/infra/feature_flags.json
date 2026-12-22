@@ -25,6 +25,14 @@
       "description": "Captures the distinct value set per column to detect enum-like fields."
     },
     {
+      "key": "description_sample_values_enabled",
+      "name": "Sample Values From Descriptions",
+      "group": "Catalog Ingest",
+      "category": "Structured - population",
+      "default": false,
+      "description": "Takes each column's sample values from its description (e.g. 'Possible values: …', 'Example: …') and removes them from it. Sample values are no longer taken from the warehouse, and the distinct and key value probes are skipped. Data Profiling and Date Time Fields - Date Format may still read a bounded sample of rows. Edits descriptions even when certified, so use it only on stores no one curates by hand (e.g. benchmark datasets)."
+    },
+    {
       "key": "description_generation_enabled",
       "name": "Description Generation",
       "group": "Catalog Ingest",
@@ -135,6 +143,22 @@
       "category": "Conversations - population",
       "default": false,
       "description": "Double-checks memory built from past conversations against the original turns. Slower builds."
+    },
+    {
+      "key": "conversation_enabled",
+      "name": "Conversation Memory",
+      "group": "Retrieval",
+      "category": "Conversations - retrieval",
+      "default": false,
+      "description": "Lets the chat agent answer from conversation memory: the asking user's own remembered app chats and the transcripts they uploaded, never another user's."
+    },
+    {
+      "key": "app_conversation_enabled",
+      "name": "Learn from App Chats",
+      "group": "Retrieval",
+      "category": "Conversations - population",
+      "default": false,
+      "description": "Turns app chats into conversation memory for their database once a chat has had no new answers for 30 minutes. Each chat is recalled only for the user who had it: one user's questions, answers and SQL are never shown to another. Deleting a chat removes its memory."
     },
     {
       "key": "conversation_briefing_enabled",

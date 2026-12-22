@@ -30,7 +30,7 @@
                 "type": "null"
               }
             ],
-            "description": "The transcript's id in its scope. Defaults to the file's name.",
+            "description": "The transcript's id in its scope. Defaults to the file's name, suffixed past any other user's transcript of that name.",
             "title": "Conversation Id"
           },
           "database_name": {
@@ -1026,7 +1026,7 @@
       },
       "ConversationUpload": {
         "additionalProperties": true,
-        "description": "A transcript uploaded through the app, and how far it has got.\n\n``database_name`` is the memory scope the turns were written under: the\ndatabase chat searches them from. ``status`` is one of ``ingesting``,\n``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already\nmeans turn search answers from it, and ``error`` says why a ``failed`` one\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header,\nnull when the request carried none.",
+        "description": "A transcript uploaded through the app, and how far it has got.\n\n``database_name`` is the memory scope the turns were written under: the\ndatabase chat searches them from. ``status`` is one of ``ingesting``,\n``ingested``, ``building``, ``ready`` or ``failed``; ``ingested`` already\nmeans turn search answers from it, and ``error`` says why a ``failed`` one\nstopped. ``uploaded_by`` is the uploader's user id from the gateway header,\nnull when the request carried none. ``origin`` is ``upload`` for a file, or\n``app`` for a chat from the app remembered by the ingestion service.",
         "properties": {
           "conversation_id": {
             "title": "Conversation Id",
@@ -1065,6 +1065,11 @@
           },
           "id": {
             "title": "Id",
+            "type": "string"
+          },
+          "origin": {
+            "default": "upload",
+            "title": "Origin",
             "type": "string"
           },
           "size_bytes": {
@@ -1111,13 +1116,15 @@
       },
       "ConversationUploadConflict": {
         "additionalProperties": true,
-        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested.",
+        "description": "Why an upload was refused with 409.\n\n``code`` is for a caller deciding what to offer: only ``exists`` is one that\nuploading again with ``replace=true`` gets past. ``in_progress`` passes once\nthe ingest, build or delete ends, and ``lost`` means the upload was replaced,\ndeleted or reset while it ingested. ``owned`` means the requested\n``conversation_id`` is another user's transcript, which no one else may\nreplace; another id gets past it. ``ambiguous`` means no scope was named\nand the uploader has this file in several; naming one, or deleting the\ncopies not wanted, gets past it.",
         "properties": {
           "code": {
             "enum": [
               "exists",
               "in_progress",
-              "lost"
+              "lost",
+              "owned",
+              "ambiguous"
             ],
             "title": "Code",
             "type": "string"
@@ -1571,19 +1578,6 @@
         "title": "DataResponse[DeletedConversationUpload]",
         "type": "object"
       },
-      "DataResponse_EntityCoverageResult_": {
-        "additionalProperties": true,
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/EntityCoverageResult"
-          }
-        },
-        "required": [
-          "data"
-        ],
-        "title": "DataResponse[EntityCoverageResult]",
-        "type": "object"
-      },
       "DataResponse_ExplorationLinkPath_": {
         "additionalProperties": true,
         "properties": {
@@ -2027,116 +2021,6 @@
           "data"
         ],
         "title": "DescriptionSuggestionResponse",
-        "type": "object"
-      },
-      "EntityCoverageCandidate": {
-        "additionalProperties": true,
-        "description": "One retrieved semantic candidate, ranked by vector distance.",
-        "properties": {
-          "attribute": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Attribute"
-          },
-          "id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Id"
-          },
-          "label": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Label"
-          },
-          "term": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Term"
-          }
-        },
-        "title": "EntityCoverageCandidate",
-        "type": "object"
-      },
-      "EntityCoverageRequest": {
-        "description": "Payload for the entity-coverage route.",
-        "properties": {
-          "max_distance": {
-            "default": 0.75,
-            "description": "Maximum L2 vector distance for a candidate to count (lower score = closer match).",
-            "exclusiveMinimum": 0.0,
-            "title": "Max Distance",
-            "type": "number"
-          },
-          "question": {
-            "minLength": 1,
-            "title": "Question",
-            "type": "string"
-          }
-        },
-        "required": [
-          "question"
-        ],
-        "title": "EntityCoverageRequest",
-        "type": "object"
-      },
-      "EntityCoverageResult": {
-        "additionalProperties": true,
-        "description": "A 0\u20131 coverage grade with the candidates it was graded from.\n\n``uncovered_entities`` is only present when the flow was asked for it.",
-        "properties": {
-          "candidates": {
-            "items": {
-              "$ref": "#/components/schemas/EntityCoverageCandidate"
-            },
-            "title": "Candidates",
-            "type": "array"
-          },
-          "coverage": {
-            "title": "Coverage",
-            "type": "number"
-          },
-          "uncovered_entities": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Uncovered Entities"
-          }
-        },
-        "required": [
-          "coverage"
-        ],
-        "title": "EntityCoverageResult",
         "type": "object"
       },
       "ExplorationEdge": {
@@ -7137,8 +7021,15 @@
             "type": "string"
           },
           "created_by": {
-            "title": "Created By",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
           },
           "description": {
             "anyOf": [
@@ -7185,8 +7076,7 @@
         "required": [
           "name",
           "color",
-          "items",
-          "created_by"
+          "items"
         ],
         "title": "ZoneCreate",
         "type": "object"
@@ -7838,7 +7728,7 @@
     },
     "/api/conversation-uploads": {
       "get": {
-        "description": "List uploaded conversations, newest first, with their status.",
+        "description": "List uploaded conversations, newest first, with their status.\n\nApp chats' memory is listed only to the user who had each chat.",
         "operationId": "list_conversation_uploads_api_conversation_uploads_get",
         "responses": {
           "200": {
@@ -7858,7 +7748,7 @@
         ]
       },
       "post": {
-        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once every turn is written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.\nIts graph is then built in the background, through ``building`` to\n``ready``, or ``failed`` with the error.",
+        "description": "Upload one transcript JSON file and ingest its turns.\n\nAccepts ``{\"chat\": [[message, ...], ...]}`` (sessions) or a flat\n``{\"messages\": [...]}`` / ``[...]`` list, where each message has ``role``\nand ``content``. Returns once every turn is written and embedded, with the\nupload in status ``ingested``; turn search answers from it from then on.\nIts graph is then built in the background, through ``building`` to\n``ready``, or ``failed`` with the error.\n\nThe uploader owns the transcript: chat recalls it for them alone, and only\nthey may replace it.",
         "operationId": "upload_conversation_api_conversation_uploads_post",
         "parameters": [
           {
@@ -7895,6 +7785,9 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "No user named: the upload becomes its uploader's memory, so it must come through the app, which names the signed-in user"
+          },
           "409": {
             "content": {
               "application/json": {
@@ -7903,7 +7796,7 @@
                 }
               }
             },
-            "description": "The conversation exists and replace was not set, it is still being ingested, built or deleted, or it was replaced, deleted or reset while this upload ingested; ``code`` says which"
+            "description": "The conversation exists and replace was not set, it is another user's, it is still being ingested, built or deleted, it was replaced, deleted or reset while this upload ingested, or the file is in several scopes and none was named; ``code`` says which"
           },
           "413": {
             "description": "The file is larger than the upload limit"
@@ -7923,7 +7816,7 @@
     },
     "/api/conversation-uploads/{upload_id}": {
       "delete": {
-        "description": "Delete an uploaded conversation with its turns, graph and vectors.\n\nWhen it was the last thing in a scope created for it, the scope's database\nis deleted too, and ``scope_removed`` says so. A failed delete keeps the\nupload, so deleting it again retries.",
+        "description": "Delete an uploaded conversation with its turns, graph and vectors.\n\nWhen it was the last thing in a scope created for it, the scope's database\nis deleted too, and ``scope_removed`` says so. A failed delete keeps the\nupload, so deleting it again retries. Another user's app chat memory is\nnot found: it goes when its chat is deleted.",
         "operationId": "delete_conversation_upload_api_conversation_uploads__upload_id__delete",
         "parameters": [
           {
@@ -7973,7 +7866,7 @@
         ]
       },
       "get": {
-        "description": "Read one uploaded conversation and its status.",
+        "description": "Read one uploaded conversation and its status.\n\nAnother user's app chat memory is not found.",
         "operationId": "get_conversation_upload_api_conversation_uploads__upload_id__get",
         "parameters": [
           {
@@ -8019,7 +7912,7 @@
     },
     "/api/conversation-uploads/{upload_id}/rebuild": {
       "post": {
-        "description": "Build an uploaded conversation's graph again, in the background.\n\nFor a build that failed, or a graph to refresh. Returns the upload back in\nstatus ``ingested``, waiting for its build; one already waiting is\nreturned as it is. A graph already built keeps answering until the new\none replaces it. An upload whose ingest failed has no turns to build from\nand must be uploaded again.",
+        "description": "Build an uploaded conversation's graph again, in the background.\n\nFor a build that failed, or a graph to refresh. Returns the upload back in\nstatus ``ingested``, waiting for its build; one already waiting is\nreturned as it is. A graph already built keeps answering until the new\none replaces it. An upload whose ingest failed has no turns to build from\nand must be uploaded again. Another user's app chat memory is not found.",
         "operationId": "rebuild_conversation_graph_api_conversation_uploads__upload_id__rebuild_post",
         "parameters": [
           {
@@ -9793,48 +9686,6 @@
         ]
       }
     },
-    "/api/question-entity-coverage": {
-      "post": {
-        "description": "Return ranked semantic candidates and a 0\u20131 entity coverage grade.\n\nExtracts entities from the question, retrieves semantic candidates, filters\nby vector distance, enriches from the catalog, and grades how many entities have\nat least one covering ColumnAttribute candidate.\n\nReturns 422 when the flow cannot produce a result for the question.",
-        "operationId": "entity_coverage_api_question_entity_coverage_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EntityCoverageRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DataResponse_EntityCoverageResult_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Entity Coverage",
-        "tags": [
-          "metadata"
-        ]
-      }
-    },
     "/api/rules": {
       "get": {
         "description": "Return rules, with the tags each applies.\n\n*query*, when given, keeps the rules whose name contains it, and those\napplying a tag whose name does -- the two things the settings list shows,\nso a search that hides a row can be explained by what is on screen.\n\nRules come back ordered by name, case-insensitively, and *skip*/*limit*\nselect one page of that order; ``total`` counts every match so a caller\nknows when to stop asking. Omitting *limit* returns every matching rule.\n\nEmpty for a deployment where nobody has saved one, which the Rules settings\npage shows as its ordinary empty state.",
@@ -9920,7 +9771,7 @@
         ]
       },
       "post": {
-        "description": "Save a rule, and answer with its id.\n\nThe id alone: the dialog that posted the rule closes on success and the\nsettings list re-reads, so a whole rule in the answer would be a copy\nnothing renders. Everything else about a stored rule -- the timestamps, the\nauthor, the tag names -- comes from :func:`list_rules`, read from the row\nrather than from what was posted.\n\nThe filters are stored as the caller sent them, ``exclude_none`` and not a\nfull dump: a filter that was not sent is absent from the stored JSON rather\nthan present as ``null``. It reads back the same either way -- the response\nmodel fills the default -- but the row then says which filters a rule\nactually carries, instead of recording every filter the search has ever\noffered against every rule ever saved.\n\nSaving the rule also *applies* it: the search is replayed and the tags are\nattached to everything it matches, recorded as this rule's doing so a tag's\npage can name the rule that labelled each object. The insert and those\nlabels are one transaction, so a rule that could not label the catalog is\nnot left saved and inert -- the create either produces a rule with its\nlabels or nothing at all. The search that finds them runs before that\ntransaction, holding no write connection and no locks while it does; see\n``rules.service.find_targets``.\n\n400 for a body that could never be a rule: a blank name, a search term\nshorter than global search accepts, a match option it does not implement,\nor no tags at all. 404 for a tag id that is not a tag. 409 for a name\nanother rule already holds, as renaming answers. 401 when the request\ncarries no identity to attribute the rule to.",
+        "description": "Save a rule, and answer with its id.\n\nThe id alone: the dialog that posted the rule closes on success and the\nsettings list re-reads, so a whole rule in the answer would be a copy\nnothing renders. Everything else about a stored rule -- the timestamps, the\nauthor, the tag names -- comes from :func:`list_rules`, read from the row\nrather than from what was posted.\n\nThe filters are stored as the caller sent them, ``exclude_none`` and not a\nfull dump: a filter that was not sent is absent from the stored JSON rather\nthan present as ``null``. It reads back the same either way -- the response\nmodel fills the default -- but the row then says which filters a rule\nactually carries, instead of recording every filter the search has ever\noffered against every rule ever saved.\n\nSaving the rule also *applies* it: the search is replayed and the tags are\nattached to everything it matches, recorded as this rule's doing so a tag's\npage can name the rule that labelled each object. The insert and those\nlabels are one transaction, so a rule that could not label the catalog is\nnot left saved and inert -- the create either produces a rule with its\nlabels or nothing at all. The search that finds them runs before that\ntransaction, holding no write connection and no locks while it does; see\n``rules.service.find_targets``.\n\n400 for a body that could never be a rule: a blank name, a search term\nshorter than global search accepts, a match option it does not implement,\nor no tags at all. 404 for a tag id that is not a tag. 409 for a name\nanother rule already holds, as renaming answers. 401 when the request\ncarries no identity to attribute the rule to, 403 when the caller is not an\nadmin.",
         "operationId": "create_rule_api_rules_post",
         "requestBody": {
           "content": {
@@ -9962,7 +9813,7 @@
     },
     "/api/rules/{rule_id}": {
       "delete": {
-        "description": "Delete one rule by id.\n\n**This also takes back every tag the rule applied**, unless ``keep_tags``\nsays otherwise. The labels it wrote cascade with it -- see\n``rules_dal.delete_rule`` -- while labels people applied by hand stay,\nincluding on an object the rule had also matched, because those rows record\nno rule to cascade from. Taking ``PII`` off a column this way also takes it\noff that column's attributes, the same cascade as detaching the tag or a\nreplay that no longer matches. A rule goes on labelling the catalog as the\ncatalog grows, so by default its labels are not left behind for nothing on\nscreen to explain and nothing to re-apply.\n\n**And a tag left labelling nothing is deleted**, unless another rule applies\nit: emptying it is what this request just did, and a tag that describes no\npart of the catalog and that nothing will apply again is not vocabulary. One\nthat still labels anything -- another object, or the same one by a person's\nhand -- stays.\n\n``keep_tags`` is the other reading, and a defensible one: the labels are a\nclassification that happens to have come from a rule, worth keeping once the\nrule that suggested them is gone. They stay where they are, attributed to\nwhoever wrote the rule -- a rule is a person deciding a search's results\ndeserve a tag, so their own labels is what is left when the mechanism goes,\nand the tag's page names them there. Not the caller, who may be an admin\ndeleting somebody else's rule. Recreating the same rule afterwards does not\nadopt them -- an existing label is left alone rather than claimed, the same\nway a rule cannot take over a hand-applied one -- so this is a way to keep\nthe labels, not a way to detach and reattach them.\n\n404 rather than a silent 204 for an id that is not there: the settings page\ndeletes from a list it has already read, so a missing rule means that list\nis stale and the row would be left on screen with nothing to explain it.\n\nAnswers with the id, as deleting a tag does, so a caller has the row it just\nremoved without holding on to what it sent.",
+        "description": "Delete one rule by id.\n\n**This also takes back every tag the rule applied**, unless ``keep_tags``\nsays otherwise. The labels it wrote cascade with it -- see\n``rules_dal.delete_rule`` -- while labels people applied by hand stay,\nincluding on an object the rule had also matched, because those rows record\nno rule to cascade from. Taking ``PII`` off a column this way also takes it\noff that column's attributes, the same cascade as detaching the tag or a\nreplay that no longer matches. A rule goes on labelling the catalog as the\ncatalog grows, so by default its labels are not left behind for nothing on\nscreen to explain and nothing to re-apply.\n\n**And a tag left labelling nothing is deleted**, unless another rule applies\nit: emptying it is what this request just did, and a tag that describes no\npart of the catalog and that nothing will apply again is not vocabulary. One\nthat still labels anything -- another object, or the same one by a person's\nhand -- stays.\n\n``keep_tags`` is the other reading, and a defensible one: the labels are a\nclassification that happens to have come from a rule, worth keeping once the\nrule that suggested them is gone. They stay where they are, attributed to\nwhoever wrote the rule -- a rule is a person deciding a search's results\ndeserve a tag, so their own labels is what is left when the mechanism goes,\nand the tag's page names them there. Not the caller, who may be an admin\ndeleting somebody else's rule. Recreating the same rule afterwards does not\nadopt them -- an existing label is left alone rather than claimed, the same\nway a rule cannot take over a hand-applied one -- so this is a way to keep\nthe labels, not a way to detach and reattach them.\n\n404 rather than a silent 204 for an id that is not there: the settings page\ndeletes from a list it has already read, so a missing rule means that list\nis stale and the row would be left on screen with nothing to explain it.\n\nAnswers with the id, as deleting a tag does, so a caller has the row it just\nremoved without holding on to what it sent. 401 when the request names\nnobody and 403 for a caller who is not an admin.",
         "operationId": "delete_rule_api_rules__rule_id__delete",
         "parameters": [
           {
@@ -10015,7 +9866,7 @@
         ]
       },
       "patch": {
-        "description": "Rename a rule.\n\nThe name is all an edit changes -- see :class:`RuleUpdate` for why the\nsearch and the tags are not editable. What the rule has already labelled is\nuntouched: those rows name the rule by id, so the new name appears against\nevery object it labelled under the old one.\n\nAnswers with the whole rule rather than an echo of the name, the way\nrenaming a tag does: the edit also advances ``modified`` and records a\n``modified_by``, so the row the caller just edited is redrawn from this one\nresponse instead of from a re-read.\n\n400 for a blank name. 409 for a name another rule holds -- rule names are\nunique, so that the list's own way of referring to a rule identifies one.\nA rename to the rule's own name is not a conflict, and neither is one that\nonly changes case, which is how a rule created shouting gets fixed. 404 for\nan id that is not stored -- the settings page edits a row from a list it has\nalready read, so a missing rule means that list is stale.\n\nNo 401, unlike the create: an edit is recorded against whoever made it when\nthe request says, and a request that names nobody still renames the rule\nsomebody else created. ``modified_by`` is nullable for exactly that.",
+        "description": "Rename a rule.\n\nThe name is all an edit changes -- see :class:`RuleUpdate` for why the\nsearch and the tags are not editable. What the rule has already labelled is\nuntouched: those rows name the rule by id, so the new name appears against\nevery object it labelled under the old one.\n\nAnswers with the whole rule rather than an echo of the name, the way\nrenaming a tag does: the edit also advances ``modified`` and records a\n``modified_by``, so the row the caller just edited is redrawn from this one\nresponse instead of from a re-read.\n\n400 for a blank name. 409 for a name another rule holds -- rule names are\nunique, so that the list's own way of referring to a rule identifies one.\nA rename to the rule's own name is not a conflict, and neither is one that\nonly changes case, which is how a rule created shouting gets fixed. 404 for\nan id that is not stored -- the settings page edits a row from a list it has\nalready read, so a missing rule means that list is stale.\n\n401 when the request names nobody and 403 for a caller who is not an\nadmin, as for the create: a rename is recorded against whoever made it.",
         "operationId": "update_rule_api_rules__rule_id__patch",
         "parameters": [
           {
@@ -10847,7 +10698,7 @@
         ]
       },
       "post": {
-        "description": "Create a tag.\n\nThe author is read from the gateway's identity header rather than taken\nfrom the body: the Next.js route in front of this one has already resolved\nthe session, so the header is the one account that can be credited, and a\nbody field would let a caller name somebody else.\n\n``required=False`` because the identity is audit rather than authorization\n-- the route's permission gate is the gateway's -- so a direct call on the\nprivate network still creates the tag, with no author recorded.",
+        "description": "Create a tag.\n\nThe author is read from the gateway's identity header rather than taken\nfrom the body: the Next.js route in front of this one has already resolved\nthe session, so the header is the one account that can be credited, and a\nbody field would let a caller name somebody else.\n\nRequires the admin role, like the frontend's ``tag: ['manage']`` gate: 401\nwhen the request names nobody, 403 for a caller who is not an admin.",
         "operationId": "create_tag_api_tags_post",
         "requestBody": {
           "content": {
@@ -10889,7 +10740,7 @@
     },
     "/api/tags/{tag_id}": {
       "delete": {
-        "description": "Delete one tag by id.\n\n404 rather than 204 for an id that is not there: the settings page deletes\nfrom a list it has already read, so a missing tag means its list is stale,\nand answering \"done\" would leave the row on screen with nothing to explain\nit.\n\n403 for the system-managed ``PII`` tag: no caller may delete it.",
+        "description": "Delete one tag by id.\n\n404 rather than 204 for an id that is not there: the settings page deletes\nfrom a list it has already read, so a missing tag means its list is stale,\nand answering \"done\" would leave the row on screen with nothing to explain\nit.\n\n403 for the system-managed ``PII`` tag: no caller may delete it. Also 401\nwhen the request names nobody and 403 for a caller who is not an admin.",
         "operationId": "delete_tag_api_tags__tag_id__delete",
         "parameters": [
           {
@@ -10971,7 +10822,7 @@
         ]
       },
       "patch": {
-        "description": "Rename a tag.\n\nAnswers with the whole tag rather than an echo of the name, because the\nrename has also advanced ``modified`` and recorded a ``modified_by`` \u2014 so\nthe settings page redraws the row it just edited from this one response\ninstead of re-reading the list to find out what they became.\n\nThe editor is read from the gateway's identity header, for the reason\n``create_tag`` reads the author from it.\n\n404 for an unknown id and 409 for a name another tag holds, as create and\ndelete answer: the page renames from a list it has already read, so either\nmeans that list is stale.\n\nA rename to the tag's own name is not a 409 \u2014 see ``update_tag`` in the DAL\n\u2014 and neither is one that only changes case, which is the ordinary way to\nfix a tag that was created shouting.\n\n403 for the system-managed ``PII`` tag, which PII detection finds by name.",
+        "description": "Rename a tag.\n\nAnswers with the whole tag rather than an echo of the name, because the\nrename has also advanced ``modified`` and recorded a ``modified_by`` \u2014 so\nthe settings page redraws the row it just edited from this one response\ninstead of re-reading the list to find out what they became.\n\nThe editor is read from the gateway's identity header, for the reason\n``create_tag`` reads the author from it.\n\n404 for an unknown id and 409 for a name another tag holds, as create and\ndelete answer: the page renames from a list it has already read, so either\nmeans that list is stale.\n\nA rename to the tag's own name is not a 409 \u2014 see ``update_tag`` in the DAL\n\u2014 and neither is one that only changes case, which is the ordinary way to\nfix a tag that was created shouting.\n\n403 for the system-managed ``PII`` tag, which PII detection finds by name.\nAlso 401 when the request names nobody and 403 for a caller who is not an\nadmin.",
         "operationId": "update_tag_api_tags__tag_id__patch",
         "parameters": [
           {
@@ -11795,7 +11646,7 @@
     },
     "/api/zones/{zone_id}": {
       "delete": {
-        "description": "Delete one zone by id.",
+        "description": "Delete one zone by id.  Requires admin role.",
         "operationId": "delete_zone_api_zones__zone_id__delete",
         "parameters": [
           {
@@ -11888,7 +11739,7 @@
         ]
       },
       "patch": {
-        "description": "Update zone fields and optionally replace catalog data items.",
+        "description": "Update zone fields and optionally replace catalog data items.  Requires admin role.",
         "operationId": "update_zone_api_zones__zone_id__patch",
         "parameters": [
           {
@@ -11954,14 +11805,23 @@
             }
           },
           {
-            "description": "Admin user id performing the request",
+            "deprecated": true,
+            "description": "Ignored; the caller is authenticated",
             "in": "query",
             "name": "admin_uid",
-            "required": true,
+            "required": false,
             "schema": {
-              "description": "Admin user id performing the request",
-              "title": "Admin Uid",
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "deprecated": true,
+              "description": "Ignored; the caller is authenticated",
+              "title": "Admin Uid"
             }
           }
         ],

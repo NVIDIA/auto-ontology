@@ -53,7 +53,7 @@ def test_a_statement_is_placed_at_the_first_turn_it_cites(
 
     monkeypatch.setattr(outline, "store", _Store)
 
-    assert outline.conversation_outline("db") == (
+    assert outline.conversation_outline("db", owner="u1") == (
         OutlineEntry("c1", 2, 0, "d0", "Palette code", proposed=True),
         OutlineEntry("c1", 4, 1, "d1", "Chose Flask"),
     )

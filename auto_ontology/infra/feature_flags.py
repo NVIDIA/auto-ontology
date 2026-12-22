@@ -151,6 +151,12 @@ PII_DETECTION_ENABLED_KEY = "pii_detection_enabled"
 CONVERSATION_VERIFY_ENABLED_KEY = "conversation_verify_enabled"
 CONVERSATION_BRIEFING_ENABLED_KEY = "conversation_briefing_enabled"
 
+# Whether the chat agent searches conversation memory.
+CONVERSATION_ENABLED_KEY = "conversation_enabled"
+
+# Whether app chats become conversation memory for the database that answered them.
+APP_CONVERSATION_ENABLED_KEY = "app_conversation_enabled"
+
 # Written by the SQL Query Timeout field on Settings > Management: how long
 # a statement the text-to-SQL agent issues may run before it is cancelled. An
 # instance without the frontend never writes the row and gets the default.

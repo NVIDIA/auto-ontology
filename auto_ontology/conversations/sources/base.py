@@ -36,7 +36,6 @@ Example
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from pathlib import Path
 
 from auto_ontology.conversations.model import Conversation, Turn
 
@@ -52,14 +51,12 @@ class ConversationSource(ABC):
     list of :class:`Turn`
     numbered across the conversation, which ingest consumes without knowing
     which implementation produced it.
-    """
 
-    def __init__(self, root: str | Path) -> None:
-        #: Where the exported transcripts live. The counterpart of a
-        #: connection string: the one piece of deployment-specific
-        #: information a source needs, and the only constructor argument,
-        #: so the registry can build any source uniformly.
-        self.root = Path(root)
+    Construction is each source's own: a file export is found by its root
+    directory, the app's chat history by the database its answers ran
+    against. :func:`~auto_ontology.conversations.sources.create_source`
+    passes its arguments through unchanged.
+    """
 
     @property
     @abstractmethod
