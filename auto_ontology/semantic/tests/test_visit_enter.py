@@ -3363,7 +3363,7 @@ def test_postgres_sizes_the_share_from_the_planner_estimate() -> None:
 
     assert sql == (
         'SELECT * FROM "public"."events" TABLESAMPLE SYSTEM (4) REPEATABLE (7) '
-        "ORDER BY md5(ctid::text) LIMIT 1000"
+        "ORDER BY md5(tableoid::text || ctid::text) LIMIT 1000"
     )
     (estimate,) = [c[0][0] for c in connector.execute.call_args_list]
     assert "pg_class" in estimate

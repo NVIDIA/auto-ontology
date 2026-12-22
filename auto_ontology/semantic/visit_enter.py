@@ -1004,7 +1004,7 @@ def _random_sample_sql(
     # address. Trino can seed neither.
     if dialect == "postgres":
         clause = f"TABLESAMPLE SYSTEM ({share}) REPEATABLE ({_RANDOM_SAMPLE_SEED})"
-        shuffle = "md5(ctid::text)"
+        shuffle = "md5(tableoid::text || ctid::text)"
     elif dialect == "trino":
         clause = f"TABLESAMPLE BERNOULLI ({share})"
         shuffle = "random()"
