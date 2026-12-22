@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from auto_ontology.semantic.description_values import (
@@ -203,6 +204,32 @@ def test_the_fk_call_asks_for_description_values_only_when_told_to(
     ]
 
 
+_VISIT = "auto_ontology.semantic.visit_enter"
+
+
+def _compile_with_values_from_descriptions(
+    table: dict[str, Any], ctx: dict[str, Any], suggest: MagicMock
+) -> dict[str, MagicMock]:
+    """Run ``process_table`` with the flag on; the mocks it reached, by name."""
+    with (
+        patch(f"{_VISIT}._resolve_connector", return_value=MagicMock()),
+        patch(f"{_VISIT}.pii_column_names", return_value={"secret"}),
+        patch(f"{_VISIT}.clear_column_values"),
+        patch(f"{_VISIT}.calculate_columns_profiling", return_value={}) as profiling,
+        patch(f"{_VISIT}.suggest_potential_foreign_keys", suggest),
+        patch(f"{_VISIT}._store_key_distinct_values") as keys,
+        patch(f"{_VISIT}.column_attribute_specs", return_value=[]),
+    ):
+        process_table(
+            table,
+            ctx,
+            domain_summary=None,
+            database_name="db",
+            sample_values_from_descriptions=True,
+        )
+    return {"profiling": profiling, "keys": keys}
+
+
 def test_process_table_takes_values_from_descriptions_without_querying() -> None:
     table = {"id": "t1", "name": "damage", "schema_name": "public"}
     ctx = {
@@ -213,45 +240,61 @@ def test_process_table_takes_values_from_descriptions_without_querying() -> None
         "fks": [],
     }
     entries = [DescriptionValues(column_name="assess", values=["Minor"])]
-    connector = MagicMock()
+    suggest = MagicMock(
+        return_value=PotentialFkResult(suggestions=[], description_values=entries)
+    )
 
-    with (
-        patch(
-            "auto_ontology.semantic.visit_enter._resolve_connector",
-            return_value=connector,
-        ),
-        patch(
-            "auto_ontology.semantic.visit_enter.pii_column_names",
-            return_value={"secret"},
-        ),
-        patch("auto_ontology.semantic.visit_enter.clear_column_values"),
-        patch(
-            "auto_ontology.semantic.visit_enter.calculate_columns_profiling",
-            return_value={},
-        ) as profiling,
-        patch("auto_ontology.semantic.visit_enter.clear_column_sample_values") as clear,
-        patch(
-            "auto_ontology.semantic.visit_enter.suggest_potential_foreign_keys",
-            return_value=PotentialFkResult(suggestions=[], description_values=entries),
-        ) as suggest,
-        patch("auto_ontology.semantic.visit_enter.apply_description_values") as apply,
-        patch("auto_ontology.semantic.visit_enter._store_key_distinct_values") as keys,
-        patch(
-            "auto_ontology.semantic.visit_enter.column_attribute_specs", return_value=[]
-        ),
-    ):
-        process_table(
-            table,
-            ctx,
-            domain_summary=None,
-            database_name="db",
-            sample_values_from_descriptions=True,
-        )
+    with patch(f"{_VISIT}.apply_description_values") as apply:
+        mocks = _compile_with_values_from_descriptions(table, ctx, suggest)
 
-    kwargs = profiling.call_args.kwargs
+    kwargs = mocks["profiling"].call_args.kwargs
     assert kwargs["capture_sample_values"] is False
     assert kwargs["probe_distinct_values"] is False
-    clear.assert_called_once_with("t1", ["assess"])
     assert suggest.call_args.kwargs["extract_description_values"] is True
     apply.assert_called_once_with(table, ctx["columns"], entries, {"secret"})
-    keys.assert_not_called()
+    mocks["keys"].assert_not_called()
+
+
+def test_a_recompile_keeps_the_values_an_earlier_compile_took() -> None:
+    table = {"id": "t1", "name": "damage", "schema_name": "public"}
+    passage = "Possible values: Minor, Moderate, Severe."
+    stored: dict[str, Any] = {"description": _DAMAGE, "sample_values": None}
+
+    def _model(_table: dict[str, Any], ctx: dict[str, Any], *_: Any, **__: Any):
+        listed = passage in ctx["columns"][0]["own_description"]
+        entries = [
+            DescriptionValues(
+                column_name="assess",
+                values=["Minor", "Moderate", "Severe"],
+                value_text=[passage],
+            )
+        ]
+        return PotentialFkResult(description_values=entries if listed else [])
+
+    def _store_samples(_table_id: str, samples: dict[str, list[Any]]) -> None:
+        stored["sample_values"] = json.dumps(samples["assess"])
+
+    def _replace(_table_id: str, replacements: dict[str, tuple[str, str]]):
+        stored["description"] = replacements["assess"][1]
+        return list(replacements)
+
+    def _ctx() -> dict[str, Any]:
+        column = {"name": "assess", "data_type": "text", **stored}
+        return {"columns": [{**column, "own_description": stored["description"]}]}
+
+    with (
+        patch(f"{_MODULE}.write_transaction", MagicMock()),
+        patch(f"{_MODULE}.store_column_sample_values", side_effect=_store_samples),
+        patch(f"{_MODULE}.replace_column_descriptions", side_effect=_replace),
+    ):
+        _compile_with_values_from_descriptions(table, _ctx(), MagicMock(wraps=_model))
+        second = _ctx()
+        _compile_with_values_from_descriptions(table, second, MagicMock(wraps=_model))
+
+    assert passage not in stored["description"]
+    assert json.loads(stored["sample_values"]) == ["Minor", "Moderate", "Severe"]
+    assert json.loads(second["columns"][0]["sample_values"]) == [
+        "Minor",
+        "Moderate",
+        "Severe",
+    ]

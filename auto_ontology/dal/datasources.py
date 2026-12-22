@@ -622,21 +622,6 @@ def clear_column_values(table_id: str, column_names: Sequence[str]) -> None:
     )
 
 
-def clear_column_sample_values(table_id: str, column_names: Sequence[str]) -> None:
-    """Null the ``sample_values`` and ``distinct_values`` of columns."""
-    names = list(column_names)
-    if not names:
-        return
-    store().query_write(
-        update(s.catalog_column)
-        .where(
-            s.catalog_column.c.table_id == table_id,
-            s.catalog_column.c.name.in_(names),
-        )
-        .values(sample_values=None, distinct_values=None)
-    )
-
-
 def replace_column_descriptions(
     table_id: str, replacements: dict[str, tuple[str, str]]
 ) -> list[str]:

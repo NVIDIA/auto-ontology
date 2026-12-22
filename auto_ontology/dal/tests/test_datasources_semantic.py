@@ -886,7 +886,7 @@ def test_column_descriptions_never_replace_a_certified_one(world: World) -> None
 
 
 # --------------------------------------------------------------------------
-# replace_column_descriptions / clear_column_sample_values
+# replace_column_descriptions
 # --------------------------------------------------------------------------
 
 
@@ -926,30 +926,6 @@ def test_descriptions_are_replaced_only_while_unchanged(world: World) -> None:
         "edited": ("Edited since it was read", False),
         "certified": ("Certified.", True),
     }
-
-
-def test_clearing_sample_values_nulls_samples_and_distinct_values_only(
-    world: World,
-) -> None:
-    world.table("ledger")
-    world.column(
-        "ledger", "kind", 1, sample_values='["A"]', distinct_values='["A"]', format="x"
-    )
-    world.column("ledger", "kept", 2, sample_values='["B"]')
-
-    d.clear_column_sample_values(world.tables["ledger"], ["kind"])
-
-    rows = store().query_read(
-        select(
-            s.catalog_column.c.name,
-            s.catalog_column.c.sample_values,
-            s.catalog_column.c.distinct_values,
-            s.catalog_column.c.format,
-        ).where(s.catalog_column.c.table_id == world.tables["ledger"])
-    )
-    assert {
-        r["name"]: (r["sample_values"], r["distinct_values"], r["format"]) for r in rows
-    } == {"kind": (None, None, "x"), "kept": ('["B"]', None, None)}
 
 
 # --------------------------------------------------------------------------

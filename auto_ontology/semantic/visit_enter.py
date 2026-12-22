@@ -25,7 +25,6 @@ from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.dal.attributes import merge_column_attribute
 from auto_ontology.dal.datasources import (
-    clear_column_sample_values,
     clear_column_values,
     mark_table_as_junction,
     set_not_useful_columns,
@@ -1242,7 +1241,7 @@ def process_table(
 
     ``sample_values_from_descriptions`` mirrors the
     ``description_sample_values_enabled`` flag: no sample or distinct values
-    are queried, and those stored earlier are cleared. Instead the FK-detection
+    are queried, and those stored earlier are kept. Instead the FK-detection
     call names the values each column's description lists, which are stored as
     its sample values and removed from the description (see
     :mod:`auto_ontology.semantic.description_values`). It overrides
@@ -1336,18 +1335,11 @@ def process_table(
             database_name,
         )
 
+    # Samples stored earlier are kept: once a compile has removed the values
+    # from a description, a recompile cannot read them again.
     values_from_descriptions = (
         sample_values_from_descriptions and pii_columns is not None
     )
-    if values_from_descriptions:
-        unsampled = [
-            col
-            for col in ctx.get("columns", [])
-            if col.get("name") and col["name"] not in (pii_columns or set())
-        ]
-        clear_column_sample_values(table_id, [col["name"] for col in unsampled])
-        for col in unsampled:
-            col["sample_values"] = None
 
     # --- FK detection (LLM + declared); results not written to the store ---
     declared_fks = ctx.get("fks", [])
