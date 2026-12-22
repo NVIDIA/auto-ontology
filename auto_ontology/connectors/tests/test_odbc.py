@@ -2293,6 +2293,66 @@ def test_an_allowlisted_schema_name_is_escaped_as_a_pattern(
     assert schemas == {"my\\_app"}
 
 
+@pytest.fixture
+def mixed(fake: SimpleNamespace) -> SimpleNamespace:
+    """A catalog holding tables with a schema and tables with none."""
+    conn = FakeConnection("Mixed", "shop")
+    conn.catalogs = ["shop"]
+    conn.catalog["tables"] = [
+        ("shop", None, "Loose", "TABLE", None),
+        ("shop", "app", "Real", "TABLE", None),
+    ]
+    conn.catalog["columns"] = [
+        ("shop", schema, table, "Id", 4, "INT", 10, 4, 0, 10, 0)
+        for schema, table in ((None, "Loose"), ("app", "Real"))
+    ]
+    fake.conn = conn
+    return fake
+
+
+@pytest.mark.parametrize(
+    ("allowlist", "expected"),
+    [
+        (["shop"], [("shop", "Loose")]),
+        (["SHOP", "app"], [("app", "Real"), ("shop", "Loose")]),
+        (["app"], [("app", "Real")]),
+        (["app", "missing"], [("app", "Real")]),
+    ],
+)
+def test_an_allowlist_keeps_tables_shown_under_the_catalogs_name(
+    mixed: SimpleNamespace, allowlist: list[str], expected: list[tuple[str, str]]
+) -> None:
+    db = ODBCDatabase("odbc://u@/?dsn=X", schemas=allowlist)
+    for frame in (db.get_tables(), db.get_columns()):
+        shown = frame[["table_schema", "table_name"]].to_numpy()
+        assert [tuple(row) for row in shown] == expected
+
+
+def test_an_allowlist_still_refuses_a_schema_clashing_with_the_catalogs_name(
+    mixed: SimpleNamespace,
+) -> None:
+    mixed.conn.catalog["tables"].append(("shop", "shop", "Loose", "TABLE", None))
+    with pytest.raises(ValueError, match="cannot be told"):
+        ODBCDatabase("odbc://u@/?dsn=X", schemas=["shop"]).get_tables()
+
+
+def test_a_schema_the_driver_leaves_out_of_its_list_is_still_ingested(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    _populate(fake.conn)
+    original = FakeCursor._catalog
+
+    def partial(self: FakeCursor, name: str, **kwargs: Any) -> FakeCursor:
+        original(self, name, **kwargs)
+        if name == "tables" and kwargs.get("schema") == "%":
+            self._rows = [row for row in self._rows if row[1] != "sales"]
+        return self
+
+    monkeypatch.setattr(FakeCursor, "_catalog", partial)
+    db = ODBCDatabase(URL, schemas=["sales", "sys"])
+    assert set(db.get_tables()["table_schema"]) == {"sales"}
+
+
 def test_an_allowlist_on_an_engine_without_schemas_lists_everything(
     schemaless: SimpleNamespace,
 ) -> None:

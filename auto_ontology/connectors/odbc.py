@@ -1365,10 +1365,19 @@ class ODBCDatabase(SQLDatabase):
 
         The allowlist is matched ignoring case, so the driver's own spelling is
         read from ``SQLTables(catalog="", schema="%", table="")``
-        (``SQL_ALL_SCHEMAS``). None, meaning list everything and filter
-        afterwards as before, when there is no allowlist, when the engine has
-        no schemas (the shown name is then the catalog's) or when the driver
-        lists no schemas that way.
+        (``SQL_ALL_SCHEMAS``).
+
+        None means list everything and filter afterwards. Ingestion removes what
+        a listing leaves out, so one schema at a time is used only when it finds
+        all that the full listing would. It is not used when:
+
+        * there is no allowlist, or the engine has no schemas;
+        * an allowlisted name is not among the schemas the driver lists: the list
+          may be incomplete, or the name may be the one shown for tables without
+          a schema, which is their catalog's;
+        * an allowlisted name is a catalog's: tables without a schema are shown
+          under it, and :meth:`_table_rows` must see them beside a real schema of
+          that name to refuse the clash.
         """
         if not self._schema_filter or not self._has_schemas:
             return None
@@ -1376,9 +1385,13 @@ class ODBCDatabase(SQLDatabase):
             "tables", probe=True, catalog="", schema="%", table=""
         )
         listed = {str(_text(row[1])) for row in rows if len(row) > 1 and _text(row[1])}
-        if not listed:
+        names = sorted(n for n in listed if n.casefold() in self._schema_filter)
+        if {n.casefold() for n in names} != self._schema_filter:
             return None
-        return sorted(name for name in listed if name.casefold() in self._schema_filter)
+        catalogs = [self._catalog] if self._catalog else self._catalog_names()
+        if any(c.casefold() in self._schema_filter for c in catalogs):
+            return None
+        return names
 
     def _list_tables(self, schema: str | None = None) -> list[Any]:
         """``SQLTables`` for the covered catalog, whose name is a pattern there.

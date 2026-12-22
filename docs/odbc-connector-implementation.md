@@ -234,8 +234,10 @@ qualifiers), add one connection per catalog.
   (`_allowlisted_schema_names`, `_list_tables_in`, `_column_rows`), not for the whole
   catalog. The driver's spelling of each name comes from `SQL_ALL_SCHEMAS`; the names are
   escaped as patterns, with the literal name tried again when the escaped one finds
-  nothing. A driver that lists no schemas that way, or an engine without schemas, is
-  listed whole and filtered afterwards, as before. The schema picker (`get_schemas`)
+  nothing. The catalog is listed whole and filtered afterwards, as before, whenever listing
+  by schema could miss something, because ingestion removes what a listing leaves out: an
+  engine without schemas, an allowlisted name the driver does not list as a schema, or one
+  that is also a catalog's name (tables without a schema are shown under it). The schema picker (`get_schemas`)
   always lists the whole catalog; scoped and whole listings are cached apart.
 - `ingest_scope_terms` returns `["catalog=X"]` only when a catalog is set, so changing the
   catalog re-ingests. Going from a named catalog to none still changes the terms.

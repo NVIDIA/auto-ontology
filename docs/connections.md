@@ -385,6 +385,9 @@ them apart. The schema picker lists the covered catalog's schemas, and the
 With an allowlist, tables and columns are read one allowlisted schema at a time
 rather than for the whole catalog, which matters on engines with a large data
 dictionary: through OpenLink UDA, Oracle answered for one schema in under a second.
+The whole catalog is still read, then filtered, when an allowlisted name is not a schema
+the driver lists or is also the catalog's name, so on such an engine keep the allowlist
+to schemas that exist.
 
 **The connector leaves driver-manager settings to the driver manager.** It passes
 pyodbc no encodings, DSN overrides or wide-character options, so a DSN,
