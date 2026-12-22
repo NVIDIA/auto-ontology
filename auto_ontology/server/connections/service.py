@@ -16,6 +16,7 @@ from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_CLICKHOUSE_PORT,
     DEFAULT_FABRIC_PORT,
     DEFAULT_HEAVYDB_PORT,
+    DEFAULT_HEAVYDB_PROTOCOL,
     DEFAULT_KYUUBI_PORT,
     DEFAULT_MYSQL_PORT,
     DEFAULT_ORACLE_PORT,
@@ -130,8 +131,9 @@ _NOT_DESTINATION = frozenset(
     }
 )
 
-# What a connector does with a port the connection leaves out, so a stored
-# connection with no port and a form that sends the default are the same.
+# What a connector does with a port (or HeavyDB's protocol) the connection leaves
+# out, so a stored connection with none and a form that sends the default are the
+# same.
 _DEFAULT_PORTS = {
     "postgres": DEFAULT_POSTGRES_PORT,
     "postgresql": DEFAULT_POSTGRES_PORT,
@@ -174,6 +176,8 @@ def _setting(source: Mapping[str, Any], key: str) -> str:
     if not text:
         if key == "port":
             return _DEFAULT_PORTS.get(conn_type, "")
+        if key == "protocol" and conn_type == "heavydb":
+            return DEFAULT_HEAVYDB_PROTOCOL
         return _SETTING_DEFAULTS.get(key, "")
     if key in _BOOLEAN_SETTINGS:
         return _BOOLEAN_WORDS.get(text.lower(), text)
@@ -203,7 +207,7 @@ def _changed_settings(
         for key, value in connection.items()
         if value is not None and str(value).strip()
     }
-    keys |= {"port", *_SETTING_DEFAULTS}
+    keys |= {"port", "protocol", *_SETTING_DEFAULTS}
     keys -= SECRET_FIELDS | _NOT_DESTINATION
     return sorted(
         key for key in keys if _setting(connection, key) != _setting(stored, key)

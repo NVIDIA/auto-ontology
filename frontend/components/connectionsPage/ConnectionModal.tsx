@@ -83,6 +83,41 @@ const KEEPS_STORED_CREDENTIAL: ReadonlySet<string> = new Set([
 	'table_deny_regex',
 ]);
 
+// What the backend compares, so the form asks for the credential exactly when
+// the backend would refuse to reuse the stored one (see `_setting` in the
+// connections service): a missing port or HeavyDB protocol is the connector's
+// default, and a pasted URL is its host for the connectors that take one.
+const DEFAULT_PORTS: Partial<Record<ConnectionType, string>> = {
+	[ConnectionType.POSTGRESQL]: '5432',
+	[ConnectionType.MYSQL]: '3306',
+	[ConnectionType.ORACLE]: '1521',
+	[ConnectionType.HEAVYDB]: '6274',
+	[ConnectionType.KYUUBI]: '10000',
+	[ConnectionType.TRINO]: '8080',
+	[ConnectionType.CLICKHOUSE]: '8123',
+	[ConnectionType.FABRIC]: '1433',
+};
+const SCHEME_STRIPPING_TYPES: ReadonlySet<ConnectionType> = new Set([
+	ConnectionType.DATABRICKS,
+	ConnectionType.KYUUBI,
+	ConnectionType.TRINO,
+	ConnectionType.FABRIC,
+]);
+
+const effectiveSetting = (type: ConnectionType, key: string, raw: string | undefined): string => {
+	let value = (raw ?? '').trim();
+	if (value === '') {
+		if (key === 'port') return DEFAULT_PORTS[type] ?? '';
+		if (key === 'protocol' && type === ConnectionType.HEAVYDB) return 'binary';
+		return '';
+	}
+	if (key === 'host') {
+		value = value.replace(/\/+$/, '');
+		if (SCHEME_STRIPPING_TYPES.has(type)) value = value.replace(/^https?:\/\//, '');
+	}
+	return value;
+};
+
 const toFieldValues = (params: ConnectionParams): FieldValues => {
 	const stored = params as Record<string, unknown>;
 	const normalized =
@@ -168,7 +203,8 @@ export const ConnectionModal = ({
 			(field) =>
 				field.secret !== true &&
 				!KEEPS_STORED_CREDENTIAL.has(field.key) &&
-				(values[field.key] ?? '').trim() !== (initial[field.key] ?? '').trim(),
+				effectiveSetting(connection.connection.type, field.key, values[field.key]) !==
+					effectiveSetting(connection.connection.type, field.key, initial[field.key]),
 		);
 		if (serverSettingsChanged) return new Set();
 		const stored = connection.connection as Record<string, unknown>;

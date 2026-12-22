@@ -346,6 +346,24 @@ def _postgres_connection(**changes: object) -> dict[str, object]:
                 "auth_mode": "service_account",
             },
         ),
+        # HeavyDB's protocol left out is "binary".
+        (
+            {
+                "type": "heavydb",
+                "host": "h",
+                "user": "u",
+                "password": "secret",
+                "database": "d",
+            },
+            {
+                "type": "heavydb",
+                "host": "h",
+                "user": "u",
+                "password": "",
+                "database": "d",
+                "protocol": "binary",
+            },
+        ),
         # Flags the connectors read as on or off in more than one spelling.
         (
             {**_fabric_connection(), "token_auth": "1"},
@@ -381,6 +399,16 @@ def test_stored_secret_is_reused_when_only_defaults_or_scope_differ(
         ({**_fabric_connection(), "token_auth": "true"}, {"token_auth": "false"}),
         (_fabric_connection(), {"include_query_history": "true"}),
         (_databricks_connection(), {"host": "https://other.databricks.com/"}),
+        (
+            {
+                "type": "heavydb",
+                "host": "h",
+                "user": "u",
+                "password": "secret",
+                "database": "d",
+            },
+            {"protocol": "http"},
+        ),
         (
             {
                 "type": "clickhouse",
