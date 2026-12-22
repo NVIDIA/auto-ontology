@@ -362,6 +362,18 @@ def _broad_measure(text: str) -> tuple[Measure, str] | None:
         first = next(m for m in measures if m.start() > clause_start)
         tail = phrase[cue.start() :] if cue else ""
         tail = re.split(r"[,;]|\bbut\b|\bonly\b", tail)[0].strip()
+        # A restrictive display segment after the broad noun is not
+        # part of the measure clause ("across all courses for each
+        # course above 5 units"). Trim only a segment carrying a
+        # strong cue: a bare grouping segment ("for each department")
+        # stays, so grouping words cannot state the wider contract.
+        trim = re.search(
+            r"\bfor\s+(?:each|every)\s+(?:\w+\s+){1,2}?"
+            r"(?:above|over|below|under|with\s+(?:more|fewer|at\s+least))\b",
+            tail,
+        )
+        if trim:
+            tail = tail[: trim.start()].strip()
         return _measure_of(
             last.group(1)
         ), f"{head[first.start() :].strip()} {tail}".strip()
@@ -496,6 +508,89 @@ _DISPLAY_FILLER = frozenset(
 _CLAUSE_BOUNDARY = re.compile(r"[,;.?!]|\b(?:with|and|alongside)\b")
 
 
+_MODIFIER_STOP = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "these",
+        "those",
+        "this",
+        "that",
+        "all",
+        "every",
+        "each",
+        "such",
+        "listed",
+        "following",
+        "selected",
+        "shown",
+        "only",
+        "show",
+        "list",
+        "display",
+        "return",
+        "please",
+        "per",
+        "and",
+        "along",
+        "but",
+        "top",
+        "bottom",
+        "of",
+        "for",
+        "from",
+        "in",
+        "on",
+        "at",
+        "by",
+        "to",
+        "among",
+        "with",
+        "over",
+        "above",
+        "below",
+        "under",
+        "matching",
+        "corresponding",
+        "relevant",
+        "individual",
+        "respective",
+    }
+)
+
+
+def _extra_modifier(
+    text: str,
+    noun: frozenset[str],
+    qualifiers: frozenset[str],
+    clause_terms: set[str],
+) -> bool:
+    words = re.findall(r"[a-z-]+", text.lower())
+    for index, word in enumerate(words):
+        if identity_terms(word) != noun:
+            continue
+        run: list[str] = []
+        for previous in reversed(words[:index]):
+            if (
+                previous in _MODIFIER_STOP
+                or not identity_terms(previous)
+                or (identity_terms(previous) - qualifiers) & clause_terms
+            ):
+                break
+            run.append(previous)
+        filler = {term for word in _DISPLAY_FILLER for term in identity_terms(word)}
+        extra = {
+            term
+            for modifier in run
+            for term in identity_terms(modifier)
+            if term not in qualifiers and term not in filler
+        }
+        if extra:
+            return True
+    return False
+
+
 def _narrower_display(
     normalized: str, measure_phrase: str, display_text: str | None
 ) -> bool:
@@ -524,6 +619,24 @@ def _narrower_display(
         else:
             boundaries = list(_CLAUSE_BOUNDARY.finditer(normalized[:start]))
             span_start = boundaries[-1].end() if boundaries else 0
+            # The extension absorbs the group noun before the measure
+            # ("the department minimum"), but must not swallow a
+            # display clause before it ("for courses over 5 units
+            # show the department minimum ..."): stop after the last
+            # display verb or strong restriction in the prefix. A
+            # bare "over" is the broad cue, not a restriction, so the
+            # restriction pattern needs a number, average, or their.
+            prefix = normalized[span_start:start]
+            stops = [
+                match.end()
+                for match in re.finditer(
+                    r"\b(?:show|list|display|return)\b"
+                    r"|\b(?:over|above|below|under)\s+(?:\d+|average|their)\b",
+                    prefix,
+                )
+            ]
+            if stops:
+                span_start += max(stops)
         span_end = start + len(measure_phrase)
         spans.append((span_start, span_end))
         clause_terms |= identity_terms(normalized[span_start:span_end])
@@ -578,6 +691,16 @@ def _narrower_display(
                 and noun
                 and noun <= remainder_terms
             ):
+                # The repeated noun phrase may carry an extra
+                # contiguous modifier the population does not name
+                # ("remote paid courses", "paid math courses" under
+                # "all paid courses"): that display set is narrower.
+                # Determiners, filler, and clause (group) terms in
+                # the run do not count, and padding elsewhere in the
+                # sentence ("per department", "from the catalog")
+                # is outside the run.
+                if _extra_modifier(display_text, noun, qualifiers, clause_terms):
+                    return True
                 return strong
     filler = frozenset(
         term for word in _DISPLAY_FILLER for term in identity_terms(word)

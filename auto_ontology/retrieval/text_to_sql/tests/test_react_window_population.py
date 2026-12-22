@@ -2426,3 +2426,270 @@ def test_identity_terms_singular_plural_stem_alike(ctx: ToolContext) -> None:
     ):
         _ctx_for(ctx, question)
         assert window_scope.contract(ctx).scope == "unknown", question
+
+
+def test_mixed_multiplicity_top_n_advises_not_holds(ctx: ToolContext) -> None:
+    # The paid filter defines the named population; the grouped lookup
+    # filter is multiplicity-only. Together they advise, never hold.
+    sql = """
+    WITH stats AS (
+        SELECT department, MAX(units) AS active_max FROM courses
+        WHERE status = 'active' GROUP BY department
+    )
+    SELECT c.department, c.units, s.active_max,
+           SUM(c.units) OVER (PARTITION BY c.department) AS dept_total
+    FROM courses c LEFT JOIN stats s ON s.department = c.department
+    WHERE c.price > 0
+    ORDER BY c.units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department total "
+        "units across all paid courses.",
+    )
+    findings = _findings(sql)
+    assert len(findings) == 1
+    assert findings[0].advise_only is False
+    assert findings[0].multiplicity_filters == ("status = 'active'",)
+    assert loop.submit(ctx, sql, "x")[1] is not None
+    assert "one row per key" in _hint(ctx, sql)
+    # A proved display threshold mixed with multiplicity still holds:
+    # any-multiplicity must not become an escape from the hold.
+    held = sql.replace("c.price > 0", "c.units > 5")
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department total "
+        "units across all paid courses.",
+    )
+    assert loop.submit(ctx, held, "x")[1] is None
+    # Pure multiplicity, established by the named population: skip,
+    # as before the evidence split (no hint at all).
+    pure = """
+    WITH stats AS (
+        SELECT department, MAX(units) AS active_max FROM courses
+        WHERE status = 'active' GROUP BY department
+    )
+    SELECT c.department, c.units, s.active_max,
+           SUM(c.units) OVER (PARTITION BY c.department) AS dept_total
+    FROM courses c LEFT JOIN stats s ON s.department = c.department
+    ORDER BY c.units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department total "
+        "units across all active courses.",
+    )
+    assert loop.submit(ctx, pure, "x")[1] is not None
+    assert _hint(ctx, pure) == ""
+    # Fingerprint of a held shape is unchanged by the evidence split.
+    held_shape = """
+    SELECT department, units, MIN(units) OVER (PARTITION BY department) AS m
+    FROM courses WHERE units > 5
+    """
+    assert _findings(held_shape)[0].fingerprint == (
+        "MIN(units) OVER (PARTITION BY department)|units > 5"
+    )
+
+
+def test_full_join_on_filter_reads_both_sides(ctx: ToolContext) -> None:
+    # An ON filter under FULL only unpairs rows; a minimum reading one
+    # side still sees every row of that side.
+    one_side = """
+    SELECT b.department, b.units,
+           MIN(b.units) OVER (PARTITION BY b.department) AS m
+    FROM courses a
+    FULL JOIN courses b
+      ON a.department = b.department AND a.units > 10
+    """
+    assert _findings(one_side) == []
+    other_side = one_side.replace("b.department, b.units", "a.department, a.units")
+    other_side = other_side.replace(
+        "MIN(b.units) OVER (PARTITION BY b.department)",
+        "MIN(a.units) OVER (PARTITION BY a.department)",
+    ).replace("a.units > 10", "b.units > 10")
+    assert _findings(other_side) == []
+    # Reading both sides (here via the partition) is proved narrowing:
+    # unmatched rows move into the NULL partition.
+    both = one_side.replace("PARTITION BY b.department", "PARTITION BY a.department")
+    findings = _findings(both)
+    assert len(findings) == 1
+    assert findings[0].advise_only is False
+    # COUNT(*) moves by pairing alone, even with unique keys, so it
+    # advises with pairing wording, not one-row-per-key wording.
+    counted = """
+    SELECT b.department, COUNT(*) OVER (PARTITION BY b.department) AS n
+    FROM courses a
+    FULL JOIN courses b
+      ON a.department = b.department AND a.units > 10
+    """
+    findings = _findings(counted)
+    assert len(findings) == 1
+    assert findings[0].advise_only is True
+    assert findings[0].pairing_filters == ("a.units > 10",)
+    _ctx_for(
+        ctx,
+        "Show only courses over 5 units with the department count across all courses.",
+    )
+    assert loop.submit(ctx, counted, "x")[1] is not None
+    hint = _hint(ctx, counted)
+    assert "FULL JOIN filter" in hint
+    assert "may repeat rows" not in hint
+    distinct = counted.replace("COUNT(*)", "COUNT(DISTINCT b.units)")
+    assert _findings(distinct) == []
+
+
+def test_repeat_needs_the_same_row_binding() -> None:
+    # The prerequisite is a different row of the same table: its
+    # filter restricts displayed rows after the window.
+    prereq = """
+    WITH w AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    )
+    SELECT w.department, w.units, w.m
+    FROM w JOIN courses p ON p.department = w.department
+    WHERE p.units > 5
+    """
+    assert _findings(prereq) == []
+    assert _findings(prereq.replace("p.units > 5", "p.units > 7")) == []
+    same_row = """
+    WITH w AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS m
+        FROM courses WHERE units > 5
+    )
+    SELECT department, units, m FROM w WHERE units > 5
+    """
+    assert len(_findings(same_row)) == 1
+    # Scalar repeat with a single enclosing root still counts; with a
+    # self-joined enclosing select the binding is ambiguous.
+    scalar = """
+    WITH r AS (
+        SELECT department, units,
+               MIN(units) OVER (PARTITION BY department) AS dmin
+        FROM courses WHERE units > 5
+    )
+    SELECT c.department, c.units,
+           (SELECT r.dmin FROM r WHERE r.department = c.department
+            LIMIT 1) AS dmin
+    FROM courses c WHERE c.units > 5
+    """
+    assert len(_findings(scalar)) == 1
+    self_joined = scalar.replace(
+        "FROM courses c WHERE c.units > 5",
+        "FROM courses c JOIN courses p ON p.department = c.department "
+        "WHERE p.units > 5",
+    )
+    assert _findings(self_joined) == []
+
+
+def test_display_restriction_beside_measure_clause(ctx: ToolContext) -> None:
+    for question in (
+        "For courses over 5 units show the department minimum across all courses",
+        "List the department minimum across all courses for each course above 5 units",
+        "Show only remote paid courses, with the department minimum "
+        "across all paid courses",
+        "Show only paid math courses with the department minimum "
+        "across all paid courses",
+        "Show only paid remote courses with the department minimum "
+        "across all paid courses",
+        "Show courses over 5 units with the department minimum "
+        "across all courses for each department",
+    ):
+        _ctx_for(ctx, question)
+        assert window_scope.contract(ctx).scope == "all", question
+    for question in (
+        "Show only paid courses with the department minimum across all paid courses",
+        "Show only these paid courses with the department minimum "
+        "across all paid courses",
+        "Show only paid courses with the department minimum "
+        "across all paid courses for each department",
+        "List only paid courses along with the department minimum "
+        "across all paid courses.",
+        "List only the names of paid courses with the department "
+        "minimum across all paid courses.",
+        "Show only the matching paid courses with the department "
+        "minimum across all paid courses.",
+        "List courses above 5 units along with the department "
+        "minimum across all courses above 5 units.",
+        "Show the top 3 courses above 5 units by units with the "
+        "department minimum across all courses above 5 units",
+    ):
+        _ctx_for(ctx, question)
+        assert window_scope.contract(ctx).scope == "unknown", question
+    # The extractor path sees the extra qualifier too.
+    extracted = window_scope._grounded(
+        window_scope.WindowScope(
+            scope="all",
+            measure="min",
+            measure_phrase="department minimum across all paid courses",
+            display_phrase="remote paid courses",
+            display_kind="condition",
+        ),
+        "List remote paid courses with the department minimum across all paid courses",
+    )
+    assert extracted.scope == "all"
+
+
+def test_plain_rival_outer_on_blocks(ctx: ToolContext) -> None:
+    # A plain rival's outer-join ON filter never enters its proved
+    # population, so the rival may compute the named measure and the
+    # finding advises instead of holding.
+    sql = """
+    SELECT c.department, c.units,
+           MIN(c.units) OVER (PARTITION BY c.department) AS m,
+           (SELECT MIN(s.units) FROM courses s
+            LEFT JOIN courses t
+              ON t.department = s.department AND t.status = 'active'
+            WHERE s.department = c.department) AS rival
+    FROM courses c WHERE c.units > 5 ORDER BY c.units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department minimum "
+        "units across all courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+    assert "check whether" in _hint(ctx, sql)
+
+
+def test_full_pairing_top_n_advises_and_sum_multiplicity(
+    ctx: ToolContext,
+) -> None:
+    # Pairing never defines the named population, even when the ON
+    # filter's predicate matches the qualifier.
+    counted = """
+    SELECT b.department, b.units, COUNT(*) OVER () AS n
+    FROM courses a
+    FULL JOIN courses b
+      ON a.department = b.department AND a.status = 'active'
+    ORDER BY b.units DESC LIMIT 3
+    """
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the course count "
+        "across all active courses.",
+    )
+    assert loop.submit(ctx, counted, "x")[1] is not None
+    assert "pair" in _hint(ctx, counted)
+    # SUM reading one side is multiplicity, not pairing.
+    summed = """
+    SELECT b.department, SUM(b.units) OVER (PARTITION BY b.department) AS t
+    FROM courses a
+    FULL JOIN courses b
+      ON a.department = b.department AND a.units > 10
+    """
+    findings = _findings(summed)
+    assert len(findings) == 1
+    assert findings[0].multiplicity_filters == ("a.units > 10",)
+    assert findings[0].pairing_filters == ()
+    # A positional frame moves by pairing alone.
+    framed = summed.replace(
+        "SUM(b.units) OVER (PARTITION BY b.department)",
+        "MIN(b.units) OVER (PARTITION BY b.department ORDER BY b.units "
+        "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+    )
+    findings = _findings(framed)
+    assert len(findings) == 1
+    assert findings[0].pairing_filters == ("a.units > 10",)

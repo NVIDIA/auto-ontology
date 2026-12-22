@@ -169,7 +169,17 @@ class ShrunkWindow:
     # nullable side changes the value only if it can match a
     # preserved row more than once, which no schema here proves (a
     # grouped lookup never does). Such a finding advises, never holds.
+    # ``predicates`` holds proved narrowing only; multiplicity and
+    # FULL-join pairing evidence ride separately, typed, so a mixed
+    # finding is judged per predicate, not by one collapsed bool.
+    # ``filters`` stays the ordered union of every narrowing conjunct,
+    # so the fingerprint is unchanged by the split.
     advise_only: bool = False
+    proved_filters: tuple[str, ...] = ()
+    multiplicity_predicates: tuple[PopulationPredicate, ...] = ()
+    multiplicity_filters: tuple[str, ...] = ()
+    pairing_predicates: tuple[PopulationPredicate, ...] = ()
+    pairing_filters: tuple[str, ...] = ()
 
     @property
     def fingerprint(self) -> str:
@@ -177,10 +187,11 @@ class ShrunkWindow:
 
     def describe(self) -> str:
         window = _clip_middle(self.window, _MAX_DESCRIBE_PART_CHARS)
-        shown = self.filters[:_MAX_LISTED_FILTERS]
+        listed = self.proved_filters or self.filters
+        shown = listed[:_MAX_LISTED_FILTERS]
         filters = ", ".join(f"`{_clip(f, _MAX_DESCRIBE_PART_CHARS)}`" for f in shown)
-        if len(self.filters) > len(shown):
-            filters += f", and {len(self.filters) - len(shown)} more"
+        if len(listed) > len(shown):
+            filters += f", and {len(listed) - len(shown)} more"
         return (
             f"{window} is computed after a filter that narrows its "
             f"population ({filters}), and nothing restricts rows after it. "
@@ -402,15 +413,20 @@ class _Check:
                 for term in window_scope.identity_terms(node.alias)
             )
             tagged[finding.fingerprint] = ShrunkWindow(
-                finding.window,
-                finding.filters,
-                finding.measure,
-                finding.post_limit,
-                finding.predicates,
-                self._measure_names(window, select),
-                others,
-                statement_terms - grouped_terms,
-                finding.advise_only,
+                window=finding.window,
+                filters=finding.filters,
+                measure=finding.measure,
+                post_limit=finding.post_limit,
+                predicates=finding.predicates,
+                names=self._measure_names(window, select),
+                others=others,
+                statement_terms=statement_terms - grouped_terms,
+                advise_only=finding.advise_only,
+                proved_filters=finding.proved_filters,
+                multiplicity_predicates=finding.multiplicity_predicates,
+                multiplicity_filters=finding.multiplicity_filters,
+                pairing_predicates=finding.pairing_predicates,
+                pairing_filters=finding.pairing_filters,
             )
         return list(tagged.values())
 
@@ -560,30 +576,27 @@ class _Check:
             extras = self._nullable_extras(window, select)
             pre_w = list(pre)
             feeding_w = set(feeding)
-            multiplicity_only: set[int] = set()
+            # Evidence per conjunct: proved, multiplicity, or pairing
+            # (a FULL ON filter unpairing rows). Proved wins over the
+            # others, pairing over multiplicity, whatever arrived first.
+            evidence: dict[int, str] = {id(c): "proved" for c, _ in pre_w}
+            rank = {"multiplicity": 0, "pairing": 1, "proved": 2}
 
-            def add_pair(
-                pair: tuple[exp.Expression, exp.Select], only_multiplicity: bool
-            ) -> None:
+            def add_pair(pair: tuple[exp.Expression, exp.Select], kind: str) -> None:
                 if pair not in pre_w:
                     pre_w.append(pair)
-                    if only_multiplicity:
-                        multiplicity_only.add(id(pair[0]))
-                elif not only_multiplicity:
-                    # An equal conjunct from a source the window reads
-                    # is proved narrowing, whatever arrived first.
-                    for known in pre_w:
-                        if known == pair:
-                            multiplicity_only.discard(id(known[0]))
+                for known in pre_w:
+                    if known == pair:
+                        current = evidence.get(id(known[0]))
+                        if current is None or rank[kind] > rank[current]:
+                            evidence[id(known[0])] = kind
 
             for extra, only_multiplicity in extras:
                 feeding_w |= self._feeding(extra)
                 for pair in self._pre_conjuncts(extra, depth=1):
-                    add_pair(pair, only_multiplicity)
-            for conjunct, origin, only_multiplicity in self._outer_on_conjuncts(
-                window, select
-            ):
-                add_pair((conjunct, origin), only_multiplicity)
+                    add_pair(pair, "multiplicity" if only_multiplicity else "proved")
+            for conjunct, origin, kind in self._outer_on_conjuncts(window, select):
+                add_pair((conjunct, origin), kind)
             feeding_w = frozenset(feeding_w)
             if not pre_w and not _filter_conjuncts(window):
                 continue
@@ -629,6 +642,7 @@ class _Check:
             narrowing = tuple(dict.fromkeys(c.sql() for c, _ in narrowing_pairs))
             if not narrowing:
                 continue
+            kinds = [evidence.get(id(c), "proved") for c, _ in narrowing_pairs]
             if self._restricted_after(
                 select,
                 post,
@@ -636,6 +650,44 @@ class _Check:
                 self._null_free_guards(pre_narrowing, window, select, feeding),
             ):
                 continue
+
+            def predicates_for(kind: str) -> tuple[PopulationPredicate, ...]:
+                proved_text = {
+                    _normalize(c.sql())
+                    for (c, _), k in zip(narrowing_pairs, kinds)
+                    if k == "proved"
+                }
+                return tuple(
+                    _predicate_kind(
+                        c,
+                        lambda col, origin=origin: self._renames_to(
+                            col, origin, select, direct, feeding_w
+                        ),
+                    )
+                    for (c, origin), k in zip(narrowing_pairs, kinds)
+                    if k == kind
+                    # An unproved copy of a proved conjunct adds no
+                    # evidence; the proved copy's kind decides.
+                    and not (kind != "proved" and _normalize(c.sql()) in proved_text)
+                )
+
+            def filters_for(kind: str) -> tuple[str, ...]:
+                proved_text = {
+                    _normalize(c.sql())
+                    for (c, _), k in zip(narrowing_pairs, kinds)
+                    if k == "proved"
+                }
+                return tuple(
+                    dict.fromkeys(
+                        c.sql()
+                        for (c, _), k in zip(narrowing_pairs, kinds)
+                        if k == kind
+                        and not (
+                            kind != "proved" and _normalize(c.sql()) in proved_text
+                        )
+                    )
+                )
+
             found.append(
                 (
                     ShrunkWindow(
@@ -643,18 +695,13 @@ class _Check:
                         narrowing,
                         _MEASURE_OF.get(type(_aggregate(window)), "other"),
                         self._has_limit(select),
-                        tuple(
-                            _predicate_kind(
-                                c,
-                                lambda col, origin=origin: self._renames_to(
-                                    col, origin, select, direct, feeding_w
-                                ),
-                            )
-                            for c, origin in narrowing_pairs
-                        ),
-                        advise_only=all(
-                            id(c) in multiplicity_only for c, _ in narrowing_pairs
-                        ),
+                        predicates_for("proved"),
+                        advise_only=not any(kind == "proved" for kind in kinds),
+                        proved_filters=filters_for("proved"),
+                        multiplicity_predicates=predicates_for("multiplicity"),
+                        multiplicity_filters=filters_for("multiplicity"),
+                        pairing_predicates=predicates_for("pairing"),
+                        pairing_filters=filters_for("pairing"),
                     ),
                     window,
                     select,
@@ -979,7 +1026,7 @@ class _Check:
 
     def _outer_on_conjuncts(
         self, window: exp.Window, select: exp.Select
-    ) -> list[tuple[exp.Expression, exp.Select, bool]]:
+    ) -> list[tuple[exp.Expression, exp.Select, str]]:
         """Outer-join ``ON`` filters on a side this window depends on.
 
         ``LEFT JOIN a ON a.department = c.department AND a.units > 10``
@@ -988,6 +1035,15 @@ class _Check:
         is narrowed by it. Pure column equalities only match rows.
         A conjunct reading only partition columns still exempts,
         although it collapses multiplicity; that stays unread.
+
+        Evidence is per conjunct. Under FULL both sides are preserved,
+        so an ``ON`` filter only unpairs rows: it is proved narrowing
+        only when the window reads both sides (partition and order
+        columns count; unmatched rows move partitions). Reading one
+        side, a multiplicity-sensitive aggregate moves only if a row
+        can match more than once. ``COUNT(*)`` and positional frames
+        move by pairing alone, even with unique keys, so they carry
+        pairing evidence, not multiplicity.
         """
         joins = select.args.get("joins") or []
         if not any(_join_flow(join) in ("left", "right", "full") for join in joins):
@@ -1002,28 +1058,42 @@ class _Check:
         from_clause = select.args.get("from_")
         if from_clause:
             earlier.append(from_clause.this)
-        conjuncts: list[tuple[exp.Expression, exp.Select, bool]] = []
+        conjuncts: list[tuple[exp.Expression, exp.Select, str]] = []
         for join in joins:
             flow = _join_flow(join)
             if flow in ("semi", "anti"):
                 continue
             if flow in ("left", "right", "full"):
-                nullable = (
-                    [join.this]
-                    if flow == "left"
-                    else earlier
-                    if flow == "right"
-                    else earlier + [join.this]
-                )
-                reads = any(
-                    self._window_reads_root(columns, root, roots, select)
-                    for root in nullable
-                )
-                if sensitive or reads:
+                if flow == "full":
+                    reads_earlier = any(
+                        self._window_reads_root(columns, root, roots, select)
+                        for root in earlier
+                    )
+                    reads_this = self._window_reads_root(
+                        columns, join.this, roots, select
+                    )
+                    if reads_earlier and reads_this:
+                        kind = "proved"
+                    elif not sensitive:
+                        kind = ""
+                    elif _positional_frame(window, select) or not list(
+                        _aggregate(window).find_all(exp.Column)
+                    ):
+                        kind = "pairing"
+                    else:
+                        kind = "multiplicity"
+                else:
+                    nullable = [join.this] if flow == "left" else earlier
+                    reads = any(
+                        self._window_reads_root(columns, root, roots, select)
+                        for root in nullable
+                    )
+                    kind = "proved" if reads else "multiplicity" if sensitive else ""
+                if kind:
                     on = join.args.get("on")
                     if on:
                         conjuncts += [
-                            (c, select, not reads)
+                            (c, select, kind)
                             for c in _conjuncts(on)
                             if not (
                                 isinstance(c, exp.EQ)
@@ -1565,7 +1635,7 @@ class _Check:
         if select.args.get("qualify"):
             return True
         for conjunct, consumer in post:
-            if self._is_repeat(conjunct, consumer, narrowing_pairs):
+            if self._is_repeat(select, conjunct, consumer, narrowing_pairs):
                 continue
             if not list(conjunct.find_all(exp.Column)):
                 continue
@@ -1603,17 +1673,24 @@ class _Check:
 
     def _is_repeat(
         self,
+        select: exp.Select,
         conjunct: exp.Expression,
         consumer: exp.Select,
         narrowing_pairs: list[tuple[exp.Expression, exp.Select]],
     ) -> bool:
-        """Whether *conjunct* repeats a narrowing filter on the same columns.
+        """Whether *conjunct* repeats a narrowing filter on the same rows.
 
         Text equality (qualifiers dropped) plus identity lineage for
-        each aligned column pair. An anti join's ON text means "no
-        match", not the filter itself, so it never repeats. A repeat
-        written under a new name is not recognised and counts as a
-        restriction, the safe direction.
+        each aligned column pair. Base-table equality alone is not row
+        identity: a prerequisite join reads a different row of the
+        same table, so its filter restricts displayed rows. The
+        base-column fallback survives only for the scalar shape, where
+        the consumer does not take the window select as a row source
+        and has a single root resolving to that base table; a
+        self-joined enclosing select is ambiguous and restricts. An
+        anti join's ON text means "no match", not the filter itself,
+        so it never repeats. A repeat written under a new name is not
+        recognised and counts as a restriction, the safe direction.
         """
         text = _normalize(conjunct.sql())
         post_columns = [
@@ -1621,6 +1698,9 @@ class _Check:
             for column in conjunct.find_all(exp.Column)
             if not _inside_subquery(column, conjunct)
         ]
+        scalar_shape = all(
+            source is not select for source in self._value_inputs(consumer)
+        )
         for narrowing, origin in narrowing_pairs:
             join = narrowing.find_ancestor(exp.Join)
             if join is not None and _join_flow(join) == "anti":
@@ -1643,14 +1723,48 @@ class _Check:
                     self._feeding(consumer),
                 )
                 or (
-                    self._base_column(column, origin) is not None
+                    scalar_shape
+                    and self._base_column(column, origin) is not None
                     and self._base_column(column, origin)
                     == self._base_column(post_column, consumer)
+                    and self._single_root_for_table(
+                        consumer, self._base_column(post_column, consumer)[0]
+                    )
                 )
                 for column, post_column in zip(columns, post_columns)
             ):
                 return True
         return False
+
+    def _single_root_for_table(self, consumer: exp.Select, table: str) -> bool:
+        """Whether exactly one of *consumer*'s roots reads *table*.
+
+        An unresolved root is ambiguous, never absent: it could read
+        the same table under a shape lineage cannot follow.
+        """
+        resolved = [
+            self._root_base_tables(root, consumer, 0) for root in self._roots(consumer)
+        ]
+        if any(tables is None for tables in resolved):
+            return False
+        return sum(1 for tables in resolved if table in tables) == 1
+
+    def _root_base_tables(
+        self, root: exp.Expression, select: exp.Select, depth: int
+    ) -> set[str] | None:
+        if depth >= _MAX_SOURCE_DEPTH:
+            return None
+        branches = self._root_selects_of(root, select)
+        if not branches:
+            return {root.name.lower()} if isinstance(root, exp.Table) else None
+        tables: set[str] = set()
+        for branch in branches:
+            for inner in self._roots(branch):
+                inner_tables = self._root_base_tables(inner, branch, depth + 1)
+                if inner_tables is None:
+                    return None
+                tables |= inner_tables
+        return tables
 
     def _base_column(
         self, column: exp.Column, select: exp.Select, depth: int = 0
@@ -2233,28 +2347,40 @@ def _established(predicate: PopulationPredicate, qualifiers: frozenset[str]) -> 
     return False
 
 
-def _top_n_exempt(contract: window_scope.WindowContract, finding: ShrunkWindow) -> bool:
-    """Whether the finding's filter defines the named top-N population.
+def _top_n_state(contract: window_scope.WindowContract, finding: ShrunkWindow) -> str:
+    """Top-N exemption state: ``skip``, ``advise``, or ``no``.
 
     A top-N LIMIT restricts after the window, so a filter before it
     that defines the population the question names ("all paid
     courses", ``price > 0``; "all active courses",
-    ``status = 'active'``) is not held. Every narrowing filter must
-    be established that way: dropping rows on any column changes the
-    measure, so a filter on a column the aggregate does not read, a
-    display threshold, or a predicate kind the qualifier does not
+    ``status = 'active'``) is not held. Every proved narrowing filter
+    must be established that way: dropping rows on any column changes
+    the measure, so a filter on a column the aggregate does not read,
+    a display threshold, or a predicate kind the qualifier does not
     define (``> 0`` under "all nonzero") is the display restriction
-    moved before the measure, and held.
+    moved before the measure, and held. Multiplicity or pairing
+    evidence beside established proved filters only advises: the
+    grouped lookup may be one row per key, but nothing proves it.
     """
-    return bool(
-        finding.post_limit
-        and contract.display_kind == "top_n"
-        and finding.predicates
-        and all(
-            _established(predicate, _qualifiers(contract.measure_phrase))
-            for predicate in finding.predicates
-        )
-    )
+    if not (finding.post_limit and contract.display_kind == "top_n"):
+        return "no"
+    qualifiers = _qualifiers(contract.measure_phrase)
+    if not all(_established(predicate, qualifiers) for predicate in finding.predicates):
+        return "no"
+    # Pairing never defines a named population: FULL keeps the rows
+    # its ON filter unpairs, so pairing evidence always advises.
+    if finding.pairing_predicates:
+        return "advise"
+    unproved = finding.multiplicity_predicates
+    if not finding.predicates and not unproved:
+        return "no"
+    if all(_established(predicate, qualifiers) for predicate in unproved):
+        return "skip"
+    return "advise"
+
+
+def _top_n_exempt(contract: window_scope.WindowContract, finding: ShrunkWindow) -> bool:
+    return _top_n_state(contract, finding) == "skip"
 
 
 def _verdicts(
@@ -2278,7 +2404,7 @@ def _verdicts(
     by_fingerprint = {f.fingerprint: f for f in findings}
     verdicts = []
     for finding in findings:
-        if _top_n_exempt(contract, finding):
+        if _top_n_state(contract, finding) == "skip":
             verdicts.append((finding, "skip"))
             continue
         # (kind, names, is_self, blocks_hold)
@@ -2291,7 +2417,12 @@ def _verdicts(
             if other is not None:
                 # A multiplicity-only rival is not proved narrowed
                 # either, so it cannot unlock a hold on this window.
-                blocks = other.advise_only or _top_n_exempt(contract, other)
+                # A rival in the top-N advise state may likewise be
+                # the correct measure, so it blocks too.
+                blocks = other.advise_only or _top_n_state(contract, other) in (
+                    "skip",
+                    "advise",
+                )
             elif population is None:
                 blocks = True
             else:
@@ -2331,7 +2462,7 @@ def _verdicts(
             best = compatible
         if all(not candidate[2] for candidate in best):
             verdicts.append((finding, "skip"))
-        elif finding.advise_only:
+        elif finding.advise_only or _top_n_state(contract, finding) == "advise":
             verdicts.append((finding, "advise"))
         elif all(not candidate[3] for candidate in best):
             verdicts.append((finding, "hold"))
@@ -2419,10 +2550,19 @@ def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> 
         verdicts = _verdicts(contract, findings)
         held = [f for f, verdict in verdicts if verdict == "hold"]
         advised = [
-            f for f, verdict in verdicts if verdict == "advise" and not f.advise_only
+            f
+            for f, verdict in verdicts
+            if verdict == "advise"
+            and not f.advise_only
+            and _top_n_state(contract, f) != "advise"
         ]
         multiplicity = [
-            f for f, verdict in verdicts if verdict == "advise" and f.advise_only
+            f
+            for f, verdict in verdicts
+            if verdict == "advise" and f.multiplicity_filters
+        ]
+        pairing = [
+            f for f, verdict in verdicts if verdict == "advise" and f.pairing_filters
         ]
         parts = []
         if held:
@@ -2439,8 +2579,8 @@ def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> 
                 "population, before submitting:\n- "
                 + "\n- ".join(
                     f"{f.window} is computed after a filter that narrows "
-                    f"its population ({', '.join(f.filters)}), and nothing "
-                    "restricts rows after it."
+                    f"its population ({', '.join(f.proved_filters or f.filters)}), "
+                    "and nothing restricts rows after it."
                     for f in advised[:_MAX_REPORTED]
                 )
             )
@@ -2451,14 +2591,28 @@ def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> 
                 "row per key before submitting:\n- "
                 + "\n- ".join(
                     f"{f.window} is computed after a filter on the joined "
-                    f"side ({', '.join(f.filters)})."
+                    f"side ({', '.join(f.multiplicity_filters or f.filters)})."
                     for f in multiplicity[:_MAX_REPORTED]
+                )
+            )
+        if pairing:
+            parts.append(
+                "\n\nNote: a FULL JOIN filter changes which rows pair "
+                "and which stay unmatched before this window reads, so "
+                "counts and positions can move even when each side has "
+                "one row per key; check the pairing before "
+                "submitting:\n- "
+                + "\n- ".join(
+                    f"{f.window} is computed after a FULL JOIN filter "
+                    f"({', '.join(f.pairing_filters)})."
+                    for f in pairing[:_MAX_REPORTED]
                 )
             )
         hint = "".join(parts)
     else:
         plain = [f for f in findings if not f.advise_only]
-        multiplicity = [f for f in findings if f.advise_only]
+        multiplicity = [f for f in findings if f.multiplicity_filters]
+        pairing = [f for f in findings if f.pairing_filters]
         parts = []
         if plain:
             parts.append(
@@ -2473,8 +2627,21 @@ def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> 
                 "row per key before submitting:\n- "
                 + "\n- ".join(
                     f"{f.window} is computed after a filter on the joined "
-                    f"side ({', '.join(f.filters)})."
+                    f"side ({', '.join(f.multiplicity_filters or f.filters)})."
                     for f in multiplicity[:_MAX_REPORTED]
+                )
+            )
+        if pairing:
+            parts.append(
+                "\n\nNote: a FULL JOIN filter changes which rows pair "
+                "and which stay unmatched before this window reads, so "
+                "counts and positions can move even when each side has "
+                "one row per key; check the pairing before "
+                "submitting:\n- "
+                + "\n- ".join(
+                    f"{f.window} is computed after a FULL JOIN filter "
+                    f"({', '.join(f.pairing_filters)})."
+                    for f in pairing[:_MAX_REPORTED]
                 )
             )
         hint = "".join(parts)
