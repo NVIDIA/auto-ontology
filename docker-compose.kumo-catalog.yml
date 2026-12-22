@@ -21,6 +21,7 @@ services:
       args:
         WITH_FABRIC: ${WITH_FABRIC:-false}
         WITH_MSSQL_ODBC: ${WITH_MSSQL_ODBC:-false}
+        WITH_ODBC: ${WITH_ODBC:-false}
     image: auto-ontology:latest
     container_name: kumo-catalog-gateway
     restart: unless-stopped

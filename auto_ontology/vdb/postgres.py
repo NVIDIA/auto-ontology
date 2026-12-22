@@ -44,6 +44,36 @@ _CONTENT_COLUMN = "content"
 #: record maps to the same row on every run.
 _ROW_ID_NAMESPACE = uuid.UUID("6f1d3c52-8e0a-4b7e-9a51-2c4f0d7b9e13")
 
+#: Width of the embedding column, which must equal the embedding model's output
+#: size. 2048 is what the default NVIDIA embedding models emit.
+_DEFAULT_EMBED_DIMENSIONS = 2048
+
+#: The widest column the HNSW index can hold: pgvector caps HNSW over halfvec
+#: at 4000 dimensions (see ``_create_vector_index``).
+_MAX_EMBED_DIMENSIONS = 4000
+
+
+def _embed_dimensions() -> int:
+    """The ``EMBED_DIMENSIONS`` env var as an int, or the default.
+
+    Set it when ``EMBED_MODEL`` emits another size (bge-m3 emits 1024). A
+    mismatch fails every insert with a pgvector dimension error, and a column
+    wider than the HNSW index can hold would make every search a sequential
+    scan, so a bad value raises here instead of later.
+    """
+    raw = os.environ.get("EMBED_DIMENSIONS", "").strip()
+    if not raw:
+        return _DEFAULT_EMBED_DIMENSIONS
+    if not (raw.isascii() and raw.isdigit()) or not (
+        1 <= int(raw) <= _MAX_EMBED_DIMENSIONS
+    ):
+        raise ValueError(
+            f"EMBED_DIMENSIONS must be a whole number from 1 to "
+            f"{_MAX_EMBED_DIMENSIONS} (the widest an HNSW index over halfvec "
+            f"holds), got {raw!r}"
+        )
+    return int(raw)
+
 
 def _row_id(metadata: dict[str, Any]) -> str | None:
     """The row id for a record, or ``None`` to let the store pick one.
@@ -565,7 +595,9 @@ class PostgresVDB:
         # held across it rebuilds on the new one rather than reopening a pool
         # nothing would dispose.
         self._store_engine: Optional[PGEngine] = None
-        self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
+        self.vector_size: Optional[int] = (
+            kwargs["vector_size"] if "vector_size" in kwargs else _embed_dimensions()
+        )
 
     # ------------------------------------------------------------------
     # Engine / store lifecycle
@@ -597,6 +629,45 @@ class PostgresVDB:
             with _engine_cond:
                 _known_tables.add(key)
         return exists
+
+    def _table_width(self) -> Optional[int]:
+        """The width of the existing table's embedding column, if it has one.
+
+        For ``vector`` and ``halfvec`` columns the type modifier is the width.
+        """
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT a.atttypmod
+                    FROM pg_attribute a
+                    JOIN pg_class c ON c.oid = a.attrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = %s AND c.relname = %s
+                      AND a.attname = 'embedding' AND NOT a.attisdropped
+                    """,
+                    (self.schema_name, self.collection_name),
+                )
+                row = cur.fetchone()
+        return row[0] if row and row[0] > 0 else None
+
+    def _check_table_width(self) -> None:
+        """Refuse a table whose embedding width differs from ``vector_size``.
+
+        The table keeps the width it was created with. Without this check a
+        changed ``EMBED_DIMENSIONS`` fails every later write with a pgvector
+        dimension error that names neither the setting nor the table.
+        """
+        if self.vector_size is None:
+            return
+        width = self._table_width()
+        if width is not None and width != self.vector_size:
+            raise ValueError(
+                f"{self.schema_name}.{self.collection_name} holds {width}-wide "
+                f"embeddings, but EMBED_DIMENSIONS is {self.vector_size}. Set "
+                f"EMBED_DIMENSIONS to {width}, or drop the table and ingest again "
+                "with the new embedding model."
+            )
 
     def _ensure_schema(self) -> None:
         """Create the target schema if it doesn't exist.
@@ -635,6 +706,9 @@ class PostgresVDB:
                     _known_tables.add(
                         (self.connection_string, self.schema_name, self.collection_name)
                     )
+        # After creation too: another process may have created the table first
+        # with a different EMBED_DIMENSIONS.
+        self._check_table_width()
         self._store = PGVectorStore.create_sync(
             engine=engine,
             embedding_service=self.embeddings,
@@ -1089,14 +1163,28 @@ class PostgresVDB:
         )
         return deleted
 
-    def delete_by_conversation(self, database_name: str, conversation_id: str) -> int:
+    def delete_by_conversation(
+        self,
+        database_name: str,
+        conversation_id: str,
+        *,
+        keep_ids: list[str] | None = None,
+    ) -> int:
         """Delete one transcript's rows in *database_name*; returns how many.
 
         Narrower than :meth:`delete_by_database`, which would take every other
-        transcript sharing the database with it.
+        transcript sharing the database with it. With *keep_ids*, rows whose
+        metadata ``id`` is among them are spared, so a caller that has just
+        written the current rows can drop only the stale ones.
         """
         if not self._table_exists():
             return 0
+        keep = sql.SQL("")
+        params: tuple[Any, ...] = (database_name, conversation_id)
+        if keep_ids is not None:
+            # COALESCE: a row with no id is never one to keep.
+            keep = sql.SQL("AND COALESCE(langchain_metadata ->> 'id', '') <> ALL(%s)")
+            params = (*params, list(keep_ids))
         with psycopg.connect(self.connection_string) as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -1105,12 +1193,14 @@ class PostgresVDB:
                         DELETE FROM {table}
                         WHERE {database} = %s
                           AND langchain_metadata ->> 'conversation_id' = %s
+                          {keep}
                         """
                     ).format(
                         table=sql.Identifier(self.schema_name, self.collection_name),
                         database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                        keep=keep,
                     ),
-                    (database_name, conversation_id),
+                    params,
                 )
                 deleted = cur.rowcount
         logger.info(
@@ -1210,6 +1300,86 @@ class PostgresVDB:
             _pool_status(self._get_engine()),
         )
         return results
+
+    def retrieval_within(
+        self,
+        query: list[float],
+        within: set[tuple[str, str]],
+        *,
+        field: str,
+        label: str,
+        top_k: int,
+    ) -> list[dict]:
+        """The *top_k* rows nearest *query* among *within*, measured exactly.
+
+        *within* is ``(database_name, value)`` pairs, a row matching one when
+        its ``database_name`` and its metadata *field* equal the pair. Hits are
+        shaped as :meth:`retrieval` shapes them.
+
+        **The HNSW index is turned off for the query**, which is the point of
+        this method. The index hands at most ``hnsw.ef_search`` candidates to
+        the ``WHERE``, so when *within* is a small slice of the collection every
+        candidate can fall outside it and a search that has matches returns
+        none. Without the index Postgres measures every row in *within* and
+        returns the true nearest; the cost is that slice's size, not the
+        collection's.
+        """
+        if not within or top_k <= 0 or not self._table_exists():
+            return []
+
+        databases, values = zip(*sorted(within))
+        try:
+            with psycopg.connect(self.connection_string) as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SET LOCAL enable_indexscan = off")
+                    # Identifiers are internal config, composed as in delete_by_id.
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            SELECT t.content, t.langchain_metadata,
+                                   t.{database}, t.{label},
+                                   t.embedding <=> %s AS distance
+                            FROM {table} t
+                            JOIN unnest(%s::text[], %s::text[]) AS w(db, value)
+                              ON t.{database} = w.db
+                             AND t.langchain_metadata ->> %s = w.value
+                            WHERE t.{label} = %s
+                            ORDER BY distance
+                            LIMIT %s
+                            """
+                        ).format(
+                            table=sql.Identifier(
+                                self.schema_name, self.collection_name
+                            ),
+                            database=sql.Identifier(_DATABASE_METADATA_COLUMN),
+                            label=sql.Identifier(_LABEL_METADATA_COLUMN),
+                        ),
+                        (
+                            "[" + ",".join(str(float(x)) for x in query) + "]",
+                            list(databases),
+                            list(values),
+                            field,
+                            label,
+                            top_k,
+                        ),
+                    )
+                    rows = cur.fetchall()
+        except Exception as e:
+            logger.error(f"Error in retrieval_within: {e}")
+            return []
+
+        return [
+            {
+                "text": content,
+                "metadata": {
+                    **(metadata or {}),
+                    _DATABASE_METADATA_COLUMN: database,
+                    _LABEL_METADATA_COLUMN: row_label,
+                },
+                "_distance": float(distance),
+            }
+            for content, metadata, database, row_label, distance in rows
+        ]
 
     def stored_placements(
         self, node_ids: list[str], batch_size: int = 5000

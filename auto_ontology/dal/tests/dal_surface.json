@@ -17,7 +17,6 @@
     "fetch_attributes_to_describe": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_column_attribute_column": "(attr_id: 'str') -> 'dict[str, Any] | None'",
     "fetch_column_attribute_columns_map": "(attr_ids: 'list[str]') -> 'dict[str, dict[str, Any]]'",
-    "fetch_direct_join_edges": "(table_ids: 'list[str]') -> 'list[dict[str, str]]'",
     "fetch_extension_candidates": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_semantic_fk_ends": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_semantic_fk_join_groups": "(database_name: 'str') -> 'list[dict[str, Any]]'",
@@ -76,11 +75,14 @@
     "get_upload": "(upload_id: 'str') -> 'dict[str, Any] | None'",
     "heartbeat_build": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "hold_for_delete": "(upload_id: 'str', *, attempt: 'Mapping[str, Any] | None' = None) -> 'dict[str, Any] | None'",
+    "holding_delete": "(held: 'Mapping[str, Any]') -> 'Iterator[bool]'",
     "holds_build": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "in_progress": "(upload: 'Mapping[str, Any]') -> 'bool'",
     "list_uploads": "() -> 'list[dict[str, Any]]'",
     "request_rebuild": "(upload_id: 'str') -> 'dict[str, Any] | None'",
-    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool') -> 'StartedUpload'"
+    "start_upload": "(*, database_name: 'str', conversation_id: 'str', file_name: 'str', size_bytes: 'int', uploaded_by: 'str | None', replace: 'bool', origin: 'str' = 'upload', source_version: 'datetime | None' = None) -> 'StartedUpload'",
+    "transcript_owners": "(database_name: 'str', conversation_ids: 'Sequence[str]') -> 'dict[str, str | None]'",
+    "uploader_files": "(owner: 'str', conversation_ids: 'Sequence[str]', *, database_name: 'str | None' = None) -> 'list[dict[str, str]]'"
   },
   "custom_analyses": {
     "CustomAnalysisNameConflict": "class(Exception)",
@@ -132,6 +134,7 @@
     "find_table_key_columns": "(table_name: 'str', database_name: 'str | None' = None) -> 'dict[str, list[str]]'",
     "mark_table_as_junction": "(table_id: 'str') -> 'None'",
     "patch_catalog_node": "(node_id: 'str', properties: 'dict[str, Any]') -> 'dict[str, Any] | None'",
+    "replace_column_descriptions": "(table_id: 'str', replacements: 'dict[str, tuple[str, str]]') -> 'list[str]'",
     "set_not_useful_columns": "(table_id: 'str', names: 'set[str]') -> 'None'",
     "store_column_date_formats": "(table_id: 'str', date_formats: 'dict[str, str]') -> 'None'",
     "store_column_descriptions": "(table_id: 'str', descriptions: 'dict[str, str]') -> 'list[str]'",
@@ -229,6 +232,7 @@
     "update_rule": "(*, rule_id: 'str', name: 'str', modified_by: 'str | None' = None) -> 'dict[str, Any] | None'"
   },
   "schema": {
+    "ConversationOrigin": "class(StrEnum)",
     "ConversationUploadStatus": "class(StrEnum)",
     "GroupRole": "class(StrEnum)"
   },

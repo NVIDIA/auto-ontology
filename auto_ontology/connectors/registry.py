@@ -11,7 +11,7 @@ import os
 import re
 import threading
 import time
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, NamedTuple
 from urllib.parse import unquote_plus, urlparse
 
 from auto_ontology.catalog.table_filter import TableFilter, from_connection
@@ -27,6 +27,7 @@ from auto_ontology.connectors.heavydb import HeavyDBDatabase
 from auto_ontology.connectors.kyuubi import KyuubiDatabase
 from auto_ontology.connectors.mysql import MySQLDatabase
 from auto_ontology.connectors.mssql import MSSQLDatabase
+from auto_ontology.connectors.odbc import ODBCDatabase
 from auto_ontology.connectors.oracle import OracleDatabase
 from auto_ontology.connectors.postgres import PostgresDatabase
 from auto_ontology.connectors.snowflake import SnowflakeDatabase
@@ -65,17 +66,24 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
     "sqlite": SQLiteDatabase,
     "trino": TrinoDatabase,
     "bigquery": BigQueryDatabase,
+    "odbc": ODBCDatabase,
 }
 
 _Spec = tuple[str, "list[str] | None", TableFilter]
 
+
+class _Source(NamedTuple):
+    database: str
+    build: Callable[[], _Spec]
+
+
 _connectors: list[SQLDatabase] | None = None
 
-#: Connections that could not be loaded, each a callable yielding its
+#: Connections that could not be loaded, each with a name and a builder for its
 #: ``(connection_string, schemas, table_filter)`` spec. They are retried, and the
 #: ones that load join ``_connectors``, so the healthy connectors are cached
 #: (and closed on invalidation) like any other.
-_pending: list[Callable[[], _Spec]] = []
+_pending: list[_Source] = []
 _retry_after: float = 0.0
 _RETRY_INTERVAL_S = 30.0
 _connectors_lock = threading.Lock()
@@ -209,7 +217,7 @@ def create_connector(
 
     *schemas* is an optional ingestion allowlist. It is only honoured by
     connectors that support schema filtering (currently Databricks, Snowflake,
-    Kyuubi, Trino, BigQuery, Fabric, Oracle, and SQL Server); for others it is
+    Kyuubi, Trino, BigQuery, Fabric, Oracle, ODBC, and SQL Server); for others it is
     ignored so their behaviour is unchanged.
 
     *table_filter* is the connection's regex allow/deny pair. Unlike *schemas*
@@ -239,6 +247,7 @@ def create_connector(
             FabricDatabase,
             OracleDatabase,
             MSSQLDatabase,
+            ODBCDatabase,
         ):
             connector = connector_class(connection_string, schemas=schemas)
         else:
@@ -327,7 +336,7 @@ def get_connectors_for_subject_token(
 
 
 def _load_connector(
-    source: Callable[[], _Spec],
+    source: _Source,
     loaded: list[SQLDatabase],
     *,
     existing_names: set[str] | None = None,
@@ -338,7 +347,7 @@ def _load_connector(
     the remaining connections still load.
     """
     try:
-        cs, schemas, table_filter = source()
+        cs, schemas, table_filter = source.build()
     except Exception:
         logger.exception("Skipping a connection: cannot build its connection string")
         return False
@@ -367,7 +376,7 @@ def _load_connector(
 
 
 def _retry_connectors(
-    sources: list[Callable[[], _Spec]],
+    sources: list[_Source],
     generation: int,
     existing_names: set[str],
 ) -> None:
@@ -398,6 +407,18 @@ def _retry_connectors(
             logger.exception(
                 "Failed to close a stale connector after cache invalidation"
             )
+
+
+def connector_unavailable(database: str) -> bool:
+    """Whether a saved connection failed to load and is awaiting retry.
+
+    Environment URLs have no authoritative catalog name until connected.
+    """
+    key = database.strip().casefold()
+    with _connectors_lock:
+        return bool(key) and any(
+            source.database.casefold() == key for source in _pending
+        )
 
 
 def get_connectors() -> list[SQLDatabase]:
@@ -457,13 +478,16 @@ def get_connectors() -> list[SQLDatabase]:
         stale_connectors: list[SQLDatabase] = []
         stale_load = False
         try:
-            sources: list[Callable[[], _Spec]] = []
+            sources: list[_Source] = []
             try:
                 sources = [
-                    lambda conn=conn: (
-                        build_connection_string(conn),
-                        schema_filter(conn),
-                        _table_filter(conn),
+                    _Source(
+                        str(conn.get("database") or "").strip(),
+                        lambda conn=conn: (
+                            build_connection_string(conn),
+                            schema_filter(conn),
+                            _table_filter(conn),
+                        ),
                     )
                     for conn in list_connections()
                 ]
@@ -476,7 +500,7 @@ def get_connectors() -> list[SQLDatabase]:
                 # CONNECTION_STRINGS carries no connection dict, so an env-configured
                 # connection cannot express a table filter.
                 sources = [
-                    lambda cs=cs: (cs, None, TableFilter())
+                    _Source("", lambda cs=cs: (cs, None, TableFilter()))
                     for cs in configured_connection_strings()
                 ]
 

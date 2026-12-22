@@ -136,19 +136,15 @@ def test_a_query_run_after_the_final_one_makes_submit_run_it_again(
 
 
 def test_a_reused_result_matches_running_the_query(ctx: ToolContext) -> None:
-    ctx.numeric_type_alignment = True
     run_sql_module.run_sql(ctx, FINAL_SQL)
 
     _, submission = loop.submit(ctx, FINAL_SQL, response="x")
-    fresh = loop._run_sql(FINAL_SQL, ctx.connectors[0], record_numeric_kinds=True)
+    fresh = loop._run_sql(FINAL_SQL, ctx.connectors[0])
 
     assert ctx.connectors[0].executed == [FINAL_SQL, FINAL_SQL]
     reused = submission.db_response
     assert reused.result == fresh.result
-    assert reused.numeric_kinds == fresh.numeric_kinds
-    assert reused.values_digest == fresh.values_digest
     assert reused.statement == fresh.statement
-    assert reused.sql_correction == fresh.sql_correction
 
 
 def test_cost_status_follows_the_question_and_each_tool_result(
@@ -631,6 +627,21 @@ def test_information_answers_still_need_a_response(ctx: ToolContext) -> None:
     assert observation == "Error: sql and response are both empty."
 
 
+def test_an_information_answer_must_not_be_a_placeholder(
+    ctx: ToolContext,
+) -> None:
+    # A stub draft is no answer at all: without SQL the response is
+    # the final answer, and nothing downstream would catch it — so it
+    # is refused here, as an empty one is, and the model can retry
+    # with real words.
+    observation, submission = loop.submit(_information_ctx(ctx), "", response="...")
+
+    assert submission is None
+    assert observation == (
+        "Error: response must be real content, not an ellipsis placeholder."
+    )
+
+
 def test_a_query_is_still_run_when_information_answers_are_allowed(
     ctx: ToolContext,
 ) -> None:
@@ -1024,6 +1035,7 @@ def _searched(searched: ToolContext, query: str) -> str:
 def conversation_ctx(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> ToolContext:
     monkeypatch.setattr(loop, "conversation", _searched)
     ctx.conversation_answers = True
+    ctx.database_name = "shop"
     return ctx
 
 
@@ -1100,6 +1112,7 @@ def test_a_refused_conversation_search_is_not_evidence(
     ctx: ToolContext, query: str
 ) -> None:
     ctx.conversation_answers = True
+    ctx.database_name = "shop"
 
     observation = loop._retrieve(ctx, query, None, "conversation")
     refused, submission = loop.submit(ctx, "", response="Nothing was recorded.")
@@ -1191,7 +1204,7 @@ def may_memory(
     monkeypatch.setattr(
         loop,
         "turn_anchors",
-        lambda _db: {("1", 0): "May-10-2024", ("1", 1): "May-20-2024"},
+        lambda _db, owner: {("1", 0): "May-10-2024", ("1", 1): "May-20-2024"},
     )
     conversation_ctx.database_name = "memory"
     return conversation_ctx
@@ -1965,7 +1978,9 @@ def test_the_subjects_tool_lists_the_graph_and_is_not_evidence(
 ) -> None:
     # Names are the index, not the content. An answer recited from them would
     # be a reader quoting headings, which submit's evidence rule refuses.
-    monkeypatch.setattr(loop, "inventory_listing", lambda *_: "Account lockout, Redis")
+    monkeypatch.setattr(
+        loop, "inventory_listing", lambda *_, **__: "Account lockout, Redis"
+    )
     conversation_ctx.database_name = "beam"
 
     observation = loop._subjects(conversation_ctx)
@@ -1982,7 +1997,9 @@ def test_the_subjects_tool_is_refused_while_a_cutoff_holds(
 ) -> None:
     # The list spans every turn, so under a cutoff it would name subjects
     # first raised after the date the user excluded.
-    monkeypatch.setattr(loop, "inventory_listing", lambda *_: "Account lockout, Redis")
+    monkeypatch.setattr(
+        loop, "inventory_listing", lambda *_, **__: "Account lockout, Redis"
+    )
     conversation_ctx.database_name = "beam"
     conversation_ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
 
@@ -2010,7 +2027,9 @@ def test_the_outline_is_offered_beside_the_subjects() -> None:
 def test_the_outline_is_not_evidence_and_is_refused_under_a_cutoff(
     conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(loop, "outline_listing", lambda *_: "- turn 2: Flask backend")
+    monkeypatch.setattr(
+        loop, "outline_listing", lambda *_, **__: "- turn 2: Flask backend"
+    )
     conversation_ctx.database_name = "beam"
 
     assert loop._outline(conversation_ctx) == "- turn 2: Flask backend"
@@ -2064,6 +2083,7 @@ def test_the_dates_asked_for_reach_the_notes(
     conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     conversation_ctx.database_name = "slack"
+    conversation_ctx.memory_owner = "u1"
     asked: dict[str, str] = {}
     monkeypatch.setattr(
         loop,
@@ -2078,7 +2098,70 @@ def test_the_dates_asked_for_reach_the_notes(
         [prompts.ToolName.NOTES],
     )
 
-    assert asked == {"start": "2026-11-04", "end": "2026-11-04"}
+    assert asked == {"owner": "u1", "start": "2026-11-04", "end": "2026-11-04"}
+
+
+@pytest.mark.parametrize(
+    ("database_name", "chosen", "scope"),
+    [("beam", True, "beam"), ("beam", False, None), ("", False, None)],
+)
+def test_the_overview_tools_read_the_memory_search_reads(
+    conversation_ctx: ToolContext,
+    monkeypatch: pytest.MonkeyPatch,
+    database_name: str,
+    chosen: bool,
+    scope: str | None,
+) -> None:
+    # Unchosen, the episode's database is only the SQL default: a listing of
+    # it alone would leave out memories the same episode's search reads.
+    conversation_ctx.database_name = database_name
+    conversation_ctx.database_chosen = chosen
+    read: list[str | None] = []
+    for listing in ("inventory_listing", "outline_listing", "digest_listing"):
+        monkeypatch.setattr(
+            loop, listing, lambda memory, *_, **__: read.append(memory) or "listed"
+        )
+
+    loop._subjects(conversation_ctx)
+    loop._outline(conversation_ctx)
+    loop._notes(conversation_ctx)
+
+    assert read == [scope] * 3
+
+
+def test_a_chosen_database_that_came_out_empty_lists_nothing(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation_ctx.database_name = ""
+    conversation_ctx.database_chosen = True
+    for listing in ("inventory_listing", "outline_listing", "digest_listing"):
+        monkeypatch.setattr(loop, listing, lambda *_, **__: pytest.fail("listed"))
+
+    for tool in (loop._subjects, loop._outline, loop._notes):
+        assert tool(conversation_ctx).startswith("No database selected")
+
+
+def test_a_chosen_database_that_came_out_empty_searches_and_reads_nothing(
+    conversation_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not "nothing was said": no memory was asked, so none can be reported on."""
+    from auto_ontology.retrieval.text_to_sql.react import conversation as tools
+
+    conversation_ctx.database_name = ""
+    conversation_ctx.database_chosen = True
+    for name in ("search_semantic", "resolve", "turn_anchors"):
+        monkeypatch.setattr(tools, name, lambda *_, **__: pytest.fail(name))
+    monkeypatch.setattr(loop, "turn_anchors", lambda *_, **__: pytest.fail("dates"))
+
+    assert tools.conversation(conversation_ctx, "launch").startswith(
+        "No database selected"
+    )
+    assert tools.read_turn(conversation_ctx, "launch_plan", 0).startswith(
+        "No database selected"
+    )
+    refused = loop._set_cutoff(conversation_ctx, "conversation", "2026-01-01", None)
+    assert refused is not None and refused.startswith("No database selected")
+    assert not conversation_ctx.conversation_retrieved
 
 
 def test_an_answer_in_words_is_not_capped_at_the_query_summary() -> None:

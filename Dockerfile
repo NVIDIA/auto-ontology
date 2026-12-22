@@ -27,6 +27,16 @@
 # installs only the `mssql-odbc` Python extra. Install Microsoft ODBC Driver 18
 # separately in both the API and ingestion runtimes; see docs/connections.md.
 #
+# Generic ODBC connector (off by default):
+#
+#   docker build --build-arg WITH_ODBC=true -t auto-ontology:latest .
+#
+# installs the `odbc` Python extra (pyodbc) and the unixODBC driver manager.
+# The DBMS's own ODBC driver, its odbcinst.ini entry and any DSNs belong to
+# the deployment: add or mount them on top of the image, and approve what
+# connections may use with the ODBC_* settings in docs/connections.md,
+# "ODBC (any driver)".
+#
 # ---------------------------------------------------------------------------
 
 # The image ships uv's managed CPython, and each uv release only knows the
@@ -38,6 +48,7 @@ ARG BASE_IMG=nvcr.io/nvidia/base/ubuntu
 ARG BASE_IMG_TAG=jammy-20250619
 ARG WITH_FABRIC=false
 ARG WITH_MSSQL_ODBC=false
+ARG WITH_ODBC=false
 
 ############################
 # Stage 1: builder
@@ -48,6 +59,7 @@ ARG PYTHON_VERSION
 ARG UV_VERSION
 ARG WITH_FABRIC
 ARG WITH_MSSQL_ODBC
+ARG WITH_ODBC
 
 # UV_PYTHON overrides .python-version ("3.12", for local development), so the
 # image gets exactly PYTHON_VERSION rather than whatever 3.12.x uv defaults to.
@@ -84,8 +96,9 @@ COPY vendor/ vendor/
 # Resolve and install the dependency closure into /opt/venv.
 RUN --mount=type=cache,target=/root/.cache/uv \
     extras="--extra kumo"; \
-    if [ "$WITH_FABRIC" = "true" ]; then extras="$extras --extra fabric"; fi \
- && if [ "$WITH_MSSQL_ODBC" = "true" ]; then extras="$extras --extra mssql-odbc"; fi \
+    if [ "$WITH_FABRIC" = "true" ]; then extras="$extras --extra fabric"; fi; \
+    if [ "$WITH_MSSQL_ODBC" = "true" ]; then extras="$extras --extra mssql-odbc"; fi; \
+    if [ "$WITH_ODBC" = "true" ]; then extras="$extras --extra odbc"; fi \
  && uv sync --no-dev --no-install-project $extras
 
 ############################
@@ -95,6 +108,7 @@ FROM $BASE_IMG:$BASE_IMG_TAG AS runtime
 
 ARG WITH_FABRIC
 ARG WITH_MSSQL_ODBC
+ARG WITH_ODBC
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -104,7 +118,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # The pinned base image predates later Ubuntu security fixes (libssl3, gpgv,
 # ...), so apply them before installing anything on top.
 RUN runtime_packages="ca-certificates libpq5 tini" \
- && if [ "$WITH_FABRIC" = "true" ] || [ "$WITH_MSSQL_ODBC" = "true" ]; then \
+ && if [ "$WITH_FABRIC" = "true" ] || [ "$WITH_MSSQL_ODBC" = "true" ] || [ "$WITH_ODBC" = "true" ]; then \
         runtime_packages="$runtime_packages unixodbc"; \
     fi \
  && apt-get update \

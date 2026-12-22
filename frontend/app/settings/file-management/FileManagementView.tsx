@@ -54,7 +54,6 @@ const errorToast = (message: string): UploadToast => ({ message, variant: ToastV
 
 const SORT_OPTIONS: SortMenuOption<FileSortField>[] = [
 	{ key: 'name', label: 'File Name' },
-	{ key: 'scope', label: 'Scope' },
 	{ key: 'status', label: 'Status' },
 	{ key: 'size', label: 'File Size' },
 	{ key: 'uploadedBy', label: 'Uploaded By' },
@@ -62,7 +61,6 @@ const SORT_OPTIONS: SortMenuOption<FileSortField>[] = [
 ];
 
 const sortText = (upload: ConversationUpload, field: FileSortField): string => {
-	if (field === 'scope') return upload.database_name;
 	if (field === 'status') return statusLabel(upload);
 	if (field === 'uploadedBy') return uploaderName(upload);
 	return upload.file_name;
@@ -114,13 +112,13 @@ const StatusCell = ({ upload }: { upload: ConversationUpload }) => {
 };
 
 const deleteMessage = (upload: ConversationUpload): string =>
-	`Are you sure you want to delete "${upload.file_name}"? Its turns and graph are removed from "${upload.database_name}", and a scope with nothing else in it is removed with them. This action cannot be undone.`;
+	`Are you sure you want to delete "${upload.file_name}"? Its turns and graph are removed with it. This action cannot be undone.`;
 
 export const FileManagementView = () => {
 	const queryClient = useQueryClient();
 	const uploadsQuery = useQuery(conversationUploadQueries.list());
-	const { data: databases = [] } = useQuery(conversationUploadQueries.scopes());
-	const uploads = uploadsQuery.data ?? [];
+	// App chats are remembered by the ingestion service, not uploaded, so only files are listed.
+	const uploads = (uploadsQuery.data ?? []).filter((upload) => upload.origin !== 'app');
 
 	const [uploadOpen, setUploadOpen] = useState(false);
 	const [confirmDelete, setConfirmDelete] = useState<ConversationUpload | null>(null);
@@ -136,20 +134,13 @@ export const FileManagementView = () => {
 	const [query, setQuery] = useState('');
 	const [sortBy, setSortBy] = useState<FileSortField>('uploadedAt');
 	const [direction, setDirection] = useState<SortDirection>('desc');
-	const [filter, setFilter] = useState<{ scope: string[]; status: string[] }>({
-		scope: [],
-		status: [],
-	});
+	const [filter, setFilter] = useState<{ status: string[] }>({ status: [] });
 	const [page, setPage] = useState(1);
 
 	const refresh = () => void invalidateConversationUploads(queryClient);
 
-	const uploadFile = async (
-		file: File,
-		scope: string,
-		replace: boolean,
-	): Promise<UploadOutcome> => {
-		const res = await conversationUploadsApi.upload({ file, databaseName: scope, replace });
+	const uploadFile = async (file: File, replace: boolean): Promise<UploadOutcome> => {
+		const res = await conversationUploadsApi.upload({ file, replace });
 		// A failed ingest is cleaned up, but one whose cleanup failed stays listed
 		// as failed, so the list is re-read either way.
 		refresh();
@@ -176,22 +167,14 @@ export const FileManagementView = () => {
 			setToast(errorToast(res.message ?? 'The file could not be deleted.'));
 			return;
 		}
-		setToast({
-			message: res.data?.scope_removed
-				? `"${upload.file_name}" deleted, and its empty scope "${upload.database_name}" with it`
-				: `"${upload.file_name}" deleted`,
-			variant: ToastVariant.Success,
-		});
+		setToast({ message: `"${upload.file_name}" deleted`, variant: ToastVariant.Success });
 	};
 
 	const needle = query.trim().toLowerCase();
 	const visible = uploads
 		.filter(
 			(upload) =>
-				(needle === '' ||
-					upload.file_name.toLowerCase().includes(needle) ||
-					upload.database_name.toLowerCase().includes(needle)) &&
-				(filter.scope.length === 0 || filter.scope.includes(upload.database_name)) &&
+				(needle === '' || upload.file_name.toLowerCase().includes(needle)) &&
 				(filter.status.length === 0 || filter.status.includes(statusLabel(upload))),
 		)
 		.sort((a, b) => compareUploads(a, b, sortBy) * (direction === 'asc' ? 1 : -1));
@@ -199,12 +182,9 @@ export const FileManagementView = () => {
 	const lastPage = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
 	const currentPage = Math.min(page, lastPage);
 	const pageRows = visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-	const searching = needle !== '' || filter.scope.length > 0 || filter.status.length > 0;
+	const searching = needle !== '' || filter.status.length > 0;
 
-	const scopesInUse = [...new Set(uploads.map((upload) => upload.database_name))].sort();
 	const statuses = [...new Set(uploads.map(statusLabel))].sort();
-	// A scope made for an upload is a database too, but the catalog may not list it yet.
-	const scopeChoices = [...new Set([...databases, ...scopesInUse])].sort();
 
 	const columns: TableColumn<ConversationUpload>[] = [
 		{
@@ -212,14 +192,6 @@ export const FileManagementView = () => {
 			header: 'File Name',
 			cell: (upload) => <Text text={upload.file_name} />,
 			className: 'text-heading',
-		},
-		{
-			key: 'scope',
-			header: 'Scope',
-			width: 'w-px',
-			nowrap: true,
-			className: 'text-body',
-			cell: (upload) => upload.database_name,
 		},
 		{
 			key: 'status',
@@ -376,11 +348,6 @@ export const FileManagementView = () => {
 					<FilterMenu
 						groups={[
 							{
-								key: 'scope',
-								label: 'Scope',
-								options: scopesInUse.map((value) => ({ value, label: value })),
-							},
-							{
 								key: 'status',
 								label: 'Status',
 								options: statuses.map((value) => ({ value, label: value })),
@@ -392,7 +359,7 @@ export const FileManagementView = () => {
 							setPage(1);
 						}}
 						onReset={() => {
-							setFilter({ scope: [], status: [] });
+							setFilter({ status: [] });
 							setPage(1);
 						}}
 					/>
@@ -455,7 +422,6 @@ export const FileManagementView = () => {
 				onClose={() => setUploadOpen(false)}
 				onUpload={uploadFile}
 				onResult={({ total }) => setToast(successToast(total))}
-				scopes={scopeChoices}
 			/>
 
 			<Toast

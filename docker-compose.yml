@@ -40,11 +40,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      # Both optional ODBC paths are off by default. The system drivers must be
+      # The optional ODBC paths are off by default. The system drivers must be
       # installed separately in the API and ingestion runtimes.
       args:
         WITH_FABRIC: ${WITH_FABRIC:-false}
         WITH_MSSQL_ODBC: ${WITH_MSSQL_ODBC:-false}
+        WITH_ODBC: ${WITH_ODBC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology
     restart: unless-stopped
@@ -80,6 +81,7 @@ services:
       args:
         WITH_FABRIC: ${WITH_FABRIC:-false}
         WITH_MSSQL_ODBC: ${WITH_MSSQL_ODBC:-false}
+        WITH_ODBC: ${WITH_ODBC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology-ingestion-service
     restart: unless-stopped
@@ -126,6 +128,7 @@ services:
       args:
         WITH_FABRIC: ${WITH_FABRIC:-false}
         WITH_MSSQL_ODBC: ${WITH_MSSQL_ODBC:-false}
+        WITH_ODBC: ${WITH_ODBC:-false}
     image: auto-ontology:latest
     container_name: auto-ontology-migrate
     env_file:

@@ -11,6 +11,9 @@ reloaded on every pass so newly added ones are picked up without a restart.
 A pass also replays the tagging rules, but only when semantic compilation is
 switched off — with it on, the semantic pass is the better moment and does it
 instead. See ``auto_ontology.ingestion_service.rules``.
+
+*on_finished* is called after every pass, failed or not -- the service uses it
+to bring the memory of app chats up to date with each ingest.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
@@ -41,10 +45,33 @@ class DataScheduler(IntervalScheduler):
 
     name = "ingest"
 
-    def __init__(self, interval: timedelta = INGEST_INTERVAL) -> None:
+    def __init__(
+        self,
+        interval: timedelta = INGEST_INTERVAL,
+        *,
+        on_finished: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(interval)
+        self._on_finished = on_finished
 
     async def _run_once(self) -> None:
+        try:
+            await self._ingest()
+        except Exception:
+            self._notify_finished()
+            raise
+        self._notify_finished()
+
+    def _notify_finished(self) -> None:
+        # A failing callback must not replace the pass's own outcome.
+        if self._on_finished is None:
+            return
+        try:
+            self._on_finished()
+        except Exception:
+            logger.exception("%s: on_finished callback failed", self.name)
+
+    async def _ingest(self) -> None:
         # Reload connectors each pass so newly added connections are picked up
         # without a restart. get_connectors caches, so invalidate first; the
         # returned connectors carry each connection's schema allowlist and are

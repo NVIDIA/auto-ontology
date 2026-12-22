@@ -45,9 +45,11 @@ from auto_ontology.retrieval.text_to_sql.agents.sql_execution import (
     _run_sql,
     response_for_frame,
 )
+from auto_ontology.retrieval.text_to_sql.models import is_placeholder_string
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 from auto_ontology.retrieval.text_to_sql.react import (
     config,
+    evidence_conflict,
     fanout,
     precision,
     prompts,
@@ -145,7 +147,10 @@ def submit(
     The first 0-row result from a filtered query comes back with its filters
     checked against the stored values (:mod:`.empty_result`), and the first
     query that does not show a requirement the question states comes back
-    before it runs (:mod:`.requirements`). After a read that found nothing, the
+    before it runs (:mod:`.requirements`). The first query that applies a
+    formula the supplied evidence states, where that formula conflicts with
+    the question, also comes back before it runs
+    (:mod:`.evidence_conflict`). After a read that found nothing, the
     first query that returns that finding without reading a table comes back,
     and a repeat is accepted marked as a snapshot (:mod:`.replayable`).
 
@@ -179,6 +184,15 @@ def submit(
         response = (response or "").strip()
         if not response:
             return "Error: sql and response are both empty.", None
+        # A stub is no answer at all: without SQL the response is the
+        # final answer, and nothing downstream would catch it — so it
+        # is refused here, as an empty one is, and the model can retry
+        # with real words.
+        if is_placeholder_string(response):
+            return (
+                "Error: response must be real content, not an ellipsis placeholder.",
+                None,
+            )
         # Either source will do, and which one is not checked against what the
         # answer says: the rule is that the words were looked up, not that they
         # came from a particular place.
@@ -201,6 +215,8 @@ def submit(
         return refusal, None
     if refusal := requirements_rejection(ctx, check.statement, resubmit):
         return refusal, None
+    if refusal := evidence_conflict.conflict_rejection(ctx, check.statement, resubmit):
+        return refusal, None
     if (
         ctx.submit_sql is not None
         and ctx.ask_user is not None
@@ -220,6 +236,12 @@ def submit(
                 # error; running it here first would be paid for twice.
                 unrun = QueryResponse(result=[], sliced=False)
                 snapshot = replayable.was_sent_back(ctx, check.statement)
+                ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
+                    ctx, check.statement
+                )
+                ctx.evidence_conflicts_mixed = evidence_conflict.mixed_conflicts(
+                    ctx, check.statement
+                )
                 submission = Submission(
                     sql, (response or "").strip(), assumptions, unrun, snapshot
                 )
@@ -232,19 +254,12 @@ def submit(
                     "Accepted without running it: no budget left for a query.",
                     submission,
                 )
-            db_response = _run_sql(
-                sql, connector, record_numeric_kinds=ctx.numeric_type_alignment
-            )
+            db_response = _run_sql(sql, connector)
         if db_response.error:
             return (
                 f"Not accepted. The database returned an error: {db_response.error}",
                 None,
             )
-        if db_response.sql_correction:
-            return (
-                f"Not accepted. The query only runs as rewritten here; {resubmit} "
-                f"instead:\n{db_response.sql_correction}"
-            ), None
     snapshot = replayable.states_snapshot(ctx, check.statement, db_response)
     if snapshot:
         if rejection := replayable.snapshot_rejection(ctx, check.statement, resubmit):
@@ -255,6 +270,12 @@ def submit(
     ):
         return rejection, None
     response = (response or "").strip()
+    ctx.evidence_conflicts_applied = evidence_conflict.applied_conflicts(
+        ctx, check.statement
+    )
+    ctx.evidence_conflicts_mixed = evidence_conflict.mixed_conflicts(
+        ctx, check.statement
+    )
     submission = Submission(sql, response, assumptions, db_response, snapshot)
     ctx.submitted_database = getattr(connector, "database_name", None)
     if snapshot:
@@ -273,9 +294,7 @@ def _last_run_response(
     last = ctx.last_run
     if last is None or last.sql != sql or last.connector is not connector:
         return None
-    return response_for_frame(
-        sql, connector, last.frame, record_numeric_kinds=ctx.numeric_type_alignment
-    )
+    return response_for_frame(sql, connector, last.frame)
 
 
 def _clip(text: str, limit: int) -> str:
@@ -322,9 +341,12 @@ def _set_cutoff(
         )
     if ctx.recorded_cutoff == cutoff:
         return ctx.cutoff_admits_nothing or None
-    if not ctx.recorded_anchors and ctx.database_name:
-        ctx.recorded_anchors = turn_anchors(ctx.database_name)
+    if ctx.memory_scope == "":
+        return "No database selected, so there are no conversations to search."
+    if not ctx.recorded_dates_read and not ctx.recorded_anchors:
+        ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
         ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
+    ctx.recorded_dates_read = True
     # Kept even when it holds nothing; only then may a restated date replace
     # it, which is how a misread year is corrected.
     ctx.recorded_cutoff = cutoff
@@ -391,7 +413,10 @@ def _retrieve(
 
 
 def _subjects(ctx: ToolContext) -> str:
-    """Every subject this database's transcripts record, by name.
+    """Every subject the episode's memory records, by name.
+
+    The memory is :attr:`ToolContext.memory_scope`, the one search reads: the
+    chosen database, or every memory when none was chosen.
 
     Leaves ``ctx.conversation_retrieved`` alone, unlike a search. Names are
     the index, not the content: an answer built from this list and nothing
@@ -401,7 +426,8 @@ def _subjects(ctx: ToolContext) -> str:
     Refused while a recorded-time cutoff holds: the list spans every turn, so
     it would name subjects first raised after the cutoff the user set.
     """
-    if not ctx.database_name:
+    scope = ctx.memory_scope
+    if scope == "":
         return "No database selected, so there are no conversations to list."
     if ctx.recorded_cutoff is not None:
         return (
@@ -410,17 +436,20 @@ def _subjects(ctx: ToolContext) -> str:
             "Search with purpose=conversation instead."
         )
     return inventory_listing(
-        ctx.database_name, config.max_conversation_observation_chars()
+        scope,
+        config.max_conversation_observation_chars(),
+        owner=ctx.memory_owner,
     )
 
 
 def _outline(ctx: ToolContext) -> str:
-    """What this database's transcripts covered, session by session.
+    """What the episode's memory covered, session by session.
 
     Leaves ``ctx.conversation_retrieved`` alone for the reason
     :func:`_subjects` does, and is refused under a cutoff for the same one.
     """
-    if not ctx.database_name:
+    scope = ctx.memory_scope
+    if scope == "":
         return "No database selected, so there are no conversations to outline."
     if ctx.recorded_cutoff is not None:
         return (
@@ -429,12 +458,14 @@ def _outline(ctx: ToolContext) -> str:
             "Search with purpose=conversation instead."
         )
     return outline_listing(
-        ctx.database_name, config.max_conversation_observation_chars()
+        scope,
+        config.max_conversation_observation_chars(),
+        owner=ctx.memory_owner,
     )
 
 
 def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
-    """The dated notes written for this database's transcripts, or those from *start* through *end*.
+    """The dated notes written for the episode's memory, or those from *start* through *end*.
 
     Unlike the subject list and the outline, the notes are evidence: each line
     was written from the turns it cites, and says what happened rather than
@@ -451,7 +482,8 @@ def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
 
     Refused under a cutoff for the reason :func:`_subjects` is.
     """
-    if not ctx.database_name:
+    scope = ctx.memory_scope
+    if scope == "":
         return "No database selected, so there are no conversations to read."
     if ctx.recorded_cutoff is not None:
         return (
@@ -460,8 +492,9 @@ def _notes(ctx: ToolContext, start: str = "", end: str = "") -> str:
             "Search with purpose=conversation instead."
         )
     listing = digest_listing(
-        ctx.database_name,
+        scope,
         config.max_conversation_observation_chars(),
+        owner=ctx.memory_owner,
         start=start,
         end=end,
     )
@@ -496,6 +529,11 @@ def _start_follow_up(ctx: ToolContext, question: str) -> None:
     ctx.question = question
     ctx.requirements = None
     ctx.requirements_checked.clear()
+    ctx.evidence_conflicts = None
+    ctx.evidence_denominator_refused.clear()
+    ctx.evidence_population_refused.clear()
+    ctx.evidence_conflicts_applied.clear()
+    ctx.evidence_conflicts_mixed.clear()
     ctx.empty_result_checked.clear()
     ctx.fanout_refused.clear()
     ctx.snapshot_checked.clear()
@@ -698,7 +736,35 @@ def run_episode(
     ``ask_user`` tool beside its own, except on the turns for the answer alone
     (the last one, and those after the queries run out); each call of it
     counts against the budget like any other.
+
+    The *evidence* argument is the episode's evidence: the prompt shows
+    it to the model, and the submit-time conflict check reads it from
+    the context, not from this argument. So resolve the effective
+    evidence here and use it for both: the argument wins when given,
+    and the context's evidence stands when the caller omits it —
+    otherwise a caller that passes evidence only as an argument gets
+    its prompt shown but its conflicts never read. The *question*
+    argument is the episode's question the same way: when the context
+    has none, it stands, so the conflict check reads the question the
+    episode was actually asked — a nonempty standalone question
+    already on the context is kept. The extraction client is the
+    same: when the context has none, the episode's model reads the
+    conflicts, so a direct caller that supplies only *llm* does not
+    get an empty check cached — an explicitly supplied client is
+    kept.
     """
+    if evidence is None:
+        evidence = ctx.evidence
+    else:
+        ctx.evidence = evidence
+    if not ctx.question:
+        # The episode's question is the one the checks read: a direct
+        # caller that passes the question only as this argument leaves
+        # the context's question blank, and the submit-time conflict
+        # check then reads nothing.
+        ctx.question = question
+    if ctx.prediction_llm is None:
+        ctx.prediction_llm = llm
     # A predict episode ends with a prediction; a no-calculation episode
     # cannot write a query at all. Neither wants the dialect rules, the
     # exemplars or the value anchors, all of which only shape SQL.
