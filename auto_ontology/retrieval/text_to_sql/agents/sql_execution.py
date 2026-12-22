@@ -178,46 +178,19 @@ def _run_sql(
         )
 
 
-#: Largest integer a browser JSON number (an IEEE 754 double) holds exactly.
-_MAX_SAFE_INTEGER = 2**53 - 1
-
-
-def _browser_exact(value: Any) -> Any:
-    """*value* with integers a browser number cannot hold exactly as text.
-
-    JSON numbers parse as doubles in the browser, so an identifier such as
-    9007199254740993 would round to 9007199254740992 in the result table and
-    its CSV export. Sending those integers as strings keeps every digit;
-    the table renders text as-is and the exporter only converts a cell back
-    to a number when that round-trips exactly. Safe integers stay numbers.
-    """
-    if type(value) is int and abs(value) > _MAX_SAFE_INTEGER:
-        return str(value)
-    if isinstance(value, list):
-        return [_browser_exact(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _browser_exact(item) for key, item in value.items()}
-    return value
-
-
 def _records_json(df: Any) -> str:
     """*df* as a JSON array of row objects, with floats written briefly.
 
     ``to_json`` writes a fixed number of decimals: its default of 10 turns a
     rate like 3.2e-11 into 0.0, and its maximum of 15 pads 123456.7 out to
     123456.700000000012. So write 15, read the text back, and let
-    ``json.dumps`` print each of those values the short way. Integers too
-    large for a browser number travel as text, digits intact.
+    ``json.dumps`` print each of those values the short way.
     """
     text = df.to_json(
         orient="records", date_format="iso", default_handler=str, double_precision=15
     )
     try:
-        return json.dumps(
-            _browser_exact(json.loads(text)),
-            separators=(",", ":"),
-            allow_nan=False,
-        )
+        return json.dumps(json.loads(text), separators=(",", ":"), allow_nan=False)
     except ValueError:
         # A value pandas rounded past the largest double reads back as inf,
         # which has no JSON spelling; keep pandas' own text then.

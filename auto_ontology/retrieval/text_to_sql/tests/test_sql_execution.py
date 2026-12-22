@@ -49,37 +49,6 @@ def test_unique_result_columns_remain_unchanged(
     assert json.loads(response.result[0]) == [{"ID": 1, "Name": "Ada"}]
 
 
-def test_integers_beyond_browser_precision_keep_exact_digits(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A JSON number is a double in the browser: 9007199254740993 would round
-    # to 9007199254740992 in the table and the CSV export. Integers a double
-    # cannot hold exactly travel as text; safe integers stay numbers.
-    frame = pd.DataFrame(
-        [[9007199254740993, -9007199254740993, 9007199254740991, 9007199254740994.0]],
-        columns=["id", "neg_id", "safe_id", "whole_float"],
-    )
-    monkeypatch.setattr(
-        sql_execution, "execute_chat_sql", lambda _connector, _sql: frame
-    )
-
-    response = sql_execution._run_sql(
-        "SELECT id, neg_id, safe_id",
-        SimpleNamespace(dialect="clickhouse"),
-    )
-
-    assert response.error is None
-    assert json.loads(response.result[0]) == [
-        {
-            "id": "9007199254740993",
-            "neg_id": "-9007199254740993",
-            "safe_id": 9007199254740991,
-            # A whole float is already a double; it stays a number.
-            "whole_float": 9007199254740994.0,
-        }
-    ]
-
-
 def test_small_and_long_floats_survive_serialization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

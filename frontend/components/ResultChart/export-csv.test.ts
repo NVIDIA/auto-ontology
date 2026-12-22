@@ -42,14 +42,6 @@ describe('tableToCsv', () => {
 		expect(csv).toBe("v\r\n'=SUM(A1)\r\n'+1+1\r\n'@cmd\r\n'-x\r\n-5\r\n\"'\n=1\"");
 	});
 
-	it('keeps integers beyond browser precision exact', () => {
-		// The backend sends these as text; converting back through Number
-		// would round 9007199254740993 to 9007199254740992.
-		const table = parseSqlResponse('[{"id":"9007199254740993","neg_id":"-9007199254740993"}]');
-		expect(table).not.toBeNull();
-		expect(tableToCsv(table!, 't').csv).toBe('id,neg_id\r\n9007199254740993,-9007199254740993');
-	});
-
 	it('keeps zero-padded codes as text', () => {
 		const { csv } = tableToCsv({ columns: ['zip'], rows: [{ zip: '007' }] }, 't');
 		expect(csv).toBe('zip\r\n007');
