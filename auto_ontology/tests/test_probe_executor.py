@@ -1,4 +1,5 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 Chen Li
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -112,4 +113,29 @@ def test_tsql_probe_rejects_sqlglot_parse_failure_instead_of_running_uncapped() 
 
     assert result["ok"] is False
     assert "could not apply SQL Server row cap" in result["error"]
+    connector.execute.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "rendered",
+    [
+        "SELECT x AS [top] FROM t",
+        "SELECT 'fetch' AS x FROM t",
+        "SELECT * FROM (SELECT TOP 1 x FROM t) a",
+        "SELECT x FROM t UNION ALL SELECT TOP 1 x FROM u",
+        "SELECT TOP 100 PERCENT x FROM t",
+        "SELECT TOP 1 WITH TIES x FROM t ORDER BY x",
+        "SELECT TOP 8 x FROM t",
+    ],
+)
+@pytest.mark.parametrize("query", ["SELECT x FROM t", "SELECT TOP 3 x FROM t"])
+def test_uncapped_render_never_reaches_the_connector(
+    monkeypatch: pytest.MonkeyPatch, rendered: str, query: str
+) -> None:
+    connector = MagicMock(dialect="tsql", database_name="db")
+    monkeypatch.setattr(
+        executor_module.exp.Select, "sql", lambda *args, **kwargs: rendered
+    )
+    result = ProbeExecutor(connector, max_rows=7).run(query)
+    assert result["ok"] is False
     connector.execute.assert_not_called()

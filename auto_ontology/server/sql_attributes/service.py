@@ -19,6 +19,7 @@ from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.constants import Props
 
 from auto_ontology.connectors import get_connectors
+from auto_ontology.connectors.registry import connector_unavailable
 from auto_ontology.dal import sql_attributes as sql_attr_dal
 from auto_ontology.dal.pii import realign_sql_attribute_pii
 from auto_ontology.dal.session import write_transaction
@@ -79,9 +80,14 @@ __all__ = [
 def _resolve_connector(connector: str) -> str:
     """Look up a loaded connector by name and return its ``database_name``."""
     key = connector.casefold()
-    for c in get_connectors():
-        db = getattr(c, "database_name", None)
-        if db is not None and db.casefold() == key:
+    connectors = get_connectors()
+    for c in connectors:
+        if c.database_name == connector:
+            return c.database_name
+    if connector_unavailable(connector):
+        raise ValueError(f"Connector {connector!r} is currently unavailable")
+    for c in connectors:
+        if c.database_name.casefold() == key:
             return c.database_name
     raise ValueError(f"Connector {connector!r} not found among loaded connectors")
 

@@ -17,6 +17,7 @@ from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.connectors.registry import (
+    connector_unavailable,
     get_connectors,
     invalidate_connectors_cache,
 )
@@ -160,7 +161,14 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
                     if str(getattr(c, "database_name", "")).strip() == exact
                 ),
                 None,
-            ) or next(
+            )
+            if connector is None and connector_unavailable(exact):
+                logger.error(
+                    "Ingest skipped: connector unavailable for database %s",
+                    database_name,
+                )
+                return
+            connector = connector or next(
                 (
                     c
                     for c in connectors

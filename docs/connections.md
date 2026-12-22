@@ -21,6 +21,12 @@ Add connections under **Settings → Connections**, or through the API
 (`POST /api/connections/test`, then `POST /api/connections`; permission
 `connection:manage`).
 
+When editing a connection, leave credentials blank to keep the stored values
+while the user and server settings stay the same. Changing the user, host, port,
+account, or HTTP path requires re-entering the credentials before testing or
+saving. Changes to schema and table filters or BigQuery project, datasets, and
+location alone do not require re-entry.
+
 Connections can be scoped with a schema allowlist plus `table_allow_regex` /
 `table_deny_regex`, applied at catalog extraction where the connector supports
 those filters. Deny wins, and names are unqualified and case-sensitive.
@@ -69,6 +75,12 @@ The UI accepts the server, port (1433 by default), user, password, and database
 separately. URL-based `CONNECTION_STRINGS` should percent-encode reserved
 characters in credentials and database names. The connector uses SQL Server's
 `tsql` dialect with `?` parameter markers.
+
+Catalog extraction reuses a connection on the calling thread and closes it
+when extraction ends. A failed statement discards the session. The next call
+opens a new one without automatically replaying the failed SQL. Agent queries
+use separate sessions. For three-part references, match the database name
+returned by `DB_NAME()` exactly or use `schema.table`.
 
 #### Driver prerequisite
 

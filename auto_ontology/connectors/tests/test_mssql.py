@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import struct
 from types import SimpleNamespace
@@ -690,3 +691,40 @@ def _mock_pyodbc(
         "auto_ontology.connectors.mssql._import_pyodbc",
         lambda: SimpleNamespace(Error=FakeODBCError, connect=connect),
     )
+
+
+def test_ingest_session_is_thread_local_and_reconnects_after_failure(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    connections: list[FakeConnection] = []
+
+    def connect(_url: str, **kwargs: Any) -> FakeConnection:
+        connection = FakeConnection()
+        connections.append(connection)
+        return connection
+
+    _mock_pyodbc(monkeypatch, connect)
+    database = MSSQLDatabase("mssql://analyst:secret@db.example.com/sales")
+    assert connections[0].closed  # constructor ping
+    with database.reuse_connection():
+        database.execute("SELECT 1", timeout_s=2)
+        session = connections[1]
+        assert session.timeout == 2
+        with database.reuse_connection():
+            database.execute("SELECT 2")
+        assert len(connections) == 2
+        assert session.timeout == 0
+        assert not session.closed
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            worker.submit(database.execute, "SELECT 3").result()
+        assert connections[2].closed
+        session.cursor_instance = TimeoutCursor("08S01")
+        with pytest.raises(FakeODBCError):
+            database.execute("SELECT 4")
+        assert session.closed
+        assert len(connections) == 3
+        database.execute("SELECT 5")
+        assert not connections[3].closed
+    assert connections[3].closed
+    database.execute("SELECT 6")
+    assert connections[4].closed

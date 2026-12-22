@@ -205,6 +205,10 @@ def test_get_connectors_skips_a_connection_it_cannot_build(
     first = registry.get_connectors()
     assert [c.database_name for c in first] == ["sqlite:///ok"]
 
+    assert registry.connector_unavailable("sales")
+    assert registry.connector_unavailable("FLAKY")
+    assert not registry.connector_unavailable("unknown")
+
     # Within the retry interval nothing is re-attempted and the cached
     # connector is handed back as is.
     again = registry.get_connectors()
@@ -226,6 +230,10 @@ def test_get_connectors_skips_a_connection_it_cannot_build(
     assert [c.database_name for c in healed] == ["sqlite:///ok", "sqlite:///flaky"]
     assert healed[0] is first[0]
     assert len(registry._pending) == 1
+    assert not registry.connector_unavailable("flaky")
+    assert registry.connector_unavailable("sales")
+    registry.invalidate_connectors_cache()
+    assert not registry.connector_unavailable("sales")
 
 
 def test_cold_connector_load_waits_for_concurrent_readers_without_blocking_invalidation(
@@ -417,7 +425,9 @@ def test_retry_thread_start_failure_preserves_cached_connectors_and_clears_marke
         return ("sqlite:///flaky", None, registry.TableFilter())
 
     monkeypatch.setattr(registry, "_connectors", [healthy])
-    monkeypatch.setattr(registry, "_pending", [pending_source])
+    monkeypatch.setattr(
+        registry, "_pending", [registry._Source("flaky", pending_source)]
+    )
     monkeypatch.setattr(registry, "_retry_after", 0.0)
     monkeypatch.setattr(registry, "_retrying_generation", None)
     monkeypatch.setattr(registry, "_loading_token", None)
@@ -478,3 +488,30 @@ def test_malformed_connection_string_does_not_stop_healthy_sources(
 
     assert created == ["sqlite:///healthy"]
     assert [connector.database_name for connector in loaded] == ["sqlite:///healthy"]
+
+
+def test_all_failed_sources_are_unavailable_instead_of_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors import registry
+    from auto_ontology.server.sql_attributes import service
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections",
+        lambda: [{"database": "sales"}],
+    )
+    monkeypatch.setattr(
+        registry, "build_connection_string", lambda conn: "sqlite:///sales"
+    )
+    monkeypatch.setattr(registry, "create_connector", unavailable)
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_pending", [])
+    monkeypatch.setattr(registry, "_retry_after", 0.0)
+    assert registry.get_connectors() == []
+    with pytest.raises(ValueError, match="currently unavailable"):
+        service._resolve_connector("sales")
+    with pytest.raises(ValueError, match="not found"):
+        service._resolve_connector("unknown")

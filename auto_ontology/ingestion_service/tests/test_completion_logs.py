@@ -284,6 +284,24 @@ def test_trigger_ingest_prefers_exact_name_before_casefold_fallback(
     assert ingested == ["STRASSE", "pagila"]
 
 
+def test_trigger_ingest_reports_unavailable_before_casefold_fallback(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import auto_ontology.ingestion_service.ingest as mod
+
+    ingested: list[str] = []
+    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
+    monkeypatch.setattr(mod, "get_connectors", lambda: [_Connector("sales")])
+    monkeypatch.setattr(mod, "connector_unavailable", lambda name: name == "Sales")
+    monkeypatch.setattr(mod, "run_ingest", lambda c: ingested.append(c.database_name))
+    mod.trigger_ingest({"database": "Sales"})
+    for thread in threading.enumerate():
+        if thread.name == "ingest-Sales":
+            thread.join(timeout=10)
+    assert "connector unavailable for database Sales" in caplog.text
+    assert not ingested
+
+
 # --------------------------------------------------------------------------
 # DataScheduler
 # --------------------------------------------------------------------------

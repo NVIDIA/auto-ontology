@@ -101,6 +101,35 @@ def _detach_tsql_options(
     return options
 
 
+def _has_tsql_cap(sql: str, max_rows: int) -> bool:
+    """Verify the rendered query bounds the whole result, including set operations."""
+    tree = sqlglot.parse_one(sql, read="tsql")
+    if not isinstance(tree, exp.Query):
+        return False
+    cap = tree.args.get("limit")
+    if isinstance(tree, exp.SetOperation):
+        # SQLGlot puts OFFSET on the set operation and FETCH on its last
+        # SELECT. TOP on that SELECT alone would leave earlier arms unbounded.
+        terminal = _terminal_select(tree)
+        if terminal is None or not isinstance(tree.args.get("offset"), exp.Offset):
+            return False
+        cap = cap or terminal.args.get("limit")
+        if not isinstance(cap, exp.Fetch):
+            return False
+    if not isinstance(cap, (exp.Limit, exp.Fetch)):
+        return False
+    count = cap.args.get("count") if isinstance(cap, exp.Fetch) else cap.expression
+    options = cap.args.get("limit_options")
+    return (
+        isinstance(count, exp.Literal)
+        and count.is_int
+        and 0 <= int(count.this) <= max_rows
+        and not (
+            options and (options.args.get("percent") or options.args.get("with_ties"))
+        )
+    )
+
+
 def _apply_tsql_limit(tree: exp.Expression, max_rows: int) -> str:
     """Apply a native T-SQL row cap (TOP or OFFSET/FETCH) to a parsed query."""
     if not isinstance(tree, exp.Query):
@@ -167,7 +196,7 @@ def _apply_tsql_limit(tree: exp.Expression, max_rows: int) -> str:
         if query_options:
             wrapped.set("options", query_options)
         bounded = wrapped.sql(dialect="tsql")
-    if not re.search(r"\b(top|fetch)\b", bounded, re.IGNORECASE):
+    if not _has_tsql_cap(bounded, max_rows):
         raise ValueError("Rendered T-SQL probe is missing a TOP or FETCH row cap")
     return bounded
 
@@ -205,7 +234,7 @@ def _ensure_limit(sql: str, max_rows: int, dialect: object = None) -> str:
             # Render native TOP or FETCH even if the input used LIMIT.
             cap.set(count_key, exp.Literal.number(min(int(count.this), max_rows)))
             bounded = tree.sql(dialect=name)
-            if not re.search(r"\b(top|fetch)\b", bounded, re.IGNORECASE):
+            if not _has_tsql_cap(bounded, max_rows):
                 return _apply_tsql_limit(tree, max_rows)
             return bounded
         if int(count.this) <= max_rows:

@@ -90,6 +90,7 @@ const KEEPS_STORED_CREDENTIAL: ReadonlySet<string> = new Set([
 const DEFAULT_PORTS: Partial<Record<ConnectionType, string>> = {
 	[ConnectionType.POSTGRESQL]: '5432',
 	[ConnectionType.MYSQL]: '3306',
+	[ConnectionType.MSSQL]: '1433',
 	[ConnectionType.ORACLE]: '1521',
 	[ConnectionType.HEAVYDB]: '6274',
 	[ConnectionType.KYUUBI]: '10000',
@@ -216,10 +217,10 @@ export const ConnectionModal = ({
 	 * changes: then the backend refuses a blank credential and it has to be
 	 * entered again.
 	 */
-	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
-		if (connection == null) return new Set();
+	const changedSetting = useMemo(() => {
+		if (connection == null) return undefined;
 		const initial = toFieldValues(connection.connection);
-		const serverSettingsChanged = connectionFieldsFor(connection.connection.type).some(
+		return connectionFieldsFor(connection.connection.type).find(
 			(field) =>
 				field.secret !== true &&
 				!KEEPS_STORED_CREDENTIAL.has(field.key) &&
@@ -235,8 +236,11 @@ export const ConnectionModal = ({
 						initial[field.key],
 						initial.host,
 					),
-		);
-		if (serverSettingsChanged) return new Set();
+		)?.label;
+	}, [connection, values]);
+
+	const keepCurrentKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
+		if (connection == null || changedSetting != null) return new Set();
 		const stored = connection.connection as Record<string, unknown>;
 		const bigQueryUsesAdc =
 			connection.connection.type === ConnectionType.BIGQUERY &&
@@ -251,7 +255,7 @@ export const ConnectionModal = ({
 				)
 				.map((field) => field.key),
 		);
-	}, [connection, values]);
+	}, [connection, changedSetting]);
 
 	const readOnlyKeys = useMemo<ReadonlySet<ConnectionFieldKey>>(() => {
 		if (!editing) return new Set();
@@ -440,6 +444,7 @@ export const ConnectionModal = ({
 						onFieldChange={handleFieldChange}
 						readOnlyKeys={readOnlyKeys}
 						keepCurrentKeys={keepCurrentKeys}
+						changedSetting={changedSetting}
 						testSuccessMessage={testSuccessMessage}
 						onTestConnection={() => {
 							void handleTestConnection();

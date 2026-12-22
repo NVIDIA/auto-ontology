@@ -382,6 +382,11 @@ def _with_stored_secrets(
             elif kind == "fabric":
                 labels["password"] = "client secret"
             credentials = ", ".join(labels.get(field, field) for field in blank)
+            if len(blank) > 1:
+                raise ValueError(
+                    f"The connection's {', '.join(changed)} changed. "
+                    f"Re-enter these credentials: {credentials}."
+                )
             raise ValueError(
                 f"The connection's {', '.join(changed)} changed, so the stored "
                 f"{credentials} is not reused. Enter it again."

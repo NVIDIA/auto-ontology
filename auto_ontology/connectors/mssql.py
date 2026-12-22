@@ -11,7 +11,8 @@ import math
 import struct
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import unquote, urlparse
@@ -188,8 +189,8 @@ class MSSQLDatabase(SQLDatabase):
         mssql+pyodbc://USER:PASSWORD@HOST:1433/DBNAME
 
     URL components must percent-encode reserved characters in credentials and
-    database names. Connections request read-only intent and are opened per
-    operation, so a connector instance holds no server session between calls.
+    database names. Connections request read-only intent. Only catalog
+    extraction shares a session across statements, scoped to its calling thread.
     """
 
     supports_statement_timeout = True
@@ -211,6 +212,7 @@ class MSSQLDatabase(SQLDatabase):
                 "SQL Server ingestion restricted to schemas: %s",
                 list(self._schema_allowlist),
             )
+        self._session = threading.local()
         self._schema_lock = threading.Lock()
         self._resolved_schemas: frozenset[str] | None = None
         # Fail early on unreachable hosts and make sure the named database is
@@ -229,6 +231,21 @@ class MSSQLDatabase(SQLDatabase):
     @property
     def bound_catalog(self) -> str:
         return self._bound_catalog
+
+    @contextmanager
+    def reuse_connection(self) -> Iterator[None]:
+        """Share one lazy ODBC session during this thread's catalog extraction."""
+        if hasattr(self._session, "connection"):
+            yield
+            return
+        self._session.connection = None
+        try:
+            yield
+        finally:
+            connection = self._session.connection
+            del self._session.connection
+            if connection is not None:
+                connection.close()
 
     def execute(
         self,
@@ -261,15 +278,21 @@ class MSSQLDatabase(SQLDatabase):
             else min(_MAX_LOGIN_TIMEOUT_S, remaining_seconds())
         )
 
-        connection = None
+        reuse = hasattr(self._session, "connection")
+        connection = getattr(self._session, "connection", None)
+        if reuse:
+            # Return the session only on success. After a disconnect or timeout
+            # the next call reconnects without replaying the failed statement.
+            self._session.connection = None
         try:
             try:
-                connection = pyodbc.connect(
-                    _odbc_connection_string(self._connect_kwargs),
-                    autocommit=True,
-                    timeout=login_timeout,
-                )
-                _register_output_converters(connection)
+                if connection is None:
+                    connection = pyodbc.connect(
+                        _odbc_connection_string(self._connect_kwargs),
+                        autocommit=True,
+                        timeout=login_timeout,
+                    )
+                    _register_output_converters(connection)
             except pyodbc.Error as exc:
                 if sqlstate(exc) in _ODBC_TIMEOUT_STATES:
                     raise StatementTimeout(
@@ -289,14 +312,19 @@ class MSSQLDatabase(SQLDatabase):
                     else:
                         cursor.execute(sql)
                     if cursor.description is None:
-                        return pd.DataFrame()
-                    columns = [str(column[0]) for column in cursor.description]
-                    # Iterate instead of fetchall() to avoid materializing a
-                    # second driver-side list before building the DataFrame.
-                    rows = [tuple(row) for row in cursor]
-                    return pd.DataFrame(rows, columns=columns)
+                        result = pd.DataFrame()
+                    else:
+                        columns = [str(column[0]) for column in cursor.description]
+                        # Avoid a second driver-side list from fetchall().
+                        result = pd.DataFrame(
+                            [tuple(row) for row in cursor], columns=columns
+                        )
                 finally:
                     cursor.close()
+                if reuse:
+                    self._session.connection = connection
+                    connection = None
+                return result
             except pyodbc.Error as exc:
                 if sqlstate(exc) in _ODBC_TIMEOUT_STATES:
                     raise StatementTimeout.since(
@@ -549,4 +577,4 @@ class MSSQLDatabase(SQLDatabase):
         self._bound_catalog = str(result.iloc[0, 0])
 
     def close(self) -> None:
-        """No-op because each operation owns and closes its connection."""
+        """Sessions are closed by the owning operation or extraction context."""
