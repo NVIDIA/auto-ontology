@@ -1263,3 +1263,25 @@ def test_delete_exact_variant_spelling_escapes_orphan_guard() -> None:
     clear.assert_called_once_with(database_name=" demo ")
     delete_secrets.assert_called_once_with(" demo ")
     trigger_reset.assert_called_once_with(" demo ")
+
+
+def test_stored_connection_variant_with_canonical_orphan_is_ambiguous() -> None:
+    """Split identity must refuse on update/toggle/test too, not just
+    delete: resolving to the variant row would write the wrong
+    identity under the addressed name."""
+    records = [_record("Demo")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=True),
+        pytest.raises(ValueError, match="ambiguous"),
+    ):
+        service._stored_connection("demo")
+
+    # Addressing the exact stored spelling is the escape hatch.
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=True),
+    ):
+        assert service._stored_connection("Demo")["database"] == "Demo"

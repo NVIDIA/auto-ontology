@@ -99,6 +99,29 @@ def _database_already_connected(database_name: str) -> bool:
     )
 
 
+def _refuse_split_identity(record: Any, database_name: str) -> None:
+    """Refuse a variant row plus a canonical-name orphan secret.
+
+    The addressed name carries two identities; acting on the variant
+    row would write/delete the wrong one. Addressing the exact
+    stored spelling is the escape hatch: it acts on that identity
+    only, and the orphan can then be removed by its own name.
+    """
+    canonical_name = canonical_database_name(database_name)
+    if (
+        record is not None
+        and record.name != canonical_name
+        and database_name != record.name
+        and is_vault_configured()
+        and has_secret(canonical_name)
+    ):
+        raise ValueError(
+            f"Database name {canonical_name!r} is ambiguous: connection "
+            f"{record.name!r} and a stored secret under {canonical_name!r} "
+            "both carry it; remove one identity first"
+        )
+
+
 def _stored_connection(database_name: str) -> dict[str, Any] | None:
     """The stored connection for a catalog database, or ``None`` if there is none.
 
@@ -115,6 +138,7 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
     record = select_connection_record(
         find_connection_records(database_name), database_name
     )
+    _refuse_split_identity(record, database_name)
     if record is None:
         return None
     if record.state in (
@@ -617,26 +641,7 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
     record = select_connection_record(
         find_connection_records(canonical_name), canonical_name
     )
-    if (
-        record is not None
-        and record.name != canonical_name
-        and database_name != record.name
-        and is_vault_configured()
-        and has_secret(canonical_name)
-    ):
-        # Split identity: a variant row plus an orphan secret under
-        # the canonical name. Deleting only the row would leave the
-        # orphan listed under this name; refuse before destroying
-        # anything. Addressing the exact stored spelling is the
-        # escape hatch: it deletes that identity only, and the
-        # orphan can then be deleted by its own name. (A
-        # variant-spelling orphan with no row remains
-        # undiscoverable here; address it by its exact spelling.)
-        raise ValueError(
-            f"Database name {canonical_name!r} is ambiguous: connection "
-            f"{record.name!r} and a stored secret under {canonical_name!r} "
-            "both carry it; remove one identity first"
-        )
+    _refuse_split_identity(record, database_name)
     if record is None and not connection_exists(canonical_name):
         # No connection (empty row only, or nothing): not ours to
         # delete, and no graph cleanup is queued. See docstring.

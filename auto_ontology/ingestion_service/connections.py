@@ -65,7 +65,7 @@ def resolve_database_names() -> list[str]:
     return list(dict.fromkeys(names))
 
 
-_env_names_cache: tuple[int, list[str]] | None = None
+_env_names_cache: tuple[tuple[str, ...], list[str]] | None = None
 
 
 def env_owns_database(database_name: str) -> bool:
@@ -88,7 +88,7 @@ def env_owns_database(database_name: str) -> bool:
     connections = parse_connection_strings(os.environ.get("CONNECTION_STRINGS", ""))
     if not connections:
         return False
-    cache_key = hash(tuple(connections))
+    cache_key = tuple(connections)
     if _env_names_cache is not None and _env_names_cache[0] == cache_key:
         names = _env_names_cache[1]
         return database_name_key(database_name) in {
