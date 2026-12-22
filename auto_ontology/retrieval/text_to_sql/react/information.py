@@ -272,9 +272,10 @@ def _column_line(ctx: ToolContext, hit: dict[str, Any]) -> str | None:
         details.append(_describe(column["description"]))
     if column.get("sample_values") and not ctx.value_anchors_shown:
         complete = column.get("sample_values_complete")
-        label = {True: "values (all)", False: "values (examples, not all)"}.get(
-            complete, "values"
-        )
+        label = {
+            True: "values (all when profiled)",
+            False: "values (examples, not all)",
+        }.get(complete, "values")
         # A list that says it is all the values is shown whole, as it is stored.
         values = (
             str(column["sample_values"])

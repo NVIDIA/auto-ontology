@@ -544,7 +544,8 @@ def _sample_values(values: Any, complete: bool | None = None) -> str:
     *complete* is whether they are all the column's values. A full list is
     shown whole and says so; a partial one says it holds examples, so the model
     looks a value up rather than conclude one it was not shown does not exist.
-    ``None`` (not known) shows the values unlabelled.
+    A full list says when it was full, since rows added after profiling can
+    hold new values. ``None`` (not known) shows the values unlabelled.
     """
     if not values:
         return ""
@@ -555,7 +556,8 @@ def _sample_values(values: Any, complete: bool | None = None) -> str:
     shown = ", ".join(repr(v) for v in values)
     if complete is None:
         return f"values: {shown}"
-    return f"values ({'all' if complete else 'examples, not all'}): {shown}"
+    label = "all when profiled" if complete else "examples, not all"
+    return f"values ({label}): {shown}"
 
 
 #: Tags a column the search matched, so a table that shows every column still

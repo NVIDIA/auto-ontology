@@ -83,6 +83,10 @@ _RANDOM_SAMPLE_SEED = 7
 # A percentage sample aims for this many times the cap, so rounding and block
 # sampling still fill it; the LIMIT keeps it at the cap.
 _RANDOM_SAMPLE_OVERSAMPLING = 2
+# Postgres SYSTEM sampling takes whole pages, and pages hold neighbouring rows
+# (often one day each). 2x the cap is ~10 pages; 20x spreads the sample over
+# ~100 pages and still reads only 20,000 rows.
+_POSTGRES_PAGE_OVERSAMPLING = 20
 # How long a profiling query may run before it is cancelled, on connectors that
 # support a cap. A bounded sample off a healthy warehouse is seconds; anything
 # past this is an engine that cannot get resources, and waiting out the driver's
@@ -937,9 +941,15 @@ def _row_count(connector: "SQLDatabase", qualified: str) -> int | None:
     dialect = getattr(connector, "dialect", None)
     if dialect == "postgres":
         name = qualified.replace("'", "''")
+        # A partitioned parent holds no estimate of its own (autovacuum never
+        # analyzes one), so its leaves' estimates are added up instead.
         df = execute_capped(
             connector,
-            "SELECT c.reltuples::bigint AS ao_rows FROM pg_class c "
+            "SELECT CASE WHEN c.relkind = 'p' THEN ("
+            "SELECT SUM(GREATEST(l.reltuples, 0))::bigint "
+            "FROM pg_partition_tree(c.oid) t JOIN pg_class l ON l.oid = t.relid "
+            "WHERE t.isleaf) ELSE c.reltuples::bigint END AS ao_rows "
+            "FROM pg_class c "
             f"WHERE c.oid = to_regclass('{name}') AND c.relkind IN ('r', 'm', 'p')",
         )
         if df is None or df.empty:
@@ -980,20 +990,27 @@ def _random_sample_sql(
     rows = _row_count(connector, qualified)
     if rows is None or rows <= limit:
         return None, False
-    percent = min(100.0, 100.0 * limit * _RANDOM_SAMPLE_OVERSAMPLING / rows)
+    factor = (
+        _POSTGRES_PAGE_OVERSAMPLING
+        if dialect == "postgres"
+        else _RANDOM_SAMPLE_OVERSAMPLING
+    )
+    percent = min(100.0, 100.0 * limit * factor / rows)
     share = f"{percent:.6f}".rstrip("0").rstrip(".")
     # The sampled rows come back in scan order, so the LIMIT alone would keep
     # the oversampled share's first rows; shuffling the small set first keeps
-    # the spread.
+    # the spread. The shuffle is fixed where the sample is, so a repeatable
+    # sample keeps the same rows: Postgres orders by a hash of the row's
+    # address. Trino can seed neither.
     if dialect == "postgres":
         clause = f"TABLESAMPLE SYSTEM ({share}) REPEATABLE ({_RANDOM_SAMPLE_SEED})"
-        shuffle = "random()"
+        shuffle = "md5(ctid::text)"
     elif dialect == "trino":
         clause = f"TABLESAMPLE BERNOULLI ({share})"
         shuffle = "random()"
     else:
         clause = f"TABLESAMPLE ({share} PERCENT) REPEATABLE ({_RANDOM_SAMPLE_SEED})"
-        shuffle = "rand()"
+        shuffle = f"rand({_RANDOM_SAMPLE_SEED})"
     return f"{head} {clause} ORDER BY {shuffle} LIMIT {limit}", True
 
 
@@ -1512,6 +1529,8 @@ def calculate_columns_profiling(
                 filtered.append(
                     f"[WARNING mixed date formats observed: {', '.join(shapes)}]"
                 )
+                # The warning is no value, so a list holding it is not all values.
+                samples_complete[col_name] = False
         if filtered:
             sample_values[col_name] = filtered
 

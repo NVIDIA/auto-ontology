@@ -353,7 +353,10 @@ def test_a_complete_list_is_never_clipped(ctx: ToolContext) -> None:
 
     line = info_module._column_line(ctx, _status_hit(values, True))
 
-    assert line == f"COLUMN shop.customers.status (TEXT) — values (all): {values}"
+    assert (
+        line
+        == f"COLUMN shop.customers.status (TEXT) — values (all when profiled): {values}"
+    )
 
 
 def test_a_partial_list_is_clipped_and_says_so(ctx: ToolContext) -> None:

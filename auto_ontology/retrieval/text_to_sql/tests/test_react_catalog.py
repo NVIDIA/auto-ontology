@@ -630,7 +630,8 @@ def test_a_complete_list_is_shown_whole_and_says_so() -> None:
         "sample_values_complete": True,
     }
     assert tool._column_line(column, {}) == (
-        "  tier TEXT — values (all): " + ", ".join(repr(t) for t in _TIERS)
+        "  tier TEXT — values (all when profiled): "
+        + ", ".join(repr(t) for t in _TIERS)
     )
 
 

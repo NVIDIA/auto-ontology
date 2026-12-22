@@ -3339,8 +3339,8 @@ def test_engines_that_sample_a_number_of_rows_need_no_row_count(
 @pytest.mark.parametrize(
     ("dialect", "clause"),
     [
-        ("databricks", "TABLESAMPLE (0.2 PERCENT) REPEATABLE (7) ORDER BY rand()"),
-        ("spark", "TABLESAMPLE (0.2 PERCENT) REPEATABLE (7) ORDER BY rand()"),
+        ("databricks", "TABLESAMPLE (0.2 PERCENT) REPEATABLE (7) ORDER BY rand(7)"),
+        ("spark", "TABLESAMPLE (0.2 PERCENT) REPEATABLE (7) ORDER BY rand(7)"),
         ("trino", "TABLESAMPLE BERNOULLI (0.2) ORDER BY random()"),
     ],
 )
@@ -3362,11 +3362,13 @@ def test_postgres_sizes_the_share_from_the_planner_estimate() -> None:
     sql, _ = _random_sample_sql(connector, "*", '"public"."events"')
 
     assert sql == (
-        'SELECT * FROM "public"."events" TABLESAMPLE SYSTEM (0.4) REPEATABLE (7) '
-        "ORDER BY random() LIMIT 1000"
+        'SELECT * FROM "public"."events" TABLESAMPLE SYSTEM (4) REPEATABLE (7) '
+        "ORDER BY md5(ctid::text) LIMIT 1000"
     )
     (estimate,) = [c[0][0] for c in connector.execute.call_args_list]
     assert "pg_class" in estimate
+    # A partitioned parent adds up its leaves' estimates instead of counting.
+    assert "pg_partition_tree" in estimate
     assert 'to_regclass(\'"public"."events"\')' in estimate
 
 
@@ -3445,4 +3447,21 @@ def test_a_column_none_of_whose_values_can_be_stored_is_not_complete(
     _profile(_TIER_TABLE, _TIER_COLUMNS, connector)
 
     assert "tier" not in mock_store_samples.call_args[0][1]
+    store_samples_complete.assert_called_once_with("t1", {"tier": False})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_list_holding_the_mixed_date_warning_is_not_complete(
+    _samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    sample = pd.DataFrame({"tier": ["2020-01-01", "2020/01/02"] * 5})
+    connector = _tier_connector(sample, ["2020-01-01", "2020/01/02"])
+
+    _profile(_TIER_TABLE, _TIER_COLUMNS, connector)
+
     store_samples_complete.assert_called_once_with("t1", {"tier": False})
