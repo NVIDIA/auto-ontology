@@ -231,6 +231,14 @@ def compile_semantic_layer(
     is_profile_uniqueness = is_flag_enabled("data_profiling_enabled")
     is_capture_sample_values = is_flag_enabled("columns_sample_values_enabled")
     is_detect_date_formats = is_flag_enabled("date_time_format_detection_enabled")
+    is_sample_values_from_descriptions = is_flag_enabled(
+        "description_sample_values_enabled"
+    )
+    if is_sample_values_from_descriptions:
+        logger.info(
+            "description_sample_values is on — taking sample values from column "
+            "descriptions; no sample or distinct values are queried or stored"
+        )
     if is_generate_descriptions:
         logger.info(
             "description_generation is on — writing LLM descriptions for "
@@ -289,6 +297,7 @@ def compile_semantic_layer(
                 profile_uniqueness=is_profile_uniqueness,
                 capture_sample_values=is_capture_sample_values,
                 detect_date_formats=is_detect_date_formats,
+                sample_values_from_descriptions=is_sample_values_from_descriptions,
                 commit_slot=commit_slot,
             )
         except Exception:

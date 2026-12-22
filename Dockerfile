@@ -20,6 +20,16 @@
 # installs only the `fabric` Python extra. Install the required system
 # driver separately on top of the image; see docs/connections.md.
 #
+# Generic ODBC connector (off by default):
+#
+#   docker build --build-arg WITH_ODBC=true -t auto-ontology:latest .
+#
+# installs the `odbc` Python extra (pyodbc) and the unixODBC driver manager.
+# The DBMS's own ODBC driver, its odbcinst.ini entry and any DSNs belong to
+# the deployment: add or mount them on top of the image, and approve what
+# connections may use with the ODBC_* settings in docs/connections.md,
+# "ODBC (any driver)".
+#
 # ---------------------------------------------------------------------------
 
 # The image ships uv's managed CPython, and each uv release only knows the
@@ -30,6 +40,7 @@ ARG UV_VERSION=0.13.7
 ARG BASE_IMG=nvcr.io/nvidia/base/ubuntu
 ARG BASE_IMG_TAG=jammy-20250619
 ARG WITH_FABRIC=false
+ARG WITH_ODBC=false
 
 ############################
 # Stage 1: builder
@@ -39,6 +50,7 @@ FROM $BASE_IMG:$BASE_IMG_TAG AS builder
 ARG PYTHON_VERSION
 ARG UV_VERSION
 ARG WITH_FABRIC
+ARG WITH_ODBC
 
 # UV_PYTHON overrides .python-version ("3.12", for local development), so the
 # image gets exactly PYTHON_VERSION rather than whatever 3.12.x uv defaults to.
@@ -75,13 +87,16 @@ COPY vendor/ vendor/
 # Resolve and install the dependency closure into /opt/venv.
 RUN --mount=type=cache,target=/root/.cache/uv \
     extras="--extra kumo"; \
-    if [ "$WITH_FABRIC" = "true" ]; then extras="$extras --extra fabric"; fi \
+    if [ "$WITH_FABRIC" = "true" ]; then extras="$extras --extra fabric"; fi; \
+    if [ "$WITH_ODBC" = "true" ]; then extras="$extras --extra odbc"; fi \
  && uv sync --no-dev --no-install-project $extras
 
 ############################
 # Stage 2: runtime
 ############################
 FROM $BASE_IMG:$BASE_IMG_TAG AS runtime
+
+ARG WITH_ODBC
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -96,6 +111,9 @@ RUN apt-get update \
         ca-certificates \
         libpq5 \
         tini \
+ && if [ "$WITH_ODBC" = "true" ]; then \
+        apt-get install -y --no-install-recommends unixodbc; \
+    fi \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 1000 auto_ontology \
  && useradd  --system --uid 1000 --gid auto_ontology --home /app --shell /usr/sbin/nologin auto_ontology
