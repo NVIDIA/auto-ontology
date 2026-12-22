@@ -4,7 +4,10 @@
 
 """Unit tests for shaping persisted messages into safe agent context."""
 
-from auto_ontology.server.chat.conversation_dal import _rows_to_history
+from auto_ontology.server.chat.conversation_dal import (
+    _has_stored_answer,
+    _rows_to_history,
+)
 
 
 def _row(
@@ -105,3 +108,13 @@ def test_history_does_not_duplicate_turn_with_explanation_bubble() -> None:
     assert len(history) == 1
     assert history[0].question == "Top revenue regions?"
     assert history[0].response == "Top 2 are North and South."
+
+
+def test_a_chart_or_table_row_is_not_the_stored_answer() -> None:
+    chart = ("assistant", "```chart\n{}\n```", None, None)
+    table = ("assistant", "", None, '[{"x": 1}]')
+    answer = ("assistant", "x = 1.", "SELECT 1 AS x", None)
+
+    assert not _has_stored_answer([])
+    assert not _has_stored_answer([chart, table])
+    assert _has_stored_answer([answer, chart])

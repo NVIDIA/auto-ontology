@@ -710,3 +710,26 @@ def test_a_client_error_mentioning_502_is_not_retried(
             client, [HumanMessage(content="q")], _GuidedAnswer
         )
     assert len(payloads) == 1
+
+
+def test_a_cancelled_call_does_not_wait_for_an_inflight_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FullSlot:
+        def __enter__(self) -> None:
+            raise AssertionError("waited for an in-flight slot")
+
+        def __exit__(self, *_exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr(llm_invoke, "_inflight_guard", _FullSlot)
+    llm = MagicMock()
+    cancelled = threading.Event()
+    cancelled.set()
+
+    with pytest.raises(llm_invoke.LLMCallCancelled):
+        llm_invoke.invoke_with_retry(
+            llm, [HumanMessage(content="hi")], cancelled=cancelled
+        )
+
+    llm.invoke.assert_not_called()

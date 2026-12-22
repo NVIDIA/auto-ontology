@@ -17,6 +17,17 @@ export type LlmLogEntry = {
 	timestamp?: number;
 };
 
+export type LlmLogRowProps = {
+	entry: LlmLogEntry;
+};
+
+export type LlmLogsPanelProps = {
+	logs: LlmLogEntry[];
+	collapsible?: boolean;
+	defaultOpen?: boolean;
+	className?: string;
+};
+
 export type ChatMessage = {
 	id: string;
 	role: 'user' | 'assistant';

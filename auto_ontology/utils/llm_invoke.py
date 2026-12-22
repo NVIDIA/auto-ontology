@@ -751,7 +751,7 @@ def invoke_with_retry(
     so is the last one once the attempts run out.
 
     With *cancelled*, no request is sent once the event is set: it is checked
-    before every attempt, after waiting for an in-flight slot, and it cuts a
+    before every attempt, before and after waiting for an in-flight slot, and it cuts a
     backoff wait short. :class:`LLMCallCancelled` is raised instead. A request
     already sent is not recalled.
     """
@@ -769,6 +769,10 @@ def invoke_with_retry(
     try:
         for attempt in range(max(max_attempts, 1)):
             try:
+                # Checked before waiting for a slot, so a call already
+                # cancelled does not queue for one, and again once it has it.
+                if cancelled is not None and cancelled.is_set():
+                    raise LLMCallCancelled()
                 with _inflight_guard():
                     if cancelled is not None and cancelled.is_set():
                         raise LLMCallCancelled()

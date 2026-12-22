@@ -61,6 +61,16 @@ def _is_context_assistant(row: dict) -> bool:
     return bool(content or row["sql_code"])
 
 
+def _has_stored_answer(rows: list[tuple]) -> bool:
+    """Whether ``(role, content, sql_code, sql_response)`` *rows* hold an answer.
+
+    Judged as history judges it: a chart row has no ``sql_response`` either, so
+    that column alone does not tell the answer from the chart.
+    """
+    columns = ("role", "content", "sql_code", "sql_response")
+    return any(_is_context_assistant(dict(zip(columns, row))) for row in rows)
+
+
 def _rows_to_history(rows: list[dict]) -> list[ConversationTurn]:
     turns: list[ConversationTurn] = []
     pending_question: str | None = None
@@ -323,18 +333,18 @@ def persist_explanation_message(
             # The chart/table row alone is not enough, since history skips it.
             cur.execute(
                 f"""
-                SELECT 1 FROM {FRONTEND_SCHEMA}.messages answer
+                SELECT answer.role, answer.content, answer.sql_code,
+                       answer.sql_response
+                FROM {FRONTEND_SCHEMA}.messages answer
                 JOIN {FRONTEND_SCHEMA}.messages question
                   ON question.id = %s
                 WHERE answer.conversation_id = %s
                   AND answer.role = 'assistant'
-                  AND answer.sql_response IS NULL
                   AND (answer.created_at, answer.id) > (question.created_at, question.id)
-                LIMIT 1
                 """,
                 (question_message_id, conversation_str),
             )
-            if cur.fetchone() is None:
+            if not _has_stored_answer(cur.fetchall()):
                 return False
             cur.execute(
                 f"""

@@ -172,3 +172,15 @@ def test_a_stopped_run_sends_no_rows(monkeypatch: Any) -> None:
 
     assert explanation is None
     assert llm.prompts == []
+
+
+def test_a_first_row_that_exactly_fits_the_budget_is_kept(monkeypatch: Any) -> None:
+    line = "1. text: abc"
+    monkeypatch.setattr(result_explanation, "_MAX_PREVIEW_CHARS", len(line))
+
+    _total, _columns, preview, complete = _format_dataframe_preview(
+        _result([{"text": "abc"}])
+    )
+
+    assert preview == line
+    assert complete is True

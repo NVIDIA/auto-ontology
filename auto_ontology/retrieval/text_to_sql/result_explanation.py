@@ -115,11 +115,13 @@ def _format_dataframe_preview(
             lines.append(line[:_MAX_PREVIEW_CHARS] + _TRUNCATED)
             complete = False
             break
-        if used + len(line) + 1 > _MAX_PREVIEW_CHARS:
+        # The newline joining this row to the one before it counts too.
+        needed = len(line) + (1 if lines else 0)
+        if used + needed > _MAX_PREVIEW_CHARS:
             complete = False
             break
         lines.append(line)
-        used += len(line) + 1
+        used += needed
 
     return total_rows, columns, "\n".join(lines), complete
 

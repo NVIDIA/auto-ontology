@@ -82,6 +82,11 @@ const parseInline = (line: string): ContentSegment[] => {
 				url: match[1],
 				text: match[2],
 			});
+		} else if (match[3] && parseInline(match[3]).some((p) => p.type === MessageType.LINK)) {
+			// `**...**` around a link. The span holds no `*`, so this recurses once.
+			for (const part of parseInline(match[3])) {
+				parts.push(emphasize(part));
+			}
 		} else {
 			// A `*...*` span holding `<` that is not a link: keep it as text.
 			parts.push({ type: MessageType.TEXT, text: match[0] });
@@ -110,7 +115,7 @@ const parseInline = (line: string): ContentSegment[] => {
  *   *bold* / **bold**      → BOLD
  *   # .. ###### heading     → its text as BOLD (links as LINK_BOLD)
  *   <url|label>            → LINK
- *   *<url|label>*          → LINK_BOLD
+ *   *<url|label>* / **...** → LINK_BOLD
  *   "\n"                   → NEW_LINE (between lines, not at the very end)
  *
  * Any remaining text is emitted as TEXT segments.

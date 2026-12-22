@@ -4,15 +4,8 @@
 
 'use client';
 
-import type { LlmLogEntry } from '@/types/chat';
+import type { LlmLogRowProps, LlmLogsPanelProps } from '@/types/chat';
 import { Icon, IconName } from '@/common/icons';
-
-type LlmLogsPanelProps = {
-	logs: LlmLogEntry[];
-	collapsible?: boolean;
-	defaultOpen?: boolean;
-	className?: string;
-};
 
 const STAGE_LABELS: Record<string, string> = {
 	follow_up: 'Follow-up',
@@ -29,7 +22,7 @@ const formatDuration = (durationMs?: number | null): string => {
 	return `${(durationMs / 1000).toFixed(2)}s`;
 };
 
-const LogRow = ({ entry }: { entry: LlmLogEntry }) => (
+const LogRow = ({ entry }: LlmLogRowProps) => (
 	<li className="flex items-start justify-between gap-2 rounded-md border border-zinc-200/80 bg-white/70 px-2.5 py-1.5 text-xs dark:border-zinc-700/80 dark:bg-zinc-900/60">
 		<div className="flex min-w-0 items-start gap-2">
 			<span className="mt-1 shrink-0">
