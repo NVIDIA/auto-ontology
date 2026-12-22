@@ -2,24 +2,35 @@
 // All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-/** One uploaded file, as the File Management table lists it. */
-export type UploadedFile = {
-	id: string;
-	name: string;
-	/** Upper-case extension, e.g. `JSON`. */
-	format: string;
-	/** Size in bytes. */
-	size: number;
-	uploadedBy: string;
-	/** ISO timestamp. */
-	uploadedAt: string;
+import { ConversationUploadStatus } from '@/enums/conversationUploads';
+import type { ConversationUpload } from '@/types/conversationUploads';
+
+export type FileSortField = 'name' | 'status' | 'size' | 'uploadedBy' | 'uploadedAt';
+
+/** What an upload's uploader renders as; no account reads as the rest of the app's authors do. */
+export const uploaderName = (upload: ConversationUpload): string =>
+	upload.uploaded_by_user?.name || upload.uploaded_by_user?.email || 'Auto Generated';
+
+/** Its turns are in, so its graph can be built again: a ready one, or one whose build failed. */
+export const canRebuild = (upload: ConversationUpload): boolean =>
+	upload.turns > 0 &&
+	(upload.status === ConversationUploadStatus.Ready ||
+		upload.status === ConversationUploadStatus.Failed);
+
+export const STATUS_LABEL: Record<ConversationUploadStatus, string> = {
+	[ConversationUploadStatus.Ingesting]: 'Ingesting',
+	[ConversationUploadStatus.Ingested]: 'Waiting for graph',
+	[ConversationUploadStatus.Building]: 'Building graph',
+	[ConversationUploadStatus.Ready]: 'Ready',
+	[ConversationUploadStatus.Failed]: 'Failed',
+	[ConversationUploadStatus.Deleting]: 'Deleting',
 };
 
-export type FileSortField = 'name' | 'format' | 'size' | 'uploadedBy' | 'uploadedAt';
-
-export const fileFormat = (name: string): string => {
-	const dot = name.lastIndexOf('.');
-	return dot === -1 ? '' : name.slice(dot + 1).toUpperCase();
+/** A failed build kept its turns; a failed ingest has none. A failed delete stays deleting. */
+export const statusLabel = (upload: ConversationUpload): string => {
+	if (upload.status === ConversationUploadStatus.Deleting && upload.error) return 'Delete failed';
+	if (upload.status !== ConversationUploadStatus.Failed) return STATUS_LABEL[upload.status];
+	return upload.turns > 0 ? 'Graph build failed' : 'Ingest failed';
 };
 
 export const formatFileSize = (bytes: number): string => {

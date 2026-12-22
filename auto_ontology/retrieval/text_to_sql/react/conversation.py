@@ -189,9 +189,14 @@ def _cutoff_dates(
     ``_set_cutoff`` stores them when it accepts the cutoff; read here when it
     was not the one that set it.
     """
-    if not ctx.recorded_anchors and ctx.database_name:
-        ctx.recorded_anchors = turn_anchors(ctx.database_name)
+    if (
+        not ctx.recorded_dates_read
+        and not ctx.recorded_anchors
+        and ctx.memory_scope != ""
+    ):
+        ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
         ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
+    ctx.recorded_dates_read = True
     return ctx.recorded_anchors, ctx.recorded_bounds
 
 
@@ -260,23 +265,32 @@ def conversation(ctx: ToolContext, query: str) -> str:
     every table for one because the set of tables is small, closed and useful
     on its own; the set of everything ever said is none of those.
 
+    With no database selected it searches every memory, and each transcript
+    is named with the memory it is in.
+
     Sets ``ctx.conversation_retrieved`` once the search has returned, including
     when it found nothing: "nothing recorded" is an answer the search supports.
-    A refused query or a missing database searched nothing and leaves it unset.
+    A refused query searched nothing and leaves it unset.
     """
+    if ctx.memory_scope == "":
+        return "No database selected, so there are no conversations to search."
     query = (query or "").strip()
     if not query:
         return "Error: say what to look for. A conversation search needs a query."
-    if not ctx.database_name:
-        return "No database selected, so there are no conversations to search."
 
     if ctx.recorded_cutoff is None:
-        hits = search_semantic(query, database_name=ctx.database_name, cutoff=None)
+        hits = search_semantic(
+            query,
+            database_name=ctx.memory_scope,
+            owner=ctx.memory_owner,
+            cutoff=None,
+        )
     else:
         anchors, bounds = _cutoff_dates(ctx)
         hits = search_semantic(
             query,
-            database_name=ctx.database_name,
+            database_name=ctx.memory_scope,
+            owner=ctx.memory_owner,
             cutoff=ctx.recorded_cutoff,
             bounds=bounds,
         )
@@ -285,10 +299,15 @@ def conversation(ctx: ToolContext, query: str) -> str:
     if ctx.recorded_cutoff is not None:
         hits, limited = _within_cutoff(hits, ctx.recorded_cutoff, anchors, bounds)
     if not hits.note and not hits.turns:
+        where = (
+            "this database's past conversations"
+            if ctx.memory_scope is not None
+            else "any past conversation"
+        )
         nothing = (
-            f"Nothing was said about {query!r} in this database's past "
-            "conversations. They may hold nothing on it, or none may be "
-            "recorded; either way the answer is not here."
+            f"Nothing was said about {query!r} in {where}. They may hold "
+            "nothing on it, or none may be recorded; either way the answer is "
+            "not here."
         )
         return f"{limited}\n\n{nothing}" if limited else nothing
 
@@ -365,7 +384,7 @@ def _remember(
         # without being read. A note the room cut short still counts as read,
         # because what the model has of it is the opening of real prose and
         # not a heading that stands for prose it was never given.
-        reference = Reference(NOTE, ctx.database_name, "")
+        reference = Reference(NOTE, ctx.memory_scope or "", "")
         ctx.shown.add(reference)
         ctx.received.add(reference)
         ctx.noted |= _noted(hits, note)
@@ -425,7 +444,9 @@ TURNS = "conversation"
 NOTE = "conversation_note"
 
 
-def _stored_turn(reference: Reference, scope: str) -> Excerpt | None:
+def _stored_turn(
+    reference: Reference, scope: str | None, owner: str | None
+) -> Excerpt | None:
     """Read one stored turn for the shared evidence path.
 
     Registered under :data:`TURNS`, so that opening a turn and opening a
@@ -447,8 +468,11 @@ def _stored_turn(reference: Reference, scope: str) -> Excerpt | None:
 
     # Scoped to the episode's memory by *scope* and to one transcript by the
     # source id. Turn numbers restart in every transcript, so without the
-    # second a number alone would reach into any of them.
-    rows = fetch_turns(scope, spans=[(reference.source_id, index, index)])
+    # second a number alone would reach into any of them. With no scope the
+    # source id carries the memory too, as a search across memories named it.
+    # And to *owner*'s transcripts, so a name another user's search returned
+    # reads nothing.
+    rows = fetch_turns(scope, owner=owner, spans=[(reference.source_id, index, index)])
     if not rows:
         return None
 
@@ -483,7 +507,7 @@ def _outside_cutoff(ctx: ToolContext, conversation_id: str, index: int) -> str |
     the cutoff was stated.
     """
     cutoff = ctx.recorded_cutoff
-    if cutoff is None or not ctx.database_name:
+    if cutoff is None:
         return None
     anchors, bounds = _cutoff_dates(ctx)
     key = (str(conversation_id), int(index))
@@ -518,7 +542,7 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     observation is only shown, like a search's turn cut halfway. A read that
     found nothing is not evidence of anything, and joins neither.
     """
-    if not ctx.database_name:
+    if ctx.memory_scope == "":
         return "No database selected, so there are no conversations to read."
     try:
         index = int(turn)
@@ -532,7 +556,7 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
             f"{outside}, so it is not evidence here."
         )
     reference = Reference(TURNS, str(conversation), str(index))
-    excerpt = resolve(reference, ctx.database_name)
+    excerpt = resolve(reference, ctx.memory_scope, ctx.memory_owner)
     if excerpt is None:
         return (
             f"No turn {index} in {str(conversation)[:_LINE_CHARS]!r}. The "
@@ -570,7 +594,7 @@ def _cited_reference(ctx: ToolContext, text: str) -> Reference | None:
     """
     text = (text or "").strip()
     if text.lower() == NOTE_CITATION:
-        return Reference(NOTE, ctx.database_name, "")
+        return Reference(NOTE, ctx.memory_scope or "", "")
     source, separator, number = text.rpartition(_CITATION_SEPARATOR)
     if not separator or not source:
         return None

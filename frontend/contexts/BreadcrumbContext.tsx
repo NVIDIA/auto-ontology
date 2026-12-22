@@ -19,12 +19,14 @@ import type { BreadcrumbItem, CrumbIconName } from '@/common/Breadcrumbs';
 const SECTION_LABELS: Record<string, string> = {
 	'/chat': 'Chat',
 	'/discovery': 'Discovery',
-	'/terms': 'Business Glossary',
-	'/analysis': 'Analysis',
+	'/terms': 'Glossary',
+	'/analysis': 'Analyses',
 	'/exploration': 'Exploration',
 	'/data': 'Data',
 	'/analytics': 'Analytics',
 	'/settings': 'Settings',
+	'/account/profile': 'My Profile',
+	'/account/api-tokens': 'API Tokens',
 };
 
 // Each page's icon, from the design library, on its crumb.
@@ -32,23 +34,26 @@ const SECTION_ICONS: Record<string, CrumbIconName> = {
 	'/chat': 'chat',
 	'/discovery': 'discovery',
 	'/terms': 'glossary',
-	'/analysis': 'analysis',
+	'/analysis': 'analytics',
 	'/exploration': 'exploration',
 	'/data': 'data',
 	'/analytics': 'analytics',
 	'/settings': 'settings',
+	'/account/profile': 'user',
+	'/account/api-tokens': 'key',
 };
 
 const SETTINGS_SECTION_LABELS: Record<string, string> = {
 	connections: 'Connections',
 	zones: 'Zones',
+	groups: 'Groups',
 	tags: 'Tags',
 	rules: 'Rules',
 	'semantic-input': 'Semantic Input',
 	users: 'Users',
 	sso: 'Single Sign-On',
 	'import-export': 'Import / Export',
-	management: 'Configuration',
+	management: 'Configurations',
 	themes: 'Themes',
 };
 
@@ -56,6 +61,7 @@ const SETTINGS_SECTION_LABELS: Record<string, string> = {
 const SETTINGS_SECTION_ICONS: Record<string, CrumbIconName> = {
 	connections: 'connection',
 	zones: 'zone',
+	groups: 'groups',
 	tags: 'tag',
 	rules: 'rules',
 	'semantic-input': 'semantic-input',

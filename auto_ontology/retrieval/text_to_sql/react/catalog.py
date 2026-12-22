@@ -119,7 +119,6 @@ _PHYSICAL_KEEP: dict[str, int] = {Labels.TABLE: 3, Labels.COLUMN: 5}
 _NAME_SEARCH_LIMIT = 10
 _TERM_TABLE_LIMIT = 3
 _JOIN_PAIRS_PER_CALL = 10
-_MAX_DESCRIPTION_CHARS = 160
 _MAX_DEFINITION_CHARS = 500
 _MAX_SAMPLE_VALUES = 5
 # A word the model most likely copied from a schema rather than wrote in
@@ -425,13 +424,25 @@ def _in_database(ctx: ToolContext, table: dict) -> bool:
 
 
 def _without_flagged_columns(table: dict) -> dict:
-    """*table* without the columns flagged not useful.
+    """*table* without the columns flagged not useful, except its partition columns.
 
     The flag says a column carries nothing a question needs; shown, it still
-    invites a filter, and the answer then drops rows the question wanted.
+    invites a filter, and the answer then drops rows the question wanted. A
+    partition column stays even when flagged, so the partition columns take
+    precedence over the flag: the table line names them, and a question that
+    bounds one needs the column for its filter.
     """
     columns = table.get("columns") or []
-    return {**table, "columns": [c for c in columns if not c.get("is_not_useful")]}
+    partition = _partition_lowered(table)
+    return {
+        **table,
+        "columns": [
+            c
+            for c in columns
+            if not c.get("is_not_useful")
+            or str(c.get("name") or "").lower() in partition
+        ],
+    }
 
 
 def _with_own_descriptions(table: dict) -> dict:
@@ -469,6 +480,55 @@ def _without_sample_values(table: dict) -> dict:
 
 def _qualified(table: dict) -> str:
     return ".".join(p for p in (table.get("schema_name"), table.get("name")) if p)
+
+
+def _partition_names(table: dict) -> list[str]:
+    """The table's recorded partition columns that are still its columns.
+
+    Empty when nothing is recorded. A recorded name the table no longer has is
+    left out everywhere: the record can be older than the columns, and a
+    filter on a column that is gone is not a query.
+    """
+    names = table.get("partition_columns")
+    if not isinstance(names, (list, tuple)):
+        return []
+    current = {str(c.get("name") or "").lower() for c in table.get("columns") or []}
+    return [str(name) for name in names if name and str(name).lower() in current]
+
+
+def _partition_lowered(table: dict) -> frozenset[str]:
+    return frozenset(name.lower() for name in _partition_names(table))
+
+
+def _compact_partition_note(table: dict) -> str:
+    """The short form of :func:`_partition_note`, for a table already explained."""
+    names = _partition_names(table)
+    return f" [partitioned by: {', '.join(names)}]" if names else ""
+
+
+def _partition_note(table: dict) -> str:
+    """What the table line says about partitioning; empty when nothing is recorded.
+
+    Rendered from the stored field, not written into a description, so it is
+    never clipped and its wording can change without a new ingest. It invites
+    a filter only where the question itself bounds the column's own values: a
+    filter the question did not ask for, or a guessed value, drops rows it
+    wanted.
+    """
+    names = _partition_names(table)
+    if not names:
+        return ""
+    if len(names) == 1:
+        return (
+            f" [partition column: {names[0]} — filter on it only when the question "
+            "bounds this column's own values; never invent a filter or guess a "
+            "value]"
+        )
+    return (
+        f" [partition columns: {', '.join(names)} — filter on one only when the "
+        "question bounds that column's own values; never invent a filter or "
+        "guess a value]"
+    )
 
 
 def _clip(text: Any, limit: int) -> str:
@@ -509,7 +569,7 @@ _CERTIFIED_MARK = "[certified]"
 
 def _described(text: Any, certified: Any) -> str:
     """*text* clipped for display, marked when it is certified."""
-    clipped = _clip(text, _MAX_DESCRIPTION_CHARS)
+    clipped = _clip(text, config.max_description_chars())
     return f"{_CERTIFIED_MARK} {clipped}" if certified else clipped
 
 
@@ -534,11 +594,14 @@ def _column_line(
     column: dict,
     key_marks: dict[str, str],
     matched: set[str] | frozenset[str] = frozenset(),
+    partition: frozenset[str] = frozenset(),
 ) -> str:
     """One column; *matched* is the lowercase names the search matched.
 
     A JSON column whose description documents its keys gets one more line per
     key, with the expression that reads it (:mod:`.jsonb_render`).
+
+    *partition* is the lowercase names of the table's partition columns.
     """
     parts = [_column_head(column, key_marks)]
     if str(column.get("name") or "").lower() in matched:
@@ -547,6 +610,8 @@ def _column_line(
     details = []
     if _holds_no_value(column):
         details.append(_EMPTY_COLUMN_MARK)
+    if str(column.get("name") or "").lower() in partition:
+        details.append("partition column")
     if json_keys is not None:
         details.append(
             _described(json_keys.summary, column.get("description_certified"))
@@ -570,17 +635,25 @@ def _column_line(
         str(column.get("name") or ""),
         column.get("data_type"),
         json_keys,
-        lambda text: _clip(text, _MAX_DESCRIPTION_CHARS),
+        lambda text: _clip(text, config.max_description_chars()),
     )
     return "\n".join([line, *keys])
+
+
+def _is_partition(column: dict, partition: frozenset[str]) -> bool:
+    return str(column.get("name") or "").lower() in partition
 
 
 def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
     """Columns to render for *table*, and how many were left out.
 
     A table at or under the column cap shows every column. A wider one shows
-    the columns the search matched, the key, and the columns that reference
-    another table — the ones a query is most likely to need — up to the cap.
+    the columns a query is most likely to need, up to the cap, taken in this
+    order: the columns the search matched, the key, the partition columns up
+    to half the cap, the columns that reference another table, then the
+    remaining partition columns. The partition columns thus cannot push out a
+    match, the key or a reference, and the table line names every one of them
+    whether shown or not.
     """
     columns = list(table.get("columns") or [])
     cap = config.max_columns_per_table()
@@ -588,28 +661,47 @@ def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
         return columns, 0
     keys = {str(k) for k in table.get("pk") or []}
     lowered = {m.lower() for m in matched}
+    partition = _partition_lowered(table)
 
     def priority(column: dict) -> int:
         name = str(column.get("name") or "")
         if name.lower() in lowered:
             return 0
-        if name in keys:
+        if name in keys or name.lower() in partition:
             return 1
         return 2 if column.get("semantic_fk") else 3
 
-    chosen = sorted((c for c in columns if priority(c) < 3), key=lambda c: priority(c))[
-        :cap
-    ]
+    ranked = sorted((c for c in columns if priority(c) < 3), key=priority)
+    kept: set[int] = set()
+
+    def take(group: list[dict], most: int = cap) -> None:
+        added = 0
+        for column in group:
+            if len(kept) >= cap or added >= most:
+                return
+            if id(column) not in kept:
+                kept.add(id(column))
+                added += 1
+
+    partition_columns = [c for c in ranked if _is_partition(c, partition)]
+    take([c for c in ranked if priority(c) == 0])
+    take([c for c in ranked if str(c.get("name") or "") in keys])
+    take(partition_columns, max(1, cap // 2))
+    take([c for c in ranked if c.get("semantic_fk")])
+    take(partition_columns)
+    chosen = [c for c in ranked if id(c) in kept]
     return chosen, len(columns) - len(chosen)
 
 
 def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
-    header = f"TABLE {_qualified(table)}"
+    note = _compact_partition_note(table) if seen_before else _partition_note(table)
+    header = f"TABLE {_qualified(table)}{note}"
     if table.get("description"):
         header += (
             f" — {_described(table['description'], table.get('description_certified'))}"
         )
     key_marks = _key_marks(table)
+    partition = _partition_lowered(table)
     if seen_before:
         lowered = {m.lower() for m in matched}
         columns = [
@@ -618,10 +710,12 @@ def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
             if str(c.get("name")).lower() in lowered
         ]
         lines = [header + " (shown earlier; matched columns only)"]
-        return "\n".join(lines + [_column_line(c, key_marks) for c in columns])
+        return "\n".join(
+            lines + [_column_line(c, key_marks, partition=partition) for c in columns]
+        )
     columns, hidden = _shown_columns(table, matched)
     lowered = {m.lower() for m in matched}
-    lines = [header] + [_column_line(c, key_marks, lowered) for c in columns]
+    lines = [header] + [_column_line(c, key_marks, lowered, partition) for c in columns]
     if hidden:
         lines.append(
             f"  … {hidden} more columns not shown; retrieve with a narrower query "
@@ -634,10 +728,10 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
     """*table* in a few lines, for when its full block does not fit.
 
     Keeps the description and the columns a query most likely needs -- the
-    matched ones, the key and the foreign keys -- without their descriptions,
-    and says how to see the rest.
+    matched ones, the key, the partition columns and the foreign keys -- without
+    their descriptions, and says how to see the rest.
     """
-    header = f"TABLE {_qualified(table)}"
+    header = f"TABLE {_qualified(table)}{_compact_partition_note(table)}"
     if table.get("description"):
         header += (
             f" — {_described(table['description'], table.get('description_certified'))}"
@@ -646,11 +740,13 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
     key_marks = _key_marks(table)
     lowered = {m.lower() for m in matched}
     columns = list(table.get("columns") or [])
+    partition = _partition_lowered(table)
     kept = [
         c
         for c in columns
         if str(c.get("name") or "").lower() in lowered
         or str(c.get("name")) in keys
+        or str(c.get("name") or "").lower() in partition
         or c.get("semantic_fk")
     ]
     lines = [header + " (shortened to fit)"]
@@ -696,7 +792,7 @@ def _definition_block(hit: dict) -> str | None:
     """A line for a hit that carries meaning beyond a table: a definition."""
     label = hit.get("label")
     name = hit.get("name") or hit.get("text") or ""
-    description = _clip(hit.get("description"), _MAX_DESCRIPTION_CHARS)
+    description = _clip(hit.get("description"), config.max_description_chars())
     if label == LABEL_SQL_ATTRIBUTE:
         line = f"ATTRIBUTE {name}"
         if hit.get("term_name"):

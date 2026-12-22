@@ -21,6 +21,12 @@ Backend commands run from the repo root:
 | `uv run python -m auto_ontology.server` | Start FastAPI on :3001 without reload (what the container runs) |
 | `uv run python -m auto_ontology.ingestion_service` | Start the ingestion service on :3002 |
 
+**Backend tests: run `dev_tools/run_tests.sh [pytest args]` (or `make test ARGS=...`).** Plain
+`uv run pytest` fails without a database (`connection refused` / `KeyError: POSTGRES_USER`) and
+the Kumo tests need `--extra kumo`. The script starts a disposable Postgres on :5433, applies
+migrations and runs pytest; `dev_tools/run_tests.sh --down` removes it. Don't reset or reuse the
+dev `postgres` compose volume for tests.
+
 The app factory is `create_app()` in `auto_ontology/server/__main__.py` — there is no
 `auto_ontology/server/main.py`.
 
@@ -50,6 +56,12 @@ In [`frontend/CLAUDE.md`](./frontend/CLAUDE.md), loaded when working under `fron
 one, poll `gh pr checks <number>` until no check is pending, then fix whatever
 failed and push again — repeat until the run is green. Report the final state
 honestly; do not hand back a PR with unexamined or failing checks.
+
+**Skills changes need `/nvskills-ci`.** The `require-nvskills-ci` check fails
+until someone comments `/nvskills-ci` on the PR after every commit that changes
+`skills/` or `team-skills/`. When a PR touches those paths, post it yourself
+(`gh pr comment <number> --body "/nvskills-ci"`) right after each push that
+changes them, then keep polling `gh pr checks`.
 
 Run these locally first — they are the same gates CI applies, and catching a
 failure here costs seconds instead of a CI round-trip:

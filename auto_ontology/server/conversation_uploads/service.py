@@ -21,6 +21,14 @@ are skipped there.
 what chat searches them from. A name that matches an existing database,
 ignoring case, attaches to it; anything else becomes a new scope named by the
 same rule a conversation id is. With no name given, the file's name is used.
+
+**The owner** is the user who uploaded the transcript, or who had the app
+chat. Chat recalls a transcript for its owner alone, whatever scope it is in,
+and only the owner may replace it; admins list and delete every upload but
+never read one back.
+
+**The graph** is built after the upload returns, by the ingestion service: an
+``ingested`` upload is waiting for it, and the service is nudged to start.
 """
 
 from __future__ import annotations
@@ -29,6 +37,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -40,22 +49,34 @@ from auto_ontology.conversations import (
     turns_from_sessions,
 )
 from auto_ontology.dal import conversation_uploads as uploads_dal
-from auto_ontology.dal.conversation_uploads import DeletedUpload, UploadConflictError
+from auto_ontology.dal.conversation_uploads import (
+    DeletedUpload,
+    NotBuildableError,
+    UploadConflictError,
+)
+from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.dal.scope_lock import share_scope
+from auto_ontology.server.ingestion import proxy as ingestion
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "MAX_UPLOAD_BYTES",
+    "UPLOAD_SOURCE",
+    "AmbiguousScopeError",
     "ConversationExistsError",
+    "ConversationOwnedError",
     "IngestFailedError",
     "InvalidUploadError",
+    "NotBuildableError",
     "UploadInProgressError",
     "UploadLostError",
+    "UploadSupersededError",
     "VectorCleanupError",
     "delete_conversation_upload",
     "name_from",
     "parse_transcript",
+    "rebuild_conversation_graph",
     "resolve_conversation_id",
     "resolve_scope",
     "upload_conversation",
@@ -65,9 +86,16 @@ __all__ = [
 #: well past a million tokens while refusing a file that is not one.
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
+#: Every shape :func:`parse_transcript` reads is role-tagged messages, the
+#: format the ``chat`` source reads from disk, so an upload is stored as one.
+UPLOAD_SOURCE = "chat"
+
 #: Postgres truncates identifiers at 63 bytes, and a scope name is used as one
 #: in places; keeping to that avoids two long names colliding after the cut.
 _MAX_NAME_CHARS = 63
+
+#: How far :func:`_own_transcript` counts past a name other users hold.
+_MAX_NAME_SUFFIX = 50
 
 _NOT_A_NAME_CHAR = re.compile(r"[^a-z0-9]+")
 
@@ -92,15 +120,53 @@ class ConversationExistsError(Exception):
         )
 
 
+class ConversationOwnedError(Exception):
+    """The transcript is another user's, so this one cannot replace it."""
+
+    def __init__(self, database_name: str, conversation_id: str) -> None:
+        self.database_name = database_name
+        self.conversation_id = conversation_id
+        super().__init__(
+            f"Conversation {conversation_id!r} in {database_name!r} belongs to "
+            "another user. Upload it under a different conversation_id."
+        )
+
+
 class UploadInProgressError(Exception):
-    """The transcript is being ingested or deleted, so it cannot be taken."""
+    """The transcript is being ingested, built or deleted, so it cannot be taken."""
 
     def __init__(self, database_name: str, conversation_id: str) -> None:
         self.database_name = database_name
         self.conversation_id = conversation_id
         super().__init__(
             f"Conversation {conversation_id!r} in {database_name!r} is still "
-            "being ingested or deleted. Try again once it has finished."
+            "being ingested, having its graph built, or deleted. Try again once "
+            "it has finished."
+        )
+
+
+class AmbiguousScopeError(Exception):
+    """The file was uploaded to several scopes, and none was named to replace."""
+
+    def __init__(self, file_name: str, scopes: Sequence[str]) -> None:
+        self.file_name = file_name
+        self.scopes = sorted(scopes)
+        super().__init__(
+            f"{file_name!r} is already uploaded in {', '.join(map(repr, self.scopes))}, "
+            "so which copy to replace is not clear. Delete the copies you do not "
+            "want and upload it again, or give database_name."
+        )
+
+
+class UploadSupersededError(Exception):
+    """The transcript already holds a newer version of the source than this write."""
+
+    def __init__(self, database_name: str, conversation_id: str) -> None:
+        self.database_name = database_name
+        self.conversation_id = conversation_id
+        super().__init__(
+            f"Conversation {conversation_id!r} in {database_name!r} already holds "
+            "a newer version of its source; the older one was not written."
         )
 
 
@@ -130,6 +196,10 @@ class VectorCleanupError(Exception):
 
 
 def _conflict(exc: UploadConflictError) -> Exception:
+    if exc.owned_by_another:
+        return ConversationOwnedError(exc.database_name, exc.conversation_id)
+    if exc.superseded:
+        return UploadSupersededError(exc.database_name, exc.conversation_id)
     if exc.in_progress:
         return UploadInProgressError(exc.database_name, exc.conversation_id)
     return ConversationExistsError(exc.database_name, exc.conversation_id)
@@ -243,6 +313,69 @@ def resolve_conversation_id(requested: str | None, file_name: str) -> str:
     return name
 
 
+def _same_file(stored: str, sent: str) -> bool:
+    """Whether a row's file is the one being sent, by its name without a path."""
+    return (
+        PurePosixPath(stored.replace("\\", "/")).name
+        == PurePosixPath(sent.replace("\\", "/")).name
+    )
+
+
+def _candidates(name: str) -> list[str]:
+    """*name*, then ``name_2``, ``name_3``... as :func:`_own_transcript` tries them."""
+    return [name] + [
+        f"{name[: _MAX_NAME_CHARS - len(suffix)].rstrip('_')}{suffix}"
+        for suffix in (f"_{n}" for n in range(2, _MAX_NAME_SUFFIX + 1))
+    ]
+
+
+def _own_transcript(scope: str, name: str, owner: str, file_name: str) -> str:
+    """*name*, or ``name_2``, ``name_3``... -- the first another user does not own.
+
+    Two users' files of one name become two transcripts, and each user's next
+    upload of that name lands on their own again, so replacing still works --
+    even when a name before theirs has since been freed. Their own is the one
+    *file_name* made: ``plan_2`` that the uploader's ``plan.json`` was moved
+    to is theirs to replace with it, ``plan_2`` from their ``plan_2.json`` is
+    another file and is not.
+    """
+    candidates = _candidates(name)
+    owners = uploads_dal.transcript_owners(scope, candidates)
+    for upload in uploads_dal.uploader_files(owner, candidates, database_name=scope):
+        if _same_file(upload["file_name"], file_name):
+            return upload["conversation_id"]
+    for candidate in candidates:
+        if owners.get(candidate) is None:
+            return candidate
+    raise InvalidUploadError(
+        f"Too many other users' transcripts are named {name!r} in {scope!r}; "
+        "give a conversation_id."
+    )
+
+
+def _own_upload_scope(
+    owner: str, names: list[str], file_name: str | None
+) -> str | None:
+    """The scope holding the file *owner* is sending again, under one of *names*.
+
+    For an upload that names no scope: the file may be in one picked when it
+    was first uploaded, which the file's name would not lead back to, and
+    replacing it must reach that copy rather than write a second. *file_name*
+    is the file whose copy counts; ``None`` counts any under *names*, for an
+    id the caller chose. ``None`` when there is no such scope. Raises
+    :class:`AmbiguousScopeError` when there are several: writing to the file's
+    own scope then would add a copy beside them, not replace one.
+    """
+    scopes = {
+        upload["database_name"]
+        for upload in uploads_dal.uploader_files(owner, names)
+        if file_name is None or _same_file(upload["file_name"], file_name)
+    }
+    if len(scopes) > 1:
+        raise AmbiguousScopeError(file_name or names[0], scopes)
+    return next(iter(scopes), None)
+
+
 def upload_conversation(
     *,
     raw: bytes,
@@ -250,14 +383,23 @@ def upload_conversation(
     database_name: str | None,
     conversation_id: str | None,
     replace: bool,
-    uploaded_by: str | None,
+    uploaded_by: str,
 ) -> dict[str, Any]:
     """Parse, record, and ingest one transcript. Returns the upload row.
 
+    *uploaded_by* owns the transcript: it is recalled into their chats alone,
+    and only they may replace it. An id taken from the file's name moves past
+    other users' transcripts of that name (:func:`_own_transcript`); one asked
+    for by name is refused with :class:`ConversationOwnedError` instead, since
+    the caller chose it. With no *database_name*, a file the uploader already
+    has in one scope goes back to it, and one they have in several is refused
+    with :class:`AmbiguousScopeError` (:func:`_own_upload_scope`).
+
     Everything that can be refused is refused before anything is written, so a
-    rejected file leaves no row and no scope behind. Once the row exists a
-    failure is recorded on it rather than unwinding it: the turns may be part
-    written, and a row saying so is what lets the upload be retried or deleted.
+    rejected file leaves no row and no scope behind. A failed ingest is undone
+    the same way: its turns, vectors and row are deleted, and the error is told
+    to the uploader only. The row is kept, as failed, only when that cleanup
+    fails -- it is the record of what is left to delete.
 
     Done means every turn with text has its vector. The embedder records a
     failed batch and carries on, so an ingest can return with turns written
@@ -267,10 +409,19 @@ def upload_conversation(
     reset cannot clear it while the turns and their vectors are written.
     """
     turns = parse_transcript(raw)
-    scope = resolve_scope(database_name, file_name)
     transcript = resolve_conversation_id(conversation_id, file_name)
+    named = bool((conversation_id or "").strip())
+    scope = (database_name or "").strip() and resolve_scope(database_name, file_name)
+    if not scope:
+        scope = _own_upload_scope(
+            uploaded_by,
+            [transcript] if named else _candidates(transcript),
+            None if named else file_name,
+        ) or resolve_scope(None, file_name)
+    if not named:
+        transcript = _own_transcript(scope, transcript, uploaded_by, file_name)
     with share_scope(scope):
-        return _ingest(
+        upload = _ingest(
             turns,
             scope=scope,
             transcript=transcript,
@@ -278,6 +429,43 @@ def upload_conversation(
             size_bytes=len(raw),
             uploaded_by=uploaded_by,
             replace=replace,
+        )
+    ingestion.trigger_conversation_graph_build()
+    return upload
+
+
+def remember_conversation(
+    turns: list[Turn],
+    *,
+    scope: str,
+    transcript: str,
+    label: str,
+    origin: str,
+    owner: str,
+    source_version: datetime | None = None,
+) -> dict[str, Any]:
+    """Write a transcript the app produced itself, replacing the copy it had.
+
+    For an app chat, whose turns grow as it goes on: each call takes the whole
+    transcript again, and the graph is queued as an upload's is. Starting its
+    build is the caller's, which may be remembering several at once. Refused
+    as an upload would be while the transcript is being ingested, built or
+    deleted. *owner* is the user who had the chat, the only one it is
+    recalled for. *source_version* is how new the chat was when *turns* were
+    read; a copy holding a newer one is kept, and :class:`UploadSupersededError`
+    raised.
+    """
+    with share_scope(scope):
+        return _ingest(
+            turns,
+            scope=scope,
+            transcript=transcript,
+            file_name=label,
+            size_bytes=sum(len(turn.question) + len(turn.answer) for turn in turns),
+            uploaded_by=owner,
+            replace=True,
+            origin=origin,
+            source_version=source_version,
         )
 
 
@@ -290,6 +478,8 @@ def _ingest(
     size_bytes: int,
     uploaded_by: str | None,
     replace: bool,
+    origin: str = ConversationOrigin.UPLOAD.value,
+    source_version: datetime | None = None,
 ) -> dict[str, Any]:
     try:
         started = uploads_dal.start_upload(
@@ -299,6 +489,8 @@ def _ingest(
             size_bytes=size_bytes,
             uploaded_by=uploaded_by,
             replace=replace,
+            origin=origin,
+            source_version=source_version,
         )
     except UploadConflictError as exc:
         raise _conflict(exc) from exc
@@ -309,7 +501,9 @@ def _ingest(
         if started.replacing:
             _forget_graph(scope, transcript)
         embedded = run_conversation_ingest(
-            Conversation(conversation_id=transcript, turns=tuple(turns)),
+            Conversation(
+                conversation_id=transcript, turns=tuple(turns), source=UPLOAD_SOURCE
+            ),
             database_name=scope,
         )
         if embedded < expected:
@@ -323,21 +517,53 @@ def _ingest(
             "Ingesting uploaded conversation %s into %s failed", transcript, scope
         )
         error = (str(exc) or type(exc).__name__)[:_MAX_ERROR_CHARS]
-        raise IngestFailedError(
-            uploads_dal.fail_upload(upload, error=error) or upload
-        ) from exc
+        failed = uploads_dal.fail_upload(upload, error=error)
+        if failed is None:
+            # Another attempt has the row now: what it describes is not ours.
+            status = ConversationUploadStatus.FAILED.value
+            raise IngestFailedError(
+                {**upload, "status": status, "error": error}
+            ) from exc
+        _discard(failed)
+        raise IngestFailedError(failed) from exc
     finished = uploads_dal.finish_ingest(upload, turns=len(turns))
     if finished is None:
         raise UploadLostError(scope, transcript)
     return finished
 
 
-def _forget_graph(database_name: str, conversation_id: str) -> None:
-    """Drop the graph of a transcript about to be re-ingested.
+def _discard(upload: Mapping[str, Any]) -> None:
+    """Delete what a failed ingest wrote; on failure the failed row stays listed."""
+    try:
+        delete_conversation_upload(str(upload["id"]), attempt=upload)
+    except Exception:
+        logger.exception(
+            "Could not clear the failed upload %s/%s; it is kept so it can be deleted",
+            upload.get("database_name"),
+            upload.get("conversation_id"),
+        )
 
-    Its nodes cite turns by index and a re-ingest renumbers them, so until a
-    rebuild the old graph would send retrieval to the wrong turns. No graph is
-    better than that one.
+
+def rebuild_conversation_graph(upload_id: str) -> dict[str, Any] | None:
+    """Queue an upload's graph to be built again. ``None`` when there is no such upload.
+
+    For a build that failed, or a graph built under settings since changed.
+    The turns are not touched: they are what the build reads.
+    """
+    try:
+        upload = uploads_dal.request_rebuild(upload_id)
+    except UploadConflictError as exc:
+        raise _conflict(exc) from exc
+    if upload is not None:
+        ingestion.trigger_conversation_graph_build()
+    return upload
+
+
+def _forget_graph(database_name: str, conversation_id: str) -> None:
+    """Drop the graph and notes of a transcript about to be re-ingested.
+
+    Both cite turns by index and a re-ingest renumbers them, so until a
+    rebuild they would send retrieval to the wrong turns. None is better.
     """
     removed = uploads_dal.delete_conversation_graph(database_name, conversation_id)
     _forget_vectors(database_name, conversation_id, include_turns=False)
@@ -349,39 +575,50 @@ def _forget_graph(database_name: str, conversation_id: str) -> None:
     )
 
 
-def delete_conversation_upload(upload_id: str) -> DeletedUpload | None:
+def delete_conversation_upload(
+    upload_id: str, *, attempt: Mapping[str, Any] | None = None
+) -> DeletedUpload | None:
     """Delete an upload, its turns, its graph and their vectors.
+
+    With *attempt*, only while the row is still that attempt: ``None`` once a
+    later one, such as a replace, has taken it.
 
     The row is held first, so a replace cannot take it between the vectors and
     the rows and lose its own vectors to this delete, and the scope is shared
     throughout, so a reset cannot remove the row and let a new upload's vectors
     be the ones cleared. Vectors next. Clearing them twice is harmless, so a
-    delete that fails part way marks the upload failed and is retried by
-    deleting again -- which needs the upload row, the only record of which
-    transcript the vectors belong to, to still be there.
+    delete that fails part way leaves the upload ``deleting`` with its error,
+    never rebuilt from what is left, and is retried by deleting again -- which
+    needs the upload row, the only record of which transcript the vectors
+    belong to, to still be there.
     """
     upload = uploads_dal.get_upload(upload_id)
     if upload is None:
         return None
     with share_scope(upload["database_name"]):
-        return _delete(upload_id)
+        return _delete(upload_id, attempt)
 
 
-def _delete(upload_id: str) -> DeletedUpload | None:
+def _delete(upload_id: str, attempt: Mapping[str, Any] | None) -> DeletedUpload | None:
     try:
-        held = uploads_dal.hold_for_delete(upload_id)
+        held = uploads_dal.hold_for_delete(upload_id, attempt=attempt)
     except UploadConflictError as exc:
         raise _conflict(exc) from exc
     if held is None:
         return None
     try:
-        _forget_vectors(
-            held["database_name"], held["conversation_id"], include_turns=True
-        )
+        with uploads_dal.holding_delete(held) as still_held:
+            if not still_held:
+                raise UploadInProgressError(
+                    held["database_name"], held["conversation_id"]
+                )
+            _forget_vectors(
+                held["database_name"], held["conversation_id"], include_turns=True
+            )
+            deleted = uploads_dal.delete_upload(held)
     except VectorCleanupError as exc:
-        uploads_dal.fail_upload(held, error=str(exc)[:_MAX_ERROR_CHARS])
+        uploads_dal.fail_delete(held, error=str(exc)[:_MAX_ERROR_CHARS])
         raise
-    deleted = uploads_dal.delete_upload(held)
     if deleted is None:
         raise UploadInProgressError(held["database_name"], held["conversation_id"])
     return deleted

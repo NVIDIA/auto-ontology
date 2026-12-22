@@ -29,8 +29,8 @@ import { ConfirmModal, ModalCreateNewItem } from '@/common/modal';
 import { PopoverMenu } from '@/common/PopoverMenu';
 import { InputsSearch } from '@/common/InputsSearch';
 import { SortMenu } from '@/common/SortMenu';
-import { SkeletonRows } from '@/common/Skeleton';
-import { ProductSpinner } from '@/common/Spinner';
+import { SkeletonBlock, SkeletonRows } from '@/common/Skeleton';
+import { SkeletonVariant } from '@/enums/skeleton';
 import { Table, TABLE_CARD_CONTAINER_CLASSNAME } from '@/common/Table';
 import { Text } from '@/common/Text';
 import { TextVariant } from '@/enums/text';
@@ -118,6 +118,78 @@ const TagAuthorCell = ({ author }: { author: TagAuthor | null | undefined }) => 
 		</span>
 	);
 };
+
+// The list's columns as the table lays them out: the header text and each column's share of the width.
+const TAGS_SKELETON_COLUMNS = [
+	{ label: 'Name', className: 'w-[14%]', cell: 'h-6 w-16 rounded-md' },
+	{ label: 'Created By', className: 'w-[22%]', cell: 'h-3 w-32' },
+	{ label: 'Created Date', className: 'w-[16%]', cell: 'h-3 w-20' },
+	{ label: 'Modified By', className: 'w-[22%]', cell: 'h-3 w-32' },
+	{ label: 'Modified Date', className: 'w-[16%]', cell: 'h-3 w-20' },
+	{ label: 'Actions', className: 'w-[10%]', cell: 'h-4 w-4' },
+];
+
+/**
+ * The Tags page while its first list loads (bars straight on the page are `onPage`), drawn where the page's parts land: the title, the
+ * search row ending in Create New Tag, the table with its real header and 36px rows, and the
+ * pager under it. The panel clips what does not fit, as it does the real rows.
+ */
+const TagsListSkeleton = () => (
+	<div role="status" aria-label="Loading tags" className="flex w-full flex-1 flex-col gap-5">
+		<div aria-hidden className="flex items-center gap-3">
+			<SkeletonBlock onPage variant={SkeletonVariant.CIRCLE} className="h-6 w-6 shrink-0" />
+			<SkeletonBlock onPage className="h-6 w-16" />
+		</div>
+		<div aria-hidden className="flex items-center gap-2">
+			<SkeletonBlock
+				onPage
+				variant={SkeletonVariant.RECTANGLE}
+				className="h-9 min-w-0 flex-1"
+			/>
+			<SkeletonBlock
+				onPage
+				variant={SkeletonVariant.RECTANGLE}
+				className="h-9 w-9 shrink-0"
+			/>
+			<SkeletonBlock
+				onPage
+				variant={SkeletonVariant.RECTANGLE}
+				className="h-9 w-9 shrink-0"
+			/>
+			<SkeletonBlock
+				onPage
+				variant={SkeletonVariant.RECTANGLE}
+				className="h-9 w-[136px] shrink-0"
+			/>
+		</div>
+		<div aria-hidden className={`${TABLE_CARD_CONTAINER_CLASSNAME} min-h-0`}>
+			<div className="flex h-8 items-center bg-surface-header dark:bg-divider">
+				{TAGS_SKELETON_COLUMNS.map((column) => (
+					<div
+						key={column.label}
+						className={`${column.className} px-5 text-sm font-semibold whitespace-nowrap text-heading`}
+					>
+						{column.label}
+					</div>
+				))}
+			</div>
+			{Array.from({ length: 12 }).map((_, row) => (
+				<div key={row} className="flex h-9 items-center border-t border-divider">
+					{TAGS_SKELETON_COLUMNS.map((column) => (
+						<div key={column.label} className={`${column.className} px-5`}>
+							<SkeletonBlock className={column.cell} />
+						</div>
+					))}
+				</div>
+			))}
+		</div>
+		<div aria-hidden className="mt-auto flex items-center gap-3 px-2 pb-4">
+			<SkeletonBlock onPage variant={SkeletonVariant.CIRCLE} className="h-8 w-8" />
+			<SkeletonBlock onPage variant={SkeletonVariant.CIRCLE} className="h-8 w-8" />
+			<SkeletonBlock onPage className="h-3 w-24" />
+		</div>
+	</div>
+);
 
 const TagsList = () => {
 	const router = useRouter();
@@ -392,7 +464,7 @@ const TagsList = () => {
 			width: 'w-px',
 			nowrap: true,
 			// Hugs the menu button: tighter side padding than the other columns.
-			headerClassName: 'px-2! text-right',
+			headerClassName: 'px-2!',
 			className: 'px-2!',
 			cell: (tag) =>
 				isProtectedTag(tag) ? null : (
@@ -447,9 +519,7 @@ const TagsList = () => {
 						// Nothing of the page is shown until the first list is known: the
 						// title, toolbar and rows, or the empty state, would flash and then
 						// be swapped out. Later reloads (search, sort) keep the page.
-						<div className="flex flex-1 items-center justify-center">
-							<ProductSpinner aria-label="Loading tags" />
-						</div>
+						<TagsListSkeleton />
 					) : (
 						<>
 							<div className="flex items-center gap-3">
@@ -468,7 +538,7 @@ const TagsList = () => {
 					    through a reload, which empties the rows for a moment: unmounting
 					    the sort menu then would close it mid-choice. */}
 							{hasLoaded && (tags.length > 0 || searching || loading) ? (
-								<div className="flex items-center gap-3">
+								<div className="flex items-center gap-2">
 									<InputsSearch
 										value={query}
 										onChange={setQuery}
@@ -535,7 +605,6 @@ const TagsList = () => {
 									rowKey={(tag) => tag.id}
 									onRowClick={(tag) => router.push(tagPath(tag.id))}
 									rowClickIsPointerShortcut
-									containerClassName={TABLE_CARD_CONTAINER_CLASSNAME}
 								/>
 							) : null}
 
@@ -595,7 +664,7 @@ const TagsList = () => {
 											icon: IconName.Tag,
 											onClick: openCreateModal,
 										}}
-										className="rounded-lg border border-dashed border-[#e9eaea] bg-white dark:border-[#2e2e33] dark:bg-[#18181b]"
+										className="rounded-lg border border-dashed border-divider bg-surface-default  "
 									/>
 								)
 							) : null}
@@ -617,7 +686,7 @@ const TagsList = () => {
 				<div>
 					<label
 						htmlFor="tag-name"
-						className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-heading"
+						className="mb-1 flex items-center gap-2 text-sm font-semibold text-body"
 					>
 						<Icon name={IconName.Tag} className="h-6 w-6 text-secondary" />
 						Tag Name
@@ -665,8 +734,8 @@ const TagsList = () => {
 /** The panel while the boundary above resolves, so the Suspense fallback matches. */
 export const TagsSettingsSkeleton = () => (
 	<main className={TAGS_PANEL_CLASSNAME}>
-		<div className={`flex w-full flex-1 items-center justify-center ${TAGS_PANEL_PADDING}`}>
-			<ProductSpinner aria-label="Loading tags" />
+		<div className={`flex w-full flex-1 flex-col ${TAGS_PANEL_PADDING}`}>
+			<TagsListSkeleton />
 		</div>
 	</main>
 );

@@ -46,10 +46,10 @@ export const ConnectionSelectDataStep = ({
 			<p className="text-sm text-body dark:text-secondary">
 				Select databases or schemas to include in the catalog.
 			</p>
-			<ul className="flex max-h-[360px] flex-col gap-1 overflow-y-auto rounded-lg border border-zinc-200 p-2 dark:border-zinc-700">
+			<ul className="flex max-h-[360px] flex-col gap-1 overflow-y-auto rounded-lg border border-divider p-2">
 				{availableDatabases.map((name) => (
 					<li key={name}>
-						<label className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 hover:bg-zinc-50 dark:hover:bg-zinc-800/80">
+						<label className="flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 hover:bg-action-light-hover">
 							<Checkbox
 								checked={selectedDatabases.includes(name)}
 								onChange={(checked) => toggle(name, checked)}

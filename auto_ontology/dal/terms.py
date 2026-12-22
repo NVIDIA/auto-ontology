@@ -30,6 +30,7 @@ from collections.abc import Callable
 from typing import Any, TypedDict
 
 from sqlalchemy import (
+    ColumnElement,
     String,
     and_,
     bindparam,
@@ -217,7 +218,7 @@ def _filter_conditions(filters: TermFilters, table_ids: list[str] | None) -> lis
         conditions.append(s.term.c.owner_id.in_(list(filters["owner_ids"])))
     if filters.get("certifications"):
         conditions.append(
-            _certification(table_ids).in_(list(filters["certifications"]))
+            term_certification_expr(table_ids).in_(list(filters["certifications"]))
         )
     if filters.get("tag_ids"):
         conditions.append(
@@ -242,7 +243,7 @@ def _order_by(sort_by: str, descending: bool, table_ids: list[str] | None) -> li
     if sort_by == "certification":
         rank = case(
             *(
-                (_certification(table_ids) == name, value)
+                (term_certification_expr(table_ids) == name, value)
                 for name, value in _CERTIFICATION_RANK.items()
             ),
             else_=0,
@@ -271,7 +272,7 @@ def _attribute_counts(
     Shared by the certification rollup and the attribute-count sort, so the
     order a viewer sees matches the totals the rollup is computed from. When
     *table_ids* is given the visibility rule of the attribute list endpoints
-    applies, as :func:`_certification` describes.
+    applies, as :func:`term_certification_expr` describes.
     """
 
     def counts(
@@ -343,11 +344,12 @@ def _attribute_counts(
     return column_total, column_certified, sql_total, sql_certified
 
 
-def _certification(table_ids: list[str] | None):
+def term_certification_expr(
+    table_ids: list[str] | None = None,
+) -> ColumnElement[str]:
     """A Term's aggregate certification: ``certified``, ``partial`` or ``pending``.
 
-    The single definition of the rollup — the list cards, the detail page and
-    the certification writes all project this, so the three cannot disagree.
+    Shared by the glossary, certification writes, and Discovery.
 
     The flags are the Term's own two booleans plus one per column and sql
     attribute. Because the Term's two are always present the set is never empty,
@@ -390,7 +392,7 @@ def get_term_certification(
     frontend duplicating the rollup rule or refetching the whole list.
     """
     table_ids = _scope_table_ids(zone_ids)
-    statement = select(_certification(table_ids).label("certification")).where(
+    statement = select(term_certification_expr(table_ids).label("certification")).where(
         s.term.c.id == term_id
     )
     scope = _in_scope(table_ids)
@@ -872,7 +874,7 @@ def fetch_all_terms(
             s.term.c.name_certified,
             s.term.c.description_certified,
             s.term.c.owner_id,
-            _certification(table_ids).label("certification"),
+            term_certification_expr(table_ids).label("certification"),
         )
         .where(*conditions)
         .order_by(
@@ -998,7 +1000,7 @@ def get_full_term_by_id(
         s.term.c.modified,
         s.term.c.created_by,
         s.term.c.modified_by,
-        _certification(table_ids).label("certification"),
+        term_certification_expr(table_ids).label("certification"),
     ).where(s.term.c.id == term_id)
     scope = _in_scope(table_ids)
     if scope is not None:

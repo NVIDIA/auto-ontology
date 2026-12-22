@@ -148,6 +148,27 @@ class ColumnDescriptionResult(BaseModel):
     )
 
 
+class DescriptionValues(BaseModel):
+    """The values a column's description lists, and the passages listing them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    column_name: str = Field(..., description="Physical column name, as given.")
+    values: list[str] = Field(
+        default_factory=list,
+        description="Each value the description lists, verbatim, without duplicates.",
+    )
+    value_text: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Every passage of the description that lists the values, copied "
+            "character for character including its label and trailing period, "
+            'e.g. "Possible values: Minor, Moderate, Severe.". A repeated '
+            "passage is listed once."
+        ),
+    )
+
+
 class PotentialFkSuggestion(BaseModel):
     """One column the LLM suspects is a foreign key."""
 
@@ -191,6 +212,12 @@ class PotentialFkResult(BaseModel):
             "None when the model gave no answer."
         ),
     )
+    description_values: list[DescriptionValues] = Field(
+        default_factory=list,
+        description=(
+            "Values listed in column descriptions; empty unless they were asked for."
+        ),
+    )
 
 
 class FkAndPkResult(BaseModel):
@@ -225,6 +252,17 @@ class FkAndPkResult(BaseModel):
         description=(
             "Columns whose provided description states they carry no useful "
             "information. Usually empty."
+        ),
+    )
+
+
+class FkAndPkWithValuesResult(FkAndPkResult):
+    """:class:`FkAndPkResult` plus the values column descriptions list."""
+
+    description_values: list[DescriptionValues] = Field(
+        default_factory=list,
+        description=(
+            "Columns whose description lists the values they hold. Empty when none do."
         ),
     )
 

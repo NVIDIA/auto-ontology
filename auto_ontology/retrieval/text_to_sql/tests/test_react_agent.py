@@ -259,6 +259,49 @@ def test_an_information_answer_is_the_final_response(
     assert pipeline.route_react(result) is None
 
 
+@pytest.mark.parametrize(
+    ("path_state", "chosen"),
+    [
+        ({"target_db": "shop"}, True),
+        ({}, False),
+        ({"target_db": "shop", "target_db_chosen": False}, False),
+        ({"target_db": None, "target_db_chosen": True}, True),
+    ],
+)
+def test_a_database_is_chosen_as_the_request_says_or_when_one_is_named(
+    monkeypatch: pytest.MonkeyPatch, path_state: dict, chosen: bool
+) -> None:
+    contexts = []
+
+    def episode(_llm: object, ctx: object, *a: object, **k: object) -> EpisodeResult:
+        contexts.append(ctx)
+        return _episode(None, "gave_up")
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+    state = {**_state(), "path_state": path_state}
+
+    agent_module.ReactSQLAgent().execute(state)
+
+    assert contexts[0].database_chosen is chosen
+
+
+@pytest.mark.parametrize(("chosen", "expected"), [(True, "shop"), (False, None)])
+def test_an_answer_in_words_names_only_a_chosen_database(
+    monkeypatch: pytest.MonkeyPatch, chosen: bool, expected: str | None
+) -> None:
+    monkeypatch.setattr(
+        agent_module,
+        "run_episode",
+        lambda *a, **k: _episode(Submission("", "Recalled.", "", None), "submitted"),
+    )
+    state = _state()
+    state["path_state"]["target_db_chosen"] = chosen
+
+    result = agent_module.ReactSQLAgent().execute(state)
+
+    assert result["path_state"]["target_db"] == expected
+
+
 def test_calculation_only_turns_information_answers_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

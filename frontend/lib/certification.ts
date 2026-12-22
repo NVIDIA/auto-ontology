@@ -28,3 +28,10 @@ export const attributeStatus = (item: AttributeCertifiableFields): Certification
  * `Term.certification` and every certification write returns the recomputed
  * value, so there is exactly one implementation of the rule.
  */
+
+/** A term's Attributes cell: all of its attributes certified, none, or some. */
+export const attributesRollup = (attrs: { certified: boolean }[]): CertificationStatus => {
+	const certified = attrs.filter((attr) => attr.certified).length;
+	if (attrs.length === 0 || certified === 0) return CertificationStatus.Pending;
+	return certified === attrs.length ? CertificationStatus.Certified : CertificationStatus.Partial;
+};

@@ -46,7 +46,12 @@ from auto_ontology.dal.sql_fragments import (
     table_description_certified_expr,
     table_description_expr,
 )
-from auto_ontology.dal.tags import TARGET_COLUMN, TARGET_TABLE, fetch_tags_map
+from auto_ontology.dal.tags import (
+    TARGET_COLUMN,
+    TARGET_SCHEMA,
+    TARGET_TABLE,
+    fetch_tags_map,
+)
 from auto_ontology.dal.users import resolve_accessible_catalog_ids
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_BRIDGE
 from auto_ontology.utils.sample_values import (
@@ -202,6 +207,7 @@ def fetch_schemas_for_database(
     rows = store().query_read(statement)
     if not rows:
         return None
+    tags = fetch_tags_map(TARGET_SCHEMA, [r["id"] for r in rows])
     return {
         "schemas_count": len(rows),
         "schemas": [
@@ -212,6 +218,7 @@ def fetch_schemas_for_database(
                 "owner_id": r["owner_id"],
                 "created": r["created"],
                 "tables_count": int(r["tables_count"]),
+                "tags": tags.get(r["id"], []),
             }
             for r in rows
         ],
@@ -613,6 +620,34 @@ def clear_column_values(table_id: str, column_names: Sequence[str]) -> None:
         )
         .values(dict.fromkeys(VALUE_PROFILE_COLUMNS))
     )
+
+
+def replace_column_descriptions(
+    table_id: str, replacements: dict[str, tuple[str, str]]
+) -> list[str]:
+    """Replace columns' descriptions, each given as ``name: (current, new)``.
+
+    A column is written only while its description still reads *current*, so
+    an edit saved in the meantime is never replaced. Certification is not a
+    reason to skip one, and is left as it is: a metadata batch certifies the
+    source's own documentation (``apply_metadata_batch(certify=True)``), which
+    is exactly the text these replacements shorten.
+    Returns the names of the columns written.
+    """
+    names: list[str] = []
+    for name, (current, new) in replacements.items():
+        rows = store().query_write(
+            update(s.catalog_column)
+            .where(
+                s.catalog_column.c.table_id == table_id,
+                s.catalog_column.c.name == name,
+                s.catalog_column.c.description == current,
+            )
+            .values(description=new)
+            .returning(s.catalog_column.c.name)
+        )
+        names.extend(row["name"] for row in rows)
+    return names
 
 
 def store_column_uniqueness(table_id: str, uniqueness: dict[str, bool]) -> None:
@@ -1292,6 +1327,7 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 table_description_expr().label("description"),
                 table_description_certified_expr().label("description_certified"),
                 s.catalog_table.c.pk,
+                s.catalog_table.c.partition_columns,
                 s.catalog_database.c.name.label("database_name"),
                 s.catalog_schema.c.name.label("schema_name"),
                 s.catalog_column.c.id.label("column_id"),
@@ -1341,6 +1377,9 @@ def fetch_tables_by_ids(table_ids: list[str]) -> list[dict[str, Any]]:
                 # which costs it every edge and makes it unusable in
                 # `FOR EACH`. It has to survive every path to relevant_tables.
                 "pk": row.get("pk") or [],
+                # NULL is "not settled" and stays None; an empty list is
+                # "settled, not partitioned". Readers render neither.
+                "partition_columns": row.get("partition_columns"),
                 "columns": [],
             },
         )

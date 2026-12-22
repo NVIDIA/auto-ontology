@@ -12,7 +12,7 @@ type SpinnerProps = {
  * Design system "AO-IL Spinner / Small" (Spinners, Loaders). A 24px inline loading cue: a grey
  * track ring with an accent arc ending in a round cap. The arc is `--color-action`, which for the default theme is
  * #76b900 in light and #8ad21a in dark, the same values the design system uses; the track is
- * #d3d4d6 in light and #52525c (zinc-600) in dark. Size it with `h-* w-*`; it is 24px by default.
+ * #d3d4d6 in light and #52525c  in dark. Size it with `h-* w-*`; it is 24px by default.
  */
 export const Spinner = ({ className = 'h-6 w-6', 'aria-label': ariaLabel }: SpinnerProps) => (
 	<svg
@@ -28,7 +28,7 @@ export const Spinner = ({ className = 'h-6 w-6', 'aria-label': ariaLabel }: Spin
 			fillRule="evenodd"
 			clipRule="evenodd"
 			d="M9 16C12.866 16 16 12.866 16 9C16 5.13401 12.866 2 9 2C5.13401 2 2 5.13401 2 9C2 12.866 5.13401 16 9 16ZM9 18C13.9706 18 18 13.9706 18 9C18 4.02944 13.9706 0 9 0C4.02944 0 0 4.02944 0 9C0 13.9706 4.02944 18 9 18Z"
-			className="fill-[#d3d4d6] dark:fill-zinc-600"
+			className="fill-divider-strong"
 		/>
 		{/* Arc: three quarters of the ring, open at the bottom left. */}
 		<path

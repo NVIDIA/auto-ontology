@@ -20,7 +20,7 @@ there, unlike on a rule: the tag picker reads the whole vocabulary to filter it
 in the browser, so an unpaged read is a first-class call rather than a fallback.
 
 Membership is read in both directions, and the two reads are shaped for their
-callers rather than for each other. :func:`list_tag_targets` unions the five
+callers rather than for each other. :func:`list_tag_targets` unions the six
 kinds of taggable object into *one* list of uniform rows — id, name, path, type,
 tagged, and the ancestor ids below — so a tag's page renders a single table
 rather than five, and can say "nothing is tagged" once. :func:`fetch_tags_map`
@@ -97,13 +97,14 @@ _COLUMNS = (
     s.tag.c.modified_by,
 )
 
-#: ``type`` on a tagged item: which of the five things the row points at.
+#: ``type`` on a tagged item: which of the six things the row points at.
 #:
 #: Spelled again by ``TagTargetType`` in ``auto_ontology/server/models.py``, which is the
 #: enum an API caller sends, and by ``TagItemType`` in the frontend, which
 #: labels the row from it. The API's copy is pinned to these by
 #: ``auto_ontology/server/tests/test_tag_target_type.py``.
 TARGET_TERM = "term"
+TARGET_SCHEMA = "schema"
 TARGET_TABLE = "table"
 TARGET_COLUMN = "column"
 TARGET_COLUMN_ATTRIBUTE = "column_attribute"
@@ -114,6 +115,7 @@ TARGET_SQL_ATTRIBUTE = "sql_attribute"
 #: caller uses and the column ``exactly_one_target`` lets it set exists once.
 _TARGET_COLUMNS: dict[str, Column] = {
     TARGET_TERM: s.tag_target.c.term_id,
+    TARGET_SCHEMA: s.tag_target.c.schema_id,
     TARGET_TABLE: s.tag_target.c.table_id,
     TARGET_COLUMN: s.tag_target.c.column_id,
     TARGET_COLUMN_ATTRIBUTE: s.tag_target.c.column_attribute_id,
@@ -456,6 +458,24 @@ def _term_targets(tag_id: str) -> Select:
     )
 
 
+def _schema_targets(tag_id: str) -> Select:
+    """Tagged Schemas, under the database that contains them."""
+    return _targets(
+        tag_id,
+        s.catalog_schema.c.id,
+        TARGET_SCHEMA,
+        s.catalog_schema.c.name,
+        s.catalog_database.c.name.label("path"),
+        s.tag_target.join(
+            s.catalog_schema, s.tag_target.c.schema_id == s.catalog_schema.c.id
+        ).join(
+            s.catalog_database,
+            s.catalog_schema.c.database_id == s.catalog_database.c.id,
+        ),
+        {"database_id": s.catalog_database.c.id},
+    )
+
+
 def _table_targets(tag_id: str) -> Select:
     """Tagged Tables, under the ``database.schema`` that contains them."""
     return _targets(
@@ -568,7 +588,7 @@ def _sql_attribute_targets(tag_id: str) -> Select:
 
 
 def _all_targets(tag_id: str) -> Subquery:
-    """The five kinds as one relation, which both the page and its total read.
+    """The six kinds as one relation, which both the page and its total read.
 
     One function so :func:`list_tag_targets` and :func:`count_tag_targets`
     cannot come to disagree about which rows exist. They must agree exactly: a
@@ -579,6 +599,7 @@ def _all_targets(tag_id: str) -> Subquery:
     """
     return union_all(
         _term_targets(tag_id),
+        _schema_targets(tag_id),
         _table_targets(tag_id),
         _column_targets(tag_id),
         _column_attribute_targets(tag_id),
@@ -589,7 +610,7 @@ def _all_targets(tag_id: str) -> Subquery:
 def list_tag_targets(
     tag_id: str, *, skip: int = 0, limit: int | None = None
 ) -> list[dict[str, Any]]:
-    """One page of the objects carrying *tag_id*, across the five kinds.
+    """One page of the objects carrying *tag_id*, across the six kinds.
 
     Ordered by name case-insensitively with the id as a tie-break, matching
     :func:`list_tags`, so the order is total and does not depend on which
