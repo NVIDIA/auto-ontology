@@ -585,7 +585,11 @@ def test_registry_federated_readable_wins_over_corrupt_sibling(
 
     from auto_ontology.connectors import registry
 
-    _patch_store(monkeypatch, lambda: [_federated_connection(), "sso"])
+    # Two federated connections: a corrupt sibling beside a sole
+    # survivor now refuses untargeted routing (cold/warm consistent),
+    # which is a different test.
+    second = {**_federated_connection(), "database": "hr"}
+    _patch_store(monkeypatch, lambda: [_federated_connection(), second, "sso"])
     monkeypatch.setattr(
         databricks_oauth,
         "exchange_subject_token",
@@ -602,7 +606,7 @@ def test_registry_federated_readable_wins_over_corrupt_sibling(
 
     loaded = registry.get_connectors_for_subject_token("sso-jwt")
 
-    assert len(loaded) == 1
+    assert len(loaded) == 2
     assert "exchanged-token" in built[0]
     assert "stored-pat" not in built[0]
     assert "auth=sso" in built[0]
@@ -1233,18 +1237,25 @@ def test_list_connections_strict_missing_secret_falls_back_to_row(
     assert dal.list_connections_strict() == [legacy]
 
 
-def test_set_sso_federation_vault_blank_failure_reports_committed(
+def test_set_sso_federation_legacy_blank_failure_rolls_back(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """Vault write is the commit point: if blanking the legacy catalog copy
-    then fails, report the committed flag and still refresh caches."""
+    """Legacy sole copy migrating to Vault: if blanking the catalog copy
+    fails after the Vault write, the secret is rolled back and the
+    change reports failure, so the obsolete copy never sits readable
+    behind a committed change a Vault miss could undo."""
     from auto_ontology.server.connections import service
 
     stored = {**_federated_connection(), "sso_federation": False}
     refreshed: list[bool] = []
+    rolled_back: list[str] = []
     _patch_stored(monkeypatch, service, stored)
     monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(service, "has_secret", lambda name: False)
     monkeypatch.setattr(service, "write_secret", lambda name, conn: None)
+    monkeypatch.setattr(
+        service, "delete_secrets", lambda name: rolled_back.append(name)
+    )
 
     def blank_fails(**kwargs: Any) -> None:
         raise ConnectionError("catalog write failed")
@@ -1254,14 +1265,11 @@ def test_set_sso_federation_vault_blank_failure_reports_committed(
         service, "_refresh_connection_caches", lambda: refreshed.append(True)
     )
 
-    result = service.set_sso_federation(database_name="catalog", enabled=True)
+    with pytest.raises(ConnectionError, match="rolled back"):
+        service.set_sso_federation(database_name="catalog", enabled=True)
 
-    assert result == {
-        "database_name": "catalog",
-        "sso_federation": True,
-        "legacy_copy_cleared": False,
-    }
-    assert refreshed == [True]
+    assert rolled_back == ["catalog"]
+    assert refreshed == []
 
 
 def test_set_sso_federation_vault_write_failure_skips_catalog(
@@ -1430,3 +1438,298 @@ def test_record_lookup_failure_ignores_legacy_catalog_copy() -> None:
     record = dal._record_from_row(row, None, lookup_failed=True)
     assert record.connection is None
     assert record.lookup_failed is True
+
+
+def test_chat_corrupt_record_cold_cache_untargeted_refuses(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A corrupt record excluded on a cold rebuild must still count as
+    dropped: with one healthy connector left, an untargeted turn would
+    otherwise look unambiguous and route legacy SQL to the survivor."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    healthy = {**_federated_connection(), "sso_federation": False}
+    records = [
+        dal.ConnectionRecord(name="catalog", connection=healthy),
+        dal.ConnectionRecord(name="hr", connection=None, corrupt=True),
+    ]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    # Cold cache: the rebuild already excluded the corrupt record, so the
+    # cached list never contained it and dropped stays empty.
+    monkeypatch.setattr(
+        registry, "get_connectors", lambda: [SimpleNamespace(database_name="catalog")]
+    )
+    monkeypatch.setattr(registry, "_connectors_meta", [("catalog", "databricks")])
+
+    with pytest.raises(DatabricksOAuthError, match="route safely"):
+        registry.get_chat_connectors(None, None)
+
+
+def test_chat_corrupt_record_two_healthy_untargeted_runs(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Corrupt beside two healthy connectors: routing stays ambiguous in
+    the safe direction, the turn runs on the readable pair."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    healthy = {**_federated_connection(), "sso_federation": False}
+    other = {"type": "postgres", "database": "hr", "host": "h"}
+    records = [
+        dal.ConnectionRecord(name="catalog", connection=healthy),
+        dal.ConnectionRecord(name="hr", connection=other),
+        dal.ConnectionRecord(name="broken", connection=None, corrupt=True),
+    ]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    cached = [
+        SimpleNamespace(database_name="catalog"),
+        SimpleNamespace(database_name="hr"),
+    ]
+    monkeypatch.setattr(registry, "get_connectors", lambda: list(cached))
+    monkeypatch.setattr(
+        registry, "_connectors_meta", [("catalog", "databricks"), ("hr", "other")]
+    )
+
+    loaded = registry.get_chat_connectors(None, None)
+    assert [c.database_name for c in loaded] == ["catalog", "hr"]
+
+
+def test_commit_secret_present_clears_catalog_before_vault(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Secret exists, catalog copy redundant: blank it first, so a
+    blanking failure aborts before anything commits and no obsolete
+    copy can revive behind the new secret."""
+    from auto_ontology.server.connections import service
+
+    stored = {**_federated_connection(), "sso_federation": False}
+    calls: list[str] = []
+    _patch_stored(monkeypatch, service, stored)
+    monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(service, "has_secret", lambda name: True)
+    monkeypatch.setattr(
+        service,
+        "clear_connection",
+        lambda **kwargs: calls.append("catalog") or True,
+    )
+    monkeypatch.setattr(
+        service, "write_secret", lambda name, conn: calls.append("vault")
+    )
+    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+
+    result = service.set_sso_federation(database_name="catalog", enabled=True)
+
+    assert calls == ["catalog", "vault"]
+    assert result["legacy_copy_cleared"] is True
+
+
+def test_commit_secret_present_blank_failure_aborts_before_vault(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from auto_ontology.server.connections import service
+
+    stored = {**_federated_connection(), "sso_federation": False}
+    _patch_stored(monkeypatch, service, stored)
+    monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(service, "has_secret", lambda name: True)
+
+    def blank_fails(**kwargs: Any) -> None:
+        raise ConnectionError("catalog write failed")
+
+    monkeypatch.setattr(service, "clear_connection", blank_fails)
+    monkeypatch.setattr(
+        service,
+        "write_secret",
+        lambda name, conn: (_ for _ in ()).throw(AssertionError("vault written")),
+    )
+
+    with pytest.raises(ConnectionError, match="catalog write failed"):
+        service.set_sso_federation(database_name="catalog", enabled=True)
+
+
+def test_commit_legacy_double_failure_reports_uncleared(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Blanking and rollback both fail: the committed change is reported
+    with legacy_copy_cleared false rather than claimed clean."""
+    from auto_ontology.server.connections import service
+
+    stored = {**_federated_connection(), "sso_federation": False}
+    _patch_stored(monkeypatch, service, stored)
+    monkeypatch.setattr(service, "is_vault_configured", lambda: True)
+    monkeypatch.setattr(service, "has_secret", lambda name: False)
+    monkeypatch.setattr(service, "write_secret", lambda name, conn: None)
+    monkeypatch.setattr(
+        service,
+        "clear_connection",
+        lambda **kwargs: (_ for _ in ()).throw(ConnectionError("catalog down")),
+    )
+    monkeypatch.setattr(
+        service,
+        "delete_secrets",
+        lambda name: (_ for _ in ()).throw(ConnectionError("vault down")),
+    )
+    monkeypatch.setattr(service, "_refresh_connection_caches", lambda: None)
+
+    result = service.set_sso_federation(database_name="catalog", enabled=True)
+
+    assert result["legacy_copy_cleared"] is False
+
+
+def test_get_connectors_store_failure_env_fallback_uncached(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Whole-store failure with CONNECTION_STRINGS set: env connectors
+    serve this call only, uncached, so env ingestion does not stall
+    on a Vault login and recovery is automatic."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    def boom() -> list[Any]:
+        raise ConnectionError("vault login failed")
+
+    monkeypatch.setattr(dal, "read_connection_records", boom)
+    monkeypatch.setenv("CONNECTION_STRINGS", "postgresql://envuser@envhost/envdb")
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_ephemeral_connectors", {})
+    built: list[Any] = []
+
+    def fake_create(connection_string: str, **kwargs: Any) -> Any:
+        connector = SimpleNamespace(
+            database_name="envdb", close=lambda: built.append("closed")
+        )
+        built.append(connector)
+        return connector
+
+    monkeypatch.setattr(registry, "create_connector", fake_create)
+
+    loaded = registry.get_connectors()
+    assert [c.database_name for c in loaded] == ["envdb"]
+    assert registry._connectors is None
+    assert registry._connectors_meta == [("envdb", "env")]
+
+    # Next call rebuilds and closes the previous ephemeral set.
+    loaded2 = registry.get_connectors()
+    assert loaded2[0] is not loaded[0]
+    assert "closed" in built
+    registry.close_ephemeral_connectors(loaded2)
+
+
+def test_partial_load_previous_set_closed_on_rebuild(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """While a record stays corrupt, each rebuild closes the previous
+    partial set instead of leaking connectors per call."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    healthy = {**_federated_connection(), "sso_federation": False, "password": "pat"}
+    records = [
+        dal.ConnectionRecord(name="catalog", connection=healthy),
+        dal.ConnectionRecord(name="hr", connection=None, corrupt=True),
+    ]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_ephemeral_connectors", {})
+    closed: list[str] = []
+
+    def fake_create(connection_string: str, **kwargs: Any) -> Any:
+        connector = SimpleNamespace(database_name="catalog")
+        connector.close = lambda: closed.append("catalog")
+        return connector
+
+    monkeypatch.setattr(registry, "create_connector", fake_create)
+
+    first = registry.get_connectors()
+    second = registry.get_connectors()
+    assert closed == ["catalog"]
+    registry.close_ephemeral_connectors(second)
+    assert closed == ["catalog", "catalog"]
+    # Exactly once: closing again is a no-op.
+    registry.close_ephemeral_connectors(second)
+    assert closed == ["catalog", "catalog"]
+    assert first[0] is not second[0]
+
+
+def test_get_connectors_build_failure_closes_loaded(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    records = [
+        dal.ConnectionRecord(
+            name="a",
+            connection={
+                "type": "postgres",
+                "database": "a",
+                "host": "h",
+                "user": "u",
+                "password": "p",
+            },
+        ),
+        dal.ConnectionRecord(
+            name="b",
+            connection={
+                "type": "postgres",
+                "database": "b",
+                "host": "h",
+                "user": "u",
+                "password": "p",
+            },
+        ),
+    ]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    monkeypatch.setattr(registry, "_connectors", None)
+    closed: list[str] = []
+    calls = {"n": 0}
+
+    def fake_create(connection_string: str, **kwargs: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise ConnectionError("driver down")
+        connector = SimpleNamespace(database_name="a")
+        connector.close = lambda: closed.append("a")
+        return connector
+
+    monkeypatch.setattr(registry, "create_connector", fake_create)
+
+    with pytest.raises(ConnectionError, match="driver down"):
+        registry.get_connectors()
+    assert closed == ["a"]
+
+
+def test_chat_env_connectors_dropped_beside_corrupt_record(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Store-failure env fallback inside get_connectors must not run
+    beside a corrupt UI record the chat read already saw."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    records = [dal.ConnectionRecord(name="hr", connection=None, corrupt=True)]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    cached = [
+        SimpleNamespace(database_name="envdb"),
+        SimpleNamespace(database_name="otherdb"),
+    ]
+    monkeypatch.setattr(registry, "get_connectors", lambda: list(cached))
+    monkeypatch.setattr(
+        registry, "_connectors_meta", [("envdb", "env"), ("otherdb", "env")]
+    )
+
+    with pytest.raises(DatabricksOAuthError, match="route safely"):
+        registry.get_chat_connectors(None, None)

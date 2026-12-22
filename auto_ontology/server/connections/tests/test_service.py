@@ -411,9 +411,11 @@ def test_delete_connection_clears_the_stored_record() -> None:
     assert result == {"database_name": "database"}
 
 
-def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
-    """`list_connections` prefers a Vault secret over the row, so clearing the
-    row first would resurrect the connection if the secret delete then failed."""
+def test_delete_connection_clears_the_row_before_the_vault_secret() -> None:
+    """Clearing first means a clear failure deletes nothing, and a secret
+    failure after it leaves the connection listed via Vault to retry
+    against. The reverse order resurrects a deleted connection from
+    its obsolete catalog copy when the clear fails."""
     calls: list[str] = []
 
     with (
@@ -430,7 +432,7 @@ def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
     ):
         service.delete_connection("database")
 
-    assert calls == ["vault", "row"]
+    assert calls == ["row", "vault"]
 
 
 def test_delete_connection_reports_an_unknown_database_as_missing() -> None:

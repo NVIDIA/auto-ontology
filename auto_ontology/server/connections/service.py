@@ -23,6 +23,7 @@ from auto_ontology.connectors.registry import (
 )
 from auto_ontology.connectors.vault import (
     delete_secrets,
+    has_secret,
     is_vault_configured,
     write_secret,
 )
@@ -120,11 +121,25 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
 def _commit_connection(database_name: str, updated: dict[str, Any]) -> bool:
     """Persist *updated*, returning whether any legacy catalog copy is gone.
 
-    With Vault, the Vault write is the commit point. Blanking the legacy
-    catalog copy is update-only cleanup (never an upsert, so it cannot
-    resurrect a deleted row); its failure is reported to the caller
-    instead of only logged, so success never claims cleanup that did not
-    happen. Retrying the same write repeats the cleanup.
+    With Vault, the write order follows which copy is redundant, so no
+    intermediate state leaves an obsolete-but-readable catalog copy: a
+    genuine Vault miss (or the forgiving list reader on a lookup error)
+    must never revive the old flag and credentials behind a committed
+    change.
+
+    A secret already exists, so the catalog copy is redundant: blank it
+    first (update-only, never an upsert, so it cannot resurrect a
+    deleted row). Blanking failure, or a row that is already gone,
+    aborts before anything commits. A Vault write failure after that
+    leaves the old secret authoritative and the catalog blank: the
+    consistent old state.
+
+    No secret yet, so the catalog copy is the sole copy (a legacy
+    connection migrating to Vault): write Vault first, then blank. If
+    blanking fails, roll back by deleting the just-written secret and
+    raise, leaving the old copy authoritative and nothing committed;
+    only if that rollback also fails is the committed change reported
+    with ``legacy_copy_cleared`` false, as before.
     """
     if not is_vault_configured():
         insert_connection(
@@ -132,22 +147,39 @@ def _commit_connection(database_name: str, updated: dict[str, Any]) -> bool:
             database_name=database_name,
         )
         return True
+    if has_secret(database_name):
+        if not clear_connection(database_name=database_name):
+            raise ConnectionError(
+                f"Connection {database_name!r} changed underneath this "
+                "write; nothing was saved, retry"
+            )
+        write_secret(database_name, updated)
+        return True
     write_secret(database_name, updated)
     try:
-        if not clear_connection(database_name=database_name):
-            logger.error(
-                "connection %r committed in Vault but its catalog row is "
-                "gone; the secret may be orphaned",
-                database_name,
-            )
+        cleared = clear_connection(database_name=database_name)
+    except Exception:
+        cleared = False
+    if cleared:
+        return True
+    # The catalog copy could not be blanked (or its row vanished): it
+    # must not sit obsolete-but-readable behind the new secret. Undo
+    # the Vault write so the old copy is simply current again.
+    try:
+        delete_secrets(database_name)
     except Exception:
         logger.exception(
-            "connection %r committed in Vault, but blanking the legacy "
-            "catalog copy failed; retry to clean it up",
+            "connection %r committed in Vault, blanking the legacy "
+            "catalog copy failed and rolling the secret back failed "
+            "too; retry to clean it up",
             database_name,
         )
         return False
-    return True
+    raise ConnectionError(
+        f"Connection {database_name!r} could not be saved: blanking "
+        "the legacy catalog copy failed, so the change was rolled "
+        "back; retry"
+    )
 
 
 def _with_stored_secrets(
@@ -409,13 +441,17 @@ def create_connection(
 
     # With Vault configured, store credentials in Vault and keep them off the
     # catalog row; otherwise fall back to persisting the JSON on the row.
+    # The row goes first either way: an insert failure after the Vault
+    # write would orphan an invisible secret, while a Vault failure
+    # after the insert leaves a harmless connection-less row that does
+    # not block a retry.
     vault_configured = is_vault_configured()
-    if vault_configured:
-        write_secret(database_name, connection)
     insert_connection(
         connection=json.dumps(connection) if not vault_configured else "",
         database_name=database_name,
     )
+    if vault_configured:
+        write_secret(database_name, connection)
 
     _refresh_connection_caches()
 
@@ -532,13 +568,16 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     if not connection_exists(database_name):
         return None
 
-    # Vault first: `list_connections` prefers a secret over the row, so failing
-    # after the row is cleared would resurrect the connection, while failing
-    # after the secret is gone cannot.
+    # Catalog first, then the secret. Clearing failure deletes nothing
+    # and errors honestly. Secret-delete failure after the clear leaves
+    # the connection listed via Vault (readers prefer the secret), so
+    # it is still there to retry against. The reverse order could
+    # resurrect a deleted connection from its obsolete catalog copy
+    # when the clear failed after the secret was gone.
+    row_cleared = clear_connection(database_name=database_name)
+
     if is_vault_configured():
         delete_secrets(database_name)
-
-    row_cleared = clear_connection(database_name=database_name)
 
     _refresh_connection_caches()
 

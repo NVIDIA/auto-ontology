@@ -146,6 +146,7 @@ def _worker_loop(
             evidence,
             user_id,
         ) = payload
+        ask_connectors: list = []
         try:
             # Revalidate every turn, token or not: admission may have
             # missed a federated row, and a cached PAT connector must
@@ -208,6 +209,16 @@ def _worker_loop(
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            # Exchanged and partial-load connectors are this turn's
+            # alone; cached ones stay open for the next turn.
+            try:
+                from auto_ontology.connectors.registry import (
+                    close_ephemeral_connectors,
+                )
+
+                close_ephemeral_connectors(ask_connectors)
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to close ephemeral connectors")
             try:
                 out_q.put((_TAG_DONE, None))
             except Exception:  # noqa: BLE001

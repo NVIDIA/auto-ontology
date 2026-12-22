@@ -126,6 +126,13 @@ export const ConnectionModal = ({
 			? 'The stored SSO federation value is not recognised, so chat is blocked for this connection. Saving other changes keeps that value; tick Authenticate as Signed-In User to turn it on, or use the toggle on the connection card to turn it off.'
 			: null,
 	);
+	// A save that committed a ticked repair but failed catalog cleanup
+	// stays open with the stale invalid prop; the stored value is a
+	// real true now, so unticking must send explicit false, not the
+	// omission that preserves an unrepaired invalid value.
+	const [ssoFederationRepaired, setSsoFederationRepaired] = useState(false);
+	const ssoFederationInvalid =
+		connection?.connection.sso_federation_invalid === true && !ssoFederationRepaired;
 
 	// The stored allowlist is what the picker reopens on, and what a re-test
 	// falls back to rather than silently dropping the connection's scope.
@@ -201,7 +208,7 @@ export const ConnectionModal = ({
 			// per-user auth off on an unrelated edit; omit the field so
 			// the backend preserves the stored value. Ticking the box
 			// sends true, an explicit repair.
-			if (connection?.connection.sso_federation_invalid && values.sso_federation !== 'true') {
+			if (ssoFederationInvalid && values.sso_federation !== 'true') {
 				delete (base as Record<string, unknown>).sso_federation;
 			}
 			if (supportsSchemaSelection) {
@@ -229,6 +236,7 @@ export const ConnectionModal = ({
 			supportsSchemaSelection,
 			selectedSchemas,
 			explicitSchema,
+			ssoFederationInvalid,
 		],
 	);
 
@@ -351,7 +359,11 @@ export const ConnectionModal = ({
 		if ('data' in res && res.data.legacy_copy_cleared === false) {
 			// The update committed; only blanking the obsolete catalog
 			// copy failed. Stay open so saving again retries the cleanup
-			// instead of reporting a clean success.
+			// instead of reporting a clean success. A ticked repair is
+			// stored now, so the invalid omission no longer applies.
+			if ((input as Record<string, unknown>).sso_federation === true) {
+				setSsoFederationRepaired(true);
+			}
 			setAlert(
 				'The connection was saved, but the old catalog copy could not be cleared. Save again to retry the cleanup.',
 			);
@@ -425,7 +437,7 @@ export const ConnectionModal = ({
 						},
 						disabled: blocked,
 						loading,
-				}
+					}
 				: { label: 'Next', onClick: handleNext, disabled: blocked, loading },
 		);
 
