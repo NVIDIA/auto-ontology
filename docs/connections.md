@@ -181,6 +181,73 @@ and keep service credentials inside the deployment.
    2. A timed-out request can still have started a cleanup, and a second
    queued cleanup could delete the replacement's catalog.
 
+#### Rolling back to a release without SQL Server
+
+A release without the SQL Server connector cannot build URLs for saved `mssql`
+or `sqlserver` connections and cannot load `mssql://` or `sqlserver://` entries
+from `CONNECTION_STRINGS`. On those older releases, a single unrecognized saved
+connection causes the connector registry and semantic scheduler to discard the
+entire saved connection list, stranding unrelated healthy sources as well.
+
+Withdraw every SQL Server connection record and URL **before** older API or
+ingestion images take over. A destructive catalog reset (`POST /ingest/delete`)
+is **not** required to roll back application code.
+
+1. **Inventory SQL Server artifacts** before rolling back:
+   - List saved connections with `GET /api/connections` and note every entry
+     whose `connection.type` is `mssql` or `sqlserver` (ignoring case).
+   - Check `GET /api/connections/env` and every API and ingestion deployment
+     manifest or `.env` file for `mssql://`, `sqlserver://`,
+     `mssql+pyodbc://`, `sqlserver+pyodbc://`, `mssql+pymssql://`, or
+     `sqlserver+pymssql://` entries in `CONNECTION_STRINGS`.
+2. **Withdraw incompatible saved records without resetting the catalog**
+   (recommended when you want to preserve discovered metadata, curated semantic
+   state, and uploaded conversations):
+   - **If Vault is configured**, delete the Vault secret for each SQL Server
+     `database_name` (older releases read Vault before `catalog_database.connection`).
+   - Clear the saved connection JSON on those rows in Postgres while keeping
+     the `catalog_database` rows and their child tables intact:
+     ```sql
+     UPDATE catalog_database
+     SET connection = NULL
+     WHERE connection IS NOT NULL
+       AND lower(connection->>'type') IN ('mssql', 'sqlserver');
+     ```
+   - Alternatively, if you prefer withdrawing through the API without deleting
+     ingested data, stop every ingestion-service instance first, call
+     `DELETE /api/connections/{database_name}` (which synchronously removes the
+     Vault secret and clears `catalog_database.connection`, while the
+     best-effort reset request cannot run), and do **not** run
+     `POST /ingest/delete` afterward.
+   - Remove every SQL Server URL from `CONNECTION_STRINGS` in both the API and
+     ingestion runtime configurations.
+   - *(Only if you intentionally want to drop the SQL Server catalog, semantic
+     layer, and uploaded conversations, call `DELETE /api/connections/{database_name}`
+     while the ingestion service is running, after backing up any uploaded
+     transcripts as warned above.)*
+3. **Run the pre-downgrade verification checkpoint** before deploying older
+   images:
+   - Confirm `GET /api/connections` contains no `mssql` or `sqlserver` entries.
+   - Confirm `GET /api/connections/env` and the target API/ingestion manifests
+     contain no `mssql` or `sqlserver` URLs.
+   - Confirm Postgres returns zero rows for:
+     ```sql
+     SELECT name
+     FROM catalog_database
+     WHERE connection IS NOT NULL
+       AND lower(connection->>'type') IN ('mssql', 'sqlserver');
+     ```
+   - If Vault is configured, confirm no Vault secrets remain under the
+     withdrawn SQL Server `database_name` keys.
+4. **Roll back application images** and verify that unrelated saved sources
+   still load in `GET /api/connections`, chat, and scheduled ingestion.
+5. **After upgrading back to a release with SQL Server support**: if you
+   preserved the `catalog_database` row in step 2, creating a new SQL Server
+   connection under the same name via `POST /api/connections` returns `422`
+   because the existing catalog row is still present; either run a per-database
+   reset before recreating it or reattach the connection record directly once
+   the upgraded release is running.
+
 ### BigQuery
 
 A BigQuery connection binds one project, and its datasets are the schemas.

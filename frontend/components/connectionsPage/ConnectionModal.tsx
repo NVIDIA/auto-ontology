@@ -480,6 +480,7 @@ export const ConnectionModal = ({
 						<ConnectionSelectDataStep
 							availableDatabases={availableSchemas}
 							selectedDatabases={selectedSchemas}
+							savedDatabases={initialSchemas}
 							onSelectionChange={handleSchemaSelectionChange}
 						/>
 					</div>
