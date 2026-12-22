@@ -28,7 +28,12 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date
 
-from auto_ontology.conversations.store import fetch_turns, turn_anchors
+from auto_ontology.conversations.store import (
+    Memory,
+    fetch_turns,
+    memory_label,
+    turn_anchors,
+)
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
 from auto_ontology.retrieval.conversation.cutoff import (
     RecordedCutoff,
@@ -266,7 +271,7 @@ def conversation(ctx: ToolContext, query: str) -> str:
     on its own; the set of everything ever said is none of those.
 
     With no database selected it searches every memory, and each transcript
-    is named with the memory it is in.
+    is named with the memory it is in; so too beside the Slack memory.
 
     Sets ``ctx.conversation_retrieved`` once the search has returned, including
     when it found nothing: "nothing recorded" is an answer the search supports.
@@ -299,11 +304,12 @@ def conversation(ctx: ToolContext, query: str) -> str:
     if ctx.recorded_cutoff is not None:
         hits, limited = _within_cutoff(hits, ctx.recorded_cutoff, anchors, bounds)
     if not hits.note and not hits.turns:
-        where = (
-            "this database's past conversations"
-            if ctx.memory_scope is not None
-            else "any past conversation"
-        )
+        if isinstance(ctx.memory_scope, str):
+            where = "this database's past conversations"
+        elif ctx.memory_scope:
+            where = "the past conversations of " + " and ".join(ctx.memory_scope)
+        else:
+            where = "any past conversation"
         nothing = (
             f"Nothing was said about {query!r} in {where}. They may hold "
             "nothing on it, or none may be recorded; either way the answer is "
@@ -384,7 +390,7 @@ def _remember(
         # without being read. A note the room cut short still counts as read,
         # because what the model has of it is the opening of real prose and
         # not a heading that stands for prose it was never given.
-        reference = Reference(NOTE, ctx.memory_scope or "", "")
+        reference = Reference(NOTE, memory_label(ctx.memory_scope), "")
         ctx.shown.add(reference)
         ctx.received.add(reference)
         ctx.noted |= _noted(hits, note)
@@ -445,7 +451,7 @@ NOTE = "conversation_note"
 
 
 def _stored_turn(
-    reference: Reference, scope: str | None, owner: str | None
+    reference: Reference, scope: Memory, owner: str | None
 ) -> Excerpt | None:
     """Read one stored turn for the shared evidence path.
 
@@ -594,7 +600,7 @@ def _cited_reference(ctx: ToolContext, text: str) -> Reference | None:
     """
     text = (text or "").strip()
     if text.lower() == NOTE_CITATION:
-        return Reference(NOTE, ctx.memory_scope or "", "")
+        return Reference(NOTE, memory_label(ctx.memory_scope), "")
     source, separator, number = text.rpartition(_CITATION_SEPARATOR)
     if not separator or not source:
         return None

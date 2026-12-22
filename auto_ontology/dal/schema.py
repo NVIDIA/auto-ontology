@@ -650,10 +650,9 @@ slack_channel_sync = Table(
         nullable=False,
     ),
     Column("enabled", Boolean, nullable=False, server_default=text("true")),
-    # The user who chose the channel, and so the one its memory is recalled
-    # for: a transcript belongs to whoever its upload row names, and a read
-    # returns only its owner's (see ``conversations.store``). A Better Auth
-    # user id, not a foreign key, as ``tag.created_by`` is not.
+    # The user who chose the channel, named as its transcript's uploader. Not
+    # who recalls it: that is the channel's members (``slack_channel_reader``).
+    # A Better Auth user id, not a foreign key, as ``tag.created_by`` is not.
     Column("created_by", Text, nullable=True),
     Column("oldest_ts", Text, nullable=True),
     Column("status", Text, nullable=False, server_default=text("'idle'")),
@@ -678,6 +677,46 @@ slack_channel_sync = Table(
     UniqueConstraint(
         "connection_id", "channel_id", name="uq_slack_channel_sync_connection_channel"
     ),
+)
+
+#: Which Slack user an app user is in a connected workspace, by email.
+#:
+#: ``slack_user_id`` null means Slack has no account with that email: kept, so
+#: the lookup is not repeated every pass, and retried once ``checked_at`` is
+#: old. ``email`` is the address it was looked up with, so a changed address
+#: is looked up again. ``user_id`` is a Better Auth user id, not a foreign key,
+#: as ``tag.created_by`` is not.
+slack_user_link = Table(
+    "slack_user_link",
+    METADATA,
+    Column(
+        "connection_id",
+        Text,
+        ForeignKey(slack_connection.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("user_id", Text, primary_key=True),
+    Column("email", Text, nullable=False),
+    Column("slack_user_id", Text, nullable=True),
+    Column("checked_at", DateTime(timezone=True), nullable=False),
+)
+
+#: The app users who may recall a channel: those whose linked Slack user is a
+#: member of it, as of the channel's last sync.
+#:
+#: Replaced whole on every sync, so somebody who left the channel stops
+#: recalling it at the next pass. A Slack transcript is read through here
+#: alone, never by its uploader (see ``conversations.store``).
+slack_channel_reader = Table(
+    "slack_channel_reader",
+    METADATA,
+    Column(
+        "channel_sync_id",
+        Text,
+        ForeignKey(slack_channel_sync.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("user_id", Text, primary_key=True),
 )
 
 #: A thread as last read from Slack, already redacted.

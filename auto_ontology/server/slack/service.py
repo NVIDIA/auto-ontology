@@ -25,6 +25,7 @@ from auto_ontology.conversations.slack_api import (
     SlackWorkspace,
 )
 from auto_ontology.conversations.sources.slack_api import conversation_id
+from auto_ontology.conversations.store import SLACK_MEMORY
 from auto_ontology.dal import conversation_uploads as uploads_dal
 from auto_ontology.dal import slack as slack_dal
 from auto_ontology.server.conversation_uploads import service as uploads_service
@@ -204,18 +205,14 @@ def choose_channel(
     *,
     connection_id: str,
     channel_id: str,
-    database_name: str,
     created_by: str,
 ) -> dict[str, Any]:
-    """Learn from *channel_id*, into the scope *database_name*.
+    """Learn from *channel_id*, into the shared Slack memory.
 
     The channel must be one the bot is in: choosing another would only fail on
-    the first sync. The caller becomes its owner, the one who recalls it.
+    the first sync. What it teaches is recalled for the channel's members.
     """
     connection = _connection(connection_id)
-    name = database_name.strip()
-    if not name:
-        raise InvalidSlackRequestError("Name the database to learn the channel into")
     found = next(
         (c for c in client_for(connection).list_channels() if c.id == channel_id),
         None,
@@ -225,13 +222,12 @@ def choose_channel(
             "The bot is not in that channel: invite it with /invite, then choose "
             "the channel again"
         )
-    name = uploads_dal.find_database_name(name) or name
     row = slack_dal.add_channel(
         connection_id=connection_id,
         channel_id=found.id,
         channel_name=found.name,
         is_private=found.is_private,
-        database_id=slack_dal.ensure_database(name),
+        database_id=slack_dal.ensure_database(SLACK_MEMORY),
         created_by=created_by,
     )
     return _channel(str(row["id"]))

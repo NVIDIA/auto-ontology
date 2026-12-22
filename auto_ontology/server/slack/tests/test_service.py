@@ -160,19 +160,16 @@ def test_choosing_a_channel_the_bot_is_not_in_is_refused(
         service.slack_dal, "get_connection", lambda _id: {"id": "c1", "name": "nvidia"}
     )
     with pytest.raises(service.SlackChannelUnavailableError, match="invite"):
-        service.choose_channel(
-            connection_id="c1", channel_id="C9", database_name="ops", created_by="u"
-        )
+        service.choose_channel(connection_id="c1", channel_id="C9", created_by="u")
 
 
-def test_choosing_attaches_to_the_stored_spelling_of_the_database(
+def test_every_channel_is_learned_into_the_slack_memory(
     fake_slack: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     added: dict[str, Any] = {}
     monkeypatch.setattr(
         service.slack_dal, "get_connection", lambda _id: {"id": "c1", "name": "nvidia"}
     )
-    monkeypatch.setattr(service.uploads_dal, "find_database_name", lambda _n: "Ops")
     monkeypatch.setattr(
         service.slack_dal, "ensure_database", lambda name: f"id-of-{name}"
     )
@@ -183,10 +180,8 @@ def test_choosing_attaches_to_the_stored_spelling_of_the_database(
 
     monkeypatch.setattr(service.slack_dal, "add_channel", add_channel)
     monkeypatch.setattr(service.slack_dal, "get_channel", lambda _id: {"id": "s1"})
-    service.choose_channel(
-        connection_id="c1", channel_id="C1", database_name=" ops ", created_by="u"
-    )
-    assert added["database_id"] == "id-of-Ops"
+    service.choose_channel(connection_id="c1", channel_id="C1", created_by="u")
+    assert added["database_id"] == "id-of-slack"
     assert added["created_by"] == "u"
     assert added["channel_name"] == "oncall"
 

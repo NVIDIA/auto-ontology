@@ -5,10 +5,30 @@
 # Slack app manifest for Auto Ontology's live Slack connector.
 # Slack admin console -> Create New App -> From a manifest -> paste this.
 # Read-only on purpose: no write scopes, and no im:/mpim: scopes, so direct
-# messages are never readable.
+# messages are never readable. users:read.email matches a channel's members to
+# Auto Ontology users by email: only they get the channel recalled in chat.
 display_information:
   name: Auto Ontology Listener
-  description: Read-only bot that syncs channels you invite it to, so Auto Ontology chat can recall past discussions for the person who set it up.
+  description: Read-only bot that syncs channels you invite it to, so Auto Ontology chat can recall past discussions for the channel's members.
+  long_description: |
+    Auto Ontology Listener lets Auto Ontology (AO) remember discussions from Slack channels. It is read-only, and it only reads channels it has been invited to.
+
+    How it works
+    - A channel member invites the bot to a channel, and an AO admin connects that channel in AO settings.
+    - The bot reads the channel's messages and threads every 30 minutes and stores them in AO's conversation memory.
+    - A synced channel is recalled only for its current members: the AO users whose verified email belongs to a member of the channel in Slack. Someone who leaves the channel stops getting it within 30 minutes.
+
+    What it does not do
+    - It never posts, replies, reacts or edits.
+    - It cannot read direct messages or group DMs.
+    - It reads only channels it has been invited to. Removing the bot stops the sync.
+
+    Permissions
+    - channels:read, channels:history: list and read public channels it is in.
+    - groups:read, groups:history: list and read private channels it is in.
+    - users:read: show people's names instead of IDs.
+    - users:read.email: match channel members to AO users by email, so only they get the channel recalled.
+
 features:
   bot_user:
     display_name: Auto Ontology Listener
@@ -21,6 +41,7 @@ oauth_config:
       - groups:read
       - groups:history
       - users:read
+      - users:read.email
 settings:
   org_deploy_enabled: false
   socket_mode_enabled: false

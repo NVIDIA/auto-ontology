@@ -20,7 +20,9 @@ stays unique without learning about memories at all.
 
 **Every read is one owner's.** A transcript belongs to whoever its upload row
 names in ``uploaded_by`` -- the admin who uploaded the file, or the user whose
-app chat it is -- and a read returns only *owner*'s transcripts. ``None`` owns
+app chat it is -- and a read returns only *owner*'s transcripts. A Slack
+channel's is the exception: it belongs to the channel's members who are app
+users (``slack_channel_reader``), not to whoever chose it. ``None`` owns
 nothing, so a read for no one returns nothing rather than everyone's memory;
 :data:`EVERYONE` is for the code that writes memory and reads it back, never
 for a question being answered.
@@ -44,16 +46,22 @@ from sqlalchemy import (
     true,
 )
 
+from auto_ontology.conversations.sources.slack_api import SLACK_PREFIX
 from auto_ontology.dal import schema as s
+from auto_ontology.dal.schema import ConversationOrigin
 from auto_ontology.dal.session import store
 
 __all__ = [
     "EVERYONE",
     "MEMORY_SEPARATOR",
+    "Memory",
     "Owner",
+    "SLACK_MEMORY",
     "fetch_turns",
     "in_memory",
+    "is_one_memory",
     "matches_transcript",
+    "memory_label",
     "owned_by",
     "owned_transcripts",
     "split_transcript_id",
@@ -77,8 +85,17 @@ EVERYONE: Final = _Everyone()
 #: for no one's.
 Owner = str | _Everyone | None
 
+#: Which memories a read covers: one by name, several, or ``None`` for every
+#: one. A read of several names its transcripts as a read of every one does.
+Memory = str | tuple[str, ...] | None
+
 #: Between a memory's name and a transcript id, in a read across memories.
 MEMORY_SEPARATOR = "/"
+
+#: The memory every chosen Slack channel is learned into. Searched beside the
+#: chosen database while learning from Slack is on, and read only by the
+#: members of the channel a transcript came from.
+SLACK_MEMORY = "slack"
 
 # Escaped in the memory's name, so the first separator in a qualified id is
 # always the one between the two parts; "%" first, or "%2F" would not round-trip.
@@ -102,16 +119,30 @@ def split_transcript_id(qualified: str) -> tuple[str, str] | None:
     return database_name, conversation_id
 
 
+def is_one_memory(database_name: Memory) -> bool:
+    """Whether a read of *database_name* is of one memory, naming ids unqualified."""
+    return isinstance(database_name, str)
+
+
+def memory_label(database_name: Memory) -> str:
+    """*database_name* as one string: the memory's name, or several joined."""
+    if database_name is None:
+        return ""
+    if isinstance(database_name, str):
+        return database_name
+    return ",".join(database_name)
+
+
 def transcript_column(
-    database_name: str | None, conversation_id: ColumnElement[Any]
+    database_name: Memory, conversation_id: ColumnElement[Any]
 ) -> ColumnElement[Any]:
     """*conversation_id* as a read scoped by *database_name* names it.
 
-    The stored id inside one memory; across every memory, prefixed with the
-    memory's name as :func:`transcript_id` writes it. The query must join
-    ``catalog_database`` for the second.
+    The stored id inside one memory; across several or every memory, prefixed
+    with the memory's name as :func:`transcript_id` writes it. The query must
+    join ``catalog_database`` for the second.
     """
-    if database_name is not None:
+    if is_one_memory(database_name):
         return conversation_id
     name: ColumnElement[Any] = s.catalog_database.c.name
     for raw, escaped in _ESCAPES:
@@ -120,14 +151,14 @@ def transcript_column(
 
 
 def matches_transcript(
-    database_name: str | None, conversation_id: ColumnElement[Any], named: str
+    database_name: Memory, conversation_id: ColumnElement[Any], named: str
 ) -> ColumnElement[bool]:
     """Whether a row is the transcript *named* as :func:`transcript_column` names it.
 
     Matched on the stored columns rather than the qualified expression, which
     no index covers. The query must join ``catalog_database``.
     """
-    if database_name is not None:
+    if is_one_memory(database_name):
         return conversation_id == named
     parts = split_transcript_id(named)
     if parts is None:
@@ -135,11 +166,13 @@ def matches_transcript(
     return and_(s.catalog_database.c.name == parts[0], conversation_id == parts[1])
 
 
-def in_memory(query: Select[Any], database_name: str | None) -> Select[Any]:
-    """*query* limited to *database_name*'s memory, or left across all of them."""
+def in_memory(query: Select[Any], database_name: Memory) -> Select[Any]:
+    """*query* limited to *database_name*'s memories, or left across all of them."""
     if database_name is None:
         return query
-    return query.where(s.catalog_database.c.name == database_name)
+    if isinstance(database_name, str):
+        return query.where(s.catalog_database.c.name == database_name)
+    return query.where(s.catalog_database.c.name.in_(list(database_name)))
 
 
 def owned_by(owner: Owner, table: Table) -> ColumnElement[bool]:
@@ -158,13 +191,45 @@ def owned_by(owner: Owner, table: Table) -> ColumnElement[bool]:
         select(upload.c.id).where(
             upload.c.database_id == table.c.database_id,
             upload.c.conversation_id == table.c.conversation_id,
-            upload.c.uploaded_by == owner,
+            _reads(owner),
         )
     )
 
 
+def _reads(owner: str) -> ColumnElement[bool]:
+    """Whether *owner* may read the transcript of a ``conversation_upload`` row.
+
+    A Slack channel's is read by the channel's readers, its members as of the
+    last sync, and not by whoever chose the channel unless they are one. Any
+    other is read by its uploader.
+    """
+    upload = s.conversation_upload
+    reader = s.slack_channel_reader
+    channel = s.slack_channel_sync
+    connection = s.slack_connection
+    member = exists(
+        select(reader.c.channel_sync_id)
+        .select_from(
+            reader.join(channel, channel.c.id == reader.c.channel_sync_id).join(
+                connection, connection.c.id == channel.c.connection_id
+            )
+        )
+        .where(
+            reader.c.user_id == owner,
+            channel.c.database_id == upload.c.database_id,
+            upload.c.conversation_id
+            == SLACK_PREFIX + connection.c.team_id + ":" + channel.c.channel_id,
+        )
+    )
+    slack = upload.c.origin == ConversationOrigin.SLACK.value
+    return or_(
+        and_(~slack, upload.c.uploaded_by == owner),
+        and_(slack, member),
+    )
+
+
 def owned_transcripts(
-    owner: Owner, database_name: str | None
+    owner: Owner, database_name: Memory
 ) -> set[tuple[str, str]] | None:
     """*owner*'s transcripts as ``(database_name, conversation_id)``; ``None`` for all.
 
@@ -185,14 +250,14 @@ def owned_transcripts(
                     s.catalog_database.c.id == upload.c.database_id,
                 )
             )
-            .where(upload.c.uploaded_by == owner),
+            .where(_reads(owner)),
             database_name,
         )
     )
     return {(str(row["name"]), str(row["conversation_id"])) for row in rows}
 
 
-def _joined(database_name: str | None, owner: Owner, *columns: Any) -> Select[Any]:
+def _joined(database_name: Memory, owner: Owner, *columns: Any) -> Select[Any]:
     """*columns* over *owner*'s turns in one memory, or in every memory."""
     return in_memory(
         select(*columns)
@@ -208,7 +273,7 @@ def _joined(database_name: str | None, owner: Owner, *columns: Any) -> Select[An
 
 
 def fetch_turns(
-    database_name: str | None,
+    database_name: Memory,
     *,
     owner: Owner,
     spans: Sequence[tuple[str, int, int]] | None = None,
@@ -265,7 +330,7 @@ def fetch_turns(
 
 
 def turn_anchors(
-    database_name: str | None, *, owner: Owner
+    database_name: Memory, *, owner: Owner
 ) -> dict[tuple[str, int], str | None]:
     """Each of *owner*'s turns' ``time_anchor``, by ``(conversation_id, turn_index)``.
 
@@ -290,7 +355,7 @@ def turn_anchors(
     }
 
 
-def turn_count(database_name: str | None, *, owner: Owner) -> int:
+def turn_count(database_name: Memory, *, owner: Owner) -> int:
     """How many of *owner*'s turns this memory, or every memory, holds."""
     rows = store().query_read(
         _joined(database_name, owner, func.count().label("turns"))

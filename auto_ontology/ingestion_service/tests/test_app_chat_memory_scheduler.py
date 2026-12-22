@@ -423,7 +423,7 @@ def test_the_flag_decides_whether_a_pass_remembers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[bool] = []
-    monkeypatch.setattr(mod, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(mod, "is_memory_source_enabled", lambda _key: False)
     monkeypatch.setattr(
         mod,
         "sync_app_chat_memory",
@@ -439,7 +439,7 @@ def test_remembering_a_chat_starts_its_graph_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     triggered: list[bool] = []
-    monkeypatch.setattr(mod, "is_flag_enabled", lambda _key: True)
+    monkeypatch.setattr(mod, "is_memory_source_enabled", lambda _key: True)
     monkeypatch.setattr(
         mod, "sync_app_chat_memory", lambda **_k: mod.SyncResult(remembered=2)
     )

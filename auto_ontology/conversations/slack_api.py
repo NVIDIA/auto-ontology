@@ -259,26 +259,56 @@ class SlackApiClient:
     def list_channels(self) -> list[SlackChannel]:
         """The public and private channels the bot is a member of.
 
-        Not every channel in the workspace: a bot reads only where it was
-        invited, so listing the rest would offer channels that fail on the first
-        sync.
+        ``users.conversations``, not ``conversations.list``: the latter pages
+        through every channel in the workspace to find the few the bot is in,
+        which in a large workspace is hundreds of rate-limited calls.
         """
-        channels: list[SlackChannel] = []
-        for item in self._paginate(
-            self._client.conversations_list,
-            "channels",
-            types="public_channel,private_channel",
-            exclude_archived=True,
-        ):
-            if item.get("is_member"):
-                channels.append(
-                    SlackChannel(
-                        id=str(item["id"]),
-                        name=str(item.get("name") or item["id"]),
-                        is_private=bool(item.get("is_private")),
-                    )
-                )
+        channels = [
+            SlackChannel(
+                id=str(item["id"]),
+                name=str(item.get("name") or item["id"]),
+                is_private=bool(item.get("is_private")),
+            )
+            for item in self._paginate(
+                self._client.users_conversations,
+                "channels",
+                types="public_channel,private_channel",
+                exclude_archived=True,
+            )
+        ]
         return sorted(channels, key=lambda channel: channel.name)
+
+    def channel_members(self, channel_id: str) -> set[str]:
+        """The Slack user ids of everyone in *channel_id*, the bot included."""
+        return {
+            str(member)
+            for member in self._paginate(
+                self._client.conversations_members,
+                "members",
+                channel_id=channel_id,
+                channel=channel_id,
+            )
+        }
+
+    def user_id_for_email(self, email: str) -> str | None:
+        """The Slack user whose email is *email*, or ``None`` when there is none.
+
+        Needs ``users:read.email``. A deactivated account or a bot is no one: a
+        person who left the workspace is not a member of anything any more.
+        """
+        try:
+            response = self._client.users_lookupByEmail(email=email)
+        except SlackApiError as exc:
+            code = _error_code(exc)
+            if code == "users_not_found":
+                return None
+            if code in _AUTH_ERRORS:
+                raise SlackAuthError(code, exc.response.get("needed")) from exc
+            raise
+        user = response.get("user") or {}
+        if user.get("deleted") or user.get("is_bot") or not user.get("id"):
+            return None
+        return str(user["id"])
 
     # -- threads -----------------------------------------------------------
 

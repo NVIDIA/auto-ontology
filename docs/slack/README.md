@@ -8,8 +8,10 @@ SPDX-License-Identifier: Apache-2.0
 
 Auto Ontology can read chosen Slack channels directly through the Slack Web API
 and learn from their threads, with no export file and no intermediate service.
-A channel becomes one conversation in a memory scope (a database); chat recalls
-it like any other remembered conversation.
+Every chosen channel becomes one conversation in a single shared memory called
+`slack`. While **Learn from Slack Channels** is on, chat searches that memory
+beside whichever database is selected, and recalls a channel only for the
+channel's own members.
 
 ## Find the workspace
 
@@ -39,12 +41,14 @@ installs need approval, an admin must approve it.
    and click **Create**.
 
    The manifest gives the app a bot user and these read-only scopes:
-   `channels:read`, `channels:history`, `groups:read`, `groups:history` and
-   `users:read`. It has no write scopes and no `im:`/`mpim:` scopes, so it can't
+   `channels:read`, `channels:history`, `groups:read`, `groups:history`,
+   `users:read` and `users:read.email`. The last one matches a channel's members
+   to Auto Ontology users by email (see [Who gets a channel recalled](#who-gets-a-channel-recalled)).
+   It has no write scopes and no `im:`/`mpim:` scopes, so it can't
    post or read direct messages.
 
    _Without the manifest:_ choose **From scratch**, then open **OAuth &
-   Permissions** → **Scopes** → **Bot Token Scopes**, add the five scopes above,
+   Permissions** → **Scopes** → **Bot Token Scopes**, add the six scopes above,
    and add a bot user under **App Home**.
 
 3. Open **Install App** (or **OAuth & Permissions**) in the sidebar and click
@@ -63,6 +67,9 @@ Notes:
   bot is in. If it leaks, click **Revoke Tokens** (or reinstall the app) in
   Slack, then connect again with the new token.
 - If you change the scopes later, reinstall the app so the token picks them up.
+  An app created before `users:read.email` was in the manifest needs it added
+  and the app reinstalled: until then every channel fails with
+  _Slack rejected the token: missing_scope (needs users:read.email)_.
 
 ## Set up
 
@@ -84,7 +91,8 @@ Notes:
    database instead, with a warning in the log and on the connection in the
    Slack settings; once Vault is configured it moves there the next time it is
    read.
-5. **Choose channels**, naming the database each is learned into.
+5. **Choose channels**. Each is learned into the shared `slack` memory; there is
+   no database to pick.
 
 ## How it syncs
 
@@ -95,11 +103,24 @@ lists threads by their first message and a reply can land on an old one. Threads
 are cached after the shared Slack redaction pass and the channel's memory is
 rebuilt at most every 6 hours when something changed.
 
+## Who gets a channel recalled
+
+Only the channel's current members. Each sync pass lists the channel's members
+and matches them to Auto Ontology users by email (`users.lookupByEmail`):
+
+- Only users whose email is verified count: users who sign in through SSO, and
+  users marked verified (the bootstrap admin, accepted invites). An account
+  whose email an admin typed in is never matched.
+- The person who chose the channel gets it recalled only if they are a member
+  too.
+- Someone who leaves the channel stops getting it recalled at the next pass
+  (within 30 minutes). Which Slack user an email belongs to is looked up again
+  once a day, or at once when the user's email changes.
+
 ## Things to know
 
-- **Recall is per person.** The user who chose a channel owns what it taught,
-  and only they get it recalled in chat. Admins do not see it in File
-  Management; it is managed in the Slack settings under Configurations.
+- Admins do not see Slack memory in File Management; it is managed in the Slack
+  settings under Configurations.
 - **Edits and deletes** are seen only within the trailing 7-day window.
 - **Sessions are UTC days** — a conversation is split by UTC calendar day.
 - **Unreadable channels.** If the bot is removed from a channel the status shows

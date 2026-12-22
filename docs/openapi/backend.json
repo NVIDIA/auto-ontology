@@ -143,17 +143,11 @@
           "connection_id": {
             "title": "Connection Id",
             "type": "string"
-          },
-          "database_name": {
-            "description": "The database to learn the channel into: existing, or a new name.",
-            "title": "Database Name",
-            "type": "string"
           }
         },
         "required": [
           "connection_id",
-          "channel_id",
-          "database_name"
+          "channel_id"
         ],
         "title": "ChooseSlackChannel",
         "type": "object"
@@ -10574,7 +10568,7 @@
         ]
       },
       "post": {
-        "description": "Learn from a channel.\n\nThe caller owns what it teaches: chat recalls it for them alone. Choosing\na channel again keeps what it has synced.",
+        "description": "Learn from a channel, into the shared Slack memory.\n\nChat recalls what it teaches for the channel's members alone: the app\nusers whose verified email is a member's in Slack. Choosing a channel\nagain keeps what it has synced.",
         "operationId": "choose_slack_channel_api_slack_channels_post",
         "requestBody": {
           "content": {

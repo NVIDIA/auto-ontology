@@ -45,6 +45,19 @@ class _FakeClient:
         self.threads_ = threads
         self.calls: list[dict[str, Any]] = []
         self.error: Exception | None = None
+        self.members: set[str] = set()
+        self.emails: dict[str, str] = {}
+        self.lookups: list[str] = []
+        self.lookup_error: Exception | None = None
+
+    def channel_members(self, channel_id: str) -> set[str]:
+        return set(self.members)
+
+    def user_id_for_email(self, email: str) -> str | None:
+        self.lookups.append(email)
+        if self.lookup_error is not None:
+            raise self.lookup_error
+        return self.emails.get(email)
 
     def threads(self, channel_id: str, **kw: Any) -> Iterator[SlackThread]:
         self.calls.append({"channel_id": channel_id, **kw})
@@ -71,7 +84,18 @@ class _World:
         self.remembered: list[dict[str, Any]] = []
         self.tokens: dict[str, str | None] = {"nvidia": "xoxb-test"}
         self.remember_error: Exception | None = None
+        self.app_users: list[dict[str, str]] = []
+        self.links: dict[str, dict[str, Any]] = {}
+        self.readers: dict[str, set[str]] = {}
         d = mod.slack_dal
+        monkeypatch.setattr(d, "verified_users", lambda: self.app_users)
+        monkeypatch.setattr(d, "user_links", lambda cid: dict(self.links))
+        monkeypatch.setattr(d, "set_user_link", self._link)
+        monkeypatch.setattr(
+            d,
+            "set_channel_readers",
+            lambda sid, ids: self.readers.update({sid: set(ids)}),
+        )
         monkeypatch.setattr(d, "list_connections", lambda: self.connections)
         monkeypatch.setattr(
             d, "list_channels", lambda connection_id=None: list(self.channels.values())
@@ -158,6 +182,9 @@ class _World:
         channel.update(status=status, error=error)
         if unreadable_since is not mod.slack_dal._UNSET:
             channel["unreadable_since"] = unreadable_since
+
+    def _link(self, cid: str, user_id: str, **values: Any) -> None:
+        self.links[user_id] = {"user_id": user_id, **values}
 
     def _enable(self, sid: str, enabled: bool) -> None:
         self.channels[sid]["enabled"] = enabled
@@ -492,7 +519,7 @@ def test_the_scheduler_does_nothing_while_its_flag_is_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ran: list[bool] = []
-    monkeypatch.setattr(mod, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(mod, "is_memory_source_enabled", lambda _key: False)
     monkeypatch.setattr(mod, "sync_slack_channels", lambda **_kw: ran.append(True))
     asyncio.run(mod.SlackSyncScheduler()._run_once())
     assert ran == []
@@ -502,7 +529,7 @@ def test_the_scheduler_starts_a_graph_build_when_something_was_remembered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     built: list[bool] = []
-    monkeypatch.setattr(mod, "is_flag_enabled", lambda _key: True)
+    monkeypatch.setattr(mod, "is_memory_source_enabled", lambda _key: True)
     monkeypatch.setattr(
         mod,
         "sync_slack_channels",
@@ -512,3 +539,70 @@ def test_the_scheduler_starts_a_graph_build_when_something_was_remembered(
         mod.SlackSyncScheduler(on_remembered=lambda: built.append(True))._run_once()
     )
     assert built == [True]
+
+
+def test_a_channels_readers_are_the_app_users_among_its_members(
+    world: _World,
+) -> None:
+    world.add_channel()
+    world.app_users = [
+        {"id": "ada", "email": "ada@nvidia.com"},
+        {"id": "grace", "email": "grace@nvidia.com"},
+        {"id": "nobody", "email": "nobody@nvidia.com"},
+    ]
+    client = _FakeClient([_thread(_TS)])
+    client.emails = {"ada@nvidia.com": "U1", "grace@nvidia.com": "U2"}
+    client.members = {"U1", "UBOT"}
+
+    _pass(world, client)
+
+    assert world.readers == {"cs-1": {"ada"}}
+    assert world.links["nobody"]["slack_user_id"] is None
+
+
+def test_a_member_who_left_stops_being_a_reader_at_the_next_pass(
+    world: _World,
+) -> None:
+    world.add_channel()
+    world.app_users = [{"id": "ada", "email": "ada@nvidia.com"}]
+    client = _FakeClient([_thread(_TS)])
+    client.emails = {"ada@nvidia.com": "U1"}
+    client.members = {"U1"}
+    _pass(world, client)
+    client.members = set()
+
+    _pass(world, client, now=_NOW + timedelta(minutes=30))
+
+    assert world.readers == {"cs-1": set()}
+
+
+def test_an_email_is_looked_up_once_a_day_or_when_it_changes(world: _World) -> None:
+    world.add_channel()
+    world.app_users = [{"id": "ada", "email": "ada@nvidia.com"}]
+    client = _FakeClient([_thread(_TS)])
+    client.emails = {"ada@nvidia.com": "U1", "ada@example.com": "U9"}
+
+    _pass(world, client)
+    _pass(world, client, now=_NOW + timedelta(hours=1))
+    assert client.lookups == ["ada@nvidia.com"]
+
+    world.app_users = [{"id": "ada", "email": "ada@example.com"}]
+    _pass(world, client, now=_NOW + timedelta(hours=2))
+    _pass(world, client, now=_NOW + mod.LINK_RECHECK + timedelta(hours=3))
+    assert client.lookups == ["ada@nvidia.com", "ada@example.com", "ada@example.com"]
+
+
+def test_a_token_without_the_email_scope_fails_the_channel_and_names_it(
+    world: _World,
+) -> None:
+    channel = world.add_channel()
+    world.app_users = [{"id": "ada", "email": "ada@nvidia.com"}]
+    client = _FakeClient([_thread(_TS)])
+    client.lookup_error = SlackAuthError("missing_scope", "users:read.email")
+
+    result = _pass(world, client)
+
+    assert result.failed == 1
+    assert channel["status"] == "failed"
+    assert "users:read.email" in channel["error"]
+    assert world.readers == {} and world.remembered == []

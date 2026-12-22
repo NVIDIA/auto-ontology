@@ -20,7 +20,7 @@ from auto_ontology.dal import slack as slack_dal
 from auto_ontology.dal.owners import EditSubject
 from auto_ontology.infra.feature_flags import (
     SLACK_CONVERSATION_ENABLED_KEY,
-    is_flag_enabled,
+    is_memory_source_enabled,
 )
 from auto_ontology.server.identity import resolve_internal_user
 from auto_ontology.server.ingestion.proxy import trigger_slack_sync
@@ -58,9 +58,6 @@ class CreateSlackConnection(BaseModel):
 class ChooseSlackChannel(BaseModel):
     connection_id: str
     channel_id: str
-    database_name: str = Field(
-        description="The database to learn the channel into: existing, or a new name."
-    )
 
 
 class UpdateSlackChannel(BaseModel):
@@ -224,10 +221,11 @@ def list_slack_channels(request: Request) -> dict[str, Any]:
     },
 )
 def choose_slack_channel(request: Request, body: ChooseSlackChannel) -> dict[str, Any]:
-    """Learn from a channel.
+    """Learn from a channel, into the shared Slack memory.
 
-    The caller owns what it teaches: chat recalls it for them alone. Choosing
-    a channel again keeps what it has synced.
+    Chat recalls what it teaches for the channel's members alone: the app
+    users whose verified email is a member's in Slack. Choosing a channel
+    again keeps what it has synced.
     """
     enforce_edit(request, _MANAGE)
     user = _user(request)
@@ -235,7 +233,6 @@ def choose_slack_channel(request: Request, body: ChooseSlackChannel) -> dict[str
         channel = service.choose_channel(
             connection_id=body.connection_id,
             channel_id=body.channel_id,
-            database_name=body.database_name,
             created_by=user,
         )
     except (
@@ -306,9 +303,10 @@ def sync_slack(
 ) -> dict[str, Any]:
     """Ask the ingestion service to sync now, instead of at its next pass."""
     enforce_edit(request, _MANAGE)
-    if not is_flag_enabled(SLACK_CONVERSATION_ENABLED_KEY):
+    if not is_memory_source_enabled(SLACK_CONVERSATION_ENABLED_KEY):
         raise HTTPException(
-            status_code=409, detail="Learning from Slack channels is turned off"
+            status_code=409,
+            detail="Learning from Slack channels, or Conversation Memory, is turned off",
         )
     if not trigger_slack_sync(channel=channel, since=since):
         raise HTTPException(

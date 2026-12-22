@@ -301,3 +301,38 @@ def test_deleting_the_scope_database_takes_the_channel(tag: str) -> None:
         )
     )
     assert dal.get_channel(channel["id"]) is None
+
+
+def test_a_channels_readers_are_replaced_whole(tag: str) -> None:
+    channel = _channel(tag, _connection(tag))
+    dal.set_channel_readers(channel["id"], ["ada", "grace", "ada"])
+    assert dal.channel_readers(channel["id"]) == {"ada", "grace"}
+    dal.set_channel_readers(channel["id"], ["grace"])
+    assert dal.channel_readers(channel["id"]) == {"grace"}
+    dal.set_channel_readers(channel["id"], [])
+    assert dal.channel_readers(channel["id"]) == set()
+
+
+def test_a_user_link_is_kept_and_replaced_per_workspace(tag: str) -> None:
+    connection = _connection(tag)
+    dal.set_user_link(
+        connection["id"],
+        "ada",
+        email="ada@nvidia.com",
+        slack_user_id=None,
+        checked_at=_NOW,
+    )
+    dal.set_user_link(
+        connection["id"],
+        "ada",
+        email="ada@nvidia.com",
+        slack_user_id="U1",
+        checked_at=_NOW,
+    )
+    [link] = dal.user_links(connection["id"]).values()
+    assert (link["user_id"], link["slack_user_id"]) == ("ada", "U1")
+    assert dal.user_links(_connection(f"{tag}_other")["id"]) == {}
+
+
+def test_verified_users_reads_without_failing() -> None:
+    assert all({"id", "email"} == set(user) for user in dal.verified_users())

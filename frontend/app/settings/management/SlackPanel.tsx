@@ -32,9 +32,6 @@ const STATUS_LABEL: Record<SlackSyncStatus, string> = {
 };
 
 type Notice = { message: string; variant: ToastVariant };
-type Removal =
-	| { kind: 'connection'; item: SlackConnection }
-	| { kind: 'channel'; item: SlackChannelSync };
 
 const statusText = (channel: SlackChannelSync): string =>
 	channel.status === 'needs_invite'
@@ -42,10 +39,19 @@ const statusText = (channel: SlackChannelSync): string =>
 		: STATUS_LABEL[channel.status];
 
 const SLACK_APPS_URL = 'https://api.slack.com/apps';
-const SLACK_SCOPES = 'channels:read, channels:history, groups:read, groups:history, users:read';
+const SLACK_SCOPES =
+	'channels:read, channels:history, groups:read, groups:history, users:read, users:read.email';
 
 const TOKEN_IN_DATABASE =
 	'Vault is not configured, so the bot token is kept unencrypted in the database. It moves to Vault once Vault is configured.';
+
+const workspaceOf = (connection: SlackConnection): string => {
+	try {
+		return new URL(connection.workspace_url).hostname || connection.team_id;
+	} catch {
+		return connection.team_id;
+	}
+};
 
 const WORKSPACE_HINT = 'How to find the workspace';
 const TOKEN_HINT = 'How to get the bot token';
@@ -109,10 +115,8 @@ export const SlackPanel = () => {
 	const [token, setToken] = useState('');
 	const [connecting, setConnecting] = useState(false);
 	const [notice, setNotice] = useState<Notice | null>(null);
-	const [removal, setRemoval] = useState<Removal | null>(null);
+	const [removal, setRemoval] = useState<SlackConnection | null>(null);
 	const [removing, setRemoving] = useState(false);
-	const [open, setOpen] = useState<string | null>(null);
-	const [database, setDatabase] = useState('');
 
 	useEffect(() => {
 		if (notice == null) return;
@@ -144,17 +148,14 @@ export const SlackPanel = () => {
 		}
 	};
 
-	const test = async (connection: SlackConnection) => {
-		const res = await slackApi.test(connection.id);
-		if (res.error) return fail(res.message, 'Slack rejected the token.');
-		ok(`Token works for ${res.data?.team_name ?? connection.team_name}`);
-	};
-
 	const choose = async (connectionId: string, channelId: string) => {
-		const res = await slackApi.choose(connectionId, channelId, database.trim());
+		const res = await slackApi.choose(connectionId, channelId);
 		if (res.error) return fail(res.message, 'The channel could not be chosen.');
+		const sync = await slackApi.syncNow(res.data?.id);
 		refresh();
-		ok('Channel chosen. It syncs at the next pass, or sync it now.');
+		if (sync.error) return ok('Channel chosen. It syncs at the next pass.');
+		ok('Channel chosen. Syncing now.');
+		window.setTimeout(refresh, 1500);
 	};
 
 	const toggle = async (channel: SlackChannelSync, enabled: boolean) => {
@@ -163,8 +164,8 @@ export const SlackPanel = () => {
 		refresh();
 	};
 
-	const syncNow = async (channel?: SlackChannelSync) => {
-		const res = await slackApi.syncNow(channel?.id);
+	const syncNow = async () => {
+		const res = await slackApi.syncNow();
 		if (res.error) return fail(res.message, 'The sync could not be started.');
 		ok('Sync started');
 		window.setTimeout(refresh, 1500);
@@ -173,16 +174,15 @@ export const SlackPanel = () => {
 	const confirmRemoval = async () => {
 		if (removal == null) return;
 		setRemoving(true);
-		const res =
-			removal.kind === 'connection'
-				? await slackApi.disconnect(removal.item.id)
-				: await slackApi.remove(removal.item.id);
+		const res = await slackApi.disconnect(removal.id);
 		setRemoving(false);
 		setRemoval(null);
 		refresh();
 		if (res.error) return fail(res.message, 'It could not be removed.');
-		ok('Removed');
+		ok('Disconnected');
 	};
+
+	const connected = connections.data?.[0];
 
 	if (connections.isPending || channels.isPending) return <Spinner />;
 	if (connections.isError || channels.isError) {
@@ -197,49 +197,52 @@ export const SlackPanel = () => {
 
 	return (
 		<div className="border-divider bg-surface-default flex flex-col gap-6 rounded-lg border px-4 py-3">
-			<section className="flex max-w-md flex-col gap-3">
-				<h3 className="text-heading text-sm font-semibold">Connect a workspace</h3>
-				<TextInput
-					label={fieldLabel('Workspace', WORKSPACE_HINT, WORKSPACE_HELP)}
-					value={workspace}
-					placeholder="your-workspace.slack.com"
-					autoComplete="off"
-					onChange={(e) => setWorkspace(e.target.value)}
-				/>
-				<TextInput
-					label={fieldLabel('Bot token', TOKEN_HINT, TOKEN_HELP)}
-					type="password"
-					value={token}
-					placeholder="xoxb-…"
-					autoComplete="off"
-					onChange={(e) => setToken(e.target.value)}
-				/>
-				<div>
-					<Button
-						theme={ButtonTheme.Primary}
-						type="button"
-						disabled={connecting || workspace.trim() === '' || token.trim() === ''}
-						onClick={() => void connect()}
-					>
-						{connecting ? 'Connecting…' : 'Connect'}
-					</Button>
-				</div>
-			</section>
+			{connected ? null : (
+				<section className="flex max-w-md flex-col gap-3">
+					<h3 className="text-heading text-sm font-semibold">
+						Connect a Slack workspace
+					</h3>
+					<TextInput
+						label={fieldLabel('Workspace', WORKSPACE_HINT, WORKSPACE_HELP)}
+						value={workspace}
+						placeholder="your-workspace.slack.com"
+						autoComplete="off"
+						onChange={(e) => setWorkspace(e.target.value)}
+					/>
+					<TextInput
+						label={fieldLabel('Bot token', TOKEN_HINT, TOKEN_HELP)}
+						type="password"
+						value={token}
+						placeholder="xoxb-…"
+						autoComplete="off"
+						onChange={(e) => setToken(e.target.value)}
+					/>
+					<div>
+						<Button
+							theme={ButtonTheme.Primary}
+							type="button"
+							disabled={connecting || workspace.trim() === '' || token.trim() === ''}
+							onClick={() => void connect()}
+						>
+							{connecting ? 'Connecting…' : 'Connect'}
+						</Button>
+					</div>
+				</section>
+			)}
 
 			{(connections.data ?? []).map((connection) => {
 				const mine = (channels.data ?? []).filter((c) => c.connection_id === connection.id);
 				return (
 					<section key={connection.id} className="flex flex-col gap-3">
 						<div className="flex items-center gap-3">
-							<span className="text-heading">{`${connection.team_name} (${connection.name})`}</span>
-							<Button
-								theme={ButtonTheme.Outline}
-								size={Size.SMALL}
-								type="button"
-								onClick={() => void test(connection)}
-							>
-								Test
-							</Button>
+							<span className="text-heading font-semibold">
+								{connection.team_name}
+							</span>
+							<span className="text-body text-xs">{workspaceOf(connection)}</span>
+							<span className="bg-success-bg text-success flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs">
+								<span aria-hidden className="bg-success size-1.5 rounded-full" />
+								Connected
+							</span>
 							<Button
 								theme={ButtonTheme.Outline}
 								size={Size.SMALL}
@@ -252,7 +255,7 @@ export const SlackPanel = () => {
 								theme={ButtonTheme.DangerOutline}
 								size={Size.SMALL}
 								type="button"
-								onClick={() => setRemoval({ kind: 'connection', item: connection })}
+								onClick={() => setRemoval(connection)}
 							>
 								Disconnect
 							</Button>
@@ -266,86 +269,20 @@ export const SlackPanel = () => {
 							</p>
 						)}
 
-						<ul className="flex flex-col gap-2">
-							{mine.map((channel) => (
-								<li
-									key={channel.id}
-									className="border-border flex items-center gap-4 rounded-lg border p-3 text-sm"
-								>
-									<Toggle
-										checked={channel.enabled}
-										onChange={(next) => void toggle(channel, next)}
-										aria-label={`Sync #${channel.channel_name}`}
-									/>
-									<div className="flex min-w-0 flex-1 flex-col">
-										<span className="text-heading">
-											{channel.is_private ? '🔒 ' : '#'}
-											{channel.channel_name} → {channel.database_name}
-										</span>
-										<span className="text-body">
-											{statusText(channel)} · {channel.threads} threads
-											{channel.last_success_at
-												? ` · last synced ${formatDate(channel.last_success_at)}`
-												: ''}
-										</span>
-										{channel.error ? (
-											<span className="text-danger">{channel.error}</span>
-										) : null}
-									</div>
-									<Button
-										theme={ButtonTheme.Minimal}
-										size={Size.SMALL}
-										type="button"
-										onClick={() => void syncNow(channel)}
-									>
-										Sync
-									</Button>
-									<Button
-										theme={ButtonTheme.DangerOutline}
-										size={Size.SMALL}
-										type="button"
-										onClick={() =>
-											setRemoval({ kind: 'channel', item: channel })
-										}
-									>
-										Remove
-									</Button>
-								</li>
-							))}
-						</ul>
-
-						<div>
-							<Button
-								theme={ButtonTheme.Outline}
-								size={Size.SMALL}
-								type="button"
-								onClick={() =>
-									setOpen(open === connection.id ? null : connection.id)
-								}
-							>
-								{open === connection.id ? 'Hide channels' : 'Choose channels'}
-							</Button>
-						</div>
-						{open === connection.id ? (
-							<AvailableChannels
-								connectionId={connection.id}
-								database={database}
-								setDatabase={setDatabase}
-								onChoose={(channelId) => void choose(connection.id, channelId)}
-							/>
-						) : null}
+						<Channels
+							connectionId={connection.id}
+							chosen={mine}
+							onChoose={(channelId) => void choose(connection.id, channelId)}
+							onToggle={(channel, next) => void toggle(channel, next)}
+						/>
 					</section>
 				);
 			})}
 
 			<ConfirmModal
 				open={removal != null}
-				title={removal?.kind === 'connection' ? 'Disconnect workspace' : 'Remove channel'}
-				message={
-					removal?.kind === 'connection'
-						? `Disconnect "${removal.item.team_name}"? Everything its channels taught, and the stored token, are removed. This cannot be undone.`
-						: `Stop learning from #${removal?.item.channel_name ?? ''}? What it taught is removed. This cannot be undone.`
-				}
+				title="Disconnect workspace"
+				message={`Disconnect "${removal?.team_name ?? ''}"? Everything its channels taught, and the stored token, are removed. This cannot be undone.`}
 				confirmLabel="Remove"
 				tone="danger"
 				confirming={removing}
@@ -363,57 +300,81 @@ export const SlackPanel = () => {
 	);
 };
 
-type AvailableChannelsProps = {
+type ChannelsProps = {
 	connectionId: string;
-	database: string;
-	setDatabase: (value: string) => void;
+	chosen: SlackChannelSync[];
 	onChoose: (channelId: string) => void;
+	onToggle: (channel: SlackChannelSync, enabled: boolean) => void;
 };
 
-/** The channels the bot is in; one it is not in needs /invite first, and is not listed. */
-const AvailableChannels = ({
-	connectionId,
-	database,
-	setDatabase,
-	onChoose,
-}: AvailableChannelsProps) => {
+type ChannelRow = {
+	channel_id: string;
+	channel_name: string;
+	is_private: boolean;
+	sync: SlackChannelSync | null;
+};
+
+/**
+ * Every channel the bot is in, plus any chosen one it has since left. Turning a
+ * channel on chooses it the first time and re-enables it after that.
+ */
+const Channels = ({ connectionId, chosen, onChoose, onToggle }: ChannelsProps) => {
 	const available = useQuery(slackQueries.available(connectionId));
 	if (available.isPending) return <Spinner />;
-	if (available.isError) return <p className="text-body text-sm">{available.error.message}</p>;
-	const list = available.data ?? [];
+
+	const byId = new Map(chosen.map((c) => [c.channel_id, c]));
+	const rows: ChannelRow[] = (available.data ?? []).map((c) => ({
+		...c,
+		sync: byId.get(c.channel_id) ?? null,
+	}));
+	const listed = new Set(rows.map((r) => r.channel_id));
+	for (const c of chosen) {
+		if (!listed.has(c.channel_id)) rows.push({ ...c, sync: c });
+	}
+
 	return (
-		<div className="flex max-w-xl flex-col gap-3">
-			<TextInput
-				label="Database to learn into"
-				value={database}
-				placeholder="An existing database, or a new name"
-				onChange={(e) => setDatabase(e.target.value)}
-			/>
-			{list.length === 0 ? (
+		<div className="flex flex-col gap-3">
+			<h4 className="text-heading text-sm font-semibold">Channels to listen to</h4>
+			{available.isError ? (
+				<p className="text-danger text-sm">{available.error.message}</p>
+			) : null}
+			{rows.length === 0 ? (
 				<p className="text-body text-sm">
 					The bot is in no channel yet. Type /invite in a Slack channel to add it.
 				</p>
 			) : (
-				<ul className="flex flex-col gap-1">
-					{list.map((channel) => (
-						<li key={channel.channel_id} className="flex items-center gap-3 text-sm">
-							<span className="text-heading flex-1">
-								{channel.is_private ? '🔒 ' : '#'}
-								{channel.channel_name}
-							</span>
-							{channel.sync ? (
-								<span className="text-body">Chosen</span>
-							) : (
-								<Button
-									theme={ButtonTheme.Outline}
-									size={Size.SMALL}
-									type="button"
-									disabled={database.trim() === ''}
-									onClick={() => onChoose(channel.channel_id)}
-								>
-									Choose
-								</Button>
-							)}
+				<ul className="flex flex-col gap-2">
+					{rows.map(({ channel_id, channel_name, is_private, sync }) => (
+						<li
+							key={channel_id}
+							className="border-border flex items-center gap-4 rounded-lg border p-3 text-sm"
+						>
+							<Toggle
+								checked={sync?.enabled ?? false}
+								onChange={(next) =>
+									sync ? onToggle(sync, next) : next && onChoose(channel_id)
+								}
+								aria-label={`Learn from #${channel_name}`}
+							/>
+							<div className="flex min-w-0 flex-1 flex-col">
+								<span className="text-heading">
+									{is_private ? '🔒 ' : '#'}
+									{channel_name}
+								</span>
+								{sync ? (
+									<span className="text-body">
+										{statusText(sync)} · {sync.threads} threads
+										{sync.last_success_at
+											? ` · last synced ${formatDate(sync.last_success_at)}`
+											: ''}
+									</span>
+								) : (
+									<span className="text-body">Not learned from</span>
+								)}
+								{sync?.error ? (
+									<span className="text-danger">{sync.error}</span>
+								) : null}
+							</div>
 						</li>
 					))}
 				</ul>

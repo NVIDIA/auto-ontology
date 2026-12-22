@@ -175,7 +175,7 @@ def test_choose_channel_unavailable_is_422(
     _patch(monkeypatch, "choose_channel", fail)
     response = client.post(
         "/api/slack/channels",
-        json={"connection_id": "c1", "channel_id": "C9", "database_name": "ops"},
+        json={"connection_id": "c1", "channel_id": "C9"},
         headers=_USER,
     )
     assert response.status_code == 422
@@ -194,7 +194,7 @@ def test_choose_channel_owner_is_the_caller(
     _patch(monkeypatch, "choose_channel", choose)
     response = client.post(
         "/api/slack/channels",
-        json={"connection_id": "c1", "channel_id": "C1", "database_name": "ops"},
+        json={"connection_id": "c1", "channel_id": "C1"},
         headers=_USER,
     )
     assert response.status_code == 201
@@ -257,7 +257,7 @@ def test_delete_channel_ok(
 def test_sync_refused_while_the_flag_is_off(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(slack_router, "is_flag_enabled", lambda _key: False)
+    monkeypatch.setattr(slack_router, "is_memory_source_enabled", lambda _key: False)
     assert client.post("/api/slack/sync", headers=_USER).status_code == 409
 
 
@@ -265,7 +265,7 @@ def test_sync_passes_channel_and_since_through(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[tuple[str | None, str | None]] = []
-    monkeypatch.setattr(slack_router, "is_flag_enabled", lambda _key: True)
+    monkeypatch.setattr(slack_router, "is_memory_source_enabled", lambda _key: True)
     monkeypatch.setattr(
         slack_router,
         "trigger_slack_sync",
@@ -279,6 +279,6 @@ def test_sync_passes_channel_and_since_through(
 def test_sync_reports_an_unreachable_ingestion_service(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(slack_router, "is_flag_enabled", lambda _key: True)
+    monkeypatch.setattr(slack_router, "is_memory_source_enabled", lambda _key: True)
     monkeypatch.setattr(slack_router, "trigger_slack_sync", lambda **_kw: False)
     assert client.post("/api/slack/sync", headers=_USER).status_code == 502

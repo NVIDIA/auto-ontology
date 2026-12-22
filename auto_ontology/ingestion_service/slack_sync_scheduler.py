@@ -14,7 +14,11 @@ with it, in this order:
    never returns an old one that only got a new reply. A thread whose
    ``latest_reply`` is unchanged is not fetched again, and one the window holds
    in the cache but Slack no longer lists was deleted and is forgotten.
-2. **Remember.** Writes the whole channel as one transcript, replacing the copy
+2. **Readers.** Lists the channel's members and makes the app users among them
+   its readers, the only users chat recalls it for. An app user is a Slack
+   member by email (``users.lookupByEmail``), looked up once per
+   :data:`LINK_RECHECK` and kept in ``slack_user_link``.
+3. **Remember.** Writes the whole channel as one transcript, replacing the copy
    it had, as an app chat is. A transcript is rebuilt into a graph by minutes of
    model calls, so a channel that changed is written at most once per
    :data:`REMEMBER_EVERY`; the first write is at once.
@@ -59,7 +63,7 @@ from auto_ontology.dal import slack as slack_dal
 from auto_ontology.dal.schema import ConversationOrigin, ConversationUploadStatus
 from auto_ontology.infra.feature_flags import (
     SLACK_CONVERSATION_ENABLED_KEY,
-    is_flag_enabled,
+    is_memory_source_enabled,
 )
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
 from auto_ontology.server.conversation_uploads import service as uploads_service
@@ -84,6 +88,10 @@ REMEMBER_EVERY = timedelta(hours=6)
 
 #: How long a channel may stay unreadable before it stops syncing.
 UNREADABLE_GRACE = timedelta(days=7)
+
+#: How long which Slack user an app user is stays trusted before it is looked
+#: up again. A changed email is looked up at once.
+LINK_RECHECK = timedelta(days=1)
 
 _SLACK = ConversationOrigin.SLACK.value
 
@@ -185,6 +193,51 @@ def fetch_channel(
     return len(fetched) + len(gone)
 
 
+def link_users(
+    connection_id: str, client: SlackApiClient, *, now: datetime
+) -> dict[str, set[str]]:
+    """The app users each Slack user in a workspace is, by Slack user id.
+
+    Only verified app users are matched: an email an admin typed in is not
+    proof of whose it is. Raises :class:`SlackAuthError` when the token lacks
+    ``users:read.email``.
+    """
+    known = slack_dal.user_links(connection_id)
+    app_users: dict[str, set[str]] = {}
+    for user in slack_dal.verified_users():
+        link = known.get(user["id"])
+        if (
+            link is None
+            or link["email"] != user["email"]
+            or link["checked_at"] <= now - LINK_RECHECK
+        ):
+            slack_user = client.user_id_for_email(user["email"])
+            slack_dal.set_user_link(
+                connection_id,
+                user["id"],
+                email=user["email"],
+                slack_user_id=slack_user,
+                checked_at=now,
+            )
+        else:
+            slack_user = link["slack_user_id"]
+        if slack_user:
+            app_users.setdefault(str(slack_user), set()).add(user["id"])
+    return app_users
+
+
+def refresh_readers(
+    channel: Mapping[str, Any],
+    client: SlackApiClient,
+    app_users: Mapping[str, set[str]],
+) -> set[str]:
+    """Make the app users among a channel's members its readers. Returns them."""
+    members = client.channel_members(str(channel["channel_id"]))
+    readers = {user for member in members for user in app_users.get(member, ())}
+    slack_dal.set_channel_readers(str(channel["id"]), sorted(readers))
+    return readers
+
+
 def _row_for(channel: Mapping[str, Any], conversation: str) -> dict[str, Any] | None:
     for row in uploads_dal.list_uploads():
         if (
@@ -236,8 +289,7 @@ def remember_channel(
     """Write the channel as a transcript if it is due. Returns whether it was."""
     owner = channel.get("created_by")
     if not owner:
-        # A transcript is recalled for its owner alone, and a channel with none
-        # would be recalled for no one.
+        # Every transcript names who put it in memory.
         raise RuntimeError("the channel has no owner to remember it for")
     source = SlackApiSource(str(channel["id"]))
     conversation = source.conversation_id
@@ -276,11 +328,14 @@ def sync_channel(
     now: datetime,
     since: datetime | None = None,
     remember: bool = True,
+    app_users: Mapping[str, set[str]] | None = None,
 ) -> tuple[str, bool]:
-    """Fetch and remember one channel; ``(status, remembered)``.
+    """Fetch one channel, refresh its readers, remember it; ``(status, remembered)``.
 
-    Records the outcome on the channel's row. The status is ``ok`` or
-    ``needs_invite``; anything else is raised for the caller to record.
+    *app_users* is :func:`link_users` for the channel's workspace; without it
+    the readers are left as they were. Records the outcome on the channel's
+    row. The status is ``ok`` or ``needs_invite``; anything else is raised for
+    the caller to record.
     """
     sync_id = str(channel["id"])
     slack_dal.record_sync(sync_id, status="syncing", now=now)
@@ -296,6 +351,8 @@ def sync_channel(
             unreadable_since=since_when,
         )
         return "needs_invite", False
+    if app_users is not None:
+        refresh_readers(channel, client, app_users)
     slack_dal.record_sync(sync_id, status="ok", now=now, unreadable_since=None)
     remembered = False
     if remember:
@@ -320,6 +377,7 @@ def sync_slack_channels(
     now = now or datetime.now(timezone.utc)
     connections = {row["id"]: row for row in slack_dal.list_connections()}
     clients: dict[str, SlackApiClient | None] = {}
+    app_users: dict[str, dict[str, set[str]]] = {}
     fetched = remembered = needs_invite = failed = 0
 
     for channel in slack_dal.list_channels():
@@ -365,8 +423,15 @@ def sync_slack_channels(
             continue
 
         try:
+            if name not in app_users:
+                app_users[name] = link_users(str(connection["id"]), client, now=now)
             status, wrote = sync_channel(
-                channel, client, now=now, since=since, remember=remember
+                channel,
+                client,
+                now=now,
+                since=since,
+                remember=remember,
+                app_users=app_users[name],
             )
         except SlackAuthError as exc:
             slack_dal.record_sync(sync_id, status="failed", now=now, error=str(exc))
@@ -413,14 +478,16 @@ class SlackSyncScheduler(IntervalScheduler):
 
     async def enabled(self) -> bool:
         """Whether the feature is on."""
-        return await asyncio.to_thread(is_flag_enabled, SLACK_CONVERSATION_ENABLED_KEY)
+        return await asyncio.to_thread(
+            is_memory_source_enabled, SLACK_CONVERSATION_ENABLED_KEY
+        )
 
     async def sync_now(
         self, *, channel: str | None = None, since: datetime | None = None
     ) -> bool:
         """Sync one channel, or all, now, from *since* if given.
 
-        For a person asking: the scheduler's own timer is not moved. Returns
+        For a person asking: the scheduler's own timer is not moved.         Returns
         ``False`` without reading anything while the feature is off.
         """
         if not await self.enabled():
@@ -466,6 +533,6 @@ class SlackSyncScheduler(IntervalScheduler):
             )
 
     async def _run_once(self) -> None:
-        if not await asyncio.to_thread(is_flag_enabled, SLACK_CONVERSATION_ENABLED_KEY):
+        if not await self.enabled():
             return
         self._report(await asyncio.to_thread(sync_slack_channels))

@@ -14,6 +14,10 @@ Three tables, in the order a channel reaches memory:
 * ``slack_thread`` -- what a sync fetched, redacted, kept so the transcript can
   be written whole without reading the channel's history again.
 
+Beside them, who may recall a channel: ``slack_user_link`` (which Slack user
+each verified app user is) and ``slack_channel_reader`` (the app users among a
+channel's members, as of its last sync).
+
 Writes that must agree with each other (a channel's threads and its watermark)
 are one transaction, so a sync that dies part way leaves both as they were.
 """
@@ -24,17 +28,19 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.infra.postgres import FRONTEND_SCHEMA
 
 __all__ = [
     "SlackConnectionExistsError",
     "add_connection",
     "add_channel",
+    "channel_readers",
     "channel_threads",
     "delete_channel",
     "delete_connection",
@@ -50,8 +56,12 @@ __all__ = [
     "read_token",
     "record_sync",
     "set_channel_enabled",
+    "set_channel_readers",
     "set_token",
+    "set_user_link",
     "store_threads",
+    "user_links",
+    "verified_users",
 ]
 
 
@@ -65,6 +75,8 @@ _UNSET: Any = object()
 _CONNECTION = s.slack_connection
 _CHANNEL = s.slack_channel_sync
 _THREAD = s.slack_thread
+_USER_LINK = s.slack_user_link
+_READER = s.slack_channel_reader
 
 #: A connection as callers see it: every column but the token, and whether the
 #: row holds one.
@@ -385,6 +397,109 @@ def delete_threads(channel_sync_id: str, thread_ts: Sequence[str]) -> int:
         .returning(_THREAD.c.id)
     )
     return len(rows)
+
+
+# -- readers ---------------------------------------------------------------
+
+#: App users whose email is theirs: signed in through SSO, or marked verified
+#: (the bootstrap admin, an accepted invite). Anyone else could have been given
+#: any address by an admin, and an address is what makes them a channel member.
+_VERIFIED_USERS_SQL = f"""
+SELECT u.id, u.email
+  FROM {FRONTEND_SCHEMA}."user" AS u
+ WHERE COALESCE(u.banned, false) = false
+   AND (u."emailVerified"
+        OR EXISTS (SELECT 1 FROM {FRONTEND_SCHEMA}.account AS a
+                    WHERE a."userId" = u.id AND a."providerId" <> 'credential'))
+ ORDER BY u.id
+"""
+
+
+def verified_users() -> list[dict[str, str]]:
+    """Every app user whose email can be trusted, as ``{"id", "email"}``.
+
+    Empty before the frontend has created its tables.
+    """
+    installed = store().query_read(
+        select(
+            func.to_regclass(f'{FRONTEND_SCHEMA}."user"').is_not(None).label("exists")
+        )
+    )
+    if not (installed and installed[0]["exists"]):
+        return []
+    return [
+        {"id": str(row["id"]), "email": str(row["email"])}
+        for row in store().query_read(text(_VERIFIED_USERS_SQL))
+    ]
+
+
+def user_links(connection_id: str) -> dict[str, dict[str, Any]]:
+    """Each app user's Slack user in a workspace, by app user id."""
+    return {
+        str(row["user_id"]): dict(row)
+        for row in store().query_read(
+            select(_USER_LINK).where(_USER_LINK.c.connection_id == connection_id)
+        )
+    }
+
+
+def set_user_link(
+    connection_id: str,
+    user_id: str,
+    *,
+    email: str,
+    slack_user_id: str | None,
+    checked_at: datetime,
+) -> None:
+    """Record which Slack user *user_id* is, ``None`` for no one."""
+    statement = insert(_USER_LINK).values(
+        connection_id=connection_id,
+        user_id=user_id,
+        email=email,
+        slack_user_id=slack_user_id,
+        checked_at=checked_at,
+    )
+    store().query_write(
+        statement.on_conflict_do_update(
+            index_elements=[_USER_LINK.c.connection_id, _USER_LINK.c.user_id],
+            set_={
+                "email": statement.excluded.email,
+                "slack_user_id": statement.excluded.slack_user_id,
+                "checked_at": statement.excluded.checked_at,
+            },
+        )
+    )
+
+
+def set_channel_readers(channel_sync_id: str, user_ids: Sequence[str]) -> None:
+    """Make *user_ids* the app users who may recall a channel, and no one else."""
+    with write_transaction():
+        store().query_write(
+            delete(_READER).where(_READER.c.channel_sync_id == channel_sync_id)
+        )
+        if user_ids:
+            store().query_write(
+                insert(_READER)
+                .values(
+                    [
+                        {"channel_sync_id": channel_sync_id, "user_id": user_id}
+                        for user_id in sorted(set(user_ids))
+                    ]
+                )
+                .on_conflict_do_nothing()
+            )
+
+
+def channel_readers(channel_sync_id: str) -> set[str]:
+    """The app users who may recall a channel."""
+    return {
+        str(row["user_id"])
+        for row in store().query_read(
+            select(_READER.c.user_id).where(
+                _READER.c.channel_sync_id == channel_sync_id
+            )
+        )
+    }
 
 
 # -- scopes ----------------------------------------------------------------

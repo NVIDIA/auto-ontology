@@ -47,6 +47,8 @@ class _FakeSlack:
             "U2": {"profile": {"display_name": "grace"}},
         }
         self.channels: list[dict[str, Any]] = []
+        self.members: list[str] = []
+        self.by_email: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.fail: dict[str, SlackApiError] = {}
 
@@ -63,9 +65,19 @@ class _FakeSlack:
             "url": "https://nvidia.slack.com/",
         }
 
-    def conversations_list(self, **params: Any) -> dict[str, Any]:
-        self.calls.append(("conversations_list", params))
+    def users_conversations(self, **params: Any) -> dict[str, Any]:
+        self.calls.append(("users_conversations", params))
         return {"channels": self.channels}
+
+    def conversations_members(self, **params: Any) -> dict[str, Any]:
+        self.calls.append(("conversations_members", params))
+        self._maybe_fail("conversations_members")
+        return {"members": self.members}
+
+    def users_lookupByEmail(self, **params: Any) -> dict[str, Any]:  # noqa: N802
+        self.calls.append(("users_lookupByEmail", params))
+        self._maybe_fail("users_lookupByEmail")
+        return {"user": self.by_email[params["email"]]}
 
     def conversations_history(self, **params: Any) -> dict[str, Any]:
         self.calls.append(("conversations_history", params))
@@ -132,12 +144,50 @@ def test_a_rejected_token_is_an_auth_error() -> None:
 def test_only_channels_the_bot_is_in_are_listed() -> None:
     fake = _FakeSlack()
     fake.channels = [
-        {"id": "C2", "name": "b-private", "is_member": True, "is_private": True},
-        {"id": "C1", "name": "a-public", "is_member": True},
-        {"id": "C3", "name": "not-joined", "is_member": False},
+        {"id": "C2", "name": "b-private", "is_private": True},
+        {"id": "C1", "name": "a-public"},
     ]
     channels = _client(fake).list_channels()
     assert [(c.id, c.is_private) for c in channels] == [("C1", False), ("C2", True)]
+    # Only the bot's own channels are asked for, not every channel in the workspace.
+    assert [name for name, _ in fake.calls] == ["users_conversations"]
+
+
+def test_channel_members_are_slack_user_ids() -> None:
+    fake = _FakeSlack()
+    fake.members = ["U1", "U2", "UBOT"]
+    assert _client(fake).channel_members("C1") == {"U1", "U2", "UBOT"}
+
+
+def test_members_of_a_channel_the_bot_left_is_an_access_error() -> None:
+    fake = _FakeSlack()
+    fake.fail["conversations_members"] = _error("not_in_channel")
+    with pytest.raises(SlackAccessError):
+        _client(fake).channel_members("C1")
+
+
+def test_a_user_is_found_by_email_unless_gone_or_a_bot() -> None:
+    fake = _FakeSlack()
+    fake.by_email = {
+        "ada@nvidia.com": {"id": "U1"},
+        "left@nvidia.com": {"id": "U2", "deleted": True},
+        "bot@nvidia.com": {"id": "U3", "is_bot": True},
+    }
+    client = _client(fake)
+    assert client.user_id_for_email("ada@nvidia.com") == "U1"
+    assert client.user_id_for_email("left@nvidia.com") is None
+    assert client.user_id_for_email("bot@nvidia.com") is None
+
+
+def test_an_unknown_email_is_no_one_and_a_missing_scope_is_an_auth_error() -> None:
+    fake = _FakeSlack()
+    fake.fail["users_lookupByEmail"] = _error("users_not_found")
+    assert _client(fake).user_id_for_email("nobody@nvidia.com") is None
+    fake.fail["users_lookupByEmail"] = _error(
+        "missing_scope", needed="users:read.email"
+    )
+    with pytest.raises(SlackAuthError, match="users:read.email"):
+        _client(fake).user_id_for_email("ada@nvidia.com")
 
 
 def test_a_thread_is_its_root_and_replies_with_names_and_utc_stamps() -> None:

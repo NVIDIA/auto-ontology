@@ -35,11 +35,10 @@ export const slackApi = {
 
 	channels: (): Promise<ApiResponse<SlackChannelSync[]>> => requests.get('slack/channels'),
 
-	choose: (connectionId: string, channelId: string, databaseName: string) =>
+	choose: (connectionId: string, channelId: string) =>
 		requests.post<{ data: SlackChannelSync }>('slack/channels', {
 			connection_id: connectionId,
 			channel_id: channelId,
-			database_name: databaseName,
 		}),
 
 	setEnabled: (channelSyncId: string, enabled: boolean) =>

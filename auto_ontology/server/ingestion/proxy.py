@@ -110,7 +110,9 @@ def trigger_slack_sync(channel: str | None = None, since: str | None = None) -> 
         if value is not None
     }
     try:
-        httpx.post(url, params=params, timeout=_REQUEST_TIMEOUT).raise_for_status()
+        httpx.post(
+            url, params=params, headers=gateway_headers(), timeout=_REQUEST_TIMEOUT
+        ).raise_for_status()
     except Exception as exc:
         logger.warning("Could not trigger a Slack sync via %s (%s)", url, exc)
         return False
