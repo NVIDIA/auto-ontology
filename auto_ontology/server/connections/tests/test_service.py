@@ -304,6 +304,86 @@ def test_stored_secret_is_not_sent_to_a_changed_destination(
     insert_connection.assert_not_called()
 
 
+def _postgres_connection(**changes: object) -> dict[str, object]:
+    return {
+        "type": "postgresql",
+        "host": "db.example.com",
+        "user": "svc",
+        "password": "secret",
+        "database": "sales",
+        **changes,
+    }
+
+
+@pytest.mark.parametrize(
+    ("stored", "incoming"),
+    [
+        # A port left out is the connector's default.
+        (_postgres_connection(), _postgres_connection(port="5432")),
+        (_postgres_connection(port="5432"), _postgres_connection()),
+        # Booleans the form always sends but an older row may lack.
+        (
+            _fabric_connection(),
+            {
+                **_fabric_connection(),
+                "token_auth": "true",
+                "include_query_history": False,
+            },
+        ),
+        (
+            {**_fabric_connection(), "token_auth": "TRUE"},
+            {**_fabric_connection(), "token_auth": True},
+        ),
+        # BigQuery chooses what is read, not who receives the key.
+        (
+            {"type": "bigquery", "database": "p", "credentials_json": "{}"},
+            {
+                "type": "bigquery",
+                "database": "p",
+                "project": "p",
+                "datasets": ["new"],
+                "location": "EU",
+                "auth_mode": "service_account",
+            },
+        ),
+        # A stored setting the request leaves out is not carried into the save.
+        (_postgres_connection(ssl_verify="false"), _postgres_connection()),
+    ],
+)
+def test_stored_secret_is_reused_when_only_defaults_or_scope_differ(
+    stored: dict[str, object], incoming: dict[str, object]
+) -> None:
+    secret = "password" if "password" in stored else "credentials_json"
+    merged = service._with_stored_secrets({**incoming, secret: ""}, stored)
+    assert merged[secret] == stored[secret]
+
+
+@pytest.mark.parametrize(
+    ("stored", "changes"),
+    [
+        (_postgres_connection(), {"port": "5433"}),
+        (_postgres_connection(port="5432"), {"port": "5433"}),
+        ({**_fabric_connection(), "token_auth": "true"}, {"token_auth": "false"}),
+        (_fabric_connection(), {"include_query_history": "true"}),
+    ],
+)
+def test_a_genuinely_different_port_or_flag_is_still_a_change(
+    stored: dict[str, object], changes: dict[str, object]
+) -> None:
+    with pytest.raises(ValueError, match="is not reused"):
+        service._with_stored_secrets({**stored, **changes, "password": ""}, stored)
+
+
+def test_an_odbc_user_change_does_not_reuse_the_stored_password() -> None:
+    stored = _odbc_connection()
+    with pytest.raises(ValueError, match="user changed"):
+        service._with_stored_secrets(
+            {**stored, "user": "admin", "password": ""}, stored
+        )
+    unchanged = service._with_stored_secrets({**stored, "password": ""}, stored)
+    assert unchanged["password"] == "secret"
+
+
 def test_a_changed_destination_is_accepted_when_the_secret_is_typed_again() -> None:
     stored = _databricks_connection()
     incoming = {**stored, "host": "other.databricks.com", "password": "new-secret"}

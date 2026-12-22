@@ -12,7 +12,17 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.connection_string_factory import (
+    DEFAULT_CLICKHOUSE_PORT,
+    DEFAULT_FABRIC_PORT,
+    DEFAULT_HEAVYDB_PORT,
+    DEFAULT_KYUUBI_PORT,
+    DEFAULT_MYSQL_PORT,
+    DEFAULT_ORACLE_PORT,
+    DEFAULT_POSTGRES_PORT,
+    DEFAULT_TRINO_PORT,
+    build_connection_string,
+)
 from auto_ontology.connectors.oracle import validate_oracle_schemas
 from auto_ontology.catalog.table_filter import FILTER_KEYS, from_connection
 from auto_ontology.connectors.registry import (
@@ -99,14 +109,66 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
 
 
 # Settings an edit can change without the stored credential going anywhere new:
-# the connection's identity and what it ingests. Every other setting (host, port,
-# account, TLS, truststore, and the user the credential belongs to) may change who
-# or what receives it, so a stored credential is only reused while all of them are
-# unchanged. Listing what is safe rather than what is dangerous means a connector
-# added later fails closed instead of leaking the stored secret.
+# the connection's identity and what it ingests (BigQuery's datasets, project and
+# location choose what is read, not who receives the credential). Every other
+# setting (host, port, account, TLS, truststore, and the user the credential
+# belongs to) may change who or what receives it, so a stored credential is only
+# reused while all of them are unchanged. Listing what is safe rather than what
+# is dangerous means a connector added later fails closed instead of leaking the
+# stored secret.
 _NOT_DESTINATION = frozenset(
-    {"database", "type", "schema", "schemas", "sso_federation", *FILTER_KEYS}
+    {
+        "database",
+        "type",
+        "schema",
+        "schemas",
+        "sso_federation",
+        "datasets",
+        "project",
+        "location",
+        *FILTER_KEYS,
+    }
 )
+
+# What a connector does with a port the connection leaves out, so a stored
+# connection with no port and a form that sends the default are the same.
+_DEFAULT_PORTS = {
+    "postgres": DEFAULT_POSTGRES_PORT,
+    "postgresql": DEFAULT_POSTGRES_PORT,
+    "mysql": DEFAULT_MYSQL_PORT,
+    "oracle": DEFAULT_ORACLE_PORT,
+    "heavydb": DEFAULT_HEAVYDB_PORT,
+    "kyuubi": DEFAULT_KYUUBI_PORT,
+    "trino": DEFAULT_TRINO_PORT,
+    "clickhouse": DEFAULT_CLICKHOUSE_PORT,
+    "fabric": DEFAULT_FABRIC_PORT,
+}
+# Likewise for settings the form always sends but an older stored row may lack.
+_SETTING_DEFAULTS = {
+    "token_auth": "true",
+    "include_query_history": "false",
+    "auth_mode": "service_account",
+}
+_BOOLEAN_WORDS = {
+    "true": "true",
+    "yes": "true",
+    "on": "true",
+    "false": "false",
+    "no": "false",
+    "off": "false",
+}
+
+
+def _setting(source: Mapping[str, Any], key: str) -> str:
+    """A setting as the connector reads it: trimmed, booleans spelled one way,
+    and a missing value replaced by the connector's default."""
+    value = source.get(key)
+    text = "" if value is None else str(value).strip()
+    if text:
+        return _BOOLEAN_WORDS.get(text.lower(), text) if key != "port" else text
+    if key == "port":
+        return _DEFAULT_PORTS.get(str(source.get("type") or "").strip().lower(), "")
+    return _SETTING_DEFAULTS.get(key, "")
 
 
 def _changed_settings(
@@ -114,17 +176,22 @@ def _changed_settings(
 ) -> list[str]:
     """Names of the settings, other than credentials and scope, that differ.
 
-    A missing setting and a blank one are the same; surrounding whitespace is
-    ignored.
+    Only settings the request sets are compared, plus the ones that have a
+    default: a stored setting the request leaves out is not carried into the
+    saved connection, so it cannot send the credential anywhere. A missing
+    setting equals its default, surrounding whitespace is ignored, and booleans
+    compare by meaning; anything else, case included, must match exactly.
     """
-
-    def text(source: Mapping[str, Any], key: str) -> str:
-        value = source.get(key)
-        return "" if value is None else str(value).strip()
-
-    keys = {str(key) for key in (*connection, *stored)}
+    keys = {
+        str(key)
+        for key, value in connection.items()
+        if value is not None and str(value).strip()
+    }
+    keys |= {"port", *_SETTING_DEFAULTS}
     keys -= SECRET_FIELDS | _NOT_DESTINATION
-    return sorted(key for key in keys if text(connection, key) != text(stored, key))
+    return sorted(
+        key for key in keys if _setting(connection, key) != _setting(stored, key)
+    )
 
 
 def _changed_destination(
@@ -137,9 +204,12 @@ def _changed_destination(
     or as a mapping, so its DSN, driver and attributes are compared as a whole.
     """
     if _is_odbc(connection):
+        changed = []
         if _odbc_target(connection) != _odbc_target(stored):
-            return ["DSN, driver or attributes"]
-        return []
+            changed.append("DSN, driver or attributes")
+        if _setting(connection, "user") != _setting(stored, "user"):
+            changed.append("user")
+        return changed
     return _changed_settings(connection, stored)
 
 
@@ -152,20 +222,22 @@ def _with_stored_secrets(
     The UI never gets credentials back, so it cannot send them back either, and
     taking blank literally would silently wipe the credential of anyone who
     saved the form without retyping it. So blank means "unchanged" for edits
-    that leave the connection's server settings and user alone (the schema
-    allowlist and the table filters are not).
+    that leave the connection's server settings and user alone (what it
+    ingests, such as the schema allowlist and the table filters, is not one).
 
     Changing a server setting or the user (host, port, account, TLS, truststore,
     user, ...) is the deliberate exception: the credential has to be typed
     again. This is intended, even for fixing a typo in a hostname. Reusing a
-    stored credential for a
-    changed server would let a caller name a host it controls, leave the secret
-    blank, and read it off the connection attempt, which the test route does
-    without saving anything. A request that would need a stored credential it did
-    not retype is refused, naming the settings that changed.
+    stored credential for a changed server would let a caller name a host it
+    controls, leave the secret blank, and read it off the connection attempt,
+    which the test route makes without saving anything. A request that would
+    need a stored credential it did not retype is refused, naming the settings
+    that changed.
 
     Which settings count is decided by ``_NOT_DESTINATION``: everything not on
-    that list does, so a connector added later fails closed.
+    that list does, so a connector added later fails closed. A setting the
+    request leaves out, or sends as the connector's default, is the same as the
+    stored one (see ``_changed_settings``).
     """
     merged = dict(connection)
     changed = _changed_destination(merged, stored)
