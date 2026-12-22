@@ -1147,16 +1147,20 @@ def test_join_validation_casts_to_the_connectors_text_type() -> None:
     keys = _join_keys(
         RuntimeError("ORA-01722: invalid number"),
         pd.DataFrame({"hit": [1]}),
+        pd.DataFrame(),
         dialect="oracle",
     )
     keys.connector.text_cast_type = "VARCHAR2(4000)"
 
     assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
-    retry = keys.connector.execute.call_args.args[0]
+    retry, witness = [
+        call.args[0] for call in keys.connector.execute.call_args_list[1:]
+    ]
     assert (
         'CAST(s."customer_ref" AS VARCHAR2(4000)) = CAST(t."id" AS VARCHAR2(4000))'
     ) in retry
-    assert "CLOB" not in retry
+    assert 'GROUP BY CAST("id" AS VARCHAR2(4000))' in witness
+    assert "CLOB" not in retry and "CLOB" not in witness
 
 
 @pytest.mark.parametrize("trim", [False, True])
@@ -1185,12 +1189,18 @@ def test_join_validation_keeps_clickhouse_nullable_text_cast() -> None:
     # Parsing the type in the connector's dialect would read TEXT as a bare
     # ClickHouse String and drop the Nullable() this SQL has always carried.
     keys = _join_keys(
-        RuntimeError("type mismatch"), pd.DataFrame({"hit": [1]}), dialect="clickhouse"
+        RuntimeError("type mismatch"),
+        pd.DataFrame({"hit": [1]}),
+        pd.DataFrame(),
+        dialect="clickhouse",
     )
     keys.connector.text_cast_type = "TEXT"
 
     assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
-    assert "AS Nullable(String))" in keys.connector.execute.call_args.args[0]
+    retry, witness = [
+        call.args[0] for call in keys.connector.execute.call_args_list[1:]
+    ]
+    assert "AS Nullable(String))" in retry and "AS Nullable(String))" in witness
 
 
 def test_join_validation_rejects_when_both_attempts_fail() -> None:

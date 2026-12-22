@@ -1730,6 +1730,7 @@ def _duplicate_target_key_sql(
         exp.column(str(target["column_name"]), quoted=True),
         as_text=as_text,
         trim=trim,
+        cast_type=_text_cast_type(connector),
     )
     try:
         key = column.sql(dialect=dialect)
