@@ -42,6 +42,13 @@ def populate_tabular_data(data, num_workers, dialect):
     tables_df = data["tables"]
     columns_df = data["columns"]
 
+    if tables_df is not None and tables_df.empty and data.get("replace_empty"):
+        # Reuse the normal schema diff and its cascading cleanup, preserving
+        # the database row, connection, and uploads. No key/query work remains.
+        with write_transaction():
+            return populate_db(
+                tables_df, columns_df, data["database_name"], num_workers
+            )
     if tables_df is None or tables_df.empty:
         logger.warning("No tables found in source database; skipping graph population.")
         return {}

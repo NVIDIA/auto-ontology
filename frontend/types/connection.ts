@@ -45,6 +45,7 @@ export type MySqlConnectionParams = {
 
 export type MSSQLConnectionParams = {
 	type: ConnectionType.MSSQL;
+	schemas?: string[];
 	host: string;
 	port?: string;
 	user: string;

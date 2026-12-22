@@ -29,6 +29,7 @@ const SCHEMA_STEP = 'Select Schemas';
  * and ingest everything the credentials can see.
  */
 const SCHEMA_SELECTION_TYPES: ReadonlySet<ConnectionType> = new Set([
+	ConnectionType.MSSQL,
 	ConnectionType.DATABRICKS,
 	ConnectionType.SNOWFLAKE,
 	ConnectionType.KYUUBI,
@@ -297,7 +298,14 @@ export const ConnectionModal = ({
 				if (explicitSchema) {
 					return { ...base, schemas: [explicitSchema] } as ConnectionInput;
 				}
-				if (selectedSchemas.length > 0) {
+				// On SQL Server edits omission preserves the previous list. An
+				// explicit empty array clears it when the last box is unchecked.
+				if (
+					selectedSchemas.length > 0 ||
+					(editing &&
+						connectionType === ConnectionType.MSSQL &&
+						initialSchemas.length > 0)
+				) {
 					return { ...base, schemas: selectedSchemas } as ConnectionInput;
 				}
 			}
@@ -310,7 +318,15 @@ export const ConnectionModal = ({
 			}
 			return base as ConnectionInput;
 		},
-		[connectionType, values, supportsSchemaSelection, selectedSchemas, explicitSchema],
+		[
+			connectionType,
+			values,
+			supportsSchemaSelection,
+			selectedSchemas,
+			explicitSchema,
+			editing,
+			initialSchemas,
+		],
 	);
 
 	const fieldsComplete = useMemo(() => {

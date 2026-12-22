@@ -325,3 +325,55 @@ def test_case_distinct_schemas_survive_reingestion(source_db: str) -> None:
     assert after["sales"] == both["sales"]
     assert "upper_orders" not in catalog.tables(source_db)
     assert "lower_orders" in catalog.tables(source_db)
+
+
+def test_filtered_sql_server_empty_refresh_removes_stale_catalog(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from auto_ontology.catalog.extract import IncompleteCatalogExtractionError
+    from auto_ontology.connectors.mssql import MSSQLDatabase
+    from auto_ontology.ingestion_service import ingest
+    from auto_ontology.utils import catalog_embed_sync
+    from auto_ontology.dal.connections import find_catalog_name_for_connection
+
+    _ingest(source_db)
+    assert catalog.tables(source_db) == {"customer", "orders"}
+    monkeypatch.setattr(MSSQLDatabase, "ping", lambda self: None)
+    db = MSSQLDatabase(
+        f"mssql://user:secret@db.example.com/{source_db}", schemas=["hidden"]
+    )
+    monkeypatch.setattr(ingest, "is_flag_enabled", lambda key: False)
+    monkeypatch.setattr(ingest, "get_embed_params", lambda: {})
+    vdb = Mock()
+    vdb.fetch_rows_for_diff.return_value = {"stale-table": [], "stale-column": []}
+    monkeypatch.setattr(catalog_embed_sync, "get_data_vdb", lambda: vdb)
+
+    def unavailable() -> list[str]:
+        raise RuntimeError("catalog offline")
+
+    monkeypatch.setattr(db, "_list_user_schemas", unavailable)
+    with pytest.raises(RuntimeError, match="catalog offline"):
+        ingest.run_ingest(db)
+    assert catalog.tables(source_db) == {"customer", "orders"}
+    vdb.delete_by_ids.assert_not_called()
+
+    monkeypatch.setattr(db, "_list_user_schemas", lambda: ["shop"])
+    with monkeypatch.context() as partial:
+        partial.setattr(db, "get_tables", lambda: None)
+        with pytest.raises(IncompleteCatalogExtractionError):
+            ingest.run_ingest(db)
+    assert catalog.tables(source_db) == {"customer", "orders"}
+    vdb.delete_by_ids.assert_not_called()
+    ingest.run_ingest(db)
+    assert catalog.tables(source_db) == set()
+    assert catalog.entity_counts(source_db) == {"Schema": 0, "Table": 0, "Column": 0}
+    assert find_catalog_name_for_connection(source_db) == source_db
+    vdb.fetch_rows_for_diff.assert_called_once_with(
+        source_db, catalog_embed_sync._LABELS
+    )
+    vdb.delete_by_ids.assert_called_once_with(["stale-column", "stale-table"])
+    vdb.fetch_rows_for_diff.return_value = {}
+    ingest.run_ingest(db)
+    assert catalog.tables(source_db) == set()

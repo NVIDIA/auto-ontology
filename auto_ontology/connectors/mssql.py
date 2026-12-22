@@ -315,9 +315,12 @@ class MSSQLDatabase(SQLDatabase):
                         result = pd.DataFrame()
                     else:
                         columns = [str(column[0]) for column in cursor.description]
-                        # Avoid a second driver-side list from fetchall().
+                        # Float inference rounds nullable BIGINTs above 2**53.
+                        # Keep raw values and positional (possibly duplicate) names.
                         result = pd.DataFrame(
-                            [tuple(row) for row in cursor], columns=columns
+                            [tuple(row) for row in cursor],
+                            columns=columns,
+                            dtype=object,
                         )
                 finally:
                     cursor.close()
@@ -348,6 +351,17 @@ class MSSQLDatabase(SQLDatabase):
         if frame.empty:
             return []
         return [str(name) for name in frame.iloc[:, 0].tolist()]
+
+    def get_schemas(self) -> list[str]:
+        """List visible schemas for the picker before applying an allowlist."""
+        return self._list_user_schemas()
+
+    @property
+    def authoritative_empty_scope(self) -> bool:
+        """A successful filtered extraction can intentionally select no tables."""
+        return bool(
+            self._schema_allowlist or (self.table_filter and self.table_filter.active)
+        )
 
     def _allowed_schemas(self) -> list[str] | None:
         """Resolved allowlist schema names, or ``None`` when unrestricted."""

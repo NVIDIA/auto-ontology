@@ -196,8 +196,12 @@ def sync_catalog_embeddings(
     *,
     force: bool = False,
     strict: bool = False,
+    confirmed_empty: bool = False,
 ) -> int:
     """Embed what changed in *database_name*'s catalog; returns rows written.
+
+    Set *confirmed_empty* only after committing an intentionally empty filtered
+    catalog. An empty read alone never authorizes removing vectors.
 
     With *force*, re-embed every row regardless: the way to rebuild the vectors
     under a new embedding model without touching the catalog.
@@ -209,6 +213,13 @@ def sync_catalog_embeddings(
     nothing about the ones that were not.
     """
     tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
+    if confirmed_empty and tables_df.empty and columns_df.empty:
+        # Only an explicit empty extraction followed by an empty store read
+        # authorizes removing the last Table/Column vectors. Preserve uploads.
+        vdb = get_data_vdb()
+        stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
+        vdb.delete_by_ids(sorted(stored))
+        return 0
     if tables_df.empty:
         # An empty catalog is a failed or empty extract far more often than a
         # database with no tables, and acting on it would delete every row.

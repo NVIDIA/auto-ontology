@@ -201,6 +201,39 @@ def test_execute_preserves_positional_result_values(
     assert result.iloc[0].tolist() == list(row[0])
 
 
+def test_nullable_bigint_keeps_precision_and_duplicate_labels(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    large = 2**53 + 1
+
+    def connect(_url: str, **_kwargs: Any) -> FakeConnection:
+        return FakeConnection(
+            cursor=FakeCursor(
+                description=[("id",), ("id",)], rows=[(large, None), (None, -large)]
+            )
+        )
+
+    _mock_pyodbc(monkeypatch, connect)
+    result = MSSQLDatabase("mssql://analyst:secret@db.example.com/sales").execute(
+        "SELECT id, id FROM t"
+    )
+    assert list(result.columns) == ["id", "id"]
+    assert result.values.tolist() == [[large, None], [None, -large]]
+
+
+def test_schema_picker_lists_visible_schemas_without_saved_filter(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def connect(_url: str, **_kwargs: Any) -> FakeConnection:
+        return FakeConnection(
+            cursor=FakeCursor(description=[("name",)], rows=[("Sales",), ("ops",)])
+        )
+
+    _mock_pyodbc(monkeypatch, connect)
+    db = MSSQLDatabase("mssql://analyst:secret@db.example.com/sales", schemas=["Sales"])
+    assert db.get_schemas() == ["Sales", "ops"]
+
+
 def test_metadata_methods_return_expected_empty_shapes(
     monkeypatch: MonkeyPatch,
 ) -> None:

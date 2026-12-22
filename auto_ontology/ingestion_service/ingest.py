@@ -116,7 +116,15 @@ def run_ingest(connector: SQLDatabase) -> None:
 
     # Incremental: only rows whose text changed since the last run are embedded,
     # built from the stored catalog so curated descriptions are what get embedded.
-    rows_written = sync_catalog_embeddings(database_name, embed_params)
+    if (
+        getattr(connector, "authoritative_empty_scope", False) is True
+        and tables_df.empty
+    ):
+        rows_written = sync_catalog_embeddings(
+            database_name, embed_params, confirmed_empty=True
+        )
+    else:
+        rows_written = sync_catalog_embeddings(database_name, embed_params)
     if rows_written:
         logger.info("Tabular ingest result: %d rows written to pgvector", rows_written)
     else:
