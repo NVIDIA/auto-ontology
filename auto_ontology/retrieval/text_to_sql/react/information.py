@@ -271,7 +271,10 @@ def _column_line(ctx: ToolContext, hit: dict[str, Any]) -> str | None:
     elif column.get("description"):
         details.append(_describe(column["description"]))
     if column.get("sample_values") and not ctx.value_anchors_shown:
-        details.append(f"values: {_clip(column['sample_values'], _VALUES_CHARS)}")
+        label = {True: "values (all)", False: "values (examples, not all)"}.get(
+            column.get("sample_values_complete"), "values"
+        )
+        details.append(f"{label}: {_clip(column['sample_values'], _VALUES_CHARS)}")
     line += f" — {'; '.join(details)}" if details else ""
     return "\n".join([line, *_json_key_lines({**column, "name": name}, "  ")])
 

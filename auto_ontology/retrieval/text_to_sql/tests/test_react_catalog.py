@@ -617,6 +617,35 @@ def test_only_the_record_marks_a_column_as_empty(column: dict, line: str) -> Non
     assert tool._column_line(column, {}) == line
 
 
+_TIERS = ["Low", "Medium", "Medium2", "High", "Highest", "Highest2", "Highest3"]
+
+
+def test_a_complete_list_is_shown_whole_and_says_so() -> None:
+    # Past the 5-value clip: a full list cut to 5 would hide 'Highest2' and
+    # 'Highest3' and still read as the column's values.
+    column = {
+        "name": "tier",
+        "data_type": "TEXT",
+        "sample_values": _TIERS,
+        "sample_values_complete": True,
+    }
+    assert tool._column_line(column, {}) == (
+        "  tier TEXT — values (all): " + ", ".join(repr(t) for t in _TIERS)
+    )
+
+
+def test_a_partial_list_says_it_holds_examples() -> None:
+    column = {
+        "name": "zone",
+        "data_type": "TEXT",
+        "sample_values": ["GS-1", "GS-2"],
+        "sample_values_complete": False,
+    }
+    assert tool._column_line(column, {}) == (
+        "  zone TEXT — values (examples, not all): 'GS-1', 'GS-2'"
+    )
+
+
 def test_a_shortened_table_marks_its_empty_columns() -> None:
     table = {
         **ORDERS,

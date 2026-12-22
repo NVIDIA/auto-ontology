@@ -28,6 +28,8 @@ from auto_ontology.semantic.visit_enter import (
     _PROFILING_SAMPLE_LIMIT,
     _json_ready_sample,
     _keep_persisted_sample,
+    _random_sample,
+    _random_sample_sql,
     _read_count,
     _sample_key,
     _sampling_breaker,
@@ -65,6 +67,27 @@ def store_key_values():
 def store_empty_marks():
     with patch("auto_ontology.semantic.visit_enter.store_empty_column_marks") as store:
         yield store
+
+
+@pytest.fixture(autouse=True)
+def store_samples_complete():
+    with patch(
+        "auto_ontology.semantic.visit_enter.store_column_sample_values_complete"
+    ) as store:
+        yield store
+
+
+@pytest.fixture(autouse=True)
+def first_rows_sampling():
+    """Profile from the first rows, so a test scripts only the LIMIT sample.
+
+    The tests of the random sample call it directly, or patch it back in.
+    """
+    with patch(
+        "auto_ontology.semantic.visit_enter._random_sample",
+        return_value=(None, False),
+    ) as sample:
+        yield sample
 
 
 @pytest.fixture(autouse=True)
@@ -607,13 +630,15 @@ def test_calculate_columns_profiling_distinct_only_when_under_top_n(
     mock_store_unique: MagicMock,
     mock_store_dates: MagicMock,
 ) -> None:
-    """DISTINCT probes run only for text columns with fewer than 5 sample values."""
+    """DISTINCT probes run for text columns with at most 25 sampled values."""
+    cities = [f"city{i}" for i in range(26)]
     sample_df = pd.DataFrame(
         {
-            # 5+ distinct values in the sample → no DISTINCT probe.
-            "city": ["a", "b", "c", "d", "e", "a"],
-            # Fewer than 5 distinct values → DISTINCT probe for rare enums.
-            "status": ["open", "open", "closed", "open", "open", "open"],
+            # 26 distinct values in the sample: the table holds at least as
+            # many, so it is no category and gets no DISTINCT probe.
+            "city": cities * 2,
+            # Few values: the probe finds the rare one the sample missed.
+            "status": ["open"] * 50 + ["closed"] * 2,
         }
     )
     status_distinct_df = pd.DataFrame({"status": ["open", "closed", "banned"]})
@@ -635,7 +660,7 @@ def test_calculate_columns_profiling_distinct_only_when_under_top_n(
     assert '"status"' in distinct_sql
     assert '"city"' not in distinct_sql
 
-    assert result["city"]["sample_values"] == ["a", "b", "c", "d", "e"]
+    assert result["city"]["sample_values"] == cities[:5]
     assert "banned" in result["status"]["sample_values"]
     assert "open" in result["status"]["sample_values"]
     assert "closed" in result["status"]["sample_values"]
@@ -3193,3 +3218,205 @@ def test_check_timeouts_trip_their_own_streak_whatever_else_succeeds() -> None:
     assert _sampling_breaker.uniqueness_is_open(connector)
     assert not _sampling_breaker.is_open(connector)
     assert not _sampling_breaker.count_is_open(connector)
+
+
+_TIERS = ["Low", "Medium", "Medium2", "High", "Highest", "Highest2", "Highest3"]
+
+
+def _tier_connector(sample: pd.DataFrame, table_values: list[str] | None) -> MagicMock:
+    """Answers the row sample, and the DISTINCT probe with *table_values*.
+
+    ``None`` stands for a column past the probe's cap.
+    """
+    connector = _mock_connector()
+
+    def _execute(sql: str) -> pd.DataFrame:
+        if sql.startswith("SELECT DISTINCT"):
+            values = table_values if table_values is not None else _TIERS * 4
+            return pd.DataFrame({"tier": values[:26]})
+        return sample
+
+    connector.execute.side_effect = _execute
+    return connector
+
+
+_TIER_TABLE = {"id": "t1", "name": "queue", "schema_name": "public"}
+_TIER_COLUMNS = [{"name": "tier", "data_type": "text"}]
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_category_the_sample_holds_no_row_of_gets_every_value(
+    mock_store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    # A full sample of one day: 6 tiers, no 'Medium'. Before, 5 or more
+    # sampled values skipped the probe and the top 5 were all that was stored.
+    seen = [t for t in _TIERS if t != "Medium"]
+    sample = pd.DataFrame({"tier": (seen * 200)[:_PROFILING_SAMPLE_LIMIT]})
+    connector = _tier_connector(sample, _TIERS)
+
+    _profile(_TIER_TABLE, _TIER_COLUMNS, connector)
+
+    stored = mock_store_samples.call_args[0][1]
+    assert sorted(stored["tier"]) == sorted(_TIERS)
+    store_samples_complete.assert_called_once_with("t1", {"tier": True})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_column_past_the_probe_cap_is_stored_as_examples(
+    mock_store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    sample = pd.DataFrame({"tier": (_TIERS * 200)[:_PROFILING_SAMPLE_LIMIT]})
+    connector = _tier_connector(sample, None)
+
+    _profile(_TIER_TABLE, _TIER_COLUMNS, connector)
+
+    assert len(mock_store_samples.call_args[0][1]["tier"]) == 5
+    store_samples_complete.assert_called_once_with("t1", {"tier": False})
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_sample_of_the_whole_table_holds_every_value_without_a_probe(
+    mock_store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    # 21 rows is the whole table, so with the probe off its 7 values are all.
+    sample = pd.DataFrame({"tier": _TIERS * 3})
+    connector = _tier_connector(sample, _TIERS)
+
+    _profile(_TIER_TABLE, _TIER_COLUMNS, connector, probe_distinct_values=False)
+
+    assert connector.execute.call_count == 1
+    assert sorted(mock_store_samples.call_args[0][1]["tier"]) == sorted(_TIERS)
+    store_samples_complete.assert_called_once_with("t1", {"tier": True})
+
+
+def _sql_connector(dialect: str, answer: pd.DataFrame | None = None) -> MagicMock:
+    connector = _mock_connector(dialect)
+    connector.execute.return_value = answer
+    return connector
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql"),
+    [
+        ("snowflake", 'SELECT * FROM "public"."events" SAMPLE (1000 ROWS)'),
+        (
+            "duckdb",
+            'SELECT * FROM "public"."events" USING SAMPLE reservoir(1000 ROWS) '
+            "REPEATABLE (7)",
+        ),
+    ],
+)
+def test_engines_that_sample_a_number_of_rows_need_no_row_count(
+    dialect: str, sql: str
+) -> None:
+    connector = _sql_connector(dialect)
+
+    assert _random_sample_sql(connector, "*", '"public"."events"') == (sql, False)
+    connector.execute.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("dialect", "clause"),
+    [
+        ("databricks", "TABLESAMPLE (0.2 PERCENT) REPEATABLE (7) ORDER BY rand()"),
+        ("spark", "TABLESAMPLE (0.2 PERCENT) REPEATABLE (7) ORDER BY rand()"),
+        ("trino", "TABLESAMPLE BERNOULLI (0.2) ORDER BY random()"),
+    ],
+)
+def test_engines_that_sample_a_share_size_it_from_the_row_count(
+    dialect: str, clause: str
+) -> None:
+    connector = _sql_connector(dialect, pd.DataFrame({"n": [1_000_000]}))
+
+    sql, share = _random_sample_sql(connector, "*", "t")
+
+    assert sql == f"SELECT * FROM t {clause} LIMIT 1000"
+    assert share is True
+    assert connector.execute.call_args[0][0] == "SELECT COUNT(*) AS ao_rows FROM t"
+
+
+def test_postgres_sizes_the_share_from_the_planner_estimate() -> None:
+    connector = _sql_connector("postgres", pd.DataFrame({"n": [500_000]}))
+
+    sql, _ = _random_sample_sql(connector, "*", '"public"."events"')
+
+    assert sql == (
+        'SELECT * FROM "public"."events" TABLESAMPLE SYSTEM (0.4) REPEATABLE (7) '
+        "ORDER BY random() LIMIT 1000"
+    )
+    (estimate,) = [c[0][0] for c in connector.execute.call_args_list]
+    assert "pg_class" in estimate
+    assert 'to_regclass(\'"public"."events"\')' in estimate
+
+
+def test_a_postgres_view_is_not_counted_and_samples_the_first_rows() -> None:
+    # pg_class holds no table row for a view, and TABLESAMPLE refuses one.
+    connector = _sql_connector("postgres", pd.DataFrame({"n": []}))
+
+    assert _random_sample_sql(connector, "*", '"public"."v"') == (None, False)
+    assert connector.execute.call_count == 1
+
+
+@pytest.mark.parametrize("dialect", ["databricks", "postgres"])
+def test_a_table_no_larger_than_the_cap_samples_the_first_rows(dialect: str) -> None:
+    connector = _sql_connector(dialect, pd.DataFrame({"n": [800]}))
+
+    assert _random_sample_sql(connector, "*", "t") == (None, False)
+
+
+def test_an_engine_without_a_sampling_clause_samples_the_first_rows() -> None:
+    connector = _sql_connector("sqlite")
+
+    assert _random_sample_sql(connector, "*", "t") == (None, False)
+    connector.execute.assert_not_called()
+
+
+def test_a_random_sample_spreads_over_a_table_loaded_by_date() -> None:
+    duckdb = pytest.importorskip("duckdb")
+    db = duckdb.connect()
+    db.execute(
+        "CREATE TABLE events AS SELECT i, 'day' || (i // 1000) AS day "
+        "FROM range(100000) t(i) ORDER BY i"
+    )
+    connector = _mock_connector("duckdb")
+    connector.execute.side_effect = lambda sql, **_: db.execute(sql).df()
+
+    first_rows = db.execute("SELECT day FROM events LIMIT 1000").df()
+    sampled, share = _random_sample(connector, "events", "day", "events")
+
+    assert first_rows["day"].nunique() == 1
+    assert sampled is not None and len(sampled) == 1000
+    assert sampled["day"].nunique() > 50
+    assert share is False
+
+
+def test_a_random_sample_that_fails_falls_back_and_has_its_own_streak() -> None:
+    reset_sampling_breaker("dbx")
+    connector = _sql_connector("snowflake")
+    connector.database_name = "dbx"
+    connector.execute.side_effect = TimeoutError("slow")
+
+    for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
+        assert _random_sample(connector, "t", "*", "t") == (None, False)
+
+    assert _sampling_breaker.random_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
+    connector.execute.reset_mock()
+    assert _random_sample(connector, "t", "*", "t") == (None, False)
+    connector.execute.assert_not_called()
+    reset_sampling_breaker("dbx")

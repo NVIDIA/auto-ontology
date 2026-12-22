@@ -301,6 +301,12 @@ catalog_column = Table(
     # column profiled before the ratio existed), and the flag is then exact.
     Column("is_unique", Boolean, nullable=True),
     Column("distinct_ratio", Float, nullable=True),
+    # Whether `sample_values` holds every value the column has (a category
+    # read in full), so the prompt can tell a full list from examples. A model
+    # that takes examples for the full list concludes a value it never saw
+    # does not exist. NULL means not known: a JSON column's keys, or a column
+    # profiled before this existed.
+    Column("sample_values_complete", Boolean, nullable=True),
     # A real Boolean. It used to hold the *strings* `information_schema`
     # reports, 'YES' and 'NO', which read back as truthy either way -- so
     # `bool(stored)` was True for every column and every export claimed the
