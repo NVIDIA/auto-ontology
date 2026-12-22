@@ -72,6 +72,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from auto_ontology.catalog.constants import Labels
+from auto_ontology.catalog.store.empty_cleanup import (
+    clear_empty_vector_cleanup_pending,
+    has_pending_empty_vector_cleanup,
+)
 from auto_ontology.connectors.registry import StaleScopeError, is_scope_authorized
 from auto_ontology.dal.datasources import fetch_tables_and_columns_by_database
 from auto_ontology.dal.scope_lock import hold_scope, share_scope
@@ -203,6 +207,45 @@ def _nothing_to_sync(reason: str, strict: bool) -> int:
     return 0
 
 
+def _run_empty_vector_cleanup(
+    database_name: str,
+    *,
+    authorized_scope_token: Any,
+    require_pending_marker: bool,
+) -> int:
+    """Delete Table/Column vectors for an empty catalog under the exclusive scope lock."""
+    with hold_scope(database_name):
+        if authorized_scope_token is not _UNSET and not is_scope_authorized(
+            database_name, authorized_scope_token
+        ):
+            raise StaleScopeError(
+                f"Skipped stale confirmed-empty vector cleanup for "
+                f"{database_name}: saved connection scope or principal changed"
+            )
+        if require_pending_marker and not has_pending_empty_vector_cleanup(
+            database_name
+        ):
+            return 0
+        tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
+        if tables_df.empty and columns_df.empty:
+            # Only an explicit empty extraction (or an unfinished empty cleanup
+            # marker committed atomically with schema deletion) followed by an
+            # empty store read under the exclusive scope lock authorizes
+            # removing the last Table/Column vectors. Preserve uploads.
+            vdb = get_data_vdb()
+            stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
+            vdb.delete_by_ids(sorted(stored))
+            clear_empty_vector_cleanup_pending(database_name)
+            return 0
+        if require_pending_marker:
+            clear_empty_vector_cleanup_pending(database_name)
+            return 0
+    raise StaleScopeError(
+        f"Skipped confirmed-empty vector cleanup for {database_name}: "
+        "catalog was populated concurrently"
+    )
+
+
 def sync_catalog_embeddings(
     database_name: str,
     params: EmbedParams,
@@ -215,7 +258,9 @@ def sync_catalog_embeddings(
     """Embed what changed in *database_name*'s catalog; returns rows written.
 
     Set *confirmed_empty* only after committing an intentionally empty filtered
-    catalog. An empty read alone never authorizes removing vectors.
+    catalog. An empty read alone never authorizes removing vectors unless an
+    unfinished empty-scope cleanup marker was durably recorded for the database
+    and the caller holds a current revision.
 
     With *force*, re-embed every row regardless: the way to rebuild the vectors
     under a new embedding model without touching the catalog.
@@ -227,35 +272,17 @@ def sync_catalog_embeddings(
     nothing about the ones that were not.
     """
     if confirmed_empty:
-        # Hold the exclusive scope lock across authorization, catalog emptiness
-        # check, and Table/Column vector deletion so a concurrent ingest or
-        # ordinary sync cannot interleave between the empty read and delete.
-        with hold_scope(database_name):
-            if authorized_scope_token is not _UNSET and not is_scope_authorized(
-                database_name, authorized_scope_token
-            ):
-                raise StaleScopeError(
-                    f"Skipped stale confirmed-empty vector cleanup for "
-                    f"{database_name}: saved connection scope or principal changed"
-                )
-            tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
-            if tables_df.empty and columns_df.empty:
-                # Only an explicit empty extraction followed by an empty store
-                # read under the scope lock authorizes removing the last
-                # Table/Column vectors. Preserve uploads.
-                vdb = get_data_vdb()
-                stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
-                vdb.delete_by_ids(sorted(stored))
-                return 0
-        raise StaleScopeError(
-            f"Skipped confirmed-empty vector cleanup for {database_name}: "
-            "catalog was populated concurrently"
+        return _run_empty_vector_cleanup(
+            database_name,
+            authorized_scope_token=authorized_scope_token,
+            require_pending_marker=False,
         )
 
     # Hold the shared scope lock from the catalog read through the final
     # delete_superseded call: ordinary syncs can still overlap each other,
     # while an exclusive confirmed-empty cleanup or reset cannot interleave
     # and have stale vectors re-upserted afterward.
+    reconcile_pending_empty = False
     with share_scope(database_name):
         if (
             authorized_scope_token is not _UNSET
@@ -269,64 +296,80 @@ def sync_catalog_embeddings(
 
         tables_df, columns_df = fetch_tables_and_columns_by_database(database_name)
         if tables_df.empty:
-            # An empty catalog is a failed or empty extract far more often than a
-            # database with no tables, and acting on it would delete every row.
-            return _nothing_to_sync(
-                f"No tables are stored for database {database_name}", strict
+            if (
+                not strict
+                and columns_df.empty
+                and has_pending_empty_vector_cleanup(database_name)
+            ):
+                reconcile_pending_empty = True
+            else:
+                # An empty catalog is a failed or empty extract far more often than a
+                # database with no tables, and acting on it would delete every row.
+                return _nothing_to_sync(
+                    f"No tables are stored for database {database_name}", strict
+                )
+
+        if not reconcile_pending_empty:
+            if columns_df.empty:
+                # Every table has columns, so tables without any is a partial read, not
+                # a catalog. Acting on it would delete every stored Column row.
+                return _nothing_to_sync(
+                    f"Database {database_name} has {len(tables_df)} stored table(s) but "
+                    "no columns",
+                    strict,
+                )
+
+            built = (
+                CatalogEmbeddingRowsOp(database_name=database_name)
+                .process((tables_df, columns_df))
+                .to_dict(orient="records")
+            )
+            # One row per node: a duplicate would be written twice and the copies would
+            # then read as an unclean row on every later run.
+            wanted = list({_row_id(r): r for r in built if _row_id(r)}.values())
+            stamp_embed_model(wanted, params)
+
+            vdb = get_data_vdb()
+            stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
+            if not force:
+                _warn_unstamped(database_name, stored)
+            diff = diff_rows(wanted, stored, params.model_name, force=force)
+            logger.info(
+                "Catalog embeddings for %s: %d new or changed, %d removed, %d unchanged",
+                database_name,
+                len(diff.to_embed),
+                len(diff.removed),
+                diff.unchanged,
             )
 
-        if columns_df.empty:
-            # Every table has columns, so tables without any is a partial read, not
-            # a catalog. Acting on it would delete every stored Column row.
-            return _nothing_to_sync(
-                f"Database {database_name} has {len(tables_df)} stored table(s) but "
-                "no columns",
-                strict,
-            )
+            # Nodes that are gone need no replacement, so they are dropped up front: a
+            # run interrupted mid-embed would otherwise leave their vectors matching.
+            vdb.delete_by_ids(sorted(diff.removed))
 
-        built = (
-            CatalogEmbeddingRowsOp(database_name=database_name)
-            .process((tables_df, columns_df))
-            .to_dict(orient="records")
-        )
-        # One row per node: a duplicate would be written twice and the copies would
-        # then read as an unclean row on every later run.
-        wanted = list({_row_id(r): r for r in built if _row_id(r)}.values())
-        stamp_embed_model(wanted, params)
+            written = 0
+            for chunk in batch_embed_chunks(diff.to_embed, params, label=database_name):
+                records = to_vdb_records(chunk)
+                if not records:
+                    continue
+                # Written before the old copies go, so there is no moment at which a
+                # replaced node has no row. Upsert makes the write idempotent and gives
+                # the new row the id that delete_superseded keeps.
+                written += vdb.run(records, upsert=True)
+                vdb.delete_superseded(
+                    {
+                        node_id: diff.replaced[node_id]
+                        for node_id in (str(r["metadata"]["id"]) for r in records[0])
+                        if node_id in diff.replaced
+                    }
+                )
+            clear_empty_vector_cleanup_pending(database_name)
 
-        vdb = get_data_vdb()
-        stored = vdb.fetch_rows_for_diff(database_name, _LABELS)
-        if not force:
-            _warn_unstamped(database_name, stored)
-        diff = diff_rows(wanted, stored, params.model_name, force=force)
-        logger.info(
-            "Catalog embeddings for %s: %d new or changed, %d removed, %d unchanged",
+    if reconcile_pending_empty:
+        return _run_empty_vector_cleanup(
             database_name,
-            len(diff.to_embed),
-            len(diff.removed),
-            diff.unchanged,
+            authorized_scope_token=authorized_scope_token,
+            require_pending_marker=True,
         )
-
-        # Nodes that are gone need no replacement, so they are dropped up front: a
-        # run interrupted mid-embed would otherwise leave their vectors matching.
-        vdb.delete_by_ids(sorted(diff.removed))
-
-        written = 0
-        for chunk in batch_embed_chunks(diff.to_embed, params, label=database_name):
-            records = to_vdb_records(chunk)
-            if not records:
-                continue
-            # Written before the old copies go, so there is no moment at which a
-            # replaced node has no row. Upsert makes the write idempotent and gives
-            # the new row the id that delete_superseded keeps.
-            written += vdb.run(records, upsert=True)
-            vdb.delete_superseded(
-                {
-                    node_id: diff.replaced[node_id]
-                    for node_id in (str(r["metadata"]["id"]) for r in records[0])
-                    if node_id in diff.replaced
-                }
-            )
 
     if written < len(diff.to_embed):
         message = (

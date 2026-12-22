@@ -631,3 +631,54 @@ def test_ordinary_sync_raises_stale_scope_error_before_touching_vdb(
         )
     assert vdb.written == []
     assert vdb.deleted == []
+
+
+def test_ordinary_empty_sync_reconciles_pending_cleanup_under_exclusive_lock(
+    catalog: dict[str, list],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+
+    events: list[str] = []
+    vdb = _Vdb(catalog)
+    monkeypatch.setattr(mod, "get_data_vdb", lambda **kw: vdb)
+
+    @contextmanager
+    def fake_share_scope(database_name: str) -> Iterator[None]:
+        events.append(f"share_lock:{database_name}")
+        try:
+            yield
+        finally:
+            events.append(f"share_unlock:{database_name}")
+
+    @contextmanager
+    def fake_hold_scope(database_name: str) -> Iterator[None]:
+        events.append(f"hold_lock:{database_name}")
+        try:
+            yield
+        finally:
+            events.append(f"hold_unlock:{database_name}")
+
+    def clear_pending(database_name: str | None) -> None:
+        events.append(f"clear_pending:{database_name}")
+
+    monkeypatch.setattr(mod, "share_scope", fake_share_scope)
+    monkeypatch.setattr(mod, "hold_scope", fake_hold_scope)
+    monkeypatch.setattr(mod, "has_pending_empty_vector_cleanup", lambda _db: True)
+    monkeypatch.setattr(mod, "clear_empty_vector_cleanup_pending", clear_pending)
+    monkeypatch.setattr(
+        mod,
+        "fetch_tables_and_columns_by_database",
+        lambda _db: (pd.DataFrame(), pd.DataFrame()),
+    )
+
+    assert mod.sync_catalog_embeddings("db", _params()) == 0
+    assert events == [
+        "share_lock:db",
+        "share_unlock:db",
+        "hold_lock:db",
+        "clear_pending:db",
+        "hold_unlock:db",
+    ]
+    assert vdb.deleted == [sorted(catalog)]

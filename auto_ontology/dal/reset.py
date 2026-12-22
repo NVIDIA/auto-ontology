@@ -29,6 +29,9 @@ from dataclasses import dataclass
 
 from sqlalchemy import delete, select, union
 
+from auto_ontology.catalog.store.empty_cleanup import (
+    clear_empty_vector_cleanup_pending,
+)
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.column_attribute_reviews import (
     mark_column_reviews_of_deleted_sources,
@@ -440,6 +443,7 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
         # embed pass overwrites -- the tolerable direction of the two.
         semantic_rows = _delete_semantic_vectors(database_name)
         data_rows = _delete_data_vectors(database_name)
+        clear_empty_vector_cleanup_pending(database_name)
 
     result = ResetResult(
         database_name=database_name,

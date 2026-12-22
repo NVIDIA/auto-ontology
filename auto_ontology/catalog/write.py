@@ -29,6 +29,11 @@ from auto_ontology.catalog.store.schemas import (
     reset_pks,
 )
 from auto_ontology.catalog.services.schema import add_schema
+from auto_ontology.catalog.store.empty_cleanup import (
+    clear_empty_vector_cleanup_pending,
+    ensure_empty_vector_cleanup_table,
+    mark_empty_vector_cleanup_pending,
+)
 from auto_ontology.connectors.registry import StaleScopeError, is_scope_authorized
 from auto_ontology.dal.scope_lock import hold_scope, share_scope
 from auto_ontology.dal.session import write_transaction
@@ -55,8 +60,11 @@ def populate_tabular_data(data, num_workers, dialect):
                     f"Skipped stale empty-scope catalog cleanup for {database}: "
                     "saved connection scope or principal changed"
                 )
+            ensure_empty_vector_cleanup_table()
             with write_transaction():
-                return populate_db(tables_df, columns_df, database, num_workers)
+                result = populate_db(tables_df, columns_df, database, num_workers)
+                mark_empty_vector_cleanup_pending(database)
+                return result
     if tables_df is None or tables_df.empty:
         logger.warning("No tables found in source database; skipping graph population.")
         return {}
@@ -74,6 +82,7 @@ def populate_tabular_data(data, num_workers, dialect):
                 "saved connection scope or principal changed"
             )
         all_schemas = populate_db(tables_df, columns_df, database, num_workers)
+        clear_empty_vector_cleanup_pending(database)
 
         if "fks" in data:
             populate_fks(fks=data["fks"], database_name=database)
