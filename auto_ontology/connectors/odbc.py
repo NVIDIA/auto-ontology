@@ -43,6 +43,8 @@ DSN (``FILEDSN=``) and a direct, DSN-less connection (``DRIVER=``).
 * ``decimal_mode`` (``text``, ``binary`` or ``locale``) is pyodbc's
   ``Connection.decimal_mode``: how DECIMAL and NUMERIC values are read. The
   default here is ``text``, not pyodbc's ``binary``; see ``DEFAULT_DECIMAL_MODE``.
+  On Informix, whose MONEY values carry a currency symbol, it is ``locale`` when
+  that reads a known amount back exactly; see ``_DECIMAL_CHECK_SQL``.
 
 Driver-manager settings are the driver manager's, not this connector's: it passes
 no encodings, DSN overrides or wide-character options to pyodbc, so a DSN, an
@@ -76,6 +78,7 @@ import os
 import re
 import threading
 import time
+from decimal import Decimal
 from typing import Any, Mapping, Optional
 from urllib.parse import parse_qsl, unquote, urlparse
 
@@ -100,6 +103,20 @@ DEFAULT_LOGIN_TIMEOUT_S = 30
 # it, so the connector refuses to run on 5.4 (see _setup).
 DEFAULT_DECIMAL_MODE = "text"
 _DECIMAL_MODES = frozenset({"text", "binary", "locale"})
+
+# SQL_DBMS_NAME substring (lower case) -> a query for _DECIMAL_CHECK_VALUE as
+# each type the driver may return with a currency symbol. Informix's MONEY is
+# reported as SQL_DECIMAL but arrives as '$250.00', which ``text`` refuses.
+# ``locale`` drops the symbol, and with it any separator it does not expect:
+# where the server writes '250,00' it would return 25000. So it is used only
+# after reading a known value back exactly (see _use_locale_decimals_if_exact).
+_DECIMAL_CHECK_SQL: dict[str, str] = {
+    "informix": (
+        "SELECT CAST(-1234567.5 AS MONEY(12,2)), CAST(-1234567.5 AS DECIMAL(12,2)) "
+        "FROM systables WHERE tabid = 1"
+    ),
+}
+_DECIMAL_CHECK_VALUE = Decimal("-1234567.5")
 
 # Dialect used when the DBMS name is not recognised and no ``dialect=`` is
 # given. It must be a sqlglot dialect name: ``test_registry_dialects`` reads it
@@ -570,10 +587,9 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
             Dialect.get_or_raise(dialect)
         except ValueError as exc:
             raise ValueError(f"ODBC dialect: {exc}") from None
-    decimal_mode = (
-        reserved.get("decimal_mode", "").strip().lower() or DEFAULT_DECIMAL_MODE
-    )
-    if decimal_mode not in _DECIMAL_MODES:
+    # Empty when not given: the connector then chooses (see _setup).
+    decimal_mode = reserved.get("decimal_mode", "").strip().lower()
+    if decimal_mode and decimal_mode not in _DECIMAL_MODES:
         raise ValueError(
             f"ODBC decimal_mode {decimal_mode!r} is not one of "
             + ", ".join(sorted(_DECIMAL_MODES))
@@ -738,12 +754,14 @@ class ODBCDatabase(SQLDatabase):
 
     def _setup(self, settings: dict[str, Any], schemas: list[str] | None) -> None:
         """Read what the driver reports and fix this connection's scope."""
-        self._set_decimal_mode(settings["decimal_mode"])
+        self._set_decimal_mode(settings["decimal_mode"] or DEFAULT_DECIMAL_MODE)
         # Whether the driver takes SQL_ATTR_QUERY_TIMEOUT; found out on the
         # first timed statement (see execute).
         self._query_timeout_attr = True
         self._dbms_name = str(self._getinfo(_SQL_DBMS_NAME) or "")
         self._dbms_version = str(self._getinfo(_SQL_DBMS_VER) or "")
+        if not settings["decimal_mode"]:
+            self._use_locale_decimals_if_exact()
         # None: the lookup failed, so the standard double quote. A blank is the
         # driver saying it has no quoted identifiers (see _quote_name).
         quote = self._getinfo(_SQL_IDENTIFIER_QUOTE_CHAR)
@@ -877,6 +895,37 @@ class ODBCDatabase(SQLDatabase):
                 f"pyodbc {version or '(unknown version)'} cannot read DECIMAL and "
                 f"NUMERIC values as {mode!r}. Install pyodbc 5.5 or later, as the "
                 "connector's 'odbc' extra requires"
+            )
+
+    def _use_locale_decimals_if_exact(self) -> None:
+        """Read decimals as ``locale`` on an engine that needs it, if it is safe.
+
+        Only for the engines in ``_DECIMAL_CHECK_SQL``, and only when a known
+        value comes back exactly. Otherwise ``text`` stays: it raises on a value
+        with a currency symbol, which is better than a wrong amount.
+        """
+        name = self._dbms_name.lower()
+        sql = next((q for n, q in _DECIMAL_CHECK_SQL.items() if n in name), None)
+        if sql is None or not hasattr(self.conn, "decimal_mode"):
+            return
+        self.conn.decimal_mode = "locale"
+        exact = False
+        with self._lock:
+            cursor = self.conn.cursor()
+            try:
+                row = cursor.execute(sql).fetchone()
+                exact = row is not None and all(v == _DECIMAL_CHECK_VALUE for v in row)
+            except (self._pyodbc.Error, ArithmeticError) as exc:
+                logger.debug("ODBC decimal check failed (%s)", type(exc).__name__)
+                self._end_failed_transaction()
+            finally:
+                cursor.close()
+        if not exact:
+            self.conn.decimal_mode = DEFAULT_DECIMAL_MODE
+            logger.warning(
+                "ODBC: %s does not return money amounts in a format that can be "
+                "read safely, so queries on MONEY columns will fail",
+                self._dbms_name.strip(),
             )
 
     def _listed_spelling(self, catalog: str) -> str:

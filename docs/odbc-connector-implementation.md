@@ -96,7 +96,8 @@ textarea) or as an object, and maps the form's `database` to `metadata_database`
    and `login_timeout` from the URL. A `pyodbc.Error` passes through `_iodbc_hint`
    (section 8). Then `conn.decimal_mode` is set (default `DEFAULT_DECIMAL_MODE`,
    `text`): pyodbc's own default, `binary`, silently reads every Virtuoso decimal as
-   `-0`. A pyodbc without the attribute (< 5.4) already reads text.
+   `-0`. A pyodbc without the attribute (< 5.4) already reads text. On Informix, once the
+   engine is known, `_use_locale_decimals_if_exact` may change it to `locale` for `MONEY`.
 3. Everything from here on runs in `_setup`; if it raises, the connection is closed
    before the error propagates. Read `SQL_DBMS_NAME`, `SQL_DBMS_VER`, `SQL_IDENTIFIER_QUOTE_CHAR` and
    `SQL_CATALOG_NAME_SEPARATOR` and `SQL_CATALOG_LOCATION` with `SQLGetInfo`.

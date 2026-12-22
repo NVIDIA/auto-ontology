@@ -274,7 +274,7 @@ odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
 | `metadata_database` | The connection's name for routing. The UI sets it from "Connection Name". |
 | `login_timeout` | Whole seconds; default 30, 0 for no limit. |
 | `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. Both take `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off`; any other value, empty included, is refused, so a typo cannot flip the setting. With `autocommit=false`, a failed statement is rolled back, so it cannot leave the shared connection in an aborted transaction. |
-| `decimal_mode` | How DECIMAL and NUMERIC values are read: `text` (default), `binary` or `locale`. See "Decimals are read as text". |
+| `decimal_mode` | How DECIMAL and NUMERIC values are read: `text` (default; `locale` on Informix when that is safe), `binary` or `locale`. See "Decimals are read as text". |
 | anything else | Passed to the driver verbatim as an ODBC attribute (`Server`, `Port`, `Database`, ...). With a DSN or File DSN, only attributes the deployment allows; see "Approving drivers and File DSNs". |
 
 Each parameter above may appear only once, and so may each driver attribute (ignoring
@@ -535,6 +535,13 @@ URL the whole module is skipped as one test, and CI does not install the extra.
   or `locale` for one that formats numbers with grouping separators. `decimal_mode`
   arrived in pyodbc 5.5, so the `odbc` extra requires 5.5; on pyodbc 5.4, which can only
   read the struct, the connector refuses to connect rather than return wrong numbers.
+- **Informix `MONEY` is read only when the amount is certain.** Informix returns `MONEY`
+  with a currency symbol (`$250.00`), which `text` refuses. `locale` drops the symbol, but
+  also any separator it does not expect, so `250,00` would become `25000`. On Informix the
+  connector therefore reads a known amount back when it connects, and uses `locale` only if
+  that is exact. If it is not, for example where the server writes a decimal comma, it logs
+  a warning and keeps `text`, so a query on a `MONEY` column fails rather than return a
+  wrong amount. A `decimal_mode` in the URL is used as given, without this check.
 - **Read-only is advisory.** `readonly=true` sets `SQL_ATTR_ACCESS_MODE`, which
   drivers may ignore, so the connector does not claim engine-enforced read-only
   (`supports_read_only` is false).

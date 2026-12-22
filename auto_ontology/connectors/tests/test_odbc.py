@@ -13,6 +13,7 @@ real ``odbc://`` connection.
 from __future__ import annotations
 
 import sys
+from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,6 +24,7 @@ from sqlglot.dialects import DIALECTS
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
 from auto_ontology.connectors.odbc import (
+    _DECIMAL_CHECK_SQL,
     ODBCConfigurationError,
     ODBCDatabase,
     _dialect_for,
@@ -1095,6 +1097,85 @@ def test_decimal_mode_can_be_chosen(fake: SimpleNamespace, mode: str) -> None:
     fake.conn.decimal_mode = "binary"
     ODBCDatabase(f"{URL}&decimal_mode={mode}")
     assert fake.conn.decimal_mode == mode.lower()
+
+
+def _informix(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, *values: Any
+) -> list[str]:
+    """Make the fake Informix; return the modes set, in order.
+
+    *values* is the row the decimal check reads back; an exception is raised.
+    """
+    fake.conn.info[17] = "INFORMIX "
+    modes: list[str] = []
+
+    class Connection(FakeConnection):
+        def __setattr__(self, name: str, value: Any) -> None:
+            if name == "decimal_mode":
+                modes.append(value)
+            super().__setattr__(name, value)
+
+    fake.conn.decimal_mode = "binary"
+    fake.conn.__class__ = Connection
+    sql = _DECIMAL_CHECK_SQL["informix"]
+    if values and isinstance(values[0], Exception):
+        execute = FakeCursor.execute
+
+        def failing(cursor: FakeCursor, query: str, *params: Any) -> FakeCursor:
+            if query == sql:
+                raise values[0]
+            return execute(cursor, query, *params)
+
+        monkeypatch.setattr(FakeCursor, "execute", failing)
+    else:
+        fake.conn.responses[sql] = (["m", "d"], [values] if values else [])
+    return modes
+
+
+def test_informix_money_is_read_as_locale_once_a_known_amount_is_exact(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch
+) -> None:
+    amount = Decimal("-1234567.50")
+    modes = _informix(fake, monkeypatch, amount, amount)
+    ODBCDatabase(URL)
+    assert modes == ["text", "locale"]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        # '$-1234567,50' with its comma dropped: a hundred times too much.
+        (Decimal("-123456750"), Decimal("-1234567.50")),
+        (Decimal("-1234567.50"), Decimal("-123456750")),
+        (Decimal("1234567.50"), Decimal("-1234567.50")),  # '($1234567.50)'
+        (None, None),
+        (),
+        (FakeError("HY000", "unreadable"),),
+        (InvalidOperation(),),
+    ],
+)
+def test_informix_stays_on_text_when_an_amount_would_be_read_wrongly(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, values: tuple[Any, ...]
+) -> None:
+    modes = _informix(fake, monkeypatch, *values)
+    ODBCDatabase(URL)
+    assert modes == ["text", "locale", "text"]
+
+
+@pytest.mark.parametrize("mode", ["text", "binary", "locale"])
+def test_a_chosen_decimal_mode_is_not_second_guessed_on_informix(
+    fake: SimpleNamespace, monkeypatch: MonkeyPatch, mode: str
+) -> None:
+    modes = _informix(fake, monkeypatch)
+    ODBCDatabase(f"{URL}&decimal_mode={mode}")
+    assert modes == [mode]
+    assert _DECIMAL_CHECK_SQL["informix"] not in [e[0] for e in fake.conn.executed]
+
+
+def test_other_engines_are_not_asked_about_decimals(fake: SimpleNamespace) -> None:
+    fake.conn.decimal_mode = "binary"
+    ODBCDatabase(URL)
+    assert fake.conn.executed == []
 
 
 def test_an_unknown_decimal_mode_is_refused() -> None:
