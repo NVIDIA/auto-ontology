@@ -17,15 +17,21 @@ Term:
 ``apply`` replaces the summary's ``business_rules``; the next semantic
 compilation links each rule to its tables and columns.
 
-The split runs here, once, and never during compilation. Each rule is saved
-with its id, so a later rewording keeps the rule's Term; a split rerun on every
-compile could word a rule differently each time and replace its Term, with any
-certified edit on it.
+The compilation can also take the text itself and split it unreviewed:
+
+    python -m auto_ontology.semantic --database-name <database_name> \\
+        --rules-text-file rules.md
+
+Each rule is saved with its id, so a later rewording keeps the rule's Term. A
+split of the same text could word a rule differently and replace its Term,
+with any certified edit on it, so the text's hash is saved with the rules and
+an unchanged text is not split again.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import re
@@ -35,7 +41,11 @@ from pathlib import Path
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from auto_ontology.semantic.domain import BusinessRule, save_business_rules
+from auto_ontology.semantic.domain import (
+    BusinessRule,
+    business_rules_source,
+    save_business_rules,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +116,22 @@ def split_rules(text: str) -> list[BusinessRule]:
                 rule_text,
             )
         rules.append(BusinessRule(rule=rule_text))
+    return rules
+
+
+def save_rules_from_text(database_name: str, text: str) -> list[BusinessRule] | None:
+    """Split *text* and save its rules as *database_name*'s business rules.
+
+    Returns ``None``, asking no model and keeping the stored rules, when they
+    were split from this same text.
+    """
+    source = hashlib.sha256(text.strip().encode()).hexdigest()
+    if business_rules_source(database_name) == source:
+        logger.info("Business rules text unchanged; keeping the stored rules")
+        return None
+    rules = split_rules(text)
+    path = save_business_rules(database_name, rules, source_sha256=source)
+    logger.info("%d rule(s) split from the text and saved to %s", len(rules), path)
     return rules
 
 

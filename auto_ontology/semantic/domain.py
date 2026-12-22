@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 _SUMMARY_DIR = Path(".semantic_summaries")
 _PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+_RULES_SOURCE_KEY = "business_rules_source_sha256"
 
 
 class BusinessRule(BaseModel):
@@ -68,12 +69,19 @@ def load_domain_summary(database_name: str) -> DomainSummary | None:
         return None
 
 
-def save_business_rules(database_name: str, rules: list[BusinessRule]) -> Path:
+def save_business_rules(
+    database_name: str,
+    rules: list[BusinessRule],
+    *,
+    source_sha256: str | None = None,
+) -> Path:
     """Replace the business rules of *database_name*'s summary with *rules*.
 
     The summary's other keys are kept as stored; a database with no summary
     gets one holding only the rules. Each rule is written with its ``id``, so
     a later edit of its wording updates the same Term instead of replacing it.
+    *source_sha256* records the text the rules were split from; rules saved
+    without it are a reviewed list, and the record is removed.
     """
     path = _SUMMARY_DIR / f"{database_name}.json"
     stored = json.loads(path.read_text()) if path.exists() else {}
@@ -81,10 +89,26 @@ def save_business_rules(database_name: str, rules: list[BusinessRule]) -> Path:
         {"id": rule.rule_id, **rule.model_dump(exclude_defaults=True, exclude={"id"})}
         for rule in rules
     ]
+    if source_sha256:
+        stored[_RULES_SOURCE_KEY] = source_sha256
+    else:
+        stored.pop(_RULES_SOURCE_KEY, None)
     DomainSummary.model_validate(stored)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(stored, indent=2, ensure_ascii=False) + "\n")
     return path
+
+
+def business_rules_source(database_name: str) -> str | None:
+    """The SHA-256 of the text *database_name*'s rules were split from, if any."""
+    path = _SUMMARY_DIR / f"{database_name}.json"
+    if not path.exists():
+        return None
+    try:
+        source = json.loads(path.read_text()).get(_RULES_SOURCE_KEY)
+    except (ValueError, AttributeError):
+        return None
+    return source if isinstance(source, str) else None
 
 
 def load_system_prompt() -> str:

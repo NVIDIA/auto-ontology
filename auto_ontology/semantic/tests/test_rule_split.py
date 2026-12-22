@@ -123,6 +123,64 @@ def test_saving_rules_creates_a_missing_summary(summaries: Path) -> None:
     assert summary is not None and summary.business_rules[0].rule == "x"
 
 
+def test_a_text_is_split_into_the_summary_once(
+    monkeypatch: pytest.MonkeyPatch, summaries: Path
+) -> None:
+    llm = _llm(monkeypatch, rs._Rules(rules=["Free users are served after paid ones."]))
+
+    saved = rs.save_rules_from_text("db", TEXT)
+    again = rs.save_rules_from_text("db", TEXT + "\n")
+
+    assert saved is not None and [r.rule for r in saved] == [
+        "Free users are served after paid ones."
+    ]
+    assert again is None
+    assert llm.call_count == 1
+    summary = load_domain_summary("db")
+    assert summary is not None
+    assert [r.rule for r in summary.business_rules] == [
+        "Free users are served after paid ones."
+    ]
+
+
+def test_a_changed_text_or_a_reviewed_list_resplits(
+    monkeypatch: pytest.MonkeyPatch, summaries: Path
+) -> None:
+    llm = _llm(monkeypatch, rs._Rules(rules=["Free users are served after paid ones."]))
+
+    rs.save_rules_from_text("db", TEXT)
+    rs.save_rules_from_text("db", TEXT + " Paid users go first.")
+    rs.save_business_rules("db", [BusinessRule(rule="Reviewed.")])
+    rs.save_rules_from_text("db", TEXT)
+
+    assert llm.call_count == 3
+
+
+def test_compile_splits_the_rules_text_before_compiling(
+    monkeypatch: pytest.MonkeyPatch, summaries: Path, tmp_path: Path
+) -> None:
+    from auto_ontology.semantic import __main__ as cli
+    from auto_ontology.semantic import compile as semantic_compile
+    from auto_ontology.vdb import postgres
+
+    _llm(monkeypatch, rs._Rules(rules=["Free users are served after paid ones."]))
+    compiled: list[list[str]] = []
+    monkeypatch.setattr(
+        semantic_compile,
+        "run_semantic_compilation",
+        lambda db: compiled.append(
+            [r.rule for r in load_domain_summary(db).business_rules]  # type: ignore[union-attr]
+        ),
+    )
+    monkeypatch.setattr(postgres, "dispose_engine", lambda: None)
+    text_file = tmp_path / "rules.md"
+    text_file.write_text(TEXT)
+
+    cli.main(["--database-name", "db", "--rules-text-file", str(text_file)])
+
+    assert compiled == [["Free users are served after paid ones."]]
+
+
 def test_a_reviewed_list_reads_back_objects_and_bare_strings() -> None:
     rules = [BusinessRule(rule="A."), BusinessRule(id="b", rule="B.", tables=["t"])]
 
