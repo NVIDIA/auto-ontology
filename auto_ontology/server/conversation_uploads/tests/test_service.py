@@ -968,10 +968,12 @@ def test_invalid_embedding_dimensions_do_not_block_transcript_vector_cleanup(
     assert deleted is not None
     assert order == [
         "hold:u1",
+        "lock:u1",
         "vectors:conversation",
         "vectors:conversation_semantic",
         "vectors:1hop_pathes",
         "rows:u1",
+        "unlock:u1",
     ]
     assert len(queries) == 6
     assert shared == ["scope", "/scope"]
