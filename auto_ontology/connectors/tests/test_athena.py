@@ -1458,6 +1458,21 @@ def test_history_returns_recent_successful_selects_newest_first() -> None:
     ]
 
 
+def test_history_without_a_catalog_belongs_to_the_default_one() -> None:
+    """Athena leaves the catalog out of an execution that ran in the default
+    one, so a connection to another catalog must not take it as its own."""
+    executions = [_execution("SELECT * FROM orders", catalog=None)]
+    default = AthenaDatabase(HISTORY_URL)
+    _with_history(default, "primary", executions)
+    other = AthenaDatabase("athena://us-east-1/lake?include_query_history=true")
+    _with_history(other, "primary", executions)
+
+    assert default.get_queries(hours=24)["query_text"].tolist() == [
+        "SELECT * FROM orders"
+    ]
+    assert other.get_queries(hours=24).empty
+
+
 def test_history_keeps_a_query_that_waited_long_before_it_ran() -> None:
     """An execution is in the window by when it ended. One queued for hours in
     a capacity reservation was submitted long before and still belongs."""

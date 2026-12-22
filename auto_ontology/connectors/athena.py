@@ -1082,8 +1082,9 @@ class AthenaDatabase(SQLDatabase):
         if substatement and str(substatement).upper() != "SELECT":
             return None
         context = execution.get("QueryExecutionContext") or {}
-        catalog = context.get("Catalog")
-        if catalog and str(catalog).casefold() != self._catalog.casefold():
+        # An execution that names no catalog ran in the default one.
+        catalog = str(context.get("Catalog") or DEFAULT_CATALOG)
+        if catalog.casefold() != self._catalog.casefold():
             return None
         # An unqualified table name means the context database. Run from one
         # that was not ingested, it would be matched to a table of the same
