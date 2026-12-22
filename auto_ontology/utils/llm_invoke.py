@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterator, Type, TypeVar
 
 import requests as _requests
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from auto_ontology.utils.model_config import resolve
@@ -740,7 +740,7 @@ def invoke_with_retry(
     base_wait: float = 2.0,
     max_wait: float = 60.0,
     cancelled: threading.Event | None = None,
-):
+) -> AIMessage:
     """``llm.invoke(messages)``, retried with exponential backoff on transient errors.
 
     For a caller whose call sits in the middle of a longer conversation, where

@@ -357,3 +357,43 @@ def test_explanation_is_not_streamed_after_a_newer_question(
     )
 
     assert [e.get("type") for e in slot.buffer] == ["result", "charts"]
+
+
+def test_explanation_is_not_streamed_when_persisting_it_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explanation a reload could not bring back is not shown live either."""
+
+    def _store_down(**_kwargs: Any) -> bool:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(router, "persist_assistant_result", lambda **_kwargs: None)
+    monkeypatch.setattr(router, "persist_explanation_message", _store_down)
+    monkeypatch.setattr(
+        router,
+        "_build_charts_event",
+        lambda _slot, _ans: {
+            "type": "charts",
+            "content": "",
+            "sql_response": '[{"x": 1}]',
+        },
+    )
+    monkeypatch.setattr(router, "explain_sql_results", lambda **_kwargs: "Lost.")
+    monkeypatch.setattr(router, "is_flag_enabled", lambda _key: True)
+    monkeypatch.setattr(router, "_non_reasoning_llm", object())
+    monkeypatch.setattr(router, "_release", lambda _slot: None)
+
+    slot = _run_pump(
+        [
+            {
+                "type": "result",
+                "answer": {
+                    "response": "x = 1.",
+                    "sql_code": "SELECT 1 AS x",
+                    "sql_response_from_db": ['[{"x": 1}]'],
+                },
+            }
+        ]
+    )
+
+    assert [e.get("type") for e in slot.buffer] == ["result", "charts"]

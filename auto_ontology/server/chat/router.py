@@ -465,12 +465,15 @@ def _build_explanation_event(
             content=explanation,
         )
     except Exception:  # noqa: BLE001 — persistence must not break SSE
+        # Nothing confirmed this turn is still current, and a reload could not
+        # bring the explanation back.
         logger.exception("Failed to persist explanation message")
-    else:
-        if not written:
-            # A newer question already follows this turn; streaming the
-            # explanation now would attach it to that question's answer.
-            return None
+        return None
+
+    if not written:
+        # A newer question already follows this turn; streaming the
+        # explanation now would attach it to that question's answer.
+        return None
 
     return {"type": "explanation", "content": explanation}
 
