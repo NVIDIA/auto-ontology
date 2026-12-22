@@ -717,6 +717,20 @@ def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
     return connectors
 
 
+def get_connectors_with_meta(
+    *, lease: bool = False
+) -> tuple[list[SQLDatabase], list[tuple[str, str]]]:
+    """Connectors with their (database_name, kind) metadata, aligned.
+
+    Kind is ``"env"`` for CONNECTION_STRINGS connectors, ``"databricks"``
+    or ``"other"`` for stored connections. Ingestion needs it: an
+    env connector revalidates env admissibility before writing, so
+    queued env work stands down beside a UI connection created
+    since it loaded. The metadata describes exactly this set.
+    """
+    return _get_connectors_with_meta(lease=lease)
+
+
 def _get_connectors_with_meta(
     *, lease: bool = False
 ) -> tuple[list[SQLDatabase], list[tuple[str, str]]]:

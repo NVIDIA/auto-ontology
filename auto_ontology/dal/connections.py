@@ -71,6 +71,10 @@ class ConnectionRecord:
     failed: the legacy catalog copy, if any, is deliberately *not* used, so
     a masked failure cannot revive stale credentials. ``corrupt`` means the
     stored value decoded to something that is not a connection mapping.
+    ``stored_payload`` says the catalog row itself carries a connection
+    value, which proves a UI connection exists even when Vault cannot be
+    read; without it, a failed lookup is genuinely unknown (a secret-only
+    connection and an empty row look the same).
     """
 
     name: str
@@ -78,6 +82,7 @@ class ConnectionRecord:
     lookup_failed: bool = False
     corrupt: bool = False
     legacy_catalog_copy: bool = False
+    stored_payload: bool = False
 
     @property
     def state(self) -> ConnectionRecordState:
@@ -136,32 +141,40 @@ def _record_from_row(
 ) -> ConnectionRecord:
     name = str(row["name"])
     stored = row["connection"]
+    stored_payload = stored is not None and stored != ""
     if lookup_failed:
-        return ConnectionRecord(name, None, lookup_failed=True)
+        return ConnectionRecord(
+            name, None, lookup_failed=True, stored_payload=stored_payload
+        )
     if corrupt:
         # Vault answered with undecodable contents: known-bad record.
         # The legacy catalog copy is not used, exactly as for a failed
         # lookup, so stale credentials cannot revive behind it.
-        return ConnectionRecord(name, None, corrupt=True)
+        return ConnectionRecord(name, None, corrupt=True, stored_payload=stored_payload)
     if secret is not None:
         if not isinstance(secret, Mapping) or not secret:
             # Present but not a connection object, empty included:
             # known-bad, never a reason to revive the catalog copy.
-            return ConnectionRecord(name, None, corrupt=True)
+            return ConnectionRecord(
+                name, None, corrupt=True, stored_payload=stored_payload
+            )
         return ConnectionRecord(
-            name, secret, legacy_catalog_copy=stored is not None and stored != ""
+            name,
+            secret,
+            legacy_catalog_copy=stored_payload,
+            stored_payload=stored_payload,
         )
-    if stored is not None and stored != "":
+    if stored_payload:
         # Any stored JSON value is a record, falsey included: false/0/[]
         # are corrupt payloads, not an empty row. Reading them as empty
         # would launder a known-bad record into env admissibility.
         try:
             decoded = json.loads(stored) if isinstance(stored, str) else stored
         except ValueError:
-            return ConnectionRecord(name, None, corrupt=True)
+            return ConnectionRecord(name, None, corrupt=True, stored_payload=True)
         if not isinstance(decoded, Mapping):
-            return ConnectionRecord(name, None, corrupt=True)
-        return ConnectionRecord(name, decoded)
+            return ConnectionRecord(name, None, corrupt=True, stored_payload=True)
+        return ConnectionRecord(name, decoded, stored_payload=True)
     return ConnectionRecord(name, None)
 
 
@@ -267,27 +280,49 @@ def read_connection_record(database_name: str) -> ConnectionRecord | None:
     )
 
 
-def live_connection_identities(database_name: str) -> set[str]:
-    """Exact identities live in *database_name*'s equivalence class.
+def live_connection_identities(
+    database_name: str,
+    preexisting_identities: set[str] | None = None,
+) -> set[str]:
+    """Proven live identities in *database_name*'s equivalence class.
 
-    Non-empty record names (corrupt/unreadable included: the name is
-    known even when contents are not), plus the canonical name when
-    an orphan secret sits there with no row. Delete snapshots this
-    set and delete-cleanup compares against it, so a sibling that
-    already existed at delete time is not mistaken for a successor
-    created since; both sides must define "live identity" the same
-    way, which is why this is one helper. A Vault lookup failure
-    raises: unknown is not absent.
+    Tri-state, because a failed Vault lookup on a row with no stored
+    payload is unknown, not a successor and not absent: it could
+    hide a secret-only connection, or be the empty row a delete
+    left behind. Such a record raises ``ConnectionError`` (so
+    delete-cleanup retries bounded instead of standing down
+    forever), unless its exact name is in *preexisting_identities*,
+    the delete-time snapshot: then it is the sibling that already
+    existed, and it is ignored rather than counted. A corrupt
+    record, a readable payload, or an unreadable record whose row
+    carries a stored payload proves a connection exists and counts.
+    The canonical name also counts when an orphan secret sits there
+    with no row; that probe raises on lookup failure too, unless
+    the canonical name is already in the snapshot. A same-spelling
+    recreation inside the snapshot window stays indistinguishable
+    by name, as before.
     """
-    identities = {
-        record.name
-        for record in find_connection_records(database_name)
-        if record.state is not ConnectionRecordState.EMPTY_ROW
-    }
+    preexisting = preexisting_identities or set()
+    identities: set[str] = set()
+    for record in find_connection_records(database_name):
+        if record.state is ConnectionRecordState.EMPTY_ROW:
+            continue
+        if (
+            record.state is ConnectionRecordState.UNREADABLE
+            and not record.stored_payload
+        ):
+            if record.name in preexisting:
+                continue
+            raise ConnectionError(
+                f"connection record {record.name!r} could not be read "
+                "from Vault; whether a successor owns this name is unknown"
+            )
+        identities.add(record.name)
     canonical_name = canonical_database_name(database_name)
     if (
         canonical_name
         and canonical_name not in identities
+        and canonical_name not in preexisting
         and has_secret(canonical_name)
     ):
         identities.add(canonical_name)

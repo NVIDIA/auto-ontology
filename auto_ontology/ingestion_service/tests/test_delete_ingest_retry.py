@@ -256,14 +256,14 @@ def test_successor_guard_snapshot_distinguishes_sibling_from_successor(
     from auto_ontology.dal import connections as conn_mod
 
     monkeypatch.setattr(
-        conn_mod, "live_connection_identities", lambda name: {"strasse"}
+        conn_mod, "live_connection_identities", lambda name, *a, **k: {"strasse"}
     )
     assert reset_mod._successor_exists("straße", ["strasse"]) is False
     assert reset_mod._successor_exists("straße", []) is True
     monkeypatch.setattr(
         conn_mod,
         "live_connection_identities",
-        lambda name: {"strasse", "STRASSE"},
+        lambda name, *a, **k: {"strasse", "STRASSE"},
     )
     assert reset_mod._successor_exists("straße", ["strasse"]) is True
     monkeypatch.setattr(conn_mod, "connection_exists", lambda name: True)
@@ -277,9 +277,14 @@ def test_env_dormant_beside_ui_sibling_does_not_veto(
     eligible; a live UI sibling makes env dormant."""
     monkeypatch.setattr(mod, "env_owns_database", lambda name: True)
     monkeypatch.setattr(mod, "_env_is_eligible", lambda: False)
-    seen = {}
+    seen: dict[str, Any] = {}
 
-    def fake_delete(name, mode=None, preexisting_identities=None, **kwargs):
+    def fake_delete(
+        name: str,
+        mode: Any = None,
+        preexisting_identities: list[str] | None = None,
+        **kwargs: Any,
+    ) -> Any:
         seen["preexisting"] = preexisting_identities
         return _honor_env_check(kwargs)
 
@@ -478,3 +483,203 @@ def test_env_callback_evaluated_by_real_delete_all_data(
 
     with pytest.raises(ConnectionError, match="unknown"):
         reset_mod.delete_all_data("catalog", env_successor_check=probe_fails)
+
+
+def test_unreadable_successor_is_tri_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unknown is not a successor and not absent either.
+
+    An unreadable record with no stored payload could hide a
+    secret-only successor: outside the delete-time snapshot it
+    raises for the bounded retry, inside the snapshot it is the
+    sibling that already existed and cleanup proceeds. A corrupt
+    record, or an unreadable one with a stored payload, proves a
+    connection exists and stands cleanup down.
+    """
+    from auto_ontology.dal import connections as conn_mod
+    from auto_ontology.dal import reset as reset_mod
+
+    def records(*recs: Any) -> None:
+        monkeypatch.setattr(
+            conn_mod, "find_connection_records", lambda name: list(recs)
+        )
+        monkeypatch.setattr(conn_mod, "has_secret", lambda name: False)
+
+    unreadable = conn_mod.ConnectionRecord(
+        name="demo", connection=None, lookup_failed=True
+    )
+    records(unreadable)
+    with pytest.raises(ConnectionError):
+        reset_mod._successor_exists("demo", [])
+    assert reset_mod._successor_exists("demo", ["demo"]) is False
+
+    records(conn_mod.ConnectionRecord(name="demo", connection=None, corrupt=True))
+    assert reset_mod._successor_exists("demo", []) is True
+    assert reset_mod._successor_exists("demo", ["demo"]) is False
+
+    records(
+        conn_mod.ConnectionRecord(
+            name="demo",
+            connection=None,
+            lookup_failed=True,
+            stored_payload=True,
+        )
+    )
+    assert reset_mod._successor_exists("demo", []) is True
+
+    records(conn_mod.ConnectionRecord(name="demo", connection=None))
+    assert reset_mod._successor_exists("demo", []) is False
+
+
+def test_delete_cleanup_retries_unreadable_then_cleans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """First lookup fails for the deleted name, retry reads an
+    empty row: cleanup runs instead of standing down forever."""
+    from contextlib import contextmanager
+
+    from auto_ontology.dal import connections as conn_mod
+    from auto_ontology.dal import reset as reset_mod
+
+    @contextmanager
+    def noop(*a: Any, **k: Any) -> Any:
+        yield SimpleNamespace(commit_attempted=False)
+
+    reads = [
+        [
+            conn_mod.ConnectionRecord(
+                name="catalog", connection=None, lookup_failed=True
+            )
+        ],
+        [conn_mod.ConnectionRecord(name="catalog", connection=None)],
+    ]
+    monkeypatch.setattr(conn_mod, "find_connection_records", lambda name: reads.pop(0))
+    monkeypatch.setattr(conn_mod, "has_secret", lambda name: False)
+    monkeypatch.setattr(reset_mod, "hold_scope", noop)
+    monkeypatch.setattr(reset_mod, "write_transaction", noop)
+    monkeypatch.setattr(reset_mod, "_delete_semantic_rows", lambda name: None)
+    monkeypatch.setattr(reset_mod, "_delete_data_rows", lambda name: None)
+    monkeypatch.setattr(reset_mod, "_delete_semantic_vectors", lambda name: 0)
+    monkeypatch.setattr(reset_mod, "_delete_data_vectors", lambda name, ledger=None: 0)
+    monkeypatch.setattr(mod, "env_owns_database", lambda name: False)
+    monkeypatch.setattr(mod, "_env_is_eligible", lambda: True)
+
+    result = mod._run_delete_ingest(
+        "catalog",
+        ResetMode.DELETE_CLEANUP,
+        attempts=3,
+        sleep=lambda _: None,
+        preexisting_identities=[],
+    )
+    assert result.status == "deleted"
+    assert reads == []
+
+
+def test_commit_unknown_is_terminal_and_precommit_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failure after the commit was attempted may already have
+    wiped: typed terminal error, never a second wipe by name. A
+    pre-commit failure keeps the original error for bounded retry."""
+    from contextlib import contextmanager
+
+    from auto_ontology.dal import connections as conn_mod
+    from auto_ontology.dal import reset as reset_mod
+
+    @contextmanager
+    def noop(*a: Any, **k: Any) -> Any:
+        yield
+
+    monkeypatch.setattr(reset_mod, "hold_scope", noop)
+    monkeypatch.setattr(conn_mod, "connection_exists", lambda name: False)
+    monkeypatch.setattr(reset_mod, "_delete_semantic_rows", lambda name: None)
+    monkeypatch.setattr(reset_mod, "_delete_data_rows", lambda name: None)
+
+    @contextmanager
+    def commit_ack_lost() -> Any:
+        yield SimpleNamespace(commit_attempted=True)
+        raise ConnectionError("commit acknowledgment lost")
+
+    monkeypatch.setattr(reset_mod, "write_transaction", commit_ack_lost)
+    with pytest.raises(reset_mod.ResetCommitUnknownError) as caught:
+        reset_mod.delete_all_data("catalog")
+    assert caught.value.result.status == "commit_unknown"
+
+    @contextmanager
+    def precommit_failure() -> Any:
+        yield SimpleNamespace(commit_attempted=False)
+        raise ConnectionError("db unreachable")
+
+    monkeypatch.setattr(reset_mod, "write_transaction", precommit_failure)
+    with pytest.raises(ConnectionError, match="unreachable"):
+        reset_mod.delete_all_data("catalog")
+
+    calls = {"n": 0}
+
+    def ambiguous(name: str | None, mode: Any = None, **kwargs: Any) -> Any:
+        calls["n"] += 1
+        raise reset_mod.ResetCommitUnknownError(
+            ResetResult(
+                database_name=name,
+                data_rows=0,
+                semantic_rows=0,
+                status="commit_unknown",
+            )
+        )
+
+    monkeypatch.setattr(mod, "delete_all_data", ambiguous)
+    result = mod._run_delete_ingest(
+        "catalog",
+        ResetMode.DELETE_CLEANUP,
+        attempts=3,
+        sleep=lambda _: (_ for _ in ()).throw(AssertionError("must not retry")),
+    )
+    assert result.status == "commit_unknown"
+    assert calls["n"] == 1
+
+
+def test_write_transaction_signals_commit_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The phase signal flips before commit, so a lost commit
+    acknowledgment is distinguishable from a rollback."""
+    from auto_ontology.dal import session as session_mod
+
+    class _Transaction:
+        def commit(self) -> None:
+            raise ConnectionError("commit acknowledgment lost")
+
+        def rollback(self) -> None:
+            raise AssertionError("commit failure must not roll back")
+
+    class _Connection:
+        def __enter__(self) -> "_Connection":
+            return self
+
+        def __exit__(self, *a: Any) -> None:
+            return None
+
+        def begin(self) -> _Transaction:
+            return _Transaction()
+
+    class _Engine:
+        def connect(self) -> _Connection:
+            return _Connection()
+
+    monkeypatch.setattr(session_mod, "get_engine", lambda: _Engine())
+    with pytest.raises(ConnectionError, match="acknowledgment"):
+        with session_mod.write_transaction() as txn:
+            assert txn.commit_attempted is False
+    assert txn.commit_attempted is True
+
+
+def test_env_probe_timeout_is_unknown_not_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timed-out env probe raises; it never reads as no owner."""
+    from auto_ontology.ingestion_service import connections as conn_mod
+
+    _patch_env(monkeypatch, [TimeoutError("handshake stalled")])
+    with pytest.raises(ConnectionError, match="ownership unknown"):
+        conn_mod.env_owns_database("catalog")

@@ -30,6 +30,11 @@ def test_parse_connection_string() -> None:
         "user": "user@domain",
         "password": "secret/value",
         "database": "beaver db",
+        # Finite waits, so an env ownership probe inside the reset
+        # scope lock cannot hang on a stalled handshake or ping.
+        "connection_timeout": 10,
+        "read_timeout": 120,
+        "write_timeout": 120,
     }
 
 

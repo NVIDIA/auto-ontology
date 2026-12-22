@@ -18,15 +18,17 @@ from auto_ontology.connectors.base import SQLDatabase
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.connectors.registry import (
     close_ephemeral_connectors,
-    get_connectors,
+    get_connectors_with_meta,
     invalidate_connectors_cache,
 )
 from auto_ontology.dal.reset import (
+    ResetCommitUnknownError,
     ResetMode,
     ResetVectorsPendingError,
     delete_all_data,
     delete_semantic_layer,
 )
+from auto_ontology.dal.scope_lock import share_scope
 from auto_ontology.ingestion_service.connections import env_owns_database
 from auto_ontology.infra.feature_flags import (
     PII_DETECTION_ENABLED_KEY,
@@ -84,7 +86,7 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
-def run_ingest(connector: SQLDatabase) -> None:
+def run_ingest(connector: SQLDatabase, *, kind: str | None = None) -> None:
     """Extract, embed, and persist a connector's tabular catalog.
 
     The connector's lifecycle is owned by the caller — ``run_ingest`` does not
@@ -100,11 +102,58 @@ def run_ingest(connector: SQLDatabase) -> None:
     seconds for everything else — so the sync writes chunks to pgvector as they
     arrive, and a failure three minutes in has already persisted most of the
     changes, with the untouched rows still in place.
+
+    The whole run shares the scope lock, so a reset drains an active
+    ingest instead of wiping between its catalog and vector halves;
+    the share is held through embedding, so a reset waits for the
+    run rather than the other way round. Catalog writes fan out to
+    a thread pool that does not inherit the shared-scope context,
+    so they must not take ``wait_for_reset`` themselves: a waiting
+    reset would queue behind this share while the pool queued
+    behind the reset. An env-kind connector (*kind* from the
+    registry metadata) revalidates env admissibility inside the
+    share before writing, so queued env work stands down when a UI
+    connection has appeared since it loaded.
     """
     if connector is None:
         raise ValueError("Connector is not set")
 
     database_name = connector.database_name
+    with share_scope(database_name):
+        if kind == "env" and not _env_still_admissible(database_name):
+            return
+        _run_ingest_locked(connector, database_name)
+
+
+def _env_still_admissible(database_name: str) -> bool:
+    """Whether an env connector may still write, checked in-lock.
+
+    A proven UI/unreadable/corrupt record means env is dormant and
+    this run skips. A whole-store read failure keeps the registry's
+    named degraded exception (env serves that call when nothing is
+    known), so it logs and proceeds rather than reversing it here.
+    """
+    try:
+        eligible = _env_is_eligible()
+    except Exception as exc:  # noqa: BLE001 - degraded mode, logged below
+        logger.warning(
+            "Env admissibility recheck failed for database %s (%s); "
+            "continuing under the store-outage env fallback",
+            database_name,
+            type(exc).__name__,
+        )
+        return True
+    if not eligible:
+        logger.info(
+            "Data ingestion skipped for database %s: env fallback is "
+            "no longer admissible beside a UI connection",
+            database_name,
+        )
+    return eligible
+
+
+def _run_ingest_locked(connector: SQLDatabase, database_name: str) -> None:
+    """Body of :func:`run_ingest`, shared scope already held."""
     embed_params = get_embed_params()
 
     started = time.monotonic()
@@ -161,24 +210,25 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
             # Lease the set for the extraction: a partial load is
             # uncached and a concurrent rebuild must not close the
             # pooled connector under this ingest.
-            connectors = get_connectors(lease=True)
+            connectors, meta = get_connectors_with_meta(lease=True)
             try:
-                connector = next(
+                found = next(
                     (
-                        c
-                        for c in connectors
+                        (c, meta[index][1] if index < len(meta) else None)
+                        for index, c in enumerate(connectors)
                         if str(getattr(c, "database_name", "")).strip().casefold()
                         == key
                     ),
                     None,
                 )
-                if connector is None:
+                if found is None:
                     logger.error(
                         "Ingest skipped: no loaded connector for database %s",
                         database_name,
                     )
                     return
-                run_ingest(connector)
+                connector, kind = found
+                run_ingest(connector, kind=kind)
             finally:
                 close_ephemeral_connectors(connectors)
             # Unconditional, unlike the ingest pass's own replay: neither
@@ -237,6 +287,8 @@ def _run_delete_ingest(
     failure, and is never retried. A vectors-pending partial is
     terminal too: the relational wipe already committed, and
     re-running the whole reset could delete data written since.
+    A commit-unknown partial is terminal for the same reason: the
+    wipe may already have landed. Only pre-commit failures retry.
     Raises after the bound so the trigger thread logs the loss.
     Operator reset runs once (see below).
     """
@@ -286,6 +338,14 @@ def _run_delete_ingest(
             logger.error(
                 "Delete-ingest for database %s committed its rows; "
                 "vector cleanup pending, not retrying the wipe",
+                database_name,
+            )
+            return partial.result
+        except ResetCommitUnknownError as partial:
+            logger.error(
+                "Delete-ingest for database %s attempted its commit "
+                "and the outcome is unknown; not retrying the wipe, "
+                "operator reset recovers after re-verifying",
                 database_name,
             )
             return partial.result

@@ -38,7 +38,7 @@ from auto_ontology.dal.column_attribute_reviews import (
     mark_column_reviews_of_deleted_sources,
 )
 from auto_ontology.dal.scope_lock import hold_operator_reset, hold_scope
-from auto_ontology.dal.session import store, write_transaction
+from auto_ontology.dal.session import WriteTransaction, store, write_transaction
 from auto_ontology.dal.sql_attribute_reviews import (
     flag_untracked_of_sources,
     mark_reviews_of_deleted_sources,
@@ -81,10 +81,11 @@ class ResetResult:
     database_name: str | None
     data_rows: int
     semantic_rows: int
-    #: ``"deleted"``, or ``"skipped_successor"`` when delete-cleanup
-    #: stood down for a proven successor -- distinguishable from a
-    #: reset that ran and found nothing, so "202 but kept
-    #: everything" is observable.
+    #: ``"deleted"``, ``"skipped_successor"`` when delete-cleanup
+    #: stood down for a proven successor, ``"vectors_pending"`` or
+    #: ``"commit_unknown"`` for the typed partial errors --
+    #: distinguishable from a reset that ran and found nothing, so
+    #: "202 but kept everything" is observable.
     status: str = "deleted"
 
 
@@ -102,6 +103,27 @@ class ResetVectorsPendingError(RuntimeError):
         super().__init__(
             f"reset of {result.database_name!r} committed its rows but "
             "vector cleanup did not finish"
+        )
+        self.result = result
+
+
+class ResetCommitUnknownError(RuntimeError):
+    """The relational commit was attempted and its outcome is unknown.
+
+    The commit may have landed with only its acknowledgment lost,
+    so the wipe may already have happened. Terminal for callers'
+    retry loops, like :class:`ResetVectorsPendingError`: re-running
+    the reset by name could delete data written since. Vector
+    cleanup is not attempted either, since deleting vectors for
+    rows that may have survived is the bad direction. ``result``
+    carries status ``"commit_unknown"``; operator reset is the
+    recovery once the target is re-verified.
+    """
+
+    def __init__(self, result: ResetResult) -> None:
+        super().__init__(
+            f"reset of {result.database_name!r} attempted its commit "
+            "and the outcome is unknown; not retrying the wipe"
         )
         self.result = result
 
@@ -476,8 +498,12 @@ def _successor_exists(
     identity outside the snapshot is a successor: a sibling that
     already existed at delete time does not veto cleanup of the
     detached exact name, while the deleted name reappearing (never
-    in its own snapshot) or a new variant does. Check failure
-    raises: unknown is not absent.
+    in its own snapshot) or a new variant does. An unreadable
+    record with no stored payload outside the snapshot raises:
+    unknown is not a successor (standing down would lose the
+    cleanup forever) and not absent either, so the caller retries
+    bounded. Inside the snapshot it is ignored, and a corrupt or
+    stored-payload record is a proven successor.
     """
     from auto_ontology.dal.connections import (
         connection_exists,
@@ -486,7 +512,8 @@ def _successor_exists(
 
     if preexisting_identities is None:
         return connection_exists(database_name)
-    return bool(live_connection_identities(database_name) - set(preexisting_identities))
+    snapshot = set(preexisting_identities)
+    return bool(live_connection_identities(database_name, snapshot) - snapshot)
 
 
 def delete_all_data(
@@ -527,7 +554,10 @@ def delete_all_data(
     if two siblings' backends report the same exact graph name,
     their graphs were already merged and the exact reset wipes the
     merged graph. Both need a surrogate identity/generation, a
-    maintainer schema decision.
+    maintainer schema decision. A commit whose acknowledgment is
+    lost raises :class:`ResetCommitUnknownError` and is never
+    auto-retried; that cleanup may be lost until an operator
+    re-verifies and resets.
     """
     mode = ResetMode(mode)
     if mode is ResetMode.OPERATOR_RESET and database_name is None:
@@ -574,16 +604,33 @@ def delete_all_data(
         # recompiles it. That is exactly the half-state this function's
         # ordering rule exists to avoid, and the ordering alone could not
         # prevent it.
-        with write_transaction():
-            identity = (
-                _capture_identity_row(database_name)
-                if mode is ResetMode.OPERATOR_RESET and database_name is not None
-                else _NO_IDENTITY_ROW
-            )
-            _delete_semantic_rows(database_name)
-            _delete_data_rows(database_name)
-            if database_name is not None:
-                _restore_identity_row(database_name, identity)
+        # Phase-typed failure: pre-commit, nothing wiped and the
+        # caller may retry bounded; post-commit-attempt, the wipe
+        # may already have landed, so convert to the typed terminal
+        # error instead of letting a retry wipe by name again.
+        txn: WriteTransaction | None = None
+        try:
+            with write_transaction() as txn:
+                identity = (
+                    _capture_identity_row(database_name)
+                    if mode is ResetMode.OPERATOR_RESET and database_name is not None
+                    else _NO_IDENTITY_ROW
+                )
+                _delete_semantic_rows(database_name)
+                _delete_data_rows(database_name)
+                if database_name is not None:
+                    _restore_identity_row(database_name, identity)
+        except Exception:
+            if getattr(txn, "commit_attempted", False):
+                raise ResetCommitUnknownError(
+                    ResetResult(
+                        database_name=database_name,
+                        data_rows=0,
+                        semantic_rows=0,
+                        status="commit_unknown",
+                    )
+                ) from None
+            raise
 
         # Outside the transaction on purpose: pgvector is reached over its own
         # connection and cannot be rolled back with the rows. Doing it after

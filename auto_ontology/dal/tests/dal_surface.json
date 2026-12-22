@@ -63,7 +63,7 @@
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "list_connections_strict": "() -> 'list[dict[str, Any]]'",
-    "live_connection_identities": "(database_name: 'str') -> 'set[str]'",
+    "live_connection_identities": "(database_name: 'str', preexisting_identities: 'set[str] | None' = None) -> 'set[str]'",
     "read_connection_record": "(database_name: 'str') -> 'ConnectionRecord | None'",
     "read_connection_records": "() -> 'list[ConnectionRecord]'",
     "select_connection_record": "(records: 'list[ConnectionRecord]', database_name: 'str') -> 'ConnectionRecord | None'",
@@ -230,6 +230,7 @@
     "upsert_pql_analysis_node": "(analysis_id: 'str', name: 'str', description: 'str', pql: 'str') -> 'None'"
   },
   "reset": {
+    "ResetCommitUnknownError": "class(RuntimeError)",
     "ResetMode": "class(StrEnum)",
     "ResetResult": "class(object)",
     "ResetVectorsPendingError": "class(RuntimeError)",
@@ -285,13 +286,14 @@
   },
   "session": {
     "StoreConn": "class(object)",
+    "WriteTransaction": "class(object)",
     "dispose_engine": "() -> 'None'",
     "get_engine": "() -> 'Engine'",
     "in_write_transaction": "() -> 'bool'",
     "savepoint": "() -> 'Iterator[None]'",
     "sqlalchemy_url": "() -> 'str'",
     "store": "() -> 'StoreConn'",
-    "write_transaction": "() -> 'Iterator[None]'"
+    "write_transaction": "() -> 'Iterator[WriteTransaction]'"
   },
   "sql_attribute_baselines": {
     "backfill_reviews": "(database_name: str, *, flag_invalid: bool, retry: list[str] | None = None) -> dict[str, list[str]]",

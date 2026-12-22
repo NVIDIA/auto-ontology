@@ -51,6 +51,17 @@ def _frame(rows: list[tuple[Any, ...]], description: Any) -> pd.DataFrame:
     return frame
 
 
+# Finite waits on every connection. The env ownership probe builds
+# connectors inside the reset scope lock, so a server that accepts
+# TCP but stalls the handshake (connection_timeout covers connect
+# through auth in mysql-connector) or the ping that follows
+# (read/write timeouts) must fail as unknown ownership, never hold
+# the lock indefinitely. Read/write are generous: they also bound a
+# silent introspection or agent query, not just the probe.
+_CONNECTION_TIMEOUT_S = 10
+_READ_WRITE_TIMEOUT_S = 120
+
+
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     """Convert a MySQL URI into ``mysql.connector.connect`` keyword arguments."""
     parsed = urlparse(connection_string)
@@ -68,6 +79,9 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         "user": unquote(parsed.username or ""),
         "password": unquote(parsed.password or ""),
         "database": database,
+        "connection_timeout": _CONNECTION_TIMEOUT_S,
+        "read_timeout": _READ_WRITE_TIMEOUT_S,
+        "write_timeout": _READ_WRITE_TIMEOUT_S,
     }
 
 

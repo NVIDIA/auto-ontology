@@ -26,7 +26,7 @@ from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
     close_ephemeral_connectors,
-    get_connectors,
+    get_connectors_with_meta,
     invalidate_connectors_cache,
 )
 from auto_ontology.infra.feature_flags import is_flag_enabled
@@ -80,13 +80,15 @@ class DataScheduler(IntervalScheduler):
         # partial load is uncached, so lease the set for the pass: a
         # concurrent load must not close a pooled connector mid-ingest.
         invalidate_connectors_cache()
-        connectors = get_connectors(lease=True)
+        connectors, meta = get_connectors_with_meta(lease=True)
         try:
-            await self._ingest_connectors(connectors)
+            await self._ingest_connectors(connectors, meta)
         finally:
             close_ephemeral_connectors(connectors)
 
-    async def _ingest_connectors(self, connectors: list) -> None:
+    async def _ingest_connectors(
+        self, connectors: list, meta: list[tuple[str, str]] | None = None
+    ) -> None:
         if not connectors:
             logger.info(
                 "ingest: no connections configured. "
@@ -98,10 +100,22 @@ class DataScheduler(IntervalScheduler):
         logger.info("ingest: starting (%s connection(s))", len(connectors))
         started = time.monotonic()
         succeeded = failed = 0
-        for connector in connectors:
+        for index, connector in enumerate(connectors):
             database_name = getattr(connector, "database_name", "?")
+            # Kind from the metadata bound to this set, so an env
+            # connector revalidates admissibility inside run_ingest.
+            # Name-checked: misaligned metadata must not label a
+            # stored connector env (or the reverse).
+            kind = (
+                meta[index][1]
+                if meta
+                and index < len(meta)
+                and meta[index][0].strip().casefold()
+                == str(database_name).strip().casefold()
+                else None
+            )
             try:
-                await asyncio.to_thread(run_ingest, connector)
+                await asyncio.to_thread(run_ingest, connector, kind=kind)
                 succeeded += 1
             except Exception:
                 failed += 1

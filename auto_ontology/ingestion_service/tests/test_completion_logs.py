@@ -244,7 +244,11 @@ def test_trigger_ingest_re_applies_the_rules(
     import auto_ontology.ingestion_service.ingest as mod
 
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda **kwargs: [_Connector("pagila")])
+    monkeypatch.setattr(
+        mod,
+        "get_connectors_with_meta",
+        lambda **kwargs: ([_Connector("pagila")], [("pagila", "other")]),
+    )
     pii_runs: list[bool] = []
     monkeypatch.setattr(
         mod, "detect_and_tag_pii", lambda _columns: pii_runs.append(True)
@@ -275,7 +279,14 @@ def _patch_data_scheduler(
     import auto_ontology.ingestion_service.data_scheduler as mod
 
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda **kwargs: connectors)
+    monkeypatch.setattr(
+        mod,
+        "get_connectors_with_meta",
+        lambda **kwargs: (
+            connectors,
+            [(c.database_name, "other") for c in connectors],
+        ),
+    )
     monkeypatch.setattr(mod, "run_ingest", run)
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)
@@ -285,7 +296,7 @@ def test_data_scheduler_reports_success_tally(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     _patch_data_scheduler(
-        monkeypatch, [_Connector("a"), _Connector("b")], lambda c: None
+        monkeypatch, [_Connector("a"), _Connector("b")], lambda c, kind=None: None
     )
 
     with caplog.at_level(logging.INFO):
@@ -299,7 +310,7 @@ def test_data_scheduler_does_not_claim_success_when_all_fail(
 ) -> None:
     """The regression the tally was added for."""
 
-    def _boom(connector: Any) -> None:
+    def _boom(connector: Any, kind: Any = None) -> None:
         raise RuntimeError("nope")
 
     _patch_data_scheduler(monkeypatch, [_Connector("a"), _Connector("b")], _boom)
@@ -315,7 +326,7 @@ def test_data_scheduler_does_not_claim_success_when_all_fail(
 def test_data_scheduler_partial_failure_is_reported_as_such(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    def _sometimes(connector: Any) -> None:
+    def _sometimes(connector: Any, kind: Any = None) -> None:
         if connector.database_name == "b":
             raise RuntimeError("nope")
 
@@ -336,13 +347,13 @@ def test_every_ingest_pass_calls_back_when_it_ends(
 
     finished: list[bool] = []
     scheduler = DataScheduler(on_finished=lambda: finished.append(True))
-    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: None)
+    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c, kind=None: None)
     asyncio.run(scheduler._run_once())
 
     def _no_catalog(**kwargs: Any) -> list[Any]:
         raise RuntimeError("no database")
 
-    monkeypatch.setattr(mod, "get_connectors", _no_catalog)
+    monkeypatch.setattr(mod, "get_connectors_with_meta", _no_catalog)
     with pytest.raises(RuntimeError):
         asyncio.run(scheduler._run_once())
 
@@ -361,12 +372,12 @@ def test_a_failing_callback_does_not_replace_the_pass_outcome(
         raise RuntimeError("no database")
 
     scheduler = DataScheduler(on_finished=_callback)
-    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: None)
+    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c, kind=None: None)
     with caplog.at_level(logging.ERROR):
         asyncio.run(scheduler._run_once())
     assert "on_finished callback failed" in _messages(caplog)
 
-    monkeypatch.setattr(mod, "get_connectors", _no_catalog)
+    monkeypatch.setattr(mod, "get_connectors_with_meta", _no_catalog)
     with pytest.raises(RuntimeError, match="no database"):
         asyncio.run(scheduler._run_once())
 
@@ -413,7 +424,10 @@ def test_ingest_pass_re_applies_the_rules_when_compilation_is_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ran = _patch_data_scheduler(
-        monkeypatch, [_Connector("a")], lambda c: None, semantic_enabled=False
+        monkeypatch,
+        [_Connector("a")],
+        lambda c, kind=None: None,
+        semantic_enabled=False,
     )
 
     asyncio.run(DataScheduler()._run_once())
@@ -425,7 +439,7 @@ def test_ingest_pass_leaves_the_rules_to_the_semantic_pass_when_enabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ran = _patch_data_scheduler(
-        monkeypatch, [_Connector("a")], lambda c: None, semantic_enabled=True
+        monkeypatch, [_Connector("a")], lambda c, kind=None: None, semantic_enabled=True
     )
 
     asyncio.run(DataScheduler()._run_once())
@@ -439,7 +453,7 @@ def test_a_failure_to_re_apply_does_not_fail_the_ingest(
     def _boom() -> tuple[int, int]:
         raise RuntimeError("no database")
 
-    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: None)
+    _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c, kind=None: None)
     _stub_rules(monkeypatch, _boom)
 
     with caplog.at_level(logging.INFO):
@@ -718,3 +732,84 @@ def test_a_failure_to_re_apply_does_not_fail_the_compilation(
     text = _messages(caplog)
     assert "could not re-apply tagging rules" in text
     assert "semantic: finished successfully — 1 database(s)" in text
+
+
+def test_run_ingest_holds_shared_scope_for_whole_run(
+    _stub_ingest: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ingest is a scope-lock participant: a reset drains the
+    active run instead of wiping between its catalog and vector
+    halves."""
+    from contextlib import contextmanager
+
+    import auto_ontology.ingestion_service.ingest as mod
+
+    held: list[str] = []
+
+    @contextmanager
+    def share(name: str) -> Any:
+        held.append(f"enter:{name}")
+        yield
+        held.append(f"exit:{name}")
+
+    monkeypatch.setattr(mod, "share_scope", share, raising=False)
+    monkeypatch.setattr(
+        mod,
+        "sync_catalog_embeddings",
+        lambda db, params: held.append("embed") or 0,
+    )
+    mod.run_ingest(_Connector("pagila"))
+    assert held == ["enter:pagila", "embed", "exit:pagila"]
+
+
+def test_env_ingest_skips_when_ui_sibling_now_exists(
+    _stub_ingest: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Queued env work revalidates inside the shared scope: a UI
+    connection created since the connector loaded means the env
+    identity must not write."""
+    import auto_ontology.ingestion_service.ingest as mod
+
+    monkeypatch.setattr(mod, "_env_is_eligible", lambda: False, raising=False)
+    monkeypatch.setattr(
+        mod,
+        "ingest_catalog",
+        lambda c: (_ for _ in ()).throw(AssertionError("must not write")),
+    )
+    mod.run_ingest(_Connector("pagila"), kind="env")
+
+
+def test_env_ingest_runs_when_still_eligible(
+    _stub_ingest: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import auto_ontology.ingestion_service.ingest as mod
+
+    monkeypatch.setattr(mod, "_env_is_eligible", lambda: True, raising=False)
+    mod.run_ingest(_Connector("pagila"), kind="env")
+
+
+def test_scheduler_passes_connector_kind_to_run_ingest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kind travels from the registry metadata through the
+    scheduler, so env connectors can revalidate in run_ingest."""
+    import auto_ontology.ingestion_service.data_scheduler as mod
+
+    connectors = [_Connector("envdb"), _Connector("uidb")]
+    meta = [("envdb", "env"), ("uidb", "other")]
+    seen: list[tuple[str, Any]] = []
+    monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
+    monkeypatch.setattr(
+        mod,
+        "get_connectors_with_meta",
+        lambda **kwargs: (connectors, meta),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        mod,
+        "run_ingest",
+        lambda c, kind=None: seen.append((c.database_name, kind)),
+    )
+    monkeypatch.setattr(mod, "is_flag_enabled", lambda key: True)
+    asyncio.run(DataScheduler()._run_once())
+    assert seen == [("envdb", "env"), ("uidb", "other")]
