@@ -374,15 +374,16 @@ one and an iODBC-linked one, with `ODBC_APP_UNICODE_TYPE=utf16`), as described i
 
 - Verified on macOS (arm64) with pyodbc 5.5.0. The live tests passed against
   [OpenLink Virtuoso 8.3](https://virtuoso.openlinksw.com/) on unixODBC 2.3.14 and iODBC 3.52.16, with identical
-  results across 38 catalogs, and on iODBC against SQLite (OpenLink SQLite driver; decimal
-  tests skipped) and, through OpenLink UDA Multi-Tier,
-  [Informix 11](https://www.openlinksw.com/drivers/informix/odbc/), [Oracle 18](https://www.openlinksw.com/drivers/oracle/odbc/) and
-  [SQL Server 2017](https://www.openlinksw.com/drivers/sql-server/odbc/). [PostgreSQL 12](https://www.openlinksw.com/drivers/postgresql/odbc/)
-  and [MySQL 8.0](https://www.openlinksw.com/drivers/mysql/odbc/) through UDA had connection, catalog and
-  qualified-name checks only. Other drivers are untested.
+  results across 38 catalogs, and on iODBC against SQLite (OpenLink SQLite driver 10.0;
+  decimal tests skipped) and, through OpenLink UDA Multi-Tier,
+  [Informix 11](https://www.openlinksw.com/drivers/informix/odbc/), [Oracle 18](https://www.openlinksw.com/drivers/oracle/odbc/),
+  [SQL Server 2017](https://www.openlinksw.com/drivers/sql-server/odbc/) and [PostgreSQL 12](https://www.openlinksw.com/drivers/postgresql/odbc/).
+  [MySQL 8.0](https://www.openlinksw.com/drivers/mysql/odbc/) through UDA passed all but the key test: the driver's
+  `SQLPrimaryKeys` fails for a table with a space in its name. Other drivers are untested.
 - Through UDA, the non-Unicode Generic driver truncates bound strings to one character;
-  use the Unicode one. Oracle's whole-database `SQLTables`, which the schema picker needs,
-  timed out (`08S01`) through UDA; a schema allowlist avoids it.
+  use the Unicode one, with `WideAsUTF16 = Yes` on iODBC. Oracle's whole-database
+  `SQLTables`, which the schema picker needs, timed out (`08S01`) through UDA; a schema
+  allowlist avoids it.
 - The full ingestion into Postgres, with embeddings, was never run with this connector. The
   connector-level extraction (`extract_tabular_db_data`) was.
 - A System DSN lost the Virtuoso Unicode driver's `WideAsUTF16` option in the tests made;

@@ -161,6 +161,9 @@ def test_live_decimal_and_numeric_values_come_back_exact(
 ) -> None:
     if not _has_exact_decimals(live_db):
         pytest.skip(f"{live_db.dbms_name.strip()} has no exact DECIMAL type")
+    if "mysql" in live_db.dbms_name.casefold():
+        # MySQL's CAST takes DECIMAL but not its synonym NUMERIC.
+        sql_type = sql_type.replace("NUMERIC", "DECIMAL")
     got = _select(live_db, f"CAST({literal} AS {sql_type})")
     # Never through a float. A scale-0 value may come back as an integer, which
     # some drivers report NUMERIC(p, 0) as; that is exact too.
