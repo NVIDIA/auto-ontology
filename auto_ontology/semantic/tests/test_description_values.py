@@ -87,6 +87,7 @@ def test_a_passage_not_in_the_description_changes_nothing() -> None:
 
 def test_numeric_columns_get_numbers_and_others_keep_text() -> None:
     assert typed_values(["5.0", "10.0"], "bigint") == [5, 10]
+    assert typed_values(["9007199254740993"], "bigint") == [9007199254740993]
     assert typed_values(["-70", "2.5"], "real") == [-70.0, 2.5]
     assert typed_values(["No", "Yes"], "bigint") == ["No", "Yes"]
     assert typed_values(["1", "2"], "text") == ["1", "2"]

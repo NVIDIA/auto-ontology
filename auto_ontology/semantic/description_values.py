@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Any, Sequence
 
 from auto_ontology.dal.datasources import (
@@ -77,13 +78,13 @@ def typed_values(values: Sequence[str], data_type: str | None) -> list[Any]:
     numbers: list[Any] = []
     for value in values:
         try:
-            number = float(value)
-        except ValueError:
+            number = Decimal(value.strip())
+        except InvalidOperation:
             return list(values)
-        if is_integer and number.is_integer():
+        if is_integer and number.is_finite() and number == number.to_integral_value():
             numbers.append(int(number))
         else:
-            numbers.append(number)
+            numbers.append(float(number))
     return numbers
 
 
