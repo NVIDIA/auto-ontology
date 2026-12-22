@@ -53,9 +53,8 @@ _shared: ContextVar[frozenset[str]] = ContextVar("_shared_scopes", default=froze
 
 
 def _scope_key(database_name: str) -> str:
-    # Lower case because chat and the upload resolver match names that way, and
-    # locking two spellings as one only costs an occasional needless wait.
-    return f"auto_ontology.scope:{database_name.lower()}"
+    # Serialize every spelling treated as one identity by connection creation.
+    return f"auto_ontology.scope:{database_name.strip().casefold()}"
 
 
 @contextmanager

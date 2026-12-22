@@ -1489,7 +1489,9 @@ def test_create_sql_server_rejects_an_existing_catalog_database(
     """A leftover or upload-created catalog row must not be silently attached."""
     with (
         patch.object(service, "_database_already_connected", return_value=False),
-        patch.object(service, "find_database_name", return_value="shop") as find_db,
+        patch.object(
+            service, "find_catalog_name_for_connection", return_value="shop"
+        ) as find_db,
         patch.object(service, "is_vault_configured", return_value=vault),
         patch.object(service, "write_secret") as write_secret,
         patch.object(service, "insert_connection") as insert_connection,
@@ -1521,7 +1523,9 @@ def test_create_sql_server_checks_catalog_database_after_acquiring_scope_lock() 
     with (
         patch.object(service, "hold_scope", upload_creates_scope),
         patch.object(service, "_database_already_connected", return_value=False),
-        patch.object(service, "find_database_name", side_effect=lambda _: existing),
+        patch.object(
+            service, "find_catalog_name_for_connection", side_effect=lambda _: existing
+        ),
         patch.object(service, "write_secret") as write_secret,
         patch.object(service, "insert_connection") as insert_connection,
         patch.object(service, "trigger_ingest") as trigger_ingest,
@@ -1538,7 +1542,9 @@ def test_create_sql_server_succeeds_when_catalog_database_is_absent() -> None:
     connection = _mssql_connection(database="Shop")
     with (
         patch.object(service, "_database_already_connected", return_value=False),
-        patch.object(service, "find_database_name", return_value=None) as find_db,
+        patch.object(
+            service, "find_catalog_name_for_connection", return_value=None
+        ) as find_db,
         patch.object(service, "is_vault_configured", return_value=False),
         patch.object(service, "insert_connection") as insert_connection,
         patch.object(service, "_refresh_connection_caches") as refresh_caches,
@@ -1555,7 +1561,9 @@ def test_create_sql_server_succeeds_when_catalog_database_is_absent() -> None:
 def test_test_connection_rejects_new_sql_server_when_catalog_database_exists() -> None:
     with (
         patch.object(service, "_database_already_connected", return_value=False),
-        patch.object(service, "find_database_name", return_value="shop") as find_db,
+        patch.object(
+            service, "find_catalog_name_for_connection", return_value="shop"
+        ) as find_db,
         patch.object(service, "create_connector") as create_connector,
         pytest.raises(ValueError, match="catalog database named 'shop' already exists"),
     ):
@@ -1577,7 +1585,9 @@ def test_create_connection_trims_database_and_type_consistently(vault: bool) -> 
     with (
         patch.object(service, "hold_scope", record_lock),
         patch.object(service, "list_connections", return_value=[]),
-        patch.object(service, "find_database_name", return_value=None) as find_db,
+        patch.object(
+            service, "find_catalog_name_for_connection", return_value=None
+        ) as find_db,
         patch.object(service, "is_vault_configured", return_value=vault),
         patch.object(service, "write_secret") as write_secret,
         patch.object(service, "insert_connection") as insert_connection,
@@ -1832,3 +1842,23 @@ def test_credential_error_names_the_missing_secret(
 ) -> None:
     with pytest.raises(ValueError, match=label):
         service._with_stored_secrets({**stored, **changes}, stored)
+
+
+@pytest.mark.parametrize(
+    ("saved", "incoming"), [("strasse", "straße"), ("straße", "STRASSE")]
+)
+def test_sql_server_rejects_folded_catalog_only_names(
+    saved: str, incoming: str
+) -> None:
+    from auto_ontology.dal import connections, scope_lock
+
+    assert scope_lock._scope_key(saved) == scope_lock._scope_key(incoming)
+    with (
+        patch.object(connections, "store") as store,
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "create_connector") as connect,
+        pytest.raises(ValueError, match="catalog database named"),
+    ):
+        store.return_value.query_read.return_value = [{"name": saved}]
+        service.test_connection(_mssql_connection(database=incoming))
+    connect.assert_not_called()

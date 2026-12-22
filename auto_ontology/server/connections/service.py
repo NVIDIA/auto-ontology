@@ -49,10 +49,10 @@ from auto_ontology.server.ingestion.proxy import trigger_ingest, trigger_reset
 from auto_ontology.server.chat.worker import refresh_chat_workers
 from auto_ontology.dal.connections import (
     clear_connection,
+    find_catalog_name_for_connection,
     insert_connection,
     list_connections,
 )
-from auto_ontology.dal.conversation_uploads import find_database_name
 from auto_ontology.dal.scope_lock import hold_scope
 
 logger = logging.getLogger(__name__)
@@ -297,7 +297,7 @@ def _ensure_sql_server_catalog_absent(
     """Refuse creating a SQL Server connection over an existing catalog row."""
     if not _is_sql_server(connection):
         return
-    existing = find_database_name(database_name)
+    existing = find_catalog_name_for_connection(database_name)
     if existing is not None:
         raise ValueError(
             f"A catalog database named {existing!r} already exists; "
@@ -499,7 +499,7 @@ def test_connection(
     """Validate credentials for the settings UI test action.
 
     Returns the connection's schemas when the connector supports enumerating
-    them (currently Databricks and Snowflake); enumerating doubles as the
+    them (including SQL Server); enumerating doubles as the
     connectivity check. Connectors without schema enumeration just ``ping()``
     and return ``[]``.
 
@@ -680,9 +680,8 @@ def update_connection(
             and "schemas" not in connection
             and "schemas" in stored
         ):
-            # The SQL Server edit form does not expose schema selection. Treat an
-            # omitted field as unchanged; API callers can clear the allowlist with
-            # an explicit empty list.
+            # Preserve the allowlist for partial API edits. The schema picker
+            # sends an explicit empty list when the last selection is cleared.
             updated["schemas"] = stored["schemas"]
         _validate_required_fields(updated)
         _check_odbc_connects(updated)

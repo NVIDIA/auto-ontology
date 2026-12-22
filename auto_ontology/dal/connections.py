@@ -26,6 +26,24 @@ from auto_ontology.dal.session import store
 logger = logging.getLogger(__name__)
 
 
+def find_catalog_name_for_connection(name: str) -> str | None:
+    """Match the connection identity check, including Unicode case folding.
+
+    Read only catalog names, including scopes with no saved credentials.
+    SQL lower() cannot express every Python casefold() equivalence.
+    """
+    key = name.strip().casefold()
+    rows = store().query_read(select(s.catalog_database.c.name))
+    return next(
+        (
+            str(row["name"])
+            for row in rows
+            if str(row["name"]).strip().casefold() == key
+        ),
+        None,
+    )
+
+
 def list_connections() -> list[dict[str, Any]]:
     """Every catalog database's resolved connection.
 
