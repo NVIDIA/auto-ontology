@@ -21,8 +21,21 @@ const POLL_MS = 5000;
  */
 const INGEST_LEASE_MS = 60 * 60 * 1000;
 
+/** When an ingest started at `uploaded_at` stops being one that can still finish. */
+const ingestLapsesAt = (upload: ConversationUpload): number =>
+	Date.parse(upload.uploaded_at) + INGEST_LEASE_MS;
+
 export const ingestLapsed = (upload: ConversationUpload, now: number): boolean =>
-	now - Date.parse(upload.uploaded_at) > INGEST_LEASE_MS;
+	now > ingestLapsesAt(upload);
+
+/** The next moment an ingest still running lapses; null when none will. */
+export const nextIngestLapse = (uploads: ConversationUpload[], now: number): number | null => {
+	const upcoming = uploads
+		.filter((upload) => upload.status === ConversationUploadStatus.Ingesting)
+		.map(ingestLapsesAt)
+		.filter((at) => at >= now);
+	return upcoming.length === 0 ? null : Math.min(...upcoming);
+};
 
 /** Still on its way to a graph: the list keeps polling while any upload is. */
 export const isProcessing = (upload: ConversationUpload, now: number = Date.now()): boolean =>

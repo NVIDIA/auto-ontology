@@ -30,6 +30,7 @@ import {
 	conversationUploadQueries,
 	invalidateConversationUploads,
 	isProcessing,
+	nextIngestLapse,
 } from '@/lib/queries/conversationUploads';
 import type { ConversationUpload } from '@/types/conversationUploads';
 import type { SortDirection, SortMenuOption } from '@/types/sortMenu';
@@ -41,6 +42,7 @@ import {
 	fileType,
 	formatFileSize,
 	rebuildBlockedReason,
+	shownNames,
 	statusLabel,
 	uploaderName,
 	type FileSortField,
@@ -153,6 +155,17 @@ export const FileManagementView = () => {
 		return () => window.clearTimeout(timer);
 	}, [toast]);
 
+	// A lapsed ingest reads as stalled, but polling has stopped by then and nothing
+	// else re-renders the list, so the next lapse is waited for here.
+	const [lapsedAt, setLapsedAt] = useState(0);
+	useEffect(() => {
+		const now = Date.now();
+		const next = nextIngestLapse(uploadsQuery.data ?? [], now);
+		if (next == null) return;
+		const timer = window.setTimeout(() => setLapsedAt(Date.now()), next - now + 1);
+		return () => window.clearTimeout(timer);
+	}, [uploadsQuery.data, lapsedAt]);
+
 	const [query, setQuery] = useState('');
 	const [sortBy, setSortBy] = useState<FileSortField>('uploadedAt');
 	const [direction, setDirection] = useState<SortDirection>('desc');
@@ -212,12 +225,13 @@ export const FileManagementView = () => {
 
 	const types = [...new Set(uploads.map(typeLabel))].sort();
 	const statuses = [...new Set(uploads.map(statusLabel))].sort();
+	const names = shownNames(uploads);
 
 	const columns: TableColumn<ConversationUpload>[] = [
 		{
 			key: 'name',
 			header: 'File Name',
-			cell: (upload) => <Text text={baseName(upload.file_name)} />,
+			cell: (upload) => <Text text={names.get(upload.id) ?? baseName(upload.file_name)} />,
 			className: 'text-heading',
 		},
 		{

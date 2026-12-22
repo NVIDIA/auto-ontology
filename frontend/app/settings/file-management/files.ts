@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ConversationUploadStatus } from '@/enums/conversationUploads';
-import { ingestLapsed } from '@/lib/queries/conversationUploads';
+import { ingestLapsed, isProcessing } from '@/lib/queries/conversationUploads';
 import type { ConversationUpload } from '@/types/conversationUploads';
 
 export type FileSortField = 'name' | 'type' | 'status' | 'size' | 'uploadedBy' | 'uploadedAt';
@@ -21,6 +21,8 @@ export const canRebuild = (upload: ConversationUpload): boolean =>
 /** Why Rebuild Graph is unavailable for an upload; undefined when it is available. */
 export const rebuildBlockedReason = (upload: ConversationUpload): string | undefined => {
 	if (canRebuild(upload)) return undefined;
+	// An ingest still running has no turns yet either; it is waited for, not redone.
+	if (isProcessing(upload)) return 'Available once the current step has finished.';
 	if (upload.turns === 0)
 		return 'Nothing to rebuild: no turns were ingested from this file. Delete it and upload it again.';
 	return 'Available once the current step has finished.';
@@ -61,6 +63,28 @@ export const baseName = (fileName: string): string => {
 export const fileType = (fileName: string): string => {
 	const dot = extensionDot(fileName);
 	return dot === -1 ? '' : fileName.slice(dot + 1).toUpperCase();
+};
+
+/**
+ * What the File name column shows per upload id: the name without its extension,
+ * or the whole name when another file would read the same. Uploads are told apart
+ * case-sensitively, so "report.csv" and "report.CSV" are two files that both read
+ * "report" and "CSV".
+ */
+export const shownNames = (uploads: ConversationUpload[]): Map<string, string> => {
+	const looks = (fileName: string) => `${baseName(fileName)}\u0000${fileType(fileName)}`;
+	const namesByLook = new Map<string, Set<string>>();
+	for (const { file_name } of uploads) {
+		const names = namesByLook.get(looks(file_name)) ?? new Set<string>();
+		names.add(file_name);
+		namesByLook.set(looks(file_name), names);
+	}
+	return new Map(
+		uploads.map(({ id, file_name }) => [
+			id,
+			(namesByLook.get(looks(file_name))?.size ?? 0) > 1 ? file_name : baseName(file_name),
+		]),
+	);
 };
 
 export const formatFileSize = (bytes: number): string => {
