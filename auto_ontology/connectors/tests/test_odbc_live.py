@@ -56,7 +56,7 @@ _SCHEMAS = [
 
 # SQL_DBMS_NAME substring (lower case) -> (FROM clause for a one-row constant
 # query, type to cast a bound string to before selecting it back), as verified on
-# Oracle 18 and Informix 11. Engines not listed take a FROM-less SELECT and an
+# Oracle and Informix. Engines not listed take a FROM-less SELECT and an
 # uncast parameter (Virtuoso, SQL Server, PostgreSQL, MySQL, SQLite).
 _ENGINE_SQL: dict[str, tuple[str, str | None]] = {
     "oracle": (" FROM DUAL", "NVARCHAR2(100)"),

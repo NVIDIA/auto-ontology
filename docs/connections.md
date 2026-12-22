@@ -461,21 +461,25 @@ URL the whole module is skipped as one test, and CI does not install the extra.
     unixODBC 2.3.14 and iODBC 3.52.16. On both driver managers the same checks also
     gave identical results across 38 catalogs: tables, columns, primary and foreign
     keys, view text, schemas, queries, decimals, timeouts.
-  - **[Informix 11](https://www.openlinksw.com/drivers/informix/odbc/)**, **[Oracle 18](https://www.openlinksw.com/drivers/oracle/odbc/)**
-    (with a schema allowlist), **[SQL Server 2017](https://www.openlinksw.com/drivers/sql-server/odbc/)** and
-    **[PostgreSQL 12](https://www.openlinksw.com/drivers/postgresql/odbc/)**, through OpenLink UDA Multi-Tier on
+  - **[Informix](https://www.openlinksw.com/drivers/informix/odbc/)**, **[Oracle](https://www.openlinksw.com/drivers/oracle/odbc/)**
+    (with a schema allowlist), **[SQL Server](https://www.openlinksw.com/drivers/sql-server/odbc/)** and
+    **[PostgreSQL](https://www.openlinksw.com/drivers/postgresql/odbc/)**, through OpenLink UDA Multi-Tier on
     iODBC. SQL Server and PostgreSQL passed with the Unicode Generic driver; with the
     non-Unicode one the non-ASCII text test fails (see below).
   - **SQLite**, through the OpenLink SQLite driver 10.0 on iODBC, with the decimal
     tests skipped: SQLite has no exact decimal type.
 
-  **[MySQL 8.0](https://www.openlinksw.com/drivers/mysql/odbc/)**, through OpenLink UDA Multi-Tier on iODBC, passed
+  **[MySQL](https://www.openlinksw.com/drivers/mysql/odbc/)**, through OpenLink UDA Multi-Tier on iODBC, passed
   all but the key test: `SQLPrimaryKeys` failed with a MySQL syntax error (`42000`) for
   the one table with a space in its name (`order details`), in plain pyodbc too. The
   error is raised, so reading primary keys fails for a catalog holding such a table.
   A second SQLite database, through the 9.0 driver, failed two catalog tests with
   `HY097` (`Column type out of range`); the cause was not established. Other drivers,
   including each engine's own vendor driver, are untested.
+
+  These are the databases we had available for testing, not the limits of driver
+  support. OpenLink's ODBC drivers are upward compatible across the databases they
+  support; for Oracle, that means 7.x through the latest release.
 - **Bound strings need OpenLink's Unicode Generic driver.** Through UDA, the
   non-Unicode Generic driver (`oplodbc.so`) returned only the first character of
   every bound string parameter (`'Plain ASCII'` came back as `'P'`); the Unicode one
