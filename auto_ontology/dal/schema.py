@@ -215,6 +215,8 @@ catalog_schema = Table(
     _certified("description_certified"),
     _imported_id(),
     _owner_id(),
+    # When the schema entered the catalog: the database page's "Added".
+    Column("created", DateTime(timezone=True), server_default=func.now()),
     UniqueConstraint("database_id", "name", name="uq_catalog_schema_database_name"),
 )
 
@@ -242,6 +244,11 @@ catalog_table = Table(
     # rather than a join table -- nothing ever queries "which tables have this
     # pk column", and a join table would make every read a second query.
     Column("pk", ARRAY(Text), nullable=True),
+    # Partition column names, as catalog ingestion last read them from the
+    # warehouse. NULL is "not settled" and an empty array "settled, not
+    # partitioned"; the two are kept apart on purpose. A text[] for the same
+    # reason as `pk`.
+    Column("partition_columns", ARRAY(Text), nullable=True),
     Column("table_type", Text, nullable=True),
     # Promoted by semantic compilation when a table's row grain is an
     # association between entity roles. Compilation deliberately never clears
@@ -308,6 +315,11 @@ catalog_column = Table(
     # deliberately independent: removing an automatically assigned PII tag is
     # a user override and must not make the next ingest add it back.
     Column("pii_processed", Boolean, nullable=False, server_default=text("false")),
+    # Set by semantic compilation when the column's own description says it
+    # carries no useful information. Such a column keeps its description, but
+    # gets no ColumnAttribute, is never the source or target of a SEMANTIC_FK,
+    # and is left out of the tables text-to-SQL retrieve shows.
+    Column("is_not_useful", Boolean, nullable=False, server_default=text("false")),
     _imported_id(),
     UniqueConstraint("table_id", "name", name="uq_catalog_column_table_name"),
 )
@@ -426,6 +438,10 @@ conversation = Table(
     # no attributes of its own that a row here does not already carry, and a
     # parent table holding only a name would be a join for nothing.
     Column("conversation_id", Text, nullable=False),
+    # The format the transcript was read from: ``chat`` (role-tagged messages,
+    # BEAM and app uploads) or ``slack`` (a channel export). Here rather than on
+    # the database because one database can hold transcripts of both formats.
+    Column("source", Text, nullable=False),
     Column("turn_index", Integer, nullable=False),
     Column("session_index", Integer, nullable=True),
     Column("question", Text, nullable=False),
@@ -444,6 +460,169 @@ conversation = Table(
         "conversation_id",
         "turn_index",
         name="uq_conversation_database_conversation_turn",
+    ),
+)
+
+
+class ConversationUploadStatus(StrEnum):
+    """Where an uploaded transcript is on its way to being searchable.
+
+    ``ingested`` means the turns and their vectors are written and turn search
+    already answers from them; it is also the graph build's queue, which takes
+    the oldest such row to ``building`` and then ``ready``. ``failed`` keeps
+    the row, with ``error``, so the upload can be seen and retried rather than
+    vanishing; a failed build is the one with turns. ``deleting`` holds the
+    row while its vectors are cleared, so a replace cannot take it between the
+    vectors and the rows.
+
+    It describes the upload, not what search sees: retrieval does not read it.
+    A graph answers once its rows are written and until a build replaces them,
+    so a rebuild back at ``ingested`` keeps serving the previous graph.
+    """
+
+    INGESTING = "ingesting"
+    INGESTED = "ingested"
+    BUILDING = "building"
+    READY = "ready"
+    FAILED = "failed"
+    DELETING = "deleting"
+
+
+class ConversationOrigin(StrEnum):
+    """How a transcript came to be in memory.
+
+    ``upload`` is a file someone uploaded. ``app`` is a chat asked in the app,
+    remembered once it went quiet and forgotten when the chat is deleted.
+    """
+
+    UPLOAD = "upload"
+    APP = "app"
+
+
+#: One row per transcript uploaded through the app, beside the turns it wrote.
+#:
+#: The turns themselves live in ``conversation`` and carry no record of how
+#: they arrived, so this is what the File Management page lists: who uploaded
+#: what, when, and how far it got. A transcript ingested any other way -- the
+#: eval's CLI, a script -- has turns and no row here, and is not listed.
+#:
+#: The file itself is not stored. Its turns are, and a graph rebuild reads
+#: those, so the bytes would only be a second copy that could disagree.
+#:
+#: ``(database_id, conversation_id)`` is unique for the same reason it leads
+#: the turn constraint: the pair names one transcript, and a second upload of
+#: it replaces the first rather than sitting beside it.
+conversation_upload = Table(
+    "conversation_upload",
+    METADATA,
+    _id(),
+    Column(
+        "database_id",
+        Text,
+        ForeignKey(catalog_database.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("conversation_id", Text, nullable=False),
+    Column("file_name", Text, nullable=False),
+    Column("size_bytes", BigInteger, nullable=False),
+    Column("turns", Integer, nullable=False, server_default=text("0")),
+    Column("status", Text, nullable=False),
+    Column("error", Text, nullable=True),
+    # A Better Auth user id, not a foreign key, for the reason
+    # ``tag.created_by`` is not one: that table is outside this schema.
+    Column("uploaded_by", Text, nullable=True),
+    Column(
+        "uploaded_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    Column("graph_built_at", DateTime(timezone=True), nullable=True),
+    # Refreshed by the worker while it builds the graph. A ``building`` row
+    # whose heartbeat stopped was left by a process that died, and is taken
+    # again; the build runs for tens of minutes, so its start time cannot say
+    # that soon enough.
+    Column("build_heartbeat_at", DateTime(timezone=True), nullable=True),
+    # When the build now running was claimed: the build attempt's identity, as
+    # ``uploaded_at`` is the upload attempt's. A build whose heartbeat lapsed
+    # while it still ran is claimed again with a new one, so the first build
+    # can neither keep the second's lease alive nor record its outcome.
+    Column("build_claimed_at", DateTime(timezone=True), nullable=True),
+    # An app chat's row is kept in step with the chat by the ingestion
+    # service, so the page can say which rows a person put there.
+    Column(
+        "origin",
+        Text,
+        nullable=False,
+        server_default=text(f"'{ConversationOrigin.UPLOAD.value}'"),
+    ),
+    # How new the source was when the turns were read: for an app chat, its
+    # last answer as seen before the read, so the turns hold at least that
+    # much. Null for an uploaded file, which has no newer version to compare.
+    # Compared, not timed: a write carrying an older version than the row's
+    # is refused, so a pass that read the chat and then stalled cannot replace
+    # the copy a later pass wrote.
+    Column("source_version", DateTime(timezone=True), nullable=True),
+    CheckConstraint(
+        "status IN ({})".format(
+            ", ".join(f"'{status.value}'" for status in ConversationUploadStatus)
+        ),
+        name="status_value",
+    ),
+    CheckConstraint(
+        "origin IN ({})".format(
+            ", ".join(f"'{origin.value}'" for origin in ConversationOrigin)
+        ),
+        name="origin_value",
+    ),
+    UniqueConstraint(
+        "database_id",
+        "conversation_id",
+        name="uq_conversation_upload_database_conversation",
+    ),
+)
+
+#: Dated notes on one span of a transcript's turns, written once at build time.
+#:
+#: The graph and the turn vectors answer a question about one thing; neither
+#: says what a conversation covered, because every route into them starts from
+#: a search. These rows are that overview: a model reads a span of turns in
+#: order and writes what happened in it, keeping the figures, names and dates.
+#: A span is a slice of one session -- a whole session is often longer than a
+#: model reads well -- so ``first_turn``/``last_turn`` say what each note covers
+#: and the turns stay one ``read_turn`` away from it. ``level`` 0 is a note on
+#: turns; a note at level *n* condenses consecutive notes at level *n - 1*,
+#: dated from ``time_anchor`` through ``until_anchor``.
+conversation_digest = Table(
+    "conversation_digest",
+    METADATA,
+    _id(),
+    Column(
+        "database_id",
+        Text,
+        ForeignKey(catalog_database.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("conversation_id", Text, nullable=False),
+    Column("session_index", Integer, nullable=True),
+    Column("first_turn", Integer, nullable=False),
+    Column("last_turn", Integer, nullable=False),
+    Column("time_anchor", Text, nullable=True),
+    Column("until_anchor", Text, nullable=True),
+    Column("level", Integer, nullable=False, server_default="0"),
+    Column("note", Text, nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    UniqueConstraint(
+        "database_id",
+        "conversation_id",
+        "level",
+        "first_turn",
+        name="uq_conversation_digest_database_conversation_level_turn",
     ),
 )
 
@@ -590,6 +769,12 @@ conversation_node = Table(
     Column("type", Text, nullable=False),
     Column("kinds", ARRAY(Text), nullable=False),
     Column("description", Text, nullable=True),
+    # `description` in the pieces it was joined from, each with the turns it
+    # was written from: a list of {"text", "turn_indexes"}. A merged node's
+    # description is several windows' text run together, and this is what says
+    # which words a cutoff can keep. NULL on a node built before it existed,
+    # which a cutoff then has to treat as one undivided text.
+    Column("description_sources", JSONB(none_as_null=True), nullable=True),
     # The property this node states, normalised, and the value it states.
     #
     # These are what make `supersedes` and `contradicts` derivable instead of
@@ -801,10 +986,25 @@ term = Table(
     Column("synonyms", ARRAY(Text), nullable=True),
     _certified("name_certified"),
     _certified("description_certified"),
+    # Whether compilation's model produced this Term, or a deterministic
+    # placeholder stood in when the model step failed (#533). A placeholder is
+    # the table's name and a template description, not meaning, so it must not
+    # pass for one. ``generation_note`` says why the placeholder was used.
+    Column(
+        "generation_status",
+        Text,
+        nullable=False,
+        server_default=text("'generated'"),
+    ),
+    Column("generation_note", Text, nullable=True),
     _owner_id(),
     *_edited(),
     _imported_id(),
     UniqueConstraint("name", "source", name="uq_term_name_source"),
+    CheckConstraint(
+        "generation_status IN ('generated', 'fallback')",
+        name="generation_status_value",
+    ),
 )
 
 # REPRESENTS: Table -> Term.
@@ -923,6 +1123,54 @@ column_attribute__term = Table(
     UniqueConstraint("attribute_id"),
 )
 
+# The last certification of a ColumnAttribute. One row per attribute, so status
+# reads join it without multiplying rows; the columns it was certified against
+# are `column_attribute_review_binding`, as an attribute shared across sources
+# has one owning column in each.
+column_attribute_review = Table(
+    "column_attribute_review",
+    METADATA,
+    Column(
+        "attribute_id",
+        Text,
+        ForeignKey(column_attribute.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("incompatible", Boolean, nullable=False, server_default=text("false")),
+    Column(
+        "reviewed_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+)
+
+# One owning column of a reviewed ColumnAttribute, as it was when certified.
+column_attribute_review_binding = Table(
+    "column_attribute_review_binding",
+    METADATA,
+    Column(
+        "attribute_id",
+        Text,
+        ForeignKey(column_attribute_review.c.attribute_id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    # No catalog FKs, as on `sql_attribute_review`: a dropped source, table or
+    # column is evidence of drift, not a reason to erase the last review.
+    Column("column_id", Text, primary_key=True),
+    Column("database_id", Text, nullable=False),
+    # A reset source comes back under a new id but the same name; the name is
+    # how a refresh still finds the old binding.
+    Column("database_name", Text, nullable=False),
+    Column("schema_id", Text, nullable=False),
+    Column("table_id", Text, nullable=False),
+    Column("table_name", Text, nullable=False),
+    Column("column_name", Text, nullable=False),
+    Column("data_type", Text, nullable=True),
+    Index("ix_column_attribute_review_binding_database_name", "database_name"),
+    Index("ix_column_attribute_review_binding_database_id", "database_id"),
+)
+
 # HAS_ATTRIBUTE and SEMANTIC_FK both run Column -> ColumnAttribute, but they
 # assert different things and get their own tables rather than one table with a
 # `kind` discriminator:
@@ -973,6 +1221,34 @@ column__semantic_fk = Table(
         nullable=False,
         server_default=text("true"),
     ),
+    # How `resolve_semantic_fks` arrived at the edge, kept so a reviewer can
+    # tell a declared constraint from an inference and weigh the inference.
+    # All five are NULL for edges written before they existed, by an import
+    # that carried none, or by a caller that passed no evidence.
+    #
+    #   method           declared | llm_pick | value_confirmed | value_match |
+    #                    meaning_judged (values matched by coincidence, so
+    #                    the model judged names and descriptions alone) |
+    #                    extension_key (the model judged the table an
+    #                    extension of the target's, and its key was demoted)
+    #   containment      share of the FK's comparable values found in the key
+    #   vector_distance  retriever distance of the chosen vector-search hit
+    #   join_verified    TRUE when joining the two columns returned a row;
+    #                    NULL when the check did not run (never FALSE: such
+    #                    an edge is not stored)
+    #   rationale        the model's stated reason for its pick, or for its
+    #                    judgement under meaning_judged and extension_key
+    Column("method", Text, nullable=True),
+    Column("containment", Float, nullable=True),
+    Column("vector_distance", Float, nullable=True),
+    Column("join_verified", Boolean, nullable=True),
+    Column("rationale", Text, nullable=True),
+    CheckConstraint(
+        "method IS NULL OR method IN "
+        "('declared', 'llm_pick', 'value_confirmed', 'value_match', "
+        "'meaning_judged', 'extension_key')",
+        name="method_value",
+    ),
 )
 
 sql_attribute = Table(
@@ -998,6 +1274,43 @@ sql_attribute = Table(
     CheckConstraint(
         "source IS NULL OR source IN ('manual', 'sql', 'table', 'bridgeTable')",
         name="source_value",
+    ),
+)
+
+# The last explicit review is separate from live SQL edges, which can cascade.
+sql_attribute_review = Table(
+    "sql_attribute_review",
+    METADATA,
+    Column(
+        "attribute_id",
+        Text,
+        ForeignKey(sql_attribute.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    # No catalog FK: a dropped source, table or column is evidence of drift,
+    # not a reason to erase the last review.
+    Column("database_id", Text, nullable=False),
+    # A reset source comes back under a new id but the same name; the name is
+    # how a refresh and the agent's check still find the old review.
+    Column("database_name", Text, nullable=False),
+    Column("expression", Text, nullable=False),
+    # sha256 of the canonical statement (`sql_attribute_reviews.expression_hash`).
+    # Computed in Python with sqlglot, so it cannot be derived in SQL; changing
+    # the canonical form needs a migration that rehashes every row.
+    Column("expression_hash", Text, nullable=False),
+    Column("bindings", JSONB, nullable=False),
+    Column("incompatible", Boolean, nullable=False, server_default=text("false")),
+    Column(
+        "reviewed_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    # Leads with the source for a refresh's scan; the hash serves the agent's check.
+    Index(
+        "ix_sql_attribute_review_database_expression_hash",
+        "database_name",
+        "expression_hash",
     ),
 )
 
@@ -1048,6 +1361,9 @@ custom_analysis = Table(
     Column("name", Text, nullable=False, unique=True),
     Column("description", Text, nullable=True),
     _imported_id(),
+    # Whoever created the analysis owns it; the page filters and sorts on these.
+    _owner_id(),
+    *_edited(),
 )
 
 # HAS_SQL: CustomAnalysis -> Sql.
@@ -1078,6 +1394,8 @@ pql_analysis = Table(
     Column("description", Text, nullable=True),
     Column("pql", Text, nullable=True),
     _imported_id(),
+    _owner_id(),
+    *_edited(),
 )
 
 # Declared in auto_ontology/semantic/constants.py and referenced by reset.py's
@@ -1130,6 +1448,25 @@ zone = Table(
     # nothing. A boolean rather than a separate table so every read says
     # `enabled` once instead of unioning two sources.
     Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    # The admin who created the zone. A user id, written once on create.
+    _owner_id(),
+)
+
+# Who a zone is for: the accounts and groups assigned to it, shown on its card.
+# One column holds either id, as ``owner_id`` does, so it cannot be a foreign
+# key; a deleted account or group leaves its id behind, which zone reads keep
+# and the client resolves, as it does for an owner. Membership is descriptive -- it does not scope anyone's access, which
+# still comes from ``zone_target``.
+zone__member = Table(
+    "zone__member",
+    METADATA,
+    Column(
+        "zone_id",
+        Text,
+        ForeignKey(zone.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("member_id", Text, primary_key=True),
 )
 
 # ZONE_OF is polymorphic: a zone can target a Database, a Schema or a Table.
@@ -1236,16 +1573,16 @@ tag = Table(
     Index("uq_tag_name_lower", text("lower(TRIM(BOTH FROM name))"), unique=True),
 )
 
-# TAGGED is polymorphic: a tag can label a Term, a Table, a Column, a
+# TAGGED is polymorphic: a tag can label a Term, a Schema, a Table, a Column, a
 # ColumnAttribute or a SqlAttribute. Same nullable-FKs-and-a-CHECK shape as
 # `zone_target`, and for the same reason -- a (kind, id) pair can carry no
 # foreign key, so deleting a column would leave a row pointing at nothing and
 # the tag's page would list objects that no longer exist. Here the cascade
 # removes the label with the thing it labelled.
 #
-# Databases and Schemas are deliberately absent. A tag is applied to the objects
-# a query names, and the two container tiers already reach their contents
-# through `zone_target`, which is what scopes access.
+# A Schema is taggable, so a whole namespace can carry a label. Databases are
+# still absent: the top container tier already reaches its contents through
+# `zone_target`, which is what scopes access.
 tag_target = Table(
     "tag_target",
     METADATA,
@@ -1255,6 +1592,12 @@ tag_target = Table(
         "term_id",
         Text,
         ForeignKey(term.c.id, ondelete="CASCADE"),
+        nullable=True,
+    ),
+    Column(
+        "schema_id",
+        Text,
+        ForeignKey(catalog_schema.c.id, ondelete="CASCADE"),
         nullable=True,
     ),
     Column(
@@ -1331,8 +1674,8 @@ tag_target = Table(
         nullable=True,
     ),
     CheckConstraint(
-        "num_nonnulls(term_id, table_id, column_id, column_attribute_id, "
-        "sql_attribute_id) = 1",
+        "num_nonnulls(term_id, schema_id, table_id, column_id, "
+        "column_attribute_id, sql_attribute_id) = 1",
         name="exactly_one_target",
     ),
     # One row per (tag, object), as one constraint per target column rather than
@@ -1346,6 +1689,7 @@ tag_target = Table(
     # is needed. The reverse read, "the tags on this object", leads with the
     # target column instead and is served by the indexes declared below.
     UniqueConstraint("tag_id", "term_id", name="uq_tag_target_tag_id_term_id"),
+    UniqueConstraint("tag_id", "schema_id", name="uq_tag_target_tag_id_schema_id"),
     UniqueConstraint("tag_id", "table_id", name="uq_tag_target_tag_id_table_id"),
     UniqueConstraint("tag_id", "column_id", name="uq_tag_target_tag_id_column_id"),
     UniqueConstraint(
@@ -1620,6 +1964,7 @@ Index("ix_user_group__member_user_id", user_group__member.c.user_id)
 # "The tags on this object", which every detail page asks for its own kind. The
 # unique constraints on tag_target lead with `tag_id` and so cannot serve it.
 Index("ix_tag_target_term_id", tag_target.c.term_id)
+Index("ix_tag_target_schema_id", tag_target.c.schema_id)
 Index("ix_tag_target_table_id", tag_target.c.table_id)
 Index("ix_tag_target_column_id", tag_target.c.column_id)
 Index("ix_tag_target_column_attribute_id", tag_target.c.column_attribute_id)
@@ -1782,6 +2127,8 @@ __all__ = [
     "catalog_schema",
     "catalog_table",
     "column_attribute",
+    "column_attribute_review",
+    "column_attribute_review_binding",
     "column__has_attribute",
     "column__semantic_fk",
     "column_attribute__term",
@@ -1790,6 +2137,7 @@ __all__ = [
     "custom_analysis__sql",
     "pql_analysis",
     "sql_attribute",
+    "sql_attribute_review",
     "sql_attribute__sql",
     "sql_attribute__term",
     "sql_query",

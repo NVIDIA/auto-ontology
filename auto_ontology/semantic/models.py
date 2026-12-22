@@ -18,6 +18,7 @@ class ProcessTableResult:
     term_names: list[str] = field(default_factory=list)
     attr_names: list[str] = field(default_factory=list)
     sql_attr_names: list[str] = field(default_factory=list)
+    sql_attr_failed_terms: list[str] = field(default_factory=list)
 
 
 class TermColumnRef(BaseModel):
@@ -93,6 +94,9 @@ class TableTermsResult(BaseModel):
     """Sanitized Terms and column assignments for a single physical table."""
 
     terms: list[TermProposal] = Field(...)
+    # Why these Terms are a deterministic placeholder rather than the model's
+    # proposal; ``None`` when the model produced them.
+    fallback_reason: str | None = None
 
 
 class SeedSelectionResult(BaseModel):
@@ -144,6 +148,27 @@ class ColumnDescriptionResult(BaseModel):
     )
 
 
+class DescriptionValues(BaseModel):
+    """The values a column's description lists, and the passages listing them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    column_name: str = Field(..., description="Physical column name, as given.")
+    values: list[str] = Field(
+        default_factory=list,
+        description="Each value the description lists, verbatim, without duplicates.",
+    )
+    value_text: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Every passage of the description that lists the values, copied "
+            "character for character including its label and trailing period, "
+            'e.g. "Possible values: Minor, Moderate, Severe.". A repeated '
+            "passage is listed once."
+        ),
+    )
+
+
 class PotentialFkSuggestion(BaseModel):
     """One column the LLM suspects is a foreign key."""
 
@@ -180,6 +205,19 @@ class PotentialFkResult(BaseModel):
         default="",
         description="Brief reason for the junction-table decision.",
     )
+    not_useful_column_names: list[str] | None = Field(
+        default=None,
+        description=(
+            "Columns whose description says they carry no useful information; "
+            "None when the model gave no answer."
+        ),
+    )
+    description_values: list[DescriptionValues] = Field(
+        default_factory=list,
+        description=(
+            "Values listed in column descriptions; empty unless they were asked for."
+        ),
+    )
 
 
 class FkAndPkResult(BaseModel):
@@ -209,6 +247,24 @@ class FkAndPkResult(BaseModel):
         default="",
         description="Brief reason for the junction-table decision.",
     )
+    not_useful_column_names: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Columns whose provided description states they carry no useful "
+            "information. Usually empty."
+        ),
+    )
+
+
+class FkAndPkWithValuesResult(FkAndPkResult):
+    """:class:`FkAndPkResult` plus the values column descriptions list."""
+
+    description_values: list[DescriptionValues] = Field(
+        default_factory=list,
+        description=(
+            "Columns whose description lists the values they hold. Empty when none do."
+        ),
+    )
 
 
 class FkHitSelection(BaseModel):
@@ -224,18 +280,55 @@ class FkHitSelection(BaseModel):
             "Return null if none of the candidates are a confident match."
         ),
     )
+    rationale: str = Field(
+        default="",
+        description=(
+            "One sentence on why the selected candidate is the referenced key, "
+            "citing the names, descriptions or values that decided it."
+        ),
+    )
+
+
+class ExtensionParentSelection(BaseModel):
+    """LLM output: the table another table extends, or null when none."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    parent_table_id: str | None = Field(
+        ...,
+        description=(
+            "The table_id of the candidate whose rows this table's primary key "
+            "identifies, exactly as shown in the candidate list. Return null when "
+            "the table is an entity of its own or no candidate is a confident match."
+        ),
+    )
+    rationale: str = Field(default="")
+
+
+class FkMeaningJudgement(BaseModel):
+    """LLM output: whether an inferred FK refers to its target, judged by meaning."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    references: bool = Field(
+        ...,
+        description=(
+            "True when each value of the source column identifies one row of the "
+            "target table, the way a foreign key does."
+        ),
+    )
     rationale: str = Field(default="")
 
 
 class SemanticFkJoinDefaultSelection(BaseModel):
-    """LLM output selecting one FK column as the default join relationship."""
+    """LLM output selecting one relationship as the default join between two tables."""
 
     model_config = ConfigDict(extra="forbid")
 
-    selected_column_id: str | None = Field(
+    selected_relationship_id: str | None = Field(
         ...,
         description=(
-            "The exact source-column ID of the relationship that best represents "
+            "The exact relationship_id of the relationship that best represents "
             "the default join between the supplied tables, or null when uncertain."
         ),
     )

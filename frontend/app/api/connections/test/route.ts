@@ -6,4 +6,6 @@ import { withPermission } from '@/auth/with-auth';
 import { proxyToBackend } from '@/auth/proxy-backend';
 
 // connectionsApi.test — validate a connection config (admin only).
-export const POST = withPermission({ connection: ['manage'] })((req) => proxyToBackend(req));
+export const POST = withPermission({ connection: ['manage'] })((req, { user }) =>
+	proxyToBackend(req, { userId: user.id }),
+);

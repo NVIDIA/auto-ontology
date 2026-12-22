@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -42,25 +43,30 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(
         visit_enter,
         "suggest_potential_foreign_keys",
-        lambda *_a, **_k: SimpleNamespace(suggestions=[], pk_column_names=[]),
+        lambda *_a, **_k: SimpleNamespace(
+            suggestions=[], pk_column_names=[], not_useful_column_names=None
+        ),
     )
     monkeypatch.setattr(
         visit_enter, "fill_missing_column_descriptions", lambda *_a, **_k: []
     )
     monkeypatch.setattr(visit_enter, "column_attribute_specs", lambda *_a, **_k: [spec])
     monkeypatch.setattr(
-        visit_enter, "extract_term", lambda *_a, **_k: SimpleNamespace(terms=[term])
+        visit_enter,
+        "extract_term",
+        lambda *_a, **_k: SimpleNamespace(terms=[term], fallback_reason=None),
     )
     monkeypatch.setattr(visit_enter, "apply_display_names_to_specs", lambda *_a: None)
     monkeypatch.setattr(
         visit_enter, "terms_with_assignments", lambda *_a: [(term, [assignment])]
     )
+    monkeypatch.setattr(visit_enter, "write_transaction", nullcontext)
     monkeypatch.setattr(
         visit_enter,
         "upsert_table_term",
         lambda *_a, **_k: ("term1", "Order"),
     )
-    monkeypatch.setattr(visit_enter, "merge_column_attribute", lambda **_k: None)
+    monkeypatch.setattr(visit_enter, "merge_column_attribute", lambda **_k: "attr1")
     monkeypatch.setattr(visit_enter, "clear_column_values", lambda *_a: None)
     monkeypatch.setattr(
         visit_enter,
@@ -71,7 +77,18 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
 
 def _run(embedder: Any = None) -> None:
     visit_enter.process_table(
-        TABLE, CTX, domain_summary=None, embedder=embedder, database_name="mydb"
+        TABLE,
+        CTX,
+        domain_summary=None,
+        embedder=embedder,
+        database_name="mydb",
+        probe_distinct_values=True,
+        profile_uniqueness=True,
+        capture_sample_values=True,
+        detect_date_formats=True,
+        probe_key_values=True,
+        mark_junction_tables=True,
+        generate_descriptions=True,
     )
 
 
@@ -176,7 +193,9 @@ def test_sql_attribute_extraction_runs_last_when_enabled(
     _stubbed: None, monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(
-        visit_enter, "_extract_sql_attrs_for_terms", lambda *_a, **_k: ["Margin"]
+        visit_enter,
+        "_extract_sql_attrs_for_terms",
+        lambda *_a, **_k: (["Margin"], []),
     )
     embedder = SimpleNamespace(embed_term=lambda *_a: None)
 
@@ -230,3 +249,73 @@ def test_sql_attribute_extraction_leaves_out_pii_columns(
 
     # Customer is left with one column once email is dropped, so it is skipped.
     assert seen == [["price", "cost"]]
+
+
+def test_one_term_failing_does_not_stop_the_others(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def _extract(
+        _table: Any, _cols: Any, _schema: Any, term: dict[str, Any], _db: Any
+    ) -> list[str]:
+        if term["name"] == "Order":
+            raise RuntimeError("LLM down")
+        return [f"{term['name']} Margin"]
+
+    monkeypatch.setattr(visit_enter, "_extract_sql_attributes_for_table", _extract)
+    ctx = {"columns": [{"name": "price"}, {"name": "cost"}], "fks": []}
+    both = [{"source_column": "price"}, {"source_column": "cost"}]
+
+    names, failed = visit_enter._extract_sql_attrs_for_terms(
+        TABLE,
+        ctx,
+        [{"id": "t1", "name": "Order"}, {"id": "t2", "name": "Shipment"}],
+        {"Order": both, "Shipment": both},
+        "mydb",
+        pii_columns=set(),
+        profiling={},
+    )
+
+    assert names == ["Shipment Margin"]
+    assert failed == ["Order"]
+
+
+def test_sql_attribute_failures_are_reported_on_the_result(
+    _stubbed: None, monkeypatch: MonkeyPatch
+) -> None:
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(visit_enter, "_extract_sql_attrs_for_terms", _boom)
+
+    result = visit_enter.process_table(
+        TABLE,
+        CTX,
+        domain_summary=None,
+        database_name="mydb",
+        extract_table_sql_attributes=True,
+    )
+
+    assert result.term_names == ["Order"]
+    assert result.sql_attr_failed_terms == ["Order"]
+
+
+def test_the_terms_own_description_reaches_the_prompt(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def _extract(_table: Any, _cols: Any, _schema: Any, term: Any) -> list[Any]:
+        seen.append(term)
+        return []
+
+    monkeypatch.setattr(visit_enter, "extract_sql_attributes", _extract)
+
+    visit_enter._extract_sql_attributes_for_table(
+        {**TABLE, "description": "Raw order rows"},
+        [{"name": "price"}, {"name": "cost"}],
+        "public",
+        {"id": "t1", "name": "Order", "description": "A customer order"},
+        "mydb",
+    )
+
+    assert seen == [{"name": "Order", "description": "A customer order"}]

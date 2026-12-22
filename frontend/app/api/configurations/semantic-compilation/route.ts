@@ -5,18 +5,16 @@
 import { NextResponse } from 'next/server';
 import { getPrisma } from '@/lib/prisma';
 import { withPermission } from '@/auth/with-auth';
+import { isFlagEnabled } from '@/lib/configurations';
+import { triggerSemanticCompilation } from '@/lib/server/semanticCompilation';
 
 // Key/value stored in the `configurations` table. The Python ingestion service
 // reads this same key to decide whether to start its semantic scheduler.
 const CONFIG_KEY = 'semantic_compilation_enabled';
 
-const PYTHON_API_URL = process.env.PYTHON_API_URL ?? 'http://127.0.0.1:3001';
-
 // Report whether scheduled semantic compilation is enabled instance-wide.
 export const GET = withPermission({ semanticCompilation: ['read'] })(async () => {
-	const prisma = getPrisma();
-	const row = await prisma.configuration.findUnique({ where: { key: CONFIG_KEY } });
-	return NextResponse.json({ enabled: row?.value === 'true' });
+	return NextResponse.json({ enabled: await isFlagEnabled('semantic_compilation_enabled') });
 });
 
 // Turn scheduled semantic compilation on or off instance-wide (admin-only).
@@ -37,19 +35,7 @@ export const PUT = withPermission({ semanticCompilation: ['manage'] })(async (re
 		update: { value },
 	});
 
-	// On enable, kick off a compilation run now (the ingestion service also
-	// starts its scheduler on this call, so it takes effect without a restart).
-	// Best-effort: a save must still succeed if the ingestion service is down.
-	if (enabled) {
-		try {
-			await fetch(`${PYTHON_API_URL}/api/semantic-compilation/trigger`, {
-				method: 'POST',
-				headers: { Accept: 'application/json' },
-			});
-		} catch {
-			// Swallow — the flag is persisted; the scheduler picks it up on next boot.
-		}
-	}
+	if (enabled) await triggerSemanticCompilation();
 
 	return NextResponse.json({ enabled });
 });
