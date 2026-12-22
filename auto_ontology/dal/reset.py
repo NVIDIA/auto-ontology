@@ -424,6 +424,33 @@ def delete_all_data(database_name: str | None = None) -> ResetResult:
     vectors to the second half.
     """
     with hold_scope(database_name):
+        if database_name is not None:
+            # The reset is queued by name alone, so by the time it runs
+            # a same-name successor may already exist and be ingested.
+            # Writers share the scope across their row+Vault halves, so
+            # under the exclusive scope lock this check is atomic
+            # against create: a live connection (row JSON or Vault
+            # secret, corrupt included) means the reset's incarnation
+            # is gone and the successor's graph must not be erased.
+            from auto_ontology.dal.connections import connection_exists
+
+            try:
+                successor = connection_exists(database_name)
+            except Exception:
+                logger.exception(
+                    "delete_all_data: cannot prove no successor for %s; standing down",
+                    database_name,
+                )
+                successor = True
+            if successor:
+                logger.info(
+                    "delete_all_data: a live connection named %s exists; "
+                    "skipping the queued reset",
+                    database_name,
+                )
+                return ResetResult(
+                    database_name=database_name, data_rows=0, semantic_rows=0
+                )
         # Both layers in one transaction. Previously each delete autocommitted,
         # so a failure part-way through left the semantic layer gone and the
         # catalog intact -- and the semantic layer is user-authored, so nothing

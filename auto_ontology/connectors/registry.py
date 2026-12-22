@@ -80,6 +80,14 @@ _connectors_meta: list[tuple[str, str]] = []
 # rebuild or invalidation, exchanged ones by the chat worker after
 # the turn. Cached connectors are never in here.
 _ephemeral_connectors: dict[int, SQLDatabase] = {}
+# Leases on ephemeral connectors, by id. A long holder (ingestion pass,
+# one-off ingest, chat turn) leases its set; a rebuild or invalidation
+# retires the previous set but closes it only when the last lease is
+# released, so a concurrent load cannot close a pooled connector under
+# its borrower. Unleased sets keep the old behaviour: retired means
+# closed at once, so short callers cannot leak a set per partial load.
+_ephemeral_leases: dict[int, int] = {}
+_ephemeral_retired: set[int] = set()
 
 
 def _name_key(name: Any) -> str:
@@ -206,37 +214,65 @@ def _close_connector(connector: SQLDatabase) -> None:
         logger.exception("Failed to close connector")
 
 
-def _track_ephemeral(connectors: list[SQLDatabase]) -> None:
+def _track_ephemeral(
+    connectors: list[SQLDatabase], *, lease: bool = False, retired: bool = False
+) -> None:
     for connector in connectors:
         _ephemeral_connectors[id(connector)] = connector
+        if lease:
+            _ephemeral_leases[id(connector)] = (
+                _ephemeral_leases.get(id(connector), 0) + 1
+            )
+        if retired:
+            _ephemeral_retired.add(id(connector))
 
 
 def close_ephemeral_connectors(connectors: list[SQLDatabase]) -> None:
-    """Close the uncached connectors in *connectors*, exactly once.
+    """Release *connectors*, closing retired ones at their last lease.
 
     Partial-load and exchanged connectors have no cache owner; whoever
-    borrowed them for one turn or pass closes them here. Cached
+    borrowed them for one turn or pass releases them here. A connector
+    still current (not retired) stays open for the next borrower; a
+    retired one closes exactly once, when its last lease goes. Cached
     connectors in the same list are left open for reuse.
     """
     for connector in connectors:
-        if _ephemeral_connectors.pop(id(connector), None) is connector:
-            _close_connector(connector)
+        connector_id = id(connector)
+        if _ephemeral_connectors.get(connector_id) is not connector:
+            continue
+        leases = _ephemeral_leases.get(connector_id, 0)
+        if not leases:
+            # No lease to release: an explicit close of an unleased set.
+            _ephemeral_retired.add(connector_id)
+        if leases > 0:
+            leases -= 1
+            if leases:
+                _ephemeral_leases[connector_id] = leases
+            else:
+                _ephemeral_leases.pop(connector_id, None)
+        if connector_id in _ephemeral_retired and not leases:
+            _ephemeral_retired.discard(connector_id)
+            if _ephemeral_connectors.pop(connector_id, None) is connector:
+                _close_connector(connector)
 
 
 def _close_ephemeral_except(keep: list[SQLDatabase]) -> None:
-    """Close tracked ephemeral connectors not in *keep*.
+    """Retire tracked ephemeral connectors not in *keep*.
 
-    A rebuild replaces the previous partial set; closing it here is
+    A rebuild replaces the previous partial set; retiring it here is
     what stops a corrupt record leaking a connector set per call.
-    A concurrent holder of the previous list races this, the same
-    race cache invalidation already has.
+    A set a borrower still leases closes on release, not here, so a
+    concurrent load cannot close a pooled connector mid-ingest.
     """
     keep_ids = {id(connector) for connector in keep}
     for connector_id, connector in list(_ephemeral_connectors.items()):
         if connector_id not in keep_ids:
-            # pop, not del: a concurrent close may have removed it.
-            if _ephemeral_connectors.pop(connector_id, None) is connector:
-                _close_connector(connector)
+            _ephemeral_retired.add(connector_id)
+            if not _ephemeral_leases.get(connector_id):
+                _ephemeral_retired.discard(connector_id)
+                # pop, not del: a concurrent close may have removed it.
+                if _ephemeral_connectors.pop(connector_id, None) is connector:
+                    _close_connector(connector)
 
 
 def invalidate_connectors_cache() -> None:
@@ -244,6 +280,12 @@ def invalidate_connectors_cache() -> None:
     global _connectors, _connectors_databricks_names, _connectors_meta
     if _connectors is not None:
         for connector in _connectors:
+            if _ephemeral_leases.get(id(connector)):
+                # A borrower still holds this set; retiring below
+                # closes it on release instead of mid-use.
+                continue
+            _ephemeral_connectors.pop(id(connector), None)
+            _ephemeral_retired.discard(id(connector))
             _close_connector(connector)
     _close_ephemeral_except([])
     _connectors = None
@@ -400,6 +442,23 @@ def get_chat_connectors(
             raise ValueError(
                 f"Connection {_name_key(conn.get('database'))!r}: {exc}"
             ) from exc
+    # A readable record that cannot build a connection string never
+    # enters the connector list, so it cannot be "dropped" below;
+    # count it as excluded here, from this same read, exactly like a
+    # corrupt record. Otherwise one healthy sibling looks unambiguous
+    # and legacy SQL routes to it, and a turn targeted at the broken
+    # record runs on the sibling.
+    unbuildable: set[str] = set()
+    for conn in readable:
+        try:
+            build_connection_string(conn)
+        except Exception:
+            unbuildable.add(_name_key(conn.get("database")))
+    if target and target in unbuildable:
+        raise DatabricksOAuthError(
+            "The target connection record cannot build a connector; "
+            "refusing to run this request on another connection"
+        )
     records: dict[str, list[tuple[Mapping[str, Any], bool, bool]]] = {}
     for conn, flag in zip(readable, flags, strict=True):
         records.setdefault(_name_key(conn.get("database")), []).append(
@@ -452,7 +511,7 @@ def get_chat_connectors(
     exchanged_names = (
         {_name_key(c.get("database")) for c in selected} if subject_token else set()
     )
-    cached = get_connectors()
+    cached = get_connectors(lease=True)
     meta = _connectors_meta
     dropped: set[str] = set()
     for index, connector in enumerate(cached):
@@ -496,6 +555,7 @@ def get_chat_connectors(
             )
 
     if target and target in dropped:
+        close_ephemeral_connectors(cached)
         raise DatabricksOAuthError(
             "The target connection could not be confirmed for this "
             "request; refusing to fall back to its stored access token"
@@ -510,7 +570,8 @@ def get_chat_connectors(
         _name_key(record.name) for record in connection_records if record.corrupt
     }
     final_count = len(loaded) + (len(selected) if subject_token else 0)
-    if (dropped or corrupt_names) and not target and final_count <= 1:
+    if (dropped or corrupt_names or unbuildable) and not target and final_count <= 1:
+        close_ephemeral_connectors(cached)
         raise DatabricksOAuthError(
             "A connection was excluded from this request and too few "
             "connectors remain to route safely; refusing to fall back "
@@ -537,9 +598,16 @@ def get_chat_connectors(
             # built for this turn; nobody else owns them.
             for connector in exchanged:
                 _close_connector(connector)
+            close_ephemeral_connectors(cached)
             raise
-        _track_ephemeral(exchanged)
+        _track_ephemeral(exchanged, lease=True, retired=True)
         loaded.extend(exchanged)
+    # Release the lease on cached connectors this turn dropped; the
+    # ones it runs stay leased until the worker releases them.
+    loaded_ids = {id(connector) for connector in loaded}
+    close_ephemeral_connectors(
+        [connector for connector in cached if id(connector) not in loaded_ids]
+    )
     return loaded
 
 
@@ -550,7 +618,7 @@ def get_connectors_for_subject_token(
     return get_chat_connectors(subject_token, None)
 
 
-def get_connectors() -> list[SQLDatabase]:
+def get_connectors(*, lease: bool = False) -> list[SQLDatabase]:
     """Return cached connectors for all configured connections.
 
     Text-to-SQL resolves the execution connector from
@@ -585,10 +653,14 @@ def get_connectors() -> list[SQLDatabase]:
         # Env fallback is only for "no UI connections configured". If
         # records exist but could not be read, falling back to env
         # credentials would switch identity during a Vault outage.
-        has_records = any(
-            record.connection or record.lookup_failed or record.corrupt
-            for record in connection_records
-        )
+        # Only a readable UI record blocks the env fallback. A record
+        # that could not be read (lookup failed, corrupt) or an empty
+        # catalog row is not evidence a UI connection is configured --
+        # an ingested env database is exactly such a row -- and a
+        # whole-store failure already falls back to env so ingestion
+        # does not stall. Chat still refuses env connectors beside
+        # any record, so this cannot switch a chat identity.
+        has_records = any(record.connection for record in connection_records)
         partial = any(
             record.lookup_failed or record.corrupt for record in connection_records
         )
@@ -681,12 +753,17 @@ def get_connectors() -> list[SQLDatabase]:
             # borrower's close_ephemeral_connectors) closes it instead
             # of leaking a set per call while a record stays broken.
             _close_ephemeral_except(loaded)
-            _track_ephemeral(loaded)
+            _track_ephemeral(loaded, lease=lease)
             _connectors_meta = meta
             _connectors_databricks_names = databricks_names
             return loaded
-        _close_ephemeral_except([])
+        _close_ephemeral_except(loaded)
         _connectors = loaded
         _connectors_databricks_names = databricks_names
         _connectors_meta = meta
+        if lease:
+            _track_ephemeral(loaded, lease=True)
+        return list(loaded)
+    if lease:
+        _track_ephemeral(_connectors, lease=True)
     return list(_connectors)

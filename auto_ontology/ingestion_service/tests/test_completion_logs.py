@@ -244,7 +244,7 @@ def test_trigger_ingest_re_applies_the_rules(
     import auto_ontology.ingestion_service.ingest as mod
 
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda: [_Connector("pagila")])
+    monkeypatch.setattr(mod, "get_connectors", lambda **kwargs: [_Connector("pagila")])
     pii_runs: list[bool] = []
     monkeypatch.setattr(
         mod, "detect_and_tag_pii", lambda _columns: pii_runs.append(True)
@@ -275,7 +275,7 @@ def _patch_data_scheduler(
     import auto_ontology.ingestion_service.data_scheduler as mod
 
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda: connectors)
+    monkeypatch.setattr(mod, "get_connectors", lambda **kwargs: connectors)
     monkeypatch.setattr(mod, "run_ingest", run)
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)
@@ -339,7 +339,7 @@ def test_every_ingest_pass_calls_back_when_it_ends(
     _patch_data_scheduler(monkeypatch, [_Connector("a")], lambda c: None)
     asyncio.run(scheduler._run_once())
 
-    def _no_catalog() -> list[Any]:
+    def _no_catalog(**kwargs: Any) -> list[Any]:
         raise RuntimeError("no database")
 
     monkeypatch.setattr(mod, "get_connectors", _no_catalog)
@@ -357,7 +357,7 @@ def test_a_failing_callback_does_not_replace_the_pass_outcome(
     def _callback() -> None:
         raise ValueError("callback broke")
 
-    def _no_catalog() -> list[Any]:
+    def _no_catalog(**kwargs: Any) -> list[Any]:
         raise RuntimeError("no database")
 
     scheduler = DataScheduler(on_finished=_callback)

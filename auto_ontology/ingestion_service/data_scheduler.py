@@ -25,6 +25,7 @@ from collections.abc import Callable
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
+    close_ephemeral_connectors,
     get_connectors,
     invalidate_connectors_cache,
 )
@@ -75,9 +76,17 @@ class DataScheduler(IntervalScheduler):
         # Reload connectors each pass so newly added connections are picked up
         # without a restart. get_connectors caches, so invalidate first; the
         # returned connectors carry each connection's schema allowlist and are
-        # owned by the cache (run_ingest must not close them).
+        # owned by the cache (run_ingest must not close them). A
+        # partial load is uncached, so lease the set for the pass: a
+        # concurrent load must not close a pooled connector mid-ingest.
         invalidate_connectors_cache()
-        connectors = get_connectors()
+        connectors = get_connectors(lease=True)
+        try:
+            await self._ingest_connectors(connectors)
+        finally:
+            close_ephemeral_connectors(connectors)
+
+    async def _ingest_connectors(self, connectors: list) -> None:
         if not connectors:
             logger.info(
                 "ingest: no connections configured. "

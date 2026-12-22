@@ -29,6 +29,7 @@ from auto_ontology.connectors.vault import (
 )
 from auto_ontology.server.ingestion.proxy import trigger_ingest, trigger_reset
 from auto_ontology.server.chat.worker import refresh_chat_workers
+from auto_ontology.dal.scope_lock import hold_connection_writer
 from auto_ontology.dal.connections import (
     clear_connection,
     connection_exists,
@@ -415,7 +416,7 @@ def _validate_required_fields(connection: dict[str, Any]) -> None:
         validate_oracle_schemas(schema_filter(connection))
 
 
-def create_connection(
+def _create_connection(
     *,
     connection: dict[str, Any],
 ) -> dict[str, Any]:
@@ -460,7 +461,7 @@ def create_connection(
     return connection
 
 
-def update_connection(
+def _update_connection(
     *,
     database_name: str,
     connection: dict[str, Any],
@@ -521,7 +522,7 @@ def update_connection(
     return {**updated, "legacy_copy_cleared": legacy_copy_cleared}
 
 
-def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
+def _set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     """Toggle "authenticate as signed-in user" on an existing connection.
 
     Deliberately narrow: it rewrites only the ``sso_federation`` flag on the
@@ -549,7 +550,7 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
     }
 
 
-def delete_connection(database_name: str) -> dict[str, str] | None:
+def _delete_connection(database_name: str) -> dict[str, str] | None:
     """Delete a UI-managed connection and tear down its ingested database graph.
 
     ``None`` when no connection carries that name, which the route turns into a
@@ -595,3 +596,31 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
         )
 
     return {"database_name": database_name}
+
+
+# Writers serialize per name (see hold_connection_writer): the row and
+# Vault halves of a create/update/toggle/delete, including any
+# compensating rollback, must not interleave with another writer of
+# the same name or with a queued reset of it.
+
+
+def create_connection(*, connection: dict[str, Any]) -> dict[str, Any]:
+    with hold_connection_writer(str(connection.get("database") or "")):
+        return _create_connection(connection=connection)
+
+
+def update_connection(
+    *, database_name: str, connection: dict[str, Any]
+) -> dict[str, Any]:
+    with hold_connection_writer(database_name):
+        return _update_connection(database_name=database_name, connection=connection)
+
+
+def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
+    with hold_connection_writer(database_name):
+        return _set_sso_federation(database_name=database_name, enabled=enabled)
+
+
+def delete_connection(database_name: str) -> dict[str, str] | None:
+    with hold_connection_writer(database_name):
+        return _delete_connection(database_name)

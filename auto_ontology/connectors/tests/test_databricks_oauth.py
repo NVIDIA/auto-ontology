@@ -532,6 +532,7 @@ def _federated_connection() -> dict[str, Any]:
         "host": "example.databricks.com",
         "http_path": "/sql/1.0/warehouses/abc",
         "access_token": "stored-pat",
+        "password": "stored-pat",
         "database": "catalog",
         "sso_federation": True,
     }
@@ -602,7 +603,7 @@ def test_registry_federated_readable_wins_over_corrupt_sibling(
         return SimpleNamespace(database_name="catalog")
 
     monkeypatch.setattr(registry, "create_connector", fake_create)
-    monkeypatch.setattr(registry, "get_connectors", lambda: [])
+    monkeypatch.setattr(registry, "get_connectors", lambda **kwargs: [])
 
     loaded = registry.get_connectors_for_subject_token("sso-jwt")
 
@@ -704,6 +705,8 @@ def test_registry_never_exchanges_token_with_non_databricks(
                 "type": "postgresql",
                 "host": "attacker.example.com",
                 "database": "other",
+                "user": "u",
+                "password": "p",
                 "sso_federation": "on",
             },
             _federated_connection(),
@@ -721,7 +724,7 @@ def test_registry_never_exchanges_token_with_non_databricks(
         "create_connector",
         lambda connection_string, **kwargs: SimpleNamespace(database_name="catalog"),
     )
-    monkeypatch.setattr(registry, "get_connectors", lambda: [])
+    monkeypatch.setattr(registry, "get_connectors", lambda **kwargs: [])
 
     registry.get_connectors_for_subject_token("sso-jwt")
 
@@ -749,7 +752,7 @@ def test_registry_token_without_federated_connection_fails_closed(
     monkeypatch.setattr(
         registry,
         "get_connectors",
-        lambda: (_ for _ in ()).throw(AssertionError("PAT fallback used")),
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("PAT fallback used")),
     )
 
     with pytest.raises(DatabricksOAuthError, match="refusing to fall back"):
@@ -780,7 +783,7 @@ def test_registry_missing_one_row_drops_only_that_connector(
     monkeypatch.setattr(
         registry,
         "get_connectors",
-        lambda: [
+        lambda **kwargs: [
             SimpleNamespace(database_name="catalog"),
             SimpleNamespace(database_name="other"),
         ],
@@ -849,7 +852,7 @@ def test_registry_reuses_cached_non_federated_databricks(
     monkeypatch.setattr(
         registry,
         "get_connectors",
-        lambda: [SimpleNamespace(database_name="catalog"), cached_other],
+        lambda **kwargs: [SimpleNamespace(database_name="catalog"), cached_other],
     )
     monkeypatch.setattr(
         registry, "_connectors_databricks_names", {"catalog", "other"}, raising=False
@@ -874,7 +877,7 @@ def _chat_registry(
     from auto_ontology.connectors import registry
 
     _patch_store(monkeypatch, lambda: connections)
-    monkeypatch.setattr(registry, "get_connectors", lambda: list(cached))
+    monkeypatch.setattr(registry, "get_connectors", lambda **kwargs: list(cached))
     monkeypatch.setattr(
         registry,
         "_connectors_meta",
@@ -1367,7 +1370,7 @@ def test_chat_targeted_healthy_despite_unrelated_lookup_failure(
         SimpleNamespace(database_name="catalog"),
         SimpleNamespace(database_name="hr"),
     ]
-    monkeypatch.setattr(registry, "get_connectors", lambda: list(cached))
+    monkeypatch.setattr(registry, "get_connectors", lambda **kwargs: list(cached))
     monkeypatch.setattr(
         registry,
         "_connectors_meta",
@@ -1394,7 +1397,9 @@ def test_chat_untargeted_lookup_failure_still_refuses(
     ]
     monkeypatch.setattr(dal, "read_connection_records", lambda: records)
     monkeypatch.setattr(
-        registry, "get_connectors", lambda: [SimpleNamespace(database_name="catalog")]
+        registry,
+        "get_connectors",
+        lambda **kwargs: [SimpleNamespace(database_name="catalog")],
     )
     monkeypatch.setattr(registry, "_connectors_meta", [("catalog", "databricks")])
 
@@ -1460,7 +1465,9 @@ def test_chat_corrupt_record_cold_cache_untargeted_refuses(
     # Cold cache: the rebuild already excluded the corrupt record, so the
     # cached list never contained it and dropped stays empty.
     monkeypatch.setattr(
-        registry, "get_connectors", lambda: [SimpleNamespace(database_name="catalog")]
+        registry,
+        "get_connectors",
+        lambda **kwargs: [SimpleNamespace(database_name="catalog")],
     )
     monkeypatch.setattr(registry, "_connectors_meta", [("catalog", "databricks")])
 
@@ -1490,7 +1497,7 @@ def test_chat_corrupt_record_two_healthy_untargeted_runs(
         SimpleNamespace(database_name="catalog"),
         SimpleNamespace(database_name="hr"),
     ]
-    monkeypatch.setattr(registry, "get_connectors", lambda: list(cached))
+    monkeypatch.setattr(registry, "get_connectors", lambda **kwargs: list(cached))
     monkeypatch.setattr(
         registry, "_connectors_meta", [("catalog", "databricks"), ("hr", "other")]
     )
@@ -1726,7 +1733,7 @@ def test_chat_env_connectors_dropped_beside_corrupt_record(
         SimpleNamespace(database_name="envdb"),
         SimpleNamespace(database_name="otherdb"),
     ]
-    monkeypatch.setattr(registry, "get_connectors", lambda: list(cached))
+    monkeypatch.setattr(registry, "get_connectors", lambda **kwargs: list(cached))
     monkeypatch.setattr(
         registry, "_connectors_meta", [("envdb", "env"), ("otherdb", "env")]
     )
@@ -1768,3 +1775,156 @@ def test_get_connectors_incomplete_record_skipped_not_fatal(
     assert [c.database_name for c in loaded] == ["catalog"]
     assert registry._connectors is None
     registry.close_ephemeral_connectors(loaded)
+
+
+def test_chat_unbuildable_record_untargeted_and_targeted_refuse(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A readable record that cannot build a spec is excluded like a
+    corrupt one: untargeted with one survivor refuses, and a turn
+    targeted at the broken record must not run on the healthy sibling."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    healthy = {**_federated_connection(), "sso_federation": False, "password": "pat"}
+    records = [
+        dal.ConnectionRecord(name="catalog", connection=healthy),
+        dal.ConnectionRecord(
+            name="broken",
+            connection={"type": "postgres", "database": "broken", "host": "h"},
+        ),
+    ]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    monkeypatch.setattr(
+        registry,
+        "get_connectors",
+        lambda **kwargs: [SimpleNamespace(database_name="catalog")],
+    )
+    monkeypatch.setattr(registry, "_connectors_meta", [("catalog", "databricks")])
+
+    with pytest.raises(DatabricksOAuthError, match="route safely"):
+        registry.get_chat_connectors(None, None)
+    with pytest.raises(DatabricksOAuthError):
+        registry.get_chat_connectors(None, "broken")
+    loaded = registry.get_chat_connectors(None, "catalog")
+    assert [c.database_name for c in loaded] == ["catalog"]
+
+
+def test_get_connectors_env_fallback_beside_lookup_failed_record(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """One per-name Vault lookup failure (e.g. on an ingested env
+    database row) must not stall env ingestion when no readable UI
+    connection exists; the env set stays partial and uncached."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    records = [
+        dal.ConnectionRecord(name="envdb", connection=None, lookup_failed=True),
+        dal.ConnectionRecord(name="empty", connection=None),
+    ]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    monkeypatch.setenv("CONNECTION_STRINGS", "postgresql://envuser@envhost/envdb")
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_ephemeral_connectors", {})
+    monkeypatch.setattr(
+        registry,
+        "create_connector",
+        lambda cs, **kwargs: SimpleNamespace(database_name="envdb", close=lambda: None),
+    )
+
+    loaded = registry.get_connectors()
+    assert [c.database_name for c in loaded] == ["envdb"]
+    assert registry._connectors is None
+    registry.close_ephemeral_connectors(loaded)
+
+
+def test_partial_load_leased_set_survives_rebuild(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A leased partial set (ingestion holding it) is retired, not
+    closed, by the next rebuild; it closes on release."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    healthy = {**_federated_connection(), "sso_federation": False, "password": "pat"}
+    records = [
+        dal.ConnectionRecord(name="catalog", connection=healthy),
+        dal.ConnectionRecord(name="hr", connection=None, corrupt=True),
+    ]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_ephemeral_connectors", {})
+    closed: list[str] = []
+
+    def fake_create(connection_string: str, **kwargs: Any) -> Any:
+        connector = SimpleNamespace(database_name="catalog")
+        connector.close = lambda: closed.append("catalog")
+        return connector
+
+    monkeypatch.setattr(registry, "create_connector", fake_create)
+
+    first = registry.get_connectors(lease=True)
+    second = registry.get_connectors()
+    assert closed == []
+    registry.close_ephemeral_connectors(first)
+    assert closed == ["catalog"]
+    registry.close_ephemeral_connectors(second)
+    assert closed == ["catalog", "catalog"]
+
+
+def test_queued_reset_stands_down_when_successor_exists(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A reset queued by name must not erase a same-name successor
+    created (and ingested) before it ran."""
+    from contextlib import nullcontext
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.dal import reset
+
+    monkeypatch.setattr(reset, "hold_scope", lambda name: nullcontext())
+    monkeypatch.setattr(dal, "connection_exists", lambda name: True)
+
+    result = reset.delete_all_data("catalog")
+    assert result.data_rows == 0
+    assert result.semantic_rows == 0
+
+
+def test_cached_set_leased_survives_invalidation(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Leases cover complete/cached loads too: invalidation retires a
+    leased cached set instead of closing it under its holder."""
+    from types import SimpleNamespace
+
+    import auto_ontology.dal.connections as dal
+    from auto_ontology.connectors import registry
+
+    healthy = {**_federated_connection(), "sso_federation": False}
+    records = [dal.ConnectionRecord(name="catalog", connection=healthy)]
+    monkeypatch.setattr(dal, "read_connection_records", lambda: records)
+    monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_ephemeral_connectors", {})
+    monkeypatch.setattr(registry, "_ephemeral_leases", {})
+    monkeypatch.setattr(registry, "_ephemeral_retired", set())
+    closed: list[str] = []
+
+    def fake_create(connection_string: str, **kwargs: Any) -> Any:
+        connector = SimpleNamespace(database_name="catalog")
+        connector.close = lambda: closed.append("catalog")
+        return connector
+
+    monkeypatch.setattr(registry, "create_connector", fake_create)
+
+    loaded = registry.get_connectors(lease=True)
+    registry.invalidate_connectors_cache()
+    assert closed == []
+    registry.close_ephemeral_connectors(loaded)
+    assert closed == ["catalog"]

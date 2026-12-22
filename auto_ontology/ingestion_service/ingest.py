@@ -17,6 +17,7 @@ from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.connectors.registry import (
+    close_ephemeral_connectors,
     get_connectors,
     invalidate_connectors_cache,
 )
@@ -151,21 +152,28 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
             # (schema filter included).
             invalidate_connectors_cache()
             key = database_name.strip().casefold()
-            connector = next(
-                (
-                    c
-                    for c in get_connectors()
-                    if str(getattr(c, "database_name", "")).casefold() == key
-                ),
-                None,
-            )
-            if connector is None:
-                logger.error(
-                    "Ingest skipped: no loaded connector for database %s",
-                    database_name,
+            # Lease the set for the extraction: a partial load is
+            # uncached and a concurrent rebuild must not close the
+            # pooled connector under this ingest.
+            connectors = get_connectors(lease=True)
+            try:
+                connector = next(
+                    (
+                        c
+                        for c in connectors
+                        if str(getattr(c, "database_name", "")).casefold() == key
+                    ),
+                    None,
                 )
-                return
-            run_ingest(connector)
+                if connector is None:
+                    logger.error(
+                        "Ingest skipped: no loaded connector for database %s",
+                        database_name,
+                    )
+                    return
+                run_ingest(connector)
+            finally:
+                close_ephemeral_connectors(connectors)
             # Unconditional, unlike the ingest pass's own replay: neither
             # scheduler covers this path. It is a bare thread, and creating a
             # connection asks for an ingest without asking for a compilation

@@ -30,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+import os
 
 import psycopg
 from sqlalchemy import text
@@ -38,7 +39,7 @@ from auto_ontology.dal import session
 from auto_ontology.dal.session import store
 from auto_ontology.infra.postgres import get_postgres_connection_string
 
-__all__ = ["hold_scope", "share_scope", "wait_for_reset"]
+__all__ = ["hold_connection_writer", "hold_scope", "share_scope", "wait_for_reset"]
 
 _ALL_SCOPES_LOCK = 0x414F5253  # AORS: Auto-Ontology reset scope.
 
@@ -52,6 +53,10 @@ _CONNECT_TIMEOUT_S = 3
 _shared: ContextVar[frozenset[str]] = ContextVar("_shared_scopes", default=frozenset())
 
 
+def _connection_key(database_name: str) -> str:
+    return f"auto_ontology.connection:{database_name.lower()}"
+
+
 def _scope_key(database_name: str) -> str:
     # Lower case because chat and the upload resolver match names that way, and
     # locking two spellings as one only costs an occasional needless wait.
@@ -61,6 +66,11 @@ def _scope_key(database_name: str) -> str:
 @contextmanager
 def _locked(statement: str, parameters: tuple[object, ...]) -> Iterator[None]:
     """Hold the session advisory locks *statement* takes for the block."""
+    if session._engine is None and not os.environ.get("POSTGRES_USER"):
+        # No database configured: the DAL cannot run either, so there
+        # is nothing to serialize against (unit tests mock the DAL).
+        yield
+        return
     if session.get_engine().dialect.name != "postgresql":
         yield
         return
@@ -120,3 +130,39 @@ def wait_for_reset(database_name: str) -> None:
         ),
         {"all_scopes": _ALL_SCOPES_LOCK, "scope": _scope_key(database_name)},
     )
+
+
+@contextmanager
+def hold_connection_writer(database_name: str) -> Iterator[None]:
+    """Serialize connection writers for one name, reset held out too.
+
+    A connection's identity is its name across two stores (catalog row
+    and Vault secret), and several writes are multi-step with
+    compensation: a legacy migration that rolls its Vault write back by
+    deleting the path, a create inserting the row before the secret, a
+    delete clearing the row before the secret and queueing a reset.
+    Without mutual exclusion a second writer's committed save can be
+    deleted by the first writer's compensation, and a deferred reset
+    can land between a create's two halves. The exclusive connection
+    lock serializes writers of this name; sharing the scope keeps a
+    reset out for the whole write. The reset takes the scope
+    exclusively and never the connection lock, so there is no cycle.
+    """
+    with _locked(
+        "SELECT pg_advisory_lock_shared(%s), "
+        "pg_advisory_lock_shared(hashtextextended(%s, 0)), "
+        "pg_advisory_lock(hashtextextended(%s, 0))",
+        (
+            _ALL_SCOPES_LOCK,
+            _scope_key(database_name),
+            _connection_key(database_name),
+        ),
+    ):
+        # Mark the scope shared in this context too, so a nested
+        # share_scope/wait_for_reset does not queue behind a waiting
+        # reset that is itself waiting on this writer.
+        token = _shared.set(_shared.get() | {_scope_key(database_name)})
+        try:
+            yield
+        finally:
+            _shared.reset(token)

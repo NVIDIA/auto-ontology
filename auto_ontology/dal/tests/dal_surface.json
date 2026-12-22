@@ -250,6 +250,7 @@
     "schema_state": "() -> 'SchemaState'"
   },
   "scope_lock": {
+    "hold_connection_writer": "(database_name: 'str') -> 'Iterator[None]'",
     "hold_scope": "(database_name: 'str | None') -> 'Iterator[None]'",
     "share_scope": "(database_name: 'str') -> 'Iterator[None]'",
     "wait_for_reset": "(database_name: 'str') -> 'None'"
