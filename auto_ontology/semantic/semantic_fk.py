@@ -57,7 +57,7 @@ import numbers
 import re
 import threading
 from collections.abc import Set
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -115,6 +115,8 @@ from auto_ontology.vdb import get_semantic_vdb
 logger = logging.getLogger(__name__)
 
 _WORKERS = 2
+# One later caller may retry an inconclusive duplicate check in the same pass.
+_TARGET_UNIQUENESS_ATTEMPTS = 2
 _SYSTEM_PROMPT = """\
 You are a database schema expert. You will be given a foreign-key column \
 description and a list of candidate primary-key columns retrieved from a \
@@ -200,20 +202,27 @@ the schema context is genuinely insufficient. Never invent an ID.
 
 
 def resolve_semantic_fks(
-    database_name: str, *, excluded_table_ids: frozenset[str] = frozenset()
+    database_name: str,
+    *,
+    excluded_table_ids: frozenset[str] = frozenset(),
+    deferred_column_ids: set[str] | None = None,
 ) -> int:
-    """Create SEMANTIC_FK edges for unlinked columns not deferred by failures.
+    """Create semantic FKs; report inconclusive key checks through *deferred_column_ids*.
 
-    Runs after the taxonomy while-loop in ``compile_semantic_layer``.
-    Returns the total number of SEMANTIC_FK edges created.
+    The unmatched-attribute stage skips those columns so a later compile can
+    retry them. The return value still counts the edges actually created.
     """
-    created = _resolve_semantic_fks(database_name, excluded_table_ids)
+    created = _resolve_semantic_fks(
+        database_name, excluded_table_ids, deferred_column_ids
+    )
     select_semantic_fk_join_defaults(database_name)
     return created
 
 
 def _resolve_semantic_fks(
-    database_name: str, excluded_table_ids: frozenset[str]
+    database_name: str,
+    excluded_table_ids: frozenset[str],
+    deferred_column_ids: set[str] | None = None,
 ) -> int:
     """Create missing semantic FK edges before default selection."""
     candidates = find_unlinked_fk_columns(
@@ -343,7 +352,7 @@ def _resolve_semantic_fks(
     families = _Families(fetch_table_families(database_name))
     inferred_written = 0
 
-    def _resolve_one(index: int, col: dict[str, Any]) -> bool:
+    def _resolve_one(index: int, col: dict[str, Any]) -> bool | None:
         _log_start(index, col)
         trace = _Trace()
         try:
@@ -351,8 +360,9 @@ def _resolve_semantic_fks(
                 col, retriever, database_name, keys, families, trace=trace
             )
             if attr_id and keys is not None:
-                if not _join_returns_rows(keys, col, attr_id):
-                    return False
+                verified = _join_returns_rows(keys, col, attr_id)
+                if verified is not True:
+                    return verified
                 trace.join_verified = True
                 if not _passes_coincidence_guard(keys, col, attr_id, trace=trace):
                     return False
@@ -377,13 +387,24 @@ def _resolve_semantic_fks(
             )
         return False
 
+    deferred: set[str] = set()
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         futures = {
             pool.submit(_resolve_one, index, col): col for index, col in llm_queue
         }
         for future in as_completed(futures):
-            if future.result():
+            outcome = future.result()
+            if outcome is True:
                 inferred_written += 1
+            elif outcome is None:
+                deferred.add(str(futures[future]["id"]))
+    if deferred_column_ids is not None:
+        deferred_column_ids.update(deferred)
+    if deferred:
+        logger.info(
+            "resolve_semantic_fks: %d column(s) have inconclusive join checks; no edge stored",
+            len(deferred),
+        )
 
     total = declared_written + inferred_written
     logger.info(
@@ -652,26 +673,40 @@ class _KeyIndex:
         }
         self._lock = threading.Lock()
         self._unique_targets: dict[tuple[str, bool, bool], bool] = {}
+        self._checking_targets: dict[tuple[str, bool, bool], Future[bool | None]] = {}
+        self._target_check_attempts: dict[tuple[str, bool, bool], int] = {}
 
     def target(self, attribute_id: str) -> dict[str, Any] | None:
         return self._rows.get(attribute_id)
 
     def target_key_is_unique(
         self, attribute_id: str, *, as_text: bool, trim: bool
-    ) -> bool:
-        """Verify a proposed key on the warehouse, not the profiling sample.
+    ) -> bool | None:
+        """Return a confirmed verdict, or None if verification was inconclusive.
 
-        Reuse completed checks within this compile. A cast or trim can collapse
-        distinct raw values, so each comparison mode is checked independently.
+        Each comparison mode has one in-flight scan. Only confirmed results
+        are cached. A later caller can retry once; a single request never
+        immediately restarts an expensive scan.
         """
-        cache_key = (attribute_id, as_text, trim)
-        with self._lock:
-            if cache_key in self._unique_targets:
-                return self._unique_targets[cache_key]
         target = self.target(attribute_id)
         if target is None:
             return False
         label = f"{target['table_name']}.{target['column_name']}"
+        cache_key = (attribute_id, as_text, trim)
+        with self._lock:
+            if cache_key in self._unique_targets:
+                return self._unique_targets[cache_key]
+            pending = self._checking_targets.get(cache_key)
+            elected = pending is None
+            if pending is None:
+                attempts = self._target_check_attempts.get(cache_key, 0)
+                if attempts >= _TARGET_UNIQUENESS_ATTEMPTS:
+                    return None
+                self._target_check_attempts[cache_key] = attempts + 1
+                pending = self._checking_targets[cache_key] = Future()
+        if not elected:
+            return pending.result()
+        verdict = None
         try:
             duplicates = execute_capped(
                 self.connector,
@@ -679,8 +714,9 @@ class _KeyIndex:
                     self.connector, target, as_text=as_text, trim=trim
                 ),
             )
-            unique = duplicates is not None and duplicates.empty
-            if not unique:
+            if duplicates is not None:
+                verdict = duplicates.empty
+            if not verdict:
                 logger.info(
                     "resolve_semantic_fks [join]: target %s is not verified unique; not stored",
                     label,
@@ -691,9 +727,13 @@ class _KeyIndex:
                 label,
                 type(exc).__name__,
             )
-            unique = False
-        with self._lock:
-            return self._unique_targets.setdefault(cache_key, unique)
+        finally:
+            with self._lock:
+                if verdict is not None:
+                    self._unique_targets[cache_key] = verdict
+                pending.set_result(verdict)
+                del self._checking_targets[cache_key]
+        return verdict
 
     def values(self, attribute_id: str) -> list[Any] | None:
         row = self._rows.get(attribute_id)
@@ -1103,8 +1143,10 @@ def _match_by_values_only(
     return selected
 
 
-def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) -> bool:
-    """Whether the inferred join matches a row and has a verified target key.
+def _join_returns_rows(
+    keys: _KeyIndex, col: dict[str, Any], attribute_id: str
+) -> bool | None:
+    """Whether the join matches a row and has a verified key, or None to defer.
 
     The sampled-unique flag nominates candidates; it is not a key constraint.
     Check for duplicate non-null target values after the successful probe's
@@ -1113,8 +1155,10 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
     Retried with both sides cast to text when the plain join fails, as it does
     when the warehouse refuses to compare the two types, but not after a
     timeout or a lost connection, which the text join would repeat at the same
-    cost; a join that runs and returns nothing is final. When either column's stored values carry
-    surrounding whitespace, the join compares trimmed text only.
+    cost; a join that runs and returns nothing is final. A timed-out probe
+    leaves the source eligible for a later compile.
+    When either column's stored values carry surrounding whitespace, the join
+    compares trimmed text only.
     """
     target = keys.target(attribute_id)
     trim = is_padded(parse_sample_values(col.get("distinct_values"))) or (
@@ -1147,7 +1191,9 @@ def _join_returns_rows(keys: _KeyIndex, col: dict[str, Any], attribute_id: str) 
                 type(exc).__name__,
             )
             if _timed_out(exc):
-                break
+                # A timeout is not an empty join. Leave the column eligible
+                # for verification on a later compilation.
+                return None
             continue
         if df is not None and len(df) > 0:
             return keys.target_key_is_unique(attribute_id, as_text=as_text, trim=trim)

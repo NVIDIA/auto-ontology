@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from decimal import Decimal
 from types import SimpleNamespace
@@ -716,8 +718,9 @@ def test_a_timed_out_join_check_is_not_retried_as_text() -> None:
     keys.connector.supports_statement_timeout = False
     keys.connector.execute.side_effect = TimeoutError("statement timeout")
 
-    assert not semantic_fk._join_returns_rows(
-        keys, _fk_column([1], name="case_id"), "case-id"
+    assert (
+        semantic_fk._join_returns_rows(keys, _fk_column([1], name="case_id"), "case-id")
+        is None
     )
     assert keys.connector.execute.call_count == 1
 
@@ -875,6 +878,64 @@ def test_inferred_join_requires_unique_non_null_target_keys(
     )
     source = _fk_column([" A"] if padded else [1])
     assert semantic_fk._join_returns_rows(keys, source, "attr") is accepted
+
+
+@pytest.mark.parametrize("outcome", [True, False, None])
+def test_concurrent_uniqueness_checks_share_one_scan(monkeypatch, outcome):
+    keys = _keys([_key_row("attr", "table-2", [1, 2])])
+    waiters = 0
+    all_waiting = threading.Event()
+    lock = threading.Lock()
+    start = threading.Barrier(4)
+
+    class WatchedFuture(Future):
+        def result(self, timeout=None):
+            nonlocal waiters
+            with lock:
+                waiters += 1
+                if waiters == 3:
+                    all_waiting.set()
+            return super().result(timeout=5)
+
+    def scan(*_a):
+        if not all_waiting.wait(3):
+            raise TimeoutError("test did not see three waiters")
+        if outcome is None:
+            raise TimeoutError("fixture timeout")
+        return pd.DataFrame() if outcome else pd.DataFrame({"duplicate_key": [1]})
+
+    run = MagicMock(side_effect=scan)
+    monkeypatch.setattr(semantic_fk, "Future", WatchedFuture)
+    monkeypatch.setattr(semantic_fk, "execute_capped", run)
+
+    def work(_i):
+        start.wait(3)
+        return keys.target_key_is_unique("attr", as_text=True, trim=True)
+
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(work, range(4))) == [outcome] * 4
+    run.assert_called_once()
+
+
+@pytest.mark.parametrize("retry", [True, False, None])
+def test_timeout_allows_one_later_key_check_without_caching_a_rejection(retry):
+    keys = _keys([_key_row("attr", "table-2", [1, 2])])
+    second = (
+        pd.DataFrame()
+        if retry is True
+        else (
+            pd.DataFrame({"duplicate_key": [1]})
+            if retry is False
+            else TimeoutError("still busy")
+        )
+    )
+    with patch.object(
+        semantic_fk, "execute_capped", side_effect=[TimeoutError("busy"), second]
+    ) as run:
+        assert keys.target_key_is_unique("attr", as_text=True, trim=True) is None
+        assert keys.target_key_is_unique("attr", as_text=True, trim=True) is retry
+        assert keys.target_key_is_unique("attr", as_text=True, trim=True) is retry
+        assert run.call_count == 2
 
 
 def test_unpadded_join_is_not_trimmed() -> None:
@@ -1112,10 +1173,16 @@ def test_join_validation_uses_the_dialect_row_limit() -> None:
     )
 
 
+def test_join_validation_defers_a_timeout_on_the_text_retry() -> None:
+    keys = _join_keys(ValueError("incompatible types"), TimeoutError("timeout"))
+    assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr") is None
+    assert keys.connector.execute.call_count == 2
+
+
 def test_join_validation_rejects_an_empty_join_without_retrying() -> None:
     keys = _join_keys(pd.DataFrame({"hit": []}))
 
-    assert not semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr")
+    assert semantic_fk._join_returns_rows(keys, _fk_column([1]), "attr") is False
     assert keys.connector.execute.call_count == 1
 
 
@@ -1786,10 +1853,11 @@ def test_resolution_always_normalizes_join_defaults() -> None:
 
 def _run_inferred_resolution(
     *,
-    join_ok: bool,
+    join_ok: bool | None,
     prevented: bool = False,
     guard_ok: bool = True,
     resolve: Callable[..., str] | None = None,
+    deferred: set[str] | None = None,
 ) -> tuple[int, MagicMock, MagicMock, MagicMock]:
     candidates = [{"id": "col-1", "name": "customer_ref", "table_name": "orders"}]
     with (
@@ -1838,7 +1906,9 @@ def _run_inferred_resolution(
             return_value=[],
         ),
     ):
-        created = semantic_fk.resolve_semantic_fks("database")
+        created = semantic_fk.resolve_semantic_fks(
+            "database", deferred_column_ids=deferred
+        )
     return created, resolve_connector, join, merge
 
 
@@ -1854,6 +1924,14 @@ def test_inferred_fk_is_dropped_when_the_join_returns_nothing() -> None:
     created, _connector, _join, merge = _run_inferred_resolution(join_ok=False)
 
     assert created == 0
+    merge.assert_not_called()
+
+
+def test_inconclusive_inferred_key_defers_the_source_column():
+    deferred: set[str] = set()
+    created, _, _, merge = _run_inferred_resolution(join_ok=None, deferred=deferred)
+    assert created == 0
+    assert deferred == {"col-1"}
     merge.assert_not_called()
 
 
