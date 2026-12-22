@@ -136,9 +136,8 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
     A stored payload naming a genuinely different database must not
     be acted on under this name.
     """
-    record = select_connection_record(
-        find_connection_records(database_name), database_name
-    )
+    records = find_connection_records(database_name)
+    record = select_connection_record(records, database_name)
     _refuse_split_identity(record, database_name)
     if record is None:
         return None
@@ -705,9 +704,8 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
     # original spelling goes to the selector, as on every other verb:
     # trimming first would make the unpadded sibling the apparent
     # exact match for a padded request and delete the wrong identity.
-    record = select_connection_record(
-        find_connection_records(database_name), database_name
-    )
+    records = find_connection_records(database_name)
+    record = select_connection_record(records, database_name)
     _refuse_split_identity(record, database_name)
     # No record: an orphan secret may still carry the identity. An
     # exact-spelling secret wins, mirroring the selector; otherwise
@@ -737,6 +735,24 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
     # only that identity's secret is deleted, never a variant's. With
     # no record, the identity is the orphan secret resolved above.
     actual_name = record.name if record is not None else (orphan_name or canonical_name)
+    # Snapshot the other live identities in this equivalence class
+    # before deleting, from the same read: the queued cleanup must
+    # tell a sibling that already existed (proceed) from a successor
+    # created since (stand down), and the name alone cannot. The
+    # canonical orphan secret the exact-spelling escape hatch leaves
+    # behind counts as pre-existing too.
+    preexisting = {
+        r.name
+        for r in records
+        if r.state is not ConnectionRecordState.EMPTY_ROW and r.name != actual_name
+    }
+    if (
+        canonical_name != actual_name
+        and canonical_name not in preexisting
+        and is_vault_configured()
+        and has_secret(canonical_name)
+    ):
+        preexisting.add(canonical_name)
     cleared = record is not None and clear_connection(database_name=actual_name)
 
     if is_vault_configured():
@@ -745,7 +761,7 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
     _refresh_connection_caches()
 
     if cleared:
-        trigger_reset(actual_name)
+        trigger_reset(actual_name, preexisting_identities=sorted(preexisting))
     else:
         # Secret-only orphan: no catalog row ever carried this identity,
         # so there is no ingested graph of its own to tear down. The

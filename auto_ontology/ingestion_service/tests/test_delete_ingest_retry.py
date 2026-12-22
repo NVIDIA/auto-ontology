@@ -33,7 +33,7 @@ def test_delete_cleanup_retries_transient_failure(
     calls: list[tuple[str | None, Any]] = []
     sleeps: list[float] = []
 
-    def flaky(database_name: str | None, mode: Any = None) -> Any:
+    def flaky(database_name: str | None, mode: Any = None, **kwargs: Any) -> Any:
         calls.append((database_name, mode))
         if len(calls) < 3:
             raise ConnectionError("vault unreachable")
@@ -56,7 +56,7 @@ def test_delete_cleanup_retries_transient_failure(
 def test_delete_cleanup_retry_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = {"n": 0}
 
-    def always_fails(database_name: str | None, mode: Any = None) -> Any:
+    def always_fails(database_name: str | None, mode: Any = None, **kwargs: Any) -> Any:
         calls["n"] += 1
         raise ConnectionError("vault unreachable")
 
@@ -75,7 +75,7 @@ def test_delete_cleanup_retry_is_bounded(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_successor_stand_down_is_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = {"n": 0}
 
-    def stands_down(database_name: str | None, mode: Any = None) -> Any:
+    def stands_down(database_name: str | None, mode: Any = None, **kwargs: Any) -> Any:
         calls["n"] += 1
         return SimpleNamespace(status="skipped_successor")
 
@@ -99,7 +99,7 @@ def test_ingest_delete_defaults_to_operator_reset(
     monkeypatch.setattr(
         router,
         "trigger_delete_ingest",
-        lambda name, mode=None: seen.append((name, mode)),
+        lambda name, mode=None, **kwargs: seen.append((name, mode)),
     )
 
     asyncio.run(router.ingest_delete("catalog"))
@@ -116,7 +116,7 @@ def test_vectors_pending_partial_is_terminal(monkeypatch: pytest.MonkeyPatch) ->
     reset, which could delete data written since."""
     calls = {"n": 0}
 
-    def partial(database_name: str | None, mode: Any = None) -> Any:
+    def partial(database_name: str | None, mode: Any = None, **kwargs: Any) -> Any:
         calls["n"] += 1
         raise ResetVectorsPendingError(
             ResetResult(
@@ -193,7 +193,7 @@ def test_operator_reset_ignores_env_successor(
     monkeypatch.setattr(
         mod,
         "delete_all_data",
-        lambda name, mode=None: SimpleNamespace(status="deleted"),
+        lambda name, mode=None, **kwargs: SimpleNamespace(status="deleted"),
     )
 
     result = mod._run_delete_ingest(
@@ -245,3 +245,61 @@ def test_vector_retry_keeps_completed_phase_counts(
     assert result.semantic_rows == 5
     assert result.data_rows == 7
     assert semantic_calls["n"] == 1
+
+
+def test_successor_guard_snapshot_distinguishes_sibling_from_successor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pre-existing sibling does not veto; a new identity does;
+    no snapshot keeps the any-match guard."""
+    from auto_ontology.dal import reset as reset_mod
+    from auto_ontology.dal import connections as conn_mod
+
+    monkeypatch.setattr(
+        conn_mod, "live_connection_identities", lambda name: {"strasse"}
+    )
+    assert reset_mod._successor_exists("straße", ["strasse"]) is False
+    assert reset_mod._successor_exists("straße", []) is True
+    monkeypatch.setattr(
+        conn_mod,
+        "live_connection_identities",
+        lambda name: {"strasse", "STRASSE"},
+    )
+    assert reset_mod._successor_exists("straße", ["strasse"]) is True
+    monkeypatch.setattr(conn_mod, "connection_exists", lambda name: True)
+    assert reset_mod._successor_exists("straße", None) is True
+
+
+def test_env_dormant_beside_ui_sibling_does_not_veto(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a snapshot, env ownership only vetoes when env is
+    eligible; a live UI sibling makes env dormant."""
+    monkeypatch.setattr(mod, "env_owns_database", lambda name: True)
+    monkeypatch.setattr(mod, "_env_is_eligible", lambda: False)
+    seen = {}
+
+    def fake_delete(name, mode=None, preexisting_identities=None):
+        seen["preexisting"] = preexisting_identities
+        return SimpleNamespace(status="deleted")
+
+    monkeypatch.setattr(mod, "delete_all_data", fake_delete)
+    result = mod._run_delete_ingest(
+        "demo",
+        ResetMode.DELETE_CLEANUP,
+        attempts=1,
+        sleep=lambda _: None,
+        preexisting_identities=["Demo"],
+    )
+    assert result.status == "deleted"
+    assert seen["preexisting"] == ["Demo"]
+
+    monkeypatch.setattr(mod, "_env_is_eligible", lambda: True)
+    result = mod._run_delete_ingest(
+        "demo",
+        ResetMode.DELETE_CLEANUP,
+        attempts=1,
+        sleep=lambda _: None,
+        preexisting_identities=["Demo"],
+    )
+    assert result.status == "skipped_successor"

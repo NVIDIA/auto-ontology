@@ -465,9 +465,33 @@ def _delete_data_vectors(
     return data_deleted
 
 
+def _successor_exists(
+    database_name: str, preexisting_identities: list[str] | None
+) -> bool:
+    """Whether a successor identity appeared since the delete.
+
+    Without a delete-time snapshot (``None``), any live connection in
+    the equivalence class counts, as before. With one, only an
+    identity outside the snapshot is a successor: a sibling that
+    already existed at delete time does not veto cleanup of the
+    detached exact name, while the deleted name reappearing (never
+    in its own snapshot) or a new variant does. Check failure
+    raises: unknown is not absent.
+    """
+    from auto_ontology.dal.connections import (
+        connection_exists,
+        live_connection_identities,
+    )
+
+    if preexisting_identities is None:
+        return connection_exists(database_name)
+    return bool(live_connection_identities(database_name) - set(preexisting_identities))
+
+
 def delete_all_data(
     database_name: str | None = None,
     mode: ResetMode = ResetMode.DELETE_CLEANUP,
+    preexisting_identities: list[str] | None = None,
 ) -> ResetResult:
     """Delete every trace of a database, both layers included.
 
@@ -490,16 +514,18 @@ def delete_all_data(
     cleanup, or recreating the name before cleanup runs, can still
     orphan the old graph; operator reset is the recovery, since an
     empty catalog row alone is not evidence of a prior detach (an
-    ingested env database is exactly such a row). The same applies
-    when a distinct variant sibling (``Demo`` beside ``demo``)
-    already existed at delete time: the queued reset carries the
-    name alone, so it cannot tell that sibling from a variant
-    successor created after the delete, and the guard stands down
-    rather than risk wiping a live graph that ingestion keys by the
-    physical connector name. Distinguishing them needs the
-    tombstone/incarnation token above; until then operator reset
-    of the exact detached name is the recovery, after verifying
-    the sibling does not own that graph.
+    ingested env database is exactly such a row). The delete path
+    snapshots the other live identities in the name's equivalence
+    class and travels them with the queued reset, so a distinct
+    variant sibling that already existed at delete time does not
+    veto cleanup; only an identity appearing since stands it down.
+    Residuals the snapshot cannot close: a sibling deleted and
+    recreated under the same exact spelling inside the queue
+    window is indistinguishable by name (no incarnation id), and
+    if two siblings' backends report the same exact graph name,
+    their graphs were already merged and the exact reset wipes the
+    merged graph. Both need a surrogate identity/generation, a
+    maintainer schema decision.
     """
     mode = ResetMode(mode)
     if mode is ResetMode.OPERATOR_RESET and database_name is None:
@@ -522,9 +548,7 @@ def delete_all_data(
             # down, check failure -> raise for a bounded retry. The
             # old code collapsed unknown into successor and dropped
             # the cleanup forever, with no supported way to resubmit.
-            from auto_ontology.dal.connections import connection_exists
-
-            if connection_exists(database_name):
+            if _successor_exists(database_name, preexisting_identities):
                 logger.info(
                     "delete_all_data: a live connection named %s exists; "
                     "skipping the queued reset",

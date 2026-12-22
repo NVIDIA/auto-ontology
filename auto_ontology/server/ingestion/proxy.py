@@ -145,18 +145,32 @@ def trigger_semantic_reset(database_name: str | None = None) -> None:
         logger.exception("Failed to trigger semantic reset via %s", url)
 
 
-def trigger_reset(database_name: str) -> None:
+def trigger_reset(
+    database_name: str, preexisting_identities: list[str] | None = None
+) -> None:
     """Ask the ingestion service to clean up after a delete (best-effort).
 
     Always delete-cleanup mode, hard-coded: this proxy queues cleanup
     for a connection that was just deleted and must never be able to
     request an operator reset, which would wipe a successor's graph.
+    *preexisting_identities* is the snapshot of other live identities
+    in the name's equivalence class at delete time; ``None`` (no
+    snapshot) keeps the any-match successor guard, an empty list
+    means the snapshot was taken and nothing pre-existed. The
+    snapshot marker travels explicitly so empty is not lost.
     """
     url = f"{_base_url()}/ingest/delete"
+    params: list[tuple[str, str]] = [
+        ("database_name", database_name),
+        ("mode", "delete_cleanup"),
+    ]
+    if preexisting_identities is not None:
+        params.append(("preexisting_snapshot", "true"))
+        params.extend(("preexisting", name) for name in preexisting_identities)
     try:
         httpx.post(
             url,
-            params={"database_name": database_name, "mode": "delete_cleanup"},
+            params=params,
             headers=gateway_headers(),
             timeout=_REQUEST_TIMEOUT,
         ).raise_for_status()

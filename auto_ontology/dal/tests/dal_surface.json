@@ -63,6 +63,7 @@
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "list_connections_strict": "() -> 'list[dict[str, Any]]'",
+    "live_connection_identities": "(database_name: 'str') -> 'set[str]'",
     "read_connection_record": "(database_name: 'str') -> 'ConnectionRecord | None'",
     "read_connection_records": "() -> 'list[ConnectionRecord]'",
     "select_connection_record": "(records: 'list[ConnectionRecord]', database_name: 'str') -> 'ConnectionRecord | None'",
@@ -232,7 +233,7 @@
     "ResetMode": "class(StrEnum)",
     "ResetResult": "class(object)",
     "ResetVectorsPendingError": "class(RuntimeError)",
-    "delete_all_data": "(database_name: 'str | None' = None, mode: 'ResetMode' = <ResetMode.DELETE_CLEANUP: 'delete_cleanup'>) -> 'ResetResult'",
+    "delete_all_data": "(database_name: 'str | None' = None, mode: 'ResetMode' = <ResetMode.DELETE_CLEANUP: 'delete_cleanup'>, preexisting_identities: 'list[str] | None' = None) -> 'ResetResult'",
     "delete_data_layer": "(database_name: 'str | None' = None) -> 'int'",
     "delete_semantic_layer": "(database_name: 'str | None' = None) -> 'int'"
   },

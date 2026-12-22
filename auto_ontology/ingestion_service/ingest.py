@@ -214,12 +214,23 @@ _DELETE_INGEST_ATTEMPTS = 3
 _DELETE_INGEST_BACKOFF_S = 1.0
 
 
+def _env_is_eligible() -> bool:
+    """Whether env connections may ingest now (no UI record blocks)."""
+    from auto_ontology.dal.connections import (
+        env_fallback_admissible,
+        read_connection_records,
+    )
+
+    return env_fallback_admissible(read_connection_records())
+
+
 def _run_delete_ingest(
     database_name: str | None,
     mode: ResetMode,
     *,
     attempts: int = _DELETE_INGEST_ATTEMPTS,
     sleep: Any = time.sleep,
+    preexisting_identities: list[str] | None = None,
 ) -> Any:
     """Run one reset, retrying transient failures with backoff.
 
@@ -241,8 +252,15 @@ def _run_delete_ingest(
                 # when env ingestion may have written since. A probe
                 # failure raises into the bounded retry: unknown
                 # ownership never proceeds to a wipe. Operator reset
-                # is unguarded by design and never probes.
-                if env_owns_database(database_name):
+                # is unguarded by design and never probes. With a
+                # delete-time snapshot, env only counts when it is
+                # eligible now: while a UI sibling lives, env is
+                # dormant and cannot own the graph; if that sibling
+                # goes before the reset runs, admissibility catches
+                # env as a genuine successor.
+                if env_owns_database(database_name) and (
+                    preexisting_identities is None or _env_is_eligible()
+                ):
                     logger.info(
                         "Delete-ingest for database %s stands down: an "
                         "env-configured connection owns this name now",
@@ -254,7 +272,11 @@ def _run_delete_ingest(
                         semantic_rows=0,
                         status="skipped_successor",
                     )
-            return delete_all_data(database_name, mode=mode)
+            return delete_all_data(
+                database_name,
+                mode=mode,
+                preexisting_identities=preexisting_identities,
+            )
         except ResetVectorsPendingError as partial:
             logger.error(
                 "Delete-ingest for database %s committed its rows; "
@@ -278,12 +300,17 @@ def _run_delete_ingest(
 def trigger_delete_ingest(
     database_name: str | None = None,
     mode: ResetMode = ResetMode.DELETE_CLEANUP,
+    preexisting_identities: list[str] | None = None,
 ) -> None:
     """Delete a database's ingested graph and embeddings without blocking."""
 
     def _run() -> None:
         try:
-            _run_delete_ingest(database_name, ResetMode(mode))
+            _run_delete_ingest(
+                database_name,
+                ResetMode(mode),
+                preexisting_identities=preexisting_identities,
+            )
         except Exception:
             logger.exception(
                 "Background delete-ingest failed for database %s",

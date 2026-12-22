@@ -417,7 +417,7 @@ def test_delete_connection_clears_the_stored_record() -> None:
         result = service.delete_connection("database")
 
     clear_connection.assert_called_once_with(database_name="database")
-    trigger_reset.assert_called_once_with("database")
+    trigger_reset.assert_called_once_with("database", preexisting_identities=[])
     assert result == {"database_name": "database"}
 
 
@@ -1139,10 +1139,24 @@ def test_trigger_reset_proxy_cannot_set_operator_mode() -> None:
     with patch.object(proxy.httpx, "post", return_value=response) as post:
         proxy.trigger_reset("demo")
 
-    assert post.call_args.kwargs["params"] == {
-        "database_name": "demo",
-        "mode": "delete_cleanup",
-    }
+    assert post.call_args.kwargs["params"] == [
+        ("database_name", "demo"),
+        ("mode", "delete_cleanup"),
+    ]
+
+    # Snapshot travels with its marker, empty included, so the
+    # ingestion guard can tell "nothing pre-existed" from no snapshot.
+    with patch.object(proxy.httpx, "post", return_value=response) as post:
+        proxy.trigger_reset("demo", preexisting_identities=["Demo"])
+    assert post.call_args.kwargs["params"] == [
+        ("database_name", "demo"),
+        ("mode", "delete_cleanup"),
+        ("preexisting_snapshot", "true"),
+        ("preexisting", "Demo"),
+    ]
+    with patch.object(proxy.httpx, "post", return_value=response) as post:
+        proxy.trigger_reset("demo", preexisting_identities=[])
+    assert ("preexisting_snapshot", "true") in post.call_args.kwargs["params"]
 
 
 def _record(name: str, *, empty: bool = False) -> ConnectionRecord:
@@ -1171,7 +1185,7 @@ def test_delete_casefold_collision_acts_on_exact_identity_only() -> None:
     assert result == {"database_name": "straße"}
     clear.assert_called_once_with(database_name="straße")
     delete_secrets.assert_called_once_with("straße")
-    trigger_reset.assert_called_once_with("straße")
+    trigger_reset.assert_called_once_with("straße", preexisting_identities=["strasse"])
 
 
 def test_delete_casefold_alias_without_exact_match_is_ambiguous() -> None:
@@ -1211,7 +1225,7 @@ def test_delete_exact_empty_row_does_not_hide_variant_connection() -> None:
 
     clear.assert_called_once_with(database_name="Demo")
     delete_secrets.assert_called_once_with("Demo")
-    trigger_reset.assert_called_once_with("Demo")
+    trigger_reset.assert_called_once_with("Demo", preexisting_identities=[])
 
 
 def test_stored_connection_casefold_alias_ambiguous() -> None:
@@ -1262,7 +1276,7 @@ def test_delete_exact_variant_spelling_escapes_orphan_guard() -> None:
 
     clear.assert_called_once_with(database_name=" demo ")
     delete_secrets.assert_called_once_with(" demo ")
-    trigger_reset.assert_called_once_with(" demo ")
+    trigger_reset.assert_called_once_with(" demo ", preexisting_identities=["demo"])
 
 
 def test_stored_connection_variant_with_canonical_orphan_is_ambiguous() -> None:
@@ -1307,7 +1321,7 @@ def test_delete_exact_padded_name_acts_on_padded_identity_only() -> None:
 
     clear.assert_called_once_with(database_name=" demo ")
     delete_secrets.assert_called_once_with(" demo ")
-    trigger_reset.assert_called_once_with(" demo ")
+    trigger_reset.assert_called_once_with(" demo ", preexisting_identities=["demo"])
 
 
 def test_delete_exact_padded_name_with_case_variant_sibling() -> None:
@@ -1328,7 +1342,7 @@ def test_delete_exact_padded_name_with_case_variant_sibling() -> None:
 
     clear.assert_called_once_with(database_name=" demo ")
     delete_secrets.assert_called_once_with(" demo ")
-    trigger_reset.assert_called_once_with(" demo ")
+    trigger_reset.assert_called_once_with(" demo ", preexisting_identities=["DEMO"])
 
 
 def test_delete_exact_padded_orphan_secret() -> None:
@@ -1349,6 +1363,8 @@ def test_delete_exact_padded_orphan_secret() -> None:
     assert result == {"database_name": "demo"}
     delete_secrets.assert_called_once_with(" demo ")
     trigger_reset.assert_not_called()
+
+
 def _odbc_connection(**changes: object) -> dict[str, object]:
     return {
         "type": "odbc",

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Query, Request
 from fastapi.responses import JSONResponse
 from auto_ontology.dal.reset import ResetMode
 from auto_ontology.ingestion_service.history import (
@@ -81,7 +81,10 @@ async def ingest_connection(connection: dict[str, Any] = Body(...)) -> dict[str,
 
 @router.post("/ingest/delete", status_code=202, response_model=StatusResponse)
 async def ingest_delete(
-    database_name: str, mode: ResetMode = ResetMode.OPERATOR_RESET
+    database_name: str,
+    mode: ResetMode = ResetMode.OPERATOR_RESET,
+    preexisting_snapshot: bool = False,
+    preexisting: list[str] | None = Query(default=None),
 ) -> dict[str, str]:
     """Trigger a non-blocking reset of a database's ingested data.
 
@@ -89,9 +92,17 @@ async def ingest_delete(
     By default this is an operator reset: it wipes the ingested data
     even for a connected database, preserving the connection identity.
     ``mode=delete_cleanup`` is the delete-queued variant, which stands
-    down if a same-name successor connection exists.
+    down if a same-name successor connection exists. The delete path
+    snapshots the other live identities in the name's equivalence
+    class (``preexisting_snapshot`` plus repeated ``preexisting``),
+    so a sibling that already existed at delete time does not veto
+    cleanup; without a snapshot the any-match guard applies.
     """
-    trigger_delete_ingest(database_name, ResetMode(mode))
+    trigger_delete_ingest(
+        database_name,
+        ResetMode(mode),
+        preexisting_identities=(preexisting or []) if preexisting_snapshot else None,
+    )
     return {"status": "accepted"}
 
 

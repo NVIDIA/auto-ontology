@@ -187,7 +187,7 @@
     },
     "/ingest/delete": {
       "post": {
-        "description": "Trigger a non-blocking reset of a database's ingested data.\n\n``database_name`` is required: this endpoint always targets one database.\nBy default this is an operator reset: it wipes the ingested data\neven for a connected database, preserving the connection identity.\n``mode=delete_cleanup`` is the delete-queued variant, which stands\ndown if a same-name successor connection exists.",
+        "description": "Trigger a non-blocking reset of a database's ingested data.\n\n``database_name`` is required: this endpoint always targets one database.\nBy default this is an operator reset: it wipes the ingested data\neven for a connected database, preserving the connection identity.\n``mode=delete_cleanup`` is the delete-queued variant, which stands\ndown if a same-name successor connection exists. The delete path\nsnapshots the other live identities in the name's equivalence\nclass (``preexisting_snapshot`` plus repeated ``preexisting``),\nso a sibling that already existed at delete time does not veto\ncleanup; without a snapshot the any-match guard applies.",
         "operationId": "ingest_delete_ingest_delete_post",
         "parameters": [
           {
@@ -206,6 +206,35 @@
             "schema": {
               "$ref": "#/components/schemas/ResetMode",
               "default": "operator_reset"
+            }
+          },
+          {
+            "in": "query",
+            "name": "preexisting_snapshot",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Preexisting Snapshot",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "preexisting",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Preexisting"
             }
           }
         ],

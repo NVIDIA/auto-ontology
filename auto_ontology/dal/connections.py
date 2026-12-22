@@ -267,6 +267,33 @@ def read_connection_record(database_name: str) -> ConnectionRecord | None:
     )
 
 
+def live_connection_identities(database_name: str) -> set[str]:
+    """Exact identities live in *database_name*'s equivalence class.
+
+    Non-empty record names (corrupt/unreadable included: the name is
+    known even when contents are not), plus the canonical name when
+    an orphan secret sits there with no row. Delete snapshots this
+    set and delete-cleanup compares against it, so a sibling that
+    already existed at delete time is not mistaken for a successor
+    created since; both sides must define "live identity" the same
+    way, which is why this is one helper. A Vault lookup failure
+    raises: unknown is not absent.
+    """
+    identities = {
+        record.name
+        for record in find_connection_records(database_name)
+        if record.state is not ConnectionRecordState.EMPTY_ROW
+    }
+    canonical_name = canonical_database_name(database_name)
+    if (
+        canonical_name
+        and canonical_name not in identities
+        and has_secret(canonical_name)
+    ):
+        identities.add(canonical_name)
+    return identities
+
+
 def connection_exists(database_name: str) -> bool:
     """Whether a connection carries this name, without decoding its contents.
 
