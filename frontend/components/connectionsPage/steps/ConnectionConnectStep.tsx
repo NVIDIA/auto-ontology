@@ -218,7 +218,8 @@ export const ConnectionConnectStep = ({
 							)}
 							{keepsCurrent && (
 								<span className="text-xs text-secondary">
-									Leave empty to keep the stored value.
+									Leave empty to keep the stored value. Changing the server
+									settings means entering it again.
 								</span>
 							)}
 							{field.hint != null && (

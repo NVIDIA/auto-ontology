@@ -262,8 +262,12 @@ def test_update_connection_keeps_the_stored_truststore_password() -> None:
         (_kyuubi_connection, "truststore_password", {"truststore": "/tmp/own.jks"}),
         (_databricks_connection, "password", {"host": "attacker.databricks.com"}),
         (_databricks_connection, "password", {"http_path": "/sql/1.0/other"}),
-        # A field no one listed, but whose name addresses a server.
+        # A setting no one thought of: anything outside the identity and scope
+        # fields counts as a possible destination.
+        (_snowflake_connection, "password", {"warehouse": "other"}),
         (_databricks_connection, "password", {"token_url": "https://attacker.example"}),
+        # Case matters: paths and some hosts are case-sensitive.
+        (_databricks_connection, "password", {"http_path": "/SQL/1.0/warehouses/W"}),
     ],
 )
 @pytest.mark.parametrize("operation", ["test_replacing", "update"])
@@ -315,7 +319,7 @@ def test_a_changed_destination_is_accepted_when_the_secret_is_typed_again() -> N
 @pytest.mark.parametrize(
     "changes",
     [
-        {"host": "EXAMPLE.databricks.com "},
+        {"host": " example.databricks.com "},
         {"user": "renamed"},
         {"schemas": ["sales"]},
     ],
@@ -323,8 +327,8 @@ def test_a_changed_destination_is_accepted_when_the_secret_is_typed_again() -> N
 def test_stored_secret_is_still_reused_when_the_destination_is_unchanged(
     changes: dict[str, object],
 ) -> None:
-    """Case, whitespace and fields that do not name a server are not a new
-    destination, so correcting them does not force the secret to be retyped."""
+    """Surrounding whitespace and the identity and scope fields are not a new
+    destination, so editing them does not force the secret to be retyped."""
     stored = _databricks_connection(user="svc")
     merged = service._with_stored_secrets({**stored, **changes, "password": ""}, stored)
     assert merged["password"] == "secret"

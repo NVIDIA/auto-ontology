@@ -98,94 +98,73 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
     )
 
 
-# Fields that decide where a credential is sent, or what vouches for the server
-# that receives it. A stored credential is only reused while these are unchanged:
-# otherwise a caller could point the connection at a host it controls and read the
-# secret off the wire, which is the one thing SECRET_FIELDS exists to prevent.
-DESTINATION_FIELDS = frozenset(
-    {
-        "account",
-        "auth",
-        "client_id",
-        "host",
-        "http_path",
-        "http_scheme",
-        "location",
-        "port",
-        "project",
-        "protocol",
-        "ssa_url",
-        "ssl_ca_file",
-        "ssl_server_cert_dn",
-        "tenant_id",
-        "token_auth",
-        "truststore",
-        "truststore_data",
-        "truststore_file",
-        "use_ssl",
-        "verify_ssl",
-    }
+# Settings an edit can change without moving where a credential is sent: the
+# connection's identity, the account it signs in as, and what it ingests. Every
+# other setting (host, port, account, TLS, truststore, ...) may name the server
+# that receives the credential, so a stored credential is only reused while all
+# of them are unchanged. Listing what is safe rather than what is dangerous means
+# a connector added later fails closed instead of leaking the stored secret.
+_NOT_DESTINATION = frozenset(
+    {"database", "type", "user", "schema", "schemas", "sso_federation", *FILTER_KEYS}
 )
-# A field we have not listed but whose name says it addresses a server counts too,
-# so a connector added later fails closed instead of leaking the stored secret.
-_DESTINATION_NAME_HINTS = ("host", "url", "endpoint", "server", "domain", "address")
 
 
-def _is_destination_field(name: str) -> bool:
-    lowered = name.strip().lower()
-    return lowered in DESTINATION_FIELDS or any(
-        hint in lowered for hint in _DESTINATION_NAME_HINTS
-    )
-
-
-def _changed_destination_fields(
+def _changed_settings(
     connection: Mapping[str, Any], stored: Mapping[str, Any]
 ) -> list[str]:
-    """Names of destination fields whose value differs from the stored one.
+    """Names of the settings, other than credentials and scope, that differ.
 
-    A missing field and a blank one are the same, and case and surrounding
-    whitespace do not make a different server.
+    A missing setting and a blank one are the same; surrounding whitespace is
+    ignored.
     """
 
-    def normalised(source: Mapping[str, Any], key: str) -> str:
+    def text(source: Mapping[str, Any], key: str) -> str:
         value = source.get(key)
-        return "" if value is None else str(value).strip().casefold()
+        return "" if value is None else str(value).strip()
 
-    keys = {key for key in (*connection, *stored) if _is_destination_field(str(key))}
-    return sorted(
-        str(key)
-        for key in keys
-        if normalised(connection, key) != normalised(stored, key)
-    )
+    keys = {str(key) for key in (*connection, *stored)}
+    keys -= SECRET_FIELDS | _NOT_DESTINATION
+    return sorted(key for key in keys if text(connection, key) != text(stored, key))
 
 
 def _changed_destination(
     connection: Mapping[str, Any], stored: Mapping[str, Any]
 ) -> list[str]:
-    """What about the destination differs from the stored connection, by name.
+    """What differs from the stored connection that could change where a
+    credential goes, by name.
 
-    An ODBC connection names its server in free-form attributes, so a changed
-    DSN, driver or attribute may be another host and is compared as a whole.
+    An ODBC connection names its server in free-form attributes, given as text
+    or as a mapping, so its DSN, driver and attributes are compared as a whole.
     """
     if _is_odbc(connection):
         if _odbc_target(connection) != _odbc_target(stored):
             return ["DSN, driver or attributes"]
         return []
-    return _changed_destination_fields(connection, stored)
+    return _changed_settings(connection, stored)
 
 
 def _with_stored_secrets(
     connection: dict[str, Any], stored: dict[str, Any]
 ) -> dict[str, Any]:
-    """Fill blank credentials from the stored connection.
+    """Fill blank credentials from the stored connection, while it still points
+    at the same server.
 
-    The UI never gets credentials back, so it cannot send them back either.
-    Taking blank literally would mean re-typing an access token just to correct
-    a hostname, and would silently wipe the credential of anyone who didn't.
+    The UI never gets credentials back, so it cannot send them back either, and
+    taking blank literally would silently wipe the credential of anyone who
+    saved the form without retyping it. So blank means "unchanged" for edits
+    that leave the connection's server settings alone (the user, the schema
+    allowlist and the table filters are not server settings).
 
-    Only while the destination is unchanged, though: a stored credential is never
-    sent to a different host, port or server. Changing one means typing the
-    credential again.
+    Changing a server setting (host, port, account, TLS, truststore, ...) is the
+    deliberate exception: the credential has to be typed again. This is intended,
+    even for fixing a typo in a hostname. Reusing a stored credential for a
+    changed server would let a caller name a host it controls, leave the secret
+    blank, and read it off the connection attempt, which the test route does
+    without saving anything. A request that would need a stored credential it did
+    not retype is refused, naming the settings that changed.
+
+    Which settings count is decided by ``_NOT_DESTINATION``: everything not on
+    that list does, so a connector added later fails closed.
     """
     merged = dict(connection)
     changed = _changed_destination(merged, stored)
@@ -319,7 +298,10 @@ def test_connection(
     ``replacing`` names the connection an edit is about to overwrite: the
     "already connected" guard would otherwise reject a connection for being
     itself, and blank credentials are filled from the stored ones so the test
-    exercises exactly what the update would save.
+    exercises exactly what the update would save. As in the update, that holds
+    only while the server settings are unchanged (see ``_with_stored_secrets``):
+    testing a different host needs the credential typed again, so a test cannot
+    be used to send a stored credential to a server of the caller's choosing.
     """
     database_name = str(connection.get("database") or "").strip()
     if not database_name:
@@ -442,7 +424,9 @@ def update_connection(
     ``database`` and ``type`` are the connection's identity — the catalog row is
     keyed by the name, and its ingested graph was built by that connector — so
     pointing the record at a different database or driver is a new connection,
-    not an edit. Everything else, credentials included, can change.
+    not an edit. Everything else, credentials included, can change; a blank
+    credential keeps the stored one only while the server settings are unchanged
+    (see ``_with_stored_secrets``).
 
     Re-ingest only when the schema allowlist moved. Rotating a token or fixing a
     hostname leaves the ingested graph correct, and re-ingesting it would be a
