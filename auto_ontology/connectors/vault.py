@@ -120,6 +120,32 @@ def read_secrets_strict(
     return {name: _read_secret_strict(client, name) for name in names}
 
 
+def read_secrets_partial(
+    database_names: Iterable[str],
+) -> tuple[dict[str, dict[str, str] | None], set[str]]:
+    """Read many secrets with one login, isolating per-name failures.
+
+    Returns ``(secrets, failed_names)``. A failed login still raises: then
+    nothing was read, and reporting every name as individually failed would
+    hide a whole-store outage behind per-record handling. A name whose own
+    lookup or decoding fails lands in ``failed_names`` so callers can drop
+    exactly that record instead of vetoing unrelated ones.
+    """
+    names = list(database_names)
+    if not names or not is_vault_configured():
+        return {name: None for name in names}, set()
+    client = get_client()
+    secrets: dict[str, dict[str, str] | None] = {}
+    failed: set[str] = set()
+    for name in names:
+        try:
+            secrets[name] = _read_secret_strict(client, name)
+        except Exception:
+            logger.exception("Failed to read Vault secret for database %r", name)
+            failed.add(name)
+    return secrets, failed
+
+
 def _read_secret_strict(
     client: hvac.Client, database_name: str
 ) -> dict[str, str] | None:

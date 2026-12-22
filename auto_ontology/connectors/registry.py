@@ -287,14 +287,17 @@ def get_chat_connectors(
     no stored flag and are kept unless a same-name record is flagged.
     With a target, the token is exchanged only with that workspace.
 
-    Stored or env credentials run only after a complete read of the
-    connection store: the strict read raises on a failed Vault lookup
-    instead of masking that connection, so an env connector with no
-    same-name record really is not a UI connection. If the store cannot
-    be read, the turn fails unless every cached connector is a
+    Records are decided per name: a connector runs only when its own
+    same-name record was read this turn and confirmed non-federated (or it
+    is an env connector and no same-name row exists). One record's failed
+    Vault lookup drops exactly that connector, so a turn aimed at a
+    healthy target still runs; an untargeted turn, or one aimed at the
+    unreadable record, fails rather than rerouting. If the store cannot
+    be read at all, the turn fails unless every cached connector is a
     non-Databricks UI connector, which can never hold a federated
     identity (a legacy flag on such a connector is refused on the
-    normal path; the outage return never sends it a token).
+    normal path; the outage return never sends it a token). A bad flag
+    anywhere still blocks chat, as Settings tells the administrator.
     """
     from auto_ontology.connectors.databricks_oauth import (
         DatabricksOAuthError,
@@ -302,10 +305,10 @@ def get_chat_connectors(
         is_databricks_connection,
         uses_sso_federation,
     )
-    from auto_ontology.dal.connections import list_connections_strict
+    from auto_ontology.dal.connections import read_connection_records
 
     try:
-        connections = list_connections_strict()
+        connection_records = read_connection_records()
     except Exception:
         logger.exception("Failed to load connections for per-user Databricks auth")
         if (
@@ -322,7 +325,28 @@ def get_chat_connectors(
             raise
         return list(_connectors)
 
-    readable = _readable_connections(list(connections))
+    target = _name_key(target_db) if target_db else None
+    undecidable = {
+        _name_key(record.name)
+        for record in connection_records
+        if record.lookup_failed or record.corrupt
+    }
+    lookup_failed = {
+        _name_key(record.name) for record in connection_records if record.lookup_failed
+    }
+    if lookup_failed and (not target or target in lookup_failed):
+        raise ConnectionError(
+            "A connection record could not be read from Vault; "
+            "refusing to guess which credentials may run"
+        )
+    if target and target in undecidable:
+        raise ConnectionError(
+            "The target connection record could not be read; "
+            "refusing to fall back to its stored access token"
+        )
+    readable = _readable_connections(
+        [record.connection for record in connection_records if record.connection]
+    )
     flags = []
     for conn in readable:
         try:
@@ -341,14 +365,16 @@ def get_chat_connectors(
         for conn, flag in zip(readable, flags, strict=True)
         if flag and is_databricks_connection(conn)
     ]
-    if subject_token and not federated:
+    if subject_token and not federated and not target:
+        # With a target, a non-federated target runs on its own stored
+        # credentials and the token is simply never sent anywhere, which
+        # is what already happens when another record is federated.
         raise DatabricksOAuthError(
             "This request was admitted as requiring per-user auth, but "
             "no federated Databricks connection was found when it ran; "
             "refusing to fall back to the stored access token"
         )
 
-    target = _name_key(target_db) if target_db else None
     if federated and not subject_token and not target:
         raise DatabricksOAuthError(
             "A connection authenticates as the signed-in user, but the "
@@ -396,7 +422,9 @@ def get_chat_connectors(
             continue
         kind = meta[index][1]
         same_name = records.get(name, [])
-        if kind == "databricks":
+        if name in undecidable:
+            keep = False
+        elif kind == "databricks":
             keep = bool(same_name) and all(
                 is_db and not flag for _, flag, is_db in same_name
             )
@@ -466,14 +494,25 @@ def get_connectors() -> list[SQLDatabase]:
     """
     global _connectors, _connectors_databricks_names, _connectors_meta
     if _connectors is None:
-        from auto_ontology.dal.connections import list_connections
+        from auto_ontology.dal.connections import read_connection_records
 
         # Each spec is (connection_string, schema_allowlist, table_filter). The
         # schema filter is honoured only during ingestion introspection
         # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Fabric, and Oracle); it is
         # inert for retrieval, which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
+        has_records = False
+        partial = False
         try:
+            connection_records = read_connection_records()
+            # Env fallback is only for "no UI connections configured". If
+            # records exist but could not be read, falling back to env
+            # credentials would switch identity during a Vault outage.
+            has_records = any(
+                record.connection or record.lookup_failed or record.corrupt
+                for record in connection_records
+            )
+            partial = any(record.lookup_failed for record in connection_records)
             specs: list[tuple[str, list[str] | None, TableFilter, str]] = [
                 (
                     build_connection_string(conn),
@@ -481,12 +520,19 @@ def get_connectors() -> list[SQLDatabase]:
                     _table_filter(conn),
                     "databricks" if _spec_is_databricks(conn) else "other",
                 )
-                for conn in _readable_connections(list(list_connections()))
+                for conn in _readable_connections(
+                    [
+                        record.connection
+                        for record in connection_records
+                        if record.connection
+                    ]
+                )
             ]
         except Exception:
             logger.exception("Failed to load connection strings from the catalog")
             specs = []
-        if not specs:
+            has_records = True
+        if not specs and not has_records:
             # CONNECTION_STRINGS carries no connection dict, so an env-configured
             # connection cannot express a table filter or SSO federation.
             raw = os.environ.get("CONNECTION_STRINGS", "")
@@ -520,6 +566,13 @@ def get_connectors() -> list[SQLDatabase]:
                 databricks_names.add(database_name)
             meta.append((database_name, kind))
             loaded.append(connector)
+        if partial:
+            # A connector missing only because its Vault lookup failed
+            # must not stick in the cache after Vault recovers; the next
+            # call rebuilds. Meta still describes this returned list.
+            _connectors_meta = meta
+            _connectors_databricks_names = databricks_names
+            return loaded
         _connectors = loaded
         _connectors_databricks_names = databricks_names
         _connectors_meta = meta

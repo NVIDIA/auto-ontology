@@ -97,7 +97,9 @@ def test_read_secret_still_swallows_failure(client: MagicMock) -> None:
     assert vault.read_secret("sales") == ""
 
 
-def test_read_secrets_strict_logs_in_once(client: MagicMock, monkeypatch) -> None:
+def test_read_secrets_strict_logs_in_once(
+    client: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Per-turn revalidation reads the whole store: one login, not one per row."""
     logins: list[bool] = []
     monkeypatch.setattr(vault, "get_client", lambda: logins.append(True) or client)

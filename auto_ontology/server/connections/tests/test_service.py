@@ -398,9 +398,7 @@ def test_delete_connection_clears_the_stored_record() -> None:
     service meant a delete did nothing whenever that service was unreachable,
     and the connection came back on the next page load."""
     with (
-        patch.object(
-            service, "_stored_connection", return_value=_snowflake_connection()
-        ),
+        patch.object(service, "connection_exists", return_value=True),
         patch.object(service, "is_vault_configured", return_value=False),
         patch.object(service, "clear_connection") as clear_connection,
         patch.object(service, "_refresh_connection_caches"),
@@ -419,9 +417,7 @@ def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
     calls: list[str] = []
 
     with (
-        patch.object(
-            service, "_stored_connection", return_value=_snowflake_connection()
-        ),
+        patch.object(service, "connection_exists", return_value=True),
         patch.object(service, "is_vault_configured", return_value=True),
         patch.object(
             service, "delete_secrets", side_effect=lambda *_: calls.append("vault")
@@ -439,7 +435,7 @@ def test_delete_connection_removes_the_vault_secret_before_the_row() -> None:
 
 def test_delete_connection_reports_an_unknown_database_as_missing() -> None:
     with (
-        patch.object(service, "_stored_connection", return_value=None),
+        patch.object(service, "connection_exists", return_value=False),
         patch.object(service, "clear_connection") as clear_connection,
         patch.object(service, "trigger_reset") as trigger_reset,
     ):

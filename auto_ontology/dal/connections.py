@@ -14,13 +14,19 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from auto_ontology.connectors.vault import read_secret, read_secrets_strict
+from auto_ontology.connectors.vault import (
+    has_secret,
+    read_secret,
+    read_secrets_partial,
+    read_secrets_strict,
+)
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.session import store
 
@@ -37,6 +43,108 @@ def list_connections() -> list[dict[str, Any]]:
     as no secret, so the result can be partial without saying so.
     """
     return _list_connections(read_secret)
+
+
+@dataclass(frozen=True)
+class ConnectionRecord:
+    """One catalog row resolved against Vault, failure kept per record.
+
+    ``name`` always comes from Postgres, so existence can be answered even
+    when contents cannot. ``lookup_failed`` means this name's Vault lookup
+    failed: the legacy catalog copy, if any, is deliberately *not* used, so
+    a masked failure cannot revive stale credentials. ``corrupt`` means the
+    stored value decoded to something that is not a connection mapping.
+    """
+
+    name: str
+    connection: Mapping[str, Any] | None
+    lookup_failed: bool = False
+    corrupt: bool = False
+    legacy_catalog_copy: bool = False
+
+
+def _record_from_row(row: Any, secret: Any, lookup_failed: bool) -> ConnectionRecord:
+    name = str(row["name"])
+    stored = row["connection"]
+    if lookup_failed:
+        return ConnectionRecord(name, None, lookup_failed=True)
+    if secret:
+        if not isinstance(secret, Mapping):
+            return ConnectionRecord(name, None, corrupt=True)
+        return ConnectionRecord(name, secret, legacy_catalog_copy=bool(stored))
+    if stored:
+        try:
+            decoded = json.loads(stored) if isinstance(stored, str) else stored
+        except ValueError:
+            return ConnectionRecord(name, None, corrupt=True)
+        if not isinstance(decoded, Mapping):
+            return ConnectionRecord(name, None, corrupt=True)
+        return ConnectionRecord(name, decoded)
+    return ConnectionRecord(name, None)
+
+
+def read_connection_records() -> list[ConnectionRecord]:
+    """Every catalog row as a record, one Vault login for the whole list.
+
+    A per-name Vault failure marks only that record ``lookup_failed``; a
+    failed login or catalog read raises, since then nothing was read.
+    """
+    rows = _connection_rows()
+    secrets, failed = read_secrets_partial(str(row["name"]) for row in rows)
+    return [
+        _record_from_row(row, secrets.get(str(row["name"])), str(row["name"]) in failed)
+        for row in rows
+    ]
+
+
+def find_connection_records(database_name: str) -> list[ConnectionRecord]:
+    """Records whose name matches case-insensitively, reading only those."""
+    rows = store().query_read(
+        select(s.catalog_database.c.name, s.catalog_database.c.connection)
+        .where(func.lower(s.catalog_database.c.name) == database_name.lower())
+        .order_by(s.catalog_database.c.name)
+    )
+    secrets, failed = read_secrets_partial(str(row["name"]) for row in rows)
+    return [
+        _record_from_row(row, secrets.get(str(row["name"])), str(row["name"]) in failed)
+        for row in rows
+    ]
+
+
+def read_connection_record(database_name: str) -> ConnectionRecord | None:
+    """The record for one name, or ``None`` when no catalog row carries it.
+
+    Only this name is read, so an unrelated Vault failure cannot block
+    managing a healthy connection. This name's own lookup failure is
+    reported on the record rather than masked by the catalog copy.
+    """
+    rows = store().query_read(
+        select(s.catalog_database.c.name, s.catalog_database.c.connection).where(
+            s.catalog_database.c.name == database_name
+        )
+    )
+    if not rows:
+        return None
+    row = rows[0]
+    secrets, failed = read_secrets_partial([database_name])
+    return _record_from_row(row, secrets.get(database_name), database_name in failed)
+
+
+def connection_exists(database_name: str) -> bool:
+    """Whether a connection carries this name, without decoding its contents.
+
+    Delete is how an admin removes a corrupt record, so corrupt contents
+    must not block it; only a failed Vault lookup raises (via
+    :func:`has_secret`).
+    """
+    rows = store().query_read(
+        select(s.catalog_database.c.connection).where(
+            s.catalog_database.c.name == database_name
+        )
+    )
+    if rows and rows[0]["connection"]:
+        return True
+    return has_secret(database_name)
 
 
 def list_connections_strict() -> list[dict[str, Any]]:
@@ -113,7 +221,7 @@ def insert_connection(
     return dict(rows[0])
 
 
-def clear_connection(*, database_name: str) -> None:
+def clear_connection(*, database_name: str) -> bool:
     """Detach connection metadata from the catalog database.
 
     The counterpart to :func:`insert_connection`, and the write that actually
@@ -124,13 +232,17 @@ def clear_connection(*, database_name: str) -> None:
     here would drop the ingested catalog while leaving behind the semantic rows
     and pgvector embeddings that are identified *through* it — the half-state
     :func:`auto_ontology.dal.reset.delete_all_data` orders its own deletes to avoid.
-    Tearing the graph down is that function's job.
+    Tearing the graph down is that function's job. Update-only: it never
+    creates a row, so delayed cleanup cannot resurrect a deleted name.
+    Returns whether a row was there to clear.
     """
-    store().query_write(
+    rows = store().query_write(
         update(s.catalog_database)
         .where(s.catalog_database.c.name == database_name)
         .values(connection=None)
+        .returning(s.catalog_database.c.name)
     )
+    return bool(rows)
 
 
 def verify_connectivity() -> None:

@@ -1313,3 +1313,6 @@ class SsoFederationState(ApiModel):
 
     database_name: str
     sso_federation: bool
+    # False when the flag committed in Vault but the legacy catalog copy
+    # could not be blanked; retrying the toggle repeats the cleanup.
+    legacy_copy_cleared: bool = True

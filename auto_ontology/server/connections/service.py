@@ -30,8 +30,10 @@ from auto_ontology.server.ingestion.proxy import trigger_ingest, trigger_reset
 from auto_ontology.server.chat.worker import refresh_chat_workers
 from auto_ontology.dal.connections import (
     clear_connection,
+    connection_exists,
+    find_connection_records,
     insert_connection,
-    list_connections_strict,
+    read_connection_record,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,28 +80,74 @@ SECRET_FIELDS = frozenset(
 
 
 def _database_already_connected(database_name: str) -> bool:
-    """True if a UI-managed connection already exists for this database."""
+    """True if a UI-managed connection already exists for this database.
+
+    Only same-name records are read: an unrelated Vault failure must not
+    block creating a connection, but a same-name record that cannot be
+    read refuses, since overwriting it could destroy a live secret. A
+    same-name row with no connection and no secret (a delete whose reset
+    has not run) does not block.
+    """
     return any(
-        str(conn.get("database") or "").strip().lower() == database_name.lower()
-        for conn in list_connections_strict()
+        record.connection is not None or record.lookup_failed or record.corrupt
+        for record in find_connection_records(database_name)
     )
 
 
 def _stored_connection(database_name: str) -> dict[str, Any] | None:
     """The stored connection for a catalog database, or ``None`` if there is none.
 
-    Strict read: write paths must not act on a partial store, where a
-    failed Vault lookup would revive a stale catalog copy or hide the
-    connection entirely.
+    Only this record is read, strictly: an unrelated Vault failure cannot
+    block managing a healthy connection, and this record's own failure
+    raises instead of reviving a stale catalog copy or hiding it.
     """
-    return next(
-        (
-            conn
-            for conn in list_connections_strict()
-            if str(conn.get("database") or "").strip() == database_name
-        ),
-        None,
-    )
+    record = read_connection_record(database_name)
+    if record is None:
+        return None
+    if record.lookup_failed or record.corrupt:
+        raise ConnectionError(
+            f"Connection {database_name!r} could not be read from the store"
+        )
+    if record.connection is None:
+        return None
+    # Identity is the catalog name; a stored payload naming another
+    # database must not be acted on under this name.
+    if str(record.connection.get("database") or "").strip() != database_name:
+        return None
+    return dict(record.connection)
+
+
+def _commit_connection(database_name: str, updated: dict[str, Any]) -> bool:
+    """Persist *updated*, returning whether any legacy catalog copy is gone.
+
+    With Vault, the Vault write is the commit point. Blanking the legacy
+    catalog copy is update-only cleanup (never an upsert, so it cannot
+    resurrect a deleted row); its failure is reported to the caller
+    instead of only logged, so success never claims cleanup that did not
+    happen. Retrying the same write repeats the cleanup.
+    """
+    if not is_vault_configured():
+        insert_connection(
+            connection=json.dumps(updated),
+            database_name=database_name,
+        )
+        return True
+    write_secret(database_name, updated)
+    try:
+        if not clear_connection(database_name=database_name):
+            logger.error(
+                "connection %r committed in Vault but its catalog row is "
+                "gone; the secret may be orphaned",
+                database_name,
+            )
+    except Exception:
+        logger.exception(
+            "connection %r committed in Vault, but blanking the legacy "
+            "catalog copy failed; retry to clean it up",
+            database_name,
+        )
+        return False
+    return True
 
 
 def _with_stored_secrets(
@@ -369,16 +417,9 @@ def update_connection(
     )
     _validate_required_fields(updated)
 
-    if is_vault_configured():
-        write_secret(database_name, updated)
-        # Blank out any credentials the row still carries from before Vault was
-        # configured, so there is only ever one copy of them.
-        insert_connection(connection="", database_name=database_name)
-    else:
-        insert_connection(
-            connection=json.dumps(updated),
-            database_name=database_name,
-        )
+    # Commit first; cleanup failure must not skip cache refresh or the
+    # re-ingest, or a retry would compare against itself and skip forever.
+    _commit_connection(database_name, updated)
 
     _refresh_connection_caches()
 
@@ -402,36 +443,18 @@ def set_sso_federation(*, database_name: str, enabled: bool) -> dict[str, Any]:
 
     updated = _normalize_sso_federation({**connection, "sso_federation": enabled})
 
-    if is_vault_configured():
-        # The Vault write is the commit point: strict chat reads see the
-        # new flag from here on, whatever the catalog row still holds.
-        # Blanking the legacy copy is cleanup, so its failure must not
-        # report the toggle as failed when the flag already changed.
-        write_secret(database_name, updated)
-        try:
-            # Blank any pre-Vault catalog JSON, as update_connection does:
-            # otherwise a Vault miss revives the stale flag and credentials
-            # for readers that treat a failed lookup as no secret.
-            insert_connection(connection="", database_name=database_name)
-        except Exception:
-            logger.exception(
-                "sso_federation for %r committed in Vault, but blanking "
-                "the legacy catalog copy failed; retry the toggle to "
-                "clean it up",
-                database_name,
-            )
-    else:
-        insert_connection(
-            connection=json.dumps(updated),
-            database_name=database_name,
-        )
+    legacy_copy_cleared = _commit_connection(database_name, updated)
 
     # Connectors cache the credential, chat workers hold connectors, and the
     # chat endpoint caches this very flag, so all three have to be rebuilt for
     # the change to take effect on the next question rather than after a TTL.
     _refresh_connection_caches()
 
-    return {"database_name": database_name, "sso_federation": enabled}
+    return {
+        "database_name": database_name,
+        "sso_federation": enabled,
+        "legacy_copy_cleared": legacy_copy_cleared,
+    }
 
 
 def delete_connection(database_name: str) -> dict[str, str] | None:
@@ -450,7 +473,7 @@ def delete_connection(database_name: str) -> dict[str, str] | None:
     It is the slow half, and failing it leaves stale data rather than a
     connection that comes back from the dead.
     """
-    if _stored_connection(database_name) is None:
+    if not connection_exists(database_name):
         return None
 
     # Vault first: `list_connections` prefers a secret over the row, so failing

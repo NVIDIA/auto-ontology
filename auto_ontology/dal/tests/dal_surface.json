@@ -52,10 +52,15 @@
     "with_review": "(source: sqlalchemy.sql.selectable.FromClause) -> sqlalchemy.sql.selectable.Join"
   },
   "connections": {
-    "clear_connection": "(*, database_name: 'str') -> 'None'",
+    "ConnectionRecord": "class(object)",
+    "clear_connection": "(*, database_name: 'str') -> 'bool'",
+    "connection_exists": "(database_name: 'str') -> 'bool'",
+    "find_connection_records": "(database_name: 'str') -> 'list[ConnectionRecord]'",
     "insert_connection": "(*, connection: 'str', database_name: 'str') -> 'dict[str, Any]'",
     "list_connections": "() -> 'list[dict[str, Any]]'",
     "list_connections_strict": "() -> 'list[dict[str, Any]]'",
+    "read_connection_record": "(database_name: 'str') -> 'ConnectionRecord | None'",
+    "read_connection_records": "() -> 'list[ConnectionRecord]'",
     "verify_connectivity": "() -> 'None'"
   },
   "conversation_uploads": {

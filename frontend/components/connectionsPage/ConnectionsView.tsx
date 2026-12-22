@@ -110,6 +110,17 @@ export const ConnectionsView = ({ envSection = null }: ConnectionsViewProps) => 
 		const res = await connectionsApi.setSsoFederation(databaseName, enabled);
 		setSsoFederationPending(null);
 
+		if (!res.error && res.data.legacy_copy_cleared === false) {
+			// The flag committed; rolling back would show the old value,
+			// which is false. Keep it and warn: toggling here would flip
+			// the setting back, so cleanup retry is an operator action
+			// (re-send the same value), not another click.
+			setSsoError(
+				'The setting was saved, but the old catalog copy could not be cleared. Please contact an operator to finish cleanup; do not toggle it again.',
+			);
+			return;
+		}
+
 		if (res.error) {
 			// Revert optimistic update on failure.
 			await patchConnections((prev) =>
