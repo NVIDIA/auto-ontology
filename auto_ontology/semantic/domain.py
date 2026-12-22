@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from pathlib import Path
 
@@ -65,6 +66,25 @@ def load_domain_summary(database_name: str) -> DomainSummary | None:
     except Exception:
         logger.warning("Failed to load domain summary from %s", path)
         return None
+
+
+def save_business_rules(database_name: str, rules: list[BusinessRule]) -> Path:
+    """Replace the business rules of *database_name*'s summary with *rules*.
+
+    The summary's other keys are kept as stored; a database with no summary
+    gets one holding only the rules. Each rule is written with its ``id``, so
+    a later edit of its wording updates the same Term instead of replacing it.
+    """
+    path = _SUMMARY_DIR / f"{database_name}.json"
+    stored = json.loads(path.read_text()) if path.exists() else {}
+    stored["business_rules"] = [
+        {"id": rule.rule_id, **rule.model_dump(exclude_defaults=True, exclude={"id"})}
+        for rule in rules
+    ]
+    DomainSummary.model_validate(stored)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(stored, indent=2, ensure_ascii=False) + "\n")
+    return path
 
 
 def load_system_prompt() -> str:
