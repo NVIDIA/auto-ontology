@@ -6,7 +6,7 @@ description: >-
   deployment.
 license: Apache-2.0
 metadata:
-  version: "0.3.3"
+  version: "0.3.4"
   author: "NVIDIA <opensource@nvidia.com>"
   tags:
     - nvidia-ontology
@@ -200,11 +200,15 @@ People sign in through Auto Ontology; do not put a token on the MCP server.
 Confirm the deployment is new enough to be an authorization server:
 
 ```bash
-curl -s -o /dev/null -w '%{http_code}\n' "$AUTO_ONTOLOGY_API_URL/.well-known/oauth-authorization-server"
+curl -s "$AUTO_ONTOLOGY_API_URL/.well-known/oauth-authorization-server/api/auth"
 ```
 
-`200` is required. Anything else: run the frontend from the checkout
-(`pnpm dev`) and point `AUTO_ONTOLOGY_API_URL` at that port.
+It must return JSON whose `issuer` is `$AUTO_ONTOLOGY_API_URL/api/auth`, the
+issuer the MCP server advertises. A `200` from the root
+`/.well-known/oauth-authorization-server` alone is not enough: an older frontend
+serves that but not this route, and clients then cannot sign in. Anything else:
+run the frontend from the checkout (`pnpm dev`) and point `AUTO_ONTOLOGY_API_URL`
+at that port.
 
 ## Examples
 
