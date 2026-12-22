@@ -13,6 +13,7 @@ The unit tests, against a fake pyodbc, are in ``test_odbc.py``.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
 
@@ -68,7 +69,9 @@ def _engine_sql(db: ODBCDatabase) -> tuple[str, str | None]:
     return next((sql for key, sql in _ENGINE_SQL.items() if key in name), ("", None))
 
 
-def _select(db: ODBCDatabase, expression: str, parameters: list[Any] | None = None):  # type: ignore[no-untyped-def]
+def _select(
+    db: ODBCDatabase, expression: str, parameters: list[Any] | None = None
+) -> Any:
     """One value: ``SELECT <expression> AS x``, with the engine's FROM clause."""
     from_clause, _ = _engine_sql(db)
     frame = db.execute(f"SELECT {expression} AS x{from_clause}", parameters)
@@ -87,8 +90,9 @@ def _has_exact_decimals(db: ODBCDatabase) -> bool:
 
 
 @pytest.fixture
-def live_db():  # type: ignore[no-untyped-def]
+def live_db() -> Iterator[ODBCDatabase]:
     db = create_connector(_LIVE_URL, schemas=_SCHEMAS or None)  # type: ignore[arg-type]
+    assert isinstance(db, ODBCDatabase)
     try:
         yield db
     finally:
