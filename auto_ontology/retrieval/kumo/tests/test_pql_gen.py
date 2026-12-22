@@ -563,3 +563,50 @@ def test_a_glossary_in_the_instructions_section_does_not_scope_the_filter() -> N
         )
         == _UNFILTERED_PQL
     )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT NEXT VALUE FOR dbo.seq",
+        "SELECT NEXT VALUE FOR OtherDb.dbo.seq",
+    ],
+)
+def test_run_entity_sql_rejects_next_value_for_before_execution(
+    monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    executed: list[str] = []
+    connector = SimpleNamespace(
+        dialect="tsql",
+        database_name="Shop",
+        bound_catalog="Shop",
+        requires_bound_catalog=True,
+    )
+    monkeypatch.setattr(
+        chat_sql,
+        "execute_chat_sql",
+        lambda _conn, q, **_kwargs: executed.append(q),
+    )
+
+    with pytest.raises(ValueError, match="NEXTVALUEFOR"):
+        pql_gen._run_entity_sql(connector, sql)
+    assert executed == []
+
+
+def test_run_entity_sql_allows_ordinary_tsql_select(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = SimpleNamespace(
+        dialect="tsql",
+        database_name="Shop",
+        bound_catalog="Shop",
+        requires_bound_catalog=True,
+    )
+    monkeypatch.setattr(
+        chat_sql,
+        "execute_chat_sql",
+        lambda *_args, **_kwargs: pd.DataFrame({"id": [1]}),
+    )
+
+    result = pql_gen._run_entity_sql(connector, "SELECT id FROM dbo.orders")
+    assert result["id"].tolist() == [1]

@@ -82,7 +82,7 @@ def _worker_loop(
         )
         from auto_ontology.retrieval.text_to_sql.follow_up import resolve_follow_up
 
-        from auto_ontology.connectors import get_connectors
+        from auto_ontology.connectors import get_connector_snapshot
         from auto_ontology.infra import feature_flags
         from auto_ontology.utils.llm_invoke import (
             get_llm_client,
@@ -100,7 +100,7 @@ def _worker_loop(
         # Eagerly build the heavyweights so they're hot before the first ask.
         data_retriever = get_data_objects_retriever()
         semantic_retriever = get_semantic_objects_retriever()
-        connectors = get_connectors()
+        get_connector_snapshot()
         try:
             follow_up_llm = get_non_reasoning_llm_client(max_tokens=4096)
         except Exception:
@@ -153,23 +153,21 @@ def _worker_loop(
             # was unavailable at boot is retried by the registry and joins its
             # cache once it recovers. Re-read at each request boundary so
             # neither case leaves a stale snapshot for the life of the process;
-            # get_connectors() serves a cached list, so this is cheap.
+            # get_connector_snapshot() serves a cached snapshot, so this is cheap.
             #
-            # This has to run BEFORE ``ask_connectors`` is bound: binding first
-            # would capture the stale list.
-            connectors = get_connectors()
-
             # Per-user Databricks auth trades the prewarmed connectors for ones
-            # bound to the caller's exchanged token. Databricks connectors open
-            # connections per operation, so rebuilding them here is cheap.
+            # bound to the caller's exchanged token while keeping any
+            # unavailable non-federated connections visible to routing.
             if subject_token is not None:
                 from auto_ontology.connectors.registry import (
-                    get_connectors_for_subject_token,
+                    get_connector_snapshot_for_subject_token,
                 )
 
-                ask_connectors = get_connectors_for_subject_token(subject_token)
+                snapshot = get_connector_snapshot_for_subject_token(subject_token)
             else:
-                ask_connectors = connectors
+                snapshot = get_connector_snapshot()
+            ask_connectors = list(snapshot.loaded)
+            unavailable_connectors = list(snapshot.pending)
 
             is_follow_up, processing_question = resolve_follow_up(
                 question=question,
@@ -194,6 +192,8 @@ def _worker_loop(
                 "acronyms": fetch_acronyms(),
                 "custom_prompts": custom_prompts,
             }
+            if unavailable_connectors:
+                agent_payload["unavailable_connectors"] = unavailable_connectors
             if target_db:
                 agent_payload["target_db"] = target_db
             # Scoped to target_db when the agent starts with one, across every

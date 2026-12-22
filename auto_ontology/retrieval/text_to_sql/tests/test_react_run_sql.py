@@ -829,3 +829,77 @@ def test_sql_server_column_methods_use_the_catalog_original_spelling() -> None:
             statement, "Shop", "tsql", schema_catalog=catalog
         )
         assert bool(problems) == (column != "Shape")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT NEXT VALUE FOR sales.seq",
+        "SELECT NEXT VALUE FOR OtherDb.dbo.seq",
+    ],
+)
+def test_check_query_and_run_sql_reject_next_value_for_before_execution(
+    monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    connector = _SQLServerConnector(SHOP_SCRIPT)
+    executed: list[str] = []
+    monkeypatch.setattr(connector, "execute", lambda q, **_: executed.append(q))
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+    ctx = ToolContext(connectors=[connector])
+    ctx.show_table("sales", "orders")
+
+    check = tool.check_query(ctx, connector, sql)
+    assert check.problems
+    assert any("NEXTVALUEFOR" in problem for problem in check.problems)
+
+    result = tool.run_sql(ctx, sql)
+    assert "NEXTVALUEFOR" in result
+    assert executed == []
+
+    assert (
+        tool.check_query(
+            ctx, connector, "SELECT order_id FROM [sales].[orders]"
+        ).problems
+        == []
+    )
+
+
+def test_connector_for_does_not_default_to_sole_survivor_when_another_is_unavailable() -> (
+    None
+):
+    healthy = SQLiteConnector(SHOP_SCRIPT)
+    healthy.database_name = "sales"
+    ctx = ToolContext(
+        connectors=[healthy],
+        database_name=None,
+        database_chosen=False,
+        unavailable_connectors=["hr"],
+    )
+
+    assert tool.connector_for(ctx) is None
+    assert tool.connector_for(ctx, "SELECT 1 FROM employees") is None
+
+    ctx.seen_tables["hr.dbo.employees"] = {
+        "database_name": "hr",
+        "schema_name": "dbo",
+        "name": "employees",
+    }
+    assert tool.connector_for(ctx, "SELECT * FROM dbo.employees") is None
+    assert "currently unavailable" in tool.no_database_error(
+        ctx, "SELECT * FROM dbo.employees"
+    )
+
+    ctx.seen_tables["sales.sales.orders"] = {
+        "database_name": "sales",
+        "schema_name": "sales",
+        "name": "orders",
+    }
+    assert tool.connector_for(ctx, "SELECT * FROM sales.orders") is healthy
+
+    explicit_ctx = ToolContext(
+        connectors=[healthy],
+        database_name="sales",
+        database_chosen=True,
+        unavailable_connectors=["hr"],
+    )
+    assert tool.connector_for(explicit_ctx) is healthy

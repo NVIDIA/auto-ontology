@@ -53,7 +53,8 @@ _MAX_PROBLEMS = 10
 _MAX_CELL_CHARS = 120
 
 # Nodes that write or lock even under a SELECT root: Postgres runs DML inside a
-# CTE, ``SELECT ... INTO`` creates a table, ``FOR UPDATE``/``FOR SHARE`` lock rows.
+# CTE, ``SELECT ... INTO`` creates a table, ``FOR UPDATE``/``FOR SHARE`` lock
+# rows, and ``NEXT VALUE FOR`` advances a sequence.
 _WRITING_NODES: tuple[type[exp.Expression], ...] = (
     exp.Insert,
     exp.Update,
@@ -64,6 +65,7 @@ _WRITING_NODES: tuple[type[exp.Expression], ...] = (
     exp.Command,
     exp.Into,
     exp.Lock,
+    exp.NextValueFor,
 )
 
 # A read-only transaction does not stop these: session advisory locks outlive
@@ -828,18 +830,23 @@ def connector_for(ctx: ToolContext, sql: str | None = None) -> SQLDatabase | Non
     """The database the episode's SQL runs on.
 
     The target database when the caller named one; otherwise the only one
-    configured, or the connector that owns the tables ``retrieve`` has shown.
-    When those span several databases, *sql* decides: the one database
-    holding every table it reads.
+    configured (when no other configured connector is unavailable), or the
+    connector that owns the tables ``retrieve`` has shown. When those span
+    several databases, *sql* decides: the one database holding every table it
+    reads.
     """
     if ctx.database_name:
         for connector in ctx.connectors:
             if getattr(connector, "database_name", None) == ctx.database_name:
                 return connector
-    if len(ctx.connectors) == 1:
+        return None
+    if len(ctx.connectors) == 1 and not ctx.unavailable_connectors:
         return ctx.connectors[0]
     return resolve_connector_for_sql(
-        list(ctx.seen_tables.values()), ctx.connectors, sql
+        list(ctx.seen_tables.values()),
+        ctx.connectors,
+        sql,
+        allow_single_fallback=not ctx.unavailable_connectors,
     )
 
 
@@ -852,6 +859,14 @@ def no_database_error(ctx: ToolContext, sql: str) -> str:
             f"({', '.join(candidates)}), and the query cannot say which. Use "
             "tables only one of them has."
         )
+    loaded_names = {
+        str(name) for c in ctx.connectors if (name := getattr(c, "database_name", None))
+    }
+    if len(candidates) == 1 and candidates[0] not in loaded_names:
+        return (
+            f"Error: database {candidates[0]!r} is currently unavailable and "
+            "cannot execute SQL."
+        )
     shown = sorted(
         {
             str(name)
@@ -859,6 +874,11 @@ def no_database_error(ctx: ToolContext, sql: str) -> str:
             if (name := t.get("database_name"))
         }
     )
+    if len(shown) == 1 and shown[0] not in loaded_names:
+        return (
+            f"Error: database {shown[0]!r} is currently unavailable and "
+            "cannot execute SQL."
+        )
     if len(shown) > 1:
         return (
             "Error: no single shown database holds every table this query reads. "
