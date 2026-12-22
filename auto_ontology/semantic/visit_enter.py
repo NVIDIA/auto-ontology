@@ -246,7 +246,10 @@ class _SamplingCircuitBreaker:
     count must not clear its timeouts. The random sample
     (``record_failure(..., random_sample=True)``) keeps a fourth: the
     ``LIMIT`` sample that replaces a failed one succeeds, and would otherwise
-    clear the streak every time. Tripping it stops random sampling only.
+    clear the streak every time. Tripping it stops random sampling only. The
+    per-column DISTINCT probe (``record_failure(..., distinct=True)``) keeps a
+    fifth, so probes that time out stop the probing and never the row samples
+    of the tables after them.
     """
 
     def __init__(self) -> None:
@@ -259,6 +262,8 @@ class _SamplingCircuitBreaker:
         self._unique_tripped: set[str] = set()
         self._random_failures: dict[str, int] = defaultdict(int)
         self._random_tripped: set[str] = set()
+        self._distinct_failures: dict[str, int] = defaultdict(int)
+        self._distinct_tripped: set[str] = set()
 
     @staticmethod
     def _key(connector: "SQLDatabase") -> str:
@@ -301,6 +306,14 @@ class _SamplingCircuitBreaker:
         with self._lock:
             self._random_failures.pop(self._key(connector), None)
 
+    def distinct_is_open(self, connector: "SQLDatabase") -> bool:
+        with self._lock:
+            return self._key(connector) in self._distinct_tripped
+
+    def record_distinct_success(self, connector: "SQLDatabase") -> None:
+        with self._lock:
+            self._distinct_failures.pop(self._key(connector), None)
+
     def record_failure(
         self,
         connector: "SQLDatabase",
@@ -309,18 +322,37 @@ class _SamplingCircuitBreaker:
         counting: bool = False,
         uniqueness: bool = False,
         random_sample: bool = False,
+        distinct: bool = False,
     ) -> bool:
         """Count *error* against the warehouse. Returns whether it counted.
 
         *counting* marks a failure of the empty-column count, *uniqueness* one
-        of the whole-table uniqueness check and *random_sample* one of the
-        random sample. Each adds to its own streak, which only a success of the
-        same statement resets, and never to the sampling streak, so none can
-        disable value sampling.
+        of the whole-table uniqueness check, *random_sample* one of the random
+        sample and *distinct* one of the DISTINCT probe. Each adds to its own
+        streak, which only a success of the same statement resets, and never to
+        the sampling streak, so none can disable value sampling.
         """
         if not isinstance(error, TimeoutError) and not is_infrastructure_error(error):
             return False
         key = self._key(connector)
+        if distinct:
+            with self._lock:
+                self._distinct_failures[key] += 1
+                newly_tripped = (
+                    self._distinct_failures[key] >= _MAX_CONSECUTIVE_SAMPLE_FAILURES
+                    and key not in self._distinct_tripped
+                )
+                if newly_tripped:
+                    self._distinct_tripped.add(key)
+            if newly_tripped:
+                logger.warning(
+                    "Distinct-value probes disabled for %s — %d consecutive "
+                    "probes timed out or could not reach the warehouse. "
+                    "Categories keep the sample's values.",
+                    key,
+                    _MAX_CONSECUTIVE_SAMPLE_FAILURES,
+                )
+            return True
         if random_sample:
             with self._lock:
                 self._random_failures[key] += 1
@@ -402,6 +434,8 @@ class _SamplingCircuitBreaker:
             self._unique_tripped.discard(key)
             self._random_failures.pop(key, None)
             self._random_tripped.discard(key)
+            self._distinct_failures.pop(key, None)
+            self._distinct_tripped.discard(key)
 
 
 _sampling_breaker = _SamplingCircuitBreaker()
@@ -583,14 +617,16 @@ def _distinct_values_if_low_cardinality(
             "Distinct-value probe on %s.%s skipped: %s", qualified, col_name, exc
         )
         return None
+    if _sampling_breaker.distinct_is_open(connector):
+        return None
     try:
         df = execute_capped(connector, sql)
     except Exception as exc:
         # Falling back to the row sample's top-N is a fine outcome, but a probe
         # that times out is not free: it is a full column scan per text column,
         # and staying silent lets a degrading warehouse burn the cap on every
-        # one of them while the cheap row sample keeps resetting the streak.
-        if _sampling_breaker.record_failure(connector, exc):
+        # one of them. Its own streak, so the row samples of later tables go on.
+        if _sampling_breaker.record_failure(connector, exc, distinct=True):
             logger.warning(
                 "Distinct-value probe on %s.%s failed (%s) — using the row "
                 "sample's most-common values instead",
@@ -599,6 +635,7 @@ def _distinct_values_if_low_cardinality(
                 type(exc).__name__,
             )
         return None
+    _sampling_breaker.record_distinct_success(connector)
     if df is None or df.empty:
         return None
     values = [_json_ready_sample(v) for v in df.iloc[:, 0].tolist()]
@@ -1458,9 +1495,12 @@ def calculate_columns_profiling(
 
         repeats = distinct_ratio is not None and distinct_ratio < _UNIQUE_RATIO
         filtered = [v for v in col_values if _keep_persisted_sample(v, repeats=repeats)]
-        if filtered:
-            # A value dropped for its length leaves the list short of complete.
-            samples_complete[col_name] = complete and len(filtered) == len(col_values)
+        # A value dropped for its length leaves the list short of complete. A
+        # column none of whose values can be stored keeps its old samples, so
+        # it is written False: the old list must not still claim to be all.
+        samples_complete[col_name] = (
+            bool(filtered) and complete and len(filtered) == len(col_values)
+        )
         if _is_text_sample_type(declared_type):
             # Checked against the full up-to-1000-row sample, not just the
             # top-5/distinct values kept for display — a minority format can

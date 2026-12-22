@@ -70,7 +70,7 @@ def store_empty_marks():
 
 
 @pytest.fixture(autouse=True)
-def store_samples_complete():
+def store_samples_complete() -> Iterator[MagicMock]:
     with patch(
         "auto_ontology.semantic.visit_enter.store_column_sample_values_complete"
     ) as store:
@@ -78,7 +78,7 @@ def store_samples_complete():
 
 
 @pytest.fixture(autouse=True)
-def first_rows_sampling():
+def first_rows_sampling() -> Iterator[MagicMock]:
     """Profile from the first rows, so a test scripts only the LIMIT sample.
 
     The tests of the random sample call it directly, or patch it back in.
@@ -1556,21 +1556,27 @@ def test_resetting_one_database_leaves_another_run_alone() -> None:
     )
 
 
-def test_distinct_probe_timeouts_count_toward_the_breaker() -> None:
-    """The probe is a full column scan; silent timeouts burn the cap per column."""
+def test_distinct_probe_timeouts_stop_the_probes_but_not_the_samples() -> None:
+    """The probe is a full column scan; silent timeouts burn the cap per column.
+
+    They have a streak of their own: the row samples of later tables go on.
+    """
     connector = _CappedConnector()
+    dead = _CappedConnector(TimeoutError("cancelled"))
     for _ in range(_MAX_CONSECUTIVE_SAMPLE_FAILURES):
         assert (
-            _distinct_values_if_low_cardinality(
-                _CappedConnector(TimeoutError("cancelled")),
-                "`raw`.`elk_log`",
-                "status",
-                25,
-            )
+            _distinct_values_if_low_cardinality(dead, "`raw`.`elk_log`", "status", 25)
             is None
         )
 
-    assert _sampling_breaker.is_open(connector)
+    assert _sampling_breaker.distinct_is_open(connector)
+    assert not _sampling_breaker.is_open(connector)
+    calls = len(dead.calls)
+    assert (
+        _distinct_values_if_low_cardinality(dead, "`raw`.`elk_log`", "status", 25)
+        is None
+    )
+    assert len(dead.calls) == calls
 
 
 @patch("auto_ontology.semantic.visit_enter.calculate_columns_profiling")
@@ -3420,3 +3426,23 @@ def test_a_random_sample_that_fails_falls_back_and_has_its_own_streak() -> None:
     assert _random_sample(connector, "t", "*", "t") == (None, False)
     connector.execute.assert_not_called()
     reset_sampling_breaker("dbx")
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_column_none_of_whose_values_can_be_stored_is_not_complete(
+    mock_store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    # A list stored as complete before must not keep that claim once no
+    # current value can be stored to replace it.
+    sample = pd.DataFrame({"tier": ["x" * 300, "y" * 300] * 5})
+    connector = _tier_connector(sample, ["x" * 300, "y" * 300])
+
+    _profile(_TIER_TABLE, _TIER_COLUMNS, connector)
+
+    assert "tier" not in mock_store_samples.call_args[0][1]
+    store_samples_complete.assert_called_once_with("t1", {"tier": False})

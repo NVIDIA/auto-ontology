@@ -325,3 +325,41 @@ def test_a_raised_clip_leaves_sample_values_at_200_characters(
     assert line == (
         f"COLUMN shop.customers.status (TEXT) — {_text(2000)}; values: {'v' * 199}…"
     )
+
+
+def _status_hit(values: list[str], complete: bool | None) -> dict:
+    return {
+        "name": "status",
+        "relevant_tables": [
+            {
+                "schema_name": "shop",
+                "name": "customers",
+                "database_name": "shop",
+                "columns": [
+                    {
+                        "name": "status",
+                        "data_type": "TEXT",
+                        "sample_values": values,
+                        "sample_values_complete": complete,
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def test_a_complete_list_is_never_clipped(ctx: ToolContext) -> None:
+    values = [f"status_{i:02d}_{'x' * 10}" for i in range(20)]
+
+    line = info_module._column_line(ctx, _status_hit(values, True))
+
+    assert line == f"COLUMN shop.customers.status (TEXT) — values (all): {values}"
+
+
+def test_a_partial_list_is_clipped_and_says_so(ctx: ToolContext) -> None:
+    values = [f"status_{i:02d}_{'x' * 10}" for i in range(20)]
+
+    line = info_module._column_line(ctx, _status_hit(values, False))
+
+    assert "values (examples, not all): " in line
+    assert line.endswith("…")
