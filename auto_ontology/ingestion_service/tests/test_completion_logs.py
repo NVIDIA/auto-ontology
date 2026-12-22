@@ -287,7 +287,12 @@ def _patch_data_scheduler(
             [(c.database_name, "other") for c in connectors],
         ),
     )
-    monkeypatch.setattr(mod, "run_ingest", run)
+
+    def _run(connector: Any, kind: Any = None) -> Any:
+        outcome = run(connector, kind=kind)
+        return mod.IngestOutcome.COMPLETED if outcome is None else outcome
+
+    monkeypatch.setattr(mod, "run_ingest", _run)
     monkeypatch.setattr(mod, "is_flag_enabled", lambda key: semantic_enabled)
     return _stub_rules(monkeypatch)
 
@@ -320,7 +325,10 @@ def test_data_scheduler_does_not_claim_success_when_all_fail(
 
     text = _messages(caplog)
     assert "finished successfully" not in text
-    assert "finished with errors — 0 of 2 connection(s) succeeded, 2 failed" in text
+    assert (
+        "finished with errors — 0 of 2 connection(s) succeeded, 0 skipped, 2 failed"
+        in text
+    )
 
 
 def test_data_scheduler_partial_failure_is_reported_as_such(
@@ -337,7 +345,7 @@ def test_data_scheduler_partial_failure_is_reported_as_such(
 
     text = _messages(caplog)
     assert "finished successfully" not in text
-    assert "1 of 2 connection(s) succeeded, 1 failed" in text
+    assert "1 of 2 connection(s) succeeded, 0 skipped, 1 failed" in text
 
 
 def test_every_ingest_pass_calls_back_when_it_ends(
@@ -776,7 +784,8 @@ def test_env_ingest_skips_when_ui_sibling_now_exists(
         "ingest_catalog",
         lambda c: (_ for _ in ()).throw(AssertionError("must not write")),
     )
-    mod.run_ingest(_Connector("pagila"), kind="env")
+    outcome = mod.run_ingest(_Connector("pagila"), kind="env")
+    assert outcome is mod.IngestOutcome.SKIPPED_ENV_INADMISSIBLE
 
 
 def test_env_ingest_runs_when_still_eligible(
@@ -785,7 +794,18 @@ def test_env_ingest_runs_when_still_eligible(
     import auto_ontology.ingestion_service.ingest as mod
 
     monkeypatch.setattr(mod, "_env_is_eligible", lambda: True, raising=False)
-    mod.run_ingest(_Connector("pagila"), kind="env")
+    calls: list[str] = []
+    monkeypatch.setattr(
+        mod, "ingest_catalog", lambda c: calls.append("catalog") or (None, None)
+    )
+    monkeypatch.setattr(
+        mod,
+        "sync_catalog_embeddings",
+        lambda db, params: calls.append("embed") or 0,
+    )
+    outcome = mod.run_ingest(_Connector("pagila"), kind="env")
+    assert outcome is mod.IngestOutcome.COMPLETED
+    assert calls == ["catalog", "embed"]
 
 
 def test_scheduler_passes_connector_kind_to_run_ingest(
@@ -870,7 +890,7 @@ def test_scheduler_skips_connector_on_meta_mismatch(
     with caplog.at_level(logging.INFO):
         asyncio.run(DataScheduler()._run_once())
     assert seen == []
-    assert "0 of 1 connection(s) succeeded, 1 failed" in _messages(caplog)
+    assert "0 of 1 connection(s) succeeded, 0 skipped, 1 failed" in _messages(caplog)
 
 
 def test_trigger_ingest_skips_on_meta_mismatch(

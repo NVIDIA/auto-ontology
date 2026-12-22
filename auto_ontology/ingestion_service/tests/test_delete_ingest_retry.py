@@ -100,7 +100,7 @@ def test_successor_stand_down_is_terminal(monkeypatch: pytest.MonkeyPatch) -> No
     assert calls["n"] == 1
 
 
-def test_ingest_delete_defaults_to_operator_reset(
+def test_ingest_delete_defaults_to_guarded_delete_cleanup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[tuple[str, Any]] = []
@@ -110,12 +110,15 @@ def test_ingest_delete_defaults_to_operator_reset(
         lambda name, mode=None, **kwargs: seen.append((name, mode)),
     )
 
+    # A legacy sender supplying only the name is asking for
+    # delete-cleanup; missing mode must never select the unguarded
+    # operator wipe. Operator reset is explicit or not at all.
     asyncio.run(router.ingest_delete("catalog"))
-    asyncio.run(router.ingest_delete("catalog", mode=ResetMode.DELETE_CLEANUP))
+    asyncio.run(router.ingest_delete("catalog", mode=ResetMode.OPERATOR_RESET))
 
     assert seen == [
-        ("catalog", ResetMode.OPERATOR_RESET),
         ("catalog", ResetMode.DELETE_CLEANUP),
+        ("catalog", ResetMode.OPERATOR_RESET),
     ]
 
 

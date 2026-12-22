@@ -82,17 +82,21 @@ async def ingest_connection(connection: dict[str, Any] = Body(...)) -> dict[str,
 @router.post("/ingest/delete", status_code=202, response_model=StatusResponse)
 async def ingest_delete(
     database_name: str,
-    mode: ResetMode = ResetMode.OPERATOR_RESET,
+    mode: ResetMode = ResetMode.DELETE_CLEANUP,
     preexisting_snapshot: bool = False,
     preexisting: list[str] | None = Query(default=None),
 ) -> dict[str, str]:
     """Trigger a non-blocking reset of a database's ingested data.
 
     ``database_name`` is required: this endpoint always targets one database.
-    By default this is an operator reset: it wipes the ingested data
-    even for a connected database, preserving the connection identity.
-    ``mode=delete_cleanup`` is the delete-queued variant, which stands
-    down if a same-name successor connection exists. The delete path
+    By default this is delete-cleanup, the guarded variant: it stands
+    down if a same-name successor connection exists. A legacy sender
+    that supplies only the name (a pre-mode API replica mid-rollout)
+    is asking for exactly that cleanup, so missing mode must never
+    select the unguarded operation. ``mode=operator_reset`` is the
+    explicit operator verb: it wipes the ingested data even for a
+    connected database, preserving the connection identity, and must
+    be asked for by name. The delete path
     snapshots the other live identities in the name's equivalence
     class (``preexisting_snapshot`` plus repeated ``preexisting``),
     so a sibling that already existed at delete time does not veto

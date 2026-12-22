@@ -1290,6 +1290,7 @@ def test_set_sso_federation_legacy_blank_failure_rolls_back(
         raise ConnectionError("catalog write failed")
 
     monkeypatch.setattr(service, "clear_connection", blank_fails)
+    monkeypatch.setattr(service, "_catalog_payload_present", lambda name: "present")
     monkeypatch.setattr(
         service, "_refresh_connection_caches", lambda: refreshed.append(True)
     )
@@ -1644,8 +1645,11 @@ def test_commit_legacy_double_failure_reports_uncleared(
     stored = {**_federated_connection(), "sso_federation": False}
     _patch_stored(monkeypatch, service, stored)
     monkeypatch.setattr(service, "is_vault_configured", lambda: True)
-    monkeypatch.setattr(service, "has_secret", lambda name: False)
+    # No secret before; secret remains after the failed rollback.
+    secret_checks = iter([False, True])
+    monkeypatch.setattr(service, "has_secret", lambda name: next(secret_checks))
     monkeypatch.setattr(service, "write_secret", lambda name, conn: None)
+    monkeypatch.setattr(service, "_catalog_payload_present", lambda name: "present")
     monkeypatch.setattr(
         service,
         "clear_connection",

@@ -78,6 +78,32 @@ _connectors_databricks_names: set[str] = set()
 # Consumers fail closed on anything outside this set: unknown provenance
 # must never be guessed stored, or an env connector skips revalidation.
 CONNECTOR_KINDS = frozenset({"databricks", "env", "other"})
+
+
+def validated_kind(
+    meta: list[tuple[str, str]] | None, index: int, database_name: str
+) -> str | None:
+    """The kind bound to connector *index*, or ``None`` to fail closed.
+
+    One copy of the provenance check every consumer needs: metadata
+    present, index in range, name aligned with the connector it
+    describes (trimmed, case-folded), kind recognised. Anything else
+    is unknown provenance, and guessing "stored" is how an env
+    connector would skip revalidation.
+    """
+    if not meta or index < 0 or index >= len(meta):
+        return None
+    try:
+        name, kind = meta[index]
+    except (TypeError, ValueError):
+        return None
+    if str(name).strip().casefold() != str(database_name).strip().casefold():
+        return None
+    if not isinstance(kind, str) or kind not in CONNECTOR_KINDS:
+        return None
+    return kind
+
+
 _connectors_meta: list[tuple[str, str]] = []
 # Connectors nobody owns through the cache: a partial load (a record
 # could not be read, so the list is rebuilt next call rather than
@@ -611,13 +637,13 @@ def get_chat_connectors(
         name = _name_key(connector.database_name)
         if name in exchanged_names:
             continue
-        if index >= len(meta) or _name_key(meta[index][0]) != name:
+        kind = validated_kind(meta, index, connector.database_name)
+        if kind is None:
             # Unknown provenance: never guess that stored credentials are
             # safe to run.
             dropped.add(name)
             logger.error("Excluding connector %r: cache metadata mismatch.", name)
             continue
-        kind = meta[index][1]
         same_name = records.get(name, [])
         if name in undecidable:
             keep = False

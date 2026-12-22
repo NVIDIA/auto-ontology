@@ -187,7 +187,7 @@
     },
     "/ingest/delete": {
       "post": {
-        "description": "Trigger a non-blocking reset of a database's ingested data.\n\n``database_name`` is required: this endpoint always targets one database.\nBy default this is an operator reset: it wipes the ingested data\neven for a connected database, preserving the connection identity.\n``mode=delete_cleanup`` is the delete-queued variant, which stands\ndown if a same-name successor connection exists. The delete path\nsnapshots the other live identities in the name's equivalence\nclass (``preexisting_snapshot`` plus repeated ``preexisting``),\nso a sibling that already existed at delete time does not veto\ncleanup; without a snapshot the any-match guard applies.",
+        "description": "Trigger a non-blocking reset of a database's ingested data.\n\n``database_name`` is required: this endpoint always targets one database.\nBy default this is delete-cleanup, the guarded variant: it stands\ndown if a same-name successor connection exists. A legacy sender\nthat supplies only the name (a pre-mode API replica mid-rollout)\nis asking for exactly that cleanup, so missing mode must never\nselect the unguarded operation. ``mode=operator_reset`` is the\nexplicit operator verb: it wipes the ingested data even for a\nconnected database, preserving the connection identity, and must\nbe asked for by name. The delete path\nsnapshots the other live identities in the name's equivalence\nclass (``preexisting_snapshot`` plus repeated ``preexisting``),\nso a sibling that already existed at delete time does not veto\ncleanup; without a snapshot the any-match guard applies.",
         "operationId": "ingest_delete_ingest_delete_post",
         "parameters": [
           {
@@ -205,7 +205,7 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/ResetMode",
-              "default": "operator_reset"
+              "default": "delete_cleanup"
             }
           },
           {

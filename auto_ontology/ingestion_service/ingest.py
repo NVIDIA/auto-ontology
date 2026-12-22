@@ -9,6 +9,7 @@ import logging
 import threading
 import time
 from contextlib import contextmanager
+from enum import StrEnum
 from typing import Any, Iterator
 
 from auto_ontology.utils import get_embed_params
@@ -21,6 +22,7 @@ from auto_ontology.connectors.registry import (
     close_ephemeral_connectors,
     get_connectors_with_meta,
     invalidate_connectors_cache,
+    validated_kind,
 )
 from auto_ontology.dal.reset import (
     ResetCommitUnknownError,
@@ -40,6 +42,15 @@ from auto_ontology.ingestion_service.pii import run_pii_propagation
 from auto_ontology.pii_detection.service import detect_and_tag_pii
 
 logger = logging.getLogger("ingestion_service.ingest")
+
+
+class IngestOutcome(StrEnum):
+    """How a run ended, so callers never count a stand-down as an ingest."""
+
+    COMPLETED = "completed"
+    SKIPPED_ENV_INADMISSIBLE = "skipped_env_inadmissible"
+    SKIPPED_UNKNOWN_KIND = "skipped_unknown_kind"
+    STOPPED_AFTER_CATALOG = "stopped_after_catalog"
 
 
 @contextmanager
@@ -87,7 +98,7 @@ def _run_pii_detection(columns_df: Any, database_name: str) -> None:
     run_pii_propagation(database_name)
 
 
-def run_ingest(connector: SQLDatabase, *, kind: str) -> None:
+def run_ingest(connector: SQLDatabase, *, kind: str) -> IngestOutcome:
     """Extract, embed, and persist a connector's tabular catalog.
 
     The connector's lifecycle is owned by the caller — ``run_ingest`` does not
@@ -142,15 +153,14 @@ def run_ingest(connector: SQLDatabase, *, kind: str) -> None:
             database_name,
             kind,
         )
-        return
+        return IngestOutcome.SKIPPED_UNKNOWN_KIND
     if kind == "env":
         with hold_connection_writer(database_name):
             if not _env_still_admissible(database_name):
-                return
-            _run_ingest_locked(connector, database_name, kind=kind)
-        return
+                return IngestOutcome.SKIPPED_ENV_INADMISSIBLE
+            return _run_ingest_locked(connector, database_name, kind=kind)
     with share_scope(database_name):
-        _run_ingest_locked(connector, database_name, kind=kind)
+        return _run_ingest_locked(connector, database_name, kind=kind)
 
 
 def _env_still_admissible(database_name: str) -> bool:
@@ -187,7 +197,7 @@ def _env_still_admissible(database_name: str) -> bool:
 
 def _run_ingest_locked(
     connector: SQLDatabase, database_name: str, *, kind: str
-) -> None:
+) -> IngestOutcome:
     """Body of :func:`run_ingest`, scope/writer lock already held."""
     embed_params = get_embed_params()
 
@@ -208,7 +218,7 @@ def _run_ingest_locked(
             "phase: env fallback is no longer admissible",
             database_name,
         )
-        return
+        return IngestOutcome.STOPPED_AFTER_CATALOG
 
     if is_flag_enabled(PII_DETECTION_ENABLED_KEY):
         _run_pii_detection(columns_df, database_name)
@@ -242,6 +252,7 @@ def _run_ingest_locked(
         rows_written,
         time.monotonic() - started,
     )
+    return IngestOutcome.COMPLETED
 
 
 def trigger_ingest(connection: dict[str, Any]) -> None:
@@ -279,19 +290,15 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
                 # Name-checked, fail closed like the scheduler and
                 # chat: misaligned metadata must not label this
                 # connector env or stored on a guess.
-                if (
-                    index >= len(meta)
-                    or meta[index][0].strip().casefold() != key
-                    or not isinstance(meta[index][1], str)
-                    or meta[index][1] not in CONNECTOR_KINDS
-                ):
+                kind = validated_kind(meta, index, database_name)
+                if kind is None:
                     logger.error(
                         "Ingest skipped for database %s: connector "
                         "metadata mismatch; refusing to guess its kind",
                         database_name,
                     )
                     return
-                run_ingest(connector, kind=meta[index][1])
+                run_ingest(connector, kind=kind)
             finally:
                 close_ephemeral_connectors(connectors)
             # Unconditional, unlike the ingest pass's own replay: neither

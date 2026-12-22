@@ -25,13 +25,13 @@ from collections.abc import Callable
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
-    CONNECTOR_KINDS,
     close_ephemeral_connectors,
     get_connectors_with_meta,
     invalidate_connectors_cache,
+    validated_kind,
 )
 from auto_ontology.infra.feature_flags import is_flag_enabled
-from auto_ontology.ingestion_service.ingest import run_ingest
+from auto_ontology.ingestion_service.ingest import IngestOutcome, run_ingest
 from auto_ontology.ingestion_service.rules import replay_rules_in_thread
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
 
@@ -100,7 +100,7 @@ class DataScheduler(IntervalScheduler):
 
         logger.info("ingest: starting (%s connection(s))", len(connectors))
         started = time.monotonic()
-        succeeded = failed = 0
+        succeeded = failed = skipped = 0
         for index, connector in enumerate(connectors):
             database_name = getattr(connector, "database_name", "?")
             # Kind from the metadata bound to this set, so an env
@@ -109,14 +109,8 @@ class DataScheduler(IntervalScheduler):
             # misaligned, missing or unrecognised metadata skips the
             # connector rather than running it with an unknown kind,
             # which is how an env connector would skip revalidation.
-            if (
-                not meta
-                or index >= len(meta)
-                or meta[index][0].strip().casefold()
-                != str(database_name).strip().casefold()
-                or not isinstance(meta[index][1], str)
-                or meta[index][1] not in CONNECTOR_KINDS
-            ):
+            kind = validated_kind(meta, index, str(database_name))
+            if kind is None:
                 failed += 1
                 logger.error(
                     "ingest: skipping connection %s: connector metadata "
@@ -124,10 +118,30 @@ class DataScheduler(IntervalScheduler):
                     database_name,
                 )
                 continue
-            kind = meta[index][1]
             try:
-                await asyncio.to_thread(run_ingest, connector, kind=kind)
-                succeeded += 1
+                outcome = await asyncio.to_thread(run_ingest, connector, kind=kind)
+                # A stand-down is not an ingest: env dormancy is
+                # expected (skipped), unknown kind is a failure, and
+                # a post-catalog stop wrote only half the graph.
+                if outcome is IngestOutcome.COMPLETED:
+                    succeeded += 1
+                elif outcome is IngestOutcome.SKIPPED_ENV_INADMISSIBLE:
+                    skipped += 1
+                elif outcome in (
+                    IngestOutcome.SKIPPED_UNKNOWN_KIND,
+                    IngestOutcome.STOPPED_AFTER_CATALOG,
+                ):
+                    # Unknown kind is a provenance failure; a
+                    # post-catalog stop wrote only half the graph.
+                    # Neither may ride under a success banner.
+                    failed += 1
+                else:
+                    failed += 1
+                    logger.error(
+                        "ingest: unrecognised outcome %r for connection %s",
+                        outcome,
+                        database_name,
+                    )
             except Exception:
                 failed += 1
                 logger.exception("ingest: failed for connection %s", database_name)
@@ -150,15 +164,18 @@ class DataScheduler(IntervalScheduler):
         if failed:
             logger.warning(
                 "ingest: finished with errors — %d of %d connection(s) succeeded, "
-                "%d failed in %.1fs",
+                "%d skipped, %d failed in %.1fs",
                 succeeded,
                 len(connectors),
+                skipped,
                 failed,
                 elapsed,
             )
         else:
             logger.info(
-                "ingest: finished successfully — %d connection(s) ingested in %.1fs",
+                "ingest: finished successfully — %d connection(s) ingested, "
+                "%d skipped in %.1fs",
                 succeeded,
+                skipped,
                 elapsed,
             )

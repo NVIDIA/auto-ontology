@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import Any, Callable, Optional
 from urllib.parse import unquote, urlparse
@@ -51,15 +52,20 @@ def _frame(rows: list[tuple[Any, ...]], description: Any) -> pd.DataFrame:
     return frame
 
 
-# Finite waits on every connection. The env ownership probe builds
-# connectors inside the reset scope lock, so a server that accepts
-# TCP but stalls the handshake (connection_timeout covers connect
-# through auth in mysql-connector) or the ping that follows
+# Finite waits on the probe/ping connection. The env ownership probe
+# builds connectors inside the reset scope lock, so a server that
+# accepts TCP but stalls the handshake (connection_timeout covers
+# connect through auth in mysql-connector) or the ping that follows
 # (read/write timeouts) must fail as unknown ownership, never hold
-# the lock indefinitely. Read/write are generous: they also bound a
-# silent introspection or agent query, not just the probe.
+# the lock indefinitely. Query connections derive their socket
+# timeout from the statement cap instead (see execute): a fixed
+# socket bound here would silently cap a longer requested limit --
+# and uncapped introspection -- at the probe's bound.
 _CONNECTION_TIMEOUT_S = 10
 _READ_WRITE_TIMEOUT_S = 120
+# Socket inactivity grace beyond a statement cap, so the server cap
+# always fires first and its errno classification is deterministic.
+_SOCKET_GRACE_S = 30
 
 
 def _parse_connection_string(connection_string: str) -> dict[str, Any]:
@@ -174,7 +180,18 @@ class MySQLDatabase(SQLDatabase):
         Raises:
             StatementTimeout: the server stopped the statement at the cap.
         """
-        connection = mysql.connector.connect(**self._connect_kwargs)
+        kwargs = dict(self._connect_kwargs)
+        if timeout_s is None:
+            # Uncapped statement: no socket bound either, as before
+            # the probe timeout existed. Introspection scans must
+            # not inherit the probe's limit.
+            kwargs["read_timeout"] = None
+            kwargs["write_timeout"] = None
+        else:
+            socket_timeout = math.ceil(timeout_s) + _SOCKET_GRACE_S
+            kwargs["read_timeout"] = socket_timeout
+            kwargs["write_timeout"] = socket_timeout
+        connection = mysql.connector.connect(**kwargs)
         try:
             cursor = connection.cursor()
             started = time.monotonic()
@@ -188,7 +205,24 @@ class MySQLDatabase(SQLDatabase):
                     return pd.DataFrame()
                 return _frame(cursor.fetchall(), cursor.description)
             except mysql.connector.Error as exc:
-                if timeout_s is not None and exc.errno in _TIMEOUT_ERRNOS:
+                # The pure-Python driver raises its socket read/write
+                # timeouts with errno 3024, the server cap's errno:
+                # type decides, or a stalled connection is reported
+                # as a server cancellation at the cap. A socket
+                # failure after the cap elapsed is still the cap
+                # expiring client-side, which the base contract
+                # counts as a statement timeout.
+                socket_timeout = isinstance(
+                    exc,
+                    (
+                        mysql.connector.errors.ReadTimeoutError,
+                        mysql.connector.errors.WriteTimeoutError,
+                    ),
+                )
+                if timeout_s is not None and (
+                    (exc.errno in _TIMEOUT_ERRNOS and not socket_timeout)
+                    or (socket_timeout and time.monotonic() - started >= timeout_s)
+                ):
                     raise StatementTimeout.since(timeout_s, started) from exc
                 raise
             finally:

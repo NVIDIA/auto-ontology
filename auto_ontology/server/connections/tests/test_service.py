@@ -1473,3 +1473,119 @@ def test_an_odbc_edit_cannot_repeat_an_attribute() -> None:
     )
     with pytest.raises(ValueError, match="more than once"):
         _update_odbc(stored, incoming)
+
+
+def test_commit_blank_ack_loss_keeps_the_only_copy() -> None:
+    """Blanking committed but lost its ack: compensation must not
+    delete the secret, now the only remaining copy."""
+    with (
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "write_secret"),
+        patch.object(service, "clear_connection", side_effect=RuntimeError("ack")),
+        patch.object(service, "_catalog_payload_present", return_value="blank"),
+        patch.object(service, "delete_secrets") as delete_secrets,
+    ):
+        assert service._commit_connection("db", {"database": "db"}) is True
+    delete_secrets.assert_not_called()
+
+
+def test_commit_rollback_ack_loss_is_honest_failure() -> None:
+    """Blanking genuinely failed and the rollback delete applied
+    but lost its ack: old copy is authoritative, so raise instead
+    of reporting a committed change."""
+    with (
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", side_effect=[False, False]),
+        patch.object(service, "write_secret"),
+        patch.object(service, "clear_connection", return_value=False),
+        patch.object(service, "_catalog_payload_present", return_value="present"),
+        patch.object(service, "delete_secrets", side_effect=RuntimeError("ack")),
+    ):
+        with pytest.raises(ConnectionError, match="rolled"):
+            service._commit_connection("db", {"database": "db"})
+
+
+def test_commit_unknown_blank_outcome_keeps_secret() -> None:
+    with (
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "write_secret"),
+        patch.object(service, "clear_connection", side_effect=RuntimeError("ack")),
+        patch.object(service, "_catalog_payload_present", return_value=None),
+        patch.object(service, "delete_secrets") as delete_secrets,
+    ):
+        assert service._commit_connection("db", {"database": "db"}) is False
+    delete_secrets.assert_not_called()
+
+
+def test_delete_vault_ack_loss_still_queues_cleanup() -> None:
+    """Secret deleted but ack lost: repeat DELETE cannot resume
+    (blank row, no secret), so cleanup queues on the re-read."""
+    with (
+        patch.object(
+            service,
+            "find_connection_records",
+            return_value=[
+                ConnectionRecord(name="database", connection={"database": "database"})
+            ],
+        ),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "clear_connection", return_value=True),
+        patch.object(service, "delete_secrets", side_effect=RuntimeError("ack")),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        result = service.delete_connection("database")
+    assert result == {"database_name": "database"}
+    trigger_reset.assert_called_once_with("database", preexisting_identities=[])
+
+
+def test_delete_vault_failure_with_secret_present_raises() -> None:
+    with (
+        patch.object(
+            service,
+            "find_connection_records",
+            return_value=[
+                ConnectionRecord(name="database", connection={"database": "database"})
+            ],
+        ),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "clear_connection", return_value=True),
+        patch.object(service, "delete_secrets", side_effect=RuntimeError("down")),
+        patch.object(service, "has_secret", return_value=True),
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        with pytest.raises(RuntimeError, match="down"):
+            service.delete_connection("database")
+    trigger_reset.assert_not_called()
+
+
+def test_commit_existing_secret_write_ack_loss_is_a_commit() -> None:
+    updated = {"database": "db", "sso_federation": True}
+    with (
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=True),
+        patch.object(service, "clear_connection", return_value=True),
+        patch.object(service, "write_secret", side_effect=RuntimeError("ack")),
+        patch.object(service, "read_secret_strict", return_value=updated),
+    ):
+        assert service._commit_connection("db", updated) is True
+
+
+def test_commit_row_absent_is_not_success() -> None:
+    with (
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "write_secret"),
+        patch.object(service, "clear_connection", return_value=False),
+        patch.object(service, "_catalog_payload_present", return_value="absent"),
+        patch.object(service, "delete_secrets") as delete_secrets,
+    ):
+        with pytest.raises(ConnectionError, match="row is gone"):
+            service._commit_connection("db", {"database": "db"})
+    delete_secrets.assert_not_called()

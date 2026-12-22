@@ -26,6 +26,7 @@ from auto_ontology.connectors.vault import (
     delete_secrets,
     has_secret,
     is_vault_configured,
+    read_secret_strict,
     write_secret,
 )
 from auto_ontology.server.ingestion.proxy import trigger_ingest, trigger_reset
@@ -157,6 +158,30 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
     return {**record.connection, "database": record.name}
 
 
+def _catalog_payload_present(database_name: str) -> str | None:
+    """Exact catalog row state: ``"present"``, ``"blank"``, ``"absent"``.
+
+    ``None`` when the re-read itself fails: outcome unknown. Row
+    absent is distinct from row blank: a secret with no catalog
+    row is not enumerated, so claiming success would hide an
+    invisible connection. This is
+    the reconcile read for ack-loss -- an exception from a remote
+    write means the outcome is unknown, never that it did not
+    apply, so no compensation or success/failure report may be
+    decided until authoritative state is read back. The writer
+    lock held by every caller makes the readback atomic against
+    same-name writers.
+    """
+    try:
+        records = find_connection_records(database_name)
+    except Exception:
+        return None
+    for record in records:
+        if record.name == database_name:
+            return "present" if record.stored_payload else "blank"
+    return "absent"
+
+
 def _commit_connection(database_name: str, updated: dict[str, Any]) -> bool:
     """Persist *updated*, returning whether any legacy catalog copy is gone.
 
@@ -179,6 +204,13 @@ def _commit_connection(database_name: str, updated: dict[str, Any]) -> bool:
     raise, leaving the old copy authoritative and nothing committed;
     only if that rollback also fails is the committed change reported
     with ``legacy_copy_cleared`` false, as before.
+
+    Every failure here is reconciled by authoritative re-read before
+    deciding: an exception means outcome unknown, not "not applied".
+    Blanking that committed but lost its acknowledgment must not
+    trigger compensation deleting the only remaining copy, and a
+    rollback delete that applied but lost its acknowledgment must
+    not be reported as a committed change.
     """
     if not is_vault_configured():
         insert_connection(
@@ -192,28 +224,92 @@ def _commit_connection(database_name: str, updated: dict[str, Any]) -> bool:
                 f"Connection {database_name!r} changed underneath this "
                 "write; nothing was saved, retry"
             )
-        write_secret(database_name, updated)
+        try:
+            write_secret(database_name, updated)
+        except Exception:
+            # Ack-loss reconcile by content: if the new secret
+            # landed, this is a commit -- reporting failure would
+            # skip cache refresh and re-ingest, and a retry would
+            # see stored == updated and never re-ingest.
+            try:
+                landed = read_secret_strict(database_name)
+            except Exception:
+                raise ConnectionError(
+                    f"Connection {database_name!r} save outcome is "
+                    "unknown: the Vault write and its re-read both "
+                    "failed; retry"
+                ) from None
+            if landed != updated:
+                raise
         return True
-    write_secret(database_name, updated)
+    try:
+        write_secret(database_name, updated)
+    except Exception:
+        # No secret existed before, so existence now proves this
+        # write landed despite the lost acknowledgment.
+        try:
+            landed = has_secret(database_name)
+        except Exception:
+            raise ConnectionError(
+                f"Connection {database_name!r} save outcome is unknown: "
+                "the Vault write and its re-read both failed; retry"
+            ) from None
+        if not landed:
+            raise
     try:
         cleared = clear_connection(database_name=database_name)
     except Exception:
         cleared = False
     if cleared:
         return True
-    # The catalog copy could not be blanked (or its row vanished): it
-    # must not sit obsolete-but-readable behind the new secret. Undo
-    # the Vault write so the old copy is simply current again.
-    try:
-        delete_secrets(database_name)
-    except Exception:
-        logger.exception(
-            "connection %r committed in Vault, blanking the legacy "
-            "catalog copy failed and rolling the secret back failed "
-            "too; retry to clean it up",
+    # Reconcile before compensating: blanking may have committed
+    # and lost only its acknowledgment, in which case the secret
+    # is the only remaining copy and deleting it would destroy
+    # the connection.
+    payload_present = _catalog_payload_present(database_name)
+    if payload_present == "blank":
+        return True
+    if payload_present == "absent":
+        raise ConnectionError(
+            f"Connection {database_name!r} changed underneath this "
+            "write: its catalog row is gone, so the saved secret "
+            "would not be listed; retry"
+        )
+    if payload_present is None:
+        # Cannot tell whether the catalog copy remains; the change
+        # is committed in Vault and readers prefer the secret, so
+        # report it with the cleanup warning and keep the secret.
+        logger.warning(
+            "connection %r committed in Vault; whether the legacy "
+            "catalog copy was blanked is unknown, retry to clean it up",
             database_name,
         )
         return False
+    # The catalog copy genuinely remains: it must not sit
+    # obsolete-but-readable behind the new secret. Undo the Vault
+    # write so the old copy is simply current again.
+    try:
+        delete_secrets(database_name)
+    except Exception:
+        try:
+            secret_remains = has_secret(database_name)
+        except Exception:
+            raise ConnectionError(
+                f"Connection {database_name!r} save outcome is unknown: "
+                "rolling the Vault write back and re-reading both "
+                "failed; retry"
+            ) from None
+        if secret_remains:
+            logger.exception(
+                "connection %r committed in Vault, blanking the legacy "
+                "catalog copy failed and rolling the secret back failed "
+                "too; retry to clean it up",
+                database_name,
+            )
+            return False
+        # The rollback delete applied and lost only its
+        # acknowledgment: the old catalog copy is authoritative
+        # again, so this is an honest failure, not a commit.
     raise ConnectionError(
         f"Connection {database_name!r} could not be saved: blanking "
         "the legacy catalog copy failed, so the change was rolled "
@@ -726,9 +822,8 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
             return None
 
     # Catalog first, then the secret. Clearing failure deletes nothing
-    # and errors honestly. Secret-delete failure after the clear leaves
-    # the connection listed via Vault (readers prefer the secret), so
-    # it is still there to retry against. The reverse order could
+    # and errors honestly. A secret-delete failure is reconciled by
+    # re-read below: exception does not mean not applied. The reverse order could
     # resurrect a deleted connection from its obsolete catalog copy
     # when the clear failed after the secret was gone. The actual
     # stored name is cleared, so a legacy padded identity is removed;
@@ -760,7 +855,24 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
     cleared = record is not None and clear_connection(database_name=actual_name)
 
     if is_vault_configured():
-        delete_secrets(actual_name)
+        try:
+            delete_secrets(actual_name)
+        except Exception:
+            # Ack-loss reconcile: if the secret is gone, the delete
+            # landed and cleanup must still queue -- repeat DELETE
+            # cannot resume it, because the blanked row plus absent
+            # secret is indistinguishable from an env database. If
+            # the secret remains, the identity is intact and the
+            # failure is retryable as before. A failed re-read
+            # propagates; the durable-tombstone residual for that
+            # double failure is documented in the docstring.
+            if has_secret(actual_name):
+                raise
+            logger.warning(
+                "Vault delete for %r lost its acknowledgment but the "
+                "secret is gone; queueing graph cleanup",
+                actual_name,
+            )
 
     _refresh_connection_caches()
 
