@@ -353,6 +353,18 @@ def test_a_saved_connection_carries_its_query_history_choice(
     assert _parse_connection_string(url)["include_query_history"] is enabled
 
 
+def test_a_workgroup_sent_as_a_number_is_kept_as_its_name() -> None:
+    """A JSON ``0`` is the workgroup named "0", not a missing one: leaving it
+    out would run the queries in ``primary`` while an edit compares it as "0"."""
+    url = build_connection_string(_connection(workgroup=0))
+
+    assert _parse_connection_string(url)["workgroup"] == "0"
+    assert "workgroup" not in build_connection_string(_connection(workgroup=None))
+    # The schema and the token are blank when falsy, as the service reads them.
+    blank = build_connection_string(_connection(schema=0, session_token=0))
+    assert "schema=" not in blank and "session_token=" not in blank
+
+
 def test_a_secret_with_reserved_characters_survives_the_round_trip() -> None:
     secret = "wJalr/XUtnFEMI+K7MDENG/bPxRfi@CY"
 

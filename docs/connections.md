@@ -165,9 +165,9 @@ point the second connection at that. A saved connection whose catalog name is
 already connected is rejected. Changing a saved connection's region re-ingests
 it, because the same catalog name is a different catalog there. An edit to the
 region, the workgroup, the result location or the query history setting has to
-carry the access key pair again, and the session token if the connection has
-one: as for every connector,
-a stored credential is not reused once a server setting changes. Changing its
+carry the access key pair again, with the session token that belongs to that
+pair if it is a temporary one: as for every connector, a stored credential is
+not reused once a server setting changes. Changing its
 access key does not, so do not use an edit to point a connection at another
 account's catalog: delete it, wait until its catalog is gone from the UI, and
 then create a new one. Deleting removes the ingested catalog in the background,
@@ -187,8 +187,9 @@ other database is left out even if it names an ingested table in full.
 
 **Query history.** Query-history ingestion is disabled by default. To enable
 it, check Ingest Query History in the UI, set `"include_query_history": true`
-in the structured API connection, or append `&include_query_history=true` to
-the URL.
+in the structured API connection, or add `include_query_history=true` to the
+URL's options: `?include_query_history=true` when it is the only one,
+`&include_query_history=true` after another.
 
 With it on, ingestion reads the recent successful `SELECT` statements of the
 connection's workgroup, or of the workgroups named with `history_workgroup`,

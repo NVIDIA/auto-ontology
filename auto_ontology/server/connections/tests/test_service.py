@@ -730,12 +730,35 @@ def test_an_athena_connection_without_a_result_location_is_saved() -> None:
 def test_update_connection_refuses_to_blank_the_access_key_id() -> None:
     """A blank secret means "unchanged", but the access key ID is not a secret
     and is sent back by the form: blank there would be saved as blank."""
+    # The credentials are typed in, so the stored-secret check has nothing to
+    # refuse and the blank ID is the only thing wrong with the edit.
     try:
-        _updated_athena_connection(user="")
+        _updated_athena_connection(user="", password="secret", session_token="token")
     except ValueError as exc:
-        assert "user" in str(exc)
+        assert "user" in str(exc) and "changed" not in str(exc)
     else:
         raise AssertionError("expected a ValueError for the blank access key ID")
+
+
+def test_a_session_token_is_not_asked_for_on_another_connector() -> None:
+    """Only Athena has a session token. A row of another type that carries the
+    field is edited as it would be without it."""
+    stored = _postgres_connection(session_token="stray")
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "is_vault_configured", return_value=False),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+    ):
+        service.update_connection(
+            database_name="sales",
+            connection=_postgres_connection(host="db2.example.com"),
+        )
+
+    saved = json.loads(insert_connection.call_args.kwargs["connection"])
+    assert saved["host"] == "db2.example.com"
+    assert "session_token" not in saved
 
 
 def test_testing_an_edit_does_not_hand_the_stored_secret_to_another_driver() -> None:

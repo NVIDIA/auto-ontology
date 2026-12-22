@@ -278,7 +278,8 @@ def _with_stored_secrets(
     key pair it came with is replaced. It is issued with one pair and rejected
     with any other, so a new pair and a blank token mean long-lived keys are
     taking over from temporary ones: the stored token is neither reused nor
-    asked for. The same pair typed in again keeps its token.
+    asked for. The same pair typed in again keeps its token. Only the types in
+    ``KEY_PAIR_TYPES`` have one; for every other type the field is ignored.
     """
     merged = dict(connection)
     # A secret typed again as it is stored is not a new one. The edit form opens
@@ -290,7 +291,11 @@ def _with_stored_secrets(
         incoming_secret != str(stored.get("password") or "").strip()
         or (incoming_user and incoming_user != str(stored.get("user") or "").strip())
     )
-    reusable = SECRET_FIELDS - {"session_token"} if pair_replaced else SECRET_FIELDS
+    # Lower-cased as ``build_connection_string`` reads it: "Athena" is stored
+    # as typed and connects all the same.
+    stored_type = str(stored.get("type") or "").strip().lower()
+    keeps_token = stored_type in KEY_PAIR_TYPES and not pair_replaced
+    reusable = SECRET_FIELDS if keeps_token else SECRET_FIELDS - {"session_token"}
     changed = _changed_destination(merged, stored)
     if changed:
         blank = sorted(

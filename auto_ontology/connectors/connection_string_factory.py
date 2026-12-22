@@ -449,7 +449,15 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         params = []
         # ``session_token`` accompanies a temporary key pair; without it AWS
         # rejects the other two.
-        for key in ("workgroup", "output_location", "schema", "session_token"):
+        # The two server settings are read as the edit check in the connections
+        # service compares them: only a missing value is left out, so a JSON
+        # ``0`` is the name "0" and not the default.
+        for key in ("workgroup", "output_location"):
+            raw = connection.get(key)
+            value = "" if raw is None else str(raw).strip()
+            if value:
+                params.append(f"{key}={_enc(value)}")
+        for key in ("schema", "session_token"):
             value = str(connection.get(key) or "").strip()
             if value:
                 params.append(f"{key}={_enc(value)}")
