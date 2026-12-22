@@ -297,6 +297,57 @@ def _is_datetime(data_type: str) -> bool:
     return _inner_type(data_type).startswith("Date")
 
 
+# Integer types: 64-bit and wider may arrive quoted; narrower widths are
+# here for the float64-with-NULL path. ``Enum`` is
+# absent: its values are labels. ``Bool`` is absent: its values are JSON
+# booleans. ``Array(Int64)`` is absent by construction, since only the
+# unwrapped type is compared, whole.
+_INTEGER_TYPES = frozenset(
+    f"{sign}Int{width}" for sign in ("", "U") for width in (8, 16, 32, 64, 128, 256)
+)
+
+
+def _coerce_integers(
+    frame: pd.DataFrame, columns: list[str], types: list[str], rows: list[list[Any]]
+) -> pd.DataFrame:
+    """Read integer columns back as integers, exactly.
+
+    Whether a 64-bit (or wider) integer arrives quoted is the server's
+    ``output_format_json_quote_64bit_integers`` setting, whose default
+    has changed across server versions, so the same ``count()`` is
+    the string ``"42"`` on one server and the number ``42`` on another.
+    Left quoted, an id column profiles and compares as text. Unquoted,
+    pandas turns an integer column holding a NULL into float64, which
+    rounds ids above 2**53 and shows the NULL as NaN. The type in the
+    response meta says which columns are integers, so both spellings are
+    read as the integers they are; a column with a NULL stays object, with
+    ``None`` where the NULL was, as the other connectors return it.
+    """
+    if frame.empty:
+        return frame
+    dtypes = frame.dtypes
+    for position, (column, column_type) in enumerate(zip(columns, types)):
+        if _inner_type(column_type) not in _INTEGER_TYPES:
+            continue
+        # From the rows, not the frame: the frame may already have rounded
+        # these through float64, which is the loss being undone.
+        values = [row[position] for row in rows]
+        try:
+            converted = [
+                int(value) if isinstance(value, str) else value for value in values
+            ]
+        except ValueError:
+            logger.debug("Could not parse %r as an integer column", column)
+            continue
+        if converted == values and dtypes.iloc[position] != "float64":
+            continue
+        if any(value is None for value in converted):
+            frame.isetitem(position, pd.Series(converted, dtype=object))
+        else:
+            frame.isetitem(position, pd.Series(converted))
+    return frame
+
+
 def _coerce_datetimes(
     frame: pd.DataFrame, columns: list[str], types: list[str]
 ) -> pd.DataFrame:
@@ -558,7 +609,10 @@ class ClickHouseDatabase(SQLDatabase):
                 sql,
             )
 
-        return _coerce_datetimes(pd.DataFrame(rows, columns=columns), columns, types)
+        frame = _coerce_integers(
+            pd.DataFrame(rows, columns=columns), columns, types, rows
+        )
+        return _coerce_datetimes(frame, columns, types)
 
     def _introspect(self, sql: str) -> pd.DataFrame:
         """Run a metadata query against the ``system`` tables, uncapped."""
