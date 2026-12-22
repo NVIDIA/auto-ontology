@@ -22,6 +22,12 @@ describe('formatAndModifyContent', () => {
 		]);
 	});
 
+	it('starts the link at its own < when a bare one comes first', () => {
+		expect(
+			formatAndModifyContent('**Revenue < 100; see <https://example.com|Report>**'),
+		).toEqual([{ type: MessageType.BOLD, text: 'Revenue < 100; see ' }, link]);
+	});
+
 	it('leaves a span holding a bare < as text', () => {
 		expect(formatAndModifyContent('**Revenue < 100**')).toEqual([
 			{ type: MessageType.TEXT, text: '**Revenue < 100**' },

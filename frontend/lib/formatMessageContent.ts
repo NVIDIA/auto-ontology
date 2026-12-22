@@ -57,7 +57,7 @@ const emphasize = (segment: ContentSegment): ContentSegment => {
 const parseInline = (line: string): ContentSegment[] => {
 	const parts: ContentSegment[] = [];
 	let lastIndex = 0;
-	const regex = /\*?<([^|]+)\|([^>]+)>\*?|\*\*([^*]+)\*\*|\*([^*]+)\*/g;
+	const regex = /\*?<([^<>|]+)\|([^>]+)>\*?|\*\*([^*]+)\*\*|\*([^*]+)\*/g;
 	let match: RegExpExecArray | null;
 
 	while ((match = regex.exec(line)) !== null) {
