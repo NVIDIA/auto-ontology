@@ -651,12 +651,18 @@ class _Check:
             ):
                 continue
 
+            # Evidence identity is origin plus qualified text: an
+            # unproved copy of a proved conjunct on the same binding
+            # adds nothing, but the same predicate on another binding
+            # (another origin, or another qualifier in this select)
+            # is independent evidence: its side can still repeat rows.
+            proved_keys = {
+                (id(origin), " ".join(c.sql().lower().split()))
+                for (c, origin), k in zip(narrowing_pairs, kinds)
+                if k == "proved"
+            }
+
             def predicates_for(kind: str) -> tuple[PopulationPredicate, ...]:
-                proved_text = {
-                    _normalize(c.sql())
-                    for (c, _), k in zip(narrowing_pairs, kinds)
-                    if k == "proved"
-                }
                 return tuple(
                     _predicate_kind(
                         c,
@@ -666,24 +672,23 @@ class _Check:
                     )
                     for (c, origin), k in zip(narrowing_pairs, kinds)
                     if k == kind
-                    # An unproved copy of a proved conjunct adds no
-                    # evidence; the proved copy's kind decides.
-                    and not (kind != "proved" and _normalize(c.sql()) in proved_text)
+                    and not (
+                        kind != "proved"
+                        and (id(origin), " ".join(c.sql().lower().split()))
+                        in proved_keys
+                    )
                 )
 
             def filters_for(kind: str) -> tuple[str, ...]:
-                proved_text = {
-                    _normalize(c.sql())
-                    for (c, _), k in zip(narrowing_pairs, kinds)
-                    if k == "proved"
-                }
                 return tuple(
                     dict.fromkeys(
                         c.sql()
-                        for (c, _), k in zip(narrowing_pairs, kinds)
+                        for (c, origin), k in zip(narrowing_pairs, kinds)
                         if k == kind
                         and not (
-                            kind != "proved" and _normalize(c.sql()) in proved_text
+                            kind != "proved"
+                            and (id(origin), " ".join(c.sql().lower().split()))
+                            in proved_keys
                         )
                     )
                 )
@@ -1041,9 +1046,13 @@ class _Check:
         only when the window reads both sides (partition and order
         columns count; unmatched rows move partitions). Reading one
         side, a multiplicity-sensitive aggregate moves only if a row
-        can match more than once. ``COUNT(*)`` and positional frames
+        can match more than once. ``COUNT(*)``, positional frames,
+        and null-extension-sensitive arguments (``MIN(COALESCE(x,
+        0))`` reads synthetic rows a direct ``MIN(x)`` ignores)
         move by pairing alone, even with unique keys, so they carry
-        pairing evidence, not multiplicity.
+        pairing evidence, not multiplicity. A later inner/semi/right
+        join reading the opposite side removes unmatched rows of
+        the read side, which is dependence on both sides: proved.
         """
         joins = select.args.get("joins") or []
         if not any(_join_flow(join) in ("left", "right", "full") for join in joins):
@@ -1059,7 +1068,7 @@ class _Check:
         if from_clause:
             earlier.append(from_clause.this)
         conjuncts: list[tuple[exp.Expression, exp.Select, str]] = []
-        for join in joins:
+        for position, join in enumerate(joins):
             flow = _join_flow(join)
             if flow in ("semi", "anti"):
                 continue
@@ -1074,11 +1083,26 @@ class _Check:
                     )
                     if reads_earlier and reads_this:
                         kind = "proved"
-                    elif not sensitive:
-                        kind = ""
-                    elif _positional_frame(window, select) or not list(
-                        _aggregate(window).find_all(exp.Column)
+                    elif (reads_earlier or reads_this) and self._later_join_removes(
+                        joins[position + 1 :],
+                        earlier if reads_this else [join.this],
                     ):
+                        # A later inner/semi/right join reading the
+                        # opposite side null-rejects unmatched rows
+                        # of the read side, so they never reach the
+                        # window: dependence on both sides.
+                        kind = "proved"
+                    elif not sensitive and not _null_extension_sensitive(window):
+                        kind = ""
+                    elif (
+                        not sensitive
+                        or _null_extension_sensitive(window)
+                        or _positional_frame(window, select)
+                        or not list(_aggregate(window).find_all(exp.Column))
+                    ):
+                        # Pairing alone: counts, positions, and
+                        # null-extended values move only if unmatched
+                        # rows exist.
                         kind = "pairing"
                     else:
                         kind = "multiplicity"
@@ -1103,6 +1127,33 @@ class _Check:
                         ]
             earlier.append(join.this)
         return conjuncts
+
+    @staticmethod
+    def _later_join_removes(
+        later: list[exp.Join], opposite: list[exp.Expression]
+    ) -> bool:
+        """Whether a later join null-rejects unmatched rows.
+
+        Unmatched rows of the read side carry NULLs in every
+        opposite-side root. A later inner/semi/right join whose ON
+        null-rejects an opposite root removes exactly those rows;
+        left/full/anti joins preserve them. Unqualified columns
+        prove nothing about which root they read.
+        """
+        aliases = {_root_alias(root) for root in opposite} - {""}
+        if not aliases:
+            return False
+        for join in later:
+            if _join_flow(join) not in ("inner", "semi", "right"):
+                continue
+            on = join.args.get("on")
+            if on and any(
+                column.table and column.table.lower() in aliases
+                for conjunct in _conjuncts(on)
+                for column in _null_rejected_operands(conjunct)
+            ):
+                return True
+        return False
 
     def _window_reads_root(
         self,
@@ -2258,6 +2309,54 @@ def _multiplicity_sensitive(window: exp.Window, select: exp.Select) -> bool:
     )
 
 
+# Argument shapes that stay NULL when their column is NULL, so a
+# NULL-ignoring aggregate cannot see synthetic outer-join rows.
+_STRICT_BINARY = (
+    exp.Add,
+    exp.Sub,
+    exp.Mul,
+    exp.Div,
+    exp.Mod,
+    exp.Pow,
+    exp.EQ,
+    exp.NEQ,
+    exp.GT,
+    exp.LT,
+    exp.GTE,
+    exp.LTE,
+)
+_STRICT_UNARY = (exp.Neg, exp.Abs, exp.Cast, exp.TryCast, exp.Paren)
+
+
+def _strict(node: exp.Expression) -> bool:
+    if isinstance(node, exp.Column):
+        return True
+    if not list(node.find_all(exp.Column)):
+        return True
+    if isinstance(node, _STRICT_BINARY):
+        return _strict(node.this) and _strict(node.expression)
+    if isinstance(node, _STRICT_UNARY):
+        return _strict(node.this)
+    return False
+
+
+def _null_extension_sensitive(window: exp.Window) -> bool:
+    """Whether synthetic NULL-extended rows can move the value.
+
+    ``MIN(x)`` ignores them; ``MIN(COALESCE(x, 0))`` and
+    ``COUNT(DISTINCT COALESCE(x, 0))`` read them as a real value.
+    Only a provably strict argument is exempt; anything else
+    (CASE, IS NULL tests, unknown functions) counts as sensitive.
+    """
+    agg = _aggregate(window)
+    arg = agg.this
+    if isinstance(arg, exp.Distinct) and len(arg.expressions) == 1:
+        arg = arg.expressions[0]
+    if arg is None or isinstance(arg, exp.Star):
+        return False
+    return not _strict(arg)
+
+
 def safe_find_shrunk_windows(statement: exp.Expression) -> list[ShrunkWindow]:
     if config.window_population_mode() == "off":
         return []
@@ -2374,6 +2473,12 @@ def _top_n_state(contract: window_scope.WindowContract, finding: ShrunkWindow) -
     unproved = finding.multiplicity_predicates
     if not finding.predicates and not unproved:
         return "no"
+    # Beside proved evidence, multiplicity always advises: a
+    # qualifier explains a population filter, not row repetition
+    # from a second binding. Pure multiplicity established by the
+    # named population still skips (the grouped lookup).
+    if finding.predicates and unproved:
+        return "advise"
     if all(_established(predicate, qualifiers) for predicate in unproved):
         return "skip"
     return "advise"
@@ -2599,7 +2704,8 @@ def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> 
             parts.append(
                 "\n\nNote: a FULL JOIN filter changes which rows pair "
                 "and which stay unmatched before this window reads, so "
-                "counts and positions can move even when each side has "
+                "counts, positions and null-extended values can move "
+                "even when each side has "
                 "one row per key; check the pairing before "
                 "submitting:\n- "
                 + "\n- ".join(
@@ -2635,7 +2741,8 @@ def run_sql_hint(ctx: ToolContext, findings: list[ShrunkWindow], limit: int) -> 
             parts.append(
                 "\n\nNote: a FULL JOIN filter changes which rows pair "
                 "and which stay unmatched before this window reads, so "
-                "counts and positions can move even when each side has "
+                "counts, positions and null-extended values can move "
+                "even when each side has "
                 "one row per key; check the pairing before "
                 "submitting:\n- "
                 + "\n- ".join(

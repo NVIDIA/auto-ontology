@@ -2693,3 +2693,128 @@ def test_full_pairing_top_n_advises_and_sum_multiplicity(
     findings = _findings(framed)
     assert len(findings) == 1
     assert findings[0].pairing_filters == ("a.units > 10",)
+
+
+def test_multiplicity_evidence_keeps_its_source_binding(
+    ctx: ToolContext,
+) -> None:
+    # The CTE filter and the outer filter have the same text but are
+    # different bindings: the joined side can still repeat rows, so
+    # the multiplicity advice survives beside the proved filter.
+    sql = """
+    WITH s AS (
+        SELECT department, units FROM courses WHERE units > 0
+    )
+    SELECT c.department, SUM(c.units) OVER (PARTITION BY c.department) AS total
+    FROM courses c LEFT JOIN s ON s.department = c.department
+    WHERE c.units > 0
+    ORDER BY c.units DESC LIMIT 3
+    """
+    findings = _findings(sql)
+    assert len(findings) == 1
+    assert findings[0].proved_filters == ("c.units > 0",)
+    assert findings[0].multiplicity_filters == ("units > 0",)
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the department total "
+        "units across all positive courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is not None
+    assert "one row per key" in _hint(ctx, sql)
+    # Same select, different qualifier: s.units > 0 in the ON clause
+    # is not the proved c.units > 0, so multiplicity advice survives.
+    single = """
+    SELECT c.department, SUM(c.units) OVER (PARTITION BY c.department) AS total
+    FROM courses c
+    LEFT JOIN courses s
+      ON s.department = c.department AND s.units > 0
+    WHERE c.units > 0
+    ORDER BY c.units DESC LIMIT 3
+    """
+    findings = _findings(single)
+    assert len(findings) == 1
+    assert findings[0].proved_filters == ("c.units > 0",)
+    assert findings[0].multiplicity_filters == ("s.units > 0",)
+    assert "one row per key" in _hint(ctx, single)
+
+
+def test_full_join_null_extension_sensitivity(ctx: ToolContext) -> None:
+    # A direct minimum ignores the synthetic NULL rows a FULL JOIN
+    # filter creates; COALESCE turns them into a real 0.
+    base = """
+    SELECT b.units, {agg} OVER () AS m
+    FROM courses a
+    FULL JOIN courses b
+      ON a.department = b.department AND a.units > 5
+    ORDER BY b.units DESC LIMIT 2
+    """
+    assert _findings(base.format(agg="MIN(b.units)")) == []
+    assert _findings(base.format(agg="COUNT(DISTINCT b.units)")) == []
+    # Strict arithmetic stays NULL on synthetic rows.
+    assert _findings(base.format(agg="MIN(b.units + 0)")) == []
+    for agg in (
+        "MIN(COALESCE(b.units, 0))",
+        "COUNT(DISTINCT COALESCE(b.units, 0))",
+        # Multiplicity-sensitive too, but synthetic 0 rows move
+        # these by pairing alone, like COUNT(*).
+        "COUNT(COALESCE(b.units, 0))",
+        "AVG(COALESCE(b.units, 0))",
+    ):
+        findings = _findings(base.format(agg=agg))
+        assert len(findings) == 1, agg
+        assert findings[0].advise_only is True
+        assert findings[0].pairing_filters == ("a.units > 5",)
+    _ctx_for(
+        ctx,
+        "Show the top 2 courses by units with the minimum units across all courses.",
+    )
+    sql = base.format(agg="MIN(COALESCE(b.units, 0))")
+    assert loop.submit(ctx, sql, "x")[1] is not None
+    assert "FULL JOIN filter" in _hint(ctx, sql)
+
+
+def test_full_join_later_inner_join_removes_unmatched(
+    ctx: ToolContext, db: sqlite3.Connection
+) -> None:
+    # The later inner join reads the opposite side, so unmatched
+    # b rows (a is NULL) never reach the window: the FULL filter
+    # narrows the minimum after all.
+    sql = """
+    SELECT b.department, b.units, MIN(b.units) OVER () AS m
+    FROM courses a
+    FULL JOIN courses b
+      ON a.department = b.department AND a.department = 'math'
+    JOIN courses d ON d.department = a.department
+    ORDER BY b.units DESC LIMIT 3
+    """
+    findings = _findings(sql)
+    assert len(findings) == 1
+    assert findings[0].advise_only is False
+    assert findings[0].proved_filters == ("a.department = 'math'",)
+    # Oracle: without the ON filter the minimum is the physics 2;
+    # with it, only math rows survive the later join.
+    rows = db.execute(
+        "SELECT MIN(units) FROM courses WHERE department = 'math'"
+    ).fetchone()
+    assert rows[0] == 4
+    _ctx_for(
+        ctx,
+        "Show the top 3 courses by units with the minimum units across all courses.",
+    )
+    assert loop.submit(ctx, sql, "x")[1] is None
+    # A later LEFT JOIN preserves unmatched rows; a later inner
+    # join reading only the read side is ordinary population.
+    assert _findings(sql.replace("JOIN courses d", "LEFT JOIN courses d")) == []
+    # An anti join keeps exactly the unmatched rows; a semi join
+    # removes them like an inner join.
+    assert _findings(sql.replace("JOIN courses d", "LEFT ANTI JOIN courses d")) == []
+    semi = _findings(sql.replace("JOIN courses d", "LEFT SEMI JOIN courses d"))
+    assert len(semi) == 1 and semi[0].advise_only is False
+    right = _findings(sql.replace("JOIN courses d", "RIGHT JOIN courses d"))
+    assert len(right) == 1 and right[0].advise_only is False
+    assert (
+        _findings(
+            sql.replace("d.department = a.department", "d.department = b.department")
+        )
+        == []
+    )
