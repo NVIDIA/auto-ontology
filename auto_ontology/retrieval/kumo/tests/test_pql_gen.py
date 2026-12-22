@@ -210,6 +210,7 @@ def test_resolve_indices_runs_entity_sql_read_only_and_capped() -> None:
     [
         ("SELECT order_id FROM orders", None),
         ("SELECT order_id FROM Shop.dbo.orders", None),
+        ("SELECT o.shape.STBuffer(1).ToString() FROM dbo.regions AS o", None),
         ("SELECT order_id FROM orders", {"orders": "[dbo].[orders]"}),
         ("SELECT o.payload.value('(/r/@id)[1]', 'int') FROM dbo.orders AS o", None),
         (
@@ -263,6 +264,9 @@ def test_sql_server_entity_sql_allows_local_and_bound_catalogs(
     ("entity_sql", "table_names"),
     [
         ("SELECT order_id FROM Other.dbo.orders", None),
+        ("SELECT OtherDb.dbo.fn_x(1) FROM (SELECT 1 AS dbo) AS otherdb", None),
+        ("SELECT OtherDb.dbo.fn_x(1) FROM (SELECT 1 AS Dbo) AS OtherDb", None),
+        ("SELECT LinkedServer.Shop.dbo.fn_x(1) FROM dbo.orders AS o", None),
         ("SELECT order_id FROM LinkedServer.Shop.dbo.orders", None),
         ("SELECT order_id FROM orders", {"orders": "[Other].[dbo].[orders]"}),
         (

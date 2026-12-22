@@ -294,6 +294,23 @@ def test_check_query_allows_tsql_connector_without_mandatory_bound_catalog(
 @pytest.mark.parametrize(
     ("query", "expected_fragment"),
     [
+        (
+            "SELECT OtherDb.dbo.fn_x(1) FROM (SELECT 1 AS dbo) AS otherdb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "SELECT OtherDb.dbo.fn_x(1) FROM (SELECT 1 AS Dbo) AS OtherDb",
+            "Not allowed: catalog 'OtherDb'",
+        ),
+        (
+            "SELECT O.order_id.value(1) FROM sales.orders AS o",
+            "Not allowed: catalog 'O'",
+        ),
+        (
+            "SELECT o.Order_id.value(1) FROM sales.orders AS o",
+            "Not allowed: catalog 'o'",
+        ),
+        ("SELECT linked.Shop.dbo.fn_x(1).ToString()", "must omit the server name"),
         ("SELECT otherdb.dbo.fn_x(1)", "Not allowed: catalog 'otherdb'"),
         ("SELECT linked.Shop.dbo.fn_x(1)", "must omit the server name"),
         (
@@ -401,6 +418,7 @@ def test_check_query_rejects_cross_database_and_server_function_calls(
 @pytest.mark.parametrize(
     "query",
     [
+        "SELECT o.order_id.STBuffer(1).ToString() FROM sales.orders AS o",
         "SELECT dbo.fn_x(1)",
         "SELECT Shop.dbo.fn_x(1)",
         "SELECT o.order_id.value('(/r/@id)[1]', 'int') FROM sales.orders AS o",
@@ -781,3 +799,33 @@ def test_an_unshown_wildcard_is_not_in_view_by_its_shard_name() -> None:
         "Not in view: ga.ga_sessions_20170801. Retrieve it (its exact name works) "
         "before using it."
     ]
+
+
+def test_sql_server_column_methods_use_the_catalog_original_spelling() -> None:
+    from auto_ontology.catalog.model.schema import Schema
+
+    owner = Schema(
+        schema_tables_df=pd.DataFrame(
+            [{"table_schema": "dbo", "table_name": "regions"}]
+        ),
+        schema_columns_df=pd.DataFrame(
+            [
+                {
+                    "table_schema": "dbo",
+                    "table_name": "regions",
+                    "column_name": "Shape",
+                    "data_type": "geometry",
+                }
+            ]
+        ),
+        is_creation_mode=False,
+    )
+    catalog = tool.SchemaCatalog({"dbo": owner})
+    for column in ("shape", "Shape"):
+        sql = f"SELECT r.{column}.STBuffer(1).ToString() FROM dbo.regions AS r"
+        statement = tool.check_sql(sql, "tsql", catalog).statement
+        assert statement is not None
+        problems = tool.catalog_scope_problems(
+            statement, "Shop", "tsql", schema_catalog=catalog
+        )
+        assert bool(problems) == (column != "Shape")

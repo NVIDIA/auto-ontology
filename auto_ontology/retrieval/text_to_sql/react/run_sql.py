@@ -22,7 +22,7 @@ from __future__ import annotations
 import difflib
 import logging
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 import sqlglot
 from sqlglot import exp
@@ -209,6 +209,15 @@ class SchemaCatalog:
         if not owners:
             return None
         return list(dict.fromkeys(c for o in owners for c in _table_columns(o, table)))
+
+    def original_columns(self, table: str, schema: str | None) -> set[str]:
+        """Keep case for T-SQL receivers. The ordinary columns_map folds names."""
+        return {
+            name
+            for owner in self._owners(table, schema)
+            if getattr(owner, "columns_df", None) is not None
+            for name in owner.get_table_columns_by_table_name(table)
+        }
 
     def schemas_with(self, table: str) -> list[str]:
         return [
@@ -469,18 +478,18 @@ def _is_sql_server_column_method(name: str) -> bool:
 
 
 def _declared_column_aliases(
-    node: exp.Expression | None, src: Scope
+    node: exp.Expression | None, src: Scope, key: Callable[[str], str]
 ) -> set[str] | None:
-    """Return lower-cased column aliases declared on a CTE or derived table."""
+    """Return visible column aliases declared on a CTE or derived table."""
     if node is not None:
         node_aliases = getattr(node, "alias_column_names", None)
         if node_aliases:
-            return {name.lower() for name in node_aliases if name}
+            return {key(name) for name in node_aliases if name}
     parent = src.expression.parent
     while isinstance(parent, (exp.Subquery, exp.CTE)):
         parent_aliases = getattr(parent, "alias_column_names", None)
         if parent_aliases:
-            return {name.lower() for name in parent_aliases if name}
+            return {key(name) for name in parent_aliases if name}
         if parent.args.get("alias") is not None:
             break
         parent = parent.parent
@@ -488,7 +497,7 @@ def _declared_column_aliases(
 
 
 def _visible_sources_for_dot(
-    dot: exp.Dot, scopes_by_expr: dict[int, Scope]
+    dot: exp.Dot, scopes_by_expr: dict[int, Scope], key: Callable[[str], str]
 ) -> dict[str, tuple[exp.Expression | None, exp.Table | Scope]]:
     """Return only table/derived-table sources visible in *dot*'s lexical scope."""
     current_node = dot.parent
@@ -505,7 +514,7 @@ def _visible_sources_for_dot(
     current_scope: Scope | None = scope
     while current_scope is not None:
         for name, (node, src) in current_scope.selected_sources.items():
-            sources.setdefault(name.lower(), (node, src))
+            sources.setdefault(key(name), (node, src))
         parent_selected = (
             current_scope.parent.selected_sources
             if current_scope.parent is not None
@@ -518,7 +527,7 @@ def _visible_sources_for_dot(
                 if parent_entry is not None and parent_entry[1] is src
                 else None
             )
-            sources.setdefault(name.lower(), (node, src))
+            sources.setdefault(key(name), (node, src))
         if not current_scope.can_be_correlated:
             break
         if current_scope.is_udtf and current_scope.parent is not None:
@@ -539,15 +548,20 @@ def _source_columns(
     scopes_by_expr: dict[int, Scope],
     schema_catalog: CatalogNames | None,
     seen: frozenset[int],
+    key: Callable[[str], str],
 ) -> set[str]:
-    """Return lower-cased column names proven to exist on *src* (empty if unknown)."""
+    """Return visible column names proven to exist on *src* (empty if unknown)."""
     if isinstance(src, Scope):
-        return _scope_output_columns(node, src, scopes_by_expr, schema_catalog, seen)
+        return _scope_output_columns(
+            node, src, scopes_by_expr, schema_catalog, seen, key
+        )
     if isinstance(src, exp.Table) and schema_catalog is not None:
         resolved = catalog_table(src.name, src.db or None, schema_catalog)
+        if key is str and isinstance(schema_catalog, SchemaCatalog):
+            return schema_catalog.original_columns(resolved, src.db or None)
         columns = schema_catalog.columns(resolved, src.db or None)
         if columns is not None:
-            return {c.lower() for c in columns}
+            return {key(c) for c in columns}
     return set()
 
 
@@ -556,15 +570,16 @@ def _scope_output_columns(
     src: Scope,
     scopes_by_expr: dict[int, Scope],
     schema_catalog: CatalogNames | None,
-    seen: frozenset[int] = frozenset(),
+    seen: frozenset[int],
+    key: Callable[[str], str],
 ) -> set[str]:
-    """Return lower-cased column names proven to be exposed by a derived/CTE/APPLY scope."""
+    """Return visible column names proven to be exposed by a derived/CTE/APPLY scope."""
     scope_id = id(src)
     if scope_id in seen:
         return set()
     next_seen = seen | {scope_id}
 
-    declared = _declared_column_aliases(node, src)
+    declared = _declared_column_aliases(node, src, key)
     if declared is not None:
         return declared
 
@@ -579,9 +594,7 @@ def _scope_output_columns(
             query_node = query_node.this
         inner_scope = scopes_by_expr.get(id(query_node))
 
-    columns = {
-        name.lower() for name in output_expr.named_selects if name and name != "*"
-    }
+    columns = {key(name) for name in output_expr.named_selects if name and name != "*"}
     if inner_scope is not None:
         branch_scope = (
             inner_scope.union_scopes[0]
@@ -595,23 +608,29 @@ def _scope_output_columns(
                     child_src,
                 ) in branch_scope.selected_sources.items():
                     columns |= _source_columns(
-                        child_node, child_src, scopes_by_expr, schema_catalog, next_seen
+                        child_node,
+                        child_src,
+                        scopes_by_expr,
+                        schema_catalog,
+                        next_seen,
+                        key,
                     )
             elif isinstance(select_expr, exp.Column) and isinstance(
                 select_expr.this, exp.Star
             ):
-                qualifier = (select_expr.table or "").lower()
+                qualifier = key(select_expr.table or "")
                 for name, (
                     child_node,
                     child_src,
                 ) in branch_scope.selected_sources.items():
-                    if name.lower() == qualifier:
+                    if key(name) == qualifier:
                         columns |= _source_columns(
                             child_node,
                             child_src,
                             scopes_by_expr,
                             schema_catalog,
                             next_seen,
+                            key,
                         )
     return columns
 
@@ -623,24 +642,19 @@ def _is_scoped_column_method(
     func_name: str,
     scopes_by_expr: dict[int, Scope],
     schema_catalog: CatalogNames | None,
+    key: Callable[[str], str] = str,
 ) -> bool:
     """True when ``receiver.column.func(...)`` resolves to a column in *dot*'s scope."""
-    entry = _visible_sources_for_dot(dot, scopes_by_expr).get(receiver_name.lower())
+    # A different spelling may denote a catalog on a case-sensitive server.
+    entry = _visible_sources_for_dot(dot, scopes_by_expr, key).get(key(receiver_name))
     if entry is None:
         return False
     node, src = entry
-    if isinstance(src, Scope):
-        exposed = _scope_output_columns(node, src, scopes_by_expr, schema_catalog)
-        return column_name.lower() in exposed
-    if isinstance(src, exp.Table):
-        if schema_catalog is not None:
-            resolved = catalog_table(src.name, src.db or None, schema_catalog)
-            columns = schema_catalog.columns(resolved, src.db or None)
-            return columns is not None and column_name.lower() in {
-                c.lower() for c in columns
-            }
+    if isinstance(src, exp.Table) and schema_catalog is None:
         return _is_sql_server_column_method(func_name)
-    return False
+    return key(column_name) in _source_columns(
+        node, src, scopes_by_expr, schema_catalog, frozenset(), key
+    )
 
 
 def catalog_scope_problems(
@@ -681,6 +695,20 @@ def catalog_scope_problems(
             continue
         parts = _dot_chain(dot)
         if is_sql_server and len(parts) >= 4:
+            # A chain has calls after alias.column. A server-qualified
+            # function has a third identifier instead. Nested calls are
+            # visited independently, including any arguments they contain.
+            if all(
+                isinstance(part, exp.Func) for part in parts[2:]
+            ) and _is_scoped_column_method(
+                dot,
+                parts[0].name,
+                parts[1].name,
+                _function_name(parts[2]),
+                scopes_by_expr,
+                schema_catalog,
+            ):
+                continue
             problems.append(
                 "Not allowed: SQL Server function references must omit the server name."
             )
@@ -696,6 +724,7 @@ def catalog_scope_problems(
                 func_raw,
                 scopes_by_expr,
                 schema_catalog,
+                str if is_sql_server else str.lower,
             ):
                 # Column method call on a column visible in this lexical scope
                 # (e.g. o.payload.value(...)), not a catalog.schema.function().
