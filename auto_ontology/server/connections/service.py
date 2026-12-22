@@ -38,6 +38,7 @@ from auto_ontology.dal.connections import (
     database_name_key,
     find_connection_records,
     insert_connection,
+    select_connection_record,
 )
 
 logger = logging.getLogger(__name__)
@@ -111,13 +112,11 @@ def _stored_connection(database_name: str) -> dict[str, Any] | None:
     A stored payload naming a genuinely different database must not
     be acted on under this name.
     """
-    records = find_connection_records(database_name)
-    if not records:
-        return None
-    record = next(
-        (r for r in records if r.name == database_name),
-        records[0],
+    record = select_connection_record(
+        find_connection_records(database_name), database_name
     )
+    if record is None:
+        return None
     if record.state in (
         ConnectionRecordState.UNREADABLE,
         ConnectionRecordState.CORRUPT,
@@ -611,9 +610,34 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
     connection that comes back from the dead.
     """
     canonical_name = canonical_database_name(database_name)
-    records = find_connection_records(canonical_name)
-    exists = connection_exists(canonical_name)
-    if not exists:
+    # Exactly one identity: canonical matching is an equivalence
+    # class (straße/strasse share a key), and deleting every match
+    # would destroy distinct connections. Ambiguity refuses here,
+    # before anything is cleared, unsecreted, or reset.
+    record = select_connection_record(
+        find_connection_records(canonical_name), canonical_name
+    )
+    if (
+        record is not None
+        and record.name != canonical_name
+        and database_name != record.name
+        and is_vault_configured()
+        and has_secret(canonical_name)
+    ):
+        # Split identity: a variant row plus an orphan secret under
+        # the canonical name. Deleting only the row would leave the
+        # orphan listed under this name; refuse before destroying
+        # anything. Addressing the exact stored spelling is the
+        # escape hatch: it deletes that identity only, and the
+        # orphan can then be deleted by its own name. (A
+        # variant-spelling orphan with no row remains
+        # undiscoverable here; address it by its exact spelling.)
+        raise ValueError(
+            f"Database name {canonical_name!r} is ambiguous: connection "
+            f"{record.name!r} and a stored secret under {canonical_name!r} "
+            "both carry it; remove one identity first"
+        )
+    if record is None and not connection_exists(canonical_name):
         # No connection (empty row only, or nothing): not ours to
         # delete, and no graph cleanup is queued. See docstring.
         return None
@@ -623,22 +647,20 @@ def _delete_connection(database_name: str) -> dict[str, str] | None:
     # the connection listed via Vault (readers prefer the secret), so
     # it is still there to retry against. The reverse order could
     # resurrect a deleted connection from its obsolete catalog copy
-    # when the clear failed after the secret was gone. Actual row
-    # names are cleared, so a legacy padded identity is removed too.
-    actual_names = [record.name for record in records] or [canonical_name]
-    cleared_names = [
-        name for name in actual_names if clear_connection(database_name=name)
-    ]
+    # when the clear failed after the secret was gone. The actual
+    # stored name is cleared, so a legacy padded identity is removed;
+    # only that identity's secret is deleted, never a variant's. With
+    # no record, the identity is the canonical name's orphan secret.
+    actual_name = record.name if record is not None else canonical_name
+    cleared = record is not None and clear_connection(database_name=actual_name)
 
     if is_vault_configured():
-        for name in dict.fromkeys([*actual_names, canonical_name]):
-            delete_secrets(name)
+        delete_secrets(actual_name)
 
     _refresh_connection_caches()
 
-    if cleared_names:
-        for name in cleared_names:
-            trigger_reset(name)
+    if cleared:
+        trigger_reset(actual_name)
     else:
         # Secret-only orphan: no catalog row ever carried this identity,
         # so there is no ingested graph of its own to tear down. The

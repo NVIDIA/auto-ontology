@@ -136,3 +136,112 @@ def test_vectors_pending_partial_is_terminal(monkeypatch: pytest.MonkeyPatch) ->
     )
     assert result.status == "vectors_pending"
     assert calls["n"] == 1
+
+
+def test_delete_cleanup_stands_down_for_env_successor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An env-managed graph under the same name is a successor the
+    row/Vault check cannot see: cleanup must stand down, not wipe it."""
+    monkeypatch.setattr(mod, "env_owns_database", lambda name: True)
+    monkeypatch.setattr(
+        mod,
+        "delete_all_data",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not wipe")),
+    )
+
+    result = mod._run_delete_ingest(
+        "catalog", ResetMode.DELETE_CLEANUP, attempts=3, sleep=lambda _: None
+    )
+
+    assert result.status == "skipped_successor"
+
+
+def test_delete_cleanup_env_probe_failure_retries_then_abandons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unknown env ownership is not 'no successor': bounded retry,
+    then abandon with the graph intact."""
+    calls = {"n": 0}
+
+    def probe(name: str) -> bool:
+        calls["n"] += 1
+        raise ConnectionError("env connector unreachable")
+
+    monkeypatch.setattr(mod, "env_owns_database", probe)
+    monkeypatch.setattr(
+        mod,
+        "delete_all_data",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not wipe")),
+    )
+
+    with pytest.raises(ConnectionError, match="unreachable"):
+        mod._run_delete_ingest(
+            "catalog", ResetMode.DELETE_CLEANUP, attempts=3, sleep=lambda _: None
+        )
+    assert calls["n"] == 3
+
+
+def test_operator_reset_ignores_env_successor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        mod,
+        "env_owns_database",
+        lambda name: (_ for _ in ()).throw(AssertionError("must not probe")),
+    )
+    monkeypatch.setattr(
+        mod,
+        "delete_all_data",
+        lambda name, mode=None: SimpleNamespace(status="deleted"),
+    )
+
+    result = mod._run_delete_ingest(
+        "catalog", ResetMode.OPERATOR_RESET, attempts=1, sleep=lambda _: None
+    )
+    assert result.status == "deleted"
+
+
+def test_vector_retry_keeps_completed_phase_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Semantic succeeds, data fails once: the retry must not recount
+    semantic as 0 in the result."""
+    from contextlib import contextmanager
+
+    from auto_ontology.dal import connections as dal_connections
+    from auto_ontology.dal import reset as reset_mod
+
+    @contextmanager
+    def noop(*a: Any, **k: Any) -> Any:
+        yield
+
+    monkeypatch.setattr(reset_mod, "hold_scope", noop)
+    monkeypatch.setattr(reset_mod, "write_transaction", noop)
+    monkeypatch.setattr(reset_mod, "_delete_semantic_rows", lambda name: None)
+    monkeypatch.setattr(reset_mod, "_delete_data_rows", lambda name: None)
+    monkeypatch.setattr(reset_mod.time, "sleep", lambda _: None)
+    monkeypatch.setattr(dal_connections, "connection_exists", lambda name: False)
+
+    semantic_calls = {"n": 0}
+
+    def semantic(name: str | None) -> int:
+        semantic_calls["n"] += 1
+        return 5 if semantic_calls["n"] == 1 else 0
+
+    data_calls = {"n": 0}
+
+    def data(name: str | None, ledger: dict | None = None) -> int:
+        data_calls["n"] += 1
+        if data_calls["n"] == 1:
+            raise ConnectionError("pgvector blip")
+        return 7
+
+    monkeypatch.setattr(reset_mod, "_delete_semantic_vectors", semantic)
+    monkeypatch.setattr(reset_mod, "_delete_data_vectors", data)
+
+    result = reset_mod.delete_all_data("catalog")
+
+    assert result.semantic_rows == 5
+    assert result.data_rows == 7
+    assert semantic_calls["n"] == 1

@@ -23,10 +23,12 @@ from auto_ontology.connectors.registry import (
 )
 from auto_ontology.dal.reset import (
     ResetMode,
+    ResetResult,
     ResetVectorsPendingError,
     delete_all_data,
     delete_semantic_layer,
 )
+from auto_ontology.ingestion_service.connections import env_owns_database
 from auto_ontology.infra.feature_flags import (
     PII_DETECTION_ENABLED_KEY,
     is_flag_enabled,
@@ -230,6 +232,28 @@ def _run_delete_ingest(
     delay = _DELETE_INGEST_BACKOFF_S
     for attempt in range(1, attempts + 1):
         try:
+            if mode is ResetMode.DELETE_CLEANUP and database_name is not None:
+                # Env is a third graph owner the row/Vault successor
+                # check cannot see: after the last UI connection is
+                # deleted, an env connector for the same database
+                # becomes eligible and its graph is the successor's.
+                # Checked on every attempt, since a retry is exactly
+                # when env ingestion may have written since. A probe
+                # failure raises into the bounded retry: unknown
+                # ownership never proceeds to a wipe. Operator reset
+                # is unguarded by design and never probes.
+                if env_owns_database(database_name):
+                    logger.info(
+                        "Delete-ingest for database %s stands down: an "
+                        "env-configured connection owns this name now",
+                        database_name,
+                    )
+                    return ResetResult(
+                        database_name=database_name,
+                        data_rows=0,
+                        semantic_rows=0,
+                        status="skipped_successor",
+                    )
             return delete_all_data(database_name, mode=mode)
         except ResetVectorsPendingError as partial:
             logger.error(

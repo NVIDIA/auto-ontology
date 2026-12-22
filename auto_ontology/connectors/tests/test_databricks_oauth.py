@@ -2174,7 +2174,7 @@ def test_operator_reset_preserves_connection_identity(
     monkeypatch.setattr(reset, "_delete_semantic_rows", lambda name: 1)
     monkeypatch.setattr(reset, "_delete_data_rows", lambda name: 1)
     monkeypatch.setattr(reset, "_delete_semantic_vectors", lambda name: 2)
-    monkeypatch.setattr(reset, "_delete_data_vectors", lambda name: 3)
+    monkeypatch.setattr(reset, "_delete_data_vectors", lambda name, done=None: 3)
     monkeypatch.setattr(
         dal,
         "connection_exists",

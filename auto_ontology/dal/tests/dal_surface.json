@@ -65,6 +65,7 @@
     "list_connections_strict": "() -> 'list[dict[str, Any]]'",
     "read_connection_record": "(database_name: 'str') -> 'ConnectionRecord | None'",
     "read_connection_records": "() -> 'list[ConnectionRecord]'",
+    "select_connection_record": "(records: 'list[ConnectionRecord]', database_name: 'str') -> 'ConnectionRecord | None'",
     "verify_connectivity": "() -> 'None'"
   },
   "conversation_uploads": {

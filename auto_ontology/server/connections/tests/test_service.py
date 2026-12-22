@@ -1143,3 +1143,123 @@ def test_trigger_reset_proxy_cannot_set_operator_mode() -> None:
         "database_name": "demo",
         "mode": "delete_cleanup",
     }
+
+
+def _record(name: str, *, empty: bool = False) -> ConnectionRecord:
+    if empty:
+        return ConnectionRecord(name=name, connection=None)
+    return ConnectionRecord(
+        name=name, connection={**_snowflake_connection(), "database": name}
+    )
+
+
+def test_delete_casefold_collision_acts_on_exact_identity_only() -> None:
+    """straße/strasse are distinct stored identities sharing a casefold
+    key: deleting one must not clear, unsecret, or reset the other."""
+    records = [_record("straße"), _record("strasse")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "clear_connection", return_value=True) as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        result = service.delete_connection("straße")
+
+    assert result == {"database_name": "straße"}
+    clear.assert_called_once_with(database_name="straße")
+    delete_secrets.assert_called_once_with("straße")
+    trigger_reset.assert_called_once_with("straße")
+
+
+def test_delete_casefold_alias_without_exact_match_is_ambiguous() -> None:
+    """No exact identity and two casefold variants: refuse before any
+    destructive step instead of picking or deleting both."""
+    records = [_record("straße"), _record("strasse")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "clear_connection") as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "trigger_reset") as trigger_reset,
+        pytest.raises(ValueError, match="ambiguous"),
+    ):
+        service.delete_connection("STRASSE")
+
+    clear.assert_not_called()
+    delete_secrets.assert_not_called()
+    trigger_reset.assert_not_called()
+
+
+def test_delete_exact_empty_row_does_not_hide_variant_connection() -> None:
+    """An exact empty row is not a connection; the single variant UI
+    connection is the identity to delete."""
+    records = [_record("demo", empty=True), _record("Demo")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "connection_exists", return_value=True),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=False),
+        patch.object(service, "clear_connection", return_value=True) as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        service.delete_connection("demo")
+
+    clear.assert_called_once_with(database_name="Demo")
+    delete_secrets.assert_called_once_with("Demo")
+    trigger_reset.assert_called_once_with("Demo")
+
+
+def test_stored_connection_casefold_alias_ambiguous() -> None:
+    records = [_record("straße"), _record("strasse")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        pytest.raises(ValueError, match="ambiguous"),
+    ):
+        service._stored_connection("STRASSE")
+
+
+def test_delete_variant_with_canonical_orphan_secret_is_ambiguous() -> None:
+    """Split identity: variant row plus a canonical-name orphan secret.
+    Deleting only the row would leave the orphan listed; refuse first."""
+    records = [_record("Demo")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=True),
+        patch.object(service, "clear_connection") as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "trigger_reset") as trigger_reset,
+        pytest.raises(ValueError, match="ambiguous"),
+    ):
+        service.delete_connection("demo")
+
+    clear.assert_not_called()
+    delete_secrets.assert_not_called()
+    trigger_reset.assert_not_called()
+
+
+def test_delete_exact_variant_spelling_escapes_orphan_guard() -> None:
+    """Addressing the exact stored spelling is the escape hatch: it
+    deletes that identity only; the canonical orphan can then be
+    deleted by its own name. Without it a padded row whose secret
+    sits under the canonical name would be undeletable."""
+    records = [_record(" demo ")]
+    with (
+        patch.object(service, "find_connection_records", return_value=records),
+        patch.object(service, "is_vault_configured", return_value=True),
+        patch.object(service, "has_secret", return_value=True),
+        patch.object(service, "clear_connection", return_value=True) as clear,
+        patch.object(service, "delete_secrets") as delete_secrets,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_reset") as trigger_reset,
+    ):
+        service.delete_connection(" demo ")
+
+    clear.assert_called_once_with(database_name=" demo ")
+    delete_secrets.assert_called_once_with(" demo ")
+    trigger_reset.assert_called_once_with(" demo ")

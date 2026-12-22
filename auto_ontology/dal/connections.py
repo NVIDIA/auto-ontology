@@ -216,22 +216,55 @@ def find_connection_records(database_name: str) -> list[ConnectionRecord]:
     ]
 
 
+def select_connection_record(
+    records: list[ConnectionRecord], database_name: str
+) -> ConnectionRecord | None:
+    """The one connection identity *database_name* refers to, or ``None``.
+
+    Canonical matching (trimmed, case-folded) is an equivalence class,
+    not an identity: ``straße`` and ``strasse`` share a key but are
+    distinct stored connections, and the name column is unique only on
+    exact text. Actions on a connection resolve exactly one identity:
+    an exact-name connection wins; otherwise a single variant
+    connection (legacy padded/case spelling) is the identity;
+    otherwise the name is ambiguous and refuses, before any write.
+    Empty rows are not connections and never count as an identity, so
+    an exact empty row does not hide a variant connection.
+
+    Protective checks (:func:`connection_exists`, create's
+    already-connected guard) deliberately keep any-match semantics:
+    blocking or standing down is the safe direction, acting is not.
+    """
+    identities = [
+        record
+        for record in records
+        if record.state is not ConnectionRecordState.EMPTY_ROW
+    ]
+    if not identities:
+        return None
+    for record in identities:
+        if record.name == database_name:
+            return record
+    if len(identities) == 1:
+        return identities[0]
+    names = ", ".join(sorted(repr(record.name) for record in identities))
+    raise ValueError(
+        f"Database name {database_name!r} is ambiguous: it matches "
+        f"multiple stored connections ({names}); use the exact stored name"
+    )
+
+
 def read_connection_record(database_name: str) -> ConnectionRecord | None:
-    """The record for one name, or ``None`` when no catalog row carries it.
+    """The record for one name, or ``None`` when no connection carries it.
 
     Only this name is read, so an unrelated Vault failure cannot block
     managing a healthy connection. This name's own lookup failure is
     reported on the record rather than masked by the catalog copy.
-    Matching is canonical (trimmed, case-insensitive); an exact-name
-    row wins over a case/padding variant.
+    Identity resolution is :func:`select_connection_record`.
     """
-    records = find_connection_records(database_name)
-    if not records:
-        return None
-    for record in records:
-        if record.name == database_name:
-            return record
-    return records[0]
+    return select_connection_record(
+        find_connection_records(database_name), database_name
+    )
 
 
 def connection_exists(database_name: str) -> bool:

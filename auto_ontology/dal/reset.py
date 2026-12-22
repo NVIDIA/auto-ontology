@@ -426,7 +426,9 @@ def _delete_data_rows(database_name: str | None = None) -> int:
     return deleted
 
 
-def _delete_data_vectors(database_name: str | None) -> int:
+def _delete_data_vectors(
+    database_name: str | None, done: dict[int, int] | None = None
+) -> int:
     """The non-transactional half — see :func:`_delete_semantic_vectors`.
 
     Covers every data-tier collection: the catalog's, the conversation turns',
@@ -435,17 +437,25 @@ def _delete_data_vectors(database_name: str | None) -> int:
     nothing removes them implicitly -- a collection left out here would keep
     answering searches for rows that are gone.
     """
-    data_deleted = 0
-    for vdb in (
-        get_data_vdb(),
-        get_conversation_vdb(),
-        get_conversation_semantic_vdb(),
-        get_one_hop_path_vdb(),
+    # Per-collection ledger: a retry after a later collection failed
+    # must neither recount nor lose the collections already emptied.
+    ledger = done if done is not None else {}
+    for index, factory in enumerate(
+        (
+            get_data_vdb,
+            get_conversation_vdb,
+            get_conversation_semantic_vdb,
+            get_one_hop_path_vdb,
+        )
     ):
+        if index in ledger:
+            continue
+        vdb = factory()
         if database_name is None:
-            data_deleted += vdb.delete_all()
+            ledger[index] = vdb.delete_all()
         else:
-            data_deleted += len(vdb.delete_by_database(database_name))
+            ledger[index] = len(vdb.delete_by_database(database_name))
+    data_deleted = sum(ledger.values())
 
     logger.info(
         "delete_data_layer: removed %d data pgvector rows for database %s",
@@ -543,18 +553,28 @@ def delete_all_data(
         # ever re-runs the relational wipe above. Exhaustion raises
         # the typed partial error: terminal, never a second wipe.
         delay = _VECTOR_RETRY_BACKOFF_S
+        # Phase ledger: completed phases are skipped on retry and
+        # their counts kept, so the result reports every row this
+        # call removed, including in the vectors-pending partial.
+        semantic_rows = 0
+        semantic_done = False
+        data_ledger: dict[int, int] = {}
+        data_rows = 0
         for attempt in range(1, _VECTOR_ATTEMPTS + 1):
             try:
-                semantic_rows = _delete_semantic_vectors(database_name)
-                data_rows = _delete_data_vectors(database_name)
+                if not semantic_done:
+                    semantic_rows = _delete_semantic_vectors(database_name)
+                    semantic_done = True
+                data_rows = _delete_data_vectors(database_name, data_ledger)
                 break
             except Exception:
+                data_rows = sum(data_ledger.values())
                 if attempt >= _VECTOR_ATTEMPTS:
                     raise ResetVectorsPendingError(
                         ResetResult(
                             database_name=database_name,
-                            data_rows=0,
-                            semantic_rows=0,
+                            data_rows=data_rows,
+                            semantic_rows=semantic_rows,
                             status="vectors_pending",
                         )
                     ) from None
