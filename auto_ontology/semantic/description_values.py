@@ -81,10 +81,15 @@ def typed_values(values: Sequence[str], data_type: str | None) -> list[Any]:
             number = Decimal(value.strip())
         except InvalidOperation:
             return list(values)
-        if is_integer and number.is_finite() and number == number.to_integral_value():
+        if not number.is_finite():
+            return list(values)
+        if is_integer and number == number.to_integral_value():
             numbers.append(int(number))
-        else:
-            numbers.append(float(number))
+            continue
+        as_float = float(number)
+        if Decimal(repr(as_float)) != number:
+            return list(values)
+        numbers.append(as_float)
     return numbers
 
 
