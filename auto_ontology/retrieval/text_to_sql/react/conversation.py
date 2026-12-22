@@ -25,9 +25,16 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Sequence
+from dataclasses import replace
+from datetime import date
 
-from auto_ontology.conversations.store import fetch_turns
+from auto_ontology.conversations.store import fetch_turns, turn_anchors
 from auto_ontology.retrieval.conversation import SemanticHits, TurnHit, search_semantic
+from auto_ontology.retrieval.conversation.cutoff import (
+    RecordedCutoff,
+    read_recorded,
+    recorded_by,
+)
 from auto_ontology.retrieval.evidence import (
     READERS,
     Citations,
@@ -174,6 +181,83 @@ def _full_turns(hits: SemanticHits) -> set[tuple[str, int]]:
     return set(chosen)
 
 
+def _cutoff_dates(
+    ctx: ToolContext,
+) -> tuple[dict[tuple[str, int], str | None], dict[tuple[str, int], date | None]]:
+    """The memory's stored dates and their bounds, read once an episode.
+
+    ``_set_cutoff`` stores them when it accepts the cutoff; read here when it
+    was not the one that set it.
+    """
+    if (
+        not ctx.recorded_dates_read
+        and not ctx.recorded_anchors
+        and ctx.memory_scope != ""
+    ):
+        ctx.recorded_anchors = turn_anchors(ctx.memory_scope, owner=ctx.memory_owner)
+        ctx.recorded_bounds = recorded_by(ctx.recorded_anchors)
+    ctx.recorded_dates_read = True
+    return ctx.recorded_anchors, ctx.recorded_bounds
+
+
+def _within_cutoff(
+    hits: SemanticHits,
+    cutoff: RecordedCutoff,
+    anchors: dict[tuple[str, int], str | None],
+    bounds: dict[tuple[str, int], date | None],
+) -> tuple[SemanticHits, str]:
+    """*hits* without the turns *cutoff* excludes, and a line saying so.
+
+    *anchors* is every turn's stored date and *bounds* the latest day each
+    can have been said on (see
+    :func:`~auto_ontology.retrieval.conversation.cutoff.recorded_by`), so an
+    undated turn followed by one dated in time is kept. One that nothing
+    bounds in time is left out and counted apart from the later ones: nothing
+    shows it was said in time, and the reader is told that rather than left to
+    assume the turn was never there.
+
+    Filtered after the search, so a limit can leave fewer turns than were
+    asked for; the line says how many went, which is what tells the reader to
+    search again rather than conclude nothing was said. The count includes
+    the turns the graph filter withheld before any were fetched, each turn
+    once however many routes reached it, and the graph entries it took out of
+    the note.
+    """
+    kept: list[TurnHit] = []
+    excluded = set(hits.withheld_turns)
+    for hit in hits.turns:
+        key = (hit.conversation_id, hit.turn_index)
+        if cutoff.admits(bounds.get(key)):
+            kept.append(hit)
+        else:
+            excluded.add(key)
+    undated = sum(1 for key in excluded if read_recorded(anchors.get(key)) is None)
+    later = len(excluded) - undated
+    entries = hits.withheld_entries
+    left_out = []
+    if later:
+        left_out.append(f"{later} turn{'s' if later != 1 else ''} recorded later")
+    if undated:
+        left_out.append(
+            f"{undated} turn{'s' if undated != 1 else ''} with no recorded date"
+        )
+    if entries:
+        left_out.append(f"{entries} graph entr{'ies' if entries != 1 else 'y'}")
+    listed = ", ".join(left_out[:-1]) + " and " if len(left_out) > 1 else ""
+    line = f"Limited to evidence {cutoff.phrase()}" + (
+        f": {listed}{left_out[-1]} left out." if left_out else "."
+    )
+    keys = {(hit.conversation_id, hit.turn_index) for hit in kept}
+    return (
+        replace(
+            hits,
+            turns=kept,
+            by_relevance=[key for key in hits.by_relevance if key in keys],
+        ),
+        line,
+    )
+
+
 def conversation(ctx: ToolContext, query: str) -> str:
     """What past conversations on this database say about *query*.
 
@@ -181,34 +265,63 @@ def conversation(ctx: ToolContext, query: str) -> str:
     every table for one because the set of tables is small, closed and useful
     on its own; the set of everything ever said is none of those.
 
+    With no database selected it searches every memory, and each transcript
+    is named with the memory it is in.
+
     Sets ``ctx.conversation_retrieved`` once the search has returned, including
     when it found nothing: "nothing recorded" is an answer the search supports.
-    A refused query or a missing database searched nothing and leaves it unset.
+    A refused query searched nothing and leaves it unset.
     """
+    if ctx.memory_scope == "":
+        return "No database selected, so there are no conversations to search."
     query = (query or "").strip()
     if not query:
         return "Error: say what to look for. A conversation search needs a query."
-    if not ctx.database_name:
-        return "No database selected, so there are no conversations to search."
 
-    hits = search_semantic(query, database_name=ctx.database_name)
-    ctx.conversation_retrieved = True
-    if not hits.note and not hits.turns:
-        return (
-            f"Nothing was said about {query!r} in this database's past "
-            "conversations. They may hold nothing on it, or none may be "
-            "recorded; either way the answer is not here."
+    if ctx.recorded_cutoff is None:
+        hits = search_semantic(
+            query,
+            database_name=ctx.memory_scope,
+            owner=ctx.memory_owner,
+            cutoff=None,
         )
+    else:
+        anchors, bounds = _cutoff_dates(ctx)
+        hits = search_semantic(
+            query,
+            database_name=ctx.memory_scope,
+            owner=ctx.memory_owner,
+            cutoff=ctx.recorded_cutoff,
+            bounds=bounds,
+        )
+    ctx.conversation_retrieved = True
+    limited = ""
+    if ctx.recorded_cutoff is not None:
+        hits, limited = _within_cutoff(hits, ctx.recorded_cutoff, anchors, bounds)
+    if not hits.note and not hits.turns:
+        where = (
+            "this database's past conversations"
+            if ctx.memory_scope is not None
+            else "any past conversation"
+        )
+        nothing = (
+            f"Nothing was said about {query!r} in {where}. They may hold "
+            "nothing on it, or none may be recorded; either way the answer is "
+            "not here."
+        )
+        return f"{limited}\n\n{nothing}" if limited else nothing
 
     limit = config.max_conversation_observation_chars()
     full = _full_turns(hits)
-    blocks = []
+    # First, so the cut at the end never takes it: a reader that does not know
+    # turns were withheld reads their absence as nothing having been said.
+    blocks = [limited] if limited else []
     note = None
     if hits.note:
         # Clear of the 120 _fit holds back for its own trailer, so the note is
         # never cut a second time -- once _fence has wrapped it, a cut there
         # takes the closing fence with it.
-        room = max(limit - 200, 1)
+        room = max(limit - 200 - len(limited), 1)
         note = _fence("conversation_note", "", hits.note, room)
         blocks.append(note)
     # Said here, not only in the tool's description, because the description
@@ -227,7 +340,10 @@ def conversation(ctx: ToolContext, query: str) -> str:
         whole = (hit.conversation_id, hit.turn_index) in full
         blocks.append(_turn_block(hit) if whole else _turn_line(hit))
     rendered = _fit(blocks, "turns", "narrow the query to see them", "\n\n", limit)
-    _remember(ctx, hits, full, rendered, note)
+    # Without the limit line, which _remember would otherwise take for the
+    # first block and so never find the note leading the observation.
+    read = rendered.removeprefix(f"{limited}\n\n") if limited else rendered
+    _remember(ctx, hits, full, read, note)
     return rendered
 
 
@@ -268,10 +384,12 @@ def _remember(
         # without being read. A note the room cut short still counts as read,
         # because what the model has of it is the opening of real prose and
         # not a heading that stands for prose it was never given.
-        reference = Reference(NOTE, ctx.database_name, "")
+        reference = Reference(NOTE, ctx.memory_scope or "", "")
         ctx.shown.add(reference)
         ctx.received.add(reference)
         ctx.noted |= _noted(hits, note)
+        if ctx.recorded_cutoff is not None:
+            ctx.note_within_cutoff = True
     for hit in hits.turns:
         if f"<turn{_turn_attributes(hit)}>" not in rendered:
             continue
@@ -326,7 +444,9 @@ TURNS = "conversation"
 NOTE = "conversation_note"
 
 
-def _stored_turn(reference: Reference, scope: str) -> Excerpt | None:
+def _stored_turn(
+    reference: Reference, scope: str | None, owner: str | None
+) -> Excerpt | None:
     """Read one stored turn for the shared evidence path.
 
     Registered under :data:`TURNS`, so that opening a turn and opening a
@@ -348,8 +468,11 @@ def _stored_turn(reference: Reference, scope: str) -> Excerpt | None:
 
     # Scoped to the episode's memory by *scope* and to one transcript by the
     # source id. Turn numbers restart in every transcript, so without the
-    # second a number alone would reach into any of them.
-    rows = fetch_turns(scope, spans=[(reference.source_id, index, index)])
+    # second a number alone would reach into any of them. With no scope the
+    # source id carries the memory too, as a search across memories named it.
+    # And to *owner*'s transcripts, so a name another user's search returned
+    # reads nothing.
+    rows = fetch_turns(scope, owner=owner, spans=[(reference.source_id, index, index)])
     if not rows:
         return None
 
@@ -376,6 +499,29 @@ def _stored_turn(reference: Reference, scope: str) -> Excerpt | None:
 READERS[TURNS] = _stored_turn
 
 
+def _outside_cutoff(ctx: ToolContext, conversation_id: str, index: int) -> str | None:
+    """Why the episode's cutoff excludes this turn, or ``None`` when it does not.
+
+    The same judgment a search makes (see :func:`_within_cutoff`), so a turn a
+    search left out cannot come back by name -- nor one a search showed before
+    the cutoff was stated.
+    """
+    cutoff = ctx.recorded_cutoff
+    if cutoff is None:
+        return None
+    anchors, bounds = _cutoff_dates(ctx)
+    key = (str(conversation_id), int(index))
+    if cutoff.admits(bounds.get(key)):
+        return None
+    said_on = anchors.get(key)
+    when = (
+        f"was recorded on {said_on}"
+        if read_recorded(said_on) is not None
+        else "has no recorded date that places it inside it"
+    )
+    return f"turn {index} of {conversation_id} {when}"
+
+
 def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     """One turn in full, named rather than searched for.
 
@@ -396,15 +542,21 @@ def read_turn(ctx: ToolContext, conversation: str, turn: int) -> str:
     observation is only shown, like a search's turn cut halfway. A read that
     found nothing is not evidence of anything, and joins neither.
     """
-    if not ctx.database_name:
+    if ctx.memory_scope == "":
         return "No database selected, so there are no conversations to read."
     try:
         index = int(turn)
     except (TypeError, ValueError):
         return f"Error: turn is a turn number, and {turn!r} is not one."
 
+    if (outside := _outside_cutoff(ctx, str(conversation), index)) is not None:
+        limit = ctx.recorded_cutoff.phrase()  # type: ignore[union-attr]
+        return (
+            f"Not read: this question is limited to evidence {limit}, and "
+            f"{outside}, so it is not evidence here."
+        )
     reference = Reference(TURNS, str(conversation), str(index))
-    excerpt = resolve(reference, ctx.database_name)
+    excerpt = resolve(reference, ctx.memory_scope, ctx.memory_owner)
     if excerpt is None:
         return (
             f"No turn {index} in {str(conversation)[:_LINE_CHARS]!r}. The "
@@ -442,7 +594,7 @@ def _cited_reference(ctx: ToolContext, text: str) -> Reference | None:
     """
     text = (text or "").strip()
     if text.lower() == NOTE_CITATION:
-        return Reference(NOTE, ctx.database_name, "")
+        return Reference(NOTE, ctx.memory_scope or "", "")
     source, separator, number = text.rpartition(_CITATION_SEPARATOR)
     if not separator or not source:
         return None
@@ -485,6 +637,58 @@ def citations(ctx: ToolContext, cited: Sequence[str] | str | None) -> Citations:
         tuple(unread),
         tuple(unseen),
         tuple(noted),
+    )
+
+
+def cutoff_refusal(ctx: ToolContext) -> str | None:
+    """Why ``submit`` refuses citations outside the cutoff; ``None`` to accept.
+
+    Once, and not on the last answer attempt, as :func:`unread_refusal` is: a
+    model that cites the turn again has been told, and a refusal it cannot
+    answer would cost the answer. Not behind a flag, unlike that one -- the
+    limit is the user's, not a measurement's.
+
+    This catches what the search could not: a turn shown by a search made
+    before the limit was stated, and cited from that. The note likewise, when
+    every note shown came before the limit; one shown within it was filtered
+    and stays citable.
+    """
+    record = ctx.citations
+    if (
+        ctx.recorded_cutoff is None
+        or record is None
+        or ctx.cutoff_refused
+        or ctx.last_answer_attempt
+    ):
+        return None
+    outside: list[str] = []
+    reasons: list[str] = []
+    for text in record.cited:
+        reference = _cited_reference(ctx, text)
+        if reference is None:
+            continue
+        if reference.kind == NOTE:
+            if reference in ctx.shown and not ctx.note_within_cutoff:
+                outside.append(text)
+                reasons.append(
+                    "the note you cite came from a search made before the "
+                    "limit and may hold later turns; search again to get one "
+                    "within it"
+                )
+            continue
+        if reference.kind != TURNS:
+            continue
+        reason = _outside_cutoff(ctx, reference.source_id, int(reference.locator))
+        if reason:
+            outside.append(text)
+            reasons.append(reason)
+    if not outside:
+        return None
+    ctx.cutoff_refused = tuple(outside)
+    return (
+        f"Not accepted. This question is limited to evidence "
+        f"{ctx.recorded_cutoff.phrase()}, and {'; '.join(reasons)}. Answer "
+        "without them, take them out of cited, then submit again."
     )
 
 

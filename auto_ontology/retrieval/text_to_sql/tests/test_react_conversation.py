@@ -2,11 +2,14 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 
 import pytest
 
+from auto_ontology.retrieval.conversation.cutoff import RecordedCutoff
 from auto_ontology.retrieval.text_to_sql.react import config
 from auto_ontology.retrieval.text_to_sql.react import conversation as conv_module
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
@@ -17,6 +20,10 @@ from auto_ontology.retrieval.text_to_sql.react.conversation import (
     conversation,
     read_turn,
 )
+
+
+#: The user asking, whose memory every read in these tests is.
+OWNER = "u1"
 
 
 @dataclass
@@ -35,8 +42,12 @@ class FakeHits:
     turns: list = None  # type: ignore[assignment]
     by_relevance: list = None  # type: ignore[assignment]
     nodes: list = None  # type: ignore[assignment]
+    withheld_turns: list = None  # type: ignore[assignment]
+    withheld_entries: int = 0
 
     def __post_init__(self) -> None:
+        if self.withheld_turns is None:
+            self.withheld_turns = []
         if self.turns is None:
             self.turns = []
         if self.by_relevance is None:
@@ -54,18 +65,31 @@ def _turns(count: int, *, size: int = 40) -> list:
 
 @pytest.fixture
 def ctx() -> ToolContext:
-    return ToolContext(connectors=[], database_name="shop")
+    return ToolContext(connectors=[], memory_owner=OWNER, database_name="shop")
 
 
-def _found(monkeypatch: pytest.MonkeyPatch, hits: FakeHits) -> list[dict]:
-    """Install *hits* as the search result; returns the calls made."""
+def _found(
+    monkeypatch: pytest.MonkeyPatch, hits: FakeHits, memory: list | None = None
+) -> list[dict]:
+    """Install *hits* as the search result; returns the calls made.
+
+    *memory* is every stored turn, for their dates; the hits' turns by default.
+    """
     calls: list[dict] = []
 
     def search(query: str, **kwargs: object) -> FakeHits:
         calls.append({"query": query, **kwargs})
         return hits
 
+    stored = hits.turns if memory is None else memory
     monkeypatch.setattr(conv_module, "search_semantic", search)
+    monkeypatch.setattr(
+        conv_module,
+        "turn_anchors",
+        lambda database_name, owner: {
+            (turn.conversation_id, turn.turn_index): turn.time_anchor for turn in stored
+        },
+    )
     return calls
 
 
@@ -76,7 +100,9 @@ def test_it_searches_the_selected_database(
 
     conversation(ctx, "  rate limit  ")
 
-    assert calls == [{"query": "rate limit", "database_name": "shop"}]
+    assert calls == [
+        {"query": "rate limit", "database_name": "shop", "cutoff": None, "owner": OWNER}
+    ]
 
 
 def test_the_note_leads_the_turns_it_explains(
@@ -315,13 +341,201 @@ def test_nothing_found_says_so_rather_than_coming_back_empty(
     assert ctx.conversation_retrieved is True
 
 
+def _dated(index: int, said_on: str | None) -> FakeTurn:
+    return FakeTurn(index, f"q{index}", f"a{index}", time_anchor=said_on)
+
+
+#: Turn 1 the day before the cutoff, 2 on it, 3 the day after, 4 undated
+#: and last, so nothing bounds when it was said.
+_AROUND_MAY_19 = [
+    _dated(1, "May-18-2024"),
+    _dated(2, "May-19-2024"),
+    _dated(3, "May-20-2024"),
+    _dated(4, None),
+]
+
+
+def _shown_turns(text: str) -> list[int]:
+    return [int(n) for n in re.findall(r'<turn n="(\d+)"', text)]
+
+
+def test_without_a_cutoff_nothing_is_left_out(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, FakeHits(turns=list(_AROUND_MAY_19)))
+
+    text = conversation(ctx, "reservations")
+
+    assert _shown_turns(text) == [1, 2, 3, 4]
+    assert "Limited to" not in text
+
+
+def test_through_keeps_the_day_and_says_what_was_left_out(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(monkeypatch, FakeHits(turns=list(_AROUND_MAY_19)))
+
+    text = conversation(ctx, "reservations")
+
+    assert _shown_turns(text) == [1, 2]
+    assert text.startswith(
+        "Limited to evidence recorded through 2024-05-19: 1 turn recorded "
+        "later and 1 turn with no recorded date left out."
+    )
+
+
+def test_before_stops_short_of_the_day(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=False)
+    _found(monkeypatch, FakeHits(turns=list(_AROUND_MAY_19)))
+
+    text = conversation(ctx, "reservations")
+
+    assert _shown_turns(text) == [1]
+    assert "2 turns recorded later" in text
+
+
+def test_a_turn_left_out_is_neither_shown_nor_received(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(
+        monkeypatch,
+        FakeHits(turns=list(_AROUND_MAY_19), by_relevance=[("c1", 3), ("c1", 1)]),
+    )
+
+    conversation(ctx, "reservations")
+
+    assert {reference.locator for reference in ctx.shown} == {"1", "2"}
+    assert {reference.locator for reference in ctx.received} == {"1", "2"}
+
+
+def test_turns_and_entries_the_graph_withheld_are_counted(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Turn 3 was never fetched: the node citing it left the note first.
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(
+        monkeypatch,
+        FakeHits(
+            turns=[_dated(1, "May-18-2024")],
+            withheld_turns=[("c1", 3)],
+            withheld_entries=1,
+        ),
+        memory=list(_AROUND_MAY_19),
+    )
+
+    text = conversation(ctx, "reservations")
+
+    assert text.startswith(
+        "Limited to evidence recorded through 2024-05-19: 1 turn recorded "
+        "later and 1 graph entry left out."
+    )
+
+
+def test_a_turn_both_routes_excluded_is_counted_once(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(
+        monkeypatch,
+        FakeHits(turns=list(_AROUND_MAY_19[:3]), withheld_turns=[("c1", 3)]),
+        memory=list(_AROUND_MAY_19),
+    )
+
+    text = conversation(ctx, "reservations")
+
+    assert text.startswith(
+        "Limited to evidence recorded through 2024-05-19: 1 turn recorded "
+        "later left out."
+    )
+
+
+def test_an_undated_turn_only_the_graph_cited_is_counted_as_undated(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(
+        monkeypatch,
+        FakeHits(
+            turns=[_dated(1, "May-18-2024")],
+            withheld_turns=[("c1", 4)],
+            withheld_entries=1,
+        ),
+        memory=list(_AROUND_MAY_19),
+    )
+
+    text = conversation(ctx, "reservations")
+
+    assert text.startswith(
+        "Limited to evidence recorded through 2024-05-19: 1 turn with no "
+        "recorded date and 1 graph entry left out."
+    )
+
+
+def test_a_note_after_the_limit_line_is_still_read(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _found(
+        monkeypatch,
+        FakeHits(note="Booked the hotel (turn 1)", turns=list(_AROUND_MAY_19)),
+    )
+
+    conversation(ctx, "reservations")
+
+    assert any(reference.kind == conv_module.NOTE for reference in ctx.received)
+
+
+def test_nothing_within_the_limit_says_so_and_why(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 1), inclusive=True)
+    _found(monkeypatch, FakeHits(turns=list(_AROUND_MAY_19)))
+
+    text = conversation(ctx, "reservations")
+
+    assert text.startswith(
+        "Limited to evidence recorded through 2024-05-01: 3 turns recorded "
+        "later and 1 turn with no recorded date left out."
+    )
+    assert "Nothing was said" in text
+
+
+def test_an_undated_turn_followed_by_one_in_time_is_kept(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Turn 5 states no date, but turn 6 was said on May 10, so turn 5 was
+    # said by then. Turn 7 is undated too, and the next dated turn is after
+    # the cutoff, so nothing shows it was said in time.
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    memory = [
+        _dated(5, None),
+        _dated(6, "May-10-2024"),
+        _dated(7, None),
+        _dated(8, "May-25-2024"),
+    ]
+    _found(monkeypatch, FakeHits(turns=[memory[0], memory[2]]), memory=memory)
+
+    text = conversation(ctx, "reservations")
+
+    assert _shown_turns(text) == [5]
+    assert "1 turn with no recorded date left out" in text
+
+
 def _stored(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> list[dict]:
     """Install *rows* as the stored turns; returns the reads made."""
     reads: list[dict] = []
 
     def fetch(
-        database_name: str, *, spans: Sequence[tuple[str, int, int]] | None = None
+        database_name: str,
+        *,
+        owner: str | None,
+        spans: Sequence[tuple[str, int, int]] | None = None,
     ) -> list[dict]:
+        assert owner == OWNER
         reads.append({"database_name": database_name, "spans": spans})
         return [
             row
@@ -455,7 +669,7 @@ def test_a_turn_is_reachable_by_an_evidence_reference(
     """
     _stored(monkeypatch, [_row("h2h", 3, "Weekday pickup runs 09:00-15:00.")])
 
-    excerpt = resolve(Reference(TURNS, "h2h", "3"), "shop")
+    excerpt = resolve(Reference(TURNS, "h2h", "3"), "shop", OWNER)
 
     assert excerpt is not None
     assert excerpt.text == read_turn(ctx, "h2h", 3)
@@ -473,7 +687,10 @@ def test_a_reference_to_a_revision_of_a_turn_is_not_answered_with_the_turn(
     """
     _stored(monkeypatch, [_row("h2h", 3, "Weekday pickup runs 09:00-15:00.")])
 
-    assert resolve(Reference(TURNS, "h2h", "3", revision="2025-02-21"), "shop") is None
+    assert (
+        resolve(Reference(TURNS, "h2h", "3", revision="2025-02-21"), "shop", OWNER)
+        is None
+    )
 
 
 def test_an_excerpt_says_when_the_turn_did_not_fit(
@@ -486,7 +703,7 @@ def test_an_excerpt_says_when_the_turn_did_not_fit(
         [_row("h2h", 3, "x" * (config.max_conversation_observation_chars() * 2))],
     )
 
-    excerpt = resolve(Reference(TURNS, "h2h", "3"), "shop")
+    excerpt = resolve(Reference(TURNS, "h2h", "3"), "shop", OWNER)
 
     assert excerpt is not None and excerpt.truncated is True
 
@@ -585,13 +802,20 @@ def test_a_turn_number_that_is_not_a_number_is_said_to_be_one(
     assert reads == []
 
 
-def test_no_database_means_no_turn_to_read(
+def test_with_no_database_a_turn_is_read_by_its_memory_qualified_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reads = _stored(monkeypatch, [_row("h2h", 3, "a")])
+    """A search across memories names transcripts ``<memory>/<id>``, and a
+    read takes the name the search showed rather than a database it never had.
+    """
+    reads = _stored(monkeypatch, [_row("shop/h2h", 3, "Pickup runs 09:00.")])
+    unselected = ToolContext(connectors=[], memory_owner=OWNER, database_chosen=False)
 
-    assert "No database selected" in read_turn(ToolContext(connectors=[]), "h2h", 3)
-    assert reads == []
+    text = read_turn(unselected, "shop/h2h", 3)
+
+    assert "Pickup runs 09:00." in text
+    assert reads == [{"database_name": None, "spans": [("shop/h2h", 3, 3)]}]
+    assert Reference(TURNS, "shop/h2h", "3") in unselected.received
 
 
 def test_the_search_says_which_of_its_turns_can_still_be_read(
@@ -632,17 +856,68 @@ def test_an_empty_query_is_an_error_not_a_listing(
     assert ctx.conversation_retrieved is False
 
 
-def test_no_database_means_nothing_to_search(
+def test_no_database_searches_every_memory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _found(monkeypatch, FakeHits())
 
-    unselected = ToolContext(connectors=[])
+    unselected = ToolContext(connectors=[], memory_owner=OWNER, database_chosen=False)
     answer = conversation(unselected, "rate limit")
 
-    assert "No database selected" in answer
+    assert calls == [
+        {"query": "rate limit", "database_name": None, "cutoff": None, "owner": OWNER}
+    ]
+    assert "in any past conversation" in answer
+    assert unselected.conversation_retrieved is True
+
+
+def test_a_database_the_episode_defaulted_to_still_searches_every_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _found(monkeypatch, FakeHits())
+
+    defaulted = ToolContext(
+        connectors=[], memory_owner=OWNER, database_name="shop", database_chosen=False
+    )
+    conversation(defaulted, "rate limit")
+
+    assert calls == [
+        {"query": "rate limit", "database_name": None, "cutoff": None, "owner": OWNER}
+    ]
+
+
+def test_a_chosen_database_that_came_out_empty_searches_no_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _found(monkeypatch, FakeHits())
+
+    emptied = ToolContext(
+        connectors=[], memory_owner=OWNER, database_name=None, database_chosen=True
+    )
+    answer = conversation(emptied, "rate limit")
+
+    # Not searched, so not "nothing was said": no memory was asked.
     assert calls == []
-    assert unselected.conversation_retrieved is False
+    assert answer.startswith("No database selected")
+    assert not emptied.conversation_retrieved
+
+
+def test_a_search_across_memories_shows_and_cites_qualified_transcripts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _found(
+        monkeypatch,
+        FakeHits(
+            turns=[FakeTurn(5, "cap?", "4,800", conversation_id="shop/notes")],
+            by_relevance=[("shop/notes", 5)],
+        ),
+    )
+    unselected = ToolContext(connectors=[], memory_owner=OWNER, database_chosen=False)
+
+    text = conversation(unselected, "cap")
+
+    assert 'conversation="shop/notes"' in text
+    assert citations(unselected, ["shop/notes#5"]).read == ("shop/notes#5",)
 
 
 def test_a_citation_of_a_turn_the_search_read_out_is_support(
@@ -816,7 +1091,7 @@ def test_a_citation_opens_to_the_words_it_rests_on(
     read_turn(ctx, "cedar", 3)
 
     reference = conv_module._cited_reference(ctx, "cedar#3")
-    excerpt = resolve(reference, "shop") if reference is not None else None
+    excerpt = resolve(reference, "shop", OWNER) if reference is not None else None
 
     assert citations(ctx, ["cedar#3"]).read == ("cedar#3",)
     assert excerpt is not None and "RAVEN-17" in excerpt.text
@@ -835,3 +1110,172 @@ def test_every_citation_lands_in_exactly_one_group(
     record = citations(ctx, ["note", "c1#5", "c1#3", "c1#404", "nonsense"])
 
     assert record.read + record.unread + record.unseen == record.cited
+
+
+#: Stored dates for the read and citation checks: turn 1 before May 19, turn 3
+#: after it, turn 4 undated with nothing dated after it.
+_MAY_DATES = {
+    ("h2h", 1): "May-18-2024",
+    ("h2h", 3): "May-20-2024",
+    ("h2h", 4): None,
+}
+
+
+@pytest.fixture
+def limited(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> ToolContext:
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    monkeypatch.setattr(
+        conv_module, "turn_anchors", lambda database_name, owner: _MAY_DATES
+    )
+    _stored(
+        monkeypatch,
+        [_row("h2h", 1, "Booked."), _row("h2h", 3, "Cancelled."), _row("h2h", 4, "?")],
+    )
+    return ctx
+
+
+def test_a_turn_recorded_after_the_cutoff_is_not_read(limited: ToolContext) -> None:
+    text = read_turn(limited, "h2h", 3)
+
+    assert text == (
+        "Not read: this question is limited to evidence recorded through "
+        "2024-05-19, and turn 3 of h2h was recorded on May-20-2024, so it is "
+        "not evidence here."
+    )
+    assert "Cancelled" not in text
+    assert not limited.shown and not limited.received
+    assert limited.conversation_retrieved is False
+
+
+def test_an_undated_turn_nothing_places_in_time_is_not_read(
+    limited: ToolContext,
+) -> None:
+    text = read_turn(limited, "h2h", 4)
+
+    assert "has no recorded date that places it inside it" in text
+    assert not limited.received
+
+
+def test_a_turn_inside_the_cutoff_is_read_as_before(limited: ToolContext) -> None:
+    text = read_turn(limited, "h2h", 1)
+
+    assert "ANSWERED: Booked." in text
+    assert Reference(TURNS, "h2h", "1") in limited.received
+
+
+def test_citing_a_turn_outside_the_cutoff_is_refused_once(
+    limited: ToolContext,
+) -> None:
+    # Received before the limit was stated, so the read check never saw it.
+    limited.received.add(Reference(TURNS, "h2h", "3"))
+    limited.citations = citations(limited, ["h2h#1", "h2h#3"])
+
+    refused = conv_module.cutoff_refusal(limited)
+
+    assert refused == (
+        "Not accepted. This question is limited to evidence recorded through "
+        "2024-05-19, and turn 3 of h2h was recorded on May-20-2024. Answer "
+        "without them, take them out of cited, then submit again."
+    )
+    assert limited.cutoff_refused == ("h2h#3",)
+    assert conv_module.cutoff_refusal(limited) is None
+
+
+def test_citations_inside_the_cutoff_or_without_one_pass(
+    ctx: ToolContext, limited: ToolContext
+) -> None:
+    limited.citations = citations(limited, ["h2h#1", "note"])
+    assert conv_module.cutoff_refusal(limited) is None
+
+    limited.recorded_cutoff = None
+    limited.citations = citations(limited, ["h2h#3"])
+    assert conv_module.cutoff_refusal(limited) is None
+
+
+def test_the_memory_s_dates_are_read_once_under_a_cutoff(
+    limited: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, FakeHits())
+    reads: list[str] = []
+
+    def anchors(database_name: str, *, owner: str | None) -> dict:
+        reads.append(database_name)
+        return _MAY_DATES
+
+    monkeypatch.setattr(conv_module, "turn_anchors", anchors)
+
+    conversation(limited, "reservations")
+    conversation(limited, "hotel")
+    read_turn(limited, "h2h", 1)
+    limited.citations = citations(limited, ["h2h#1", "h2h#3"])
+    conv_module.cutoff_refusal(limited)
+
+    assert reads == ["shop"]
+
+
+def test_a_memory_with_no_dates_is_read_once_too(
+    limited: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _found(monkeypatch, FakeHits())
+    reads: list[str] = []
+
+    def anchors(database_name: str, *, owner: str | None) -> dict:
+        reads.append(database_name)
+        return {}
+
+    monkeypatch.setattr(conv_module, "turn_anchors", anchors)
+
+    conversation(limited, "reservations")
+    conversation(limited, "hotel")
+
+    assert reads == ["shop"]
+
+
+def _note_search(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    _found(
+        monkeypatch,
+        FakeHits(
+            note="Booked, then cancelled (turns 1, 3)", turns=list(_AROUND_MAY_19)
+        ),
+    )
+    conversation(ctx, "reservations")
+
+
+def test_a_note_shown_only_before_the_cutoff_is_refused(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first search stated no limit, so its note was not filtered.
+    _note_search(ctx, monkeypatch)
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    ctx.citations = citations(ctx, ["note"])
+
+    refused = conv_module.cutoff_refusal(ctx)
+
+    assert refused == (
+        "Not accepted. This question is limited to evidence recorded through "
+        "2024-05-19, and the note you cite came from a search made before the "
+        "limit and may hold later turns; search again to get one within it. "
+        "Answer without them, take them out of cited, then submit again."
+    )
+    assert ctx.cutoff_refused == ("note",)
+
+
+def test_a_note_shown_within_the_cutoff_stays_citable(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _note_search(ctx, monkeypatch)
+    ctx.recorded_cutoff = RecordedCutoff(date(2024, 5, 19), inclusive=True)
+    _note_search(ctx, monkeypatch)
+    ctx.citations = citations(ctx, ["note"])
+
+    assert ctx.note_within_cutoff is True
+    assert conv_module.cutoff_refusal(ctx) is None
+
+
+def test_the_last_answer_attempt_is_not_refused_for_the_cutoff(
+    limited: ToolContext,
+) -> None:
+    limited.last_answer_attempt = True
+    limited.citations = citations(limited, ["h2h#3"])
+
+    assert conv_module.cutoff_refusal(limited) is None

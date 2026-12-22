@@ -5,16 +5,18 @@
 'use client';
 
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
-import type { ThemeMode } from '@/types/theme';
+import type { AccentTheme, ThemeMode } from '@/types/theme';
+import { ACCENT_THEMES, DEFAULT_ACCENT, isAccentTheme } from '@/lib/accent-themes';
 
 export const THEME_STORAGE_KEY = 'ao-theme-mode';
+export const ACCENT_STORAGE_KEY = 'ao-accent-theme';
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 
 /**
  * Runs in <head> before first paint so a stored choice never flashes the
  * wrong scheme. Keep in step with `applyTheme`.
  */
-export const THEME_INIT_SCRIPT = `(function(){var m=null;try{m=localStorage.getItem('${THEME_STORAGE_KEY}');}catch(_){}var d=m==='dark'||(m!=='light'&&window.matchMedia('${DARK_QUERY}').matches);var e=document.documentElement;e.setAttribute('data-theme',d?'dark':'light');e.style.colorScheme=d?'dark':'light';})();`;
+export const THEME_INIT_SCRIPT = `(function(){var m=null,a=null;try{m=localStorage.getItem('${THEME_STORAGE_KEY}');a=localStorage.getItem('${ACCENT_STORAGE_KEY}');}catch(_){}var d=m==='dark'||(m!=='light'&&window.matchMedia('${DARK_QUERY}').matches);var e=document.documentElement;e.setAttribute('data-theme',d?'dark':'light');e.style.colorScheme=d?'dark':'light';if(a&&a!=='${DEFAULT_ACCENT}'&&${JSON.stringify(ACCENT_THEMES.map((t) => t.id))}.indexOf(a)>-1)e.setAttribute('data-accent',a);})();`;
 
 const isMode = (v: string | null): v is ThemeMode =>
 	v === 'light' || v === 'dark' || v === 'device';
@@ -79,4 +81,50 @@ export const useThemeMode = (): [ThemeMode, (mode: ThemeMode) => void] => {
 		notify();
 	}, []);
 	return [mode, setMode];
+};
+
+// Kept in memory as well, so a choice still holds when storage is unavailable.
+let memoryAccent: AccentTheme | null = null;
+
+export const getStoredAccent = (): AccentTheme => {
+	if (memoryAccent) return memoryAccent;
+	try {
+		const v = localStorage.getItem(ACCENT_STORAGE_KEY);
+		return isAccentTheme(v) ? v : DEFAULT_ACCENT;
+	} catch {
+		return DEFAULT_ACCENT;
+	}
+};
+
+const applyAccent = (accent: AccentTheme) => {
+	const root = document.documentElement;
+	if (accent === DEFAULT_ACCENT) root.removeAttribute('data-accent');
+	else root.setAttribute('data-accent', accent);
+};
+
+/**
+ * The saved accent colour and a setter that applies it app-wide. Works in both
+ * light and dark mode: the colours are picked by CSS from `data-accent` and
+ * `data-theme` together.
+ */
+export const useAccentTheme = (): [AccentTheme, (accent: AccentTheme) => void] => {
+	const accent = useSyncExternalStore(
+		subscribe,
+		getStoredAccent,
+		() => DEFAULT_ACCENT as AccentTheme,
+	);
+	useEffect(() => {
+		applyAccent(getStoredAccent());
+	}, []);
+	const setAccent = useCallback((next: AccentTheme) => {
+		memoryAccent = next;
+		try {
+			localStorage.setItem(ACCENT_STORAGE_KEY, next);
+		} catch {
+			// Storage blocked: the choice still applies for this page view.
+		}
+		applyAccent(next);
+		notify();
+	}, []);
+	return [accent, setAccent];
 };

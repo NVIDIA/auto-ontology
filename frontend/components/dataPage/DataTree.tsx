@@ -23,6 +23,7 @@ import {
 	mergeSchemasIntoDatabase,
 	mergeTablesIntoSchema,
 } from '@/lib/data/datasource-tree-merge';
+import { Hint } from '@/common/Hint';
 
 function scheduleTreeDataNotify(
 	onTreeDataUpdated: ((dbs: Database[]) => void) | undefined,
@@ -156,10 +157,10 @@ const indentClass = (depth: number): string =>
 const ROW_CLASS = 'flex h-8 w-full min-w-0 items-center gap-1 py-0.5 text-sm leading-5';
 const PILL_BASE =
 	'flex min-w-0 cursor-pointer items-center rounded-lg text-left no-underline focus-visible:outline-2 focus-visible:outline-action';
-const PILL_DEFAULT = 'text-body hover:bg-action-light-hover hover:text-action';
-const PILL_SELECTED = 'bg-action-selected text-action';
+const PILL_DEFAULT = 'text-body hover:bg-action-light-hover hover:text-action-text';
+const PILL_SELECTED = 'bg-action-selected text-action-text';
 const ARROW_CLASS =
-	'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-body hover:bg-action-light-hover hover:text-action focus-visible:outline-2 focus-visible:outline-action';
+	'flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-body hover:bg-action-light-hover hover:text-action-text focus-visible:outline-2 focus-visible:outline-action';
 
 function pillClassName(selected: boolean) {
 	return `${PILL_BASE} ${selected ? PILL_SELECTED : PILL_DEFAULT}`;
@@ -179,16 +180,16 @@ const TreeIcon = ({ icon, title }: { icon: IconName; title?: string }) => {
 	const mask = TREE_ICON_MASK[icon];
 	// Views and materialized views have no design library icon yet, so they
 	// keep the app's own, centered in the same 24px slot.
-	return mask ? (
-		<span className={`${MASK_BASE} ${mask}`} title={title} aria-hidden />
-	) : (
-		<span
-			className="flex size-6 shrink-0 items-center justify-center"
-			title={title}
-			aria-hidden
-		>
-			<Icon name={icon} className="size-4" />
-		</span>
+	return (
+		<Hint text={title ?? ''}>
+			{mask ? (
+				<span className={`${MASK_BASE} ${mask}`} aria-hidden />
+			) : (
+				<span className="flex size-6 shrink-0 items-center justify-center" aria-hidden>
+					<Icon name={icon} className="size-6" />
+				</span>
+			)}
+		</Hint>
 	);
 };
 
@@ -218,7 +219,7 @@ const TreeSkeletonRow = ({ depth }: { depth: number }) => {
 					className="hidden size-[22px] shrink-0 dark:block"
 				/>
 				{/* eslint-enable @next/next/no-img-element */}
-				<span className="h-4 min-w-0 flex-1 rounded-xl bg-[#e9eaea] dark:bg-[#2e2e33]" />
+				<span className="h-4 min-w-0 flex-1 rounded-xl bg-divider" />
 			</span>
 		</div>
 	);

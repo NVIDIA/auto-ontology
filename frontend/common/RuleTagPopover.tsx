@@ -10,10 +10,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { tagsApi } from '@/api/tags';
 import { Button } from '@/common/Button';
+import { Hint } from '@/common/Hint';
+import { InfoHint } from '@/common/InfoHint';
 import { Icon, IconName } from '@/common/icons';
-import { Label } from '@/common/Label';
+import { Tag } from '@/common/Tag';
 import { Popover } from '@/common/Popover';
 import { InputsSearch } from '@/common/InputsSearch';
+import { TextInput } from '@/common/Input';
 import { SkeletonBlock } from '@/common/Skeleton';
 import { MAX_TAG_NAME_LENGTH } from '@/constants/tags';
 import { ButtonTheme, Size } from '@/enums/button';
@@ -35,6 +38,8 @@ export type RuleTagPopoverProps = {
 	 * analysis cannot carry a tag however well it matched.
 	 */
 	matchedCount?: number;
+	/** How many results the list in hand holds, before untaggable kinds are dropped. Lets the panel tell the cap from the untaggable kinds. */
+	listedCount?: number;
 	/**
 	 * Saves the finished rule, and resolves to what went wrong or to null when
 	 * it went through.
@@ -50,6 +55,12 @@ export type RuleTagPopoverProps = {
 	onNavigate?: () => void;
 	/** Told whether the panel is showing, so its opener can hold still behind it. */
 	onOpenChange?: (open: boolean) => void;
+	/**
+	 * Why a rule cannot be saved from this search, when that is so. The button
+	 * stays in place but disabled, with the reason in a tooltip, rather than
+	 * vanishing and leaving a person to wonder where it went.
+	 */
+	disabledReason?: string;
 };
 
 const byName = (left: TagChip, right: TagChip): number =>
@@ -60,26 +71,52 @@ const SKELETON_TAG_WIDTHS = ['w-20', 'w-16', 'w-24', 'w-14', 'w-20'];
 
 type RuleTagFormProps = Pick<
 	RuleTagPopoverProps,
-	'itemsCount' | 'matchedCount' | 'onSubmit' | 'onNavigate'
+	'itemsCount' | 'matchedCount' | 'listedCount' | 'onSubmit' | 'onNavigate'
 > & {
 	/** Dismisses the panel this form fills. */
 	onDone: () => void;
 };
 
 /**
- * What the rule will label, and what the search matched when that is more.
+ * What the rule will label, in the one number that matters: how many items it can tag.
  *
- * Naming only the second would promise a rule that tags everything found, which
- * it cannot; naming only the first leaves a reader wondering where the rest of
- * their results went. "N of M" rather than "top N of M" because the shortfall
- * is not only the cap — an untaggable kind is dropped wherever it ranked, and
- * "top" would read as a promise that the missing rows were the worst matches.
+ * The rest of the search never shows as a second number. When some results are
+ * left out, the reason sits behind an "i" instead, because the two causes read
+ * differently: a result cap is something a person can search their way around,
+ * an untaggable kind (a Database, a Schema, an analysis) is not.
  */
-const itemsToTagLabel = (count: number, matched: number | undefined): string => {
-	const noun = count === 1 ? 'item' : 'items';
-	return matched != null && matched > count
-		? `${count} of ${matched} ${noun} to tag`
-		: `${count} ${noun} to tag`;
+const taggableLabel = (count: number): string =>
+	`${count} taggable ${count === 1 ? 'item' : 'items'}`;
+
+const RULE_HINT = [
+	'All search results will be labelled with the selected tags. Future items that match the search will be tagged automatically as well.',
+	'To manage or delete the rule, use the link below or go to Settings → Rules.',
+];
+
+const ruleHint = (skipped: string | null): string[] =>
+	skipped ? [...RULE_HINT, skipped] : RULE_HINT;
+
+const skippedHint = (
+	count: number,
+	matched: number | undefined,
+	listed: number | undefined,
+): string | null => {
+	const total = matched ?? count;
+	if (total <= count) return null;
+	const capped = listed != null ? Math.max(matched ? matched - listed : 0, 0) : 0;
+	const untaggable = total - count - capped;
+	const parts: string[] = [];
+	if (untaggable > 0) {
+		parts.push(
+			`${untaggable} of the ${total} results can't carry tags (Databases, Schemas and analyses can't), so the rule skips ${untaggable === 1 ? 'it' : 'them'}.`,
+		);
+	}
+	if (capped > 0) {
+		parts.push(
+			`The rule only reaches the first ${listed} results; narrow the search to include the other ${capped}.`,
+		);
+	}
+	return parts.join(' ');
 };
 
 /**
@@ -93,11 +130,13 @@ const itemsToTagLabel = (count: number, matched: number | undefined): string => 
 const RuleTagForm = ({
 	itemsCount,
 	matchedCount,
+	listedCount,
 	onSubmit,
 	onNavigate,
 	onDone,
 }: RuleTagFormProps) => {
 	const queryClient = useQueryClient();
+	const skipped = skippedHint(itemsCount, matchedCount, listedCount);
 	const [selected, setSelected] = useState<TagChip[]>([]);
 	const [search, setSearch] = useState('');
 	const [name, setName] = useState('');
@@ -182,40 +221,36 @@ const RuleTagForm = ({
 
 	return (
 		<>
-			<div className="flex items-center gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-700">
+			<div className="flex items-center gap-2 border-b border-divider px-4 py-3">
 				<Icon
 					name={IconName.Lightning}
-					className="h-4 w-4 shrink-0 self-center text-body"
+					className="h-6 w-6 shrink-0 self-center text-body"
 				/>
 				<h3 className="text-sm font-semibold text-heading">Create a New Rule Based Tag</h3>
-				<span className="text-xs text-secondary">
-					({itemsToTagLabel(itemsCount, matchedCount)})
-				</span>
+				<span className="text-xs text-secondary">{taggableLabel(itemsCount)}</span>
+				<InfoHint hint={ruleHint(skipped)} />
 			</div>
 
-			<div className="space-y-4 px-4 py-3">
+			<div className="space-y-4 bg-surface-system p-4">
 				<div>
-					<label
-						htmlFor="rule-name"
-						className="mb-1.5 block text-sm font-semibold text-heading"
-					>
-						Rule Name
-					</label>
-					<input
+					<div className="mb-1.5 flex items-center gap-2">
+						<Icon
+							name={IconName.Lightning}
+							className="h-6 w-6 shrink-0 text-secondary"
+						/>
+						<label htmlFor="rule-name" className="text-sm font-semibold text-heading">
+							Rule Name
+						</label>
+						<InfoHint hint="Every item this search matches is labelled with these tags, and so is every item that matches it later." />
+					</div>
+					<TextInput
 						id="rule-name"
 						type="text"
 						value={name}
 						onChange={(event) => setName(event.target.value)}
 						placeholder="Name This Rule and Save It!"
 						autoFocus
-						// Same frame and height as the search field below it, so the two
-						// controls in this panel read as one set.
-						className="h-9 w-full rounded-lg border border-zinc-200 bg-surface-default px-3 py-2 text-sm text-body outline-none transition-colors placeholder:text-secondary focus:border-action focus:ring-2 focus:ring-action/30 dark:border-zinc-700 dark:bg-zinc-900"
 					/>
-					<p className="mt-1.5 text-xs text-secondary">
-						Every item this search matches is labelled with these tags, and so is every
-						item that matches it later.
-					</p>
 				</div>
 
 				<div>
@@ -228,7 +263,8 @@ const RuleTagForm = ({
 						<ul className="mb-2 flex max-h-[84px] flex-wrap gap-2 overflow-y-auto [scrollbar-gutter:stable]">
 							{selected.map((tag) => (
 								<li key={tag.id}>
-									<Label
+									<Tag
+										outline
 										label={tag.name}
 										onRemove={() =>
 											setSelected((prev) =>
@@ -254,7 +290,7 @@ const RuleTagForm = ({
 						    narrows the list — would make the whole panel jump. Long tag
 						    lists scroll in here, with the scrollbar's gutter always
 						    reserved so the chips do not shift when it appears. */}
-						<div className="h-[120px] overflow-y-auto rounded-lg border border-zinc-200 p-2 [scrollbar-gutter:stable] dark:border-zinc-700">
+						<div className="h-[120px] overflow-y-auto rounded-lg p-2 [scrollbar-gutter:stable]">
 							{loading ? (
 								<div className="flex flex-wrap gap-2" role="status">
 									{SKELETON_TAG_WIDTHS.map((width, index) => (
@@ -270,7 +306,8 @@ const RuleTagForm = ({
 								<ul className="flex flex-wrap gap-2">
 									{matches.map((tag) => (
 										<li key={tag.id}>
-											<Label
+											<Tag
+												outline
 												label={tag.name}
 												onClick={() =>
 													setSelected((prev) =>
@@ -288,9 +325,9 @@ const RuleTagForm = ({
 										void handleCreateTag();
 									}}
 									disabled={creating}
-									className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-action-fill transition-colors hover:bg-action-light-hover disabled:cursor-default disabled:opacity-60 dark:text-action dark:hover:bg-action-light-hover"
+									className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-action-fill transition-colors hover:bg-action-light-hover disabled:cursor-default disabled:opacity-60 dark:text-action-text dark:hover:bg-action-light-hover"
 								>
-									<Icon name={IconName.Plus} className="h-4 w-4 shrink-0" />
+									<Icon name={IconName.Plus} className="h-6 w-6 shrink-0" />
 									{`${trimmedSearch} (Create Tag - Max. ${MAX_TAG_NAME_LENGTH})`}
 								</button>
 							) : (
@@ -313,15 +350,14 @@ const RuleTagForm = ({
 				) : null}
 			</div>
 
-			<div className="flex items-center justify-between gap-3 border-t border-zinc-200 px-4 py-3 dark:border-zinc-700">
+			<div className="flex items-center justify-between gap-3 border-t border-divider px-4 py-3">
 				<Link
 					href="/settings/rules"
 					onClick={onNavigate}
-					className="inline-flex items-center gap-1.5 text-xs text-secondary no-underline transition-colors hover:text-action-fill dark:hover:text-action-fill-hover"
+					className="inline-flex items-center gap-1.5 text-sm text-link no-underline transition-colors hover:text-link-hover"
 				>
 					<Icon name={IconName.Tag} className="h-6 w-6 shrink-0" />
 					Manage Rule Based Tags
-					<Icon name={IconName.Link} className="h-3.5 w-3.5 shrink-0" />
 				</Link>
 				<Button
 					theme={ButtonTheme.Primary}
@@ -333,7 +369,7 @@ const RuleTagForm = ({
 						void handleApply();
 					}}
 				>
-					{saving ? 'Applying…' : 'Apply'}
+					{saving ? 'Creating…' : 'Create'}
 				</Button>
 			</div>
 		</>
@@ -350,34 +386,59 @@ const RuleTagForm = ({
 export const RuleTagPopover = ({
 	itemsCount,
 	matchedCount,
+	listedCount,
 	onSubmit,
 	onNavigate,
 	onOpenChange,
-}: RuleTagPopoverProps) => (
-	<Popover
-		onOpenChange={onOpenChange}
-		panelClassName="w-[480px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-8rem)] overflow-y-auto"
-		trigger={({ toggle }) => (
-			<Button
-				theme={ButtonTheme.Secondary}
-				size={Size.REGULAR}
-				type="button"
-				onClick={toggle}
-				iconPosition="left"
+	disabledReason,
+}: RuleTagPopoverProps) =>
+	disabledReason !== undefined ? (
+		<Hint text={disabledReason}>
+			{/* A disabled button swallows pointer events, so the tooltip hangs off this wrapper. */}
+			<span
+				tabIndex={0}
+				role="group"
+				aria-label={`Create a Ruled Tag (unavailable): ${disabledReason}`}
+				className="inline-flex shrink-0 rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--color-action)]"
 			>
-				<Icon name={IconName.Lightning} className="h-4 w-4" />
-				Create a Ruled Tag
-			</Button>
-		)}
-	>
-		{({ close }) => (
-			<RuleTagForm
-				itemsCount={itemsCount}
-				matchedCount={matchedCount}
-				onSubmit={onSubmit}
-				onNavigate={onNavigate}
-				onDone={close}
-			/>
-		)}
-	</Popover>
-);
+				<Button
+					theme={ButtonTheme.Primary}
+					size={Size.REGULAR}
+					type="button"
+					disabled
+					iconPosition="left"
+				>
+					<Icon name={IconName.Lightning} className="h-6 w-6" />
+					Create a Ruled Tag
+				</Button>
+			</span>
+		</Hint>
+	) : (
+		<Popover
+			onOpenChange={onOpenChange}
+			panelClassName="w-[480px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-8rem)] overflow-y-auto"
+			trigger={({ toggle }) => (
+				<Button
+					theme={ButtonTheme.Primary}
+					size={Size.REGULAR}
+					type="button"
+					onClick={toggle}
+					iconPosition="left"
+				>
+					<Icon name={IconName.Lightning} className="h-6 w-6" />
+					Create a Ruled Tag
+				</Button>
+			)}
+		>
+			{({ close }) => (
+				<RuleTagForm
+					itemsCount={itemsCount}
+					matchedCount={matchedCount}
+					listedCount={listedCount}
+					onSubmit={onSubmit}
+					onNavigate={onNavigate}
+					onDone={close}
+				/>
+			)}
+		</Popover>
+	);

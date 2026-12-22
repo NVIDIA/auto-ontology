@@ -83,6 +83,10 @@ class Conversation:
 
     conversation_id: str
     turns: tuple[Turn, ...] = field(default_factory=tuple)
+    #: The format it was read from (``"chat"``, ``"slack"``). Ingest stores it
+    #: on every turn and refuses a conversation without one, so a stored
+    #: transcript always says where it came from.
+    source: str | None = None
 
     def __len__(self) -> int:
         return len(self.turns)

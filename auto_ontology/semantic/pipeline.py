@@ -49,14 +49,20 @@ class TableCompilationError(RuntimeError):
     does not stop the others. It carries the count of tables that did compile,
     so a caller can finish the stages that build on them before re-raising.
 
-    A later pass retries only tables with no Term. A table that raised after
-    its Term was written (``commit_terms`` writes the Term and its column links
-    separately) keeps a partial Term and is not retried; this error is what
-    reports it, but nothing here repairs it.
+    A later pass retries only tables with no Term. The table IDs let callers
+    keep later stages from creating fallback Terms for failed tables.
     """
 
-    def __init__(self, failed_tables: list[str], compiled: int, total: int) -> None:
+    def __init__(
+        self,
+        failed_tables: list[str],
+        compiled: int,
+        total: int,
+        *,
+        failed_table_ids: frozenset[str] = frozenset(),
+    ) -> None:
         self.failed_tables = failed_tables
+        self.failed_table_ids = failed_table_ids
         self.compiled = compiled
         self.total = total
         super().__init__(
@@ -292,7 +298,7 @@ def compile_semantic_layer(
             commit_slot.skip_if_unused()
 
     count = 0
-    failed_tables: list[str] = []
+    failed_tables: dict[str, str] = {}
     sql_attr_failures: dict[str, list[str]] = {}
 
     if embedder is not None:
@@ -306,7 +312,8 @@ def compile_semantic_layer(
         for future in as_completed(futures):
             result = future.result()
             if result is _FAILED:
-                failed_tables.append(_qualified_name(futures[future]))
+                failed_table = futures[future]
+                failed_tables[failed_table["id"]] = _qualified_name(failed_table)
             elif result is not None:
                 count += 1
                 logger.debug(
@@ -331,13 +338,14 @@ def compile_semantic_layer(
         )
 
     cancelled = is_cancelled()
+    failed_table_names = list(failed_tables.values())
     if failed_tables:
         logger.error(
             "Compilation %s with failures — %d table(s) processed, %d failed: %s",
             "cancelled" if cancelled else "complete",
             count,
             len(failed_tables),
-            _summarize_table_names(failed_tables),
+            _summarize_table_names(failed_table_names),
         )
 
     if cancelled:
@@ -351,5 +359,10 @@ def compile_semantic_layer(
 
     if failed_tables:
         # This pass must not be recorded as a success with tables missing.
-        raise TableCompilationError(sorted(failed_tables), count, len(tables))
+        raise TableCompilationError(
+            sorted(failed_table_names),
+            count,
+            len(tables),
+            failed_table_ids=frozenset(failed_tables),
+        )
     return count

@@ -4,6 +4,10 @@
 
 'use client';
 
+import { SettingsSection } from '@/components/settings/SettingsSection';
+import { StickyPageHeader } from '@/common/StickyPageHeader';
+import { Text, TOOLTIP_CLASS } from '@/common/Text';
+import { TextVariant } from '@/enums/text';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Tooltip } from '@nvidia/foundations-react-core';
@@ -16,6 +20,9 @@ import { FEATURE_FLAG_DETAILS, type FeatureFlagKey } from '@/lib/featureFlags';
 import { SemanticCompilationPanel } from './SemanticCompilationPanel';
 import { SqlQueryTimeoutCard } from './SqlQueryTimeoutCard';
 
+const COMPILATION_HINT =
+	'When enabled, the ingestion service compiles the semantic layer for every connected database on startup and once every 24 hours. Enabling it also triggers a compilation run immediately.';
+
 const PAGE_HINT =
 	"Turn features on or off for the whole instance. A change is saved immediately and overrides the deployment's environment and defaults.";
 
@@ -26,6 +33,9 @@ const AGENT_FLAGS: FeatureFlagKey[] = [
 	'visualization_enabled',
 	'kumo_prediction_enabled',
 	'conversation_verify_enabled',
+	'conversation_enabled',
+	'app_conversation_enabled',
+	'conversation_briefing_enabled',
 ];
 
 // Groups in the order their first flag appears in the registry. Semantic
@@ -115,12 +125,10 @@ export const ManagementForm = ({
 		return (
 			<div
 				key={key}
-				className="flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700"
+				className="flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3"
 			>
 				<div className="flex flex-col pr-4">
-					<span className="text-sm font-medium text-heading dark:text-zinc-100">
-						{name}
-					</span>
+					<span className="text-sm font-semibold text-heading">{name}</span>
 					<span className="text-xs text-secondary">{description}</span>
 				</div>
 				<Toggle
@@ -134,49 +142,40 @@ export const ManagementForm = ({
 	};
 
 	const renderFlagGroup = (group: { name: string; keys: FeatureFlagKey[] }) => (
-		<section key={group.name}>
-			<h2 className="mb-2 text-base font-semibold text-heading dark:text-zinc-100">
-				{group.name}
-			</h2>
-			<div className="flex flex-col gap-3">{group.keys.map(renderFlagCard)}</div>
-		</section>
+		<SettingsSection key={group.name} title={group.name} bodyClassName="flex flex-col gap-3">
+			{group.keys.map(renderFlagCard)}
+		</SettingsSection>
 	);
 
 	return (
-		<div className="h-full overflow-auto p-6 pt-10">
-			<div className="mx-auto max-w-4xl">
-				<div className="mb-12 flex items-center gap-2">
-					<h1 className="text-xl font-semibold text-heading dark:text-zinc-100">
-						Management
-					</h1>
+		<div className="h-full overflow-auto p-10">
+			<StickyPageHeader contentClassName="max-w-[900px]">
+				<div className="flex items-center gap-2">
+					<Icon name={IconName.Settings} className="h-6 w-6 shrink-0 text-body" />
+					<Text as="h1" variant={TextVariant.PageTitle}>
+						Configurations
+					</Text>
 					<Tooltip
 						slotContent={PAGE_HINT}
 						side="bottom"
 						align="start"
-						className="z-[1000] max-w-[min(360px,90vw)] rounded-lg border border-zinc-200 bg-white p-2 text-xs leading-5 text-body shadow-xl dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+						className={TOOLTIP_CLASS}
 					>
 						<button
 							type="button"
 							aria-label={PAGE_HINT}
-							className="flex cursor-pointer items-center text-secondary transition-colors hover:text-heading dark:hover:text-zinc-100"
+							className="flex cursor-pointer items-center text-secondary transition-colors hover:text-heading"
 						>
-							<Icon name={IconName.Info} className="h-4 w-4" />
+							<Icon name={IconName.Info} className="h-6 w-6" />
 						</button>
 					</Tooltip>
 				</div>
-
-				<div className="flex flex-col gap-12">
+			</StickyPageHeader>
+			<div className="mx-auto max-w-[900px]">
+				<div className="flex flex-col gap-5">
 					{GROUPS_BEFORE_COMPILATION.map(renderFlagGroup)}
 
-					<section>
-						<h2 className="mb-1 text-base font-semibold text-heading dark:text-zinc-100">
-							Semantic Compilation
-						</h2>
-						<p className="mb-3 text-xs text-secondary">
-							When enabled, the ingestion service compiles the semantic layer for
-							every connected database on startup and once every 24 hours. Enabling it
-							also triggers a compilation run immediately.
-						</p>
+					<SettingsSection title="Semantic Compilation" hint={COMPILATION_HINT}>
 						<SemanticCompilationPanel
 							enabled={flags[SEMANTIC_COMPILATION_KEY]}
 							statusNonce={compilationStatusNonce}
@@ -184,9 +183,9 @@ export const ManagementForm = ({
 							onMessage={showMessage}
 							onError={showError}
 						>
-							<div className="flex items-center justify-between rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-700">
+							<div className="flex items-center justify-between rounded-lg border border-divider bg-surface-default   px-4 py-3">
 								<div className="flex flex-col pr-4">
-									<span className="text-sm font-medium text-heading dark:text-zinc-100">
+									<span className="text-sm font-semibold text-heading">
 										Enable Semantic Compilation
 									</span>
 									<span className="text-xs text-secondary">
@@ -203,22 +202,20 @@ export const ManagementForm = ({
 								/>
 							</div>
 						</SemanticCompilationPanel>
-					</section>
+					</SettingsSection>
 
 					{GROUPS_AFTER_COMPILATION.map(renderFlagGroup)}
 
-					<section>
-						<h2 className="mb-2 text-base font-semibold text-heading dark:text-zinc-100">
-							Agent
-						</h2>
-						<div className="flex flex-col gap-3">
-							{AGENT_FLAGS.map(renderFlagCard)}
-							<SqlQueryTimeoutCard
-								initialSeconds={initialTimeoutSeconds}
-								onError={showError}
-							/>
-						</div>
-					</section>
+					<SettingsSection title="Agent" bodyClassName="flex flex-col gap-3">
+						{AGENT_FLAGS.map(renderFlagCard)}
+						<SqlQueryTimeoutCard
+							initialSeconds={initialTimeoutSeconds}
+							onError={showError}
+							onSaved={(seconds) =>
+								showMessage(`SQL Query Timeout set to ${seconds} seconds.`)
+							}
+						/>
+					</SettingsSection>
 				</div>
 			</div>
 

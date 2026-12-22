@@ -4,7 +4,6 @@
 
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
-import { Geist_Mono } from 'next/font/google';
 import { TooltipProvider } from '@nvidia/foundations-react-core';
 import {
 	HydrationBoundary,
@@ -25,6 +24,7 @@ import { tagQueries } from '@/lib/queries/tags';
 import { zoneQueries } from '@/lib/queries/zones';
 import packageJson from '../package.json';
 import { THEME_INIT_SCRIPT } from '@/lib/theme';
+import { EllipsisTooltip } from '@/common/EllipsisTooltip';
 import './globals.css';
 
 const isLoginOrOauthPath = (pathname: string): boolean =>
@@ -34,11 +34,6 @@ const isLoginOrOauthPath = (pathname: string): boolean =>
 	pathname.startsWith('/invite/') ||
 	pathname === '/oauth' ||
 	pathname.startsWith('/oauth/');
-
-const geistMono = Geist_Mono({
-	variable: '--font-geist-mono',
-	subsets: ['latin'],
-});
 
 export const metadata: Metadata = {
 	title: {
@@ -105,17 +100,14 @@ export default async function RootLayout({
 		: true;
 
 	return (
-		<html
-			lang="en"
-			className={`${geistMono.variable} h-full font-sans antialiased`}
-			suppressHydrationWarning
-		>
+		<html lang="en" className={`h-full font-sans antialiased`} suppressHydrationWarning>
 			<head>
 				<script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
 			</head>
-			<body className="flex h-full flex-col bg-surface-default text-heading dark:bg-zinc-950">
+			<body className="flex h-full flex-col bg-surface-default text-heading">
 				<QueryProvider>
 					<TooltipProvider openDelayDuration={400} skipDelayDuration={0}>
+						<EllipsisTooltip />
 						{showAppChrome ? (
 							// Only the signed-in app reads the shared lists; the login
 							// and consent screens have no picker to fill and no session

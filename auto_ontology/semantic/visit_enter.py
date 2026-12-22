@@ -18,6 +18,8 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Iterator, Sequence
 
 import pandas as pd
+from psycopg.errors import DeadlockDetected
+from sqlalchemy.exc import DBAPIError
 
 from auto_ontology.connectors import get_connectors
 from auto_ontology.connectors.db_errors import is_infrastructure_error
@@ -31,8 +33,11 @@ from auto_ontology.dal.datasources import (
     store_column_distinct_values,
     store_column_sample_values,
     store_column_uniqueness,
+    store_empty_column_marks,
 )
 from auto_ontology.dal.pii import pii_tagged_column_ids
+from auto_ontology.dal.session import write_transaction
+from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_TABLE
 from auto_ontology.semantic.date_format import infer_date_format, is_date_type
 from auto_ontology.dal.terms import (
@@ -62,6 +67,7 @@ from auto_ontology.server.sql_attributes.service import (
     create_sql_attribute,
 )
 from auto_ontology.utils.sql_identifiers import quoted_identifier
+from auto_ontology.utils.sql_limits import with_row_limit
 
 if TYPE_CHECKING:
     from auto_ontology.connectors.base import SQLDatabase
@@ -79,14 +85,21 @@ _PROFILING_QUERY_TIMEOUT_SECONDS = 120
 _MAX_CONSECUTIVE_SAMPLE_FAILURES = 3
 # Most-common values kept per column.
 _PROFILING_TOP_N = 5
+# Columns checked by one statement that counts their values (``_count_empty_columns``).
+_EMPTY_COLUMN_COUNT_BATCH = 500
 # Lowest distinct values kept per suspected FK/PK column (`distinct_values`).
 KEY_DISTINCT_VALUES_LIMIT = 20
 # Share of sampled non-null values that must be distinct for a column to count
 # as unique. Below 1 so a stray duplicate or a dirty row does not hide a key;
 # under 20 values it still means every value distinct.
 _UNIQUE_RATIO = 0.95
-# String sample values longer than this are not persisted.
+# String sample values longer than this are persisted only when the column's
+# values repeat: in a mostly-distinct column a long value is prose (a comment,
+# a note), while in a repeating one it is a category or a name.
 _MAX_SAMPLE_VALUE_LEN = 30
+# String sample values longer than this are never persisted, so a blob never
+# reaches a prompt.
+_MAX_REPEATED_SAMPLE_VALUE_LEN = 200
 # Declared data-type substrings whose sample values are not persisted.
 _EXCLUDED_SAMPLE_TYPES = ("date", "time", "timestamp", "datetime", "uuid")
 # A text column with at most this many distinct values is treated as
@@ -95,6 +108,17 @@ _EXCLUDED_SAMPLE_TYPES = ("date", "time", "timestamp", "datetime", "uuid")
 # ensures rare-but-meaningful enum values (e.g. 'Banned', 'Restricted') land in
 # the embedded description even when the dominant value fills the row prefix.
 _LOW_CARDINALITY_MAX = 25
+# Declared data-type substrings whose values ``COUNT(DISTINCT ...)`` cannot
+# compare on every engine (see ``_is_distinct_countable``).
+_NOT_DISTINCT_COUNTABLE_TYPES = (
+    "json",
+    "array",
+    "struct",
+    "map",
+    "variant",
+    "blob",
+    "bytea",
+)
 # Declared data-type substrings treated as free/categorical text.
 _TEXT_SAMPLE_TYPES = ("char", "text", "string", "clob", "enum")
 # JSONB nested-key names that mark a sibling value as unit-qualified (e.g.
@@ -200,12 +224,27 @@ class _SamplingCircuitBreaker:
     Only timeouts and connectivity failures count. A table that raises because
     of a permission or a type the driver cannot decode says nothing about the
     warehouse, and must not disable sampling for the other 85.
+
+    The statement that counts a table's empty columns keeps a streak of its own
+    (``record_failure(..., counting=True)``) and does not touch the one above. A
+    bounded sample that succeeds resets that streak, so without a streak of its
+    own a count that times out on every table would never be stopped and would
+    cost its timeout each time. Tripping it stops the counting only: the samples
+    go on.
+
+    The whole-table uniqueness check (``record_failure(..., uniqueness=True)``)
+    keeps a third streak for the same reason: a successful sample or empty-column
+    count must not clear its timeouts.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._failures: dict[str, int] = defaultdict(int)
         self._tripped: set[str] = set()
+        self._count_failures: dict[str, int] = defaultdict(int)
+        self._count_tripped: set[str] = set()
+        self._unique_failures: dict[str, int] = defaultdict(int)
+        self._unique_tripped: set[str] = set()
 
     @staticmethod
     def _key(connector: "SQLDatabase") -> str:
@@ -224,11 +263,76 @@ class _SamplingCircuitBreaker:
         with self._lock:
             self._failures.pop(self._key(connector), None)
 
-    def record_failure(self, connector: "SQLDatabase", error: BaseException) -> bool:
-        """Count *error* against the warehouse. Returns whether it counted."""
+    def count_is_open(self, connector: "SQLDatabase") -> bool:
+        with self._lock:
+            return self._key(connector) in self._count_tripped
+
+    def record_count_success(self, connector: "SQLDatabase") -> None:
+        with self._lock:
+            self._count_failures.pop(self._key(connector), None)
+
+    def uniqueness_is_open(self, connector: "SQLDatabase") -> bool:
+        with self._lock:
+            return self._key(connector) in self._unique_tripped
+
+    def record_uniqueness_success(self, connector: "SQLDatabase") -> None:
+        with self._lock:
+            self._unique_failures.pop(self._key(connector), None)
+
+    def record_failure(
+        self,
+        connector: "SQLDatabase",
+        error: BaseException,
+        *,
+        counting: bool = False,
+        uniqueness: bool = False,
+    ) -> bool:
+        """Count *error* against the warehouse. Returns whether it counted.
+
+        *counting* marks a failure of the empty-column count and *uniqueness*
+        one of the whole-table uniqueness check. Each adds to its own streak,
+        which only a success of the same statement resets, and never to the
+        sampling streak, so neither can disable value sampling.
+        """
         if not isinstance(error, TimeoutError) and not is_infrastructure_error(error):
             return False
         key = self._key(connector)
+        if uniqueness:
+            with self._lock:
+                self._unique_failures[key] += 1
+                newly_tripped = (
+                    self._unique_failures[key] >= _MAX_CONSECUTIVE_SAMPLE_FAILURES
+                    and key not in self._unique_tripped
+                )
+                if newly_tripped:
+                    self._unique_tripped.add(key)
+            if newly_tripped:
+                logger.warning(
+                    "Whole-table uniqueness checks disabled for %s — %d "
+                    "consecutive checks timed out or could not reach the "
+                    "warehouse. Uniqueness falls back to the sample.",
+                    key,
+                    _MAX_CONSECUTIVE_SAMPLE_FAILURES,
+                )
+            return True
+        if counting:
+            with self._lock:
+                self._count_failures[key] += 1
+                newly_tripped = (
+                    self._count_failures[key] >= _MAX_CONSECUTIVE_SAMPLE_FAILURES
+                    and key not in self._count_tripped
+                )
+                if newly_tripped:
+                    self._count_tripped.add(key)
+            if newly_tripped:
+                logger.warning(
+                    "Counting empty columns disabled for %s — %d consecutive "
+                    "counts timed out or could not reach the warehouse. Sampling "
+                    "continues.",
+                    key,
+                    _MAX_CONSECUTIVE_SAMPLE_FAILURES,
+                )
+            return True
         with self._lock:
             self._failures[key] += 1
             if self._failures[key] < _MAX_CONSECUTIVE_SAMPLE_FAILURES:
@@ -250,6 +354,10 @@ class _SamplingCircuitBreaker:
         with self._lock:
             self._failures.pop(key, None)
             self._tripped.discard(key)
+            self._count_failures.pop(key, None)
+            self._count_tripped.discard(key)
+            self._unique_failures.pop(key, None)
+            self._unique_tripped.discard(key)
 
 
 _sampling_breaker = _SamplingCircuitBreaker()
@@ -282,6 +390,21 @@ def _is_text_sample_type(data_type: str | None) -> bool:
         return False
     lowered = data_type.lower()
     return any(token in lowered for token in _TEXT_SAMPLE_TYPES)
+
+
+def _is_distinct_countable(data_type: str | None) -> bool:
+    """Whether ``COUNT(DISTINCT <column>)`` can run on the declared type.
+
+    ``json``, arrays and structured types have no equality on some engines, and
+    one such column would fail the statement for every column checked with it.
+    """
+    if not data_type:
+        return True
+    lowered = data_type.lower()
+    return not (
+        lowered.endswith("[]")
+        or any(token in lowered for token in _NOT_DISTINCT_COUNTABLE_TYPES)
+    )
 
 
 def _date_shapes_seen(values: Sequence[Any]) -> list[str]:
@@ -369,19 +492,21 @@ def _sample_key(value: Any) -> str:
         return str(value)
 
 
-def _keep_persisted_sample(value: Any) -> bool:
+def _keep_persisted_sample(value: Any, *, repeats: bool = False) -> bool:
     """Whether a profiled value is short enough to persist as a sample.
 
     The length cap exists to keep prose and blobs out of prompts, so it only
     means anything for text: numbers and booleans are always worth persisting
     however many digits they have. Non-scalars are judged by their rendered
-    length, since that is what a reader ultimately sees.
+    length, since that is what a reader ultimately sees. *repeats* says the
+    column's sampled values repeat, so a long value is a category or a name
+    rather than prose, and gets the higher cap.
     """
     if isinstance(value, (bool, int, float)):
         return True
-    if isinstance(value, str):
-        return len(value) <= _MAX_SAMPLE_VALUE_LEN
-    return len(_sample_key(value)) <= _MAX_SAMPLE_VALUE_LEN
+    text = value if isinstance(value, str) else _sample_key(value)
+    limit = _MAX_REPEATED_SAMPLE_VALUE_LEN if repeats else _MAX_SAMPLE_VALUE_LEN
+    return len(text) <= limit
 
 
 def _distinct_values_if_low_cardinality(
@@ -399,13 +524,23 @@ def _distinct_values_if_low_cardinality(
     most-common-values behaviour. The ``LIMIT`` keeps the probe cheap even on
     huge, high-cardinality columns (the scan stops after cap + 1 distinct rows).
     """
-    quoted = quoted_identifier(col_name, getattr(connector, "dialect", None))
+    dialect = getattr(connector, "dialect", None)
+    quoted = quoted_identifier(col_name, dialect)
+    # Built outside the ``try``: a query sqlglot cannot rewrite says nothing
+    # about the warehouse, so it must not reach the sampling breaker.
     try:
-        df = execute_capped(
-            connector,
-            f"SELECT DISTINCT {quoted} FROM {qualified} "
-            f"WHERE {quoted} IS NOT NULL LIMIT {cap + 1}",
+        sql = with_row_limit(
+            f"SELECT DISTINCT {quoted} FROM {qualified} WHERE {quoted} IS NOT NULL",
+            cap + 1,
+            dialect,
         )
+    except ValueError as exc:
+        logger.warning(
+            "Distinct-value probe on %s.%s skipped: %s", qualified, col_name, exc
+        )
+        return None
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         # Falling back to the row sample's top-N is a fine outcome, but a probe
         # that times out is not free: it is a full column scan per text column,
@@ -428,6 +563,142 @@ def _distinct_values_if_low_cardinality(
     return values
 
 
+def _read_count(value: Any) -> int | None:
+    """*value* as a row count, or ``None`` when it does not read as one."""
+    value = _json_ready_sample(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value >= 0 and float(value).is_integer():
+        return int(value)
+    return None
+
+
+def _count_empty_columns(
+    connector: "SQLDatabase",
+    table_name: str,
+    qualified: str,
+    candidates: list[str],
+) -> list[str]:
+    """The *candidates* that hold no value in any row of the table.
+
+    A sample of the first rows cannot show it: a column that is NULL there may
+    hold values further down. One ``COUNT(*)`` and one ``COUNT(<column>)`` per
+    candidate, in a statement per ``_EMPTY_COLUMN_COUNT_BATCH`` columns, read by
+    position because a driver may rename the labels. A column is empty when its
+    count is zero in a statement that counted at least one row.
+
+    Anything else proves nothing: a row count of zero, a number that does not
+    read as an integer, or a statement that fails. A failure counts against the
+    count's own streak (see ``_SamplingCircuitBreaker``), never against the
+    sampling breaker, ends the counting for the table and leaves the rest of its
+    candidates unproven. The streak counts tables: it is reset only when every
+    statement of the table ran, and the result is logged only then.
+    """
+    dialect = getattr(connector, "dialect", None)
+    empty: list[str] = []
+    for start in range(0, len(candidates), _EMPTY_COLUMN_COUNT_BATCH):
+        if _sampling_breaker.is_open(connector) or _sampling_breaker.count_is_open(
+            connector
+        ):
+            break
+        # A wide table runs several full-table reads; a stop request ends them
+        # here rather than after the last one.
+        if is_cancelled():
+            break
+        batch = candidates[start : start + _EMPTY_COLUMN_COUNT_BATCH]
+        counts = ", ".join(
+            f"COUNT({quoted_identifier(name, dialect)}) AS ao_c{position}"
+            for position, name in enumerate(batch)
+        )
+        try:
+            df = execute_capped(
+                connector, f"SELECT COUNT(*) AS ao_n_rows, {counts} FROM {qualified}"
+            )
+            n_rows = _read_count(df.iat[0, 0])
+            non_null = [_read_count(df.iat[0, i + 1]) for i in range(len(batch))]
+        except Exception as exc:
+            _sampling_breaker.record_failure(connector, exc, counting=True)
+            logger.warning(
+                "[%s] counting the values of %d all-null column(s) failed (%s) — "
+                "leaving them unmarked",
+                table_name,
+                len(candidates) - start,
+                type(exc).__name__,
+            )
+            break
+        if n_rows:
+            empty += [name for name, count in zip(batch, non_null) if count == 0]
+    else:
+        # Only a table whose statements all ran resets the count's streak: a
+        # wide table whose first batch succeeds and whose second times out
+        # counts as one failure, not as a failure undone by a success.
+        _sampling_breaker.record_count_success(connector)
+        logger.info(
+            "[%s] %d of %d all-null column(s) confirmed empty",
+            table_name,
+            len(empty),
+            len(candidates),
+        )
+    return empty
+
+
+def _table_distinct_ratios(
+    connector: "SQLDatabase",
+    table_name: str,
+    qualified: str,
+    candidates: list[str],
+) -> dict[str, float]:
+    """The share of distinct non-null values each candidate holds in the table.
+
+    A first-rows sample cannot see a repeat past its prefix, so a column that
+    looked unique there is measured once more over the whole table: one
+    ``COUNT(<column>)`` and one ``COUNT(DISTINCT <column>)`` per candidate in a
+    single statement, read by position because a driver may rename the labels.
+
+    Returns only the candidates the statement measured. A candidate with no
+    non-null value, a count that does not read as an integer, an open breaker,
+    a stop request or a failed statement leaves it out, so the caller keeps the
+    sample's verdict. A failure counts against the check's own streak (see
+    ``_SamplingCircuitBreaker``), which no other statement's success resets.
+    """
+    if not candidates:
+        return {}
+    if _sampling_breaker.is_open(connector) or _sampling_breaker.uniqueness_is_open(
+        connector
+    ):
+        return {}
+    if is_cancelled():
+        return {}
+    dialect = getattr(connector, "dialect", None)
+    counts = ", ".join(
+        f"COUNT({quoted}) AS ao_n{position}, COUNT(DISTINCT {quoted}) AS ao_d{position}"
+        for position, name in enumerate(candidates)
+        if (quoted := quoted_identifier(name, dialect))
+    )
+    try:
+        df = execute_capped(connector, f"SELECT {counts} FROM {qualified}")
+        measured = [
+            (_read_count(df.iat[0, 2 * i]), _read_count(df.iat[0, 2 * i + 1]))
+            for i in range(len(candidates))
+        ]
+    except Exception as exc:
+        _sampling_breaker.record_failure(connector, exc, uniqueness=True)
+        logger.warning(
+            "[%s] checking the uniqueness of %d column(s) over the table failed "
+            "(%s) — keeping the sample's verdict",
+            table_name,
+            len(candidates),
+            type(exc).__name__,
+        )
+        return {}
+    _sampling_breaker.record_uniqueness_success(connector)
+    return {
+        name: distinct / non_null
+        for name, (non_null, distinct) in zip(candidates, measured)
+        if non_null and distinct is not None
+    }
+
+
 def probe_ascending_distinct_values(
     connector: "SQLDatabase",
     schema_name: str | None,
@@ -444,14 +715,26 @@ def probe_ascending_distinct_values(
     """
     if _sampling_breaker.is_open(connector):
         return None
-    quoted = quoted_identifier(column_name, getattr(connector, "dialect", None))
+    dialect = getattr(connector, "dialect", None)
+    quoted = quoted_identifier(column_name, dialect)
     qualified = connector.qualify(schema_name, table_name)
     try:
-        df = execute_capped(
-            connector,
-            f"SELECT DISTINCT {quoted} FROM {qualified} WHERE {quoted} IS NOT NULL "
-            f"ORDER BY {quoted} LIMIT {KEY_DISTINCT_VALUES_LIMIT}",
+        sql = with_row_limit(
+            f"SELECT DISTINCT {quoted} FROM {qualified} "
+            f"WHERE {quoted} IS NOT NULL ORDER BY {quoted}",
+            KEY_DISTINCT_VALUES_LIMIT,
+            dialect,
         )
+    except ValueError as exc:
+        logger.warning(
+            "Ascending distinct-value probe on %s.%s skipped: %s",
+            qualified,
+            column_name,
+            exc,
+        )
+        return None
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(
@@ -499,6 +782,69 @@ def _store_key_distinct_values(
     store_column_distinct_values(table["id"], values)
 
 
+def _catalog_names_by_label(
+    labels: Sequence[Any], catalog_names: Sequence[str]
+) -> dict[Any, str]:
+    """Map the sample frame's column labels to the table's catalog column names.
+
+    A driver may return result labels in another case than the catalog holds,
+    while everything profiling stores or returns is matched on the catalog
+    name. In order: a label equal to a catalog name is that column; otherwise
+    a label whose case-folded form equals the case-folded name of exactly one
+    catalog column is that column. A label left without a column, or sharing
+    one with another label, is absent from the result and is not profiled.
+    """
+    names = set(catalog_names)
+    names_by_folded: dict[str, list[str]] = defaultdict(list)
+    for name in names:
+        names_by_folded[name.casefold()].append(name)
+    label_texts = {str(label) for label in labels}
+
+    targets: list[str | None] = []
+    for label in labels:
+        text = str(label)
+        if text in names:
+            targets.append(text)
+            continue
+        alike = names_by_folded.get(text.casefold(), [])
+        # A column whose exact name is among the labels belongs to that label.
+        folds_to_one = len(alike) == 1 and alike[0] not in label_texts
+        targets.append(alike[0] if folds_to_one else None)
+
+    claims = Counter(target for target in targets if target is not None)
+    return {
+        label: target
+        for label, target in zip(labels, targets)
+        if target is not None and claims[target] == 1
+    }
+
+
+def _declares_unsampled_types(connector: "SQLDatabase") -> bool:
+    """Whether *connector* keeps any column type out of the row sample."""
+    types = getattr(connector, "unsampled_column_types", None)
+    return isinstance(types, (set, frozenset)) and bool(types)
+
+
+def _unsampled_column_names(
+    columns: list[dict[str, Any]], connector: "SQLDatabase"
+) -> set[str]:
+    """Columns whose declared type the connector keeps out of the row sample.
+
+    See :attr:`SQLDatabase.unsampled_column_types`. The type is compared in
+    upper case without its length, so ``LONG RAW`` and ``TIMESTAMP(6)`` read
+    as the catalog stores them.
+    """
+    if not _declares_unsampled_types(connector):
+        return set()
+    types = connector.unsampled_column_types
+    return {
+        name
+        for col in columns
+        if (name := col.get("name"))
+        and str(col.get("data_type") or "").split("(", 1)[0].strip().upper() in types
+    }
+
+
 def calculate_columns_profiling(
     table: dict[str, Any],
     columns: list[dict[str, Any]],
@@ -535,7 +881,10 @@ def calculate_columns_profiling(
     Runs ``SELECT * ... LIMIT 1000`` and, for every column, computes an
     ``is_unique`` flag (at least 95% of non-null values distinct, the measured
     share persisted as ``distinct_ratio``) and the 5 most-common
-    values. For non-unique text columns whose sample yields fewer than 5
+    values. When the sample is full (the table may hold more rows than it
+    read) and ``probe_distinct_values`` is on, every column it judged unique is
+    measured again over the whole table in one statement
+    (``_table_distinct_ratios``), and that ratio replaces the sample's. For non-unique text columns whose sample yields fewer than 5
     distinct values, runs a ``SELECT DISTINCT`` probe to capture rare enum
     values that the row prefix may have missed.
 
@@ -570,8 +919,20 @@ def calculate_columns_profiling(
     all.
 
     Returns ``{column_name: {"sample_values": [top-5 values], "is_unique":
-    bool, "format": str | None}}`` for *all* columns (values unfiltered —
-    includes dates, uuids and long strings).
+    bool, "format": str | None}}`` for every profiled column (values
+    unfiltered — includes dates, uuids and long strings).
+
+    Every column name above is the catalog column name, not the sample frame's
+    label: the labels are mapped once, before the per-column work (see
+    ``_catalog_names_by_label``), and a label that maps to no single catalog
+    column is not profiled.
+
+    A column that is NULL in every sampled row is counted over the whole table
+    (see ``_count_empty_columns``). One that holds no value there is not probed
+    and is stored with ``sample_values = '[]'`` (``store_empty_column_marks``);
+    every other sampled column loses a ``'[]'`` an earlier compilation left. The
+    count is an unbounded read like the DISTINCT probe, so it runs under the
+    same switches: ``probe_distinct_values`` and ``capture_sample_values``.
     """
     schema_name = table.get("schema_name")
     table_name = table["name"]
@@ -584,16 +945,21 @@ def calculate_columns_profiling(
 
     if pii_columns is None:
         pii_columns = pii_column_names(columns)
-    if pii_columns:
+    skipped = set(pii_columns) | _unsampled_column_names(columns, connector)
+    # A connector that keeps some types out of the sample never gets ``*``: a
+    # large-object column added since the catalog was read would come back with
+    # it, and be read in full before profiling could ignore it.
+    if skipped or _declares_unsampled_types(connector):
         dialect = getattr(connector, "dialect", None)
         selected = [
             quoted_identifier(name, dialect)
             for col in columns
-            if (name := col.get("name")) and name not in pii_columns
+            if (name := col.get("name")) and name not in skipped
         ]
         if not selected:
             logger.info(
-                "[%s] every column is tagged PII — skipping value sampling",
+                "[%s] every column is tagged PII or too large to sample — "
+                "skipping value sampling",
                 table_name,
             )
             return {}
@@ -602,10 +968,16 @@ def calculate_columns_profiling(
         select_list = "*"
 
     try:
-        df = execute_capped(
-            connector,
-            f"SELECT {select_list} FROM {qualified} LIMIT {_PROFILING_SAMPLE_LIMIT}",
+        sql = with_row_limit(
+            f"SELECT {select_list} FROM {qualified}",
+            _PROFILING_SAMPLE_LIMIT,
+            getattr(connector, "dialect", None),
         )
+    except ValueError as exc:
+        logger.warning("[%s] column profiling skipped: %s", table_name, exc)
+        return {}
+    try:
+        df = execute_capped(connector, sql)
     except Exception as exc:
         _sampling_breaker.record_failure(connector, exc)
         logger.warning(
@@ -627,8 +999,38 @@ def calculate_columns_profiling(
     distinct_ratios: dict[str, float] = {}
     date_formats: dict[str, str] = {}
 
-    for column in df.columns:
-        col_name = str(column)
+    labels = list(df.columns)
+    # A label may map only to a column that was allowed into the sample: a
+    # driver that shortens a label must not point it at a withheld PII column.
+    mappable_names = [name for name in type_by_column if name not in pii_columns]
+    catalog_name_by_label = _catalog_names_by_label(labels, mappable_names)
+    skipped = len(labels) - len(catalog_name_by_label)
+    if skipped:
+        logger.warning(
+            "[%s] %d of %d sampled column label(s) match no single catalog "
+            "column — not profiled",
+            table_name,
+            skipped,
+            len(labels),
+        )
+
+    empty_columns: list[str] = []
+    if capture_sample_values and probe_distinct_values:
+        all_null = [
+            catalog_name_by_label[label]
+            for label, is_null in zip(labels, df.isna().all())
+            if is_null and label in catalog_name_by_label
+        ]
+        if all_null:
+            empty_columns = _count_empty_columns(
+                connector, table_name, qualified, all_null
+            )
+    empty_set = set(empty_columns)
+
+    for column in labels:
+        col_name = catalog_name_by_label.get(column)
+        if col_name is None:
+            continue
         try:
             series = df[column].dropna()
             values = [_json_ready_sample(v) for v in series.tolist()]
@@ -672,6 +1074,7 @@ def calculate_columns_profiling(
             and not is_unique
             and len(top5) < _PROFILING_TOP_N
             and _is_text_sample_type(declared_type)
+            and col_name not in empty_set
         ):
             distinct_vals = _distinct_values_if_low_cardinality(
                 connector, qualified, col_name, _LOW_CARDINALITY_MAX
@@ -880,7 +1283,8 @@ def calculate_columns_profiling(
                 sample_values[col_name] = json_keys[:20]
             continue
 
-        filtered = [v for v in col_values if _keep_persisted_sample(v)]
+        repeats = distinct_ratio is not None and distinct_ratio < _UNIQUE_RATIO
+        filtered = [v for v in col_values if _keep_persisted_sample(v, repeats=repeats)]
         if _is_text_sample_type(declared_type):
             # Checked against the full up-to-1000-row sample, not just the
             # top-5/distinct values kept for display — a minority format can
@@ -897,8 +1301,37 @@ def calculate_columns_profiling(
 
     table_id = table["id"]
     if capture_sample_values:
-        store_column_sample_values(table_id, sample_values)
+        # One transaction: the samples and the marks of one compilation stand
+        # or fall together, so a failed marks write cannot leave new samples
+        # beside the marks of an earlier compilation.
+        with write_transaction():
+            store_column_sample_values(table_id, sample_values)
+            store_empty_column_marks(
+                table_id,
+                empty_columns,
+                [
+                    name
+                    for name in catalog_name_by_label.values()
+                    if name not in empty_set
+                ],
+            )
     if profile_uniqueness:
+        # A sample shorter than the cap is the whole table, so its verdict
+        # already holds; a full one only saw the table's first rows.
+        # An unbounded read, so it runs under the same switch as the DISTINCT
+        # probe and the empty-column count.
+        if probe_distinct_values and len(df) >= _PROFILING_SAMPLE_LIMIT:
+            candidates = [
+                name
+                for name, unique in uniqueness.items()
+                if unique and _is_distinct_countable(type_by_column.get(name))
+            ]
+            for name, ratio in _table_distinct_ratios(
+                connector, table_name, qualified, candidates
+            ).items():
+                uniqueness[name] = ratio >= _UNIQUE_RATIO
+                distinct_ratios[name] = ratio
+                profiling[name]["is_unique"] = uniqueness[name]
         store_column_uniqueness(table_id, uniqueness)
         store_column_distinct_ratios(table_id, distinct_ratios)
     if detect_date_formats:
@@ -1232,41 +1665,76 @@ def commit_terms(
     result_attr_names: list[str],
     fallback_reason: str | None = None,
 ) -> None:
-    """Write table-private Terms and their ColumnAttributes to the store.
+    """Write a table's Terms and required ColumnAttributes in one transaction.
 
     *fallback_reason* stores the Terms as placeholders; see
     :func:`auto_ontology.dal.terms.upsert_table_term`.
     """
-    for term, assignments in persisted_terms:
-        proposed_name = term.name
-        persisted = upsert_table_term(
-            proposed_name,
-            term.description,
-            table_id,
-            synonyms=term.synonyms,
-            fallback_reason=fallback_reason,
-        )
-        if persisted is None:
-            continue
-        _, term.name = persisted
-        if term.name != proposed_name:
-            logger.info(
-                "Qualified colliding Term name %r as %r for table %s",
-                proposed_name,
+    if not persisted_terms:
+        return
+
+    for attempt in range(2):
+        try:
+            term_names, attr_names = _write_table_terms(
+                persisted_terms, spec_by_column, table_id, fallback_reason
+            )
+        except DBAPIError as exc:
+            if attempt == 1 or not isinstance(exc.orig, DeadlockDetected):
+                raise
+            logger.warning(
+                "Retrying Term writes after a deadlock for table %s", table_id
+            )
+        else:
+            result_term_names.extend(term_names)
+            result_attr_names.extend(attr_names)
+            return
+
+
+def _write_table_terms(
+    persisted_terms: list,
+    spec_by_column: dict[str, ColumnAttributeSpec],
+    table_id: str,
+    fallback_reason: str | None,
+) -> tuple[list[str], list[str]]:
+    term_names: list[str] = []
+    attr_names: list[str] = []
+    with write_transaction():
+        for term, assignments in persisted_terms:
+            persisted = upsert_table_term(
                 term.name,
+                term.description,
                 table_id,
+                synonyms=term.synonyms,
+                fallback_reason=fallback_reason,
             )
-        result_term_names.append(term.name)
-        for assignment in assignments:
-            spec = spec_by_column[assignment.source_column]
-            merge_column_attribute(
-                term_name=term.name,
-                table_id=table_id,
-                source_column=spec.source_column,
-                attr_name=spec.display_name,
-                datatype=spec.datatype,
-            )
-            result_attr_names.append(spec.display_name)
+            if persisted is None:
+                continue
+            _, term_name = persisted
+            if term_name != term.name:
+                logger.info(
+                    "Qualified colliding Term name %r as %r for table %s",
+                    term.name,
+                    term_name,
+                    table_id,
+                )
+            term_names.append(term_name)
+            for assignment in assignments:
+                spec = spec_by_column[assignment.source_column]
+                attribute_id = merge_column_attribute(
+                    term_name=term_name,
+                    table_id=table_id,
+                    source_column=spec.source_column,
+                    attr_name=spec.display_name,
+                    datatype=spec.datatype,
+                )
+                if attribute_id is None:
+                    raise RuntimeError(
+                        f"Could not link column {spec.source_column!r} "
+                        f"to Term {term_name!r} for table {table_id}"
+                    )
+                attr_names.append(spec.display_name)
+
+    return term_names, attr_names
 
 
 def _extract_sql_attributes_for_table(

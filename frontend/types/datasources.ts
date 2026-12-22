@@ -52,6 +52,8 @@ export type Schema = {
 	owner_id?: string | null;
 	/** ISO timestamp the schema was added to the catalog. Null for one that predates it. */
 	created?: string | null;
+	/** The tags on the schema; its page is built from the database's list, as a table's is. */
+	tags?: TagChip[];
 };
 
 export type Database = {

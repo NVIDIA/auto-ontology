@@ -215,7 +215,7 @@ class _PgConnection:
 
 
 class _PgCursor:
-    description = [("v",)]
+    description = [("v", None)]
 
     def __init__(self, conn: _PgConnection) -> None:
         self._conn = conn
@@ -331,7 +331,7 @@ def test_live_postgres_cancels_and_does_not_leak_the_cap() -> None:
 class _MySQLCursor:
     """Records statements; rejects SETs of *reject* the way the server does."""
 
-    description = [("v",)]
+    description = [("v", mysql.connector.FieldType.LONGLONG)]
 
     def __init__(self, reject: tuple[str, ...]) -> None:
         self.executed: list[tuple[str, Any]] = []

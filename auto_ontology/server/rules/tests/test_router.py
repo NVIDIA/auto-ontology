@@ -22,14 +22,18 @@ is why the route is the only place either can be refused.
 from __future__ import annotations
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
+from auto_ontology.server.identity import INTERNAL_USER_HEADER
+from auto_ontology.server.rules import router as rules_router
 from auto_ontology.server.rules.router import (
     _validated_filters,
     _validated_search_term,
 )
+from auto_ontology.server.search import router as search_router
 from auto_ontology.server.search.constants import UNTAGGED_FILTER_VALUE
-from auto_ontology.server.search.router import GlobalSearchFilters
+from auto_ontology.server.search.router import CountFilter, GlobalSearchFilters
 
 #: Terms made only of characters the tokeniser treats as separators. Long
 #: enough to clear the floor, which is what makes them worth a second check.
@@ -87,3 +91,42 @@ def test_a_rule_filtering_on_real_tags_is_kept(tags: list[str] | None) -> None:
     """ "Label everything already tagged PII" stays true however often it runs."""
     filters = GlobalSearchFilters(tags=tags)
     assert _validated_filters(filters) is filters
+
+
+@pytest.mark.parametrize(
+    "path", ["/rules", "/search/global-search", "/search/global-search/count"]
+)
+@pytest.mark.parametrize(
+    "count_filter",
+    [{"op": "between", "value": 1}, {"op": "between", "value": 1, "value_to": None}],
+)
+def test_incomplete_count_range_returns_422(
+    path: str, count_filter: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def resolve_tags_unexpectedly(_tags: list) -> list[str]:
+        pytest.fail("An invalid range must be rejected before resolving rule tags")
+
+    monkeypatch.setattr(rules_router, "_resolved_tags", resolve_tags_unexpectedly)
+    app = FastAPI()
+    app.include_router(rules_router.router)
+    app.include_router(search_router.router)
+    response = TestClient(app).post(
+        path,
+        headers={INTERNAL_USER_HEADER: "user-1"},
+        json={
+            "name": "Revenue",
+            "search_term": "revenue",
+            "tags": [{"id": "tag-1"}],
+            "filters": {"columns_count": count_filter},
+        },
+    )
+
+    assert response.status_code == 422
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "filters", "columns_count"]
+    assert "value_to is required" in error["msg"]
+
+
+def test_complete_range_and_other_operators_are_accepted() -> None:
+    assert CountFilter(op="between", value=0, value_to=0).value_to == 0
+    assert CountFilter(op="gte", value=1).value_to is None
