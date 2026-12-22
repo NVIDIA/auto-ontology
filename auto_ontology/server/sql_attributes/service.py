@@ -18,8 +18,7 @@ from auto_ontology.catalog.store.queries import add_query
 from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.constants import Props
 
-from auto_ontology.connectors import get_connectors
-from auto_ontology.connectors.registry import connector_unavailable
+from auto_ontology.connectors.registry import get_connector_snapshot
 from auto_ontology.dal import sql_attributes as sql_attr_dal
 from auto_ontology.dal.pii import realign_sql_attribute_pii
 from auto_ontology.dal.session import write_transaction
@@ -77,42 +76,33 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
-def _resolve_connector(connector: str) -> str:
-    """Look up a loaded connector by name and return its ``database_name``."""
-    key = connector.casefold()
-    connectors = get_connectors()
-    for c in connectors:
-        if c.database_name == connector:
-            return c.database_name
-    if connector_unavailable(connector):
-        raise ValueError(f"Connector {connector!r} is currently unavailable")
-    for c in connectors:
-        if c.database_name.casefold() == key:
-            return c.database_name
-    raise ValueError(f"Connector {connector!r} not found among loaded connectors")
+def _resolve_sql_scope(connector: str | None) -> tuple[str | None, list[str]]:
+    """Resolve catalog and dialects together for validation and persistence.
 
-
-def _resolve_database_name(connector: str | None) -> str | None:
-    """Resolve which database to validate SQL against.
-
-    The public create/update/validate API never asks the client for a
-    connector (see ``auto_ontology/connectors/registry.py`` — connectors are a
-    server-side concept). When *connector* is omitted we resolve it
-    automatically: with exactly one configured connector there's no
-    ambiguity, so validation is scoped to its dialect/catalog; with zero
-    or multiple connectors we fall back to validating against the full
-    catalog (all dialects, all schemas), same as CustomAnalysis.
-
-    Internal callers that already know the target database (e.g. the
-    semantic pipeline, which processes one database at a time) may still
-    pass *connector* explicitly to keep that precision.
+    An implicit target uses one database when exactly one is configured and
+    all databases otherwise. A partial load can change both that decision
+    and the available dialects, so require a complete snapshot in this case.
+    Internal callers naming a healthy connector can still use it directly.
     """
+    snapshot = get_connector_snapshot()
     if connector is not None:
-        return _resolve_connector(connector)
-    connectors = get_connectors()
-    if len(connectors) == 1:
-        return connectors[0].database_name
-    return None
+        match = snapshot.resolve(connector)
+        if match is None:
+            if snapshot.unavailable(connector):
+                raise ValueError(f"Connector {connector!r} is currently unavailable")
+            raise ValueError(
+                f"Connector {connector!r} not found among loaded connectors"
+            )
+        database_name = match.database_name
+    elif snapshot.pending:
+        raise SqlAttributeSqlError(
+            "A configured connector is currently unavailable. Retry SQL validation after it reconnects."
+        )
+    else:
+        database_name = (
+            snapshot.loaded[0].database_name if len(snapshot.loaded) == 1 else None
+        )
+    return database_name, get_dialects(database_name, snapshot=snapshot)
 
 
 def _persist_attr_with_sql(
@@ -195,10 +185,10 @@ def validate_sql_attribute(
         if conflict is not None:
             raise SqlAttributeExpressionConflict("SQL snippet already exists")
 
-    database_name = _resolve_database_name(connector)
+    database_name, dialects = _resolve_sql_scope(connector)
     validate_sql(
         expression,
-        get_dialects(database_name),
+        dialects,
         get_schemas(database_name),
     )
     return {"valid": True, "expression": expression}
@@ -258,7 +248,7 @@ def create_sql_attribute(
     Raises :class:`SqlAttributeSqlError` when the SQL can't be resolved.
     Raises ``ValueError`` when the Term doesn't exist.
     """
-    database_name = _resolve_database_name(connector)
+    database_name, dialects = _resolve_sql_scope(connector)
 
     conflict = find_attr_by_name(name, exclude_id=None)
     if conflict is not None:
@@ -280,7 +270,7 @@ def create_sql_attribute(
 
     query_obj = validate_sql(
         expression,
-        get_dialects(database_name),
+        dialects,
         get_schemas(database_name),
     )
 
@@ -364,7 +354,7 @@ def update_sql_attribute(
         next_description = (
             description if description is not None else existing.get("description", "")
         )
-        database_name = _resolve_database_name(connector)
+        database_name, dialects = _resolve_sql_scope(connector)
 
         name_changed = (existing.get("name") or "").strip() != next_name
         expression_changed = (
@@ -384,7 +374,7 @@ def update_sql_attribute(
 
         query_obj = validate_sql(
             expression,
-            get_dialects(database_name),
+            dialects,
             get_schemas(database_name),
         )
 

@@ -17,8 +17,7 @@ from auto_ontology.connectors.base import SQLDatabase
 
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.connectors.registry import (
-    connector_unavailable,
-    get_connectors,
+    get_connector_snapshot,
     invalidate_connectors_cache,
 )
 from auto_ontology.dal.reset import delete_all_data, delete_semantic_layer
@@ -151,31 +150,14 @@ def trigger_ingest(connection: dict[str, Any]) -> None:
             # pick it up, then ingest via the same connectors the scheduler uses
             # (schema filter included).
             invalidate_connectors_cache()
-            exact = database_name.strip()
-            key = exact.casefold()
-            connectors = get_connectors()
-            connector = next(
-                (
-                    c
-                    for c in connectors
-                    if str(getattr(c, "database_name", "")).strip() == exact
-                ),
-                None,
-            )
-            if connector is None and connector_unavailable(exact):
+            snapshot = get_connector_snapshot()
+            connector = snapshot.resolve(database_name)
+            if connector is None and snapshot.unavailable(database_name):
                 logger.error(
                     "Ingest skipped: connector unavailable for database %s",
                     database_name,
                 )
                 return
-            connector = connector or next(
-                (
-                    c
-                    for c in connectors
-                    if str(getattr(c, "database_name", "")).strip().casefold() == key
-                ),
-                None,
-            )
             if connector is None:
                 logger.error(
                     "Ingest skipped: no loaded connector for database %s",

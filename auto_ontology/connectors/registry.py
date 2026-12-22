@@ -409,19 +409,43 @@ def _retry_connectors(
             )
 
 
-def connector_unavailable(database: str) -> bool:
-    """Whether a saved connection failed to load and is awaiting retry.
+class ConnectorSnapshot(NamedTuple):
+    """Loaded connectors and pending names captured under the same cache lock."""
 
-    Environment URLs have no authoritative catalog name until connected.
-    """
-    key = database.strip().casefold()
-    with _connectors_lock:
-        return bool(key) and any(
-            source.database.casefold() == key for source in _pending
+    loaded: tuple[SQLDatabase, ...]
+    pending: tuple[str, ...] = ()
+
+    def unavailable(self, database: str) -> bool:
+        key = database.strip().casefold()
+        # Env-only URLs have no authoritative database name until connected.
+        return bool(key) and any(name.casefold() == key for name in self.pending)
+
+    def resolve(self, database: str) -> SQLDatabase | None:
+        """Never substitute a folded match for an unavailable saved source."""
+        exact = database.strip()
+        for connector in self.loaded:
+            if connector.database_name.strip() == exact:
+                return connector
+        if self.unavailable(exact):
+            return None
+        key = exact.casefold()
+        return next(
+            (c for c in self.loaded if c.database_name.strip().casefold() == key), None
         )
 
 
+def _snapshot_locked() -> ConnectorSnapshot:
+    return ConnectorSnapshot(
+        tuple(_connectors or ()), tuple(source.database for source in _pending)
+    )
+
+
 def get_connectors() -> list[SQLDatabase]:
+    """Return a copy of the currently loaded connectors."""
+    return list(get_connector_snapshot().loaded)
+
+
+def get_connector_snapshot() -> ConnectorSnapshot:
     """Return cached connectors for all configured connections.
 
     Text-to-SQL resolves the execution connector from
@@ -469,7 +493,7 @@ def get_connectors() -> list[SQLDatabase]:
                         logger.exception("Failed to start connector retry thread")
                         _retrying_generation = None
                         _retry_after = time.monotonic() + _RETRY_INTERVAL_S
-                return list(_connectors)
+                return _snapshot_locked()
 
         # Each source yields (connection string, schema allowlist, and table filter).
         # Build connector instances after releasing the cache lock so invalidation
@@ -521,11 +545,11 @@ def get_connectors() -> list[SQLDatabase]:
                     _connectors = loaded
                     _pending = pending
                     _retry_after = time.monotonic() + _RETRY_INTERVAL_S
-                connectors = list(_connectors or [])
+                snapshot = _snapshot_locked()
         except Exception:
             logger.exception("Failed to load configured connectors")
             with _connectors_condition:
-                connectors = list(_connectors or [])
+                snapshot = _snapshot_locked()
                 stale_connectors = loaded
         finally:
             with _connectors_condition:
@@ -543,4 +567,4 @@ def get_connectors() -> list[SQLDatabase]:
 
         if stale_load:
             continue
-        return connectors
+        return snapshot

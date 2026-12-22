@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from auto_ontology.connectors.registry import ConnectorSnapshot
 from auto_ontology.ingestion_service.data_scheduler import DataScheduler
 from auto_ontology.ingestion_service.semantic_scheduler import SemanticScheduler
 
@@ -244,7 +245,11 @@ def test_trigger_ingest_re_applies_the_rules(
     import auto_ontology.ingestion_service.ingest as mod
 
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda: [_Connector("pagila")])
+    monkeypatch.setattr(
+        mod,
+        "get_connector_snapshot",
+        lambda: ConnectorSnapshot((_Connector("pagila"),)),
+    )
     pii_runs: list[bool] = []
     monkeypatch.setattr(
         mod, "detect_and_tag_pii", lambda _columns: pii_runs.append(True)
@@ -269,8 +274,10 @@ def test_trigger_ingest_prefers_exact_name_before_casefold_fallback(
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
     monkeypatch.setattr(
         mod,
-        "get_connectors",
-        lambda: [_Connector("straße"), _Connector("STRASSE"), _Connector("pagila")],
+        "get_connector_snapshot",
+        lambda: ConnectorSnapshot(
+            (_Connector("straße"), _Connector("STRASSE"), _Connector("pagila"))
+        ),
     )
     monkeypatch.setattr(mod, "run_ingest", lambda c: ingested.append(c.database_name))
     _stub_rules(monkeypatch)
@@ -291,8 +298,13 @@ def test_trigger_ingest_reports_unavailable_before_casefold_fallback(
 
     ingested: list[str] = []
     monkeypatch.setattr(mod, "invalidate_connectors_cache", lambda: None)
-    monkeypatch.setattr(mod, "get_connectors", lambda: [_Connector("sales")])
-    monkeypatch.setattr(mod, "connector_unavailable", lambda name: name == "Sales")
+    snapshots = iter(
+        [
+            ConnectorSnapshot((_Connector("sales"),), ("Sales",)),
+            ConnectorSnapshot((_Connector("sales"), _Connector("Sales"))),
+        ]
+    )
+    monkeypatch.setattr(mod, "get_connector_snapshot", lambda: next(snapshots))
     monkeypatch.setattr(mod, "run_ingest", lambda c: ingested.append(c.database_name))
     mod.trigger_ingest({"database": "Sales"})
     for thread in threading.enumerate():

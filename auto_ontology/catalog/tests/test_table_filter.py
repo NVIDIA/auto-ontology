@@ -205,9 +205,10 @@ def test_get_connectors_skips_a_connection_it_cannot_build(
     first = registry.get_connectors()
     assert [c.database_name for c in first] == ["sqlite:///ok"]
 
-    assert registry.connector_unavailable("sales")
-    assert registry.connector_unavailable("FLAKY")
-    assert not registry.connector_unavailable("unknown")
+    original = registry.get_connector_snapshot()
+    assert original.unavailable("sales")
+    assert original.unavailable("FLAKY")
+    assert not original.unavailable("unknown")
 
     # Within the retry interval nothing is re-attempted and the cached
     # connector is handed back as is.
@@ -230,10 +231,12 @@ def test_get_connectors_skips_a_connection_it_cannot_build(
     assert [c.database_name for c in healed] == ["sqlite:///ok", "sqlite:///flaky"]
     assert healed[0] is first[0]
     assert len(registry._pending) == 1
-    assert not registry.connector_unavailable("flaky")
-    assert registry.connector_unavailable("sales")
+    assert original.unavailable("flaky")
+    assert not registry.get_connector_snapshot().unavailable("flaky")
+    assert registry.get_connector_snapshot().unavailable("sales")
     registry.invalidate_connectors_cache()
-    assert not registry.connector_unavailable("sales")
+    assert not registry._pending
+    assert original.unavailable("sales")
 
 
 def test_cold_connector_load_waits_for_concurrent_readers_without_blocking_invalidation(
@@ -511,7 +514,44 @@ def test_all_failed_sources_are_unavailable_instead_of_unknown(
     monkeypatch.setattr(registry, "_pending", [])
     monkeypatch.setattr(registry, "_retry_after", 0.0)
     assert registry.get_connectors() == []
+    with pytest.raises(service.SqlAttributeSqlError, match="currently unavailable"):
+        service.validate_sql_attribute(expression="SELECT id FROM t")
     with pytest.raises(ValueError, match="currently unavailable"):
-        service._resolve_connector("sales")
+        service._resolve_sql_scope("sales")
     with pytest.raises(ValueError, match="not found"):
-        service._resolve_connector("unknown")
+        service._resolve_sql_scope("unknown")
+
+
+def test_sql_attribute_scope_is_stable_during_outages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.connectors.registry import ConnectorSnapshot
+    from auto_ontology.server.sql_attributes import service
+    from auto_ontology.server import sql_utils
+
+    healthy = SimpleNamespace(database_name="sales", dialect="tsql")
+    other = SimpleNamespace(database_name="orders", dialect="postgres")
+    monkeypatch.setattr(service, "get_connector_snapshot", lambda: snapshot)
+    monkeypatch.setattr(
+        sql_utils, "get_connectors", lambda: pytest.fail("second registry read")
+    )
+    snapshot = ConnectorSnapshot((healthy, other))
+    assert service._resolve_sql_scope(None) == (None, ["tsql", "postgres"])
+    snapshot = ConnectorSnapshot((healthy,), ("orders",))
+    assert service._resolve_sql_scope("sales") == ("sales", ["tsql"])
+    for snapshot in (
+        snapshot,
+        ConnectorSnapshot((), ("sales", "orders")),
+        ConnectorSnapshot((), ("",)),
+    ):
+        with pytest.raises(service.SqlAttributeSqlError, match="unavailable"):
+            service.validate_sql_attribute(expression="SELECT id FROM t")
+    snapshot = ConnectorSnapshot((healthy,))
+    assert service._resolve_sql_scope(None) == ("sales", ["tsql"])
+    monkeypatch.setattr(sql_utils, "fetch_schema_ids_for_database", lambda db: [])
+    monkeypatch.setattr(
+        sql_utils,
+        "get_schemas_by_ids",
+        lambda ids: pytest.fail("would load all schemas"),
+    )
+    assert sql_utils.get_schemas("sales") == {}

@@ -30,7 +30,7 @@ from sqlalchemy import select
 from auto_ontology.catalog import ingest_catalog
 from auto_ontology.catalog.tests import catalog_inspector as catalog
 from auto_ontology.connectors.base import SQLDatabase
-from auto_ontology.connectors.registry import create_connector
+from auto_ontology.connectors.registry import ConnectorSnapshot, create_connector
 from auto_ontology.connectors.sqlite import SQLiteDatabase
 from auto_ontology.dal import schema as s
 from auto_ontology.dal.datasources import fetch_all_tables_without_term
@@ -71,7 +71,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[ReviewWorld]:
         pytest.skip(f"Catalog migration unavailable: {exc}")
     w = ReviewWorld(get_postgres_connection_string())
     retriever = Retriever(w.vdb, embedding.get_embed_params())
-    monkeypatch.setattr(service, "get_connectors", lambda: w.sources)
+    monkeypatch.setattr(
+        service, "get_connector_snapshot", lambda: ConnectorSnapshot(tuple(w.sources))
+    )
     monkeypatch.setattr(sql_utils, "get_connectors", lambda: w.sources)
     monkeypatch.setattr(service, "get_semantic_vdb", lambda: w.vdb)
     monkeypatch.setattr(
