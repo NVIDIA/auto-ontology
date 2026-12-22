@@ -375,10 +375,10 @@ def test_the_semantic_reset_leaves_the_catalog_standing(world) -> None:
     assert _exists(s.catalog_column, shop.column)
 
 
-def test_an_invalid_embedding_setting_does_not_block_a_scoped_reset(
+def test_a_scoped_reset_uses_default_dimensions_when_unset(
     world, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Erasing vectors needs no embedding model, so the setting is not consulted.
+    """A deployment without an explicit embedding dimension can reset a scope.
 
     Scoped only: the unscoped form would empty the real semantic collection.
     """
@@ -386,7 +386,7 @@ def test_an_invalid_embedding_setting_does_not_block_a_scoped_reset(
     shop = make("shop")
     term = shop.term("Order")
     monkeypatch.setattr(r, "get_semantic_vdb", get_semantic_vdb)
-    monkeypatch.setenv("EMBEDDING_DIMENSIONS", "")
+    monkeypatch.delenv("EMBED_DIMENSIONS", raising=False)
 
     r.delete_semantic_layer(shop.name)
 
