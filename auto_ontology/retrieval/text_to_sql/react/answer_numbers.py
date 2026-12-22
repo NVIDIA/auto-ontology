@@ -27,9 +27,13 @@ within about 1%, it equals a value in the rows (a numeric cell, a number inside
 a text cell), the row count, a column's sum, or, for a short result, a
 difference or ratio of two cells in one row or one column, or a cell's share of
 its column. Thousands separators, currency signs, ``K``/``M``/``B``,
-thousand/million/billion and percentages are understood. A ratio that holds for
-any data cannot support a percentage: a cell over itself, the one value that
-makes up a whole column, and the row count.
+thousand/million/billion and percentages are understood, and so is a minus
+written as U+2212 (the typographic minus). A number written without a sign may
+stand for a negative value, because finance prose carries the sign in words or
+brackets ("a net loss of $1,234.50", "($1,234.50)", "fell 3.2%"); a sign the
+answer writes is checked as written. A ratio that holds for any data cannot
+support a percentage: a cell over itself, the one value that makes up a whole
+column, and the row count.
 
 Not checked: years, dates and times, numbers the question states, numbers in the
 SQL (IDs, thresholds, ``LIMIT``), numbers in code spans, numbers inside
@@ -68,8 +72,8 @@ _SCALES = {
 }
 
 _NUMBER = re.compile(
-    r"(?<![\w.\-/#])(?<!\d:)"
-    r"(?P<sign>-?)[$€£]?(?P<digits>\d[\d,]*(?:\.\d+)?)"
+    r"(?<![\w.\-\u2212/#])(?<!\d:)"
+    r"(?P<sign>[-\u2212]?)[$€£]?(?P<digits>\d[\d,]*(?:\.\d+)?)"
     r"(?:(?P<percent>\s?%|\s(?:percent|pct)\b)"
     r"|(?P<scale>\s?(?:[kmb]|bn)\b|\s(?:thousand|million|billion|trillion)\b))?"
     r"(?![\w\-/%]|[.:]\d)",
@@ -105,6 +109,8 @@ class Quantity:
     # (value, half a unit of its last written digit) per reading.
     readings: tuple[tuple[float, float], ...]
     percent: bool
+    # Written with a minus sign; without one, a negative value may back it.
+    signed: bool
     bare_integer: bool
     year: bool
     after_rank_word: bool
@@ -141,6 +147,7 @@ def numbers_in(text: str) -> list[Quantity]:
                 text=match.group(0).strip().rstrip(","),
                 readings=tuple(readings),
                 percent=percent,
+                signed=bool(match.group("sign")),
                 bare_integer=bare,
                 year=bare
                 and re.fullmatch(r"\d{4}", digits) is not None
@@ -264,20 +271,25 @@ def _supported(
     derived: _Derived,
     relative: float = _RELATIVE,
 ) -> bool:
+    def near(target: float) -> bool:
+        # "A loss of $1,234.50" states -1,234.50 without writing the sign.
+        return _near(cited, target, relative) or (
+            not cited.signed and target < 0 and _near(cited, -target, relative)
+        )
+
     if cited.percent:
         # The row count is not a percentage, and a cell is one only when it holds
         # a fraction or is already written as one.
         direct = [*cells, *derived.plain]
         fractions = [v for v in (*cells, *derived.plain) if abs(v) <= 1]
         return (
-            any(_near(cited, v, relative) for v in direct)
-            or any(_near(cited, v * 100, relative) for v in fractions)
-            or any(_near(cited, v * 100, relative) for v in derived.ratios)
-            or any(_near(cited, v, relative) for v in derived.ratios)
+            any(near(v) for v in direct)
+            or any(near(v * 100) for v in fractions)
+            or any(near(v * 100) for v in derived.ratios)
+            or any(near(v) for v in derived.ratios)
         )
     return any(
-        _near(cited, v, relative)
-        for v in (*cells, *derived.count, *derived.plain, *derived.ratios)
+        near(v) for v in (*cells, *derived.count, *derived.plain, *derived.ratios)
     )
 
 
