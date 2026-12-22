@@ -10,8 +10,10 @@ existing ColumnAttributes of the columns it names; it owns no attributes.
 
 The tables and columns come from the rule when it names them. A rule that names
 neither is linked by the model, which picks from the database's catalog; a name
-the catalog does not hold is dropped, whichever side wrote it. A rule left with
-no table is not stored, since a Term reached by no table is never shown.
+the catalog does not hold is dropped, whichever side wrote it. Either way, the
+columns of the rule's tables that its text names are linked too, so a rule that
+lists one column but explains three links all three. A rule left with no table
+is not stored, since a Term reached by no table is never shown.
 
 Rules are keyed by ``{escaped_database_name}:{rule_id}``, so a recompile
 updates each rule's Term in place and removes the Terms of rules no longer
@@ -21,6 +23,7 @@ in the summary.
 from __future__ import annotations
 
 import logging
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
@@ -50,6 +53,11 @@ _MAX_PROMPT_TABLES = 200
 _MAX_PROMPT_COLUMNS = 60
 _MAX_PROMPT_DESCRIPTION_CHARS = 200
 _MAX_FALLBACK_NAME_CHARS = 60
+# A name in backticks or double quotes, else a bare word, either optionally
+# qualified with its table and schema.
+_NAME_RE = re.compile(r'[`"]([\w.]+)[`"]|(\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){0,2})')
+# Written like an identifier rather than an English word.
+_IDENTIFIER_RE = re.compile(r"^(?=.*[_\d]|.+[A-Z]).+$")
 
 _SYSTEM = (
     "You link a business rule to the database objects it is about. You are "
@@ -293,7 +301,50 @@ def _resolve(
                 column_name,
             )
         attribute_ids += [a for a in ids if a not in attribute_ids]
+    for column_name, ids in _columns_in_text(
+        rule.rule, [catalog.tables[t] for t in table_ids]
+    ):
+        added = [a for a in ids if a not in attribute_ids]
+        if added:
+            logger.info(
+                "business rule %r: linked column %r named in its text",
+                rule.rule_id,
+                column_name,
+            )
+        attribute_ids += added
     return _Resolved(name, table_ids, attribute_ids, schema_names)
+
+
+def _columns_in_text(text: str, tables: list[_Table]) -> list[tuple[str, list[str]]]:
+    """The columns of *tables* that *text* names, with their attribute ids.
+
+    A word counts as a column name only when it is written like one -- with an
+    underscore, a digit or a capital inside it, quoted, or qualified with its
+    table -- so that prose such as "status" or "date" links nothing. A name held by several of *tables*
+    must be qualified as ``table.column`` in the text.
+    """
+    found: list[tuple[str, list[str]]] = []
+    for match in _NAME_RE.finditer(text):
+        quoted = match.group(1) is not None
+        word = match.group(1) or match.group(2)
+        table_part, _, column_part = word.rpartition(".")
+        if not (quoted or table_part or _IDENTIFIER_RE.match(column_part)):
+            continue
+        owners = [
+            t
+            for t in tables
+            if column_part.lower() in t.columns
+            and (
+                not table_part
+                or table_part.lower() in (t.name.lower(), t.qualified.lower())
+            )
+        ]
+        if len(owners) != 1:
+            continue
+        qualified = f"{owners[0].qualified}.{column_part}"
+        if all(q.lower() != qualified.lower() for q, _ in found):
+            found.append((qualified, owners[0].columns[column_part.lower()]))
+    return found
 
 
 def _fallback_name(rule_text: str) -> str:

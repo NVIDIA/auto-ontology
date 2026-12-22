@@ -40,6 +40,24 @@ CATALOG = [
         "column_description": None,
         "attribute_ids": ["a-gpus", "a-gpus-2"],
     },
+    {
+        "table_id": "t-capacity",
+        "schema_name": "gfn",
+        "table_name": "capacity",
+        "table_description": None,
+        "column_name": "High_SeatsDesired",
+        "column_description": None,
+        "attribute_ids": ["a-seats"],
+    },
+    {
+        "table_id": "t-capacity",
+        "schema_name": "gfn",
+        "table_name": "capacity",
+        "table_description": None,
+        "column_name": "zone",
+        "column_description": None,
+        "attribute_ids": ["a-capacity-zone"],
+    },
 ]
 
 
@@ -199,6 +217,71 @@ def test_a_missing_name_comes_from_the_model_but_explicit_links_win(
 
     assert store["written"][0]["name"] == "Named by model"
     assert store["written"][0]["table_ids"] == ["t-sessions"]
+
+
+def test_columns_the_rule_text_names_are_linked_beside_the_listed_ones(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llm = _llm(monkeypatch, None)
+    summary = _summary(
+        {
+            "id": "tiers",
+            "name": "Paid and free tiers",
+            "rule": (
+                "Paid demand is High_SeatsDesired; when available_gpus is 0 the "
+                "queue grows."
+            ),
+            "tables": ["sessions", "capacity"],
+            "columns": ["sessions.zone"],
+        }
+    )
+
+    br.compile_business_rule_terms("db", summary)
+
+    llm.assert_not_called()
+    assert store["written"][0]["attribute_ids"] == [
+        "a-zone",
+        "a-seats",
+        "a-gpus",
+        "a-gpus-2",
+    ]
+
+
+def test_text_names_link_only_columns_of_the_rules_tables(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _llm(monkeypatch, None)
+    summary = _summary(
+        {"id": "q", "name": "Q", "rule": "Use available_gpus.", "tables": ["sessions"]}
+    )
+
+    br.compile_business_rule_terms("db", summary)
+
+    assert store["written"][0]["attribute_ids"] == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A plain English word is prose, not a column name.
+        ("Group by zone.", []),
+        # Quoted, it is a name, but two of the rule's tables have it.
+        ("Group by `zone`.", []),
+        ("Group by sessions.zone.", ["a-zone"]),
+        ('Group by "gfn.capacity.zone".', ["a-capacity-zone"]),
+    ],
+)
+def test_a_text_name_must_look_like_a_column_and_name_one_column(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, text: str, expected: list
+) -> None:
+    _llm(monkeypatch, None)
+    summary = _summary(
+        {"id": "q", "name": "Q", "rule": text, "tables": ["sessions", "capacity"]}
+    )
+
+    br.compile_business_rule_terms("db", summary)
+
+    assert store["written"][0]["attribute_ids"] == expected
 
 
 def test_a_recompile_keeps_the_name_the_rule_was_given_first(
