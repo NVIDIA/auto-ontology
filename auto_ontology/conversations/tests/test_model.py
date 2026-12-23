@@ -221,6 +221,22 @@ def test_the_benchmarks_question_index_is_not_part_of_the_turn() -> None:
     assert turns[0].answer == "Great progress."
 
 
+def test_removing_a_question_index_keeps_the_line_break_after_it() -> None:
+    """A marker ending a paragraph or bullet takes only itself, not the break."""
+    turns = turns_from_messages(
+        [
+            _msg(
+                "user",
+                "Cut errors to 1% ->-> 2,9\n\nNext: latency ->-> 3,1\n- p99 40ms",
+            ),
+            _msg("assistant", "Noted ->-> 3,2 and logged."),
+        ]
+    )
+
+    assert turns[0].question == "Cut errors to 1%\n\nNext: latency\n- p99 40ms"
+    assert turns[0].answer == "Noted and logged."
+
+
 def test_an_arrow_that_is_not_a_question_index_survives() -> None:
     """Transcripts are full of code, and the marker is only ever digits."""
     turns = turns_from_messages([_msg("user", "the map is a -> b, see arr->len")])

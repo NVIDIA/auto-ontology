@@ -54,7 +54,11 @@ _RUN_SEPARATOR = "\n\n"
 #: Stripped at the parse rather than at each consumer because this is the one
 #: place a turn's text is assembled, and the alternative is three stages each
 #: carrying a regex for a dialect of someone else's dataset.
-_METADATA_MARKERS = re.compile(r"\s*->->\s*\d+\s*,\s*\d+\s*")
+#:
+#: Only spaces and tabs around the marker go with it: a line break after it is
+#: the message's own structure, and taking it would run the next paragraph or
+#: bullet onto the end of this line.
+_METADATA_MARKERS = re.compile(r"[ \t]*->->[ \t]*\d+[ \t]*,[ \t]*\d+")
 
 
 @dataclass(frozen=True)
@@ -168,7 +172,7 @@ def turns_from_messages(
         role = _role_of(message, user_roles, assistant_roles)
         if role is None:
             continue
-        content = _METADATA_MARKERS.sub(" ", str(message.get("content") or ""))
+        content = _METADATA_MARKERS.sub("", str(message.get("content") or ""))
 
         if role == "user":
             # A user message after an answer closes the previous turn.
