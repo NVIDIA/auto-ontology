@@ -862,6 +862,74 @@ def test_order_count_does_not_infer_a_key(
     assert loop.submit(orders, "SELECT COUNT(*) AS n" + JOINED, "x")[1] is not None
 
 
+@pytest.mark.parametrize("argument", ["*", "o.id", "1"])
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "l.line_no IS NULL",
+        "l.order_ref IS NULL",
+        "(l.order_ref IS NULL AND o.id > 0)",
+        "o.id > 0 AND (l.line_no IS NULL)",
+    ],
+)
+def test_left_anti_count_passes_first_and_retry(
+    orders: ToolContext, argument: str, condition: str
+) -> None:
+    orders.question = "Count orders with no open lines."
+    sql = (
+        f"SELECT COUNT({argument}) AS n FROM orders o LEFT JOIN lines l "
+        "ON l.order_ref = o.id AND l.status = 'open' "
+        f"WHERE {condition}"
+    )
+    for _ in range(2):
+        message, answer = loop.submit(orders, sql, "x")
+        assert message == "Accepted."
+        assert answer.db_response.result == ['[{"n":1}]']
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "l.status IS NULL",
+        "l.line_no IS NULL OR o.id = 1",
+        "(l.order_ref IS NULL OR l.status = 'open') AND o.id > 0",
+    ],
+)
+def test_nullable_nonkey_and_or_do_not_prove_anti_join(
+    orders: ToolContext, condition: str
+) -> None:
+    sql = (
+        "SELECT COUNT(*) AS n FROM orders o LEFT JOIN lines l "
+        f"ON l.order_ref = o.id WHERE {condition}"
+    )
+    for _ in range(2):
+        assert loop.submit(orders, sql, "x")[1] is None
+
+
+@pytest.mark.parametrize("key", ["id", "supplier_id"])
+def test_anti_join_spares_only_its_own_source(
+    profiles: dict[str, KeyProfile], key: str
+) -> None:
+    sql = (
+        "SELECT SUM(s.rate) FROM suppliers s "
+        "LEFT JOIN asn a ON a.supplier_id = s.id "
+        "JOIN sourcing sr ON sr.supplier_id = s.id "
+        f"WHERE a.{key} IS NULL"
+    )
+    assert [f.detail for f in _fanouts(sql, profiles)] == ["sourcing"]
+
+
+def test_profiled_unique_nullable_column_does_not_prove_anti_join(
+    profiles: dict[str, KeyProfile],
+) -> None:
+    sql = (
+        "SELECT SUM(s.rate) FROM suppliers s "
+        "LEFT JOIN asn a ON a.supplier_id = s.id WHERE a.qty IS NULL"
+    )
+    assert "qty" in profiles["asn"].unique
+    assert [f.detail for f in _fanouts(sql, profiles)] == ["asn"]
+
+
 def test_advisory_count_then_same_submit(orders: ToolContext) -> None:
     sql = "SELECT COUNT(*) AS n" + JOINED
     note = run_sql_module.run_sql(orders, sql)

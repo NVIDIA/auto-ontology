@@ -197,6 +197,7 @@ class _ScopeCheck:
         # Join columns per source: lowercased name -> the name as written.
         self.keys: dict[str, dict[str, str]] = {a: {} for a in self.sources}
         self.uncertain: set[str] = set()
+        self.anti_joined: set[str] = set()
         self.grouped: dict[str, set[str]] = {a: set() for a in self.sources}
         self.fixed: _Fixed = {a: {} for a in self.sources}
 
@@ -347,6 +348,52 @@ class _ScopeCheck:
         for condition in conditions:
             for conjunct in _conjuncts(condition):
                 self._read_conjunct(conjunct)
+        self._read_anti_joins()
+
+    def _read_anti_joins(self) -> None:
+        """A LEFT join cannot repeat rows when WHERE keeps only its nonmatches."""
+        where = self.select.args.get("where")
+        if where is None:
+            return
+        nulls: dict[str, set[str]] = {}
+        for conjunct in _conjuncts(where.this):
+            if not isinstance(conjunct, exp.Is) or not isinstance(
+                conjunct.expression, exp.Null
+            ):
+                continue
+            column = _unparen(conjunct.this)
+            if isinstance(column, exp.Column) and self._local(column):
+                if alias := self._alias_of(column):
+                    nulls.setdefault(alias, set()).add(column.name.lower())
+        for join in self.select.args.get("joins") or []:
+            alias = join.this.alias_or_name.lower()
+            if join.side != "LEFT" or alias not in nulls:
+                continue
+            source = self.sources.get(alias)
+            if source is None or not source.physical:
+                continue
+            # A sampled unique column can still be nullable. Only declared PK
+            # columns, or bare equality operands (NULL cannot match), prove it.
+            profile = self.profile(source.name, source.schema)
+            nonnull = set(profile.pk) if profile else set()
+            nonnull.update(c.name.lower() for c in join.args.get("using") or [])
+            on = join.args.get("on")
+            for conjunct in _conjuncts(on) if on is not None else []:
+                if not isinstance(conjunct, exp.EQ):
+                    continue
+                left, right = _unparen(conjunct.this), _unparen(conjunct.expression)
+                for column, other in ((left, right), (right, left)):
+                    if (
+                        isinstance(column, exp.Column)
+                        and self._local(column)
+                        and self._alias_of(column) == alias
+                        and isinstance(other, exp.Column)
+                        and self._local(other)
+                        and self._alias_of(other) not in (None, alias)
+                    ):
+                        nonnull.add(column.name.lower())
+            if nulls[alias] & nonnull:
+                self.anti_joined.add(alias)
 
     def _read_using(self, left: list[str], right: str, using: str) -> None:
         name = using.lower()
@@ -458,7 +505,12 @@ class _ScopeCheck:
         conditions of the whole SELECT.
         """
         keys = self.keys.get(alias) or {}
-        if not source.physical or alias in self.uncertain or len(keys) != 1:
+        if (
+            not source.physical
+            or alias in self.uncertain
+            or alias in self.anti_joined
+            or len(keys) != 1
+        ):
             return None
         profile = self.profile(source.name, source.schema)
         if profile is None:
