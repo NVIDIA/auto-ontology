@@ -38,8 +38,9 @@ Where the credentials live depends on whether Vault is configured:
 A comma- or newline-separated list of connection URLs supplied at deploy time
 (`.env` for Docker Compose, `--set connectionStrings=...` for Helm). It carries
 no table filters. Some connectors honor a schema scope in the URL during
-ingestion: PostgreSQL with `?schemas=schema1,schema2`, and Snowflake, Trino and
-BigQuery with `?schema=...`. `GET /api/connections/source` reports whether it is set.
+ingestion: PostgreSQL with `?schemas=schema1,schema2`, and Snowflake, Trino,
+BigQuery and Athena with `?schema=...`. `GET /api/connections/source` reports
+whether it is set.
 
 The URL scheme selects the connector:
 
@@ -112,155 +113,68 @@ After upgrading again, recreate the connections and re-ingest them.
 
 An Athena connection binds one data catalog (`AwsDataCatalog` unless the URL
 names another), and its Glue databases are the schemas. The host is the AWS
-region.
-
-In the UI, choose Amazon Athena. Enter the region, the data catalog, and an
-access key ID with its secret access key; add the session token for temporary
-credentials. The workgroup and the query result location are optional. Query
-history is ingested only when Ingest Query History is checked. You can enter a
-schema or select schemas after testing the connection.
+region. In the UI, choose Amazon Athena and enter the region, the catalog and
+an access key pair, plus the session token if the credentials are temporary.
+The workgroup and the result location are optional.
 
 ```text
 athena://us-east-1/AwsDataCatalog?workgroup=ontology&schema=sales
 athena://eu-west-1?output_location=s3://my-bucket/athena/&profile=analytics
 ```
 
-| Parameter           | Meaning |
-| ------------------- | ------- |
-| `workgroup`         | Workgroup that runs the queries. Defaults to `primary`. |
-| `output_location`   | `s3://` location for query results. Needed only when the workgroup stores results in your own bucket and does not set a location itself. Leave it out for a workgroup with Athena-managed query results. |
-| `schema`            | Pin the connection to one Glue database. |
-| `profile`           | Named AWS profile to take credentials from. |
-| `session_token`     | Session token of a temporary access key pair. Only valid with the pair in the URL. |
+| Parameter               | Meaning |
+| ----------------------- | ------- |
+| `workgroup`             | Workgroup that runs the queries. Defaults to `primary`. |
+| `output_location`       | `s3://` location for query results, when the workgroup does not set one. Leave it out for Athena-managed query results. |
+| `schema`                | Pin the connection to one Glue database. |
+| `profile`               | Named AWS profile to take credentials from. |
+| `session_token`         | Session token for a temporary key pair in the URL. |
 | `include_query_history` | `true` to ingest query history. Off by default. |
-| `history_workgroup` | Workgroup to read query history from, when it is on. Repeat it for several. Defaults to `workgroup`. |
-| `endpoint_url`      | Athena endpoint override, for a VPC interface endpoint. Must be `https://`. `http://` is accepted only for a local emulator at `localhost`, `127.0.0.1` or `::1`, and ignores the environment's proxy settings. An endpoint set through the AWS environment or config file is not used. |
-| `max_rows`          | Most rows read from one query's result. Defaults to 50000. |
+| `history_workgroup`     | Workgroup to read query history from. Repeatable. Defaults to `workgroup`. |
+| `endpoint_url`          | Endpoint override for a VPC endpoint. Must be `https://`; `http://` is accepted only for `localhost`, `127.0.0.1` and `::1`. |
+| `max_rows`              | Most rows read from one query's result. Defaults to 50000. |
 
-`profile`, `history_workgroup`, `endpoint_url` and `max_rows` are options of a
-`CONNECTION_STRINGS` URL only. A saved connection does not set them, and reads
-query history, when it is on, from its own workgroup.
+`profile`, `history_workgroup`, `endpoint_url` and `max_rows` can only be set
+in a `CONNECTION_STRINGS` URL. A connection saved through the API is scoped
+with a `schemas` list instead of `schema`.
 
-**Credentials.** A `CONNECTION_STRINGS` URL normally carries none: the AWS
-default credential chain supplies them, so the pod's IAM role (IRSA, an ECS
-task role, an instance profile) is what Athena sees. A URL can carry a key pair
-instead, as `athena://<access key ID>:<secret access key>@us-east-1/...`, but
-not together with `profile`. Percent-encode the secret and the session token.
+A `CONNECTION_STRINGS` URL normally carries no credentials and runs as the
+pod's IAM role. It can carry a key pair instead, as
+`athena://<access key ID>:<secret access key>@us-east-1/...`; percent-encode
+the secret and the session token. A connection saved in the UI or through
+`POST /api/connections` (`type: athena`) must carry an access key pair, in
+`user` and `password`, so that it cannot borrow the pod's identity. Editing its
+region, workgroup, result location, query history setting or access key ID asks
+for the credentials again, and changing the region re-ingests it.
 
-A connection saved through `POST /api/connections` (`type: athena`, with
-`region`, `database`, and optionally `workgroup`, `output_location` and
-`include_query_history`) must carry an access key pair in `user` and `password`
-(plus `session_token` for temporary credentials), because a saved connection
-must not be able to borrow the pod's identity. Scope a saved connection with a
-`schemas` list, as for the other engines; `schema=` is the `CONNECTION_STRINGS`
-form.
+The identity needs `athena:StartQueryExecution`, `athena:GetQueryExecution`,
+`athena:GetQueryResults` and `athena:StopQueryExecution` on the workgroup, and
+read access to the Glue Data Catalog and the data in S3. It also needs read and
+write access to the result location when results go to your own bucket, and
+`athena:GetDataCatalog` for a catalog other than `AwsDataCatalog`.
 
-**Default database.** When the connection is scoped to exactly one schema, that
-schema is the default database of every query, so an unqualified table name
-resolves there. With several schemas, or none, the connector sets no database
-for the query, so table names in SQL should be qualified with their schema.
+Each connection needs its own catalog name. To connect a second account or
+region, register its Glue catalog in Athena under another name and point the
+connection at that. When a connection is scoped to exactly one schema,
+unqualified table names resolve to it; otherwise table names in SQL should be
+qualified with their schema.
 
-**Permissions.** The identity needs `athena:StartQueryExecution`,
-`athena:GetQueryExecution`, `athena:GetQueryResults` and
-`athena:StopQueryExecution` on the workgroup, read access to the Glue Data
-Catalog and to the data in S3 (through IAM or Lake Formation). When the
-workgroup stores results in your own S3 bucket, it also needs read and write
-access to that location: Athena writes results there, and `GetQueryResults`
-reads them back with the caller's own `s3:GetObject`. A workgroup with
-Athena-managed query results needs no result bucket and no access to one. For
-a catalog other than `AwsDataCatalog`, also grant `athena:GetDataCatalog` on
-that data catalog (`arn:aws:athena:<region>:<account>:datacatalog/<name>`), as
-the AWS example policies for data catalogs do.
-Query history, when it is turned on, additionally needs
-`athena:ListQueryExecutions` and `athena:BatchGetQueryExecution`; without them
-history is skipped and ingestion continues.
+Athena bills by bytes scanned and a client cannot cap a query, so run the
+connection in a dedicated workgroup with a per-query data usage limit, and
+scope it to the schemas you need. A query result longer than `max_rows` is cut
+there and a warning is logged; metadata queries are not cut.
 
-**One connection per catalog name.** Generated SQL is routed to a connection by
-its catalog name, as for the other engines, so two connections cannot share
-one. Two AWS accounts or regions that both use the default `AwsDataCatalog`
-therefore cannot both be connected under that name: register the second
-account's Glue catalog in Athena as a data catalog with its own name, and
-point the second connection at that. A saved connection whose catalog name is
-already connected is rejected. Changing a saved connection's region re-ingests
-it, because the same catalog name is a different catalog there. An edit to the
-region, the workgroup, the result location, the query history setting or the
-access key ID has to carry the access key pair again, with the session token
-that belongs to that pair if it is a temporary one: as for every connector, a
-stored credential is not reused once a server setting or the user changes.
-Changing only the access key does not re-ingest, so do not use an edit to point
-a connection at another account's catalog. Connect that catalog under its own
-name instead, as above.
-
-Reusing the name of a deleted connection is safe only once the ingestion
-service has finished with the old one. The ingested catalog is removed in the
-background after the connection has already left the list, so the UI does not
-show when that is done: the ingestion service logs `delete_all_data: removed
-... for database <name>` when it is, or `Background delete-ingest failed` if it
-did not. If the API server logs `Failed to trigger reset`, the request never
-reached the ingestion service and neither line appears. An ingest or semantic
-pass that had already started is not stopped by the delete, and a scheduled
-ingest still visits every connection it started with. Wait for those to end as
-well: a scheduled pass ends with a line starting `ingest: finished`,
-`semantic: finished` or `semantic: stopped`, and the ingest started by saving a
-connection ends with `Data ingestion finished successfully for database <name>`
-or `Background ingest failed for database <name>`. A connection recreated under
-the same name before then can lose what it has just ingested, or be given rows
-from the old one.
-
-**Cost.** Athena bills by bytes scanned and has no per-query cap a client can
-set. Run the connection in a dedicated workgroup with a per-query data usage
-limit; a query over the limit is cancelled. A cancelled `SELECT DISTINCT` probe
-leaves the column with only its most common values from the row sample; a
-cancelled sample query leaves the whole table unprofiled. The profiling sample
-(`SELECT ... LIMIT 1000`) is cheap, but the queries that follow it read whole
-columns. On large tables, consider turning off two settings under
-**Settings → Configurations**: **Distinct Column Sample Values** (the distinct
-values of each column) and **Validate Semantic Foreign Keys Relations** (value
-probes on key columns and join checks). A dedicated workgroup has no analyst
-queries in its own history, which is what `history_workgroup` is for.
-When the connection is limited to certain schemas, history keeps only queries
-run with one of them (or none) as the current database; a query run from any
-other database is left out even if it names an ingested table in full.
-
-**Query history.** Query-history ingestion is disabled by default. To enable
-it, check Ingest Query History in the UI, set `"include_query_history": true`
-in the structured API connection, or add `include_query_history=true` to the
-URL's options: `?include_query_history=true` when it is the only one,
-`&include_query_history=true` after another.
-
-With it on, ingestion reads the successful `SELECT` statements that finished in
-the last 24 hours in the connection's workgroup, or in the workgroups named
-with `history_workgroup`, and stores their text. In a shared workgroup that is
-other people's SQL, with the literal values they typed. The catalog stores this
-SQL and uses it in embeddings, and the schema and table filters do not reliably
-narrow it.
-
-After changing this option, start an ingestion manually. Turning history off
-does not remove SQL and embeddings already stored.
-
-Athena cannot list a workgroup's executions by time, so each ingestion reads
-the listing until it has 10,000 of those statements or has looked at 50,000
-executions, whichever comes first. In a workgroup with a long history that is
-about 2,000 API requests per workgroup. A dedicated workgroup keeps this short
-as well.
-
-**Large results.** A query's result is read up to `max_rows` rows; a longer one
-is cut there and a warning is logged. The limit is applied while reading, after
-Athena has run and billed the query, so it bounds memory and time, not cost.
-The statement timeout covers reading the result as well as running the query.
-Metadata queries are not cut.
-
-**Large catalogs.** Metadata is read from `information_schema`, which AWS
-recommends filtering when the Glue Data Catalog holds many databases. Set
-`schema=` on the URL, or `schemas` on a saved connection, rather than ingesting
-the whole catalog.
+Query history is off by default. With `include_query_history=true` (Ingest
+Query History in the UI), ingestion reads successful `SELECT` statements that
+finished in the last 24 hours in the connection's workgroup, or in those named
+by `history_workgroup`, and stores their text. In a shared workgroup that is
+other people's SQL, with the values they typed. It needs
+`athena:ListQueryExecutions` and `athena:BatchGetQueryExecution`.
 
 #### Rolling back to a release without Athena
 
 A release without the Athena connector cannot load an `athena` connection, and
-one connection it cannot load leaves it with none at all. It also does not know
-that `session_token` is a secret, so it would return a saved one from
-`GET /api/connections`. Before downgrading:
+one connection it cannot load leaves it with none at all. Before downgrading:
 
 1. Delete every Athena connection saved through the API with
    `DELETE /api/connections/{database_name}`. This also removes the catalog
