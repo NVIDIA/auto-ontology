@@ -3620,33 +3620,28 @@ def test_a_never_analyzed_partitioned_table_is_counted_not_read_as_empty() -> No
     import sqlalchemy as sa
 
     from auto_ontology.connectors.postgres import PostgresDatabase
+    from auto_ontology.infra.postgres import get_postgres_connection_string
     from auto_ontology.semantic.visit_enter import _row_count
 
-    url = (
-        f"postgresql://{os.environ['POSTGRES_USER']}:{os.environ['POSTGRES_PASSWORD']}"
-        f"@{os.environ.get('POSTGRES_HOST', 'localhost')}:"
-        f"{os.environ.get('POSTGRES_PORT', '5432')}/"
-        f"{os.environ.get('POSTGRES_DATABASE', 'postgres')}"
-    )
+    url = get_postgres_connection_string()
     table = f"ao_unanalyzed_{uuid.uuid4().hex[:8]}"
+    engine = sa.create_engine(url.replace("postgresql://", "postgresql+psycopg://"))
     try:
-        engine = sa.create_engine(url.replace("postgresql://", "postgresql+psycopg://"))
-        with engine.begin() as conn:
-            conn.execute(
-                sa.text(f"CREATE TABLE {table} (day int) PARTITION BY RANGE (day)")
-            )
-            for low in (0, 1000, 2000):
-                conn.execute(
-                    sa.text(
-                        f"CREATE TABLE {table}_{low} PARTITION OF {table} "
-                        f"FOR VALUES FROM ({low}) TO ({low + 1000})"
-                    )
-                )
-            conn.execute(
-                sa.text(f"INSERT INTO {table} SELECT generate_series(0, 2999)")
-            )
-    except Exception as exc:  # noqa: BLE001
+        engine.connect().close()
+    except sa.exc.OperationalError as exc:
         pytest.skip(f"postgres not reachable: {exc}")
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text(f"CREATE TABLE {table} (day int) PARTITION BY RANGE (day)")
+        )
+        for low in (0, 1000, 2000):
+            conn.execute(
+                sa.text(
+                    f"CREATE TABLE {table}_{low} PARTITION OF {table} "
+                    f"FOR VALUES FROM ({low}) TO ({low + 1000})"
+                )
+            )
+        conn.execute(sa.text(f"INSERT INTO {table} SELECT generate_series(0, 2999)"))
     try:
         assert _row_count(PostgresDatabase(url), table) == 3000
     finally:
