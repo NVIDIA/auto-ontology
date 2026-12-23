@@ -104,9 +104,10 @@ def test_parse_connection_strings_accepts_commas_and_newlines() -> None:
 class _FakeConnector:
     def __init__(self, database_name: str) -> None:
         self.database_name = database_name
+        self.closed = False
 
     def close(self) -> None:
-        pass
+        self.closed = True
 
 
 def _reset_registry(monkeypatch: pytest.MonkeyPatch) -> list:
@@ -115,6 +116,7 @@ def _reset_registry(monkeypatch: pytest.MonkeyPatch) -> list:
 
     jobs: list = []
     monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_retired_connectors", [])
     monkeypatch.setattr(registry, "_catalog_unread", False)
     monkeypatch.setattr(registry, "_rejected_specs", [])
     monkeypatch.setattr(registry, "_rejected_retry_after", 0.0)
@@ -670,7 +672,14 @@ def _catalog_outage(monkeypatch: MonkeyPatch, env: str) -> tuple[list, dict]:
     jobs = _reset_registry(monkeypatch)
     monkeypatch.setattr(registry, "_REJECTED_RETRY_INTERVAL_S", 0.0)
     monkeypatch.setenv("CONNECTION_STRINGS", env)
-    state: dict = {"catalog": None, "reads": 0, "heal_bad": False}
+    state: dict = {
+        "catalog": None,
+        "reads": 0,
+        "heal_bad": False,
+        "catalog_build_fails": False,
+        "invalidate_on_catalog_build": False,
+        "created": [],
+    }
 
     def list_connections() -> list:
         state["reads"] += 1
@@ -691,7 +700,13 @@ def _catalog_outage(monkeypatch: MonkeyPatch, env: str) -> tuple[list, dict]:
         name = connection_string.rsplit("/", 1)[-1]
         if name == "bad" and not state["heal_bad"]:
             raise ValueError("misconfigured")
-        return _FakeConnector(name)
+        if name == "catalog" and state["catalog_build_fails"]:
+            raise OSError("catalog connector unreachable")
+        if name == "catalog" and state["invalidate_on_catalog_build"]:
+            registry.invalidate_connectors_cache()
+        connector = _FakeConnector(name)
+        state["created"].append(connector)
+        return connector
 
     monkeypatch.setattr(registry, "create_connector", create)
     return jobs, state
@@ -799,3 +814,82 @@ def test_catalog_probe_continues_after_rejected_env_entry_heals(
     registry.get_connectors()
     _drain(jobs)
     assert state["reads"] == reads
+
+
+def test_catalog_recovery_build_failure_keeps_the_fallback(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A readable catalog whose connector fails must not drop the fallback.
+
+    Recovery builds the replacement first; only a successful build
+    replaces the healthy env fallback. A transient build failure
+    keeps serving it and probes again next interval.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(monkeypatch, "clickhouse://ch.example.com:8443/good")
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+
+    state["catalog"] = [{"database": "catalog"}]
+    state["catalog_build_fails"] = True
+    registry.get_connectors()
+    _drain(jobs)
+    # Still the healthy fallback, not a raising empty cache, and
+    # still provisional so probing continues.
+    assert registry._catalog_unread is True
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+    _drain(jobs)
+
+    state["catalog_build_fails"] = False
+    registry.get_connectors()
+    _drain(jobs)
+    assert [c.database_name for c in registry.get_connectors()] == ["catalog"]
+
+
+def test_catalog_recovery_does_not_close_a_held_fallback(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Connectors a caller already holds stay usable across recovery.
+
+    The superseded fallback is retired, not closed under its holders;
+    it closes when the cache is invalidated.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(monkeypatch, "clickhouse://ch.example.com:8443/good")
+    held = registry.get_connectors()
+    assert [c.database_name for c in held] == ["good"]
+
+    state["catalog"] = [{"database": "catalog"}]
+    registry.get_connectors()
+    _drain(jobs)
+    assert [c.database_name for c in registry.get_connectors()] == ["catalog"]
+    assert held[0].closed is False
+
+    registry.invalidate_connectors_cache()
+    assert held[0].closed is True
+
+
+def test_catalog_recovery_losing_to_invalidation_closes_the_replacement(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A replacement built across an invalidation is never published.
+
+    Nobody holds it, so it closes at once and the next caller does a
+    fresh catalog-first load.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(monkeypatch, "clickhouse://ch.example.com:8443/good")
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+
+    state["catalog"] = [{"database": "catalog"}]
+    state["invalidate_on_catalog_build"] = True
+    registry.get_connectors()
+    _drain(jobs)
+
+    state["invalidate_on_catalog_build"] = False
+    replacement = state["created"][-1]
+    assert replacement.database_name == "catalog"
+    assert replacement.closed is True
+    assert [c.database_name for c in registry.get_connectors()] == ["catalog"]
