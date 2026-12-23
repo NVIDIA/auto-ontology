@@ -616,15 +616,23 @@ def test_a_dense_unrelated_key_replaces_a_low_share_pick_only_by_meaning(
 ) -> None:
     """A dense ``visits.id`` holds every ``customer_id`` whatever they refer to."""
     keys, column, hits = _prospects_or("visits", "id", list(range(1, 20008)))
+    trace = semantic_fk._Trace()
+    trace.rationale = "the pick's reason"
     with patch(
         "auto_ontology.semantic.semantic_fk._judge_by_meaning",
-        return_value=(accepted, "reason"),
+        return_value=(accepted, "the judgement's reason"),
     ):
         selected = semantic_fk._confirm_by_values(
-            column, _CUSTOMER_IDS[:20], hits, "prospects", keys
+            column, _CUSTOMER_IDS[:20], hits, "prospects", keys, trace=trace
         )
 
     assert selected == taken
+    assert trace.guard_passed is accepted
+    assert (trace.method, trace.rationale) == (
+        ("meaning_judged", "the judgement's reason")
+        if accepted
+        else ("value_confirmed", "the pick's reason")
+    )
 
 
 def test_hits_other_than_the_pick_never_stand_below_the_threshold() -> None:
@@ -1842,6 +1850,15 @@ def test_inferred_fk_is_dropped_when_the_coincidence_guard_rejects_it() -> None:
 
     assert created == 0
     merge.assert_not_called()
+
+
+def test_an_fk_that_passed_the_coincidence_guard_is_not_judged_again() -> None:
+    created, _connector, _join, merge = _run_inferred_resolution(
+        join_ok=True, guard_ok=False, resolve=_tracing(guard_passed=True)
+    )
+
+    assert created == 1
+    merge.assert_called_once()
 
 
 def test_prevented_db_queries_store_the_pick_without_validation() -> None:

@@ -355,7 +355,9 @@ def _resolve_semantic_fks(
                 if not _join_returns_rows(keys, col, attr_id):
                     return False
                 trace.join_verified = True
-                if not _passes_coincidence_guard(keys, col, attr_id, trace=trace):
+                if not trace.guard_passed and not _passes_coincidence_guard(
+                    keys, col, attr_id, trace=trace
+                ):
                     return False
             # The VDB where-filter already scopes hits to database_name, but
             # it's a query-time filter over a collection shared by every
@@ -738,6 +740,9 @@ class _Trace:
     vector_distance: float | None = None
     join_verified: bool | None = None
     rationale: str | None = None
+    # Whether the chosen attribute has already passed the coincidence guard. A
+    # second judgement could fail and leave the column without any edge.
+    guard_passed: bool = False
 
     def evidence(self) -> SemanticFkEvidence | None:
         if self.method is None:
@@ -973,10 +978,13 @@ def _confirm_by_values(
             if rejected is not None and counts and counts.complete:
                 rejected.add(attribute_id)
             continue
-        if low_share is not None and not _passes_coincidence_guard(
-            keys, col, attribute_id
-        ):
-            continue
+        judged = _Trace()
+        if low_share is not None:
+            judged.guard_passed = _passes_coincidence_guard(
+                keys, col, attribute_id, trace=judged
+            )
+            if not judged.guard_passed:
+                continue
         if attribute_id != selected:
             logger.info(
                 "resolve_semantic_fks [values]: %s.%s confirmed by values on "
@@ -992,6 +1000,10 @@ def _confirm_by_values(
             # A capped count's share is over an arbitrary subset of the values.
             share = full if counts and counts.complete else None
             trace.confirmed(hits, attribute_id, selected, share)
+            trace.guard_passed = judged.guard_passed
+            if judged.method is not None:
+                trace.method = judged.method
+                trace.rationale = judged.rationale
         return attribute_id
     if selected and low_share is not None:
         if trace is not None:
