@@ -513,6 +513,31 @@ def test_importing_an_export_into_an_empty_store_recreates_it(world) -> None:
         _cleanup(f"{world.prefix}-copy")
 
 
+def test_a_table_too_wide_for_one_insert_still_imports(world) -> None:
+    """A wide table's columns exceed Postgres's 65,535 bind parameters in one INSERT.
+
+    Each column row binds nine values, so 7,500 columns would need about 67,500
+    parameters in one ``INSERT ... VALUES`` statement, which psycopg refuses.
+    Spreadsheets loaded as one table per sheet reach this size in practice.
+    """
+    target = f"{world.prefix}-wide"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+    table = document.data_layer.databases[0].schemas[0].tables[0]
+    template = table.columns[0]
+    table.columns.extend(
+        template.model_copy(update={"id": f"{target}-c{i}", "name": f"extra_{i}"})
+        for i in range(7_500)
+    )
+
+    try:
+        summary = mi.apply_import_model(document, replace=False)
+
+        assert summary["created"]["columns"] == 3 + 7_500
+    finally:
+        _cleanup(target)
+
+
 def test_fallback_term_provenance_survives_the_round_trip(world) -> None:
     store().query_write(
         s.term.update()
