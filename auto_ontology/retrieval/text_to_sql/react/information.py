@@ -42,12 +42,15 @@ from auto_ontology.retrieval.text_to_sql.react.catalog import (
     _name_hits,
     _uncovered_physical_hits,
     resolve_kinds,
+    sample_values_complete,
 )
 from auto_ontology.semantic.constants import LABEL_COLUMN_ATTRIBUTE, LABEL_TERM
 
 logger = logging.getLogger(__name__)
 
-_DESCRIPTION_CHARS = 200
+#: Sample values are a hint, not a text to read whole, so they keep this clip
+#: whatever ``config.max_information_description_chars`` is set to.
+_VALUES_CHARS = 200
 _SQL_CHARS = 600
 #: Terms shown with their attributes and definitions; the rest get one line.
 _FULL_TERMS = 2
@@ -56,6 +59,11 @@ _FULL_TERMS = 2
 def _clip(text: Any, limit: int) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _describe(text: Any) -> str:
+    """*text* clipped to the information view's description limit."""
+    return _clip(text, config.max_information_description_chars())
 
 
 def _json_columns(column_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -92,7 +100,7 @@ def _json_key_lines(column: dict[str, Any] | None, indent: str) -> list[str]:
         name,
         column.get("data_type"),
         parsed,
-        lambda text: _clip(text, _DESCRIPTION_CHARS),
+        _describe,
         indent=indent,
     )
 
@@ -161,7 +169,7 @@ def _database_terms(ctx: ToolContext) -> dict[str, dict[str, Any]]:
 def _term_line(term: dict[str, Any]) -> str:
     line = f"TERM {term.get('name') or ''}"
     if term.get("description"):
-        line += f" — {_clip(term['description'], _DESCRIPTION_CHARS)}"
+        line += f" — {_describe(term['description'])}"
     if synonyms := [s for s in term.get("synonyms") or [] if s]:
         line += f" (also: {', '.join(synonyms)})"
     return line
@@ -203,7 +211,7 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
         where = tables.get(str(a.get("table_id")), column.get("table_name") or "")
         text = f"    {a.get('name')} ({where}.{column.get('column_name') or a.get('source_column')})"
         if a.get("description"):
-            text += f" — {_clip(a['description'], _DESCRIPTION_CHARS)}"
+            text += f" — {_describe(a['description'])}"
         lines.append(text)
         lines.extend(_json_key_lines(json_columns.get(str(column.get("id"))), "      "))
     definitions = fetch_sql_attributes_by_term_id(term_id)
@@ -212,7 +220,7 @@ def _term_block(ctx: ToolContext, term: dict[str, Any]) -> str:
     for d in definitions:
         text = f"    {d.get('name')}"
         if d.get("description"):
-            text += f" — {_clip(d['description'], _DESCRIPTION_CHARS)}"
+            text += f" — {_describe(d['description'])}"
         lines.append(text)
         if d.get("sql"):
             lines.append(f"      SQL: {_clip(d['sql'], _SQL_CHARS)}")
@@ -236,7 +244,7 @@ def _attribute_line(
         line += f" (of {context['term_name']})"
     line += f" — column {where}"
     if context.get("attr_description"):
-        line += f": {_clip(context['attr_description'], _DESCRIPTION_CHARS)}"
+        line += f": {_describe(context['attr_description'])}"
     return "\n".join([line, *_json_key_lines(column, "  ")])
 
 
@@ -260,11 +268,22 @@ def _column_line(ctx: ToolContext, hit: dict[str, Any]) -> str | None:
     json_keys = jsonb_render.parse(column.get("description"), column.get("data_type"))
     details = []
     if json_keys is not None:
-        details.append(_clip(json_keys.summary, _DESCRIPTION_CHARS))
+        details.append(_describe(json_keys.summary))
     elif column.get("description"):
-        details.append(_clip(column["description"], _DESCRIPTION_CHARS))
+        details.append(_describe(column["description"]))
     if column.get("sample_values") and not ctx.value_anchors_shown:
-        details.append(f"values: {_clip(column['sample_values'], _DESCRIPTION_CHARS)}")
+        complete = sample_values_complete(column)
+        label = {
+            True: "values (all when profiled)",
+            False: "values (examples, not all)",
+        }.get(complete, "values")
+        # A list that says it is all the values is shown whole, as it is stored.
+        values = (
+            str(column["sample_values"])
+            if complete is True
+            else _clip(column["sample_values"], _VALUES_CHARS)
+        )
+        details.append(f"{label}: {values}")
     line += f" — {'; '.join(details)}" if details else ""
     return "\n".join([line, *_json_key_lines({**column, "name": name}, "  ")])
 
@@ -272,7 +291,7 @@ def _column_line(ctx: ToolContext, hit: dict[str, Any]) -> str | None:
 def _table_line(table: dict[str, Any]) -> str:
     line = f"TABLE {table.get('schema_name')}.{table.get('name')}"
     if table.get("description"):
-        line += f" — {_clip(table['description'], _DESCRIPTION_CHARS)}"
+        line += f" — {_describe(table['description'])}"
     return line
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from typing import Any, Callable
 
 import httpx
@@ -244,9 +245,31 @@ def test_reports_an_unreachable_deployment() -> None:
         raise httpx.ConnectError("connection refused")
 
     with pytest.raises(
-        ToolError, match="Could not reach Auto Ontology at http://auto_ontology.test"
+        ToolError,
+        match="Could not reach Auto Ontology at http://auto_ontology.test: "
+        "connection refused",
     ):
         _call(_server(handler), {"question": "q"})
+
+
+def test_an_unreachable_deployment_does_not_reveal_the_internal_address() -> None:
+    # The caller signs in at the public address; the internal one is this
+    # deployment's network layout and stays in the server log.
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("cannot connect to frontend.internal:3000")
+
+    settings = replace(_settings(), internal_api_url="http://frontend.internal:3000")
+    client = httpx.AsyncClient(
+        base_url=settings.upstream_url, transport=httpx.MockTransport(handler)
+    )
+    mcp: FastMCP = FastMCP(name="test")
+    chat.register(mcp, settings, client)
+
+    with pytest.raises(ToolError) as caught:
+        _call(mcp, {"question": "q"})
+
+    assert "http://auto_ontology.test" in str(caught.value)
+    assert "frontend.internal" not in str(caught.value)
 
 
 def test_names_the_knob_when_a_run_times_out() -> None:

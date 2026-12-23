@@ -7,6 +7,10 @@ import type { Column, Schema } from '@/types/datasources';
 export type ApiError = {
 	message: string;
 	error: boolean;
+	/** The HTTP status, when there was a response; for telling one refusal from another. */
+	status?: number;
+	/** A machine-readable reason some routes send beside the message, e.g. a 409's `exists`. */
+	code?: string;
 };
 
 export type ResponseWithError<T> = T & Partial<ApiError>;

@@ -50,6 +50,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     MetaData,
@@ -244,6 +245,11 @@ catalog_table = Table(
     # rather than a join table -- nothing ever queries "which tables have this
     # pk column", and a join table would make every read a second query.
     Column("pk", ARRAY(Text), nullable=True),
+    # Partition column names, as catalog ingestion last read them from the
+    # warehouse. NULL is "not settled" and an empty array "settled, not
+    # partitioned"; the two are kept apart on purpose. A text[] for the same
+    # reason as `pk`.
+    Column("partition_columns", ARRAY(Text), nullable=True),
     Column("table_type", Text, nullable=True),
     # Promoted by semantic compilation when a table's row grain is an
     # association between entity roles. Compilation deliberately never clears
@@ -296,6 +302,12 @@ catalog_column = Table(
     # column profiled before the ratio existed), and the flag is then exact.
     Column("is_unique", Boolean, nullable=True),
     Column("distinct_ratio", Float, nullable=True),
+    # Whether `sample_values` holds every value the column has (a category
+    # read in full), so the prompt can tell a full list from examples. A model
+    # that takes examples for the full list concludes a value it never saw
+    # does not exist. NULL means not known: a JSON column's keys, or a column
+    # profiled before this existed.
+    Column("sample_values_complete", Boolean, nullable=True),
     # A real Boolean. It used to hold the *strings* `information_schema`
     # reports, 'YES' and 'NO', which read back as truthy either way -- so
     # `bool(stored)` was True for every column and every export claimed the
@@ -340,6 +352,30 @@ column__foreign_key = Table(
     # there is no way to tell a removed foreign key from one simply not
     # re-asserted, and stale keys would accumulate forever.
     Column("last_seen", DateTime(timezone=True), nullable=True),
+)
+
+
+# The declared constraints a foreign-key pair belongs to, as the source
+# database names them (unique per source table). The pairs of a composite key
+# share a name, which is the only thing that says they must be joined together.
+# A table of its own, not a column of `column__foreign_key`: two composite keys
+# can share a pair -- (origin_code, region) and (dest_code, region), both onto
+# airports (code, region) -- and a column holds one name, so one key would
+# lose `region`. A pair with no row here has no reported name.
+column__foreign_key_constraint = Table(
+    "column__foreign_key_constraint",
+    METADATA,
+    Column("source_column_id", Text, primary_key=True),
+    Column("target_column_id", Text, primary_key=True),
+    Column("constraint_name", Text, primary_key=True),
+    ForeignKeyConstraint(
+        ["source_column_id", "target_column_id"],
+        [
+            column__foreign_key.c.source_column_id,
+            column__foreign_key.c.target_column_id,
+        ],
+        ondelete="CASCADE",
+    ),
 )
 
 
@@ -433,6 +469,10 @@ conversation = Table(
     # no attributes of its own that a row here does not already carry, and a
     # parent table holding only a name would be a join for nothing.
     Column("conversation_id", Text, nullable=False),
+    # The format the transcript was read from: ``chat`` (role-tagged messages,
+    # BEAM and app uploads) or ``slack`` (a channel export). Here rather than on
+    # the database because one database can hold transcripts of both formats.
+    Column("source", Text, nullable=False),
     Column("turn_index", Integer, nullable=False),
     Column("session_index", Integer, nullable=True),
     Column("question", Text, nullable=False),
@@ -459,11 +499,16 @@ class ConversationUploadStatus(StrEnum):
     """Where an uploaded transcript is on its way to being searchable.
 
     ``ingested`` means the turns and their vectors are written and turn search
-    already answers from them; ``building`` and ``ready`` are the graph pass
-    that follows. ``failed`` keeps the row, with ``error``, so the upload can
-    be seen and retried rather than vanishing. ``deleting`` holds the row while
-    its vectors are cleared, so a replace cannot take it between the vectors
-    and the rows.
+    already answers from them; it is also the graph build's queue, which takes
+    the oldest such row to ``building`` and then ``ready``. ``failed`` keeps
+    the row, with ``error``, so the upload can be seen and retried rather than
+    vanishing; a failed build is the one with turns. ``deleting`` holds the
+    row while its vectors are cleared, so a replace cannot take it between the
+    vectors and the rows.
+
+    It describes the upload, not what search sees: retrieval does not read it.
+    A graph answers once its rows are written and until a build replaces them,
+    so a rebuild back at ``ingested`` keeps serving the previous graph.
     """
 
     INGESTING = "ingesting"
@@ -472,6 +517,17 @@ class ConversationUploadStatus(StrEnum):
     READY = "ready"
     FAILED = "failed"
     DELETING = "deleting"
+
+
+class ConversationOrigin(StrEnum):
+    """How a transcript came to be in memory.
+
+    ``upload`` is a file someone uploaded. ``app`` is a chat asked in the app,
+    remembered once it went quiet and forgotten when the chat is deleted.
+    """
+
+    UPLOAD = "upload"
+    APP = "app"
 
 
 #: One row per transcript uploaded through the app, beside the turns it wrote.
@@ -513,16 +569,91 @@ conversation_upload = Table(
         server_default=func.now(),
     ),
     Column("graph_built_at", DateTime(timezone=True), nullable=True),
+    # Refreshed by the worker while it builds the graph. A ``building`` row
+    # whose heartbeat stopped was left by a process that died, and is taken
+    # again; the build runs for tens of minutes, so its start time cannot say
+    # that soon enough.
+    Column("build_heartbeat_at", DateTime(timezone=True), nullable=True),
+    # When the build now running was claimed: the build attempt's identity, as
+    # ``uploaded_at`` is the upload attempt's. A build whose heartbeat lapsed
+    # while it still ran is claimed again with a new one, so the first build
+    # can neither keep the second's lease alive nor record its outcome.
+    Column("build_claimed_at", DateTime(timezone=True), nullable=True),
+    # An app chat's row is kept in step with the chat by the ingestion
+    # service, so the page can say which rows a person put there.
+    Column(
+        "origin",
+        Text,
+        nullable=False,
+        server_default=text(f"'{ConversationOrigin.UPLOAD.value}'"),
+    ),
+    # How new the source was when the turns were read: for an app chat, its
+    # last answer as seen before the read, so the turns hold at least that
+    # much. Null for an uploaded file, which has no newer version to compare.
+    # Compared, not timed: a write carrying an older version than the row's
+    # is refused, so a pass that read the chat and then stalled cannot replace
+    # the copy a later pass wrote.
+    Column("source_version", DateTime(timezone=True), nullable=True),
     CheckConstraint(
         "status IN ({})".format(
             ", ".join(f"'{status.value}'" for status in ConversationUploadStatus)
         ),
         name="status_value",
     ),
+    CheckConstraint(
+        "origin IN ({})".format(
+            ", ".join(f"'{origin.value}'" for origin in ConversationOrigin)
+        ),
+        name="origin_value",
+    ),
     UniqueConstraint(
         "database_id",
         "conversation_id",
         name="uq_conversation_upload_database_conversation",
+    ),
+)
+
+#: Dated notes on one span of a transcript's turns, written once at build time.
+#:
+#: The graph and the turn vectors answer a question about one thing; neither
+#: says what a conversation covered, because every route into them starts from
+#: a search. These rows are that overview: a model reads a span of turns in
+#: order and writes what happened in it, keeping the figures, names and dates.
+#: A span is a slice of one session -- a whole session is often longer than a
+#: model reads well -- so ``first_turn``/``last_turn`` say what each note covers
+#: and the turns stay one ``read_turn`` away from it. ``level`` 0 is a note on
+#: turns; a note at level *n* condenses consecutive notes at level *n - 1*,
+#: dated from ``time_anchor`` through ``until_anchor``.
+conversation_digest = Table(
+    "conversation_digest",
+    METADATA,
+    _id(),
+    Column(
+        "database_id",
+        Text,
+        ForeignKey(catalog_database.c.id, ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("conversation_id", Text, nullable=False),
+    Column("session_index", Integer, nullable=True),
+    Column("first_turn", Integer, nullable=False),
+    Column("last_turn", Integer, nullable=False),
+    Column("time_anchor", Text, nullable=True),
+    Column("until_anchor", Text, nullable=True),
+    Column("level", Integer, nullable=False, server_default="0"),
+    Column("note", Text, nullable=False),
+    Column(
+        "created_at",
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    ),
+    UniqueConstraint(
+        "database_id",
+        "conversation_id",
+        "level",
+        "first_turn",
+        name="uq_conversation_digest_database_conversation_level_turn",
     ),
 )
 
@@ -1261,6 +1392,9 @@ custom_analysis = Table(
     Column("name", Text, nullable=False, unique=True),
     Column("description", Text, nullable=True),
     _imported_id(),
+    # Whoever created the analysis owns it; the page filters and sorts on these.
+    _owner_id(),
+    *_edited(),
 )
 
 # HAS_SQL: CustomAnalysis -> Sql.
@@ -1291,6 +1425,8 @@ pql_analysis = Table(
     Column("description", Text, nullable=True),
     Column("pql", Text, nullable=True),
     _imported_id(),
+    _owner_id(),
+    *_edited(),
 )
 
 # Declared in auto_ontology/semantic/constants.py and referenced by reset.py's
@@ -1468,16 +1604,16 @@ tag = Table(
     Index("uq_tag_name_lower", text("lower(TRIM(BOTH FROM name))"), unique=True),
 )
 
-# TAGGED is polymorphic: a tag can label a Term, a Table, a Column, a
+# TAGGED is polymorphic: a tag can label a Term, a Schema, a Table, a Column, a
 # ColumnAttribute or a SqlAttribute. Same nullable-FKs-and-a-CHECK shape as
 # `zone_target`, and for the same reason -- a (kind, id) pair can carry no
 # foreign key, so deleting a column would leave a row pointing at nothing and
 # the tag's page would list objects that no longer exist. Here the cascade
 # removes the label with the thing it labelled.
 #
-# Databases and Schemas are deliberately absent. A tag is applied to the objects
-# a query names, and the two container tiers already reach their contents
-# through `zone_target`, which is what scopes access.
+# A Schema is taggable, so a whole namespace can carry a label. Databases are
+# still absent: the top container tier already reaches its contents through
+# `zone_target`, which is what scopes access.
 tag_target = Table(
     "tag_target",
     METADATA,
@@ -1487,6 +1623,12 @@ tag_target = Table(
         "term_id",
         Text,
         ForeignKey(term.c.id, ondelete="CASCADE"),
+        nullable=True,
+    ),
+    Column(
+        "schema_id",
+        Text,
+        ForeignKey(catalog_schema.c.id, ondelete="CASCADE"),
         nullable=True,
     ),
     Column(
@@ -1563,8 +1705,8 @@ tag_target = Table(
         nullable=True,
     ),
     CheckConstraint(
-        "num_nonnulls(term_id, table_id, column_id, column_attribute_id, "
-        "sql_attribute_id) = 1",
+        "num_nonnulls(term_id, schema_id, table_id, column_id, "
+        "column_attribute_id, sql_attribute_id) = 1",
         name="exactly_one_target",
     ),
     # One row per (tag, object), as one constraint per target column rather than
@@ -1578,6 +1720,7 @@ tag_target = Table(
     # is needed. The reverse read, "the tags on this object", leads with the
     # target column instead and is served by the indexes declared below.
     UniqueConstraint("tag_id", "term_id", name="uq_tag_target_tag_id_term_id"),
+    UniqueConstraint("tag_id", "schema_id", name="uq_tag_target_tag_id_schema_id"),
     UniqueConstraint("tag_id", "table_id", name="uq_tag_target_tag_id_table_id"),
     UniqueConstraint("tag_id", "column_id", name="uq_tag_target_tag_id_column_id"),
     UniqueConstraint(
@@ -1852,6 +1995,7 @@ Index("ix_user_group__member_user_id", user_group__member.c.user_id)
 # "The tags on this object", which every detail page asks for its own kind. The
 # unique constraints on tag_target lead with `tag_id` and so cannot serve it.
 Index("ix_tag_target_term_id", tag_target.c.term_id)
+Index("ix_tag_target_schema_id", tag_target.c.schema_id)
 Index("ix_tag_target_table_id", tag_target.c.table_id)
 Index("ix_tag_target_column_id", tag_target.c.column_id)
 Index("ix_tag_target_column_attribute_id", tag_target.c.column_attribute_id)

@@ -1597,7 +1597,7 @@
       },
       {
         "data_type": "numeric",
-        "description": null,
+        "description": "Total payment amount attributed to this film.",
         "distinct_values": null,
         "fk_target_col_id": null,
         "id": "<col:pagila.analytics.film_performance.revenue>",
@@ -2841,15 +2841,25 @@
     "custom_analyses.get_custom_analysis_by_id": "<analysis:Top rented films>",
     "custom_analyses.list_custom_analyses[admin]": [
       {
+        "created": "<redacted>",
+        "created_by": null,
         "description": "Films ordered by rental count.",
         "id": "<analysis:Top rented films>",
+        "modified": null,
+        "modified_by": null,
         "name": "Top rented films",
+        "owner_id": null,
         "sql": "SELECT f.title, count(r.rental_id) AS rentals FROM rental r JOIN inventory i ON i.inventory_id = r.inventory_id JOIN film f ON f.film_id = i.film_id GROUP BY f.title ORDER BY rentals DESC"
       },
       {
+        "created": "<redacted>",
+        "created_by": null,
         "description": "Payment totals per staff member.",
         "id": "<analysis:Revenue by staff>",
+        "modified": null,
+        "modified_by": null,
         "name": "Revenue by staff",
+        "owner_id": null,
         "sql": "SELECT staff_id, sum(amount) AS revenue FROM payment GROUP BY staff_id"
       }
     ],
@@ -2862,6 +2872,24 @@
       "<schema:pagila.public>"
     ],
     "datasources.fetch_all_tables_without_term": [
+      {
+        "description": "Hierarchical category rollup; parent_rollup_id is self-referencing.",
+        "id": "<table:pagila.analytics.category_rollup>",
+        "name": "category_rollup",
+        "pk": [
+          "category_rollup_id"
+        ],
+        "schema_name": "analytics"
+      },
+      {
+        "description": "Per-film rental rollup. Cross-schema FK into public.film.",
+        "id": "<table:pagila.analytics.film_performance>",
+        "name": "film_performance",
+        "pk": [
+          "film_performance_id"
+        ],
+        "schema_name": "analytics"
+      },
       {
         "description": null,
         "id": "<table:chinook.main.Album>",
@@ -2952,24 +2980,6 @@
           "TrackId"
         ],
         "schema_name": "main"
-      },
-      {
-        "description": null,
-        "id": "<table:pagila.analytics.category_rollup>",
-        "name": "category_rollup",
-        "pk": [
-          "category_rollup_id"
-        ],
-        "schema_name": "analytics"
-      },
-      {
-        "description": null,
-        "id": "<table:pagila.analytics.film_performance>",
-        "name": "film_performance",
-        "pk": [
-          "film_performance_id"
-        ],
-        "schema_name": "analytics"
       },
       {
         "description": null,
@@ -3351,6 +3361,7 @@
       "label": "Table",
       "name": "film",
       "owner_id": null,
+      "partition_columns": null,
       "pk": [
         "film_id"
       ],
@@ -3368,6 +3379,7 @@
       "label": "Table",
       "name": "film",
       "owner_id": null,
+      "partition_columns": null,
       "pk": [
         "film_id"
       ],
@@ -3387,7 +3399,8 @@
           "id": "<schema:pagila.analytics>",
           "owner_id": null,
           "schema_name": "analytics",
-          "tables_count": 3
+          "tables_count": 3,
+          "tags": []
         },
         {
           "created": "<redacted>",
@@ -3395,7 +3408,8 @@
           "id": "<schema:pagila.public>",
           "owner_id": null,
           "schema_name": "public",
-          "tables_count": 23
+          "tables_count": 23,
+          "tags": []
         }
       ],
       "schemas_count": 2
@@ -3511,26 +3525,6 @@
         ],
         "query_count": 0,
         "schema_name": "main"
-      },
-      {
-        "description": "",
-        "id": "<table:pagila.analytics.category_rollup>",
-        "name": "category_rollup",
-        "pk": [
-          "category_rollup_id"
-        ],
-        "query_count": 0,
-        "schema_name": "analytics"
-      },
-      {
-        "description": "",
-        "id": "<table:pagila.analytics.film_performance>",
-        "name": "film_performance",
-        "pk": [
-          "film_performance_id"
-        ],
-        "query_count": 0,
-        "schema_name": "analytics"
       },
       {
         "description": "",
@@ -3756,6 +3750,26 @@
         ],
         "query_count": 0,
         "schema_name": "public"
+      },
+      {
+        "description": "Hierarchical category rollup; parent_rollup_id is self-referencing.",
+        "id": "<table:pagila.analytics.category_rollup>",
+        "name": "category_rollup",
+        "pk": [
+          "category_rollup_id"
+        ],
+        "query_count": 0,
+        "schema_name": "analytics"
+      },
+      {
+        "description": "Per-film rental rollup. Cross-schema FK into public.film.",
+        "id": "<table:pagila.analytics.film_performance>",
+        "name": "film_performance",
+        "pk": [
+          "film_performance_id"
+        ],
+        "query_count": 0,
+        "schema_name": "analytics"
       }
     ],
     "datasources.fetch_table_by_id": {
@@ -4119,6 +4133,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": "public.customer.customer_id"
           },
           {
@@ -4133,6 +4148,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4147,6 +4163,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4161,6 +4178,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4175,6 +4193,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4189,6 +4208,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4203,6 +4223,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           }
         ],
@@ -4212,6 +4233,7 @@
         "id": "<table:pagila.public.rental>",
         "label": "Table",
         "name": "rental",
+        "partition_columns": null,
         "pk": [
           "rental_id"
         ],
@@ -4231,6 +4253,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4245,6 +4268,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4259,6 +4283,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4273,6 +4298,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4287,6 +4313,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4301,6 +4328,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4315,6 +4343,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4329,6 +4358,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4343,6 +4373,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4357,6 +4388,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4371,6 +4403,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4385,6 +4418,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4399,6 +4433,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           },
           {
@@ -4413,6 +4448,7 @@
             "own_description": null,
             "own_description_certified": false,
             "sample_values": null,
+            "sample_values_complete": null,
             "semantic_fk": null
           }
         ],
@@ -4422,6 +4458,7 @@
         "id": "<table:pagila.public.film>",
         "label": "Table",
         "name": "film",
+        "partition_columns": null,
         "pk": [
           "film_id"
         ],
@@ -5298,6 +5335,7 @@
       }
     ],
     "exploration.fetch_data_exploration_graph[admin]": {
+      "has_more_nodes": false,
       "links": [
         {
           "foreign_keys": [],
@@ -5833,6 +5871,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 1,
           "zones": []
         },
@@ -5848,6 +5887,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": [
             {
@@ -5870,6 +5910,7 @@
           "schema_name": "main",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -5885,6 +5926,7 @@
           "schema_name": "public",
           "sql_count": 2,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 1,
           "zones": [
             {
@@ -5907,6 +5949,7 @@
           "schema_name": "main",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -5922,6 +5965,7 @@
           "schema_name": "main",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -5937,6 +5981,7 @@
           "schema_name": "main",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -5952,6 +5997,7 @@
           "schema_name": "main",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -5967,6 +6013,7 @@
           "schema_name": "main",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -5982,6 +6029,7 @@
           "schema_name": "main",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -5997,6 +6045,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "materialized view",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6012,6 +6061,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "view",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6027,6 +6077,7 @@
           "schema_name": "main",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6042,6 +6093,7 @@
           "schema_name": "public",
           "sql_count": 1,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": [
             {
@@ -6064,6 +6116,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6079,6 +6132,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6094,6 +6148,7 @@
           "schema_name": "public",
           "sql_count": 1,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6109,6 +6164,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6124,6 +6180,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "view",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6139,6 +6196,7 @@
           "schema_name": "analytics",
           "sql_count": 0,
           "table_type": "view",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": [
             {
@@ -6161,6 +6219,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6176,6 +6235,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "view",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6191,6 +6251,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6206,6 +6267,7 @@
           "schema_name": "public",
           "sql_count": 1,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 1,
           "zones": [
             {
@@ -6228,6 +6290,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6243,6 +6306,7 @@
           "schema_name": "main",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6250,7 +6314,7 @@
           "columns_count": 5,
           "database_id": "<db:pagila>",
           "database_name": "pagila",
-          "description": null,
+          "description": "Hierarchical category rollup; parent_rollup_id is self-referencing.",
           "id": "<table:pagila.analytics.category_rollup>",
           "name": "category_rollup",
           "relationship_count": 1,
@@ -6258,6 +6322,7 @@
           "schema_name": "analytics",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": [
             {
@@ -6272,7 +6337,7 @@
           "columns_count": 5,
           "database_id": "<db:pagila>",
           "database_name": "pagila",
-          "description": null,
+          "description": "Per-film rental rollup. Cross-schema FK into public.film.",
           "id": "<table:pagila.analytics.film_performance>",
           "name": "film_performance",
           "relationship_count": 1,
@@ -6280,6 +6345,7 @@
           "schema_name": "analytics",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": [
             {
@@ -6302,6 +6368,7 @@
           "schema_name": "public",
           "sql_count": 3,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 2,
           "zones": []
         },
@@ -6317,6 +6384,7 @@
           "schema_name": "public",
           "sql_count": 1,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 2,
           "zones": []
         },
@@ -6332,6 +6400,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6347,6 +6416,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "view",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6362,6 +6432,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "view",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6377,6 +6448,7 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "view",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6392,6 +6464,7 @@
           "schema_name": "main",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 1,
           "zones": [
             {
@@ -6414,6 +6487,7 @@
           "schema_name": "main",
           "sql_count": 0,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         },
@@ -6429,16 +6503,19 @@
           "schema_name": "public",
           "sql_count": 0,
           "table_type": "view",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": []
         }
       ]
     },
     "exploration.fetch_data_exploration_graph[none]": {
+      "has_more_nodes": false,
       "links": [],
       "nodes": []
     },
     "exploration.fetch_data_exploration_graph[scoped]": {
+      "has_more_nodes": false,
       "links": [
         {
           "foreign_keys": [
@@ -6474,6 +6551,7 @@
           "schema_name": "public",
           "sql_count": 2,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 1,
           "zones": [
             {
@@ -6496,6 +6574,7 @@
           "schema_name": "public",
           "sql_count": 1,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 0,
           "zones": [
             {
@@ -6518,6 +6597,7 @@
           "schema_name": "public",
           "sql_count": 1,
           "table_type": "base table",
+          "tag_ids": [],
           "terms_count": 1,
           "zones": [
             {
@@ -6588,6 +6668,7 @@
       "total": 0
     },
     "exploration.fetch_semantic_exploration_graph[admin]": {
+      "has_more_nodes": false,
       "links": [
         {
           "relationship_types": [
@@ -6690,10 +6771,12 @@
       ]
     },
     "exploration.fetch_semantic_exploration_graph[none]": {
+      "has_more_nodes": false,
       "links": [],
       "nodes": []
     },
     "exploration.fetch_semantic_exploration_graph[scoped]": {
+      "has_more_nodes": false,
       "links": [],
       "nodes": [
         {
@@ -6873,9 +6956,14 @@
     "pql_analyses.get_pql_analysis_by_id": "<pql:Customer churn>",
     "pql_analyses.list_pql_analyses": [
       {
+        "created": "<redacted>",
+        "created_by": null,
         "description": "Predict which customers stop renting.",
         "id": "<pql:Customer churn>",
+        "modified": null,
+        "modified_by": null,
         "name": "Customer churn",
+        "owner_id": null,
         "pql": "PREDICT COUNT(rental.*, 30, days) = 0 FOR EACH customer.customer_id"
       }
     ],

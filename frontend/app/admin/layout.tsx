@@ -17,7 +17,7 @@ const AdminLayout = ({ children }: { children: React.ReactNode }) => {
 
 	return (
 		<div className="flex h-full flex-col">
-			<div className="flex gap-1 border-b border-zinc-200 px-6 pt-3 dark:border-zinc-800">
+			<div className="flex gap-1 border-b border-divider px-6 pt-3">
 				{tabs.map((tab) => {
 					const active = pathname.startsWith(tab.href);
 					return (

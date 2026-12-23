@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import Table, any_, case, func, literal, select, tuple_, update
+from sqlalchemy import Table, and_, any_, case, func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from auto_ontology.catalog.constants import Props
@@ -36,10 +36,11 @@ from auto_ontology.dal.column_attribute_reviews import (
 from auto_ontology.dal.custom_analyses import (
     detach_existing_sql_edges as detach_ca_sql_edges,
 )
+from auto_ontology.dal.datasources import fetch_tables_and_columns_by_node_ids
 from auto_ontology.dal.session import store, write_transaction
 from auto_ontology.dal.sql_attributes import (
     detach_existing_sql_edges,
-    fetch_sql_attribute_docs,
+    fetch_sql_attribute_docs_by_id,
     link_to_term,
 )
 from auto_ontology.semantic.constants import (
@@ -59,6 +60,7 @@ from auto_ontology.server.model_interchange.embed import (
     build_sql_attribute_semantic_row,
     build_table_data_row,
     build_term_semantic_rows,
+    embeddings_configured,
 )
 from auto_ontology.server.model_interchange.schemas import (
     AutoOntologyModelDocument,
@@ -84,6 +86,7 @@ from auto_ontology.server.sql_utils import (
     get_schemas,
     validate_sql,
 )
+from auto_ontology.utils.embedding_rows import CatalogEmbeddingRowsOp
 from auto_ontology.utils.sample_values import dump_sample_values, parse_sample_values
 
 logger = logging.getLogger(__name__)
@@ -239,12 +242,14 @@ def _export_catalog(database_ids: list[str]) -> list[dict[str, Any]]:
 
 def _export_foreign_keys(database_ids: list[str]) -> list[dict[str, Any]]:
     target = s.catalog_column.alias("fk_target")
+    member = s.column__foreign_key_constraint
     return [
         dict(r)
         for r in store().query_read(
             select(
                 s.catalog_column.c.id.label("source_column_id"),
                 target.c.id.label("target_column_id"),
+                member.c.constraint_name,
             )
             .select_from(
                 _catalog_join()
@@ -253,6 +258,16 @@ def _export_foreign_keys(database_ids: list[str]) -> list[dict[str, Any]]:
                     s.column__foreign_key.c.source_column_id == s.catalog_column.c.id,
                 )
                 .join(target, target.c.id == s.column__foreign_key.c.target_column_id)
+                # One row per key a pair belongs to; a pair with no name once.
+                .outerjoin(
+                    member,
+                    and_(
+                        member.c.source_column_id
+                        == s.column__foreign_key.c.source_column_id,
+                        member.c.target_column_id
+                        == s.column__foreign_key.c.target_column_id,
+                    ),
+                )
             )
             .where(_database_scope(database_ids))
             .distinct()
@@ -545,6 +560,7 @@ def assemble_export_document(
         ModelForeignKey(
             source_column_id=str(row["source_column_id"]),
             target_column_id=str(row["target_column_id"]),
+            constraint_name=row.get("constraint_name"),
         )
         for row in rows["foreign_keys"]
         if str(row.get("source_column_id") or "") in column_ids
@@ -1537,6 +1553,14 @@ def apply_import_model(
 
     if embed_buffer is not None:
         _queue_replacement_rows(embed_buffer)
+        # Only a replacing import, which already needs catalog-wide edit rights,
+        # republishes vectors for rows it matched, and only when the flush will
+        # embed them. The import has committed, so a failure here must not keep
+        # its own rows from the flush.
+        if replace and embeddings_configured():
+            _queue_backfill_ids(embed_buffer, document, id_map)
+        else:
+            embed_buffer.matched_table_ids.clear()
 
     summary: dict[str, Any] = {
         "database_ids": live_db_ids,
@@ -1704,6 +1728,8 @@ def _import_catalog(
                                 "description": column.description,
                             }
                         )
+                    if not tbl_created:
+                        embed_buffer.matched_table_ids.append(live_table_id)
                     if tbl_created:
                         embed_buffer.data_rows.append(
                             build_table_data_row(
@@ -1722,18 +1748,88 @@ def _import_catalog(
 def _import_foreign_keys(
     document: AutoOntologyModelDocument, id_map: dict[str, str]
 ) -> None:
+    """Link the document's foreign keys; only a pair this import adds is named.
+
+    A pair the document lists once per key it belongs to is stored once, with
+    each name. A stored pair keeps its names, or its lack of them: grouping
+    live pairs into a key changes every join over them, and only ingestion,
+    reading the warehouse, may declare that. Nor is a stored key extended: a
+    name already stored between the same two tables is not given to a new
+    pair, which stays linked but unnamed.
+    """
+    names: dict[tuple[str, str], set[str]] = {}
+    for fk in document.data_layer.foreign_keys:
+        pair = (
+            _remap(id_map, fk.source_column_id, kind="foreign-key source column"),
+            _remap(id_map, fk.target_column_id, kind="foreign-key target column"),
+        )
+        pair_names = names.setdefault(pair, set())
+        if fk.constraint_name:
+            pair_names.add(fk.constraint_name)
+    if not names:
+        return
+    fk_table = s.column__foreign_key
+    existing = {
+        (row["source_column_id"], row["target_column_id"])
+        for row in store().query_read(
+            select(fk_table.c.source_column_id, fk_table.c.target_column_id).where(
+                tuple_(fk_table.c.source_column_id, fk_table.c.target_column_id).in_(
+                    list(names)
+                )
+            )
+        )
+    }
     _link(
-        s.column__foreign_key,
+        fk_table,
+        [
+            {"source_column_id": source, "target_column_id": target}
+            for source, target in names
+        ],
+    )
+    member = s.column__foreign_key_constraint
+    new = {pair: n for pair, n in names.items() if pair not in existing and n}
+    if not new:
+        return
+    column = s.catalog_column
+    source_col, target_col = column.alias(), column.alias()
+    table_of = {
+        row["id"]: row["table_id"]
+        for row in store().query_read(
+            select(column.c.id, column.c.table_id).where(
+                column.c.id.in_({c for pair in new for c in pair})
+            )
+        )
+    }
+    # A name the warehouse already declares between these tables is its key;
+    # adding a pair to it would amend that declaration for every reader.
+    taken = {
+        (row["source_table"], row["target_table"], row["constraint_name"])
+        for row in store().query_read(
+            select(
+                source_col.c.table_id.label("source_table"),
+                target_col.c.table_id.label("target_table"),
+                member.c.constraint_name,
+            )
+            .select_from(
+                member.join(
+                    source_col, source_col.c.id == member.c.source_column_id
+                ).join(target_col, target_col.c.id == member.c.target_column_id)
+            )
+            .where(member.c.constraint_name.in_({x for n in new.values() for x in n}))
+            .distinct()
+        )
+    }
+    _link(
+        member,
         [
             {
-                "source_column_id": _remap(
-                    id_map, fk.source_column_id, kind="foreign-key source column"
-                ),
-                "target_column_id": _remap(
-                    id_map, fk.target_column_id, kind="foreign-key target column"
-                ),
+                "source_column_id": source,
+                "target_column_id": target,
+                "constraint_name": name,
             }
-            for fk in document.data_layer.foreign_keys
+            for (source, target), pair_names in new.items()
+            for name in sorted(pair_names)
+            if (table_of[source], table_of[target], name) not in taken
         ],
     )
 
@@ -2218,17 +2314,238 @@ def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
     """Build the replaced entities' vectors from what the import committed.
 
     The flush deletes a replaced id's vectors in every database, so each entity
-    gets a row for every database it belongs to now: a Term for each database
-    it represents a table in, a ColumnAttribute for each database it has a
-    column in, and a SqlAttribute for its Terms' databases. Reading committed
-    rows rather than the document keeps representation moves, rejected
-    renames, and links outside a scoped document in step. An id nothing could
-    be built for keeps its vectors.
+    gets a row for every database it belongs to now (see
+    :func:`_committed_semantic_rows`). An id nothing could be built for keeps
+    its vectors.
     """
     ids = sorted(embed_buffer.replaced_semantic_ids)
     if not ids:
         return
-    rows = embed_buffer.semantic_rows
+    rows, built = _committed_semantic_rows(ids)
+    embed_buffer.semantic_rows.extend(rows)
+    embed_buffer.replaced_semantic_ids.intersection_update(built)
+
+
+def _queue_backfill_ids(
+    embed_buffer: ImportEmbedBuffer,
+    document: AutoOntologyModelDocument,
+    id_map: dict[str, str],
+) -> None:
+    """Record the matched entities this import neither created nor replaced.
+
+    The embed runs after the import commits, so when it fails the new rows are
+    stored without vectors, and a retry matches them and would embed nothing
+    (#970). Only ids are recorded here. The flush asks the store which of
+    their ``(id, database)`` placements are missing and builds rows for those
+    alone (:func:`fetch_semantic_placements`, :func:`build_semantic_rows`), so
+    a re-import with every vector in place reads no more than that.
+
+    Scope, on purpose:
+
+    - Only replacing imports get here, so a failed embed from an additive
+      import is repaired by the next replacing one.
+    - The check is presence, not freshness: a vector built by an older
+      embedding model, or from older text, counts as present.
+    - Rows come from committed state, so a document scoped to database A also
+      repairs the same entity's missing placement in database B. Matched
+      tables are recorded for the data collection the same way.
+    - Replaced ids are left out because they need nothing from here: the flush
+      deletes their vectors everywhere and :func:`_queue_replacement_rows` has
+      built them a row for every database they belong to.
+    """
+    yaml_ids = [
+        *(term.id for term in document.semantic_layer.terms),
+        *(
+            attr.id
+            for term in document.semantic_layer.terms
+            for attr in term.columns_attributes
+        ),
+        *(
+            attr.id
+            for key in _YAML_SOURCE_KEYS
+            for attr in getattr(document.semantic_layer.sql_attributes, key)
+        ),
+    ]
+    queued = {row["metadata"].get("id") for row in embed_buffer.semantic_rows}
+    ids = sorted(
+        {id_map[yaml_id] for yaml_id in yaml_ids if yaml_id in id_map}
+        - queued
+        - embed_buffer.replaced_semantic_ids
+    )
+    embed_buffer.backfill_semantic_ids = ids
+    embed_buffer.matched_table_ids = list(dict.fromkeys(embed_buffer.matched_table_ids))
+
+
+def fetch_semantic_placements(ids: list[str]) -> set[tuple[str, str]]:
+    """The ``(id, database)`` placements the semantic rows for *ids* would have.
+
+    The same placements :func:`build_semantic_rows` gives them, read without
+    the text, so the flush can find the missing ones before building any rows.
+    A placement with no database is ``""``.
+    """
+    placements: set[tuple[str, str]] = set()
+    for start in range(0, len(ids), _ID_BATCH):
+        batch = ids[start : start + _ID_BATCH]
+        terms = [
+            row["id"]
+            for row in store().query_read(
+                select(s.term.c.id).where(s.term.c.id.in_(batch))
+            )
+        ]
+        term_places = _term_database_names(terms)
+        for term_id in terms:
+            for name in term_places.get(term_id) or [""]:
+                placements.add((term_id, name))
+
+        attribute, column, table = (
+            s.column_attribute,
+            s.catalog_column,
+            s.catalog_table,
+        )
+        attributes: set[str] = set()
+        for row in store().query_read(
+            select(attribute.c.id, s.catalog_database.c.name.label("database_name"))
+            .distinct()
+            .select_from(
+                attribute.join(
+                    s.column__has_attribute,
+                    s.column__has_attribute.c.attribute_id == attribute.c.id,
+                )
+                .join(column, column.c.id == s.column__has_attribute.c.column_id)
+                .join(table, table.c.id == column.c.table_id)
+                .join(s.catalog_schema, s.catalog_schema.c.id == table.c.schema_id)
+                .join(
+                    s.catalog_database,
+                    s.catalog_database.c.id == s.catalog_schema.c.database_id,
+                )
+            )
+            .where(attribute.c.id.in_(batch))
+        ):
+            attributes.add(row["id"])
+            placements.add((row["id"], row["database_name"] or ""))
+
+        remaining = [i for i in batch if i not in attributes and i not in terms]
+        sql_terms: dict[str, list[str]] = {}
+        for row in store().query_read(
+            select(
+                s.sql_attribute__term.c.attribute_id, s.sql_attribute__term.c.term_id
+            ).where(s.sql_attribute__term.c.attribute_id.in_(remaining))
+        ):
+            sql_terms.setdefault(row["attribute_id"], []).append(row["term_id"])
+        sql_places = _term_database_names(
+            sorted({t for ts in sql_terms.values() for t in ts})
+        )
+        for attr_id, term_ids in sql_terms.items():
+            names = {p for t in term_ids for p in sql_places.get(t, [])}
+            for name in names or {""}:
+                placements.add((attr_id, name))
+    return placements
+
+
+def build_semantic_rows(ids: list[str]) -> list[dict[str, Any]]:
+    """Semantic rows for *ids*, built from what is committed now."""
+    return _committed_semantic_rows(ids)[0]
+
+
+def fetch_catalog_placements(table_ids: list[str]) -> dict[tuple[str, str], str]:
+    """The ``(id, database)`` placement of each table and its columns, to its table.
+
+    The database is the one the catalog stores, not a name a document gave.
+    """
+    placements: dict[tuple[str, str], str] = {}
+    table, column = s.catalog_table, s.catalog_column
+    for start in range(0, len(table_ids), _ID_BATCH):
+        batch = table_ids[start : start + _ID_BATCH]
+        for row in store().query_read(
+            select(
+                table.c.id.label("table_id"),
+                column.c.id.label("column_id"),
+                s.catalog_database.c.name.label("database_name"),
+            )
+            .select_from(
+                table.join(s.catalog_schema, s.catalog_schema.c.id == table.c.schema_id)
+                .join(
+                    s.catalog_database,
+                    s.catalog_database.c.id == s.catalog_schema.c.database_id,
+                )
+                .outerjoin(column, column.c.table_id == table.c.id)
+            )
+            .where(table.c.id.in_(batch))
+        ):
+            name = row["database_name"] or ""
+            placements[(row["table_id"], name)] = row["table_id"]
+            if row["column_id"] is not None:
+                placements[(row["column_id"], name)] = row["table_id"]
+    return placements
+
+
+def build_catalog_rows(table_ids: list[str]) -> list[dict[str, Any]]:
+    """Data-collection rows for *table_ids* and their columns, from the catalog.
+
+    Each row is labelled with the database the catalog stores it under.
+    """
+    rows: list[dict[str, Any]] = []
+    for start in range(0, len(table_ids), _ID_BATCH):
+        tables_df, columns_df, _ = fetch_tables_and_columns_by_node_ids(
+            table_ids[start : start + _ID_BATCH]
+        )
+
+        def in_database(frame: Any, name: str) -> Any:
+            if frame.empty:
+                return frame
+            return frame[frame["database_name"] == name]
+
+        names = {
+            name
+            for frame in (tables_df, columns_df)
+            if not frame.empty
+            for name in frame["database_name"]
+        }
+        for database_name in sorted(names):
+            built = CatalogEmbeddingRowsOp(database_name=database_name).process(
+                (
+                    in_database(tables_df, database_name),
+                    in_database(columns_df, database_name),
+                )
+            )
+            rows.extend(built.to_dict(orient="records"))
+    return rows
+
+
+#: Ids per read: each one is a bind parameter, and Postgres takes 65,535.
+_ID_BATCH = 5000
+
+
+def _committed_semantic_rows(
+    ids: list[str],
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Semantic rows for *ids* built from committed rows, and the ids built.
+
+    Read :data:`_ID_BATCH` ids at a time; see :func:`_committed_semantic_batch`.
+    """
+    rows: list[dict[str, Any]] = []
+    built: set[str] = set()
+    for start in range(0, len(ids), _ID_BATCH):
+        batch_rows, batch_built = _committed_semantic_batch(
+            ids[start : start + _ID_BATCH]
+        )
+        rows.extend(batch_rows)
+        built |= batch_built
+    return rows, built
+
+
+def _committed_semantic_batch(
+    ids: list[str],
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Semantic rows for one batch of *ids*, and the ids built.
+
+    Each entity gets a row for every database it belongs to now: a Term for
+    each database it represents a table in, a ColumnAttribute for each database
+    it has a column in, and a SqlAttribute for its Terms' databases. Reading
+    committed rows rather than the document keeps representation moves,
+    rejected renames, and links outside a scoped document in step.
+    """
+    rows: list[dict[str, Any]] = []
     built: set[str] = set()
 
     terms = store().query_read(
@@ -2328,8 +2645,9 @@ def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
     sql_places = _term_database_names(
         sorted({t for ts in sql_terms.values() for t in ts})
     )
+    sql_docs = fetch_sql_attribute_docs_by_id(sorted(sql_terms))
     for attr_id, term_ids in sql_terms.items():
-        docs = fetch_sql_attribute_docs(attr_id)
+        docs = sql_docs.get(attr_id)
         if not docs:
             continue
         places = list(dict.fromkeys(p for t in term_ids for p in sql_places.get(t, [])))
@@ -2339,7 +2657,7 @@ def _queue_replacement_rows(embed_buffer: ImportEmbedBuffer) -> None:
             if new:
                 built.add(attr_id)
 
-    embed_buffer.replaced_semantic_ids.intersection_update(built)
+    return rows, built
 
 
 def _import_terms(

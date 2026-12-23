@@ -912,6 +912,7 @@ def test_get_fks_pairs_composite_key_columns_exactly() -> None:
             "referenced_schema": "sales",
             "referenced_table": "orders",
             "referenced_column": "id",
+            "constraint_name": "fk_line_order",
         },
         {
             "table_schema": "sales",
@@ -920,6 +921,7 @@ def test_get_fks_pairs_composite_key_columns_exactly() -> None:
             "referenced_schema": "sales",
             "referenced_table": "orders",
             "referenced_column": "region",
+            "constraint_name": "fk_line_order",
         },
         {
             "table_schema": "sales",
@@ -928,6 +930,7 @@ def test_get_fks_pairs_composite_key_columns_exactly() -> None:
             "referenced_schema": "catalog",
             "referenced_table": "products",
             "referenced_column": "id",
+            "constraint_name": "fk_line_product",
         },
     ]
 

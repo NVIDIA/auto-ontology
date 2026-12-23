@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
@@ -216,24 +217,57 @@ class _Store:
     unless replacing, and one that is ingesting is refused either way.
     """
 
-    def __init__(self, *, exists: bool = False, in_progress: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        exists: bool = False,
+        in_progress: bool = False,
+        discard_fails: bool = False,
+        owners: dict[str, str | None] | None = None,
+        uploaded: set[tuple[str, ...]] = frozenset(),
+        files: dict[str, str] | None = None,
+    ) -> None:
         self.exists = exists
+        #: Who owns each transcript in the scope being uploaded to.
+        self.owners = owners or {}
+        #: ``(owner, scope, conversation_id[, file_name])`` of files uploaded
+        #: anywhere; the file is the one :func:`_upload` sends unless named.
+        self.uploaded = uploaded
+        #: The file each of :attr:`owners`' transcripts was uploaded from, when
+        #: not the one :func:`_upload` sends.
+        self.files = files or {}
         self.in_progress = in_progress
+        self.discard_fails = discard_fails
         self.calls: list[tuple[str, Any]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         dal = service.uploads_dal
         monkeypatch.setattr(dal, "find_database_name", lambda _name: None)
         monkeypatch.setattr(dal, "start_upload", self.start)
+        monkeypatch.setattr(dal, "transcript_owners", self.owners_of)
+        monkeypatch.setattr(dal, "uploader_files", self.files_of)
         monkeypatch.setattr(dal, "finish_ingest", self.finish)
         monkeypatch.setattr(dal, "fail_upload", self.fail)
         monkeypatch.setattr(dal, "delete_conversation_graph", self.drop_graph)
         monkeypatch.setattr(service, "_forget_vectors", self.forget)
+        monkeypatch.setattr(service, "delete_conversation_upload", self.discard)
+        monkeypatch.setattr(
+            service.ingestion,
+            "trigger_conversation_graph_build",
+            lambda: self.calls.append(("trigger_build", None)),
+        )
 
     def start(
         self, *, replace: bool, **values: Any
     ) -> service.uploads_dal.StartedUpload:
         scope, transcript = values["database_name"], values["conversation_id"]
+        if self.owners.get(transcript, values["uploaded_by"]) not in (
+            None,
+            values["uploaded_by"],
+        ):
+            raise service.UploadConflictError(
+                scope, transcript, in_progress=False, owned_by_another=True
+            )
         if self.in_progress:
             raise service.UploadConflictError(scope, transcript, in_progress=True)
         if self.exists and not replace:
@@ -244,6 +278,44 @@ class _Store:
             replacing=self.exists,
         )
 
+    def owners_of(
+        self, database_name: str, conversation_ids: list[str]
+    ) -> dict[str, str | None]:
+        return {i: self.owners[i] for i in conversation_ids if i in self.owners}
+
+    def files_of(
+        self,
+        owner: str,
+        conversation_ids: list[str],
+        *,
+        database_name: str | None = None,
+    ) -> list[dict[str, str]]:
+        found = []
+        for who, scope, conversation_id, *file_name in self.uploaded:
+            if (
+                who == owner
+                and conversation_id in conversation_ids
+                and database_name in (None, scope)
+            ):
+                found.append(
+                    {
+                        "database_name": scope,
+                        "conversation_id": conversation_id,
+                        "file_name": file_name[0] if file_name else _FILE,
+                    }
+                )
+        if database_name is not None:
+            found.extend(
+                {
+                    "database_name": database_name,
+                    "conversation_id": conversation_id,
+                    "file_name": self.files.get(conversation_id, _FILE),
+                }
+                for conversation_id in conversation_ids
+                if self.owners.get(conversation_id) == owner
+            )
+        return found
+
     def finish(self, upload: dict[str, Any], *, turns: int) -> dict[str, Any]:
         self.calls.append(("finish", turns))
         return {"id": upload["id"], "status": "ingested", "turns": turns}
@@ -251,6 +323,12 @@ class _Store:
     def fail(self, upload: dict[str, Any], *, error: str) -> dict[str, Any]:
         self.calls.append(("fail", error))
         return {"id": upload["id"], "status": "failed", "error": error}
+
+    def discard(self, upload_id: str, *, attempt: dict[str, Any]) -> None:
+        assert attempt["status"] == "failed"
+        self.calls.append(("discard", upload_id))
+        if self.discard_fails:
+            raise service.VectorCleanupError("pgvector down")
 
     def drop_graph(self, database_name: str, conversation_id: str) -> int:
         self.calls.append(("drop_graph", (database_name, conversation_id)))
@@ -263,10 +341,13 @@ class _Store:
         return [name for name, _ in self.calls]
 
 
+_FILE = "Launch Plan.json"
+
+
 def _upload(**overrides: Any) -> dict[str, Any]:
     arguments: dict[str, Any] = {
         "raw": _raw(CHAT),
-        "file_name": "Launch Plan.json",
+        "file_name": _FILE,
         "database_name": None,
         "conversation_id": None,
         "replace": False,
@@ -294,7 +375,7 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
     upload = _upload()
 
     assert upload == {"id": "u1", "status": "ingested", "turns": 2}
-    assert store.names() == ["start", "finish"]
+    assert store.names() == ["start", "finish", "trigger_build"]
     assert held_while_ingesting == ["launch_plan"]
     assert shared == ["launch_plan", "/launch_plan"]
     start = store.calls[0][1]
@@ -304,7 +385,163 @@ def test_an_upload_is_recorded_ingested_and_marked_done(
     conversation, scope = ingested[0]
     assert scope == "launch_plan"
     assert conversation.conversation_id == "launch_plan"
+    assert conversation.source == "chat"
     assert len(conversation.turns) == 2
+
+
+@pytest.mark.parametrize(
+    ("uploaded", "overrides", "expected"),
+    [
+        # First uploaded into a scope picked then, which its name doesn't give.
+        ({("admin-1", "sales", "launch_plan")}, {}, ("sales", "launch_plan")),
+        # Only the uploader's own file leads back to its scope.
+        ({("admin-2", "sales", "launch_plan")}, {}, ("launch_plan", "launch_plan")),
+        # Another of their files, whose name the suffix happens to give.
+        (
+            {("admin-1", "sales", "launch_plan_2", "launch_plan_2.json")},
+            {},
+            ("launch_plan", "launch_plan"),
+        ),
+        # The same file, sent from another folder.
+        (
+            {("admin-1", "sales", "launch_plan", "C:\\exports\\Launch Plan.json")},
+            {},
+            ("sales", "launch_plan"),
+        ),
+        # A scope asked for is the scope used.
+        (
+            {("admin-1", "sales", "launch_plan")},
+            {"database_name": "ops"},
+            ("ops", "launch_plan"),
+        ),
+        # A conversation id asked for is looked up as given.
+        (
+            {("admin-1", "sales", "notes")},
+            {"conversation_id": "notes"},
+            ("sales", "notes"),
+        ),
+    ],
+)
+def test_a_file_sent_again_without_a_scope_goes_back_to_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+    uploaded: set[tuple[str, str, str]],
+    overrides: dict[str, Any],
+    expected: tuple[str, str],
+) -> None:
+    """Replacing must reach the stored copy, not write a second one elsewhere."""
+    store = _Store(uploaded=uploaded)
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda c, **_: len(c.turns))
+
+    _upload(**overrides)
+
+    start = store.calls[0][1]
+    assert (start["database_name"], start["conversation_id"]) == expected
+
+
+def test_a_file_in_several_scopes_is_refused_without_one_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Writing to the file's own scope would add a third copy, not replace one."""
+    store = _Store(
+        uploaded={
+            ("admin-1", "sales", "launch_plan"),
+            ("admin-1", "ops", "launch_plan"),
+        }
+    )
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda *_a, **_k: 2)
+
+    with pytest.raises(service.AmbiguousScopeError, match="'ops', 'sales'"):
+        _upload(replace=True)
+    assert store.calls == []
+
+    _upload(database_name="ops", replace=True)
+    start = store.calls[0][1]
+    assert (start["database_name"], start["conversation_id"]) == ("ops", "launch_plan")
+
+
+def test_a_file_sent_again_finds_its_scope_under_a_name_moved_past_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store(
+        uploaded={("admin-1", "sales", "launch_plan_2")},
+        owners={"launch_plan": "admin-2", "launch_plan_2": "admin-1"},
+    )
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda c, **_: len(c.turns))
+
+    _upload()
+
+    start = store.calls[0][1]
+    assert (start["database_name"], start["conversation_id"]) == (
+        "sales",
+        "launch_plan_2",
+    )
+
+
+@pytest.mark.parametrize(
+    ("owners", "expected"),
+    [
+        ({"launch_plan": "admin-2"}, "launch_plan_2"),
+        ({"launch_plan": "admin-2", "launch_plan_2": "admin-3"}, "launch_plan_3"),
+        ({"launch_plan": "admin-2", "launch_plan_2": "admin-1"}, "launch_plan_2"),
+        ({"launch_plan": "admin-1"}, "launch_plan"),
+        ({"launch_plan": None}, "launch_plan"),
+        # The name before theirs was deleted since: still their own.
+        ({"launch_plan_2": "admin-1"}, "launch_plan_2"),
+        ({"launch_plan": None, "launch_plan_3": "admin-1"}, "launch_plan_3"),
+    ],
+)
+def test_a_file_named_like_another_users_transcript_gets_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+    owners: dict[str, str | None],
+    expected: str,
+) -> None:
+    """Two users' ``launch_plan.json`` are two transcripts, and each user's next
+    upload of the file lands on their own again."""
+    store = _Store(owners=owners)
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda c, **_: len(c.turns))
+
+    _upload()
+
+    assert store.calls[0][1]["conversation_id"] == expected
+
+
+@pytest.mark.parametrize(
+    ("owners", "expected"),
+    [
+        # Their own launch_plan_2.json, not a copy of this file moved past a name.
+        ({"launch_plan_2": "admin-1"}, "launch_plan"),
+        ({"launch_plan": "admin-2", "launch_plan_2": "admin-1"}, "launch_plan_3"),
+    ],
+)
+def test_another_of_the_uploaders_files_is_not_taken_for_this_one(
+    monkeypatch: pytest.MonkeyPatch,
+    owners: dict[str, str | None],
+    expected: str,
+) -> None:
+    """Replacing ``launch_plan_2`` with ``Launch Plan.json`` would lose a file."""
+    store = _Store(owners=owners, files={"launch_plan_2": "launch_plan_2.json"})
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda c, **_: len(c.turns))
+
+    _upload()
+
+    assert store.calls[0][1]["conversation_id"] == expected
+
+
+def test_a_requested_id_another_user_owns_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store(owners={"plan": "admin-2"})
+    store.install(monkeypatch)
+
+    with pytest.raises(service.ConversationOwnedError):
+        _upload(conversation_id="plan", replace=True)
+
+    assert store.calls == []
 
 
 def test_an_unreadable_file_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -356,7 +593,14 @@ def test_replacing_drops_the_old_graph_before_the_turns_are_renumbered(
 
     _upload(replace=True)
 
-    assert store.names() == ["start", "drop_graph", "forget", "ingest", "finish"]
+    assert store.names() == [
+        "start",
+        "drop_graph",
+        "forget",
+        "ingest",
+        "finish",
+        "trigger_build",
+    ]
     assert store.calls[2][1] == (
         "launch_plan",
         "launch_plan",
@@ -364,10 +608,11 @@ def test_replacing_drops_the_old_graph_before_the_turns_are_renumbered(
     )
 
 
-def test_a_failed_ingest_is_recorded_on_the_upload(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("discard_fails", [False, True])
+def test_a_failed_ingest_is_told_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, discard_fails: bool
 ) -> None:
-    store = _Store()
+    store = _Store(discard_fails=discard_fails)
     store.install(monkeypatch)
 
     def explode(*_a: Any, **_k: Any) -> None:
@@ -378,10 +623,29 @@ def test_a_failed_ingest_is_recorded_on_the_upload(
     with pytest.raises(service.IngestFailedError) as caught:
         _upload()
 
-    assert store.names() == ["start", "fail"]
+    assert store.names() == ["start", "fail", "discard"]
+    assert store.calls[2][1] == "u1"
     assert caught.value.upload["status"] == "failed"
     assert str(caught.value).startswith("embedding endpoint returned 401")
     assert len(store.calls[1][1]) == 500
+
+
+def test_a_failed_ingest_whose_row_was_taken_deletes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    store.install(monkeypatch)
+    monkeypatch.setattr(service.uploads_dal, "fail_upload", lambda *_a, **_k: None)
+
+    def explode(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("embedding endpoint down")
+
+    monkeypatch.setattr(service, "run_conversation_ingest", explode)
+
+    with pytest.raises(service.IngestFailedError, match="embedding endpoint down"):
+        _upload()
+
+    assert "discard" not in store.names()
 
 
 @pytest.mark.parametrize(("embedded", "fails"), [(0, True), (1, True), (2, False)])
@@ -395,7 +659,7 @@ def test_turns_left_without_vectors_fail_the_upload(
     if fails:
         with pytest.raises(service.IngestFailedError, match=f"Only {embedded} of 2"):
             _upload()
-        assert store.names() == ["start", "fail"]
+        assert store.names() == ["start", "fail", "discard"]
     else:
         assert _upload()["status"] == "ingested"
 
@@ -414,6 +678,34 @@ def test_a_turn_with_nothing_said_is_not_expected_to_have_a_vector(
     ]
 
     assert _upload(raw=_raw(blank_then_said))["turns"] == 2
+
+
+@pytest.mark.parametrize(
+    ("queued", "triggers"), [({"id": "u1", "status": "ingested"}, 1), (None, 0)]
+)
+def test_a_rebuild_is_queued_and_the_builder_nudged(
+    monkeypatch: pytest.MonkeyPatch, queued: Any, triggers: int
+) -> None:
+    nudged: list[None] = []
+    monkeypatch.setattr(service.uploads_dal, "request_rebuild", lambda _id: queued)
+    monkeypatch.setattr(
+        service.ingestion,
+        "trigger_conversation_graph_build",
+        lambda: nudged.append(None),
+    )
+
+    assert service.rebuild_conversation_graph("u1") == queued
+    assert len(nudged) == triggers
+
+
+def test_a_rebuild_while_building_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    def busy(_id: str) -> None:
+        raise service.UploadConflictError("scope", "c1", in_progress=True)
+
+    monkeypatch.setattr(service.uploads_dal, "request_rebuild", busy)
+
+    with pytest.raises(service.UploadInProgressError):
+        service.rebuild_conversation_graph("u1")
 
 
 def test_an_upload_taken_away_while_ingesting_is_not_reported_done(
@@ -436,13 +728,27 @@ HELD = {
 }
 
 
-def _held(monkeypatch: pytest.MonkeyPatch, order: list[str] | None = None) -> None:
-    def hold(upload_id: str) -> dict[str, Any]:
+def _held(
+    monkeypatch: pytest.MonkeyPatch,
+    order: list[str] | None = None,
+    *,
+    still_held: bool = True,
+) -> None:
+    def hold(upload_id: str, **_k: Any) -> dict[str, Any]:
         if order is not None:
             order.append(f"hold:{upload_id}")
         return HELD
 
+    @contextmanager
+    def holding(held: dict[str, Any]) -> Iterator[bool]:
+        if order is not None:
+            order.append(f"lock:{held['id']}")
+        yield still_held
+        if order is not None:
+            order.append(f"unlock:{held['id']}")
+
     monkeypatch.setattr(service.uploads_dal, "hold_for_delete", hold)
+    monkeypatch.setattr(service.uploads_dal, "holding_delete", holding)
 
 
 def test_deleting_holds_the_row_then_clears_the_vectors_then_the_rows(
@@ -468,8 +774,32 @@ def test_deleting_holds_the_row_then_clears_the_vectors_then_the_rows(
     )
 
     assert service.delete_conversation_upload("u1") is deleted
-    assert order == ["hold:u1", "vectors:scope/c1:True", "rows:u1"]
+    # Under the row's lock: a replacement taking over a lapsed hold waits, so
+    # the vectors cleared are this upload's, not the replacement's.
+    assert order == [
+        "hold:u1",
+        "lock:u1",
+        "vectors:scope/c1:True",
+        "rows:u1",
+        "unlock:u1",
+    ]
     assert shared == ["scope", "/scope"]
+
+
+def test_a_hold_lost_before_the_vectors_clears_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replacement took the row over: the transcript's vectors are its now."""
+    _held(monkeypatch, still_held=False)
+    monkeypatch.setattr(
+        service, "_forget_vectors", lambda *_a, **_k: pytest.fail("vectors touched")
+    )
+    monkeypatch.setattr(
+        service.uploads_dal, "delete_upload", lambda _held: pytest.fail("rows deleted")
+    )
+
+    with pytest.raises(service.UploadInProgressError):
+        service.delete_conversation_upload("u1")
 
 
 def test_a_failed_vector_cleanup_keeps_the_rows_for_a_retry(
@@ -484,7 +814,7 @@ def test_a_failed_vector_cleanup_keeps_the_rows_for_a_retry(
     monkeypatch.setattr(service, "_forget_vectors", broken)
     monkeypatch.setattr(
         service.uploads_dal,
-        "fail_upload",
+        "fail_delete",
         lambda held, *, error: failed.append(error),
     )
     monkeypatch.setattr(
@@ -499,7 +829,7 @@ def test_a_failed_vector_cleanup_keeps_the_rows_for_a_retry(
 def test_an_upload_still_held_is_not_deleted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def taken(_upload_id: str) -> None:
+    def taken(_upload_id: str, **_k: Any) -> None:
         raise service.UploadConflictError("scope", "c1", in_progress=True)
 
     monkeypatch.setattr(service.uploads_dal, "hold_for_delete", taken)
@@ -528,7 +858,7 @@ def test_deleting_a_missing_upload_touches_no_vectors(
 ) -> None:
     if gone == "before":
         monkeypatch.setattr(service.uploads_dal, "get_upload", lambda _id: None)
-    monkeypatch.setattr(service.uploads_dal, "hold_for_delete", lambda _id: None)
+    monkeypatch.setattr(service.uploads_dal, "hold_for_delete", lambda _id, **_k: None)
     monkeypatch.setattr(
         service, "_forget_vectors", lambda *_a, **_k: pytest.fail("vectors touched")
     )
@@ -566,3 +896,61 @@ def test_every_collection_is_tried_and_a_failure_is_raised(
         "get_conversation_semantic_vdb",
         "get_one_hop_path_vdb",
     ]
+
+
+_VERSION = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+
+
+def test_an_older_copy_of_an_app_chat_is_refused_as_superseded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def newer(**_values: Any) -> None:
+        raise service.UploadConflictError(
+            "sales", "app:c1", in_progress=False, superseded=True
+        )
+
+    monkeypatch.setattr(service.uploads_dal, "start_upload", newer)
+
+    with pytest.raises(service.UploadSupersededError, match="newer version"):
+        service.remember_conversation(
+            [service.Turn(question="q", answer="a", index=0)],
+            scope="sales",
+            transcript="app:c1",
+            label="Orders",
+            origin="app",
+            owner="user-7",
+            source_version=_VERSION,
+        )
+
+
+def test_an_app_chat_is_remembered_over_its_last_copy(
+    monkeypatch: pytest.MonkeyPatch, shared: list[str]
+) -> None:
+    store = _Store(exists=True)
+    store.install(monkeypatch)
+    monkeypatch.setattr(service, "run_conversation_ingest", lambda *_a, **_k: 2)
+    turns = [
+        service.Turn(question="How many orders?", answer="12", index=0),
+        service.Turn(question="And last week?", answer="9", index=1),
+    ]
+
+    row = service.remember_conversation(
+        turns,
+        scope="sales",
+        transcript="app:c1",
+        label="Orders",
+        origin="app",
+        owner="user-7",
+        source_version=_VERSION,
+    )
+
+    assert row["status"] == "ingested"
+    start = dict(store.calls)["start"]
+    assert (
+        start["file_name"],
+        start["origin"],
+        start["uploaded_by"],
+        start["source_version"],
+    ) == ("Orders", "app", "user-7", _VERSION)
+    assert "trigger_build" not in store.names()
+    assert shared == ["sales", "/sales"]

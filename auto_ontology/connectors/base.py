@@ -122,6 +122,12 @@ class SQLDatabase(ABC):
     #: statement, which during ingestion costs far more than the cap saves.
     supports_statement_timeout: bool = False
 
+    #: The most rows :meth:`execute` returns, when the connector cuts a result
+    #: short without raising; ``None`` when it returns every row. A reader that
+    #: judges "fewer rows than I asked for" to mean "that is all of them" has to
+    #: check this first.
+    result_row_cap: int | None = None
+
     #: Whether :meth:`execute` takes ``read_only=True`` and has the engine
     #: refuse writes for that statement. Agent-issued SQL passes it when this is
     #: set; a parse-level check alone cannot see what a called function does.
@@ -255,8 +261,27 @@ class SQLDatabase(ABC):
 
         Expected columns: ``table_schema``, ``table_name``,
         ``column_name``, ``referenced_schema``, ``referenced_table``,
-        ``referenced_column``.
+        ``referenced_column``. Optionally ``constraint_name``, unique per
+        table: the rows of one composite key share it, which is how they are
+        later joined together rather than one column at a time.
         """
+
+    def get_partition_columns(self) -> pd.DataFrame | None:
+        """Return the partition columns of the tables the extraction read.
+
+        Concrete, like :meth:`qualify`, so that a connector with nothing to
+        say needs no code: ``None`` reports nothing, and the catalog then
+        records nothing. Called by catalog extraction after the other
+        ``get_*`` methods, so an override may answer from what they read.
+
+        Expected columns: ``table_schema``, ``table_name`` and
+        ``partition_columns``, a list of column names in partition order, empty
+        for a table that is not partitioned. A table the connector cannot
+        settle has no row, and the catalog keeps what an earlier ingest
+        stored for it. A frame with no rows settles no table, so every stored
+        table list stays; only the lists of views are cleared.
+        """
+        return None
 
     @property
     @abstractmethod

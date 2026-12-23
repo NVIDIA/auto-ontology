@@ -35,7 +35,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import delete, select  # noqa: E402
 
 from auto_ontology.dal import model_interchange as mi  # noqa: E402
 from auto_ontology.dal import schema as s  # noqa: E402
@@ -774,6 +774,163 @@ def test_nullability_survives_the_whole_round_trip(world) -> None:
         _cleanup(f"{world.prefix}-copy")
 
 
+def _name_pair(source_column_id: str, *names: str) -> None:
+    """Give the foreign key from *source_column_id* exactly *names*."""
+    member = s.column__foreign_key_constraint
+    target = store().query_read(
+        select(s.column__foreign_key.c.target_column_id).where(
+            s.column__foreign_key.c.source_column_id == source_column_id
+        )
+    )[0]["target_column_id"]
+    store().query_write(
+        delete(member).where(member.c.source_column_id == source_column_id)
+    )
+    for name in names:
+        _link(
+            member,
+            source_column_id=source_column_id,
+            target_column_id=target,
+            constraint_name=name,
+        )
+
+
+def _pair_names(source_column_id: str) -> list[str]:
+    member = s.column__foreign_key_constraint
+    return sorted(
+        row["constraint_name"]
+        for row in store().query_read(
+            select(member.c.constraint_name).where(
+                member.c.source_column_id == source_column_id
+            )
+        )
+    )
+
+
+def test_a_foreign_key_constraint_name_survives_the_round_trip(world: World) -> None:
+    """The name is what groups a composite key's pairs; losing it on import
+    would turn the key back into separate one-column joins."""
+    _name_pair(world.customer_ref, "fk_customer")
+    target = f"{world.prefix}-copy"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+
+    try:
+        mi.apply_import_model(document, replace=False)
+        copied_id = store().query_read(
+            select(s.catalog_database.c.id).where(s.catalog_database.c.name == target)
+        )[0]["id"]
+
+        reexported = mi.assemble_export_document(
+            mi.fetch_export_rows([copied_id]),
+            dialect_by_db_name={},
+            sql_column_resolver=lambda sql, database_name: [],
+        )
+        assert [fk.constraint_name for fk in reexported.data_layer.foreign_keys] == [
+            "fk_customer"
+        ]
+    finally:
+        _cleanup(f"{world.prefix}-copy")
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [(None, []), ("fk_from_warehouse", ["fk_from_warehouse"])],
+    ids=["missing-name-stays-missing", "stored-name-kept"],
+)
+def test_importing_onto_a_stored_foreign_key_never_changes_its_names(
+    world: World, stored: str | None, expected: list[str]
+) -> None:
+    _name_pair(world.customer_ref, "fk_from_document")
+    document = _document(world)
+    _name_pair(world.customer_ref, *([stored] if stored else []))
+
+    mi.apply_import_model(document, replace=False)
+
+    assert _pair_names(world.customer_ref) == expected
+
+
+def test_a_foreign_key_listed_twice_imports_once(world: World) -> None:
+    _name_pair(world.customer_ref)
+    document = _document(world)
+    listed = document.data_layer.foreign_keys
+    pair = next(f for f in listed if f.source_column_id == world.customer_ref)
+    listed.append(pair.model_copy(update={"constraint_name": "fk_customer"}))
+
+    mi.apply_import_model(document, replace=False)
+
+    assert _pair_names(world.customer_ref) == []
+
+
+def test_an_import_cannot_add_a_pair_to_a_stored_key(world: World) -> None:
+    """An additive import must not amend the warehouse's ``fk_customer``: the
+    new pair is linked, but without the name that would group it into the key."""
+    _name_pair(world.customer_ref, "fk_customer")
+    regions = [
+        _add(
+            s.catalog_column,
+            table_id=table,
+            name="region",
+            data_type="text",
+            ordinal_position=9,
+            is_nullable=True,
+        )
+        for table in (world.orders, world.customers)
+    ]
+    document = _document(world)
+    pair = next(
+        f
+        for f in document.data_layer.foreign_keys
+        if f.source_column_id == world.customer_ref
+    )
+    document.data_layer.foreign_keys.append(
+        pair.model_copy(
+            update={"source_column_id": regions[0], "target_column_id": regions[1]}
+        )
+    )
+
+    mi.apply_import_model(document, replace=False)
+
+    assert store().query_read(
+        select(s.column__foreign_key.c.target_column_id).where(
+            s.column__foreign_key.c.source_column_id == regions[0]
+        )
+    ) == [{"target_column_id": regions[1]}]
+    assert _pair_names(regions[0]) == []
+    assert _pair_names(world.customer_ref) == ["fk_customer"]
+
+
+def test_a_pair_in_two_keys_keeps_both_names_through_export_and_import(
+    world: World,
+) -> None:
+    _name_pair(world.customer_ref, "fk_dest", "fk_origin")
+    target = f"{world.prefix}-copy"
+    document = _reid(_document(world), target)
+    document.data_layer.databases[0].schemas[0].database_name = target
+    assert sorted(
+        fk.constraint_name
+        for fk in document.data_layer.foreign_keys
+        if fk.constraint_name
+    ) == ["fk_dest", "fk_origin"]
+
+    try:
+        mi.apply_import_model(document, replace=False)
+        copied_id = store().query_read(
+            select(s.catalog_database.c.id).where(s.catalog_database.c.name == target)
+        )[0]["id"]
+        reexported = mi.assemble_export_document(
+            mi.fetch_export_rows([copied_id]),
+            dialect_by_db_name={},
+            sql_column_resolver=lambda sql, database_name: [],
+        )
+        assert sorted(
+            fk.constraint_name
+            for fk in reexported.data_layer.foreign_keys
+            if fk.constraint_name
+        ) == ["fk_dest", "fk_origin"]
+    finally:
+        _cleanup(target)
+
+
 def test_an_unresolvable_reference_is_rejected(world) -> None:
     """A payload naming an id it does not carry must fail, not half-apply."""
     document = _document(world)
@@ -1372,6 +1529,147 @@ def test_replace_queues_changed_rows_for_reembedding(world) -> None:
     assert world.term in queued
 
 
+def test_an_identical_import_records_its_matched_ids_for_backfill(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#970: a retry of an import whose embed failed must reach the rows it
+    committed, which it now matches and creates nothing for. Only ids are
+    recorded; the flush finds which placements are missing."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    monkeypatch.setattr(mi, "embeddings_configured", lambda: True)
+
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(_document(world), replace=True, embed_buffer=buffer)
+
+    assert buffer.semantic_rows == []
+    assert buffer.data_rows == []
+    assert {world.term, world.attribute} <= set(buffer.backfill_semantic_ids)
+    assert set(buffer.matched_table_ids) == {world.orders, world.customers}
+    assert len(buffer.matched_table_ids) == len(set(buffer.matched_table_ids))
+
+
+def test_semantic_placements_match_the_rows_built(world: World) -> None:
+    """The cheap lookup must name exactly the placements the rows will have."""
+    ids = [world.term, world.attribute]
+
+    built = {
+        (row["metadata"]["id"], row["metadata"]["database_name"] or "")
+        for row in mi.build_semantic_rows(ids)
+    }
+
+    assert mi.fetch_semantic_placements(ids) == built
+    assert (world.term, world.prefix) in built
+    assert (world.attribute, world.prefix) in built
+
+
+def test_catalog_placements_match_the_rows_built(world: World) -> None:
+    tables = [world.orders, world.customers]
+
+    built = {
+        (row["metadata"]["id"], row["metadata"]["database_name"])
+        for row in mi.build_catalog_rows(tables)
+    }
+    placements = mi.fetch_catalog_placements(tables)
+
+    assert set(placements) == built
+    assert placements[(world.customer_ref, world.prefix)] == world.orders
+    assert placements[(world.orders, world.prefix)] == world.orders
+
+
+def test_matched_tables_are_labelled_with_their_stored_database(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not with whatever name the document gave the schema's database."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    monkeypatch.setattr(mi, "embeddings_configured", lambda: True)
+    document = _document(world)
+    for db in document.data_layer.databases:
+        for schema in db.schemas:
+            schema.database_name = "an-alias"
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(document, replace=True, embed_buffer=buffer)
+
+    rows = mi.build_catalog_rows(buffer.matched_table_ids)
+    assert rows
+    assert {row["metadata"]["database_name"] for row in rows} == {world.prefix}
+    assert {name for _, name in mi.fetch_catalog_placements([world.orders])} == {
+        world.prefix
+    }
+
+
+def test_committed_rows_are_read_in_batches(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each id is a bind parameter; one read of every id fails past 65,535."""
+    ids = [world.term, world.attribute]
+    whole = mi._committed_semantic_rows(ids)
+    placements = mi.fetch_semantic_placements(ids)
+
+    monkeypatch.setattr(mi, "_ID_BATCH", 1)
+
+    assert mi._committed_semantic_rows(ids) == whole
+    assert mi.fetch_semantic_placements(ids) == placements
+
+
+def test_committed_rows_for_more_ids_than_postgres_binds(world: World) -> None:
+    ids = [world.term, *(f"absent-{i}" for i in range(70_000))]
+
+    rows, built = mi._committed_semantic_rows(ids)
+
+    assert built == {world.term}
+    assert {node_id for node_id, _ in mi.fetch_semantic_placements(ids)} == {world.term}
+    assert set(mi.fetch_catalog_placements([world.orders, *ids[1:]])) == set(
+        mi.fetch_catalog_placements([world.orders])
+    )
+
+
+def test_an_additive_import_records_nothing_for_backfill(world: World) -> None:
+    """Only a replacing import, which needs catalog-wide edit rights, repairs."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(_document(world), replace=False, embed_buffer=buffer)
+
+    assert buffer.backfill_semantic_ids == []
+    assert buffer.matched_table_ids == []
+
+
+def test_nothing_is_recorded_for_backfill_without_an_embed_key(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flush would skip it."""
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    monkeypatch.setattr(mi, "embeddings_configured", lambda: False)
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(_document(world), replace=True, embed_buffer=buffer)
+
+    assert buffer.backfill_semantic_ids == []
+    assert buffer.matched_table_ids == []
+
+
+def test_replaced_rows_are_not_also_recorded_for_backfill(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auto_ontology.server.model_interchange.embed import ImportEmbedBuffer
+
+    monkeypatch.setattr(mi, "embeddings_configured", lambda: True)
+
+    buffer = ImportEmbedBuffer()
+
+    mi.apply_import_model(
+        _edited(world, description="re-embed me"), replace=True, embed_buffer=buffer
+    )
+
+    assert not set(buffer.backfill_semantic_ids) & buffer.replaced_semantic_ids
+
+
 def _attribute_columns(attr_id: str) -> set[str]:
     return {
         row["column_id"]
@@ -1875,6 +2173,24 @@ def test_foreign_ids_on_existing_paths_report_all_conflicts(
     assert mi.fetch_export_rows([world.database]) == before
 
 
+@pytest.fixture(autouse=True)
+def _admin_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A replace import needs a caller; the gateway would name an admin."""
+    from auto_ontology.server import owners
+
+    monkeypatch.setattr(owners.postgres_dal, "get_user_role", lambda _user_id: "admin")
+
+
+@pytest.fixture(autouse=True)
+def _no_env_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's CONNECTION_STRINGS (from .env) out of these tests.
+
+    Import paths load connectors from it, which would open connections to the
+    developer's real source database. Tests that need a connector inject one.
+    """
+    monkeypatch.delenv("CONNECTION_STRINGS", raising=False)
+
+
 def _http_client() -> TestClient:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -1882,7 +2198,7 @@ def _http_client() -> TestClient:
 
     app = FastAPI()
     app.include_router(router, prefix="/api")
-    return TestClient(app)
+    return TestClient(app, headers={"x-auto-ontology-user-id": "admin-1"})
 
 
 def _post_document(

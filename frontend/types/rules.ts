@@ -65,6 +65,8 @@ export type RuleUpdateInput = {
 export type RuleFilters = {
 	description: boolean;
 	synonyms: boolean;
+	/** Rules saved before tag-name matching omit this field and do not use it. */
+	tag_names?: boolean;
 	objects: SearchObjectType[] | null;
 	/**
 	 * Optional where the first three are not: a rule saved before the tags
