@@ -281,6 +281,16 @@ def test_no_chart_when_only_a_flat_series_is_left(
     assert (spec is not None) is charted
 
 
+def test_a_series_named_like_the_x_column_does_not_replace_the_axis() -> None:
+    """Rows are keyed by column, so both would write the same cell."""
+    spec = _by_segment([("Q1", "quarter", 5), ("Q1", "SMB", 3), ("Q2", "SMB", 4)])
+
+    assert spec is not None
+    key = next(s["key"] for s in spec["series"] if s["label"] == "quarter")
+    assert [row["quarter"] for row in spec["data"]] == ["Q1", "Q2"]
+    assert [row[key] for row in spec["data"]] == [5, None]
+
+
 def test_no_chart_when_the_kept_rows_hold_no_value_at_all() -> None:
     """Six large series on day one push the only recent series past the cap."""
     rows: list[tuple[str, str, float | int | None]] = [
