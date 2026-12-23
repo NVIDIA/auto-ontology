@@ -87,7 +87,10 @@ from fastapi.responses import StreamingResponse
 from auto_ontology.dal import datasources as datasources_dal
 from auto_ontology.dal.terms import semantic_layer_calculated
 from auto_ontology.infra.feature_flags import is_flag_enabled
-from auto_ontology.retrieval.text_to_sql.visualization import analyze_and_visualize
+from auto_ontology.retrieval.text_to_sql.visualization import (
+    analyze_and_visualize,
+    generate_table_title,
+)
 from auto_ontology.server.chat.helpers import (
     NODE_LABELS,
     ChatRequest,
@@ -362,10 +365,20 @@ def _build_charts_event(slot: _Slot, answer: dict[str, Any]) -> dict[str, Any] |
         except Exception:  # noqa: BLE001 — charts are best-effort
             logger.exception("Chart generation failed")
 
+    # A result shown as a table gets a short title, like a chart has.
+    table_title: str | None = None
+    if not charts and llm is not None:
+        table_title = generate_table_title(
+            llm,
+            slot.question,
+            str(answer.get("sql_code") or ""),
+            sql_response_from_db,
+        )
+
     if slot.cancelled.is_set():
         return None
 
-    built = build_result_message(sql_response_from_db, charts)
+    built = build_result_message(sql_response_from_db, charts, table_title)
     if built is None:
         return None
     content, sql_response = built

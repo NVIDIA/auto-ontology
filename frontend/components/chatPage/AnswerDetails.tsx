@@ -12,7 +12,6 @@ import { Button, CopyButton } from '@/common/Button';
 import { Modal } from '@/common/modal';
 import { ButtonTheme, Size } from '@/enums/button';
 import { Icon, IconName } from '@/common/icons';
-import { parseSqlResponse } from '@/lib/parseSqlResponse';
 import { tokenizeSql } from '@/lib/sql';
 import {
 	findTableHref,
@@ -26,8 +25,6 @@ import { Hint } from '@/common/Hint';
 type AnswerDetailsProps = {
 	/** The answer whose query is shown: the latest assistant message that ran SQL. */
 	message: ChatMessage;
-	/** Result rows for the query, from the answer or the chart message that followed it. */
-	sqlResponse?: string;
 	/** Which question this answers; with the arrows below it steps through the chat's questions. */
 	questionNumber: number;
 	onPrevious?: () => void;
@@ -90,7 +87,6 @@ const CardHeader = ({
  */
 export const AnswerDetails = ({
 	message,
-	sqlResponse,
 	questionNumber,
 	onPrevious,
 	onNext,
@@ -154,11 +150,6 @@ export const AnswerDetails = ({
 				</li>
 			))}
 		</ul>
-	);
-
-	const rowCount = useMemo(
-		() => parseSqlResponse(sqlResponse ?? message.sqlResponse)?.rows.length ?? null,
-		[sqlResponse, message.sqlResponse],
 	);
 
 	return (
@@ -250,12 +241,6 @@ export const AnswerDetails = ({
 							</code>
 						</pre>
 					</div>
-					{rowCount != null && (
-						<p className="flex items-center gap-1.5 text-xs text-secondary">
-							<Icon name={IconName.StatusSuccess} className="h-6 w-6" aria-hidden />
-							Query completed · {rowCount} {rowCount === 1 ? 'row' : 'rows'}
-						</p>
-					)}
 				</div>
 			</section>
 			<Modal

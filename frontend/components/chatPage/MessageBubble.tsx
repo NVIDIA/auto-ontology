@@ -30,6 +30,8 @@ type QueryResultsSectionProps = {
 	parsedTable: ParsedTable | null;
 	singleCell: SingleCellResult | null;
 	timestamp: ChatMessage['timestamp'];
+	/** Short title the agent gave the table; empty on older answers. */
+	title?: string;
 	className?: string;
 };
 
@@ -46,11 +48,14 @@ const QueryResultsSection = ({
 	parsedTable,
 	singleCell,
 	timestamp,
+	title,
 	className,
 }: QueryResultsSectionProps) => (
 	<div className={className}>
-		<div className="mb-1 flex items-center justify-between">
-			<span className="text-xs font-semibold text-secondary">Query results</span>
+		<div className="mb-2 flex items-center justify-between gap-3">
+			<span className="text-base font-semibold leading-6 text-heading">
+				{title || 'Query results'}
+			</span>
 			{parsedTable && (
 				<Hint text="Download the Query Results as CSV">
 					<Button
@@ -90,6 +95,8 @@ const QueryResultsSection = ({
 
 type MessageBubbleProps = {
 	message: ChatMessage;
+	/** The question this answer replies to; titles a result table that has no title of its own. */
+	question?: string;
 	/** Given only to a failed answer that can be asked again. */
 	onRetry?: () => void;
 	/** Follows another agent answer: no name, time or icon of its own. */
@@ -183,6 +190,7 @@ const SourceLinks = ({ sources }: { sources: Source[] }) => {
 
 export const MessageBubble = ({
 	message,
+	question,
 	onRetry,
 	continued = false,
 	questionNumber,
@@ -205,7 +213,8 @@ export const MessageBubble = ({
 	// Message 2 — charts only, OR table only
 	const showCharts = !isUser && hasEmbeddedChart(message.content);
 	const showQueryResults = !isUser && !showCharts && Boolean(message.sqlResponse);
-	const showText = Boolean(message.content.trim());
+	// A result table's content is its title, not prose.
+	const showText = Boolean(message.content.trim()) && !showQueryResults;
 	const sources = useMemo(() => (message.sql ? sourcesOf(message.sql) : []), [message.sql]);
 
 	const cardRef = useRef<HTMLDivElement>(null);
@@ -318,6 +327,7 @@ export const MessageBubble = ({
 								parsedTable={parsedTable}
 								singleCell={singleCellResult}
 								timestamp={message.timestamp}
+								title={message.content.trim() || question?.trim()}
 							/>
 						)}
 						{sources.length > 0 && <SourceLinks sources={sources} />}

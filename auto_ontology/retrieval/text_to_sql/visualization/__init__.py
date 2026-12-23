@@ -6,6 +6,7 @@
 
 from auto_ontology.retrieval.text_to_sql.visualization.analyze import (
     analyze_and_visualize,
+    generate_table_title,
 )
 
-__all__ = ["analyze_and_visualize"]
+__all__ = ["analyze_and_visualize", "generate_table_title"]

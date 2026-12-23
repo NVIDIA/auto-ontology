@@ -170,6 +170,12 @@ export const MessageList = ({
 					<div key={msg.id} data-message-id={msg.id} className="scroll-mt-5">
 						<MessageBubble
 							message={msg}
+							question={
+								msg.role === 'assistant'
+									? messages.slice(0, index).findLast((m) => m.role === 'user')
+											?.content
+									: undefined
+							}
 							questionNumber={
 								msg.role === 'user' && questionCount > 1
 									? messages.slice(0, index + 1).filter((m) => m.role === 'user')

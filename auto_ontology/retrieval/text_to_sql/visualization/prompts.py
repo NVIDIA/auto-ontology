@@ -147,3 +147,29 @@ Output requirements:
 - Each plot needs plot_type, title, and (except kpi) x and y column names.
 - hue may be null when not needed.
 """
+
+
+class TableTitleModel(BaseModel):
+    """A short title for a result table."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(
+        ...,
+        description=(
+            "A title of at most eight words that names what the table lists, in "
+            "sentence case, without a trailing period, e.g. 'Top 20 recent "
+            "invoices with customers'."
+        ),
+    )
+
+
+TABLE_TITLE_PROMPT = """Write a short title for the result table below.
+
+Question: {question}
+SQL: {sql}
+Columns: {df_columns}
+Rows: {df_size}
+
+Name what the table lists in at most eight words. Do not repeat the question word
+for word, and do not mention SQL or the database."""

@@ -672,7 +672,6 @@ export const ChatView = () => {
 						<div className="hidden xl:flex">
 							<AnswerDetails
 								message={answer.message}
-								sqlResponse={answer.sqlResponse}
 								questionNumber={answer.number}
 								onPrevious={
 									questionAnswers.length > 1
