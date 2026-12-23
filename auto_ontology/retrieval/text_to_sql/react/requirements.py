@@ -235,6 +235,22 @@ def _normalized(text: str) -> str:
     return " ".join((text or "").lower().split())
 
 
+def _input_precision(part: str) -> bool:
+    # "Round the inputs for the final total" targets the inputs, whereas
+    # "round the final total of the inputs" targets the total.
+    return bool(
+        re.search(
+            r"\bintermediate\b|\bbefore (?:computing|calculating|"
+            r"averaging|summing|aggregating|aggregation)\b",
+            part,
+        )
+        or re.search(
+            r"(?:^|\bround(?:ed|ing)?\b) *(?:(?:the|all|each) )?inputs?\b",
+            part,
+        )
+    )
+
+
 def _grounded(requirement: Requirement, question: str) -> bool:
     """Whether the question states *requirement* as the extraction says."""
     phrase = _normalized(requirement.phrase)
@@ -257,8 +273,12 @@ def _grounded(requirement: Requirement, question: str) -> bool:
     if kind == "precision":
         # A quote may omit "do not round". A new verb starts a new
         # instruction, but two objects can share the same prohibition.
+        # An input clause with its own verb ("inputs were rounded ...")
+        # does not change which value the preceding precision applies to.
         instructions = re.split(
-            r"[.!?;,]|\bbut\b|\band\s+(?=(?:then )?(?:round|return|report|show|give|keep|leave|do|never)\b)",
+            r"[.!?;,]|\bbut\b|"
+            r"(?=\binputs?(?: \w+)? (?:is|are|was|were|have been|had been)\b)|"
+            r"\band\s+(?=(?:then )?(?:round|return|report|show|give|keep|leave|do|never)\b)",
             _normalized(question),
         )
         final = []
@@ -277,12 +297,8 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             # A later instruction may give the result a different precision.
             targets = [
                 part
-                for part in re.split(r"\band\b", instruction)
-                if not re.search(
-                    r"\bintermediate\b|\bbefore (?:computing|calculating|"
-                    r"averaging|summing|aggregating|aggregation)\b",
-                    part,
-                )
+                for part in re.split(r"\band\b|\bor (?=(?:the )?final\b)", instruction)
+                if not _input_precision(part)
             ]
             if not targets:
                 continue
