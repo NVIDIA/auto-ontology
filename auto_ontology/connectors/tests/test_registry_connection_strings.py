@@ -846,6 +846,61 @@ def test_catalog_recovery_build_failure_keeps_the_fallback(
     assert [c.database_name for c in registry.get_connectors()] == ["catalog"]
 
 
+def test_catalog_recovery_all_rejected_keeps_the_fallback(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A readable catalog with no usable connector keeps the fallback.
+
+    Every stored connection failing to build is a successful read with
+    an empty replacement, not a reason to withdraw a healthy env set.
+    The cache stays provisional, so once the stored connection heals
+    the next probe swaps it in.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(monkeypatch, "clickhouse://ch.example.com:8443/good")
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+
+    state["catalog"] = [{"database": "bad"}]
+    registry.get_connectors()
+    _drain(jobs)
+    assert registry._catalog_unread is True
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+    _drain(jobs)
+
+    state["heal_bad"] = True
+    registry.get_connectors()
+    _drain(jobs)
+    assert [c.database_name for c in registry.get_connectors()] == ["bad"]
+
+
+def test_catalog_recovery_stops_building_after_invalidation(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Entries not yet started are not built from stale settings.
+
+    Settings invalidates the cache while the first catalog entry is
+    building. The remaining captured entries carry the former
+    endpoint and credential, so the builder must not start them;
+    only the attempt already in progress finishes, unpublished.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(monkeypatch, "clickhouse://ch.example.com:8443/good")
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+
+    state["catalog"] = [{"database": "catalog"}, {"database": "second"}]
+    state["invalidate_on_catalog_build"] = True
+    registry.get_connectors()
+    _drain(jobs)
+
+    created = [c.database_name for c in state["created"]]
+    assert "second" not in created
+    replacement = state["created"][-1]
+    assert replacement.database_name == "catalog"
+    assert replacement.closed is True
+
+
 def test_catalog_recovery_does_not_close_a_held_fallback(
     monkeypatch: MonkeyPatch,
 ) -> None:

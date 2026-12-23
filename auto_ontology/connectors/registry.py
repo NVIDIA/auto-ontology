@@ -12,6 +12,7 @@ import re
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from typing import Any, Mapping
 from urllib.parse import unquote, unquote_plus, urlparse
 
@@ -482,6 +483,15 @@ def _start_retry(job: Any) -> None:
     threading.Thread(target=job, daemon=True, name="connector-rejected-retry").start()
 
 
+class _StaleBuild(Exception):
+    """The cache moved on while a replacement was building.
+
+    Raised inside the builder so entries not yet started are never
+    built from captured settings after an invalidation; whatever the
+    attempt already built is closed by the builder, unpublished.
+    """
+
+
 def _retry_rejected(
     snapshot: list[_Spec], generation: int, token: int, catalog_unread: bool = False
 ) -> None:
@@ -517,6 +527,13 @@ def _retry_rejected(
     if catalog_unread:
         from auto_ontology.dal.connections import list_connections
 
+        if generation != _cache_generation or token != _retry_token:
+            # Invalidated before the probe even started; the next
+            # caller does the fresh load.
+            with _connectors_lock:
+                if token == _retry_token:
+                    _retry_in_progress = False
+            return
         try:
             connections = list_connections()
         except Exception:
@@ -532,7 +549,21 @@ def _retry_rejected(
             # OSError) must not discard the healthy env set and leave
             # the next caller facing a raising empty cache.
             try:
-                replacement = _build_load(connections)
+                replacement = _build_load(
+                    connections,
+                    should_continue=lambda: (
+                        generation == _cache_generation and token == _retry_token
+                    ),
+                )
+            except _StaleBuild:
+                # Settings changed mid-build; entries not yet started
+                # were never built from the captured settings, and
+                # the builder closed the unpublished attempt. The
+                # invalidation already reset the retry state.
+                with _connectors_lock:
+                    if token == _retry_token:
+                        _retry_in_progress = False
+                return
             except Exception as exc:
                 # Type only: the construction failure was already
                 # logged scrubbed by create_connector.
@@ -555,6 +586,30 @@ def _retry_rejected(
                 if token == _retry_token:
                     _retry_in_progress = False
                 if (
+                    generation == _cache_generation
+                    and _connectors
+                    and _catalog_unread
+                    and replacement is not None
+                    and not replacement[0]
+                    and replacement[1]
+                ):
+                    # Readable but unusable: every stored connection
+                    # was rejected, so the replacement would withdraw
+                    # a serving fallback for an empty set. Keep the
+                    # fallback provisional and probe again next
+                    # interval; a Settings edit invalidates anyway,
+                    # and a recoverable rejection heals into a swap.
+                    # An empty fallback has nothing to protect, so it
+                    # still swaps and retries the catalog specs.
+                    _rejected_retry_after = (
+                        time.monotonic() + _REJECTED_RETRY_INTERVAL_S
+                    )
+                    logger.info(
+                        "Catalog readable but no stored connection "
+                        "loaded; keeping the CONNECTION_STRINGS "
+                        "fallback until the next probe"
+                    )
+                elif (
                     generation == _cache_generation
                     and _connectors is not None
                     and _catalog_unread
@@ -684,6 +739,7 @@ def _retry_rejected(
 
 def _build_load(
     connections: list[dict[str, Any]],
+    should_continue: Callable[[], bool] | None = None,
 ) -> tuple[list[SQLDatabase], list[_Spec]] | None:
     """Build connectors for *connections* without publishing them.
 
@@ -692,7 +748,13 @@ def _build_load(
     nothing is configured at all. Misconfigured connections are
     rejected and returned for retry; a transient construction error
     closes whatever this attempt built and raises, so a caller
-    holding a healthy cache can keep serving it.
+    holding a healthy cache can keep serving it. *should_continue*,
+    when given, is checked before each entry is built: a background
+    replacement must not start new entries from captured settings
+    after an invalidation, so a false answer closes the attempt and
+    raises :class:`_StaleBuild`. The entry already building when the
+    edit lands still finishes that one attempt; connectors offer no
+    cancellation.
     """
     # Each spec is (connection_string, schema_allowlist, table_filter,
     # stored_connection). The schema filter is honoured only during
@@ -744,6 +806,8 @@ def _build_load(
     seen_database_names: set[str] = set()
     try:
         for spec in specs:
+            if should_continue is not None and not should_continue():
+                raise _StaleBuild
             connector = None
             try:
                 connector = _load_spec(spec)
