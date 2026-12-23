@@ -906,8 +906,8 @@ def _confirm_by_values(
             ordered.append(hit_id)
     for attribute_id in ordered:
         key_values = keys.values(attribute_id)
-        if _is_prose_for_integers(fk_values, key_values) and _holds_none_of(
-            keys, attribute_id, fk_values
+        if _is_prose_for_integers(fk_values, key_values) and _holds_no_number(
+            keys, attribute_id
         ):
             # The values cannot be compared, so the full columns would decide:
             # a scan of the text column per comparison, to find nothing.
@@ -1430,13 +1430,15 @@ def _is_prose_for_integers(fk_values: list[Any], key_values: list[Any] | None) -
     return median is not None and median > _MAX_INTEGER_TEXT_LEN
 
 
-def _holds_none_of(keys: _KeyIndex, attribute_id: str, fk_values: list[Any]) -> bool:
-    """Whether the target column holds none of *fk_values*, compared as text.
+def _holds_no_number(keys: _KeyIndex, attribute_id: str) -> bool:
+    """Whether no value of the target text column could be an integer.
 
     The stored values are only the target's lowest, so text that sorts after
-    them could still be integers written out. One scan for a short list of
-    values settles that, far cheaper than counting over the full columns, which
-    joins the two. False when the target is unknown or the query fails.
+    them could still be integers written out. One scan for a short value that
+    starts like a number settles that, far cheaper than counting over the full
+    columns, which joins the two. It does not look for the FK's own values:
+    those are a prefix as well, and an engine may match 100 to "00100" or
+    " 100 ". False when the target is unknown or the query fails.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -1446,10 +1448,16 @@ def _holds_none_of(keys: _KeyIndex, attribute_id: str, fk_values: list[Any]) -> 
     key = _compared(
         exp.Column(this=exp.to_identifier(str(target["column_name"]), quoted=True)),
         as_text=True,
-        trim=False,
+        trim=True,
         cast_type=_text_cast_type(connector),
     )
-    condition = key.isin(*(exp.Literal.string(str(v)) for v in fk_values))
+    first = exp.Substring(
+        this=key.copy(), start=exp.Literal.number(1), length=exp.Literal.number(1)
+    )
+    condition = exp.and_(
+        exp.Length(this=key) <= _MAX_INTEGER_TEXT_LEN,
+        first.isin(*(exp.Literal.string(c) for c in "0123456789+-")),
+    )
 
     def render(expression: exp.Expression) -> str:
         try:
@@ -1465,7 +1473,7 @@ def _holds_none_of(keys: _KeyIndex, attribute_id: str, fk_values: list[Any]) -> 
         df = execute_capped(connector, sql)
     except Exception as exc:  # noqa: BLE001 — unknown: let the full columns decide
         logger.info(
-            "resolve_semantic_fks [values]: probe of %s.%s for FK values failed (%s)",
+            "resolve_semantic_fks [values]: probe of %s.%s for numbers failed (%s)",
             target["table_name"],
             target["column_name"],
             type(exc).__name__,

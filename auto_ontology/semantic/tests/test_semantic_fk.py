@@ -266,7 +266,7 @@ def test_an_integer_fk_is_not_counted_against_a_text_column() -> None:
 
     with (
         patch(
-            "auto_ontology.semantic.semantic_fk._holds_none_of", return_value=True
+            "auto_ontology.semantic.semantic_fk._holds_no_number", return_value=True
         ) as probe,
         patch("auto_ontology.semantic.semantic_fk._full_counts") as full,
     ):
@@ -275,7 +275,7 @@ def test_an_integer_fk_is_not_counted_against_a_text_column() -> None:
         )
 
     assert selected is None
-    assert probe.call_args.args[1:] == ("body", [1, 7, 12])
+    assert probe.call_args.args[1:] == ("body",)
     full.assert_not_called()
 
 
@@ -285,7 +285,9 @@ def test_a_text_column_holding_the_fk_values_further_on_is_still_counted() -> No
     hits = [_hit("codes", "table-2", score=0.1)]
 
     with (
-        patch("auto_ontology.semantic.semantic_fk._holds_none_of", return_value=False),
+        patch(
+            "auto_ontology.semantic.semantic_fk._holds_no_number", return_value=False
+        ),
         patch(
             "auto_ontology.semantic.semantic_fk._full_counts",
             return_value=semantic_fk._Counts(3, 3),
@@ -299,13 +301,27 @@ def test_a_text_column_holding_the_fk_values_further_on_is_still_counted() -> No
     full.assert_called_once()
 
 
-def test_the_probe_finds_numbers_written_out_after_the_prose(tmp_path: Any) -> None:
+@pytest.mark.parametrize(
+    ("later", "no_number"),
+    [
+        (["100"], False),
+        # SQLite compares an integer with these as numbers, or trimmed.
+        (["00100"], False),
+        ([" 100 "], False),
+        (["-5"], False),
+        ([], True),
+        ([None, "", "n/a"], True),
+        # Starts with a number, but is too long to be one.
+        (["100 ways to choose a prior"], True),
+    ],
+)
+def test_the_probe_finds_numbers_written_out_after_the_prose(
+    tmp_path: Any, later: list[str | None], no_number: bool
+) -> None:
     path = tmp_path / "posts.sqlite"
     with sqlite3.connect(path) as con:
         con.execute("CREATE TABLE posts (Body TEXT)")
-        con.executemany(
-            "INSERT INTO posts VALUES (?)", [(p,) for p in _POSTS] + [("100",)]
-        )
+        con.executemany("INSERT INTO posts VALUES (?)", [(p,) for p in _POSTS + later])
     connector = SQLiteDatabase(str(path))
     keys = _keys(
         [_key_row("body", "table-2", _POSTS, table_name="posts", column_name="Body")],
@@ -313,8 +329,7 @@ def test_the_probe_finds_numbers_written_out_after_the_prose(tmp_path: Any) -> N
     )
     keys._rows["body"]["schema_name"] = "main"
 
-    assert semantic_fk._holds_none_of(keys, "body", [5, 7]) is True
-    assert semantic_fk._holds_none_of(keys, "body", [7, 100]) is False
+    assert semantic_fk._holds_no_number(keys, "body") is no_number
     connector.close()
 
 
@@ -328,7 +343,7 @@ def test_the_next_hit_is_still_counted_after_a_text_column() -> None:
     hits = [_hit("body", "table-2", score=0.1), _hit("posts-id", "table-3", score=0.2)]
 
     with (
-        patch("auto_ontology.semantic.semantic_fk._holds_none_of", return_value=True),
+        patch("auto_ontology.semantic.semantic_fk._holds_no_number", return_value=True),
         patch(
             "auto_ontology.semantic.semantic_fk._full_counts",
             return_value=semantic_fk._Counts(2, 2),
