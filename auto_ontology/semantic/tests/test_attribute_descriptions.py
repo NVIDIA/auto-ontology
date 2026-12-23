@@ -103,7 +103,7 @@ def test_every_fact_reaches_the_prompt(dal) -> None:
         "referenced by: orders.customer_id"
     ) in prompt
     assert "  - joined (text) — samples: 240101; format: YYMMDD" in prompt
-    assert dal["describe"].call_args.args[2] == ["id", "joined"]
+    assert dal["describe"].call_args.args[2] == {"id": "integer", "joined": "text"}
     dal["store"].assert_called_once_with(
         {
             "attr:customers.id": "Identifies the customer.",

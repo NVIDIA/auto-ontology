@@ -112,7 +112,9 @@ def _describe_batch(
 ) -> int:
     by_column = {row["column_name"]: row for row in batch}
     generated = describe_columns(
-        _SYSTEM, _prompt(batch, references, referrers), list(by_column)
+        _SYSTEM,
+        _prompt(batch, references, referrers),
+        {name: row.get("data_type") or "unknown" for name, row in by_column.items()},
     )
     return store_attribute_descriptions(
         {by_column[name]["attribute_id"]: text for name, text in generated.items()}
