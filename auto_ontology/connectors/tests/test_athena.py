@@ -14,12 +14,18 @@ import logging
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import numpy as np
 import pandas as pd
 import pytest
+from botocore.exceptions import (
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    ReadTimeoutError,
+)
 
 from auto_ontology.connectors import athena
 from auto_ontology.connectors.athena import (
@@ -33,6 +39,7 @@ from auto_ontology.connectors.athena import (
 )
 from auto_ontology.connectors.base import StatementTimeout
 from auto_ontology.connectors.connection_string_factory import build_connection_string
+from auto_ontology.connectors.db_errors import is_infrastructure_error
 from auto_ontology.connectors.registry import (
     CONNECTOR_REGISTRY,
     redact_connection_string,
@@ -165,6 +172,10 @@ def _wire(database: AthenaDatabase) -> _FakeAthena:
 @pytest.fixture(autouse=True)
 def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(athena, "_sleep", lambda seconds: None)
+    # A profile named in the environment has to exist for ``boto3`` to build a
+    # client, even one that is given its own key pair.
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    monkeypatch.delenv("AWS_DEFAULT_PROFILE", raising=False)
 
 
 class _Clock:
@@ -210,6 +221,18 @@ def test_a_service_endpoint_is_reduced_to_its_region() -> None:
     assert settings["region"] == "eu-west-1"
 
 
+@pytest.mark.parametrize(
+    "host",
+    ["athena-fips.us-gov-west-1.amazonaws.com", "athena-fips.us-east-1.api.aws"],
+)
+def test_a_fips_endpoint_as_the_host_is_refused(host: str) -> None:
+    """Reduced to its region, it would connect to the regular endpoint."""
+    with pytest.raises(ValueError, match="FIPS") as caught:
+        _parse_connection_string(f"athena://{host}")
+
+    assert f"endpoint_url=https://{host}" in str(caught.value)
+
+
 def test_catalog_and_workgroup_have_defaults() -> None:
     settings = _parse_connection_string("athena://us-east-1")
 
@@ -225,6 +248,13 @@ def test_catalog_comes_from_the_path() -> None:
 def test_a_host_that_is_not_a_region_is_rejected() -> None:
     with pytest.raises(ValueError, match="AWS region"):
         _parse_connection_string("athena://localhost/AwsDataCatalog")
+
+
+def test_a_rejected_host_is_shown_as_it_was_typed() -> None:
+    with pytest.raises(ValueError, match="got 'not a region'"):
+        _parse_connection_string(
+            build_connection_string(_connection(region="not a region"))
+        )
 
 
 def test_region_is_required() -> None:
@@ -288,8 +318,21 @@ def test_an_endpoint_override_is_https_or_loopback(endpoint: str) -> None:
         "https://",
     ],
 )
-def test_an_endpoint_override_over_plain_http_is_refused(endpoint: str) -> None:
+def test_an_endpoint_override_that_is_not_https_or_loopback_is_refused(
+    endpoint: str,
+) -> None:
     with pytest.raises(ValueError, match="https://"):
+        _parse_connection_string(f"{URL}?endpoint_url={quote(endpoint, safe='')}")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["http://evil.invalid\\@127.0.0.1:4566", "https://user:pw@host/"],
+)
+def test_an_endpoint_override_that_hides_its_host_is_refused(endpoint: str) -> None:
+    """``urlparse`` reads the first as loopback; the HTTP client connects to
+    ``evil.invalid``."""
+    with pytest.raises(ValueError, match="must not contain a backslash"):
         _parse_connection_string(f"{URL}?endpoint_url={quote(endpoint, safe='')}")
 
 
@@ -628,6 +671,18 @@ def test_a_missing_value_from_a_frame_is_null() -> None:
     assert _literal(pd.NA) == "NULL"
 
 
+def test_a_numpy_datetime_is_a_timestamp_or_null() -> None:
+    assert _literal(np.datetime64("2026-01-02T03:04:05")) == (
+        "TIMESTAMP '2026-01-02 03:04:05.000'"
+    )
+    assert _literal(np.datetime64("NaT", "ns")) == "NULL"
+
+
+def test_a_small_decimal_is_not_written_with_an_exponent() -> None:
+    """The engine reads ``1E-7`` as a double, not a decimal."""
+    assert _literal(Decimal("1E-7")) == "0.0000001"
+
+
 @pytest.mark.parametrize(
     "value",
     [float("nan"), float("inf"), float("-inf"), np.float64("nan"), Decimal("NaN")],
@@ -861,28 +916,37 @@ def test_a_result_of_exactly_max_rows_is_not_reported_as_cut(
     assert "truncated" not in caplog.text
 
 
-def test_metadata_is_read_past_max_rows() -> None:
+@pytest.mark.parametrize(
+    ("read", "columns"),
+    [
+        ("get_schemas", ["schema_name"]),
+        ("get_tables", ["table_schema", "table_name", "table_type"]),
+        (
+            "get_columns",
+            [
+                "table_schema",
+                "table_name",
+                "column_name",
+                "data_type",
+                "is_nullable",
+                "ordinal_position",
+            ],
+        ),
+        ("get_views", ["table_schema", "table_name", "view_definition"]),
+    ],
+)
+def test_metadata_is_read_past_max_rows(read: str, columns: list[str]) -> None:
     """A cut-off ``get_columns`` would ingest tables without their columns."""
     database = AthenaDatabase(f"{URL}?max_rows=1")
     fake = _wire(database)
     fake.pages = [
         _page(
-            [
-                ("table_schema", "varchar"),
-                ("table_name", "varchar"),
-                ("column_name", "varchar"),
-                ("data_type", "varchar"),
-                ("is_nullable", "boolean"),
-                ("ordinal_position", "integer"),
-            ],
-            [
-                ["sales", "orders", "id", "bigint", "false", "1"],
-                ["sales", "orders", "total", "double", "true", "2"],
-            ],
+            [(name, "varchar") for name in columns],
+            [[f"{name} {row}" for name in columns] for row in (1, 2)],
         )
     ]
 
-    assert database.get_columns()["column_name"].tolist() == ["id", "total"]
+    assert len(getattr(database, read)()) == 2
 
 
 def test_the_timeout_covers_reading_the_result(clock: _Clock) -> None:
@@ -1071,6 +1135,191 @@ def test_requests_do_not_wait_on_a_silent_socket_for_botocores_default() -> None
     config = database._client().meta.config  # noqa: SLF001
 
     assert (config.connect_timeout, config.read_timeout) == (5, 20)
+
+
+def _client_proxies(monkeypatch: pytest.MonkeyPatch, options: str) -> object:
+    """Return the ``proxies`` setting of the client built for *options*."""
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example.com:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+    database = AthenaDatabase(f"athena://AKIAEXAMPLE:secret@us-east-1{options}")
+    return database._client().meta.config.proxies  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["http://localhost:4566", "HTTP://127.0.0.1:4566", "http://[::1]:4566"],
+)
+def test_a_loopback_http_endpoint_ignores_the_environments_proxies(
+    monkeypatch: pytest.MonkeyPatch, endpoint: str
+) -> None:
+    option = f"?endpoint_url={quote(endpoint, safe='')}"
+
+    # Empty, not ``None``: botocore reads the environment when it is ``None``.
+    assert _client_proxies(monkeypatch, option) == {}
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "",
+        "?endpoint_url=https://vpce-0abc.athena.us-east-1.vpce.amazonaws.com",
+        "?endpoint_url=https://localhost:4566",
+    ],
+)
+def test_an_https_endpoint_keeps_the_environments_proxies(
+    monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    assert _client_proxies(monkeypatch, option) is None
+
+
+@pytest.mark.parametrize("source", ["service variable", "variable", "config file"])
+@pytest.mark.parametrize(
+    ("option", "endpoint"),
+    [
+        ("", "https://athena.eu-west-1.amazonaws.com"),
+        ("?endpoint_url=https://vpce.example.com", "https://vpce.example.com"),
+    ],
+)
+def test_an_endpoint_from_the_aws_environment_is_not_used(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    source: str,
+    option: str,
+    endpoint: str,
+) -> None:
+    """It would skip the checks the URL's own ``endpoint_url`` goes through."""
+    for name in (
+        "AWS_ENDPOINT_URL_ATHENA",
+        "AWS_ENDPOINT_URL",
+        "AWS_USE_FIPS_ENDPOINT",
+        "AWS_USE_DUALSTACK_ENDPOINT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    config_file = tmp_path / "config"
+    config_file.write_text("[default]\n")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config_file))
+    if source == "service variable":
+        monkeypatch.setenv("AWS_ENDPOINT_URL_ATHENA", "http://other.example.com")
+    elif source == "variable":
+        monkeypatch.setenv("AWS_ENDPOINT_URL", "http://other.example.com")
+    else:
+        config_file.write_text("[default]\nendpoint_url = http://other.example.com\n")
+
+    database = AthenaDatabase(f"athena://AKIAEXAMPLE:secret@eu-west-1{option}")
+
+    assert database._client().meta.endpoint_url == endpoint  # noqa: SLF001
+
+
+def _boto3_arguments(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return what the session and the client are created with for *url*."""
+    import boto3
+
+    session: dict[str, Any] = {}
+    client: dict[str, Any] = {}
+
+    class Session:
+        def __init__(self, **arguments: Any) -> None:
+            session.update(arguments)
+
+        def client(self, service: str, **arguments: Any) -> object:
+            client.update(arguments, service=service)
+            return object()
+
+    monkeypatch.setattr(boto3.session, "Session", Session)
+    AthenaDatabase(url)._client()  # noqa: SLF001
+    return session, client
+
+
+def test_the_session_gets_the_urls_region_and_temporary_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, _ = _boto3_arguments(
+        monkeypatch, "athena://ASIAEXAMPLE:s%2Fcret@eu-west-1?session_token=tok%2Ben"
+    )
+
+    assert session == {
+        "region_name": "eu-west-1",
+        "aws_access_key_id": "ASIAEXAMPLE",
+        "aws_secret_access_key": "s/cret",
+        "aws_session_token": "tok+en",
+    }
+
+
+def test_the_session_gets_the_urls_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = _boto3_arguments(monkeypatch, "athena://eu-west-1?profile=analytics")
+
+    assert session == {"region_name": "eu-west-1", "profile_name": "analytics"}
+
+
+def test_the_client_gets_the_urls_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    _, client = _boto3_arguments(
+        monkeypatch, f"{URL}?endpoint_url=https://vpce.example.com"
+    )
+
+    assert client["service"] == "athena"
+    assert client["endpoint_url"] == "https://vpce.example.com"
+
+
+_CONNECTION_ERRORS = [
+    ConnectTimeoutError(endpoint_url="https://athena.us-east-1.amazonaws.com/"),
+    ReadTimeoutError(endpoint_url="https://athena.us-east-1.amazonaws.com/"),
+    ConnectionClosedError(endpoint_url="https://athena.us-east-1.amazonaws.com/"),
+]
+
+
+@pytest.mark.parametrize("error", _CONNECTION_ERRORS, ids=lambda e: type(e).__name__)
+@pytest.mark.parametrize(
+    ("call", "stopped"),
+    [
+        ("start_query_execution", []),
+        ("get_query_execution", ["q1"]),
+        ("get_paginator", []),
+    ],
+)
+def test_a_lost_connection_is_not_mistaken_for_bad_sql(
+    call: str, stopped: list[str], error: Exception
+) -> None:
+    """Rewriting the query cannot help, and sampling the next table cannot
+    either, so the callers have to be able to tell."""
+    database = AthenaDatabase(URL)
+    fake = _wire(database)
+
+    def unreachable(*_: Any, **__: Any) -> Any:
+        raise error
+
+    setattr(fake, call, unreachable)
+
+    with pytest.raises(RuntimeError, match="^Could not connect to Athena") as caught:
+        database.execute("SELECT 1")
+
+    assert is_infrastructure_error(caught.value)
+    assert caught.value.__cause__ is error
+    # A statement that was started may still be running, so it is stopped.
+    assert fake.stopped == stopped
+
+
+@pytest.mark.parametrize("error", _CONNECTION_ERRORS, ids=lambda e: type(e).__name__)
+@pytest.mark.parametrize("call", ["get_paginator", "batch_get_query_execution"])
+def test_a_connection_lost_while_reading_history_is_logged_as_one(
+    caplog: pytest.LogCaptureFixture, call: str, error: Exception
+) -> None:
+    database = AthenaDatabase(HISTORY_URL)
+    fake = _wire(database)
+    fake.history = {"primary": [["h0"]]}
+
+    def unreachable(*_: Any, **__: Any) -> Any:
+        raise error
+
+    setattr(fake, call, unreachable)
+
+    with caplog.at_level(logging.ERROR, logger=athena.__name__):
+        assert database.get_queries().empty
+
+    exc_info = caplog.records[0].exc_info
+    assert exc_info is not None and exc_info[1] is not None
+    assert is_infrastructure_error(exc_info[1])
 
 
 def test_a_statement_inside_the_cap_is_not_stopped(clock: _Clock) -> None:
@@ -1628,6 +1877,25 @@ def test_old_executions_count_toward_the_scan_limit(
 
     assert fake.batches == [["h0", "h1"], ["h2", "h3"]]
     assert frame["query_text"].tolist() == ["SELECT 1"]
+
+
+def test_history_stops_at_the_statement_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk ends at the page that reaches the limit, and what that page
+    holds beyond it is cut, oldest first."""
+    monkeypatch.setattr(athena, "_QUERY_HISTORY_LIMIT", 3)
+    database = AthenaDatabase(HISTORY_URL)
+    fake = _with_history(
+        database,
+        "primary",
+        [_execution(f"SELECT {n}", ended_hours_ago=n) for n in range(1, 7)],
+    )
+
+    frame = database.get_queries(hours=24)
+
+    assert fake.batches == [["h0", "h1"], ["h2", "h3"]]
+    assert frame["query_text"].tolist() == ["SELECT 1", "SELECT 2", "SELECT 3"]
 
 
 def test_a_batch_that_returns_no_executions_does_not_end_the_history_walk() -> None:

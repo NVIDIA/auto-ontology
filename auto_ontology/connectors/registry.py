@@ -125,7 +125,8 @@ def redact_connection_string(connection_string: str) -> str:
     and runs to hundreds of kilobytes, which would otherwise be emitted verbatim
     on every connector failure. Secrets that travel in the query string rather
     than the password slot — a BigQuery service-account key, a Snowflake private
-    key and its passphrase, a Kyuubi truststore password — are masked by name.
+    key and its passphrase, a Kyuubi truststore password, an Athena session
+    token — are masked by name.
     """
     base, question, query = connection_string.partition("?")
     connection_string = base + question + _redact_query(query)
@@ -323,10 +324,10 @@ def get_connectors() -> list[SQLDatabase]:
 
         # Each spec is (connection_string, schema_allowlist, table_filter). The
         # schema filter is honoured only during ingestion introspection
-        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Athena, Fabric, Oracle, and ODBC);
-        # it is
-        # inert for retrieval, which executes SQL rather than introspecting. The table filter is
-        # likewise ingestion-only, but applies to every connector.
+        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, Athena, Fabric, Oracle, and
+        # ODBC); it is inert for retrieval, which executes SQL rather than
+        # introspecting. The table filter is likewise ingestion-only, but applies to
+        # every connector.
         specs: list[tuple[str, list[str] | None, TableFilter]] = []
         try:
             saved = list_connections()

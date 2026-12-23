@@ -447,8 +447,6 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         access_key_id = _require(connection, "user")
         secret_access_key = _require(connection, "password")
         params = []
-        # ``session_token`` accompanies a temporary key pair; without it AWS
-        # rejects the other two.
         # The two server settings are read as the edit check in the connections
         # service compares them: only a missing value is left out, so a JSON
         # ``0`` is the name "0" and not the default.
@@ -457,6 +455,8 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             value = "" if raw is None else str(raw).strip()
             if value:
                 params.append(f"{key}={_enc(value)}")
+        # ``session_token`` accompanies a temporary key pair; without it AWS
+        # rejects the other two.
         for key in ("schema", "session_token"):
             value = str(connection.get(key) or "").strip()
             if value:
@@ -471,6 +471,7 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         if params:
             url += f"?{'&'.join(params)}"
         return url
+
     if conn_type == "odbc":
         # A DSN, or a driver name plus driver-specific attributes. Everything in
         # ``attributes`` (Server, Port, Database, ...) goes to the ODBC driver

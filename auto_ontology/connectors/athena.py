@@ -25,7 +25,7 @@ the SQL, and those differences shape this connector:
   cap. The cap is a workgroup setting, so run this connector in a dedicated
   workgroup with a per-query data usage limit. The bounded profiling sample is
   cheap; the ``SELECT DISTINCT`` probes read whole columns, which is what the
-  Distinct Value Scanning setting turns off.
+  Distinct Column Sample Values setting turns off.
 * **Query history from the API, opt-in.** Unlike Trino, Athena keeps each
   workgroup's recent executions, so :meth:`AthenaDatabase.get_queries` can
   return real history. A workgroup is shared, so that history is other users'
@@ -56,6 +56,8 @@ import numbers
 import re
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Mapping, Optional
@@ -83,7 +85,8 @@ _QUERY_MARKER = "-- auto-ontology"
 _TERMINAL_STATES = frozenset({"SUCCEEDED", "FAILED", "CANCELLED"})
 
 # Polling starts fast, because most metadata and sample queries finish within a
-# second, and backs off so a long scan costs a handful of calls a minute.
+# second, and backs off to one call every two seconds, so a long scan costs
+# about thirty calls a minute.
 _POLL_INITIAL_S = 0.2
 _POLL_MAX_S = 2.0
 _POLL_BACKOFF = 1.5
@@ -101,16 +104,18 @@ _RESULT_PAGE_SIZE = 1000
 # ClickHouse's it is applied here, while reading: Athena has no setting for it,
 # and the query has already run and been billed by the time its rows are read.
 DEFAULT_MAX_ROWS = 50_000
+
 _HISTORY_BATCH_SIZE = 50
 _QUERY_HISTORY_LIMIT = 10_000
 # Executions looked at, per workgroup, before giving up on a very busy one;
-# each batch of 50 is one API call.
+# each batch of 50 is two API calls, one to list it and one to read it.
 _QUERY_HISTORY_SCAN_LIMIT = 50_000
+
 # Hosts an ``endpoint_url`` may name over plain HTTP.
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 _REGION = re.compile(r"^[a-z]{2,}(-[a-z0-9]+)+$")
-_ENDPOINT_HOST = re.compile(r"^athena(?:-fips)?\.([a-z0-9-]+)\.")
+_ENDPOINT_HOST = re.compile(r"^athena(-fips)?\.([a-z0-9-]+)\.")
 
 # The engine's error names, which lead the failure reason, for a relation the
 # catalog does not have. Any other failure of the same statement is a real one.
@@ -214,13 +219,23 @@ def _positive_int(text: str | None, default: int, name: str) -> int:
 
 
 def _region_of(host: str) -> str:
-    """Return the region named by *host*, which is a region or a service endpoint."""
+    """Return the region named by *host*, which is a region or a service endpoint.
+
+    A FIPS endpoint is refused: only the region is kept, so the client would
+    connect to the regular endpoint without saying so.
+    """
     endpoint = _ENDPOINT_HOST.match(host)
-    region = endpoint.group(1) if endpoint else host
+    region = endpoint.group(2) if endpoint else host
     if not _REGION.match(region):
         raise ValueError(
             f"Athena connection string needs an AWS region as its host, e.g. "
-            f"athena://us-east-1/{DEFAULT_CATALOG}; got {host!r}"
+            f"athena://us-east-1/{DEFAULT_CATALOG}; got {unquote(host)!r}"
+        )
+    if endpoint and endpoint.group(1):
+        raise ValueError(
+            f"Athena connection string names a FIPS endpoint as its host; give "
+            f"the region ({region}) as the host and the FIPS endpoint as "
+            f"endpoint_url=https://{host}"
         )
     return region
 
@@ -236,8 +251,9 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
              &history_workgroup=...&endpoint_url=...&max_rows=...]
 
     The host is the region (``us-east-1``); a full service endpoint
-    (``athena.us-east-1.amazonaws.com``) is accepted and reduced to it. With no
-    credentials in the URL the AWS default credential chain is used.
+    (``athena.us-east-1.amazonaws.com``) is accepted and reduced to it, unless
+    it is a FIPS one. With no credentials in the URL the AWS default credential
+    chain is used.
     """
     parsed = urlparse(connection_string)
     if parsed.scheme.split("+", 1)[0].lower() != "athena":
@@ -281,6 +297,14 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
         # would cross the network in the clear. A loopback address is the
         # exception, for a local emulator.
         endpoint = urlparse(endpoint_url)
+        # ``urlparse`` and the HTTP client can read these differently: in
+        # ``http://other.example\@127.0.0.1`` the first sees a loopback host
+        # and the second connects to ``other.example``.
+        if "\\" in endpoint_url or "@" in endpoint.netloc:
+            raise ValueError(
+                "Athena endpoint_url must not contain a backslash, a user name "
+                "or a password"
+            )
         scheme = endpoint.scheme.lower()
         loopback = endpoint.hostname in _LOOPBACK_HOSTS
         if not endpoint.hostname or not (
@@ -402,6 +426,9 @@ def _literal(value: Any) -> str:
         ValueError: *value* is NaN or infinite. Neither has a literal form, and
             written out bare (``nan``) it would be read as a column name.
     """
+    if isinstance(value, np.datetime64):
+        # Not a ``datetime``, and its own "NaT" is not ``pd.NaT``.
+        value = pd.Timestamp(value)
     if value is None or value is pd.NaT or value is pd.NA:
         return "NULL"
     if isinstance(value, (bool, np.bool_)):
@@ -409,6 +436,10 @@ def _literal(value: Any) -> str:
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError(f"Athena has no literal for {value!r}")
+        # A fraction is never written with an exponent: ``1E-7`` is a double
+        # to the engine.
+        if value.as_tuple().exponent < 0:
+            return format(value, "f")
         return str(value)
     if isinstance(value, numbers.Integral):
         return str(int(value))
@@ -452,6 +483,26 @@ def _relation_unavailable(error: AthenaQueryError) -> bool:
     return error.state == "FAILED" and error.reason.upper().startswith(
         _RELATION_UNAVAILABLE
     )
+
+
+@contextmanager
+def _naming_connection_errors() -> Iterator[None]:
+    """Word a connection that stalled or dropped so callers can recognise it.
+
+    ``auto_ontology.connectors.db_errors`` classifies by message text, and
+    botocore's own words for these three match none of its phrases. Profiling
+    would then keep sampling an endpoint that does not answer.
+    """
+    from botocore.exceptions import (
+        ConnectionClosedError,
+        ConnectTimeoutError,
+        ReadTimeoutError,
+    )
+
+    try:
+        yield
+    except (ConnectTimeoutError, ReadTimeoutError, ConnectionClosedError) as error:
+        raise RuntimeError(f"Could not connect to Athena: {error}") from error
 
 
 class AthenaDatabase(SQLDatabase):
@@ -547,14 +598,26 @@ class AthenaDatabase(SQLDatabase):
                 elif self._settings["profile"]:
                     session_arguments["profile_name"] = self._settings["profile"]
                 session = boto3.session.Session(**session_arguments)
+                endpoint_url = self._settings["endpoint_url"]
+                config_arguments: dict[str, Any] = {}
+                # Plain HTTP is allowed only because loopback traffic stays on
+                # this machine. A proxy named in the environment would carry it
+                # off again, session token included, so none is used.
+                if endpoint_url and urlparse(endpoint_url).scheme == "http":
+                    config_arguments["proxies"] = {}
                 self._athena = session.client(
                     "athena",
-                    endpoint_url=self._settings["endpoint_url"],
+                    endpoint_url=endpoint_url,
                     config=Config(
                         user_agent_extra="auto-ontology",
                         connect_timeout=_CONNECT_TIMEOUT_S,
                         read_timeout=_READ_TIMEOUT_S,
                         retries={"mode": "standard", "max_attempts": 5},
+                        # An endpoint set through AWS_ENDPOINT_URL or the AWS
+                        # config file would skip the checks made on the URL's
+                        # ``endpoint_url``, so that option is the only override.
+                        ignore_configured_endpoint_urls=True,
+                        **config_arguments,
                     ),
                 )
                 logger.info(
@@ -626,6 +689,7 @@ class AthenaDatabase(SQLDatabase):
         """
         return self._query(sql, parameters, timeout_s=timeout_s, cap_rows=True)
 
+    @_naming_connection_errors()
     def _query(
         self,
         sql: str,
@@ -771,8 +835,9 @@ class AthenaDatabase(SQLDatabase):
 
         The deadline is read before each page is requested and again when it
         arrives, so a statement that finished quickly cannot then spend minutes
-        handing back millions of rows. The statement has already succeeded by now, so there is
-        nothing left to stop: what a timeout here ends is the reading.
+        handing back millions of rows. The statement has already succeeded by
+        now, so there is nothing left to stop: what a timeout here ends is the
+        reading.
 
         With *max_rows*, reading stops once that many rows are held. Whether
         anything was left behind is known only by finding one row more, so the
@@ -1025,6 +1090,7 @@ class AthenaDatabase(SQLDatabase):
         rows.sort(key=lambda row: row[0], reverse=True)
         return pd.DataFrame(rows[:_QUERY_HISTORY_LIMIT], columns=_QUERY_SCHEMA)
 
+    @_naming_connection_errors()
     def _workgroup_history(
         self, workgroup: str, window_start: datetime
     ) -> list[tuple[datetime, str]]:

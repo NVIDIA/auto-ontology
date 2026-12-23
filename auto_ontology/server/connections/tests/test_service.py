@@ -541,6 +541,13 @@ def test_update_connection_keeps_the_stored_session_token() -> None:
     assert updated["session_token"] == "token"
 
 
+def test_the_session_token_is_kept_however_the_stored_type_is_cased() -> None:
+    """The type is stored as it was typed, and "Athena" connects all the same."""
+    updated = _updated_athena_connection("Athena", schemas=["sales"])
+
+    assert updated["session_token"] == "token"
+
+
 def test_update_connection_asks_for_the_credentials_when_a_setting_changes() -> None:
     """Athena follows the rule every connector has: a stored credential is not
     reused once a server setting differs, and the token is one of them."""
@@ -634,6 +641,16 @@ def test_update_connection_drops_a_session_token_its_keys_have_outlived() -> Non
     assert updated["user"] == "AKIALONGLIVED"
     assert updated["password"] == "long-lived"
     assert not updated.get("session_token")
+
+
+def test_a_new_access_key_id_does_not_take_over_the_old_ones_token() -> None:
+    """A changed key ID makes it another pair even when the secret typed with
+    it is the stored one, so the old token is neither saved nor asked for."""
+    updated = _updated_athena_connection(user="AKIALONGLIVED", password="secret")
+
+    assert updated["user"] == "AKIALONGLIVED"
+    assert updated["password"] == "secret"
+    assert not updated["session_token"]
 
 
 def test_update_connection_refuses_a_new_access_key_id_without_its_secret() -> None:
