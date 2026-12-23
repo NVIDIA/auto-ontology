@@ -366,10 +366,6 @@ def _supported(
     )
 
 
-def _stated(text: str) -> set[float]:
-    return {n for q in numbers_in(text or "") for n, _ in q.readings}
-
-
 def _checked(response: str, question: str, sql: str) -> list[Quantity]:
     """The cited numbers worth checking against the rows.
 
@@ -377,7 +373,7 @@ def _checked(response: str, question: str, sql: str) -> list[Quantity]:
     than a result, so it does not get to match a negative row value. SQL may
     write a percentage as a fraction: 3.2% as ``-0.032``.
     """
-    stated = _stated(question) | _sql_numbers(sql)
+    stated = set(_values_in(question or "")) | _sql_numbers(sql)
 
     def negative_threshold(q: Quantity) -> bool:
         return any(

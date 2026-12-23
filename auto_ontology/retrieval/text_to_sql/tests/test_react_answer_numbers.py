@@ -409,6 +409,14 @@ def test_a_range_in_the_question_does_not_exempt_a_negative_number() -> None:
     ) == ["-500"]
 
 
+def test_a_negative_threshold_in_the_question_is_not_a_result() -> None:
+    assert contradicted_numbers(
+        "The limit was \u22123.2%.",
+        [{"margin": -0.032}],
+        question="Which regions are below the limit of \u22120.032?",
+    ) == ["3.2%"]
+
+
 def test_a_supported_negative_does_not_hide_a_stale_one() -> None:
     assert contradicted_numbers(
         "Net income was \u2212500; operating cash flow was \u2212800.",
