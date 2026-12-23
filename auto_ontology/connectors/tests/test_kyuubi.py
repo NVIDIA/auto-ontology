@@ -7,6 +7,7 @@ import json
 import logging
 from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import pandas as pd
@@ -748,3 +749,106 @@ def test_a_failure_with_no_detail_says_so() -> None:
 
     with pytest.raises(RuntimeError, match="no error detail reported"):
         db.execute(SQL)
+
+
+class _ResultCursor(_FakeCursor):
+    """A finished statement that reports *description* and returns *rows*."""
+
+    def __init__(
+        self, description: list[tuple[Any, ...]], rows: list[tuple[Any, ...]]
+    ) -> None:
+        super().__init__([TOperationState.FINISHED_STATE])
+        self.description = description
+        self._rows = rows
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return self._rows
+
+
+def _execute_with(
+    description: list[tuple[Any, ...]], rows: list[tuple[Any, ...]]
+) -> pd.DataFrame:
+    db = _database()
+    cursor = _ResultCursor(description, rows)
+
+    @contextmanager
+    def fake_cursor():
+        yield cursor
+
+    db._cursor = fake_cursor  # type: ignore[method-assign]
+    return db.execute(SQL)
+
+
+def _column(name: str, type_code: str) -> tuple[Any, ...]:
+    # pyhive: (name, type_code, display_size, internal_size, precision, scale,
+    # null_ok), with type_code the TTypeId name, e.g. "BIGINT_TYPE".
+    return (name, type_code, None, None, None, None, True)
+
+
+@pytest.mark.parametrize(
+    ("type_code", "value"),
+    [
+        ("BIGINT_TYPE", 2**53 + 1),
+        ("BIGINT_TYPE", 2**63 - 1),
+        ("INT_TYPE", 2**31 - 1),
+        ("SMALLINT_TYPE", 32767),
+        ("TINYINT_TYPE", 127),
+        ("bigint", 2**53 + 1),
+    ],
+)
+def test_an_integer_column_with_a_null_keeps_exact_values(
+    type_code: str, value: int
+) -> None:
+    """pandas would read the column as float64, rounding ids above 2**53."""
+    frame = _execute_with([_column("events.id", type_code)], [(value,), (None,)])
+
+    assert frame["id"].dtype == "object"
+    assert frame["id"].tolist() == [value, None]
+    assert type(frame["id"].iloc[0]) is int
+
+
+@pytest.mark.parametrize(
+    ("rows", "dtype", "values"),
+    [
+        ([(1,), (2,)], "int64", [1, 2]),
+        ([(None,), (None,)], "object", [None, None]),
+        ([], "object", []),
+    ],
+    ids=["no-null", "all-null", "no-rows"],
+)
+def test_an_integer_column_without_a_mixed_null_keeps_its_dtype(
+    rows: list[tuple[Any, ...]], dtype: str, values: list[Any]
+) -> None:
+    frame = _execute_with([_column("events.id", "BIGINT_TYPE")], rows)
+
+    assert frame["id"].dtype == dtype
+    assert frame["id"].tolist() == values
+
+
+def test_only_the_integer_columns_are_rebuilt() -> None:
+    big = 2**53 + 1
+    description = [
+        _column("events.ratio", "DOUBLE_TYPE"),
+        _column("events.id", "BIGINT_TYPE"),
+        _column("other.id", "INT_TYPE"),
+    ]
+    rows = [(0.5, big, 5), (None, None, None)]
+
+    frame = _execute_with(description, rows)
+
+    assert frame.dtypes.tolist() == ["float64", "object", "object"]
+    assert frame.iloc[:, 1].tolist() == [big, None]
+    assert frame.iloc[:, 2].tolist() == [5, None]
+
+
+def test_qualified_columns_sharing_a_name_are_each_rebuilt() -> None:
+    """``a.id`` and ``b.id`` both become ``id``; each is rebuilt by position."""
+    big = 2**53 + 1
+    description = [_column("a.id", "BIGINT_TYPE"), _column("b.id", "BIGINT_TYPE")]
+    rows = [(big, None), (None, big + 2)]
+
+    frame = _execute_with(description, rows)
+
+    assert list(frame.columns) == ["id", "id"]
+    assert frame.iloc[:, 0].tolist() == [big, None]
+    assert frame.iloc[:, 1].tolist() == [None, big + 2]
