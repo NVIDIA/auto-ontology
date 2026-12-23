@@ -325,3 +325,66 @@ def test_case_distinct_schemas_survive_reingestion(source_db: str) -> None:
     assert after["sales"] == both["sales"]
     assert "upper_orders" not in catalog.tables(source_db)
     assert "lower_orders" in catalog.tables(source_db)
+
+
+def test_reingest_completes_a_schema_an_interrupted_ingest_left_empty(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first ingest that dies after the schema and tables are written, but
+    before their columns, must be finished by the next ingest.
+
+    The stored schema already exists, so the next ingest takes the diff path,
+    and a stored schema with no columns used to be skipped there as if there
+    were nothing to compare -- leaving it empty on every ingest after.
+    """
+    import auto_ontology.catalog.services.schema as schema_service
+
+    def interrupted(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("connection lost while writing columns")
+
+    monkeypatch.setattr(schema_service, "add_table", interrupted)
+    with pytest.raises(RuntimeError, match="connection lost"):
+        _ingest(source_db)
+    assert catalog.columns(source_db, "customer") == set()
+    monkeypatch.undo()
+
+    _ingest(source_db)
+
+    assert catalog.tables(source_db) == {"customer", "orders"}
+    assert catalog.columns(source_db, "customer") == {
+        "customer_id",
+        "name",
+        "email",
+    }
+    assert catalog.columns(source_db, "orders") == {
+        "order_id",
+        "customer_id",
+        "total",
+    }
+    completed = catalog.entity_counts(source_db)
+    _ingest(source_db)
+    assert catalog.entity_counts(source_db) == completed
+
+
+def test_the_repair_still_evicts_a_table_the_ingest_now_excludes(
+    source_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finishing an interrupted schema must not bring back an excluded table."""
+    import auto_ontology.catalog.services.schema as schema_service
+
+    def interrupted(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("connection lost while writing columns")
+
+    monkeypatch.setattr(schema_service, "add_table", interrupted)
+    with pytest.raises(RuntimeError, match="connection lost"):
+        _ingest(source_db)
+    monkeypatch.undo()
+
+    _ingest(source_db, deny="^orders$")
+
+    assert catalog.tables(source_db) == {"customer"}
+    assert catalog.columns(source_db, "customer") == {
+        "customer_id",
+        "name",
+        "email",
+    }
