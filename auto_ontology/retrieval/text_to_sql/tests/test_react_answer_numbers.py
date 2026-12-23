@@ -305,6 +305,8 @@ def test_a_negative_value_written_as_one_passes(answer: str, value: Any) -> None
         ("Net income was ($1,234.50).", -1234.5),
         ("Revenue did not decline 3.2%.", -0.032),
         ("Revenue didn't see a 3.2% decline.", -0.032),
+        ("Revenue did not see an approx. 3.2% decline.", -0.032),
+        ("Revenue did not\nfall 3.2%.", -0.032),
         ("Revenue was (3.2%) higher than last year.", -0.032),
         ("It went from 3 million \u22122 million.", -2e6),
         ("The balance is -500.", "ID range 100 \u2212500"),
@@ -400,3 +402,9 @@ def test_a_negative_number_in_a_text_cell_supports_the_same_figure() -> None:
     assert contradicted_numbers(answer, rows, unverified="It was \u2212500") == []
     assert contradicted_numbers("Net income was -500.", rows[:1]) == []
     assert contradicted_numbers("Net income was -900.", rows[:1]) == ["-900"]
+
+
+def test_repeated_linking_words_do_not_slow_the_check_down() -> None:
+    # Took time exponential in the number of repeats while the repeat was unbounded.
+    answer = "loss" + " in the of" * 200 + " x 500"
+    assert _is_flagged(answer, -500)

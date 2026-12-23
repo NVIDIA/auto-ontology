@@ -105,7 +105,7 @@ _NEGATIVE_BEFORE = re.compile(
     r"(?:fall|decline|decrease|drop)s?|fell|fallen|falling|declin(?:ed|ing)|"
     r"decreas(?:ed|ing)|dropp(?:ed|ing)|shrank|shrunk|contracted|reduced)"
     r"(?:[ \t*_:|]+(?:of|by|was|is|were|an?|about|around|nearly|almost|roughly|"
-    r"only|approximately|(?:for|in)\s+(?:the\s+)?\w+))*[ \t*_:|]+$",
+    r"only|approximately|(?:for|in)\s+(?:the\s+)?[^\W_]+)){0,3}[ \t*_:|]+$",
     re.IGNORECASE,
 )
 # "a 5% decline", but not "500 loss claims", which is a count.
@@ -117,10 +117,10 @@ _NEGATIVE_AFTER = re.compile(
 )
 # A plus that starts a line is a list bullet if a space follows it.
 _PLUS_BEFORE = re.compile(r"(?:\S[ \t]*\+[\s*_]*|\+[*_]*)$")
-# "did not fall 5%" says nothing of the kind.
+# "did not fall 5%" says nothing of the kind. A negation anywhere earlier in the
+# paragraph counts: where its sentence ends is not worth guessing.
 _NEGATION = re.compile(
-    r"(?:\b(?:not|never|no|nor|neither|without|avoid(?:ed|s|ing)?)\b|n['\u2019]t\b)"
-    r"(?:(?![.;]\s)[^|\n])*$",
+    r"\b(?:not|cannot|never|no|nor|neither|without|avoid(?:ed|s|ing)?)\b|n['\u2019]t\b",
     re.IGNORECASE,
 )
 # A number in SQL, and what before a ``-`` says whether it is a sign.
@@ -149,11 +149,16 @@ class Quantity:
 
 def _is_negative(before: str, after: str) -> bool:
     """Whether the text around a number written without ``-`` makes it negative."""
+    # Only the nearest words matter, and a long answer has many numbers.
+    near = max(0, len(before) - 200)
     if before.endswith("\u2212"):
-        return _MINUS_BEFORE.search(before) is not None
-    if _PLUS_BEFORE.search(before) or _NEGATION.search(before):
+        return _MINUS_BEFORE.search(before, near) is not None
+    if not (_NEGATIVE_BEFORE.search(before, near) or _NEGATIVE_AFTER.match(after)):
         return False
-    return bool(_NEGATIVE_BEFORE.search(before) or _NEGATIVE_AFTER.match(after))
+    paragraph = before.rfind("\n\n") + 1
+    return not (
+        _PLUS_BEFORE.search(before, near) or _NEGATION.search(before, paragraph)
+    )
 
 
 def numbers_in(text: str) -> list[Quantity]:
