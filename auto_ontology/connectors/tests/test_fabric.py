@@ -55,7 +55,7 @@ class FakeError(Exception):
     """Stands in for ``pyodbc.Error``: SQLSTATE first, then the message."""
 
 
-Result = tuple[list[str], list[tuple[Any, ...]]]
+Result = tuple[list[Any], list[tuple[Any, ...]]]
 Responder = Callable[[str], Result]
 
 
@@ -63,14 +63,23 @@ class FakeCursor:
     def __init__(self, connection: "FakeConnection", timeout: int) -> None:
         self.connection = connection
         self.timeout = timeout
-        self.description: list[tuple[str]] | None = None
+        self.description: list[tuple[Any, ...]] | None = None
         self._rows: list[tuple[Any, ...]] = []
         self.closed = False
 
     def execute(self, sql: str, parameters: Any = None) -> None:
         self.connection.driver.executed.append((sql, parameters, self.timeout))
         columns, rows = self.connection.driver.respond(sql)
-        self.description = [(name,) for name in columns] if columns else None
+        # A column is its name, or (name, type_code); pyodbc's entries have 7
+        # fields, the second being the Python type of the column's values.
+        self.description = (
+            [
+                ((c, None) if isinstance(c, str) else tuple(c)) + (None,) * 5
+                for c in columns
+            ]
+            if columns
+            else None
+        )
         self._rows = rows
 
     def fetchall(self) -> list[tuple[Any, ...]]:
@@ -474,6 +483,29 @@ def test_execute_returns_a_dataframe(driver: FakeDriver) -> None:
     odbc, kwargs = driver.connects[0]
     assert "Authentication=ActiveDirectoryServicePrincipal" in odbc
     assert kwargs == {"autocommit": True, "timeout": 30}
+
+
+def test_integer_column_with_a_null_keeps_exact_values(driver: FakeDriver) -> None:
+    # pandas makes an integer column holding a NULL float64, which rounds ids
+    # above 2**53 and gives two adjacent 18-digit ids the same value.
+    ids = [None, 9007199254740993, 123456789012345678, 123456789012345679]
+    driver.respond = lambda _sql: (
+        [("id", int), ("price", float)],
+        [(value, 1.5) for value in ids],
+    )
+
+    frame = FabricDatabase(URL).execute("SELECT id, price FROM orders")
+
+    assert frame["id"].tolist() == ids
+    assert frame["price"].dtype == "float64"
+
+
+def test_float_column_with_a_null_stays_float(driver: FakeDriver) -> None:
+    driver.respond = lambda _sql: ([("price", float)], [(None,), (1.5,)])
+
+    frame = FabricDatabase(URL).execute("SELECT price FROM orders")
+
+    assert frame["price"].dtype == "float64"
 
 
 def test_execute_reuses_one_connection(driver: FakeDriver) -> None:
