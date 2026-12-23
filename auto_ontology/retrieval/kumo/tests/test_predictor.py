@@ -3,9 +3,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from dataclasses import dataclass
+from types import SimpleNamespace
+
+import pytest
 
 from auto_ontology.retrieval.kumo.predictor import (
+    TableUnavailable,
     _deduplicate_inferred_links,
+    _load_relevant_frames,
 )
 
 
@@ -53,3 +58,32 @@ def test_deduplicate_inferred_links_prefers_destination_primary_key_name() -> No
         _Edge("JOB_OUTCOMES", "job_id", "JOBS"),
         _Edge("JOBS", "project_id", "PROJECTS"),
     ]
+
+
+def test_table_from_a_database_without_a_live_connector_is_refused() -> None:
+    """Never read a table through another database's connector.
+
+    The row belongs to a rejected database; the survivor has a
+    same-named table. Falling back to the first connector would read
+    the survivor's rows under the rejected row's identity.
+    """
+    executed: list[str] = []
+    survivor = SimpleNamespace(
+        database_name="shop",
+        execute=lambda sql: executed.append(sql),
+    )
+    spend = SimpleNamespace(check_deadline=lambda _label: None)
+
+    with pytest.raises(TableUnavailable, match="no live connector"):
+        _load_relevant_frames(
+            [survivor],
+            [
+                {
+                    "name": "orders",
+                    "schema_name": "public",
+                    "database_name": "warehouse",
+                }
+            ],
+            spend,  # type: ignore[arg-type]
+        )
+    assert executed == []
