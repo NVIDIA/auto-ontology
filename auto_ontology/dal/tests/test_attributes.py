@@ -2266,3 +2266,22 @@ def test_a_json_columns_key_names_are_never_shown_as_all(world) -> None:
     )
 
     assert "values (examples, not all): " in _column_result(world, "accounts.profile")
+
+
+def test_named_columns_include_described_ones_but_not_linked_ones(world) -> None:
+    world.table("zone_v")
+    world.table("sessions_v")
+    world.table("hosts_v")
+    key = world.column("zone_v", "ZoneName", is_unique=True)
+    zone = world.attribute("zone", owner="zone_v.ZoneName")
+    described = world.column("sessions_v", "ZoneName")
+    world.attribute("session zone", owner="sessions_v.ZoneName")
+    linked = world.column("hosts_v", "ZoneName")
+    world.column("hosts_v", "HostName")
+    a.merge_semantic_fk(linked, zone)
+
+    rows = a.find_named_columns_without_semantic_fk(
+        f"{world.prefix}-shopdb", ["ZoneName"]
+    )
+
+    assert sorted(row["id"] for row in rows) == sorted([key, described])

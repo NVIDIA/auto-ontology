@@ -2324,3 +2324,91 @@ def test_an_inferred_fk_whose_join_returned_rows_records_it() -> None:
             method="value_confirmed", containment=0.9, join_verified=True
         ),
     )
+
+
+# --------------------------------------------------------------------------
+# A text key the key step read as a description (GFN's zone_v.ZoneName)
+# --------------------------------------------------------------------------
+
+
+def _zone_key(table: str, column: str, attribute_id: str) -> dict[str, Any]:
+    return {
+        "attribute_id": attribute_id,
+        "column_id": f"{table}.{column}",
+        "column_name": column,
+        "data_type": "VARCHAR",
+        "distinct_values": None,
+        "table_id": table,
+        "table_name": table,
+        "schema_name": None,
+    }
+
+
+def _zone_source(table: str, column: str = "ZoneName") -> dict[str, Any]:
+    return {
+        "id": f"{table}.{column}",
+        "name": column,
+        "data_type": "VARCHAR",
+        "distinct_values": None,
+        "table_id": table,
+        "table_name": table,
+        "schema_name": None,
+    }
+
+
+def _link_zones(duplicate_zone: bool = False) -> list[tuple[str, str]]:
+    """Run the same-name pass over zone_v, three views and a stray one."""
+    connector = DuckDBDatabase(":memory:", read_only=False)
+    try:
+        connector.execute(
+            'CREATE TABLE zone_v ("ZoneName" VARCHAR, "Name" VARCHAR);'
+            "INSERT INTO zone_v VALUES ('eu-west', 'a'), ('us-east', 'b'), "
+            "('ap-south', 'c');"
+            + ("INSERT INTO zone_v VALUES ('eu-west', 'd');" if duplicate_zone else "")
+            + "".join(
+                f'CREATE TABLE {view} ("ZoneName" VARCHAR, "Name" VARCHAR);'
+                f"INSERT INTO {view} VALUES ('eu-west', 'a'), ('us-east', 'b');"
+                for view in ("sessions_v", "hosts_v", "queue_v")
+            )
+            + 'CREATE TABLE stray_v ("ZoneName" VARCHAR);'
+            "INSERT INTO stray_v VALUES ('eu-west'), ('mars-1');"
+        )
+        keys = _keys(
+            [
+                _zone_key("zone_v", "ZoneName", "attr-zone"),
+                _zone_key("zone_v", "Name", "attr-name"),
+            ],
+            connector,
+        )
+        sources = [
+            _zone_source(table)
+            for table in ("zone_v", "sessions_v", "hosts_v", "queue_v", "stray_v")
+        ]
+        with (
+            patch(
+                "auto_ontology.semantic.semantic_fk."
+                "find_named_columns_without_semantic_fk",
+                return_value=sources,
+            ) as find,
+            patch(
+                "auto_ontology.semantic.semantic_fk.merge_semantic_fk",
+                return_value=True,
+            ) as merge,
+        ):
+            semantic_fk.link_same_named_text_keys("database", keys)
+        assert find.call_args.args[1] == ["ZoneName"]  # "Name" is too generic
+        return [(c.args[0], c.args[1]) for c in merge.call_args_list]
+    finally:
+        connector.close()
+
+
+def test_views_are_linked_to_a_text_key_they_share_a_name_with() -> None:
+    assert _link_zones() == [
+        ("sessions_v.ZoneName", "attr-zone"),
+        ("hosts_v.ZoneName", "attr-zone"),
+        ("queue_v.ZoneName", "attr-zone"),
+    ]
+
+
+def test_a_text_key_with_a_repeated_value_links_nothing() -> None:
+    assert _link_zones(duplicate_zone=True) == []

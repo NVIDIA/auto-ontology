@@ -74,11 +74,13 @@ from auto_ontology.dal.attributes import (
     fetch_semantic_fk_join_groups,
     fetch_value_key_candidates,
     find_column_attribute_by_column_id,
+    find_named_columns_without_semantic_fk,
     find_unlinked_fk_columns,
     merge_semantic_fk,
     not_useful_column_ids,
     set_semantic_fk_join_defaults,
 )
+from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.dal.datasources import store_column_distinct_values
 from auto_ontology.dal.pii import pii_tagged_column_ids
 from auto_ontology.connectors.db_errors import is_infrastructure_error
@@ -215,6 +217,22 @@ def resolve_semantic_fks(
     created = _resolve_semantic_fks(
         database_name, excluded_table_ids, deferred_column_ids
     )
+    # Needs the warehouse: without its checks a shared name proves nothing.
+    if is_flag_enabled("semantic_fk_validation_enabled"):
+        connector = _resolve_connector(database_name)
+        if connector is not None:
+            try:
+                created += link_same_named_text_keys(
+                    database_name,
+                    _KeyIndex(
+                        database_name,
+                        connector,
+                        probe=not is_flag_enabled("description_sample_values_enabled"),
+                    ),
+                    excluded_table_ids,
+                )
+            except Exception:
+                logger.exception("resolve_semantic_fks [same name]: pass failed")
     select_semantic_fk_join_defaults(database_name)
     return created
 
@@ -415,6 +433,86 @@ def _resolve_semantic_fks(
         total,
     )
     return total
+
+
+#: Text column names too common to say two tables' columns hold the same thing.
+_GENERIC_TEXT_NAMES = frozenset(
+    {
+        "name",
+        "title",
+        "label",
+        "description",
+        "comment",
+        "comments",
+        "note",
+        "notes",
+        "status",
+        "state",
+        "type",
+        "kind",
+        "category",
+        "value",
+        "text",
+    }
+)
+
+
+def link_same_named_text_keys(
+    database_name: str,
+    keys: _KeyIndex,
+    excluded_table_ids: frozenset[str] = frozenset(),
+) -> int:
+    """Link text columns that share their name with another table's text key.
+
+    The key step reads a unique text column such as ``zone_v.ZoneName`` as a
+    description, so the views carrying ``ZoneName`` are never nominated as FKs
+    and the main pass never sees them. Here each text key column whose name
+    only one key in the database carries is matched with every same-named text
+    column of another table. An edge is stored only when the key holds every
+    one of the column's values and the join check, including its uniqueness
+    check on the target, passes. Returns the number of edges written.
+    """
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for row in keys.targets():
+        name = row["column_name"]
+        if is_string_type(row.get("data_type")) and (
+            name.lower() not in _GENERIC_TEXT_NAMES
+        ):
+            by_name.setdefault(name, []).append(row)
+    # A name two keys carry says nothing about which one a column refers to.
+    targets = {name: rows[0] for name, rows in by_name.items() if len(rows) == 1}
+    written = 0
+    for col in find_named_columns_without_semantic_fk(database_name, list(targets)):
+        target = targets[col["name"]]
+        if col["table_id"] in excluded_table_ids or target["table_id"] in (
+            excluded_table_ids
+        ):
+            continue
+        if col["table_id"] == target["table_id"] or not is_string_type(
+            col.get("data_type")
+        ):
+            continue
+        attribute_id = target["attribute_id"]
+        label = (
+            f"{col['table_name']}.{col['name']} -> "
+            f"{target['table_name']}.{target['column_name']}"
+        )
+        counts = _full_counts(keys, col, attribute_id, capped=False)
+        if counts is None or counts.matched != counts.total:
+            logger.info("resolve_semantic_fks [same name]: %s values not held", label)
+            continue
+        if _join_returns_rows(keys, col, attribute_id) is not True:
+            continue
+        evidence = SemanticFkEvidence(
+            method="value_confirmed",
+            containment=1.0,
+            join_verified=True,
+            rationale="same name as the only text key that carries it",
+        )
+        if merge_semantic_fk(col["id"], attribute_id, evidence):
+            logger.info("resolve_semantic_fks [same name]: %s linked", label)
+            written += 1
+    return written
 
 
 def _edge(row: dict[str, Any]) -> tuple[str, str]:
@@ -756,6 +854,10 @@ class _KeyIndex:
         with self._lock:
             self._values[attribute_id] = probed or []
         return probed or None
+
+    def targets(self) -> list[dict[str, Any]]:
+        """Every candidate key column's row."""
+        return list(self._rows.values())
 
     def stored(self) -> list[tuple[dict[str, Any], list[Any]]]:
         """Candidates with values already in hand; never probes."""
