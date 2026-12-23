@@ -46,6 +46,7 @@ a question or in ``balance < -100`` covers ``-100``, while ``LIMIT 100`` and
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -360,11 +361,20 @@ def _checked(response: str, question: str, sql: str) -> list[Quantity]:
     """The cited numbers worth checking against the rows.
 
     A negative number that the question or SQL states is a threshold more often
-    than a result, so it does not get to match a negative row value.
+    than a result, so it does not get to match a negative row value. SQL may
+    write a percentage as a fraction: 3.2% as ``-0.032``.
     """
     stated = _stated(question) | _sql_numbers(sql)
+
+    def negative_threshold(q: Quantity) -> bool:
+        return any(
+            math.isclose(-n, s) or (q.percent and math.isclose(-n, s * 100))
+            for n, _ in q.readings
+            for s in stated
+        )
+
     return [
-        replace(q, negative=q.negative and not any(-n in stated for n, _ in q.readings))
+        replace(q, negative=q.negative and not negative_threshold(q))
         for q in numbers_in(_prose(response))
         if not q.year
         and not q.after_rank_word

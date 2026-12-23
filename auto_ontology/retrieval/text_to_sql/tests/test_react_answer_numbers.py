@@ -352,6 +352,17 @@ def test_a_number_from_the_sql_does_not_vouch_for_a_negative_row(
     assert _is_flagged(answer, -500, sql=f"WHERE y < {threshold}")
 
 
+@pytest.mark.parametrize(
+    "cited", ["The limit was \u22123.2%", "The limit is a 3.2% drop"]
+)
+def test_a_percentage_from_a_sql_fraction_does_not_vouch_for_a_negative_row(
+    cited: str,
+) -> None:
+    answer = f"{cited}; revenue was 900."
+    assert _is_flagged(answer, -0.032, sql="WHERE margin < -0.032")
+    assert not _is_flagged(answer, -0.032, sql="WHERE margin < -0.05")
+
+
 def test_a_stale_range_is_flagged_beside_a_negative_threshold() -> None:
     assert contradicted_numbers(
         "The range was 100K \u2212500K, revenue 800.",
