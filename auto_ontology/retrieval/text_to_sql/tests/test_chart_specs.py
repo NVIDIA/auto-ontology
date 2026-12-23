@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 import pandas as pd
+import pytest
 
 from auto_ontology.retrieval.text_to_sql.visualization.chart_specs import (
     build_chart_spec,
@@ -100,6 +101,54 @@ def test_time_series_line_aggregation_preserves_ascending_order_for_ordered_type
         "2026-02-01",
         "2026-03-01",
     ]
+
+
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
+@pytest.mark.parametrize(
+    "periods",
+    [
+        ["2026-03", "2026-01", "2026-02"],
+        [
+            "2026-03-01T00:00:00.000",
+            "2026-01-01T00:00:00.000",
+            "2026-02-01T00:00:00.000",
+        ],
+        ["2026-Q3", "2026-Q1", "2026-Q2"],
+    ],
+)
+def test_year_first_period_text_is_sorted_for_ordered_types(periods: list[str]) -> None:
+    spec = build_chart_spec(
+        _wide(periods, [3, 1, 2]), _plot(plot_type="line", x="x", y="sales")
+    )
+    assert spec is not None
+    assert [d["x"] for d in spec["data"]] == sorted(periods)
+
+
+@pytest.mark.parametrize("plot_type", ["line", "area"])
+def test_month_name_labels_keep_the_sql_order(plot_type: str) -> None:
+    """Sorting month names as text would draw Apr, Aug, Dec, Feb, Jan, ..."""
+    spec = build_chart_spec(
+        _wide(MONTHS, list(range(12))), _plot(plot_type=plot_type, x="x", y="sales")
+    )
+    assert spec is not None
+    assert [d["x"] for d in spec["data"]] == MONTHS
+
+
+def test_month_name_labels_keep_the_sql_order_across_series() -> None:
+    df = pd.DataFrame(
+        {
+            "month": [m for m in MONTHS for _ in range(2)],
+            "region": ["East", "West"] * 12,
+            "sales": list(range(24)),
+        }
+    )
+    spec = build_chart_spec(
+        df, _plot(plot_type="line", x="month", y="sales", hue="region")
+    )
+    assert spec is not None
+    assert [d["month"] for d in spec["data"]] == MONTHS
 
 
 # --- results with no numeric measure are listings, not charts ----------------
@@ -232,6 +281,16 @@ def test_time_series_truncation_keeps_a_contiguous_recent_window() -> None:
     assert spec is not None
     assert [row["x"] for row in spec["data"]] == days[10:]
     assert spec["subtitle"] == "Last 60 of 70 rows"
+
+
+def test_time_series_truncation_keeps_the_recent_window_of_period_labels() -> None:
+    periods = [f"{m} {y}" for y in range(2020, 2026) for m in MONTHS]
+    spec = build_chart_spec(
+        _wide(periods, list(range(72))), _plot(plot_type="line", x="x", y="sales")
+    )
+
+    assert spec is not None
+    assert [row["x"] for row in spec["data"]] == periods[12:]
 
 
 # --- kpi cards tile exactly one row -----------------------------------------
