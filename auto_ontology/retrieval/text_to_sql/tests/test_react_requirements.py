@@ -680,6 +680,35 @@ def test_precision_hold_does_not_suppress_empty_result_diagnostic(
             "Make sure the final average cannot be rounded. Round each sale to two decimals.",
             False,
         ),
+        (
+            "Report the total to two decimals and source amounts must not be rounded.",
+            True,
+        ),
+        (
+            "Report the final average to two decimals and individual sales "
+            "must not be rounded.",
+            True,
+        ),
+        (
+            "Individual sales that feed the final total must not be rounded. "
+            "Return the final total to two decimals.",
+            True,
+        ),
+        (
+            "The inputs and the final total must not be rounded. "
+            "Round each sale to two decimals.",
+            False,
+        ),
+        (
+            "Report the total to two decimals and the inputs and the final total "
+            "must not be rounded.",
+            False,
+        ),
+        (
+            "The final average of individual sales must not be rounded. "
+            "Round each sale to two decimals.",
+            False,
+        ),
         ("Do not round to two decimals. Return the sales total.", False),
         (
             "Do not return the unrounded value. Return total sales rounded to two decimals.",

@@ -64,6 +64,11 @@ logger = logging.getLogger(__name__)
 # large answer a second time for an optional diagnostic.
 _MAX_SCALAR_JSON_CHARS = 4096
 
+_DECIMAL_PLACES = re.compile(r"\b(\w+) decimal(?:s| places?)?\b")
+_FINAL_TARGET = re.compile(
+    r"(?:^|\b(?:and|or) )(?:(?:please )?(?:ensure|make sure)(?: that)? )?"
+    r"(?:(?:the|a|an|any|your) )?final\b"
+)
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _DATE_TEXT = re.compile(r"\d{4}-\d{2}")
@@ -319,34 +324,35 @@ def _grounded(requirement: Requirement, question: str) -> bool:
                 r"(?:(?P<passive>(?:(?:to )?be )?rounded)|round))(?: off)?\b",
                 instruction,
             ):
-                # "Do not round the amounts used for the final total"
-                # targets the amounts. Check direct and coordinated objects,
-                # or the earlier subject in "the final total without rounding".
+                prefix = instruction[: prohibition.start()]
                 obj = instruction[prohibition.end() :].strip()
-                if (
-                    prohibition["passive"]
-                    or not obj
-                    or re.match(r"(?:to|it|them)\b", obj)
-                ):
-                    # In "amounts used for the final total must not be rounded"
-                    # the subject is the amounts, not the total.
+                if prohibition["passive"]:
+                    # An earlier decimal request can stand on its own. Otherwise
+                    # keep coordinated subjects ("inputs and the final total").
+                    parts = prefix.split(" and ")
+                    for index, part in enumerate(parts):
+                        if index < len(parts) - 1 and _DECIMAL_PLACES.search(part):
+                            if not _input_precision(part):
+                                final.append(part)
+                        # A reference in "sales that feed the final total"
+                        # does not make the total a subject of the prohibition.
+                        elif _FINAL_TARGET.search(part.strip()):
+                            return False
+                elif not obj or re.match(r"(?:to|it|them)\b", obj):
+                    # "Return the final total without rounding."
                     subject = re.split(
-                        r"\b(?:used|included) (?:for|in|to)\b",
-                        instruction[: prohibition.start()],
-                        maxsplit=1,
+                        r"\b(?:used|included) (?:for|in|to)\b", prefix, maxsplit=1
                     )[0]
                     if re.search(r"\bfinal\b", subject):
                         return False
-                elif re.search(
-                    r"(?:^|\b(?:and|or) )(?:(?:the|a|an|any|your) )?final\b", obj
-                ):
+                elif _FINAL_TARGET.search(obj):
                     return False
                 continue
             final.extend(targets)
         places = _int(value)
         return places is not None and any(
             _says_number(match[1], places) and any(match[0] in c for c in final)
-            for match in re.finditer(r"\b(\w+) decimal(?:s| places?)?\b", phrase)
+            for match in _DECIMAL_PLACES.finditer(phrase)
         )
     if kind == "scale":
         return value in _SCALES and value in phrase
