@@ -90,6 +90,7 @@ class _World:
         self.readers: dict[str, set[str]] = {}
         self.forgotten: list[str] = []
         self.lock_free = True
+        self.lock_waits: list[bool] = []
         self.during_remember: Callable[[], None] | None = None
         d = mod.slack_dal
         monkeypatch.setattr(d, "sync_lock", self._lock)
@@ -157,8 +158,9 @@ class _World:
         return channel
 
     @contextmanager
-    def _lock(self, sid: str) -> Iterator[bool]:
-        yield self.lock_free
+    def _lock(self, sid: str, *, wait: bool = False) -> Iterator[bool]:
+        self.lock_waits.append(wait)
+        yield wait or self.lock_free
 
     def _delete(self, sid: str, ts: list[str], *, now: datetime) -> int:
         gone = [t for t in ts if self.cache.get(sid, {}).pop(t, None) is not None]
@@ -299,6 +301,28 @@ def test_a_since_date_overrides_the_window(world: _World) -> None:
     client = _FakeClient([])
     _pass(world, client, since=since)
     assert client.calls[0]["oldest"] == since.timestamp()
+
+
+def test_a_backfill_reads_unchanged_threads_again(world: _World) -> None:
+    world.add_channel()
+    _pass(world, _FakeClient([_thread(_TS)]))
+    edited = _FakeClient([_thread(_TS, "edited in place")])
+    since = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert _pass(world, edited, now=_NOW + timedelta(hours=1), since=since).fetched
+    assert edited.calls[0]["known_latest_reply"] == {}
+    assert world.cache["cs-1"][_TS]["messages"][0]["text"] == "edited in place"
+
+
+def test_a_backfill_waits_for_a_pass_already_syncing_the_channel(
+    world: _World,
+) -> None:
+    world.add_channel()
+    world.lock_free = False
+    client = _FakeClient([_thread(_TS)])
+    assert _pass(world, client).fetched == 0
+    since = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert _pass(world, client, since=since).fetched == 1
+    assert world.lock_waits == [False, True]
 
 
 def test_an_unchanged_channel_is_not_written_again(world: _World) -> None:

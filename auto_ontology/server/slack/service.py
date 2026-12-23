@@ -131,6 +131,13 @@ def create_connection(
             f"({_host(found.url) or found.team_id}), not {configured}"
         )
     name = connection_name(found)
+    if slack_dal.database_exists(slack_token.vault_path(name)):
+        # One made before the name was reserved: its credentials share the
+        # token's Vault key, and storing the token would overwrite them.
+        raise InvalidSlackRequestError(
+            f"A database is already named {slack_token.vault_path(name)!r}: "
+            "rename or remove it before connecting this workspace"
+        )
     with slack_dal.connection_lock(name):
         connection = slack_dal.add_connection(
             name=name,
@@ -310,6 +317,9 @@ def delete_connection(connection_id: str) -> None:
     for channel in channels:
         _forget(channel, str(connection["team_id"]))
     with slack_dal.connection_lock(str(connection["name"])):
-        slack_token.delete_token(str(connection["name"]))
-        slack_dal.delete_connection(connection_id)
+        # Another disconnect may have finished while this waited, and a new
+        # connection taken the name: its token is not this one's to delete.
+        if slack_dal.get_connection(connection_id) is not None:
+            slack_token.delete_token(str(connection["name"]))
+            slack_dal.delete_connection(connection_id)
     _forget_late_writes(channels, str(connection["team_id"]))

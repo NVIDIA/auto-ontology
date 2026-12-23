@@ -71,8 +71,16 @@ def read_token(connection_name: str) -> str | None:
     if isinstance(secret, dict):
         token = secret.get(_TOKEN_KEY)
         if token:
-            if slack_dal.read_token(connection_name):
-                slack_dal.set_token(connection_name, None)
+            try:
+                if slack_dal.read_token(connection_name):
+                    slack_dal.set_token(connection_name, None)
+            except Exception:
+                logger.warning(
+                    "Could not clear the database copy of the Slack bot token of "
+                    "connection %r; it is tried again on the next read.",
+                    connection_name,
+                    exc_info=True,
+                )
             return token
     token = slack_dal.read_token(connection_name)
     if token and vault.is_vault_configured():

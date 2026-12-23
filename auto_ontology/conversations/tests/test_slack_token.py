@@ -135,6 +135,25 @@ def test_a_move_that_reached_vault_but_not_the_row_is_finished_on_read(
     assert rows["nvidia"] is None
 
 
+def test_a_row_that_cannot_be_cleared_still_reads_the_vault_token(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    vault = _vault(monkeypatch, configured=True)
+    vault.secrets["slack-nvidia"] = {"token": "xoxb-1"}
+    rows["nvidia"] = "xoxb-1"
+
+    def down(_name: str, _token: str | None) -> None:
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(slack_token.slack_dal, "set_token", down)
+    with caplog.at_level(logging.WARNING):
+        assert slack_token.read_token("nvidia") == "xoxb-1"
+    assert rows["nvidia"] == "xoxb-1"
+    assert "xoxb-1" not in caplog.text
+
+
 @pytest.mark.parametrize(
     ("name", "reserved"),
     [("slack", True), ("Slack-nvidia", True), ("slackers", False), ("sales", False)],

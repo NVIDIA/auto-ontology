@@ -977,7 +977,8 @@ def _delete_scope_if_empty(database_id: str) -> bool:
     A scope made for an upload holds a name and nothing else. A description,
     a certification, an owner, a dialect or an imported id was put there some
     other way -- the catalog page, a model import, a connection -- and deleting
-    the row would lose it, so any of them keeps the scope.
+    the row would lose it, so any of them keeps the scope. So does a Slack
+    channel filed under it, which the delete would cascade to.
 
     The row is locked first. Inserting a child row takes a share lock on its
     parent, so an ingest adding a schema or a turn either committed before the
@@ -1010,6 +1011,7 @@ def _delete_scope_if_empty(database_id: str) -> bool:
                 ~holds(s.conversation_node),
                 ~holds(s.conversation_upload),
                 ~holds(s.zone_target),
+                ~holds(s.slack_channel_sync),
             )
         )
         .returning(s.catalog_database.c.id)

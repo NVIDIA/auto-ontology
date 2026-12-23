@@ -182,7 +182,9 @@ def fetch_channel(
             channel_id,
             oldest=oldest,
             latest=started,
-            known_latest_reply=known,
+            # A backfill reads every thread again: a reply edited in place
+            # leaves its thread's latest_reply as it was.
+            known_latest_reply={} if since is not None else known,
             seen=seen,
         )
     ]
@@ -361,11 +363,12 @@ def sync_channel(
     *app_users* is :func:`link_users` for the channel's workspace; without it
     the readers are left as they were. Records the outcome on the channel's
     row. The status is ``ok``, ``needs_invite``, or ``busy`` when another pass
-    is syncing the channel; anything else is raised for the caller to record.
-    A channel the bot cannot read has no readers: its members cannot be listed.
+    is syncing the channel; a backfill (*since*) waits for that pass instead.
+    Anything else is raised for the caller to record. A channel the bot cannot
+    read has no readers: its members cannot be listed.
     """
     sync_id = str(channel["id"])
-    with slack_dal.sync_lock(sync_id) as free:
+    with slack_dal.sync_lock(sync_id, wait=since is not None) as free:
         if not free:
             return "busy", False
         slack_dal.record_sync(sync_id, status="syncing", now=now)

@@ -33,6 +33,7 @@ def no_locks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         service.slack_dal, "connection_lock", lambda _name: nullcontext()
     )
+    monkeypatch.setattr(service.slack_dal, "database_exists", lambda _name: False)
 
 
 @pytest.fixture
@@ -140,6 +141,24 @@ def test_only_bot_tokens_are_taken(fake_slack: None) -> None:
     with pytest.raises(service.InvalidSlackRequestError, match="xoxb-"):
         service.create_connection(
             workspace="nvidia.slack.com", token="xoxp-user", created_by="u"
+        )
+
+
+def test_a_workspace_whose_token_key_a_database_holds_is_refused(
+    fake_slack: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        service.slack_dal, "database_exists", lambda name: name == "slack-nvidia"
+    )
+
+    def never(*_a: Any, **_kw: Any) -> None:
+        raise AssertionError("a database's credentials are not overwritten")
+
+    monkeypatch.setattr(service.slack_dal, "add_connection", never)
+    monkeypatch.setattr(service.slack_token, "store_token", never)
+    with pytest.raises(service.InvalidSlackRequestError, match="slack-nvidia"):
+        service.create_connection(
+            workspace="nvidia.slack.com", token="xoxb-1", created_by="u"
         )
 
 
@@ -270,6 +289,21 @@ def test_deleting_a_connection_drops_its_token(
     )
     service.delete_connection("c1")
     assert calls == ["token:nvidia", "row"]
+
+
+def test_a_connection_removed_while_waiting_leaves_the_name_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = iter([{"id": "c1", "name": "nvidia", "team_id": "T1"}, None])
+    monkeypatch.setattr(service.slack_dal, "get_connection", lambda _id: next(rows))
+    monkeypatch.setattr(service.slack_dal, "list_channels", lambda _id: [])
+
+    def never(_arg: str) -> None:
+        raise AssertionError("another connection's token and row stay")
+
+    monkeypatch.setattr(service.slack_dal, "delete_connection", never)
+    monkeypatch.setattr(service.slack_token, "delete_token", never)
+    service.delete_connection("c1")
 
 
 def test_a_connection_whose_token_cannot_be_deleted_stays(

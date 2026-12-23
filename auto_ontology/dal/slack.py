@@ -48,6 +48,7 @@ __all__ = [
     "channel_readers",
     "channel_threads",
     "connection_lock",
+    "database_exists",
     "delete_channel",
     "delete_connection",
     "delete_threads",
@@ -250,18 +251,25 @@ def get_channel(channel_sync_id: str) -> dict[str, Any] | None:
 def set_channel_enabled(channel_sync_id: str, enabled: bool) -> dict[str, Any] | None:
     """Turn a channel's sync on or off, keeping what it has synced.
 
-    Turning it on starts its unreadable grace again: a channel turned off for
-    staying unreadable would otherwise be turned off by the very next pass.
+    Turning it off clears its readers: membership is no longer checked, so
+    nobody recalls it until a sync after it is turned on again. Turning it on
+    starts its unreadable grace again: a channel turned off for staying
+    unreadable would otherwise be turned off by the very next pass.
     """
     values: dict[str, Any] = {"enabled": enabled}
     if enabled:
         values["unreadable_since"] = None
-    rows = store().query_write(
-        update(_CHANNEL)
-        .where(_CHANNEL.c.id == channel_sync_id)
-        .values(**values)
-        .returning(_CHANNEL.c.id)
-    )
+    with write_transaction():
+        rows = store().query_write(
+            update(_CHANNEL)
+            .where(_CHANNEL.c.id == channel_sync_id)
+            .values(**values)
+            .returning(_CHANNEL.c.id)
+        )
+        if rows and not enabled:
+            store().query_write(
+                delete(_READER).where(_READER.c.channel_sync_id == channel_sync_id)
+            )
     return get_channel(str(rows[0]["id"])) if rows else None
 
 
@@ -433,7 +441,9 @@ def _advisory(key: str, *, wait: bool) -> Iterator[bool]:
         yield True
         return
     take = "pg_advisory_lock" if wait else "pg_try_advisory_lock"
-    with psycopg.connect(get_postgres_connection_string(), autocommit=True) as conn:
+    with psycopg.connect(
+        get_postgres_connection_string(), autocommit=True, connect_timeout=3
+    ) as conn:
         row = conn.execute(
             f"SELECT {take}(hashtextextended(%s, 0))::text", (key,)
         ).fetchone()
@@ -442,13 +452,14 @@ def _advisory(key: str, *, wait: bool) -> Iterator[bool]:
 
 
 @contextmanager
-def sync_lock(channel_sync_id: str) -> Iterator[bool]:
+def sync_lock(channel_sync_id: str, *, wait: bool = False) -> Iterator[bool]:
     """Hold a channel for one sync; yields whether it was free.
 
     Two passes over one channel (the timer's and a "Sync now") would each move
     the watermark and overwrite the other's threads with what it read earlier.
+    With *wait* it waits for the other pass instead, and is always taken.
     """
-    with _advisory(f"auto_ontology.slack_sync:{channel_sync_id}", wait=False) as free:
+    with _advisory(f"auto_ontology.slack_sync:{channel_sync_id}", wait=wait) as free:
         yield free
 
 
@@ -585,3 +596,13 @@ def ensure_database(name: str) -> str:
         select(s.catalog_database.c.id).where(s.catalog_database.c.name == name)
     )
     return str(rows[0]["id"])
+
+
+def database_exists(name: str) -> bool:
+    """Whether a catalog database is called *name*, ignoring case."""
+    rows = store().query_read(
+        select(s.catalog_database.c.id).where(
+            func.lower(s.catalog_database.c.name) == name.lower()
+        )
+    )
+    return bool(rows)

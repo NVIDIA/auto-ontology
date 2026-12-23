@@ -357,6 +357,21 @@ def test_a_channels_readers_are_replaced_whole(tag: str) -> None:
     assert dal.channel_readers(channel["id"]) == set()
 
 
+def test_turning_a_channel_off_clears_its_readers_and_on_keeps_them(tag: str) -> None:
+    channel = _channel(tag, _connection(tag))
+    dal.set_channel_readers(channel["id"], ["ada"])
+    dal.set_channel_enabled(channel["id"], True)
+    assert dal.channel_readers(channel["id"]) == {"ada"}
+    assert dal.set_channel_enabled(channel["id"], False)["enabled"] is False
+    assert dal.channel_readers(channel["id"]) == set()
+
+
+def test_a_database_is_found_by_name_ignoring_case(tag: str) -> None:
+    _database(f"{tag}_DB")
+    assert dal.database_exists(f"{tag.upper()}_db")
+    assert not dal.database_exists(f"{tag}_other")
+
+
 def test_a_user_link_is_kept_and_replaced_per_workspace(tag: str) -> None:
     connection = _connection(tag)
     dal.set_user_link(
