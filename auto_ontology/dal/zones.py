@@ -352,21 +352,35 @@ def update_zone(
     # edits, so two member replacements cannot interleave into a union.
     with write_transaction():
         locked = store().query_read(
-            select(s.zone.c.id).where(s.zone.c.id == zone_id).with_for_update()
+            select(s.zone.c.id, s.zone.c.name)
+            .where(s.zone.c.id == zone_id)
+            .with_for_update()
         )
         if not locked:
             return None
 
-        if "name" in updates and updates["name"] is not None:
+        name = updates.get("name")
+        if name is None and item_ids:
+            # Moving the zone into a database that already has a zone of its
+            # name is what create refuses. The page sends only what changed, so
+            # that edit arrives without a name. Only databases the zone isn't in
+            # yet are checked: dropping items, or IDs that no longer resolve,
+            # must not be refused over a pair that already exists.
+            entered = set(_databases_for_items(item_ids)) - set(
+                _databases_for_items(_current_item_ids(zone_id))
+            )
+            if entered and _zone_name_exists(
+                locked[0]["name"], exclude_id=zone_id, item_ids=sorted(entered)
+            ):
+                raise ValueError(f"Zone with name {locked[0]['name']!r} already exists")
+        if name is not None:
             # Fall back to the zone's *current* items. Zone names are unique per
             # database, not globally; with `item_ids` None -- a metadata-only
             # edit -- the check would find no databases to scope by and reject
             # any name used anywhere, including ones `create_zone` accepts.
             scope_ids = item_ids if item_ids is not None else _current_item_ids(zone_id)
-            if _zone_name_exists(
-                updates["name"], exclude_id=zone_id, item_ids=scope_ids
-            ):
-                raise ValueError(f"Zone with name {updates['name']!r} already exists")
+            if _zone_name_exists(name, exclude_id=zone_id, item_ids=scope_ids):
+                raise ValueError(f"Zone with name {name!r} already exists")
 
         fields = {
             key: value

@@ -215,6 +215,96 @@ def test_renaming_a_zone_to_itself_is_allowed(catalog) -> None:
     assert updated["description"] == "edited"
 
 
+def test_moving_a_zone_beside_one_of_the_same_name_is_rejected(
+    catalog: dict[str, str],
+) -> None:
+    """An items-only edit is checked too, or it reaches what create refuses.
+
+    The settings page sends only the fields that changed, so adding a database
+    to a zone arrives without a name.
+    """
+    create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db1"]],
+    )
+    other = create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db2"]],
+    )
+    with pytest.raises(ValueError):
+        update_zone(
+            zone_id=other["id"],
+            updates={},
+            item_ids=[catalog["db2"], catalog["db1.table"]],
+        )
+    assert [i["id"] for i in get_zone_by_id(other["id"])["items"]] == [catalog["db2"]]
+
+
+def test_clearing_a_zone_does_not_check_its_name_everywhere(
+    catalog: dict[str, str],
+) -> None:
+    """With no items left there is no database to scope the name rule by."""
+    create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db1"]],
+    )
+    other = create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db2"]],
+    )
+    assert update_zone(zone_id=other["id"], updates={}, item_ids=[])["items"] == []
+
+
+def test_items_that_no_longer_resolve_clear_the_zone(catalog: dict[str, str]) -> None:
+    """Stale IDs enter no database, so there is nothing to check the name in."""
+    create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db1"]],
+    )
+    other = create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db2"]],
+    )
+    stale = str(uuid.uuid4())
+    assert update_zone(zone_id=other["id"], updates={}, item_ids=[stale])["items"] == []
+
+
+def test_dropping_items_is_not_refused_over_an_existing_pair(
+    catalog: dict[str, str],
+) -> None:
+    """A database the zone is already in is not one it moves into."""
+    zone = create_zone(
+        name=_name(catalog),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db1"], catalog["db2"]],
+    )
+    twin = create_zone(
+        name=_name(catalog, "-twin"),
+        description=None,
+        color="#fff",
+        item_ids=[catalog["db1"]],
+    )
+    # A same-name pair in db1, as earlier releases could leave behind.
+    store().query_write(
+        s.zone.update().where(s.zone.c.id == twin["id"]).values(name=_name(catalog))
+    )
+    updated = update_zone(zone_id=zone["id"], updates={}, item_ids=[catalog["db1"]])
+    assert [i["id"] for i in updated["items"]] == [catalog["db1"]]
+
+
 # --------------------------------------------------------------------------
 # CRUD
 # --------------------------------------------------------------------------
