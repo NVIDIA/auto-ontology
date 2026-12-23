@@ -690,16 +690,31 @@ def test_postgres_statement_timeout_keeps_its_unit() -> None:
     )
 
 
-def test_redshift_cancel_is_statement_timeout() -> None:
-    cancelled = psycopg.errors.QueryCanceled("Query cancelled on user's request")
+@pytest.mark.parametrize(
+    "message",
+    [
+        # As the clusters tested word it.
+        "Query cancelled on user's request",
+        # As the AWS documentation for statement_timeout words it.
+        "Query (150) canceled on user's request",
+        "Query (150) cancelled on user's request",
+        "Query canceled on user's request",
+    ],
+)
+def test_redshift_cancel_is_statement_timeout(message: str) -> None:
+    cancelled = psycopg.errors.QueryCanceled(message)
     database = _with_pool(RedshiftDatabase, _Connection(fail_with=cancelled))
 
     with pytest.raises(StatementTimeout):
         database.execute("SELECT 1", timeout_s=1)
 
 
-def test_redshift_cancel_without_our_timeout_is_not_relabelled() -> None:
-    cancelled = psycopg.errors.QueryCanceled("Query cancelled on user's request")
+@pytest.mark.parametrize(
+    "message",
+    ["Query cancelled on user's request", "Query (150) canceled on user's request"],
+)
+def test_redshift_cancel_without_our_timeout_is_not_relabelled(message: str) -> None:
+    cancelled = psycopg.errors.QueryCanceled(message)
     database = _with_pool(RedshiftDatabase, _Connection(fail_with=cancelled))
 
     # read_only opens the transaction without a timeout of ours.
@@ -707,8 +722,12 @@ def test_redshift_cancel_without_our_timeout_is_not_relabelled() -> None:
         database.execute("SELECT 1", read_only=True)
 
 
-def test_postgres_does_not_treat_a_user_cancel_as_a_timeout() -> None:
-    cancelled = psycopg.errors.QueryCanceled("Query cancelled on user's request")
+@pytest.mark.parametrize(
+    "message",
+    ["Query cancelled on user's request", "Query (150) canceled on user's request"],
+)
+def test_postgres_does_not_treat_a_user_cancel_as_a_timeout(message: str) -> None:
+    cancelled = psycopg.errors.QueryCanceled(message)
     database = _with_pool(PostgresDatabase, _Connection(fail_with=cancelled))
 
     with pytest.raises(psycopg.errors.QueryCanceled):
