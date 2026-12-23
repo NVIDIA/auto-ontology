@@ -295,6 +295,6 @@ def test_sign_in_still_points_at_the_public_url() -> None:
     auth = build_auto_ontology_auth(settings)
 
     assert [str(u).rstrip("/") for u in auth.authorization_servers] == [
-        "http://auto_ontology.test"
+        "http://auto_ontology.test/api/auth"
     ]
     assert auth.token_verifier.api_url == "http://frontend:3000"

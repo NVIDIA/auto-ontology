@@ -6,7 +6,7 @@ description: >-
   deployment.
 license: Apache-2.0
 metadata:
-  version: "0.3.3"
+  version: "0.3.4"
   author: "NVIDIA <opensource@nvidia.com>"
   tags:
     - nvidia-ontology
@@ -197,14 +197,32 @@ Until the package is on PyPI this needs GitHub credentials that can read
 `NVIDIA/auto-ontology`. Client config uses the MCP server URL with a `/mcp` suffix.
 People sign in through Auto Ontology; do not put a token on the MCP server.
 
-Confirm the deployment is new enough to be an authorization server:
+Confirm the deployment is new enough to be an authorization server. In the
+shell you check from, use the same web app URL you gave `uvx` (not the `/mcp`
+endpoint), without trailing slashes — the MCP server strips them the same way:
 
 ```bash
-curl -s -o /dev/null -w '%{http_code}\n' "$AUTO_ONTOLOGY_API_URL/.well-known/oauth-authorization-server"
+export AUTO_ONTOLOGY_API_URL=http://localhost:3000
+APP_URL="$(printf '%s' "$AUTO_ONTOLOGY_API_URL" | sed 's:/*$::')"
+curl -s "$APP_URL/.well-known/oauth-authorization-server/api/auth"
 ```
 
-`200` is required. Anything else: run the frontend from the checkout
-(`pnpm dev`) and point `AUTO_ONTOLOGY_API_URL` at that port.
+It must return JSON whose `issuer` is `$APP_URL/api/auth`. A `200` from the root
+`/.well-known/oauth-authorization-server` alone is not enough: an older frontend
+serves that but not this route, and clients then cannot sign in. Anything else:
+upgrade that deployment's frontend with the procedure it was installed with
+(`DEPLOYMENT.md` for Helm). Running `pnpm dev` from the checkout only helps a
+local developer setup.
+
+Then confirm the running MCP server advertises that same issuer (default MCP URL
+`http://localhost:3003`):
+
+```bash
+curl -s "http://localhost:3003/.well-known/oauth-protected-resource/mcp"
+```
+
+Its `authorization_servers` must be `["$APP_URL/api/auth"]`. A bare `$APP_URL`
+means the MCP server predates this change: update and restart it.
 
 ## Examples
 

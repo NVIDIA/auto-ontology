@@ -55,9 +55,19 @@ ignored with a warning and falls back to plaintext. `VAULT_AUTH_MOUNT` and
 
 ## MCP client cannot discover how to sign in
 
-`$AUTO_ONTOLOGY_API_URL/.well-known/oauth-authorization-server` must return JSON
-(`200`). A redirect to the login page means the deployment predates that
-route — run the frontend from the checkout (`pnpm dev`).
+With `APP_URL` set to `AUTO_ONTOLOGY_API_URL` minus any trailing slashes (the
+MCP server strips them too), `$APP_URL/.well-known/oauth-authorization-server/api/auth`
+must return JSON whose `issuer` is `$APP_URL/api/auth`. Check this route, not the
+root `/.well-known/oauth-authorization-server`: the root can still answer after a
+frontend rollback while this route is gone. A 404 or a redirect to the login page
+means the deployment predates that route — upgrade its frontend with the
+procedure it was installed with (`DEPLOYMENT.md` for Helm); `pnpm dev` from the
+checkout only fixes a local developer setup.
+
+Next, the MCP server's `/.well-known/oauth-protected-resource/mcp` must list that
+same issuer in `authorization_servers`. A bare `$APP_URL` there means the MCP
+server is older than the frontend: update and restart it. Only once both agree is
+a failure a sign-in problem (next section).
 
 `AUTO_ONTOLOGY_API_URL` is the **web app**, default `http://localhost:3000`, not
 FastAPI `:3001`.
