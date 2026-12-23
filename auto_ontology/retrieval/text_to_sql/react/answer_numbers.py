@@ -31,6 +31,11 @@ thousand/million/billion and percentages are understood. A ratio that holds for
 any data cannot support a percentage: a cell over itself, the one value that
 makes up a whole column, and the row count.
 
+A cited number without an ASCII minus is positive, but a negative value supports
+it too where the text clearly makes it negative: "was −500" with U+2212, "a net
+loss of 500" or "fell 3.2%". Whatever these few forms do not recognise has to
+match with its sign.
+
 Not checked: years, dates and times, numbers the question states, numbers in the
 SQL (IDs, thresholds, ``LIMIT``), numbers in code spans, numbers inside
 identifiers such as ``WWI-321-A`` or ``#587``, ordinals, "top N", and small
@@ -41,8 +46,9 @@ a question or in ``balance < -100`` covers ``-100``, while ``LIMIT 100`` and
 
 from __future__ import annotations
 
+import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from itertools import combinations, permutations
 from typing import Any
@@ -88,6 +94,44 @@ _DAY_OF_MONTH = re.compile(
 # Quoted SQL and identifiers: fenced blocks and inline code spans.
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 _RANK_WORD = re.compile(r"\b(?:top|bottom|first|last|best|worst)\s+$", re.IGNORECASE)
+# A typographic minus only after these, because elsewhere it may be a dash.
+_MINUS_BEFORE = re.compile(
+    r"(?:^|[|:=(]|\b(?:was|were|is|at|of|by|to)\b)[ \t*_]*[$€£]?\u2212$",
+    re.IGNORECASE | re.MULTILINE,
+)
+# "a loss of 5", "fell by 5%": only these linking words may stand between, so
+# that "fell to 5" is 5.
+_NEGATIVE_BEFORE = re.compile(
+    r"\b(?<!number of )(?:loss(?:es)?|lost|deficit|negative|down|lower|"
+    r"(?:fall|decline|decrease|drop)s?|fell|fallen|falling|declin(?:ed|ing)|"
+    r"decreas(?:ed|ing)|dropp(?:ed|ing)|shrank|shrunk|contracted|reduced)"
+    r"(?:[ \t*_:|]+(?:of|by|was|is|were|an?|about|around|nearly|almost|roughly|"
+    r"only|approximately|(?:for|in)\s+(?:the\s+)?[^\W_]+)){0,3}[ \t*_:|]+$",
+    re.IGNORECASE,
+)
+# "profit/loss was 5" and "gain or loss of 5" do not say which of the two it is.
+# "Income - down 5%" does: after a spaced hyphen, only "loss" is part of the label.
+_EITHER_WAY = re.compile(
+    r"\b(?:profits?|gains?|income)"
+    r"(?:(?:[-\u2013]|\s*(?:/|&|\b(?:and|or)\b)\s*)(?:net\s+)?"
+    r"|\s+[-\u2013\u2014]\s+(?:net\s+)?(?=loss))",
+    re.IGNORECASE,
+)
+# "a 5% decline", but not "500 loss claims", which is a count.
+_NEGATIVE_AFTER = re.compile(
+    r"[ \t*_]+(?:net\s+)?(?:loss|deficit|decline|decrease|drop|lower)\b"
+    r"(?=[\s*_]*(?:$|[^\w\s*-]|(?:in|of|from|for|on|over|than|versus|vs|compared|"
+    r"year|this|last|and|but|or|to|at|during|since|due|because|driven|after|amid)\b))",
+    re.IGNORECASE,
+)
+# A plus that starts a line is a list bullet if a space follows it.
+_PLUS_BEFORE = re.compile(r"(?:\S[ \t]*\+[\s*_]*|\+[*_]*)$")
+# "did not fall 5%" says nothing of the kind. A negation anywhere earlier in the
+# paragraph counts: where its sentence ends is not worth guessing.
+_NEGATION = re.compile(
+    r"\b(?:not|cannot|never|no|nor|neither|without|avoid(?:ed|s|ing)?)\b|n['\u2019]t\b",
+    re.IGNORECASE,
+)
 # A number in SQL, and what before a ``-`` says whether it is a sign.
 _SQL_NUMBER = re.compile(r"(?<![A-Za-z_\d.])(-?)\s*(\d+(?:\.\d+)?)(?![\w.])")
 _SQL_UNARY_AFTER = re.compile(
@@ -108,6 +152,27 @@ class Quantity:
     bare_integer: bool
     year: bool
     after_rank_word: bool
+    # The text makes it negative, although ``readings`` are not.
+    negative: bool
+
+
+def _is_negative(before: str, after: str) -> bool:
+    """Whether the text around a number written without ``-`` makes it negative."""
+    # Only the nearest words matter, and a long answer has many numbers.
+    near = max(0, len(before) - 200)
+    if before.endswith("\u2212"):
+        return _MINUS_BEFORE.search(before, near) is not None
+    word = _NEGATIVE_BEFORE.search(before, near)
+    if word and any(
+        label.end() == word.start() for label in _EITHER_WAY.finditer(before, near)
+    ):
+        word = None
+    if not (word or _NEGATIVE_AFTER.match(after)):
+        return False
+    paragraph = before.rfind("\n\n") + 1
+    return not (
+        _PLUS_BEFORE.search(before, near) or _NEGATION.search(before, paragraph)
+    )
 
 
 def numbers_in(text: str) -> list[Quantity]:
@@ -146,9 +211,24 @@ def numbers_in(text: str) -> list[Quantity]:
                 and re.fullmatch(r"\d{4}", digits) is not None
                 and 1900 <= number <= 2100,
                 after_rank_word=_RANK_WORD.search(text[: match.start()]) is not None,
+                negative=not match.group("sign")
+                and _is_negative(text[: match.start()], text[match.end() :]),
             )
         )
     return found
+
+
+def _values_in(text: str) -> list[float]:
+    """The numbers *text* states, both ways where it makes them negative.
+
+    -500 is the same figure as "\u2212500" and "a loss of 500".
+    """
+    return [
+        n
+        for q in numbers_in(text)
+        for value, _ in q.readings
+        for n in ((value, -value) if q.negative else (value,))
+    ]
 
 
 def _prose(response: str) -> str:
@@ -193,7 +273,7 @@ def _cell_values(rows: list[dict[str, Any]]) -> list[float]:
             if number is not None:
                 values.append(number)
             elif isinstance(cell, str):
-                values.extend(n for q in numbers_in(cell) for n, _ in q.readings)
+                values.extend(_values_in(cell))
     return values
 
 
@@ -263,33 +343,47 @@ def _supported(
     cells: list[float],
     derived: _Derived,
     relative: float = _RELATIVE,
+    negative: bool = False,
 ) -> bool:
+    def near(target: float) -> bool:
+        return _near(cited, target, relative) or (
+            negative and target < 0 and _near(cited, -target, relative)
+        )
+
     if cited.percent:
         # The row count is not a percentage, and a cell is one only when it holds
         # a fraction or is already written as one.
         direct = [*cells, *derived.plain]
         fractions = [v for v in (*cells, *derived.plain) if abs(v) <= 1]
         return (
-            any(_near(cited, v, relative) for v in direct)
-            or any(_near(cited, v * 100, relative) for v in fractions)
-            or any(_near(cited, v * 100, relative) for v in derived.ratios)
-            or any(_near(cited, v, relative) for v in derived.ratios)
+            any(near(v) for v in direct)
+            or any(near(v * 100) for v in fractions)
+            or any(near(v * 100) for v in derived.ratios)
+            or any(near(v) for v in derived.ratios)
         )
     return any(
-        _near(cited, v, relative)
-        for v in (*cells, *derived.count, *derived.plain, *derived.ratios)
+        near(v) for v in (*cells, *derived.count, *derived.plain, *derived.ratios)
     )
 
 
-def _stated(text: str) -> set[float]:
-    return {n for q in numbers_in(text or "") for n, _ in q.readings}
-
-
 def _checked(response: str, question: str, sql: str) -> list[Quantity]:
-    """The cited numbers worth checking against the rows."""
-    stated = _stated(question) | _sql_numbers(sql)
+    """The cited numbers worth checking against the rows.
+
+    A negative number that the question or SQL states is a threshold more often
+    than a result, so it does not get to match a negative row value. SQL may
+    write a percentage as a fraction: 3.2% as ``-0.032``.
+    """
+    stated = set(_values_in(question or "")) | _sql_numbers(sql)
+
+    def negative_threshold(q: Quantity) -> bool:
+        return any(
+            math.isclose(-n, s) or (q.percent and math.isclose(-n, s * 100))
+            for n, _ in q.readings
+            for s in stated
+        )
+
     return [
-        q
+        replace(q, negative=q.negative and not negative_threshold(q))
         for q in numbers_in(_prose(response))
         if not q.year
         and not q.after_rank_word
@@ -324,21 +418,21 @@ def contradicted_numbers(
     derived = _derived_values(rows)
 
     if unverified:
-        stale = [n for q in numbers_in(_prose(unverified)) for n, _ in q.readings]
+        stale = _values_in(_prose(unverified))
         leaked = [
             q
             for q in checked
-            if any(_near(q, n, 0) for n in stale)
+            if any(_near(q, n, 0) or q.negative and _near(q, -n, 0) for n in stale)
             # Exact here: 640 is not backed by a 634 in the rows, although the
             # 1% that forgives rounding elsewhere would say so.
-            and not _supported(q, cells, derived, 0)
+            and not _supported(q, cells, derived, 0, q.negative)
         ]
         if leaked:
             return [q.text for q in leaked]
 
     if not cells:
         return []
-    if any(_supported(q, cells, derived) for q in checked):
+    if any(_supported(q, cells, derived, negative=q.negative) for q in checked):
         return []
     plain = _Derived([], [], [])
     if any(
