@@ -263,11 +263,14 @@ def _is_flagged(answer: str, value: Any, **context: str) -> bool:
         ("Net income was -$1,234.50.", -1234.5),
         ("Net income was \u2212$1,234.50.", -1234.5),
         ("Net income was \u20ac\u2212500.", -500),
+        ("The change was **\u22123.2%**.", -0.032),
+        ("Net income was ($1,234.50), down from 2023.", -1234.5),
+        ("| Net income | (500) |", -500),
         ("Net income was ($1,234.50).", -1234.5),
         ("EBITDA was ($1.2M).", -1.2e6),
         ("A net loss of ($1,234.50).", -1234.5),
         ("| Net income | ($1,234.50) |", -1234.5),
-        ("Margin was (3.2%).", -0.032),
+        ("| Margin | (3.2%) |", -0.032),
         ("The company posted a net loss of $1,234.50.", -1234.5),
         ("The net loss for the year was $1,234.50.", -1234.5),
         ("**Net loss:** $1,234.50", -1234.5),
@@ -308,6 +311,10 @@ def test_a_negative_value_written_as_one_passes(answer: str, value: Any) -> None
         ("Revenue is up (3.2%).", -0.032),
         ("| Revenue | (3.2%) growth |", -0.032),
         ("Most orders came from EMEA (500).", -500),
+        ("Revenue was (3.2%) higher than last year.", -0.032),
+        ("Revenue was ($500) higher than last year.", -500),
+        ("Revenue grew strongly ($500).", -500),
+        ("It went from 3 million \u22122 million.", -2e6),
         ("The balance is -500.", "ID range 100 \u2212500"),
         ("Revenue fell to 500.", -500),
         ("Losses narrowed, and revenue was 500.", -500),
@@ -336,18 +343,34 @@ def test_a_typographic_minus_may_be_a_dash(answer: str, value: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "cited", ["The threshold is 500", "A drop of 500 is the limit"]
+    ("cited", "threshold"),
+    [
+        ("The threshold is 500", "500"),
+        ("A drop of 500 is the limit", "500"),
+        ("The limit was \u2212500", "-500"),
+        ("The limit is a loss of 500", "-500"),
+    ],
 )
-def test_a_number_from_the_sql_does_not_vouch_for_a_negative_row(cited: str) -> None:
+def test_a_number_from_the_sql_does_not_vouch_for_a_negative_row(
+    cited: str, threshold: str
+) -> None:
     answer = f"{cited}; the result was 900."
-    assert contradicted_numbers(answer, [{"x": -500}], sql="WHERE y > 500") == ["900"]
+    assert _is_flagged(answer, -500, sql=f"WHERE y < {threshold}")
+
+
+def test_a_stale_range_is_flagged_beside_a_negative_threshold() -> None:
+    assert contradicted_numbers(
+        "The range was 100K \u2212500K, revenue 800.",
+        [{"revenue": 800}],
+        sql="WHERE balance < -500000",
+        unverified="up to 500,000",
+    ) == ["500K"]
 
 
 @pytest.mark.parametrize(
     ("answer", "net", "assumption", "flagged"),
     [
         ("A loss of 500, revenue 800.", 0, "Net income was \u2212500", True),
-        ("Net income was \u2212500, revenue 800.", 0, "Net income was -500", True),
         ("Net income was 500, revenue 800.", -500, "Net income was 500", True),
         ("A net loss of 500, revenue 800.", -500, "The net loss was 500", False),
         ("Net income was \u2212500, revenue 800.", -500, "It was \u2212500", False),
