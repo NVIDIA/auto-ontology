@@ -444,9 +444,10 @@ def link_same_named_text_keys(
 
     The key step reads a unique text column such as ``zone_v.ZoneName`` as a
     description, so the views carrying ``ZoneName`` are never nominated as FKs
-    and the main pass never sees them. Here each text key column whose name
-    only one key in the database carries is matched with every same-named text
-    column of another table. An edge is stored only when the key holds every
+    and the main pass never sees them. Here each text key column is matched
+    with every same-named text column of another table. When several keys
+    carry a name, only the one holding the others' values is used
+    (:func:`_master_key`); with none, the name is skipped and logged. An edge is stored only when the key holds every
     one of the column's values, the join check, including its uniqueness
     check on the target, passes, and an LLM shown names and descriptions but
     no values judges that the column refers to the target: two tables of
@@ -458,8 +459,30 @@ def link_same_named_text_keys(
     for row in keys.targets():
         if is_string_type(row.get("data_type")):
             by_name.setdefault(row["column_name"], []).append(row)
-    # A name two keys carry says nothing about which one a column refers to.
-    targets = {name: rows[0] for name, rows in by_name.items() if len(rows) == 1}
+    targets: dict[str, dict[str, Any]] = {}
+    for name, rows in by_name.items():
+        if len(rows) == 1:
+            targets[name] = rows[0]
+            continue
+        master = _master_key(keys, rows)
+        tables = ", ".join(sorted(row["table_name"] for row in rows))
+        if master is None:
+            logger.info(
+                "resolve_semantic_fks [same name]: %s skipped, no one of its "
+                "%d keys holds the others' values (%s)",
+                name,
+                len(rows),
+                tables,
+            )
+            continue
+        logger.info(
+            "resolve_semantic_fks [same name]: %s keyed on %s, which holds the "
+            "values of every other key (%s)",
+            name,
+            master["table_name"],
+            tables,
+        )
+        targets[name] = master
     families = _Families(fetch_table_families(database_name)) if targets else None
     written = 0
     for col in find_named_columns_without_semantic_fk(database_name, list(targets)):
@@ -510,6 +533,37 @@ def link_same_named_text_keys(
             logger.info("resolve_semantic_fks [same name]: %s linked", label)
             written += 1
     return written
+
+
+def _master_key(keys: _KeyIndex, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The one of several same-named text keys that holds every other's values
+    and more, such as ``zone_v`` over a one-row-per-zone ``zone_stats_v``.
+
+    ``None`` when no key does: two keys with the same values, overlapping
+    ones, or unrelated ones say nothing about which a column refers to. A
+    count that cannot run counts against the key.
+    """
+
+    def holds(outer: dict[str, Any], inner: dict[str, Any]) -> bool:
+        counts = _full_counts(
+            keys,
+            {
+                "name": inner["column_name"],
+                "table_name": inner["table_name"],
+                "schema_name": inner.get("schema_name"),
+            },
+            outer["attribute_id"],
+            capped=False,
+        )
+        return counts is not None and counts.matched == counts.total
+
+    for candidate in rows:
+        others = [row for row in rows if row is not candidate]
+        if all(
+            holds(candidate, other) and not holds(other, candidate) for other in others
+        ):
+            return candidate
+    return None
 
 
 def _edge(row: dict[str, Any]) -> tuple[str, str]:

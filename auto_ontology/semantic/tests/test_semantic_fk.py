@@ -2361,10 +2361,23 @@ def _link_zones(
     refers: bool = True,
     families: list[dict[str, Any]] | None = None,
     merge_effect: Any = None,
+    stats_zones: list[str] | None = None,
 ) -> list[tuple[str, str]]:
-    """Run the same-name pass over zone_v, three views and a stray one."""
+    """Run the same-name pass over zone_v, three views and a stray one.
+
+    With *stats_zones*, a ``zone_stats_v`` holding one row per listed zone is
+    a second key on ``ZoneName``.
+    """
     connector = DuckDBDatabase(":memory:", read_only=False)
     try:
+        if stats_zones is not None:
+            connector.execute(
+                'CREATE TABLE zone_stats_v ("ZoneName" VARCHAR);'
+                + "".join(
+                    f"INSERT INTO zone_stats_v VALUES ('{zone}');"
+                    for zone in stats_zones
+                )
+            )
         connector.execute(
             'CREATE TABLE zone_v ("ZoneName" VARCHAR, "Name" VARCHAR);'
             "INSERT INTO zone_v VALUES ('eu-west', 'a'), ('us-east', 'b'), "
@@ -2378,22 +2391,33 @@ def _link_zones(
             + 'CREATE TABLE stray_v ("ZoneName" VARCHAR);'
             "INSERT INTO stray_v VALUES ('eu-west'), ('mars-1');"
         )
+        stats = ["zone_stats_v"] if stats_zones is not None else []
         keys = _keys(
             [
                 _zone_key("zone_v", "ZoneName", "attr-zone"),
                 _zone_key("zone_v", "Name", "attr-name"),
-            ],
+            ]
+            + [_zone_key(table, "ZoneName", "attr-stats") for table in stats],
             connector,
         )
         sources = [
             _zone_source(table)
-            for table in ("zone_v", "sessions_v", "hosts_v", "queue_v", "stray_v")
+            for table in (
+                "zone_v",
+                "sessions_v",
+                "hosts_v",
+                "queue_v",
+                "stray_v",
+                *stats,
+            )
         ]
         with (
             patch(
                 "auto_ontology.semantic.semantic_fk."
                 "find_named_columns_without_semantic_fk",
-                return_value=sources,
+                side_effect=lambda _database, names: [
+                    source for source in sources if source["name"] in names
+                ],
             ) as find,
             patch(
                 "auto_ontology.semantic.semantic_fk.merge_semantic_fk",
@@ -2410,7 +2434,8 @@ def _link_zones(
             ),
         ):
             semantic_fk.link_same_named_text_keys("database", keys)
-        assert sorted(find.call_args.args[1]) == ["Name", "ZoneName"]
+        if stats_zones is None:
+            assert sorted(find.call_args.args[1]) == ["Name", "ZoneName"]
         return [(c.args[0], c.args[1]) for c in merge.call_args_list]
     finally:
         connector.close()
@@ -2431,6 +2456,26 @@ def test_a_text_key_with_a_repeated_value_links_nothing() -> None:
 def test_matching_values_are_not_linked_when_the_meaning_differs() -> None:
     # authors.name and users.name can share every first name.
     assert _link_zones(refers=False) == []
+
+
+def test_of_two_same_named_keys_the_one_holding_the_others_values_is_used() -> None:
+    # zone_stats_v has one row per zone, so it is unique too, but it holds
+    # only zones zone_v has: it refers to zone_v like the other views.
+    assert _link_zones(stats_zones=["eu-west", "us-east"]) == [
+        ("sessions_v.ZoneName", "attr-zone"),
+        ("hosts_v.ZoneName", "attr-zone"),
+        ("queue_v.ZoneName", "attr-zone"),
+        ("zone_stats_v.ZoneName", "attr-zone"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "stats_zones",
+    [["eu-west", "us-east", "ap-south"], ["eu-west", "mars-1"]],
+    ids=["same-values", "overlapping"],
+)
+def test_same_named_keys_with_no_superset_link_nothing(stats_zones: list[str]) -> None:
+    assert _link_zones(stats_zones=stats_zones) == []
 
 
 def test_a_same_name_key_in_another_family_is_refused() -> None:
