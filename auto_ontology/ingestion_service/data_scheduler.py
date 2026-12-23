@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 import time
 from collections.abc import Callable
 from datetime import timedelta
@@ -59,10 +58,14 @@ def _ingest_interval() -> timedelta:
     raw = os.environ.get("INGEST_INTERVAL_HOURS", "").strip()
     if not raw:
         return timedelta(hours=DEFAULT_INGEST_INTERVAL_HOURS)
-    # ASCII digits only: int() alone would also accept "+6", "1_0" and
-    # non-ASCII digits.
-    if re.fullmatch(r"[0-9]+", raw) and 1 <= int(raw) <= MAX_INGEST_INTERVAL_HOURS:
-        return timedelta(hours=int(raw))
+    # isascii() as well: isdecimal() alone accepts non-ASCII digits, and int()
+    # alone would also accept "+6" and "1_0".
+    if (
+        raw.isascii()
+        and raw.isdecimal()
+        and 1 <= (hours := int(raw)) <= MAX_INGEST_INTERVAL_HOURS
+    ):
+        return timedelta(hours=hours)
     logger.warning(
         "INGEST_INTERVAL_HOURS=%r is not a whole number of hours between 1 and "
         "%d; using default %dh",
