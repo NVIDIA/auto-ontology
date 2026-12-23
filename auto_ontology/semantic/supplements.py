@@ -22,10 +22,14 @@ each Supplement against the database's catalog and stores its notes, so the
 Terms the table stage writes read them. :func:`finish_supplement_digest` runs
 right after the table stage, when every table has its Terms and attributes:
 it writes the SQL attributes and foreign keys, rewrites the descriptions the
-table stage wrote before the notes existed, and stamps each Supplement.
+table stage wrote before the notes existed, and records each Supplement as
+digested by this database.
 
-A Supplement none of whose names is in this database stays undigested — it
-may be about another one — with the reason in ``digest_error``.
+Each database digests a Supplement once per text, so one naming tables of
+two databases is digested by the compile of each. A Supplement whose digest
+left something undone — an SQL attribute whose table has no Term yet, a
+reference whose values could not be compared, a description rewrite that
+failed — is recorded as failed instead, and the next compile digests it again.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ from pydantic import BaseModel, Field
 
 from auto_ontology.dal.attributes import SemanticFkEvidence, merge_semantic_fk
 from auto_ontology.dal.supplements import (
+    delete_orphan_supplement_notes,
     fetch_attribute_terms,
     fetch_attributes_of_columns,
     fetch_notes_for_tables,
@@ -53,12 +58,13 @@ from auto_ontology.dal.supplements import (
     replace_supplement_notes,
     set_attribute_description,
     set_attribute_description_suggestion,
+    set_term_description,
 )
-from auto_ontology.dal.terms import update_term
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_SUPPLEMENT
 from auto_ontology.semantic.fk_values import MIN_CONTAINMENT
-from auto_ontology.semantic.semantic_fk import stated_fk_containment
+from auto_ontology.semantic.semantic_fk import NotAKeyError, stated_fk_containment
 from auto_ontology.semantic.supplement_notes import note_line
 from auto_ontology.server.sql_attributes.service import (
     SqlAttributeExpressionConflict,
@@ -245,6 +251,8 @@ class _Pending:
     """One classified Supplement, waiting for the table stage."""
 
     prompt_id: str
+    #: The text classified: the record applies only while it is still the text.
+    content: str
     sql_attributes: list[_SqlAttribute]
     notes: list[dict[str, Any]]
     foreign_keys: list[_ForeignKey]
@@ -272,9 +280,11 @@ class SupplementDigestCounts:
 
 
 def start_supplement_digest(database_name: str) -> SupplementDigest:
-    """Classify the undigested Supplements against *database_name* and store their notes."""
+    """Classify the Supplements *database_name* has not digested and store their notes."""
     digest = SupplementDigest(database_name)
-    supplements = fetch_undigested_supplements()
+    if removed := delete_orphan_supplement_notes():
+        logger.info("Supplements: removed %d note(s) of deleted Supplements", removed)
+    supplements = fetch_undigested_supplements(database_name)
     if not supplements:
         logger.info("Supplements: none to digest")
         return digest
@@ -294,7 +304,12 @@ def start_supplement_digest(database_name: str) -> SupplementDigest:
             return _classify(supplement, catalog)
         except Exception as exc:
             logger.exception("Supplements: classifying %s failed", supplement["id"])
-            mark_supplement_failed(supplement["id"], f"classification failed: {exc}")
+            mark_supplement_failed(
+                supplement["id"],
+                database_name,
+                supplement["content"],
+                f"classification failed: {exc}",
+            )
             return None
 
     with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(supplements))) as pool:
@@ -304,14 +319,6 @@ def start_supplement_digest(database_name: str) -> SupplementDigest:
         if pending is None:
             continue
         replace_supplement_notes(pending.prompt_id, catalog.tables, pending.notes)
-        if pending.dropped and not (
-            pending.notes or pending.sql_attributes or pending.foreign_keys
-        ):
-            mark_supplement_failed(
-                pending.prompt_id,
-                f"names nothing in {database_name}: {'; '.join(pending.dropped)}",
-            )
-            continue
         digest.pending.append(pending)
     return digest
 
@@ -329,9 +336,12 @@ def finish_supplement_digest(digest: SupplementDigest) -> SupplementDigestCounts
         for column in table.columns.values()
         for aid in column.attribute_ids
     )
-    redescribed = _redescribe(digest, catalog)
+    redescribed, not_redescribed = _redescribe(digest, catalog)
+    validate_fks = is_flag_enabled("semantic_fk_validation_enabled")
 
     for pending in digest.pending:
+        if is_cancelled():
+            break
         try:
             result: dict[str, Any] = {
                 "database": database_name,
@@ -348,7 +358,7 @@ def finish_supplement_digest(digest: SupplementDigest) -> SupplementDigestCounts
                     for attr in pending.sql_attributes
                 ],
                 "foreign_keys": [
-                    _write_foreign_key(fk, catalog, database_name)
+                    _write_foreign_key(fk, catalog, database_name, validate_fks)
                     for fk in pending.foreign_keys
                 ],
                 "redescribed": sorted(
@@ -363,9 +373,26 @@ def finish_supplement_digest(digest: SupplementDigest) -> SupplementDigestCounts
             }
         except Exception as exc:
             logger.exception("Supplements: writing %s failed", pending.prompt_id)
-            mark_supplement_failed(pending.prompt_id, f"writing failed: {exc}")
+            mark_supplement_failed(
+                pending.prompt_id,
+                database_name,
+                pending.content,
+                f"writing failed: {exc}",
+            )
             continue
-        mark_supplement_digested(pending.prompt_id, result)
+        undone = _undone(pending, result, not_redescribed)
+        if undone:
+            mark_supplement_failed(
+                pending.prompt_id,
+                database_name,
+                pending.content,
+                "left undone, retried next compile: " + "; ".join(undone),
+            )
+            continue
+        if not mark_supplement_digested(
+            pending.prompt_id, database_name, pending.content, result
+        ):
+            continue
         counts.supplements += 1
         counts.notes += len(result["notes"])
         counts.sql_attributes += sum(1 for a in result["sql_attributes"] if a.get("id"))
@@ -383,6 +410,28 @@ def finish_supplement_digest(digest: SupplementDigest) -> SupplementDigestCounts
     return counts
 
 
+def _undone(
+    pending: _Pending, result: dict[str, Any], not_redescribed: set[str]
+) -> list[str]:
+    """What the digest of *pending* could not do yet and a later compile may."""
+    undone = [
+        f"SQL attribute {a['name']!r}: {a['error']}"
+        for a in result["sql_attributes"]
+        if a.get("retry")
+    ]
+    undone += [
+        f"foreign key {f['column']} -> {f['references']}: {f['reason']}"
+        for f in result["foreign_keys"]
+        if f.get("retry")
+    ]
+    keys = {
+        key for n in pending.notes for key in (n["table_id"], n.get("column_id")) if key
+    }
+    if keys & not_redescribed:
+        undone.append("a description rewrite failed")
+    return undone
+
+
 def _classify(supplement: dict[str, Any], catalog: _Catalog) -> _Pending:
     text = supplement["content"].strip()
     result = invoke_with_structured_output(
@@ -397,10 +446,12 @@ def _classify(supplement: dict[str, Any], catalog: _Catalog) -> _Pending:
     )
     if result is None:
         raise RuntimeError("the model returned no structured result")
-    return _resolve(supplement["id"], result, catalog)
+    return _resolve(supplement, result, catalog)
 
 
-def _resolve(prompt_id: str, result: _Classification, catalog: _Catalog) -> _Pending:
+def _resolve(
+    supplement: dict[str, Any], result: _Classification, catalog: _Catalog
+) -> _Pending:
     """Keep the items whose names are in *catalog*; list the others in ``dropped``."""
     dropped: list[str] = []
 
@@ -440,7 +491,12 @@ def _resolve(prompt_id: str, result: _Classification, catalog: _Catalog) -> _Pen
             foreign_keys.append(fk)
 
     return _Pending(
-        prompt_id, sql_attributes, list(notes.values()), foreign_keys, dropped
+        supplement["id"],
+        supplement["content"],
+        sql_attributes,
+        list(notes.values()),
+        foreign_keys,
+        dropped,
     )
 
 
@@ -476,9 +532,13 @@ def _write_sql_attribute(
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {"name": attr.name, "expression": attr.expression}
     table = catalog.table(attr.table)
-    term = _term_for(attr, table, attribute_terms) if table else None
+    if table is None:
+        entry["error"] = f"{attr.table} is no longer in the catalog"
+        return entry
+    term = _term_for(attr, table, attribute_terms)
     if term is None:
-        entry["error"] = f"{attr.table} has no Term"
+        entry["error"] = f"{attr.table} has no Term yet"
+        entry["retry"] = True
         return entry
     entry["term"] = term["term_name"]
     try:
@@ -504,8 +564,14 @@ def _write_sql_attribute(
 
 
 def _write_foreign_key(
-    fk: _ForeignKey, catalog: _Catalog, database_name: str
+    fk: _ForeignKey, catalog: _Catalog, database_name: str, validate: bool
 ) -> dict[str, Any]:
+    """Write the stated reference when the referenced key holds the column's values.
+
+    With *validate* false — ``semantic_fk_validation_enabled`` off — the
+    warehouse is not queried and the reference is written unchecked, as FK
+    resolution writes the references it infers.
+    """
     entry: dict[str, Any] = {
         "column": fk.column,
         "references": fk.references,
@@ -521,23 +587,33 @@ def _write_foreign_key(
         entry["reason"] = "the referenced column has no attribute"
         return entry
     attribute_id = target_column.attribute_ids[0]
-    containment = stated_fk_containment(
-        database_name,
-        {
-            "name": source_column.name,
-            "table_name": source_table.name,
-            "schema_name": source_table.schema_name,
-        },
-        attribute_id,
-    )
-    entry["containment"] = containment
-    if containment is None or containment < MIN_CONTAINMENT:
-        entry["reason"] = (
-            "values could not be compared"
-            if containment is None
-            else f"the referenced column holds {containment:.0%} of the values"
-        )
-        return entry
+    containment: float | None = None
+    if validate:
+        try:
+            containment = stated_fk_containment(
+                database_name,
+                {
+                    "name": source_column.name,
+                    "table_name": source_table.name,
+                    "schema_name": source_table.schema_name,
+                },
+                attribute_id,
+            )
+        except NotAKeyError:
+            entry["reason"] = "the referenced column is not a key"
+            return entry
+        entry["containment"] = containment
+        if containment is None:
+            entry["reason"] = "values could not be compared"
+            entry["retry"] = True
+            return entry
+        if containment < MIN_CONTAINMENT:
+            entry["reason"] = (
+                f"the referenced column holds {containment:.0%} of the values"
+            )
+            return entry
+    else:
+        entry["validated"] = False
     entry["written"] = merge_semantic_fk(
         source_column.id,
         attribute_id,
@@ -548,21 +624,23 @@ def _write_foreign_key(
     return entry
 
 
-def _redescribe(digest: SupplementDigest, catalog: _Catalog) -> dict[str, list[str]]:
+def _redescribe(
+    digest: SupplementDigest, catalog: _Catalog
+) -> tuple[dict[str, list[str]], set[str]]:
     """Rewrite the descriptions written before the notes existed.
 
     Those are the Terms of tables the table stage did not revisit and the
     described attributes of noted columns; a certified attribute gets a
     suggestion instead, a certified Term is left alone. Returns the names
     rewritten, by the table id (for a Term) or column id (for an attribute)
-    whose note caused it.
+    whose note caused it, and the ids whose rewrite failed or was cancelled.
     """
     noted_tables = {n["table_id"] for p in digest.pending for n in p.notes}
     noted_columns = {
         n["column_id"] for p in digest.pending for n in p.notes if n.get("column_id")
     }
     if not noted_tables:
-        return {}
+        return {}, set()
     notes = fetch_notes_for_tables(noted_tables)
     jobs: list[tuple[str, str, Any]] = [
         ("term", table_id, term)
@@ -574,12 +652,13 @@ def _redescribe(digest: SupplementDigest, catalog: _Catalog) -> dict[str, list[s
         for attr in fetch_attributes_of_columns(noted_columns)
     ]
     if not jobs:
-        return {}
+        return {}, set()
 
-    def run(job: tuple[str, str, Any]) -> tuple[str, str] | None:
+    def run(job: tuple[str, str, Any]) -> tuple[str, str | None, bool]:
+        """The job's key, the name rewritten (``None``: left alone), and whether it finished."""
         kind, key, item = job
         if is_cancelled():
-            return None
+            return key, None, False
         try:
             if kind == "term":
                 name = _redescribe_term(item, catalog.tables[key], notes.get(key, []))
@@ -587,15 +666,22 @@ def _redescribe(digest: SupplementDigest, catalog: _Catalog) -> dict[str, list[s
                 name = _redescribe_attribute(item, notes.get(item["table_id"], []))
         except Exception:
             logger.exception("Supplements: rewriting a %s description failed", kind)
-            return None
-        return (key, name) if name else None
+            return key, None, False
+        return key, name, True
 
     rewritten: dict[str, list[str]] = {}
+    failed: set[str] = set()
     with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(jobs))) as pool:
-        for done in pool.map(run, jobs):
-            if done:
-                rewritten.setdefault(done[0], []).append(done[1])
-    return rewritten
+        for key, name, finished in pool.map(run, jobs):
+            if not finished:
+                failed.add(key)
+            elif name:
+                rewritten.setdefault(key, []).append(name)
+    return rewritten, failed
+
+
+class _NoRewrite(RuntimeError):
+    """The model returned no description."""
 
 
 def _redescribe_term(
@@ -613,9 +699,12 @@ def _redescribe_term(
         f"Current description: {term.get('term_description') or '(none)'}\n"
         "Definitions from the data owner:\n" + "\n".join(note_line(n) for n in notes),
     )
-    if not text:
+    if not set_term_description(term["term_id"], text):
+        logger.info(
+            "Supplements: Term %r was certified meanwhile; not rewritten",
+            term["term_name"],
+        )
         return None
-    update_term(term["term_id"], description=text)
     refresh_term_embeddings(term["term_id"], refresh_dependent_attrs=False)
     return term["term_name"]
 
@@ -635,8 +724,6 @@ def _redescribe_attribute(
         + f"\nCurrent description: {attr['description']}\n"
         "Definitions from the data owner:\n" + "\n".join(note_line(n) for n in own),
     )
-    if not text:
-        return None
     if attr.get("certified") or not set_attribute_description(
         attr["attribute_id"], text
     ):
@@ -646,9 +733,13 @@ def _redescribe_attribute(
 
 
 def _rewrite(system: str, prompt: str) -> str:
+    """The rewritten description; raises :class:`_NoRewrite` when the model gave none."""
     result = invoke_with_structured_output(
         get_llm_client(temperature=0.0, max_tokens=1024),
         [SystemMessage(content=system), HumanMessage(content=prompt)],
         _Description,
     )
-    return (result.description if result else "").strip()
+    text = (result.description if result else "").strip()
+    if not text:
+        raise _NoRewrite
+    return text

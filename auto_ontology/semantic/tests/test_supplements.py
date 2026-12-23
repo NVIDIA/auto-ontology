@@ -85,16 +85,18 @@ def dal(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
         "fetch_notes_for_tables": MagicMock(return_value={}),
         "fetch_attributes_of_columns": MagicMock(return_value=[]),
         "replace_supplement_notes": MagicMock(return_value=0),
-        "mark_supplement_digested": MagicMock(),
-        "mark_supplement_failed": MagicMock(),
+        "mark_supplement_digested": MagicMock(return_value=True),
+        "mark_supplement_failed": MagicMock(return_value=True),
+        "delete_orphan_supplement_notes": MagicMock(return_value=0),
         "set_attribute_description": MagicMock(return_value=True),
         "set_attribute_description_suggestion": MagicMock(),
-        "update_term": MagicMock(),
+        "set_term_description": MagicMock(return_value=True),
         "refresh_term_embeddings": MagicMock(),
         "create_sql_attribute": MagicMock(return_value={"id": "sa1"}),
         "stated_fk_containment": MagicMock(return_value=1.0),
         "merge_semantic_fk": MagicMock(return_value=True),
         "is_cancelled": MagicMock(return_value=False),
+        "is_flag_enabled": MagicMock(return_value=True),
         "get_llm_client": MagicMock(),
         "invoke_with_structured_output": MagicMock(return_value=_Classification()),
     }
@@ -214,15 +216,22 @@ def test_names_not_in_the_catalog_are_dropped(dal) -> None:
     ]
 
 
-def test_a_supplement_about_another_database_stays_undigested(dal) -> None:
+def test_undigested_means_undigested_by_this_database(dal) -> None:
+    sup.start_supplement_digest("gfn")
+
+    dal["fetch_undigested_supplements"].assert_called_once_with("gfn")
+    dal["delete_orphan_supplement_notes"].assert_called_once()
+
+
+def test_a_supplement_about_another_database_is_digested_here_as_nothing(dal) -> None:
     _classified(dal, _Classification(notes=[_Note(table="other.t", text="x")]))
 
-    digest = sup.start_supplement_digest("gfn")
+    counts = sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
 
-    assert digest.pending == []
-    (prompt_id, error), _ = dal["mark_supplement_failed"].call_args
-    assert prompt_id == "p1" and "names nothing in gfn" in error
-    dal["mark_supplement_digested"].assert_not_called()
+    assert counts.supplements == 1
+    _, database, _, result = dal["mark_supplement_digested"].call_args.args
+    assert database == "gfn" and result["dropped"] == ["note on other.t"]
+    dal["mark_supplement_failed"].assert_not_called()
 
 
 def test_a_failed_classification_is_recorded_and_spares_the_others(dal) -> None:
@@ -242,7 +251,7 @@ def test_a_failed_classification_is_recorded_and_spares_the_others(dal) -> None:
 
     assert [p.prompt_id for p in digest.pending] == ["p2"]
     dal["mark_supplement_failed"].assert_called_once()
-    assert dal["mark_supplement_failed"].call_args.args[0] == "p1"
+    assert dal["mark_supplement_failed"].call_args.args[:3] == ("p1", "gfn", "a")
 
 
 # --------------------------------------------------------------------------
@@ -254,8 +263,10 @@ def test_a_statement_with_nothing_to_store_is_still_digested(dal) -> None:
     counts = sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
 
     assert counts.supplements == 1
-    prompt_id, result = dal["mark_supplement_digested"].call_args.args
-    assert prompt_id == "p1"
+    prompt_id, database, content, result = dal[
+        "mark_supplement_digested"
+    ].call_args.args
+    assert (prompt_id, database, content) == ("p1", "gfn", _PAID)
     assert result["database"] == "gfn"
     assert result["sql_attributes"] == result["notes"] == result["foreign_keys"] == []
 
@@ -270,7 +281,7 @@ def test_an_sql_attribute_joins_the_term_of_the_columns_it_reads(dal) -> None:
     assert kwargs["connector"] == "gfn"
     assert kwargs["source"] == "supplement"
     assert counts.sql_attributes == 1
-    (entry,) = dal["mark_supplement_digested"].call_args.args[1]["sql_attributes"]
+    (entry,) = dal["mark_supplement_digested"].call_args.args[3]["sql_attributes"]
     assert entry["id"] == "sa1" and entry["term"] == "Seat Demand"
 
 
@@ -294,7 +305,7 @@ def test_a_rejected_sql_attribute_is_recorded_not_raised(dal) -> None:
     counts = sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
 
     assert counts.sql_attributes == 0
-    (entry,) = dal["mark_supplement_digested"].call_args.args[1]["sql_attributes"]
+    (entry,) = dal["mark_supplement_digested"].call_args.args[3]["sql_attributes"]
     assert entry["error"] == "taken"
 
 
@@ -333,7 +344,7 @@ def test_a_stated_fk_the_values_contradict_is_refused(dal) -> None:
 
     dal["merge_semantic_fk"].assert_not_called()
     assert counts.foreign_keys == 0
-    (entry,) = dal["mark_supplement_digested"].call_args.args[1]["foreign_keys"]
+    (entry,) = dal["mark_supplement_digested"].call_args.args[3]["foreign_keys"]
     assert entry["written"] is False and "40%" in entry["reason"]
 
 
@@ -369,18 +380,18 @@ def test_terms_written_before_the_notes_are_rewritten_and_reembedded(dal) -> Non
 
     counts = sup.finish_supplement_digest(digest)
 
-    assert {c.args[0] for c in dal["update_term"].call_args_list} == {
+    assert {c.args[0] for c in dal["set_term_description"].call_args_list} == {
         "term:zone",
         "term:seats",
     }
-    dal["update_term"].assert_any_call(
-        "term:seats", description="Seats wanted per tier; High is paid."
+    dal["set_term_description"].assert_any_call(
+        "term:seats", "Seats wanted per tier; High is paid."
     )
     dal["refresh_term_embeddings"].assert_any_call(
         "term:seats", refresh_dependent_attrs=False
     )
     assert counts.redescribed == 2
-    result = dal["mark_supplement_digested"].call_args.args[1]
+    result = dal["mark_supplement_digested"].call_args.args[3]
     assert result["redescribed"] == ["Seat Demand", "Zone"]
 
 
@@ -392,7 +403,9 @@ def test_a_certified_term_description_is_left_alone(dal) -> None:
 
     sup.finish_supplement_digest(digest)
 
-    assert [c.args[0] for c in dal["update_term"].call_args_list] == ["term:zone"]
+    assert [c.args[0] for c in dal["set_term_description"].call_args_list] == [
+        "term:zone"
+    ]
 
 
 def test_terms_made_after_the_notes_are_not_rewritten(dal) -> None:
@@ -404,7 +417,7 @@ def test_terms_made_after_the_notes_are_not_rewritten(dal) -> None:
 
     sup.finish_supplement_digest(digest)
 
-    dal["update_term"].assert_not_called()
+    dal["set_term_description"].assert_not_called()
 
 
 def _described(certified: bool) -> list[dict[str, Any]]:
@@ -464,3 +477,116 @@ def test_a_cancelled_compilation_stamps_nothing(dal) -> None:
     sup.finish_supplement_digest(digest)
 
     dal["mark_supplement_digested"].assert_not_called()
+
+
+def test_an_edit_during_the_digest_is_not_counted(dal) -> None:
+    dal["mark_supplement_digested"].return_value = False
+
+    counts = sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
+
+    assert counts.supplements == 0
+
+
+# --------------------------------------------------------------------------
+# what is left undone is retried, not recorded as digested
+# --------------------------------------------------------------------------
+
+
+def _failed_reason(dal: dict[str, MagicMock]) -> str:
+    dal["mark_supplement_digested"].assert_not_called()
+    prompt_id, database, content, error = dal["mark_supplement_failed"].call_args.args
+    assert (prompt_id, database, content) == ("p1", "gfn", _PAID)
+    return error
+
+
+def test_an_sql_attribute_whose_table_has_no_term_yet_is_retried(dal) -> None:
+    _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
+    digest = sup.start_supplement_digest("gfn")
+    dal["fetch_table_terms"].return_value = []
+
+    counts = sup.finish_supplement_digest(digest)
+
+    dal["create_sql_attribute"].assert_not_called()
+    assert counts.supplements == 0
+    assert "gfn.balance_v has no Term yet" in _failed_reason(dal)
+
+
+def _stated_fk(dal: dict[str, MagicMock]) -> None:
+    _classified(
+        dal,
+        _Classification(
+            foreign_keys=[
+                _ForeignKey(column="gfn.sessions.zone_id", references="gfn.zones.id")
+            ]
+        ),
+    )
+
+
+def test_a_stated_fk_whose_values_could_not_be_compared_is_retried(dal) -> None:
+    _stated_fk(dal)
+    dal["stated_fk_containment"].return_value = None
+
+    sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
+
+    dal["merge_semantic_fk"].assert_not_called()
+    assert "values could not be compared" in _failed_reason(dal)
+
+
+def test_a_stated_fk_to_a_column_that_is_not_a_key_is_refused(dal) -> None:
+    _stated_fk(dal)
+    dal["stated_fk_containment"].side_effect = sup.NotAKeyError("a:zones.id")
+
+    sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
+
+    dal["merge_semantic_fk"].assert_not_called()
+    (entry,) = dal["mark_supplement_digested"].call_args.args[3]["foreign_keys"]
+    assert entry["reason"] == "the referenced column is not a key"
+
+
+def test_with_fk_validation_off_the_warehouse_is_not_queried(dal) -> None:
+    _stated_fk(dal)
+    dal["is_flag_enabled"].return_value = False
+
+    counts = sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
+
+    dal["is_flag_enabled"].assert_called_with("semantic_fk_validation_enabled")
+    dal["stated_fk_containment"].assert_not_called()
+    *_, evidence = dal["merge_semantic_fk"].call_args.args
+    assert evidence.method == "supplement" and evidence.containment is None
+    assert counts.foreign_keys == 1
+    (entry,) = dal["mark_supplement_digested"].call_args.args[3]["foreign_keys"]
+    assert entry["validated"] is False
+
+
+def test_a_failed_description_rewrite_is_retried(dal) -> None:
+    _noted(dal)
+    digest = sup.start_supplement_digest("gfn")
+    dal["invoke_with_structured_output"].side_effect = RuntimeError("LLM down")
+
+    counts = sup.finish_supplement_digest(digest)
+
+    assert counts.supplements == 0
+    assert "a description rewrite failed" in _failed_reason(dal)
+
+
+def test_an_empty_description_rewrite_is_retried(dal) -> None:
+    _noted(dal)
+    digest = sup.start_supplement_digest("gfn")
+    dal["invoke_with_structured_output"].return_value = MagicMock(description=" ")
+
+    sup.finish_supplement_digest(digest)
+
+    dal["set_term_description"].assert_not_called()
+    assert "a description rewrite failed" in _failed_reason(dal)
+
+
+def test_a_term_certified_during_the_digest_is_not_reembedded(dal) -> None:
+    _noted(dal)
+    digest = sup.start_supplement_digest("gfn")
+    dal["invoke_with_structured_output"].return_value = MagicMock(description="new")
+    dal["set_term_description"].return_value = False
+
+    counts = sup.finish_supplement_digest(digest)
+
+    dal["refresh_term_embeddings"].assert_not_called()
+    assert counts.supplements == 1 and counts.redescribed == 0

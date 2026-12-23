@@ -5,6 +5,12 @@
 import type { Prompt } from '@/api/settings';
 
 /**
+ * The prompt fields the API returns. `digests` stays out: it names the
+ * catalog tables and columns the compile derived from the text.
+ */
+export const PROMPT_FIELDS = { id: true, content: true } as const;
+
+/**
  * The list to adopt after a create failed, or `null` to keep the current one.
  *
  * The create may have committed with its response lost, so a reload holding
@@ -16,9 +22,8 @@ export const promptsAfterFailedCreate = (current: Prompt[], content: string): Pr
 	current.some((p) => p.content === content) ? current : null;
 
 /**
- * Whether saving `next` over `current` voids the prompt's digest, so the next
- * semantic compile digests the text again. Saving the same text does not; a
- * prompt that is gone (`current` undefined) has nothing to keep.
+ * Whether saving `next` over `current` voids the prompt's digests, so the next
+ * semantic compile of each database digests the text again. Saving the same
+ * text does not.
  */
-export const clearsDigest = (current: string | undefined, next: string): boolean =>
-	current !== next;
+export const clearsDigest = (current: string, next: string): boolean => current !== next;

@@ -50,15 +50,6 @@ export const messageSchema = z.object({
 export const promptSchema = z.object({
 	id: uuid(),
 	content: z.string(),
-	digested_at: z
-		.string()
-		.nullable()
-		.describe('When the semantic compile last digested this content; null until then.'),
-	digest_result: z
-		.unknown()
-		.nullable()
-		.describe('What the last digest made of the content: SQL attributes, notes, semantic FKs.'),
-	digest_error: z.string().nullable().describe('Why the last digest failed, if it did.'),
 });
 
 export const acronymSchema = z.object({

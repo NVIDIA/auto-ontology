@@ -93,3 +93,19 @@ def downgrade() -> None:
     _method_check(_METHODS_BEFORE)
     op.execute("UPDATE sql_attribute SET source = 'manual' WHERE source = 'supplement'")
     _source_check(_SOURCES_BEFORE)
+    # The notes and FKs are gone, so no database has digested a Supplement any
+    # more. The frontend owns the table, which may not exist yet.
+    op.execute(
+        """
+        DO $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'frontend' AND table_name = 'prompts'
+                  AND column_name = 'digests'
+            ) THEN
+                UPDATE frontend.prompts SET digests = '{}'::jsonb;
+            END IF;
+        END $$
+        """
+    )

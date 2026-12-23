@@ -31,8 +31,4 @@ describe('clearsDigest', () => {
 	it('keeps the digest when the same text is saved again', () => {
 		expect(clearsDigest('Paid tiers are High.', 'Paid tiers are High.')).toBe(false);
 	});
-
-	it('clears it when there is no current text', () => {
-		expect(clearsDigest(undefined, 'x')).toBe(true);
-	});
 });

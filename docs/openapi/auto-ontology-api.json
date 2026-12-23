@@ -3639,46 +3639,9 @@
                       },
                       "content": {
                         "type": "string"
-                      },
-                      "digested_at": {
-                        "anyOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ],
-                        "description": "When the semantic compile last digested this content; null until then."
-                      },
-                      "digest_result": {
-                        "anyOf": [
-                          {},
-                          {
-                            "type": "null"
-                          }
-                        ],
-                        "description": "What the last digest made of the content: SQL attributes, notes, semantic FKs."
-                      },
-                      "digest_error": {
-                        "anyOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "null"
-                          }
-                        ],
-                        "description": "Why the last digest failed, if it did."
                       }
                     },
-                    "required": [
-                      "id",
-                      "content",
-                      "digested_at",
-                      "digest_result",
-                      "digest_error"
-                    ],
+                    "required": ["id", "content"],
                     "additionalProperties": false
                   }
                 }
@@ -3738,46 +3701,9 @@
                     },
                     "content": {
                       "type": "string"
-                    },
-                    "digested_at": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "When the semantic compile last digested this content; null until then."
-                    },
-                    "digest_result": {
-                      "anyOf": [
-                        {},
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "What the last digest made of the content: SQL attributes, notes, semantic FKs."
-                    },
-                    "digest_error": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "Why the last digest failed, if it did."
                     }
                   },
-                  "required": [
-                    "id",
-                    "content",
-                    "digested_at",
-                    "digest_result",
-                    "digest_error"
-                  ],
+                  "required": ["id", "content"],
                   "additionalProperties": false
                 }
               }
@@ -3821,16 +3747,13 @@
         ],
         "responses": {
           "204": {
-            "description": "Deleted. No body."
+            "description": "Deleted, or already gone. No body."
           },
           "401": {
             "description": "No authenticated caller could be resolved"
           },
           "403": {
             "description": "The caller lacks the required permission"
-          },
-          "500": {
-            "description": "The prompt does not exist (the Prisma error is not mapped to a 404)."
           }
         },
         "security": [
@@ -3874,46 +3797,9 @@
                     },
                     "content": {
                       "type": "string"
-                    },
-                    "digested_at": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "When the semantic compile last digested this content; null until then."
-                    },
-                    "digest_result": {
-                      "anyOf": [
-                        {},
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "What the last digest made of the content: SQL attributes, notes, semantic FKs."
-                    },
-                    "digest_error": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "Why the last digest failed, if it did."
                     }
                   },
-                  "required": [
-                    "id",
-                    "content",
-                    "digested_at",
-                    "digest_result",
-                    "digest_error"
-                  ],
+                  "required": ["id", "content"],
                   "additionalProperties": false
                 }
               }
@@ -3957,11 +3843,11 @@
       "patch": {
         "tags": ["custom-prompts"],
         "summary": "Update a custom prompt's text.",
-        "description": "Update a custom prompt's text. `content` is the only writable field, and a\nbody without it leaves the prompt unchanged. Changed content clears the\ndigest, so the next semantic compile digests the new text.",
+        "description": "Update a custom prompt's text. `content` is the only writable field, and a\nbody without it leaves the prompt unchanged. Changed content empties the\ndigests, so every database's next semantic compile digests the new text. The\nwrite applies only while the stored text is the one compared, so a save\nracing another cannot keep digests of text that is no longer there.",
         "operationId": "patch_api_custom_prompts_id_",
         "requestBody": {
           "required": true,
-          "description": "Only `content` is writable; a non-string value is ignored. Changed content clears the digest fields.",
+          "description": "Only `content` is writable; a non-string value is ignored. Changed content makes every database’s next semantic compile digest it again.",
           "content": {
             "application/json": {
               "schema": {
@@ -4000,46 +3886,9 @@
                     },
                     "content": {
                       "type": "string"
-                    },
-                    "digested_at": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "When the semantic compile last digested this content; null until then."
-                    },
-                    "digest_result": {
-                      "anyOf": [
-                        {},
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "What the last digest made of the content: SQL attributes, notes, semantic FKs."
-                    },
-                    "digest_error": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "description": "Why the last digest failed, if it did."
                     }
                   },
-                  "required": [
-                    "id",
-                    "content",
-                    "digested_at",
-                    "digest_result",
-                    "digest_error"
-                  ],
+                  "required": ["id", "content"],
                   "additionalProperties": false
                 }
               }
@@ -4051,8 +3900,39 @@
           "403": {
             "description": "The caller lacks the required permission"
           },
-          "500": {
-            "description": "The prompt does not exist (the Prisma error is not mapped to a 404)."
+          "404": {
+            "description": "No prompt with that id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Other saves kept changing the prompt between this save’s read and write.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["error"],
+                  "additionalProperties": false
+                }
+              }
+            }
           }
         },
         "security": [

@@ -6,8 +6,9 @@
 
 A Supplement is a row of Prisma's ``frontend.prompts``, written on the Semantic
 Input page. The digest (``auto_ontology.semantic.supplements``) reads the ones
-not yet digested, stamps each when done, and stores the definitions it finds
-as ``supplement_note`` rows; nothing here decides what a Supplement means.
+a database has not digested yet, records each database's digest in the row's
+``digests`` map, and stores the definitions it finds as ``supplement_note``
+rows; nothing here decides what a Supplement means.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import Iterable
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import (
@@ -23,10 +25,11 @@ from sqlalchemy import (
     cast,
     column,
     delete,
+    false,
     func,
     insert,
     literal,
-    null,
+    not_,
     select,
     table,
     update,
@@ -45,58 +48,134 @@ _PROMPTS = table(
     "prompts",
     column("id"),
     column("content", Text),
-    column("digested_at"),
-    column("digest_result", JSONB),
-    column("digest_error", Text),
+    column("digests", JSONB),
     schema=FRONTEND_SCHEMA,
 )
 
 
-def fetch_undigested_supplements() -> list[dict[str, Any]]:
-    """The Supplements not digested since they were written, oldest first.
+def fetch_undigested_supplements(database_name: str) -> list[dict[str, Any]]:
+    """The Supplements *database_name* has not digested in their current text, oldest first.
 
-    Rows carry ``id`` and ``content``; blank ones are left out. An instance
-    whose frontend has not created the table or its digest columns yet has
-    nothing to digest.
+    Rows carry ``id`` and ``content``; blank ones are left out, and so are
+    those whose ``digests`` entry for *database_name* has ``digested_at``. An
+    instance whose frontend has not created the table or its ``digests``
+    column yet has nothing to digest.
     """
+    digested = func.coalesce(
+        _PROMPTS.c.digests[database_name].has_key("digested_at"), false()
+    )
     try:
         return store().query_read(
             select(cast(_PROMPTS.c.id, Text).label("id"), _PROMPTS.c.content)
             .where(
-                _PROMPTS.c.digested_at.is_(None),
+                not_(digested),
                 func.trim(func.coalesce(_PROMPTS.c.content, "")) != "",
             )
             .order_by(_PROMPTS.c.id)
         )
     except ProgrammingError:
         logger.warning(
-            "Supplements unavailable (%s.prompts or its digest columns missing); "
+            "Supplements unavailable (%s.prompts or its digests column missing); "
             "nothing to digest",
             FRONTEND_SCHEMA,
         )
         return []
 
 
-def mark_supplement_digested(prompt_id: str, result: dict[str, Any]) -> None:
-    """Stamp a Supplement as digested, with what it became."""
-    store().query_write(
+def _record_digest(
+    prompt_id: str, database_name: str, content: str, entry: dict[str, Any]
+) -> bool:
+    """Set ``digests[database_name]`` to *entry* while the text is still *content*."""
+    rows = store().query_write(
         update(_PROMPTS)
-        .where(cast(_PROMPTS.c.id, Text) == prompt_id)
+        .where(
+            cast(_PROMPTS.c.id, Text) == prompt_id,
+            _PROMPTS.c.content == content,
+        )
         .values(
-            digested_at=func.now(),
-            digest_result=cast(literal(json.dumps(result, default=str)), JSONB),
-            digest_error=null(),
+            digests=func.coalesce(_PROMPTS.c.digests, cast(literal("{}"), JSONB)).op(
+                "||", return_type=JSONB
+            )(
+                func.jsonb_build_object(
+                    literal(database_name, Text),
+                    cast(literal(json.dumps(entry, default=str)), JSONB),
+                )
+            )
+        )
+        .returning(_PROMPTS.c.id)
+    )
+    if not rows:
+        logger.info(
+            "Supplements: %s changed or was deleted during the digest; not recorded",
+            prompt_id,
+        )
+    return bool(rows)
+
+
+def mark_supplement_digested(
+    prompt_id: str, database_name: str, content: str, result: dict[str, Any]
+) -> bool:
+    """Record that *database_name* digested the Supplement's *content*, and what it became.
+
+    ``False``, recording nothing, when the Supplement's text is no longer
+    *content* — edited during the digest — or it is gone.
+    """
+    return _record_digest(
+        prompt_id,
+        database_name,
+        content,
+        {"digested_at": datetime.now(timezone.utc).isoformat(), "result": result},
+    )
+
+
+def mark_supplement_failed(
+    prompt_id: str, database_name: str, content: str, error: str
+) -> bool:
+    """Record why *database_name*'s digest of *content* failed; the next compile retries it.
+
+    ``False``, recording nothing, when the text is no longer *content*.
+    """
+    return _record_digest(
+        prompt_id,
+        database_name,
+        content,
+        {"failed_at": datetime.now(timezone.utc).isoformat(), "error": error},
+    )
+
+
+def _live_prompt_ids(prompt_ids: Iterable[str]) -> set[str]:
+    """Those of *prompt_ids* that still name a Supplement."""
+    ids = list(prompt_ids)
+    if not ids:
+        return set()
+    exists = store().query_read(
+        select(func.to_regclass(f"{FRONTEND_SCHEMA}.prompts").is_not(None).label("ok"))
+    )
+    if not exists[0]["ok"]:
+        return set()
+    rows = store().query_read(
+        select(cast(_PROMPTS.c.id, Text).label("id")).where(
+            cast(_PROMPTS.c.id, Text).in_(ids)
         )
     )
+    return {row["id"] for row in rows}
 
 
-def mark_supplement_failed(prompt_id: str, error: str) -> None:
-    """Record why a Supplement's digest failed; it stays undigested."""
-    store().query_write(
-        update(_PROMPTS)
-        .where(cast(_PROMPTS.c.id, Text) == prompt_id)
-        .values(digest_error=error)
+def delete_orphan_supplement_notes() -> int:
+    """Delete the notes of Supplements that were deleted; returns how many."""
+    prompt_ids = {
+        row["prompt_id"]
+        for row in store().query_read(select(s.supplement_note.c.prompt_id).distinct())
+    }
+    gone = prompt_ids - _live_prompt_ids(prompt_ids)
+    if not gone:
+        return 0
+    rows = store().query_write(
+        delete(s.supplement_note)
+        .where(s.supplement_note.c.prompt_id.in_(gone))
+        .returning(s.supplement_note.c.id)
     )
+    return len(rows)
 
 
 def fetch_supplement_catalog(database_name: str) -> list[dict[str, Any]]:
@@ -245,13 +324,15 @@ def fetch_notes_for_tables(table_ids: Iterable[str]) -> dict[str, list[dict[str,
     """The notes on *table_ids* and their columns, by table id.
 
     Each note carries ``column_id`` and ``column_name`` (both ``None`` for a
-    table note) and ``text``; table notes come first.
+    table note) and ``text``; table notes come first. Notes of a Supplement
+    that was deleted are left out.
     """
     ids = list(table_ids)
     if not ids:
         return {}
     rows = store().query_read(
         select(
+            s.supplement_note.c.prompt_id,
             s.supplement_note.c.table_id,
             s.supplement_note.c.column_id,
             s.catalog_column.c.name.label("column_name"),
@@ -271,8 +352,11 @@ def fetch_notes_for_tables(table_ids: Iterable[str]) -> dict[str, list[dict[str,
             s.supplement_note.c.id,
         )
     )
+    live = _live_prompt_ids({row["prompt_id"] for row in rows})
     notes: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
+        if row["prompt_id"] not in live:
+            continue
         notes[row["table_id"]].append(
             {
                 "column_id": row["column_id"],
@@ -331,6 +415,17 @@ def fetch_attributes_of_columns(column_ids: Iterable[str]) -> list[dict[str, Any
         )
         .order_by(s.catalog_table.c.name, s.catalog_column.c.ordinal_position)
     )
+
+
+def set_term_description(term_id: str, description: str) -> bool:
+    """Rewrite a Term's description unless it is certified; ``False`` when not written."""
+    rows = store().query_write(
+        update(s.term)
+        .where(s.term.c.id == term_id, s.term.c.description_certified.is_(False))
+        .values(description=description)
+        .returning(s.term.c.id)
+    )
+    return bool(rows)
 
 
 def set_attribute_description(attribute_id: str, description: str) -> bool:

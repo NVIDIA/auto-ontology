@@ -35,40 +35,35 @@ def require_schema():
 def prompts():
     """``frontend.prompts`` as Prisma creates it, emptied around each test."""
     try:
-        store().query_read(
-            "SELECT id, content, digested_at, digest_result, digest_error "
-            "FROM frontend.prompts LIMIT 1"
-        )
+        store().query_read("SELECT id, content, digests FROM frontend.prompts LIMIT 1")
     except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"frontend.prompts with digest columns unavailable: {exc}")
+        pytest.skip(f"frontend.prompts with a digests column unavailable: {exc}")
     store().query_write("DELETE FROM frontend.prompts")
     yield
     store().query_write("DELETE FROM frontend.prompts")
 
 
-def _prompt(content: str, **values) -> str:
+def _prompt(content: str, digests: str = "{}") -> str:
     pid = str(uuid.uuid4())
     store().query_write(
-        text("INSERT INTO frontend.prompts (id, content) VALUES (CAST(:id AS uuid), :c)"),
-        {"id": pid, "c": content},
+        text(
+            "INSERT INTO frontend.prompts (id, content, digests) "
+            "VALUES (CAST(:id AS uuid), :c, CAST(:d AS jsonb))"
+        ),
+        {"id": pid, "c": content, "d": digests},
     )
-    if values:
-        sets = ", ".join(f"{k} = :{k}" for k in values)
-        store().query_write(
-            text(f"UPDATE frontend.prompts SET {sets} WHERE id = CAST(:id AS uuid)"),
-            {"id": pid, **values},
-        )
     return pid
 
 
-def _row(pid: str) -> dict:
+def _digests(pid: str) -> dict:
     return store().query_read(
-        text(
-            "SELECT digested_at, digest_result, digest_error "
-            "FROM frontend.prompts WHERE id = CAST(:id AS uuid)"
-        ),
+        text("SELECT digests FROM frontend.prompts WHERE id = CAST(:id AS uuid)"),
         {"id": pid},
-    )[0]
+    )[0]["digests"]
+
+
+def _undigested(database: str) -> list[str]:
+    return [r["id"] for r in sup.fetch_undigested_supplements(database)]
 
 
 def _add(table, **values) -> str:
@@ -147,36 +142,54 @@ def world():
 # --------------------------------------------------------------------------
 
 
-def test_only_undigested_nonblank_supplements_are_pulled(prompts) -> None:
+def test_only_supplements_this_database_has_not_digested_are_pulled(prompts) -> None:
     fresh = _prompt("Paid tiers are High and Highest.")
     _prompt("   ")
-    _prompt("Already in.", digested_at="2026-01-01")
+    elsewhere = _prompt("About db b.", '{"b": {"digested_at": "2026-01-01"}}')
+    _prompt("Already in.", '{"a": {"digested_at": "2026-01-01"}}')
+    failed = _prompt("Failed.", '{"a": {"error": "LLM down"}}')
 
-    assert sup.fetch_undigested_supplements() == [
-        {"id": fresh, "content": "Paid tiers are High and Highest."}
-    ]
+    rows = sup.fetch_undigested_supplements("a")
+
+    assert {r["id"]: r["content"] for r in rows} == {
+        fresh: "Paid tiers are High and Highest.",
+        elsewhere: "About db b.",
+        failed: "Failed.",
+    }
 
 
-def test_a_digested_supplement_records_what_it_became(prompts) -> None:
+def test_each_database_records_its_own_digest(prompts) -> None:
     pid = _prompt("x")
-    sup.mark_supplement_failed(pid, "LLM down")
+    assert sup.mark_supplement_failed(pid, "a", "x", "LLM down") is True
 
-    sup.mark_supplement_digested(pid, {"notes": [{"text": "x"}]})
+    assert sup.mark_supplement_digested(pid, "a", "x", {"notes": [{"text": "x"}]})
+    assert sup.mark_supplement_digested(pid, "b", "x", {"notes": []})
 
-    row = _row(pid)
-    assert row["digested_at"] is not None
-    assert row["digest_result"] == {"notes": [{"text": "x"}]}
-    assert row["digest_error"] is None
-    assert sup.fetch_undigested_supplements() == []
+    digests = _digests(pid)
+    assert digests["a"]["result"] == {"notes": [{"text": "x"}]}
+    assert "error" not in digests["a"] and digests["a"]["digested_at"]
+    assert digests["b"]["result"] == {"notes": []}
+    assert _undigested("a") == _undigested("b") == []
+    assert _undigested("c") == [pid]
 
 
 def test_a_failed_supplement_stays_undigested(prompts) -> None:
     pid = _prompt("x")
 
-    sup.mark_supplement_failed(pid, "names nothing")
+    sup.mark_supplement_failed(pid, "a", "x", "a description rewrite failed")
 
-    assert _row(pid)["digest_error"] == "names nothing"
-    assert [r["id"] for r in sup.fetch_undigested_supplements()] == [pid]
+    assert _digests(pid)["a"]["error"] == "a description rewrite failed"
+    assert _undigested("a") == [pid]
+
+
+def test_text_edited_during_the_digest_is_not_recorded(prompts) -> None:
+    pid = _prompt("edited text")
+
+    assert sup.mark_supplement_digested(pid, "a", "old text", {}) is False
+    assert sup.mark_supplement_failed(pid, "a", "old text", "x") is False
+
+    assert _digests(pid) == {}
+    assert _undigested("a") == [pid]
 
 
 # --------------------------------------------------------------------------
@@ -208,18 +221,19 @@ def test_table_terms_and_attribute_terms(world) -> None:
     assert sup.fetch_attribute_terms([attr, "nope"]) == {attr: term}
 
 
-def test_notes_are_replaced_per_supplement_and_read_table_first(world) -> None:
+def test_notes_are_replaced_per_supplement_and_read_table_first(world, prompts) -> None:
     table = world.tables["balance_v"]
     column = world.columns["balance_v.High_SeatsDesired"]
+    p1, p2 = _prompt("one"), _prompt("two")
     sup.replace_supplement_notes(
-        "p1", [table], [{"table_id": table, "column_id": None, "text": "old"}]
+        p1, [table], [{"table_id": table, "column_id": None, "text": "old"}]
     )
     sup.replace_supplement_notes(
-        "p2", [table], [{"table_id": table, "column_id": None, "text": "other"}]
+        p2, [table], [{"table_id": table, "column_id": None, "text": "other"}]
     )
 
     sup.replace_supplement_notes(
-        "p1",
+        p1,
         [table],
         [
             {"table_id": table, "column_id": column, "text": "High is paid."},
@@ -237,15 +251,37 @@ def test_notes_are_replaced_per_supplement_and_read_table_first(world) -> None:
     assert d.fetch_table_context(table)["notes"] == notes
 
 
-def test_notes_go_with_their_table(world) -> None:
+def test_notes_go_with_their_table(world, prompts) -> None:
     table = world.tables["zones"]
     sup.replace_supplement_notes(
-        "p1", [table], [{"table_id": table, "column_id": None, "text": "x"}]
+        _prompt("x"), [table], [{"table_id": table, "column_id": None, "text": "x"}]
     )
 
     store().query_write(s.catalog_table.delete().where(s.catalog_table.c.id == table))
 
     assert sup.fetch_notes_for_tables([table]) == {}
+
+
+def test_notes_of_a_deleted_supplement_are_not_read_and_are_purged(
+    world, prompts
+) -> None:
+    table = world.tables["zones"]
+    kept, deleted = _prompt("kept"), _prompt("deleted")
+    for pid in (kept, deleted):
+        sup.replace_supplement_notes(
+            pid, [table], [{"table_id": table, "column_id": None, "text": pid}]
+        )
+    store().query_write(
+        text("DELETE FROM frontend.prompts WHERE id = CAST(:id AS uuid)"),
+        {"id": deleted},
+    )
+
+    assert [n["text"] for n in sup.fetch_notes_for_tables([table])[table]] == [kept]
+    assert sup.delete_orphan_supplement_notes() == 1
+    (row,) = store().query_read(
+        s.supplement_note.select().where(s.supplement_note.c.table_id == table)
+    )
+    assert row["prompt_id"] == kept
 
 
 # --------------------------------------------------------------------------
@@ -260,6 +296,25 @@ def test_only_described_attributes_of_the_columns_are_returned(world) -> None:
     rows = sup.fetch_attributes_of_columns(world.columns.values())
 
     assert [r["attribute_id"] for r in rows] == [described]
+
+
+def test_a_certified_term_description_is_not_overwritten(world) -> None:
+    term = world.term("balance_v", "Seats")
+    certified = world.term("balance_v", "Zone")
+    store().query_write(
+        s.term.update()
+        .where(s.term.c.id == certified)
+        .values(description_certified=True)
+    )
+
+    assert sup.set_term_description(term, "Rewritten.") is True
+    assert sup.set_term_description(certified, "Rewritten.") is False
+
+    rows = store().query_read(s.term.select().where(s.term.c.id.in_([term, certified])))
+    assert {r["id"]: r["description"] for r in rows} == {
+        term: "Rewritten.",
+        certified: "d",
+    }
 
 
 def test_a_certified_description_is_not_overwritten(world) -> None:

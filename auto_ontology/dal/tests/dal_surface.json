@@ -335,17 +335,19 @@
     "table_description_expr": "(table=Table('catalog_table', MetaData(), Column('id', Text(), table=<catalog_table>, primary_key=True, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('schema_id', Text(), ForeignKey('catalog_schema.id'), table=<catalog_table>, nullable=False), Column('name', Text(), table=<catalog_table>, nullable=False), Column('description', Text(), table=<catalog_table>), Column('description_certified', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('owner_id', Text(), table=<catalog_table>), Column('pk', ARRAY(Text()), table=<catalog_table>), Column('partition_columns', ARRAY(Text()), table=<catalog_table>), Column('table_type', Text(), table=<catalog_table>), Column('is_junction_table', Boolean(), table=<catalog_table>, nullable=False, server_default=DefaultClause(<sqlalchemy.sql.elements.TextClause object>, for_update=False)), Column('imported_id', Text(), table=<catalog_table>), schema=None)) -> 'ColumnElement'"
   },
   "supplements": {
+    "delete_orphan_supplement_notes": "() -> 'int'",
     "fetch_attribute_terms": "(attribute_ids: 'Iterable[str]') -> 'dict[str, str]'",
     "fetch_attributes_of_columns": "(column_ids: 'Iterable[str]') -> 'list[dict[str, Any]]'",
     "fetch_notes_for_tables": "(table_ids: 'Iterable[str]') -> 'dict[str, list[dict[str, Any]]]'",
     "fetch_supplement_catalog": "(database_name: 'str') -> 'list[dict[str, Any]]'",
     "fetch_table_terms": "(table_ids: 'Iterable[str]') -> 'list[dict[str, Any]]'",
-    "fetch_undigested_supplements": "() -> 'list[dict[str, Any]]'",
-    "mark_supplement_digested": "(prompt_id: 'str', result: 'dict[str, Any]') -> 'None'",
-    "mark_supplement_failed": "(prompt_id: 'str', error: 'str') -> 'None'",
+    "fetch_undigested_supplements": "(database_name: 'str') -> 'list[dict[str, Any]]'",
+    "mark_supplement_digested": "(prompt_id: 'str', database_name: 'str', content: 'str', result: 'dict[str, Any]') -> 'bool'",
+    "mark_supplement_failed": "(prompt_id: 'str', database_name: 'str', content: 'str', error: 'str') -> 'bool'",
     "replace_supplement_notes": "(prompt_id: 'str', table_ids: 'Iterable[str]', notes: 'list[dict[str, Any]]') -> 'int'",
     "set_attribute_description": "(attribute_id: 'str', description: 'str') -> 'bool'",
-    "set_attribute_description_suggestion": "(attribute_id: 'str', suggestion: 'str') -> 'None'"
+    "set_attribute_description_suggestion": "(attribute_id: 'str', suggestion: 'str') -> 'None'",
+    "set_term_description": "(term_id: 'str', description: 'str') -> 'bool'"
   },
   "tags": {
     "apply_labels_now_matched": "(*, rule_id: 'str', tag_ids: 'list[str]', targets: 'dict[str, Select]') -> 'int'",

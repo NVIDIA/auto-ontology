@@ -49,17 +49,16 @@ model Message {
   @@schema("frontend")
 }
 
-// A Supplement on the Semantic Input page. The semantic compile digests each
-// one into SQL attributes, description notes and semantic FKs, and stamps
-// digested_at; editing the content clears it, so the next compile digests the
-// new text. digest_result records what the supplement became, digest_error why
-// the last digest failed.
+// A Supplement on the Semantic Input page. The semantic compile of each
+// database digests it into SQL attributes, description notes and semantic FKs
+// and records that in digests, keyed by database name: {digested_at, result}
+// when done, {error, failed_at} when the next compile should try again.
+// Editing the content empties digests, so every database digests the new text.
+// The API does not return digests: they name catalog tables and columns.
 model Prompt {
-  id            String    @id @default(uuid()) @db.Uuid
-  content       String    @default("")
-  digested_at   DateTime? @map("digested_at") @db.Timestamptz
-  digest_result Json?     @map("digest_result")
-  digest_error  String?   @map("digest_error")
+  id      String @id @default(uuid()) @db.Uuid
+  content String @default("")
+  digests Json   @default("{}") @map("digests")
 
   @@map("prompts")
   @@schema("frontend")
