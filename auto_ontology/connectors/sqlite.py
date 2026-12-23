@@ -55,7 +55,7 @@ def _sqlite_path_from_connection_string(connection_string: str) -> Path:
         parsed = urlparse(connection_string)
         path = unquote(parsed.path)
         if not path:
-            raise ValueError(f"Invalid SQLite connection string: {connection_string!r}")
+            raise ValueError("Invalid SQLite connection string")
         return Path(path)
     return Path(connection_string)
 

@@ -176,7 +176,7 @@ def _parse_connection_string(connection_string: str) -> dict[str, Any]:
     """
     parsed = urlparse(connection_string)
     if parsed.scheme.split("+", 1)[0].lower() != "heavydb":
-        raise ValueError(f"Not a HeavyDB URL: {connection_string}")
+        raise ValueError("Not a HeavyDB URL")
 
     host = parsed.hostname
     if not host:

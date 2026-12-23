@@ -18,7 +18,10 @@ from auto_ontology.catalog.store.queries import add_query
 from auto_ontology.catalog.model import CatalogNode
 from auto_ontology.catalog.constants import Props
 
-from auto_ontology.connectors import get_connectors
+from auto_ontology.connectors import (
+    get_connectors,
+    get_connectors_and_rejected_count,
+)
 from auto_ontology.dal import sql_attributes as sql_attr_dal
 from auto_ontology.dal.pii import realign_sql_attribute_pii
 from auto_ontology.dal.session import write_transaction
@@ -103,8 +106,12 @@ def _resolve_database_name(connector: str | None) -> str | None:
     """
     if connector is not None:
         return _resolve_connector(connector)
-    connectors = get_connectors()
-    if len(connectors) == 1:
+    connectors, rejected = get_connectors_and_rejected_count()
+    # One live connector plus a rejected sibling is two configured
+    # connections, not a singleton: scoping to the survivor would
+    # refuse SQL written for the rejected database and could persist
+    # links under the wrong one, so validate against the full catalog.
+    if len(connectors) == 1 and rejected == 0:
         return connectors[0].database_name
     return None
 

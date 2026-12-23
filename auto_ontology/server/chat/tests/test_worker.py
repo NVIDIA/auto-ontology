@@ -33,7 +33,10 @@ def _run_loop(
     connector_batches: list[list[str]],
     *,
     evidence: str | None = None,
+    rejected: int = 0,
     user_id: str | None = "u1",
+    subject_token: str | None = None,
+    exchange_connectors: list | None = None,
 ) -> dict:
     """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
 
@@ -81,10 +84,23 @@ def _run_loop(
         "auto_ontology.retrieval.text_to_sql.main.stream_agent_response", fake_stream
     )
 
+    if exchange_connectors is not None:
+        monkeypatch.setattr(
+            "auto_ontology.connectors.registry.get_connectors_for_subject_token",
+            lambda _token: exchange_connectors,
+        )
+
     in_q = _FakeQueue(
-        [(worker_module._MSG_ASK, ("q", None, None, None, [], evidence, user_id))]
+        [
+            (
+                worker_module._MSG_ASK,
+                ("q", None, None, subject_token, [], evidence, user_id),
+            )
+        ]
     )
-    worker_module._worker_loop(in_q, _FakeQueue())
+    out_q = _FakeQueue()
+    worker_module._worker_loop(in_q, out_q)
+    captured["_puts"] = out_q.puts
     return captured
 
 
@@ -102,13 +118,23 @@ def test_worker_reresolves_connectors_before_building_the_payload(
     assert payload["connectors"] == ["healed-connector"]
 
 
-def test_worker_reuses_the_boot_connectors_when_they_are_present(
+def test_worker_refreshes_connectors_on_every_request(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    """The healthy path must not re-resolve — that would query the store per question."""
-    payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
+    """A heal between requests must reach the next question.
 
-    assert payload["connectors"] == ["boot-connector"]
+    The registry serves its cache and retries rejected connections in
+    the background, so re-resolving per request is cheap. Guarding the
+    refresh on the rejection count missed a heal done by another path
+    (the subject-token lookup) after the guard ran: the count fell to
+    zero and the worker kept its partial list until it respawned.
+    """
+    payload = _run_loop(
+        monkeypatch,
+        connector_batches=[["boot-connector"], ["boot-connector", "healed"]],
+    )
+
+    assert payload["connectors"] == ["boot-connector", "healed"]
     assert payload["question"] == "q"
     assert payload["evidence"] == ""
 
@@ -121,7 +147,9 @@ def test_a_flag_read_that_fails_answers_without_conversation_memory(
 
     monkeypatch.setattr("auto_ontology.infra.feature_flags.is_flag_enabled", unreadable)
 
-    payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
+    payload = _run_loop(
+        monkeypatch, connector_batches=[["boot-connector"], ["boot-connector"]]
+    )
 
     assert payload["question"] == "q"
     assert "conversation" not in payload
@@ -134,7 +162,9 @@ def test_the_conversation_flag_turns_conversation_memory_on(
         "auto_ontology.infra.feature_flags.is_flag_enabled", lambda _key: True
     )
 
-    payload = _run_loop(monkeypatch, connector_batches=[["boot-connector"]])
+    payload = _run_loop(
+        monkeypatch, connector_batches=[["boot-connector"], ["boot-connector"]]
+    )
 
     assert payload["conversation"] is True
     assert payload["user_id"] == "u1"
@@ -373,3 +403,138 @@ def test_standby_that_fails_to_start_is_not_kept(monkeypatch: MonkeyPatch) -> No
     pool._spawn_sync()
 
     assert pool._standby is None
+
+
+def _pool_with_captured_spawns(monkeypatch: MonkeyPatch) -> tuple[Any, list]:
+    """A WarmPool whose background spawns are captured, not run."""
+    spawns: list = []
+    monkeypatch.setattr(
+        worker_module.WarmPool, "_spawn_async", lambda self: spawns.append(self)
+    )
+    return worker_module.WarmPool(), spawns
+
+
+def test_checked_out_worker_returned_after_refresh_is_not_reused(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A settings edit must retire workers checked out before it.
+
+    Regression: refresh only killed the standby. A worker serving a
+    question during the edit finished afterwards, reclaimed the empty
+    standby slot, and the fresh replacement was discarded, so later
+    questions kept the old connection settings until the pod restarted.
+    """
+    pool, spawns = _pool_with_captured_spawns(monkeypatch)
+    stale = _fake_worker(_FakeProc(alive=True))
+    stale.generation = pool._generation  # type: ignore[attr-defined]
+    pool._standby = stale
+    checked_out = pool.acquire()
+    assert checked_out is stale
+
+    pool.refresh()
+    pool.return_alive(checked_out)
+
+    assert pool._standby is None
+    assert not stale.is_alive()
+    assert len(spawns) == 2  # boot spawn plus the refresh replacement
+
+
+def test_spawn_stamped_before_refresh_is_discarded_when_it_finishes(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A replacement still warming when the edit lands must not install."""
+    pool, _spawns = _pool_with_captured_spawns(monkeypatch)
+    stale = _fake_worker(_FakeProc(alive=True), [(worker_module._TAG_READY, None)])
+    monkeypatch.setattr(worker_module, "PrewarmedWorker", lambda: stale)
+    generation_at_spawn = pool._generation
+
+    pool.refresh()
+    pool._spawn_sync(generation_at_spawn)
+
+    assert pool._standby is None
+    assert not stale.is_alive()
+
+
+def test_current_generation_worker_returned_is_reused(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    pool, spawns = _pool_with_captured_spawns(monkeypatch)
+    worker = _fake_worker(_FakeProc(alive=True))
+    worker.generation = pool._generation  # type: ignore[attr-defined]
+    pool._standby = worker
+    checked_out = pool.acquire()
+
+    pool.return_alive(checked_out)
+
+    assert pool._standby is worker
+    assert worker.is_alive()
+    assert len(spawns) == 1  # only the boot spawn
+
+
+def test_worker_returned_after_shutdown_is_not_kept(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    pool, _spawns = _pool_with_captured_spawns(monkeypatch)
+    worker = _fake_worker(_FakeProc(alive=True))
+    worker.generation = pool._generation  # type: ignore[attr-defined]
+    pool._standby = worker
+    checked_out = pool.acquire()
+
+    pool.shutdown()
+    pool.return_alive(checked_out)
+
+    assert pool._standby is None
+    assert not worker.is_alive()
+
+
+class _FlaggedConnector:
+    """Shared-cache connector built from a federated connection."""
+
+    requires_sso_federation = True
+
+
+def test_worker_refuses_a_recovered_federated_connector_without_a_token(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Recovery must not let a tokenless request run under the stored PAT.
+
+    The router admits from its own cached federation check, which can
+    predate the catalog recovery this worker just adopted. The guard
+    binds to the snapshot that would execute: no payload is built.
+    """
+    payload = _run_loop(
+        monkeypatch,
+        connector_batches=[["env-connector"], [_FlaggedConnector()]],
+    )
+
+    assert "connectors" not in payload
+    errors = [item for tag, item in payload["_puts"] if tag == worker_module._TAG_ERROR]
+    assert errors and "no SSO token" in errors[0]
+
+
+def test_worker_refuses_a_flagged_connector_from_the_exchange_path(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A token does not bless a shared PAT connector either.
+
+    If the exchange path's fresh catalog read misses the federation and
+    hands back the shared connector, it is still tagged and refused. An
+    untagged exchanged connector proceeds.
+    """
+    payload = _run_loop(
+        monkeypatch,
+        connector_batches=[["env-connector"], ["env-connector"]],
+        subject_token="jwt",
+        exchange_connectors=[_FlaggedConnector()],
+    )
+    assert "connectors" not in payload
+    errors = [item for tag, item in payload["_puts"] if tag == worker_module._TAG_ERROR]
+    assert errors and "stored credential cannot serve" in errors[0]
+
+    payload = _run_loop(
+        monkeypatch,
+        connector_batches=[["env-connector"], ["env-connector"]],
+        subject_token="jwt",
+        exchange_connectors=["exchanged-connector"],
+    )
+    assert payload["connectors"] == ["exchanged-connector"]

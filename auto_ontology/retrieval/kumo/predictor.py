@@ -194,9 +194,20 @@ def _load_relevant_frames(
         if not table:
             continue
         schema = str(t.get("schema_name") or "").strip()
-        connector = db_to_connector.get(
-            str(t.get("database_name") or ""), default_connector
-        )
+        database_name = str(t.get("database_name") or "")
+        connector = db_to_connector.get(database_name)
+        if connector is None:
+            if database_name or len(connectors) > 1:
+                # Reading it through the first connector would silently
+                # use that database's same-named table under this row's
+                # identity. Refuse instead; predict() turns this into
+                # a refusal the model can act on.
+                raise TableUnavailable(
+                    f"{schema}.{table} belongs to "
+                    f"{database_name or 'an unnamed database'}, which has "
+                    "no live connector for this prediction"
+                )
+            connector = default_connector
         name = table if table not in frames else f"{schema}_{table}"
         limit = f" LIMIT {_MAX_ROWS_PER_TABLE}" if _MAX_ROWS_PER_TABLE else ""
         logger.info(

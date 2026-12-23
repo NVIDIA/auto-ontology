@@ -590,3 +590,70 @@ def test_unsupported_origins_are_refused_before_graph_build(
     assert message in observation
     assert kumo_calls["build"] is None
     assert kumo_calls["run"] is None
+
+
+def test_example_tables_are_scoped_to_the_live_database(
+    monkeypatch: pytest.MonkeyPatch, kumo_calls: dict[str, Any]
+) -> None:
+    """An example-only table must not be read from a rejected database.
+
+    The catalog still holds the rejected database's tables. Fetching the
+    example table by name alone could return that copy, and the graph
+    builder would read it through the surviving connector, silently
+    using the survivor's same-named table under the wrong identity.
+    """
+    monkeypatch.setattr(
+        rag,
+        "fetch_pql_examples",
+        lambda _retriever, _q: [{"query": "PREDICT COUNT(orders.*, 0, 30, days)"}],
+    )
+    calls: list = []
+
+    def fetch(name: str, database_names: list[str] | None = None) -> dict:
+        calls.append((name, database_names))
+        if database_names == ["shop"]:
+            return {
+                "id": "t2",
+                "name": "orders",
+                "schema_name": "public",
+                "database_name": "shop",
+                "description": "",
+                "pk": ["id"],
+            }
+        return {
+            "id": "t9",
+            "name": "orders",
+            "schema_name": "public",
+            "database_name": "warehouse",
+            "description": "",
+            "pk": ["id"],
+        }
+
+    monkeypatch.setattr(predict_module, "fetch_table_by_name", fetch)
+    ctx = _ctx(seen_tables={"t1": CUSTOMERS})
+
+    predict(ctx)
+
+    assert calls == [("orders", ["shop"])]
+    tables = {t["name"]: t for t in kumo_calls["build"]["tables"]}
+    assert tables["orders"]["database_name"] == "shop"
+
+
+def test_example_table_only_in_a_rejected_database_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, kumo_calls: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(
+        rag,
+        "fetch_pql_examples",
+        lambda _retriever, _q: [{"query": "PREDICT COUNT(orders.*, 0, 30, days)"}],
+    )
+    monkeypatch.setattr(
+        predict_module,
+        "fetch_table_by_name",
+        lambda _name, database_names=None: None,
+    )
+    ctx = _ctx(seen_tables={"t1": CUSTOMERS})
+
+    predict(ctx)
+
+    assert [t["name"] for t in kumo_calls["build"]["tables"]] == ["customers"]

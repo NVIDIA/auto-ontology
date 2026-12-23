@@ -27,7 +27,7 @@ from collections.abc import Callable
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
-    get_connectors,
+    get_connectors_and_rejected_count,
     invalidate_connectors_cache,
 )
 from auto_ontology.infra.feature_flags import is_flag_enabled
@@ -116,8 +116,14 @@ class DataScheduler(IntervalScheduler):
         # returned connectors carry each connection's schema allowlist and are
         # owned by the cache (run_ingest must not close them).
         invalidate_connectors_cache()
-        connectors = get_connectors()
-        if not connectors:
+        # Connections rejected at load time (misconfigured, so skipped by
+        # get_connectors) were not refreshed by this pass. Count them as
+        # failed from the start, or the tally below reports success over
+        # a partial set and an all-rejected pass reads as no connections
+        # configured. The cache was just invalidated and the pair is
+        # read together, so this count is this pass's, not a stale one.
+        connectors, rejected = get_connectors_and_rejected_count()
+        if not connectors and not rejected:
             logger.info(
                 "ingest: no connections configured. "
                 "Add a connection in Settings → Connections or set "
@@ -125,9 +131,11 @@ class DataScheduler(IntervalScheduler):
             )
             return
 
-        logger.info("ingest: starting (%s connection(s))", len(connectors))
+        total = len(connectors) + rejected
+        logger.info("ingest: starting (%s connection(s))", total)
         started = time.monotonic()
-        succeeded = failed = 0
+        succeeded = 0
+        failed = rejected
         for connector in connectors:
             database_name = getattr(connector, "database_name", "?")
             try:
@@ -137,6 +145,11 @@ class DataScheduler(IntervalScheduler):
                 failed += 1
                 logger.exception("ingest: failed for connection %s", database_name)
 
+        # Only a pass that resolved a connection to ingest replays the
+        # rules. An all-rejected pass ingested nothing; replaying then
+        # would relabel the existing catalog (and could remove labels
+        # it cannot reapply) on the authority of a failed pass.
+        #
         # Rules are replayed at the end of the *semantic* pass when compilation
         # is on, because a rule labels both layers and the end of that pass is
         # the only point at which both are current. With compilation off there
@@ -144,7 +157,7 @@ class DataScheduler(IntervalScheduler):
         # the only thing left that can put a standing rule's tags on a column
         # ingested tonight -- without it such a deployment labels the catalog
         # once, when each rule is created, and never again.
-        if not is_flag_enabled("semantic_compilation_enabled"):
+        if connectors and not is_flag_enabled("semantic_compilation_enabled"):
             await replay_rules_in_thread(self.name)
 
         # A per-connection failure is caught above so the remaining connections
@@ -157,7 +170,7 @@ class DataScheduler(IntervalScheduler):
                 "ingest: finished with errors — %d of %d connection(s) succeeded, "
                 "%d failed in %.1fs",
                 succeeded,
-                len(connectors),
+                total,
                 failed,
                 elapsed,
             )
