@@ -68,6 +68,7 @@ __all__ = [
     "set_user_link",
     "store_threads",
     "sync_lock",
+    "turn_off_unreadable",
     "user_links",
     "verified_users",
 ]
@@ -195,11 +196,12 @@ def add_channel(
     created_by: str | None,
     enabled: bool = True,
 ) -> dict[str, Any]:
-    """Choose a channel for sync, or update the name and scope of one chosen.
+    """Choose a channel for sync, or choose one already chosen again.
 
-    A repeat keeps the watermark and the cached threads: choosing a channel
-    again is not a reason to read its history again. It starts the unreadable
-    grace over, as turning the channel on does.
+    A repeat updates the channel's name, privacy and enabled state, and starts
+    its unreadable grace over, as turning it on does. It keeps the scope and
+    who first chose it, and the watermark and cached threads: choosing a
+    channel again is not a reason to read its history again.
     """
     statement = insert(_CHANNEL).values(
         connection_id=connection_id,
@@ -273,6 +275,31 @@ def set_channel_enabled(channel_sync_id: str, enabled: bool) -> dict[str, Any] |
                 delete(_READER).where(_READER.c.channel_sync_id == channel_sync_id)
             )
     return get_channel(str(rows[0]["id"])) if rows else None
+
+
+def turn_off_unreadable(channel_sync_id: str, *, before: datetime) -> bool:
+    """Turn off a channel unreadable since *before*, clearing its readers.
+
+    Returns whether it did. Only while it is still on and still unreadable
+    since then: turning it on or choosing it again in between restarts its
+    grace, and it is not turned off on what an earlier read saw.
+    """
+    with write_transaction():
+        rows = store().query_write(
+            update(_CHANNEL)
+            .where(
+                _CHANNEL.c.id == channel_sync_id,
+                _CHANNEL.c.enabled.is_(True),
+                _CHANNEL.c.unreadable_since <= before,
+            )
+            .values(enabled=False)
+            .returning(_CHANNEL.c.id)
+        )
+        if rows:
+            store().query_write(
+                delete(_READER).where(_READER.c.channel_sync_id == channel_sync_id)
+            )
+    return bool(rows)
 
 
 def delete_channel(channel_sync_id: str) -> bool:

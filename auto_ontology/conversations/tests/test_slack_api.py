@@ -206,6 +206,22 @@ def test_noise_subtypes_are_skipped() -> None:
     assert [t.thread_ts for t in threads] == [_ROOT]
 
 
+def test_a_reply_also_sent_to_the_channel_is_kept_only_in_its_thread() -> None:
+    fake = _threaded()
+    fake.history_pages[0].append(
+        {
+            "ts": _REPLY,
+            "thread_ts": _ROOT,
+            "subtype": "thread_broadcast",
+            "user": "U2",
+            "text": "fixed & redeployed",
+        }
+    )
+    seen: set[str] = set()
+    threads = list(_client(fake).threads("C1", oldest=0, seen=seen))
+    assert [t.thread_ts for t in threads] == [_ROOT] and seen == {_ROOT}
+
+
 def test_history_is_followed_across_pages() -> None:
     fake = _threaded()
     fake.history_pages.insert(

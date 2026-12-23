@@ -384,6 +384,26 @@ def test_turning_a_channel_off_clears_its_readers_and_on_keeps_them(tag: str) ->
     assert dal.channel_readers(channel["id"]) == set()
 
 
+def test_only_a_channel_still_unreadable_is_turned_off(tag: str) -> None:
+    channel = _channel(tag, _connection(tag))
+    before = _NOW - timedelta(days=7)
+    dal.set_channel_readers(channel["id"], ["ada"])
+    dal.record_sync(
+        channel["id"], status="needs_invite", now=_NOW, unreadable_since=_NOW
+    )
+    assert not dal.turn_off_unreadable(channel["id"], before=before)
+    dal.record_sync(
+        channel["id"],
+        status="needs_invite",
+        now=_NOW,
+        unreadable_since=before - timedelta(days=1),
+    )
+    assert dal.turn_off_unreadable(channel["id"], before=before)
+    assert dal.get_channel(channel["id"])["enabled"] is False
+    assert dal.channel_readers(channel["id"]) == set()
+    assert not dal.turn_off_unreadable(channel["id"], before=before)
+
+
 def test_a_channel_that_is_off_gets_no_readers(tag: str) -> None:
     channel = _channel(tag, _connection(tag))
     dal.set_channel_enabled(channel["id"], False)

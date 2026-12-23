@@ -309,6 +309,7 @@
     "set_user_link": "(connection_id: 'str', user_id: 'str', *, email: 'str', slack_user_id: 'str | None', checked_at: 'datetime') -> 'None'",
     "store_threads": "(channel_sync_id: 'str', threads: 'Sequence[Mapping[str, Any]]', *, oldest_ts: 'str | None', now: 'datetime') -> 'int'",
     "sync_lock": "(channel_sync_id: 'str', *, wait: 'bool' = False) -> 'Iterator[bool]'",
+    "turn_off_unreadable": "(channel_sync_id: 'str', *, before: 'datetime') -> 'bool'",
     "user_links": "(connection_id: 'str') -> 'dict[str, dict[str, Any]]'",
     "verified_users": "() -> 'list[dict[str, str]]'"
   },

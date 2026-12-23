@@ -145,6 +145,20 @@ and matches them to Auto Ontology users by email (`users.lookupByEmail`):
   (turns, graph, vectors) and, for a workspace, the stored token.
 - Messages from bots and workflows are attributed to "Unknown User".
 
+## Upgrading: Conversation Memory is now the master switch
+
+This release puts every conversation memory source under **Conversation
+Memory** (`conversation_enabled`). Check two settings after upgrading:
+
+- **Verify Conversation Memory is gone.** The `conversation_verify_enabled`
+  flag, its toggle and the `CONVERSATION_VERIFY_ENABLED` variable are no longer
+  read: graph builds check their edges against the turns whenever Conversation
+  Memory is on. With memory on and verification previously off, builds now make
+  the extra model calls, and may drop edges the turns do not support.
+- **Learn from App Chats needs Conversation Memory.** An instance with only
+  `app_conversation_enabled` on stops remembering app chats until Conversation
+  Memory is turned on too.
+
 ## API
 
 `/api/slack/connections`, `/api/slack/connections/{id}/{test,channels}`,

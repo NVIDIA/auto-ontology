@@ -435,7 +435,7 @@ def sync_slack_channels(
     now = now or datetime.now(timezone.utc)
     connections = {row["id"]: row for row in slack_dal.list_connections()}
     clients: dict[str, SlackApiClient | None] = {}
-    app_users: dict[str, dict[str, set[str]]] = {}
+    app_users: dict[str, dict[str, set[str]] | SlackAuthError] = {}
     fetched = remembered = needs_invite = failed = 0
 
     for channel in slack_dal.list_channels():
@@ -452,11 +452,14 @@ def sync_slack_channels(
         sync_id = str(channel["id"])
 
         unreadable = channel.get("unreadable_since")
-        if unreadable is not None and unreadable <= now - UNREADABLE_GRACE:
+        if (
+            unreadable is not None
+            and unreadable <= now - UNREADABLE_GRACE
+            # Turned on or chosen again since it was listed: its grace restarted.
+            and slack_dal.turn_off_unreadable(sync_id, before=now - UNREADABLE_GRACE)
+        ):
             # Not forgotten: what it holds stays, and re-enabling it tries again.
             # Nobody's membership can be checked meanwhile, so nobody recalls it.
-            slack_dal.set_channel_enabled(sync_id, False)
-            slack_dal.set_channel_readers(sync_id, [])
             slack_dal.record_sync(
                 sync_id,
                 status="needs_invite",
@@ -488,14 +491,21 @@ def sync_slack_channels(
 
         try:
             if name not in app_users:
-                app_users[name] = link_users(str(connection["id"]), client, now=now)
+                try:
+                    app_users[name] = link_users(str(connection["id"]), client, now=now)
+                except SlackAuthError as exc:
+                    # A missing scope fails every lookup: asked once a pass.
+                    app_users[name] = exc
+            links = app_users[name]
+            if isinstance(links, SlackAuthError):
+                raise links
             status, wrote = sync_channel(
                 channel,
                 client,
                 now=pinned,
                 since=since,
                 remember=remember,
-                app_users=app_users[name],
+                app_users=links,
             )
         except SlackAuthError as exc:
             # A revoked token or a missing scope: membership cannot be checked.
@@ -510,6 +520,9 @@ def sync_slack_channels(
                 name,
                 exc_info=True,
             )
+            # Its members were not listed afresh, so nobody recalls it until a
+            # sync lists them again.
+            slack_dal.set_channel_readers(sync_id, [])
             slack_dal.record_sync(
                 sync_id,
                 status="failed",
@@ -556,10 +569,23 @@ def forget_removed_channels() -> int:
         if (key := channel["connection_id"]) in teams
     }
     return sum(
-        _forget_transcript(row, attempt=row)
+        _forget_removed(row)
         for row in rows
         if (row["database_name"], row["conversation_id"]) not in kept
     )
+
+
+def _forget_removed(row: Mapping[str, Any]) -> bool:
+    """:func:`_forget_transcript` for the sweep: one failure leaves the rest."""
+    try:
+        return _forget_transcript(row, attempt=row)
+    except Exception:
+        logger.warning(
+            "slack-sync: could not delete the memory of removed channel %s",
+            row["conversation_id"],
+            exc_info=True,
+        )
+        return False
 
 
 class SlackSyncScheduler(IntervalScheduler):

@@ -10,6 +10,7 @@ runs a plain handler on a worker thread.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -295,7 +296,7 @@ def sync_slack(
     channel: str | None = Query(
         default=None, description="Only this channel sync's id; default every one."
     ),
-    since: str | None = Query(
+    since: date | None = Query(
         default=None,
         description="Read history from this UTC date (YYYY-MM-DD) instead of the "
         "default backfill; for a first sync of a longer past.",
@@ -308,7 +309,9 @@ def sync_slack(
             status_code=409,
             detail="Learning from Slack channels, or Conversation Memory, is turned off",
         )
-    if not trigger_slack_sync(channel=channel, since=since):
+    if not trigger_slack_sync(
+        channel=channel, since=since.isoformat() if since else None
+    ):
         raise HTTPException(
             status_code=502, detail="The ingestion service could not be reached"
         )

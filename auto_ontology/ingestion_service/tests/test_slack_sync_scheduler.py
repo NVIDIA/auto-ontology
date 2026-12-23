@@ -136,6 +136,7 @@ class _World:
         )
         monkeypatch.setattr(d, "record_sync", self._record)
         monkeypatch.setattr(d, "set_channel_enabled", self._enable)
+        monkeypatch.setattr(d, "turn_off_unreadable", self._turn_off)
         monkeypatch.setattr(mod, "read_token", lambda name: self.tokens.get(name))
         monkeypatch.setattr(mod.uploads_dal, "list_uploads", lambda: self.uploads)
         monkeypatch.setattr(
@@ -223,6 +224,15 @@ class _World:
 
     def _enable(self, sid: str, enabled: bool) -> None:
         self.channels[sid]["enabled"] = enabled
+
+    def _turn_off(self, sid: str, *, before: datetime) -> bool:
+        channel = self.channels.get(sid)
+        since = channel and channel.get("unreadable_since")
+        if not (channel and channel["enabled"] and since and since <= before):
+            return False
+        channel["enabled"] = False
+        self.readers[sid] = set()
+        return True
 
     def _remember(self, turns: list[Any], **kw: Any) -> dict[str, Any]:
         if self.remember_error is not None:
@@ -805,6 +815,62 @@ def test_a_transcript_rewritten_after_the_sweep_listed_it_stays(
     monkeypatch.setattr(mod.uploads_dal, "list_uploads", lambda: [listed])
     assert mod.forget_removed_channels() == 0
     assert world.forgotten == [] and len(world.uploads) == 1
+
+
+def test_one_failed_delete_leaves_the_sweep_to_go_on(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def row(upload_id: str, channel: str) -> dict[str, Any]:
+        return {
+            "id": upload_id,
+            "origin": "slack",
+            "conversation_id": f"slack:T1:{channel}",
+            "database_name": "sales",
+        }
+
+    world.uploads = [row("u1", "C8"), row("u2", "C9")]
+    real = mod.uploads_service.delete_conversation_upload
+
+    def flaky(upload_id: str, **kw: Any) -> Any:
+        if upload_id == "u1":
+            raise RuntimeError("storage down")
+        return real(upload_id, **kw)
+
+    monkeypatch.setattr(mod.uploads_service, "delete_conversation_upload", flaky)
+    assert mod.forget_removed_channels() == 1
+    assert world.forgotten == ["u2"]
+
+
+def test_a_channel_turned_on_again_after_listing_is_not_turned_off(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add_channel()
+    expired = {**world.channels["cs-1"], "unreadable_since": _NOW - timedelta(days=30)}
+    monkeypatch.setattr(mod.slack_dal, "list_channels", lambda: [expired])
+    client = _FakeClient([_thread(_TS)])
+    result = _pass(world, client)
+    assert (result.needs_invite, result.fetched) == (0, 1)
+    assert world.channels["cs-1"]["enabled"] is True
+
+
+def test_any_failed_sync_leaves_a_channel_no_readers(world: _World) -> None:
+    world.add_channel()
+    client = _FakeClient([_thread(_TS)])
+    _readers_before(world, client)
+    client.error = TimeoutError("slack timed out")
+    assert _pass(world, client, now=_NOW + timedelta(minutes=30)).failed == 1
+    assert world.readers == {"cs-1": set()}
+
+
+def test_a_missing_email_scope_is_asked_about_once_a_pass(world: _World) -> None:
+    world.add_channel("cs-1")
+    world.add_channel("cs-2", channel_id="C2")
+    world.app_users = [{"id": "ada", "email": "ada@nvidia.com"}]
+    client = _FakeClient([_thread(_TS)])
+    client.lookup_error = SlackAuthError("missing_scope: users:read.email")
+    result = _pass(world, client)
+    assert result.failed == 2 and client.lookups == ["ada@nvidia.com"]
+    assert world.readers == {"cs-1": set(), "cs-2": set()}
 
 
 def test_turning_the_feature_off_stops_a_running_pass(world: _World) -> None:

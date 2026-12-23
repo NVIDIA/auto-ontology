@@ -350,6 +350,9 @@ class SlackApiClient:
             if root.get("subtype") in SKIP_SUBTYPES:
                 continue
             ts = str(root["ts"])
+            if root.get("thread_ts") not in (None, ts):
+                # A reply also sent to the channel: its thread already has it.
+                continue
             if seen is not None:
                 seen.add(ts)
             latest_reply = _version(root, str(root.get("latest_reply") or ts))

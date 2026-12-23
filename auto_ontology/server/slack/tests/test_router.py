@@ -276,6 +276,19 @@ def test_sync_passes_channel_and_since_through(
     assert calls == [("s1", "2026-11-01")]
 
 
+def test_a_since_that_is_not_a_date_is_refused_here(
+    client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(slack_router, "is_memory_source_enabled", lambda _key: True)
+
+    def never(**_kw: object) -> bool:
+        raise AssertionError("nothing is forwarded")
+
+    monkeypatch.setattr(slack_router, "trigger_slack_sync", never)
+    response = client.post("/api/slack/sync?since=2026/12/01", headers=_USER)
+    assert response.status_code == 422
+
+
 def test_sync_reports_an_unreachable_ingestion_service(
     client: TestClient, role: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

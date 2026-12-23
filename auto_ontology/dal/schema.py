@@ -598,9 +598,10 @@ SLACK_SYNC_STATUSES = ("idle", "syncing", "ok", "failed", "needs_invite")
 
 #: One connected Slack workspace.
 #:
-#: The bot token is not here: it is in Vault under ``slack/<name>`` (see
-#: ``auto_ontology.connectors.vault``), as a database connection's password is,
-#: so a dump of this schema never holds a credential. ``team_id`` is unique
+#: The bot token is in Vault under ``slack-<name>`` (see
+#: ``auto_ontology.conversations.slack_token``), as a database connection's
+#: password is; ``token`` below holds it only where Vault is not configured.
+#: ``team_id`` is unique
 #: because two connections to one workspace would sync the same channel twice.
 slack_connection = Table(
     "slack_connection",
