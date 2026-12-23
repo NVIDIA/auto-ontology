@@ -29,7 +29,7 @@ import os
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
     get_connectors,
@@ -46,13 +46,16 @@ logger = logging.getLogger(__name__)
 # wall-clock time. Overridable via INGEST_INTERVAL_HOURS (see .env.example).
 DEFAULT_INGEST_INTERVAL = timedelta(hours=24)
 INGEST_INTERVAL_ENV = "INGEST_INTERVAL_HOURS"
+# Floor for the configured cadence: a typo like 0.001 must not turn the service
+# into a loop that re-ingests every few seconds.
+MIN_INGEST_INTERVAL = timedelta(minutes=1)
 
 
 def resolve_ingest_interval() -> timedelta:
     """The ingest cadence from ``INGEST_INTERVAL_HOURS``, or 24h.
 
-    Unset or blank means the default. Invalid values, including intervals that
-    round to zero or cannot produce a representable next-run datetime, are
+    Unset or blank means the default. Invalid values, including intervals
+    shorter than :data:`MIN_INGEST_INTERVAL` or too large for ``timedelta``, are
     logged and ignored rather than stopping the unattended scheduler.
     """
     raw = os.environ.get(INGEST_INTERVAL_ENV, "").strip()
@@ -60,19 +63,18 @@ def resolve_ingest_interval() -> timedelta:
         return DEFAULT_INGEST_INTERVAL
     try:
         hours = float(raw)
-        if not math.isfinite(hours) or hours <= 0:
-            raise ValueError("hours must be finite and positive")
+        if not math.isfinite(hours):
+            raise ValueError("hours must be finite")
         interval = timedelta(hours=hours)
-        if interval <= timedelta(0) or interval > (
-            datetime.max.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc)
-        ):
-            raise ValueError("interval is outside the scheduling range")
+        if interval < MIN_INGEST_INTERVAL:
+            raise ValueError("interval is below the minimum")
     except (ValueError, OverflowError):
         logger.warning(
-            "ingest: ignoring %s=%r (expected positive, schedulable hours); "
-            "using the %gh default",
+            "ingest: ignoring %s=%r (expected at least %g hours and a "
+            "representable value); using the %gh default",
             INGEST_INTERVAL_ENV,
             raw,
+            MIN_INGEST_INTERVAL.total_seconds() / 3600,
             DEFAULT_INGEST_INTERVAL.total_seconds() / 3600,
         )
         return DEFAULT_INGEST_INTERVAL

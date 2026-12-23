@@ -38,7 +38,8 @@ def test_unset_means_24h(monkeypatch: pytest.MonkeyPatch) -> None:
         ("6", timedelta(hours=6)),
         ("0.5", timedelta(minutes=30)),
         (" 12 ", timedelta(hours=12)),
-        ("1e-9", timedelta(microseconds=4)),
+        ("0.0167", timedelta(hours=0.0167)),
+        ("1e8", timedelta(hours=1e8)),
     ],
 )
 def test_positive_hours_are_honoured(
@@ -50,7 +51,7 @@ def test_positive_hours_are_honoured(
 
 
 @pytest.mark.parametrize(
-    "raw", ["0", "-3", "daily", "nan", "inf", "1e-12", "1e11", "1e8"]
+    "raw", ["0", "-3", "daily", "nan", "inf", "1e-12", "0.001", "0.016", "1e11"]
 )
 def test_invalid_value_warns_and_defaults(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str
@@ -94,10 +95,8 @@ def test_tiny_interval_passes_do_not_starve_controls(
 ) -> None:
     from auto_ontology.ingestion_service import data_scheduler as mod
 
-    monkeypatch.setenv(INGEST_INTERVAL_ENV, "1e-9")
-
     async def scenario() -> None:
-        scheduler = DataScheduler()
+        scheduler = DataScheduler(interval=timedelta(microseconds=4))
         calls = 0
         observed: list[int] = []
 
@@ -147,7 +146,6 @@ def test_interval_remains_live_when_startup_crosses_datetime_boundary(
             return now
 
     monkeypatch.setenv(INGEST_INTERVAL_ENV, "1")
-    monkeypatch.setattr(data_mod, "datetime", Clock)
     monkeypatch.setattr(scheduler_mod, "datetime", Clock)
 
     async def scenario() -> None:
