@@ -1756,6 +1756,14 @@ def _import_foreign_keys(
         }
         for fk in document.data_layer.foreign_keys
     ]
+    # An edited file may list a pair twice; one upsert cannot touch a row twice.
+    by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        pair = (row["source_column_id"], row["target_column_id"])
+        kept = by_pair.setdefault(pair, row)
+        if kept["constraint_name"] is None:
+            kept["constraint_name"] = row["constraint_name"]
+    rows = list(by_pair.values())
     if not rows:
         return
     table = s.column__foreign_key

@@ -631,6 +631,51 @@ def test_a_hop_over_a_composite_key_joins_on_every_column() -> None:
     )
 
 
+def test_names_that_need_quoting_are_quoted_in_join_text() -> None:
+    hop = {
+        "source_table": "Orders",
+        "source_column": "Customer ID",
+        "source_type": "TEXT",
+        "target_table": "Customers",
+        "target_column": "Customer ID",
+        "target_type": "TEXT",
+        "also": [
+            {
+                "source_column": "Region",
+                "source_type": "TEXT",
+                "target_column": "Region",
+                "target_type": "TEXT",
+            }
+        ],
+    }
+
+    assert tool._hop_text(hop, dialect="mysql") == (
+        "Orders.`Customer ID` = Customers.`Customer ID` "
+        "AND Orders.Region = Customers.Region"
+    )
+
+
+def test_composite_key_lines_quote_names_that_need_it() -> None:
+    table = {
+        "pk": ["Order ID", "Line"],
+        "composite_fks": [
+            {
+                "referenced_table": "Customers",
+                "pairs": [
+                    {"source_column": "Customer ID", "target_column": "Customer ID"},
+                    {"source_column": "Region", "target_column": "Region"},
+                ],
+            }
+        ],
+    }
+
+    assert tool._composite_key_lines(table) == [
+        '  PRIMARY KEY ("Order ID", Line)',
+        '  FOREIGN KEY ("Customer ID", Region) REFERENCES Customers '
+        '("Customer ID", Region)',
+    ]
+
+
 def test_each_composite_key_pair_is_trimmed_by_its_own_padding() -> None:
     hop = {
         "source_schema": "public",

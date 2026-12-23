@@ -75,6 +75,7 @@ from auto_ontology.retrieval.text_to_sql.react import config, jsonb_render
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
 from auto_ontology.utils.column_types import is_string_type
+from auto_ontology.utils.sql_identifiers import quoted_identifier
 from auto_ontology.utils.retriever import (
     get_data_objects_retriever,
     get_semantic_objects_retriever,
@@ -610,7 +611,22 @@ def _key_marks(table: dict) -> dict[str, str]:
     return {keys[0].lower(): " PRIMARY KEY"} if len(keys) == 1 else {}
 
 
-def _composite_key_lines(table: dict) -> list[str]:
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _sql_name(*parts: str | None, dialect: str = "") -> str:
+    """*parts* joined by dots, each quoted only when it is not a plain name.
+
+    Join text is copied into queries, where ``Order ID`` unquoted does not
+    parse; a plain name stays bare, as the rest of the catalog shows it.
+    """
+    return ".".join(
+        p if _PLAIN_NAME.fullmatch(p) else quoted_identifier(p, dialect or None)
+        for p in (str(part) for part in parts if part)
+    )
+
+
+def _composite_key_lines(table: dict, dialect: str = "") -> list[str]:
     """*table*'s declared keys of more than one column, one line each.
 
     Each column of such a key is marked on its own line at most as referencing
@@ -618,18 +634,22 @@ def _composite_key_lines(table: dict) -> list[str]:
     on one of them alone is not taken for the key.
     """
     lines = []
+
+    def names(columns) -> str:
+        return ", ".join(_sql_name(c, dialect=dialect) for c in columns)
+
     keys = [str(k) for k in table.get("pk") or []]
     if len(keys) > 1:
-        lines.append(f"  PRIMARY KEY ({', '.join(keys)})")
+        lines.append(f"  PRIMARY KEY ({names(keys)})")
     for key in table.get("composite_fks") or []:
         pairs = key.get("pairs") or []
-        referenced = ".".join(
-            p for p in (key.get("referenced_schema"), key.get("referenced_table")) if p
+        referenced = _sql_name(
+            key.get("referenced_schema"), key.get("referenced_table"), dialect=dialect
         )
         lines.append(
-            f"  FOREIGN KEY ({', '.join(str(p['source_column']) for p in pairs)}) "
+            f"  FOREIGN KEY ({names(p['source_column'] for p in pairs)}) "
             f"REFERENCES {referenced} "
-            f"({', '.join(str(p['target_column']) for p in pairs)})"
+            f"({names(p['target_column'] for p in pairs)})"
         )
     return lines
 
@@ -912,22 +932,29 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
     condition copied into a query still runs. A hop with no method is not
     marked: edges stored before methods were recorded carry none, declared
     keys included."""
-    left = ".".join(p for p in (hop.get("source_schema"), hop.get("source_table")) if p)
-    right = ".".join(
-        p for p in (hop.get("target_schema"), hop.get("target_table")) if p
-    )
+
+    def left(column: str | None) -> str:
+        return _sql_name(
+            hop.get("source_schema"), hop.get("source_table"), column, dialect=dialect
+        )
+
+    def right(column: str | None) -> str:
+        return _sql_name(
+            hop.get("target_schema"), hop.get("target_table"), column, dialect=dialect
+        )
+
     source_type = hop.get("source_type") or ""
     target_type = hop.get("target_type") or ""
     trim = bool(hop.get("trim"))
     source = _join_operand(
-        f"{left}.{hop.get('source_column')}",
+        left(hop.get("source_column")),
         source_type,
         target_type,
         trim=trim,
         dialect=dialect,
     )
     target = _join_operand(
-        f"{right}.{hop.get('target_column')}",
+        right(hop.get("target_column")),
         target_type,
         source_type,
         trim=trim,
@@ -938,14 +965,14 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
     # rows the key does not.
     for pair in hop.get("also") or []:
         other_source = _join_operand(
-            f"{left}.{pair.get('source_column')}",
+            left(pair.get("source_column")),
             pair.get("source_type") or "",
             pair.get("target_type") or "",
             trim=bool(pair.get("trim")),
             dialect=dialect,
         )
         other_target = _join_operand(
-            f"{right}.{pair.get('target_column')}",
+            right(pair.get("target_column")),
             pair.get("target_type") or "",
             pair.get("source_type") or "",
             trim=bool(pair.get("trim")),

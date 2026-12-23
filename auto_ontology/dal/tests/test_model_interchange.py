@@ -828,6 +828,21 @@ def test_importing_onto_a_stored_foreign_key_fills_only_a_missing_name(
     assert [row["constraint_name"] for row in rows] == [expected]
 
 
+def test_a_foreign_key_listed_twice_imports_once(world: World) -> None:
+    fk = s.column__foreign_key
+    by_source = fk.c.source_column_id == world.customer_ref
+    store().query_write(fk.update().where(by_source).values(constraint_name=None))
+    document = _document(world)
+    listed = document.data_layer.foreign_keys
+    pair = next(f for f in listed if f.source_column_id == world.customer_ref)
+    listed.append(pair.model_copy(update={"constraint_name": "fk_customer"}))
+
+    mi.apply_import_model(document, replace=False)
+
+    rows = store().query_read(select(fk.c.constraint_name).where(by_source))
+    assert [row["constraint_name"] for row in rows] == ["fk_customer"]
+
+
 def test_an_unresolvable_reference_is_rejected(world) -> None:
     """A payload naming an id it does not carry must fail, not half-apply."""
     document = _document(world)
