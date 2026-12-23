@@ -392,3 +392,11 @@ def test_a_supported_negative_does_not_hide_a_stale_one() -> None:
         [{"cash_flow": -800}],
         unverified="Net income was -500",
     ) == ["500"]
+
+
+def test_a_negative_number_in_a_text_cell_supports_the_same_figure() -> None:
+    rows = [{"note": "Net income was \u2212500", "revenue": 800}]
+    answer = "Net income was -500, revenue 800."
+    assert contradicted_numbers(answer, rows, unverified="It was \u2212500") == []
+    assert contradicted_numbers("Net income was -500.", rows[:1]) == []
+    assert contradicted_numbers("Net income was -900.", rows[:1]) == ["-900"]

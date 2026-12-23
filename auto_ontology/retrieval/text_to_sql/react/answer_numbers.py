@@ -199,6 +199,19 @@ def numbers_in(text: str) -> list[Quantity]:
     return found
 
 
+def _values_in(text: str) -> list[float]:
+    """The numbers *text* states, both ways where it makes them negative.
+
+    -500 is the same figure as "\u2212500" and "a loss of 500".
+    """
+    return [
+        n
+        for q in numbers_in(text)
+        for value, _ in q.readings
+        for n in ((value, -value) if q.negative else (value,))
+    ]
+
+
 def _prose(response: str) -> str:
     """The response without code spans and days of the month."""
     return _DAY_OF_MONTH.sub(" ", _CODE.sub(" ", response or ""))
@@ -241,7 +254,7 @@ def _cell_values(rows: list[dict[str, Any]]) -> list[float]:
             if number is not None:
                 values.append(number)
             elif isinstance(cell, str):
-                values.extend(n for q in numbers_in(cell) for n, _ in q.readings)
+                values.extend(_values_in(cell))
     return values
 
 
@@ -381,13 +394,7 @@ def contradicted_numbers(
     derived = _derived_values(rows)
 
     if unverified:
-        # -500 is the same figure as "\u2212500" and "a loss of 500".
-        stale = [
-            n
-            for q in numbers_in(_prose(unverified))
-            for value, _ in q.readings
-            for n in ((value, -value) if q.negative else (value,))
-        ]
+        stale = _values_in(_prose(unverified))
         leaked = [
             q
             for q in checked
