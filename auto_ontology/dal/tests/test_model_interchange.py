@@ -861,6 +861,44 @@ def test_a_foreign_key_listed_twice_imports_once(world: World) -> None:
     assert _pair_names(world.customer_ref) == ["fk_customer"]
 
 
+def test_an_import_cannot_add_a_pair_to_a_stored_key(world: World) -> None:
+    """An additive import must not amend the warehouse's ``fk_customer``: the
+    new pair is linked, but without the name that would group it into the key."""
+    _name_pair(world.customer_ref, "fk_customer")
+    regions = [
+        _add(
+            s.catalog_column,
+            table_id=table,
+            name="region",
+            data_type="text",
+            ordinal_position=9,
+            is_nullable=True,
+        )
+        for table in (world.orders, world.customers)
+    ]
+    document = _document(world)
+    pair = next(
+        f
+        for f in document.data_layer.foreign_keys
+        if f.source_column_id == world.customer_ref
+    )
+    document.data_layer.foreign_keys.append(
+        pair.model_copy(
+            update={"source_column_id": regions[0], "target_column_id": regions[1]}
+        )
+    )
+
+    mi.apply_import_model(document, replace=False)
+
+    assert store().query_read(
+        select(s.column__foreign_key.c.target_column_id).where(
+            s.column__foreign_key.c.source_column_id == regions[0]
+        )
+    ) == [{"target_column_id": regions[1]}]
+    assert _pair_names(regions[0]) == []
+    assert _pair_names(world.customer_ref) == ["fk_customer"]
+
+
 def test_a_pair_in_two_keys_keeps_both_names_through_export_and_import(
     world: World,
 ) -> None:

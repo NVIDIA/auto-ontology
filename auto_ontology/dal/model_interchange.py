@@ -1754,6 +1754,8 @@ def _import_foreign_keys(
     each name. A stored pair with no name (ingested before names were kept)
     takes the document's, so its composite key groups again. A stored name is
     never replaced: it came from the warehouse, the document from a copy of it.
+    Nor is one extended: a name already stored between the same two tables is
+    not given to another pair, which stays linked but unnamed.
     """
     names: dict[tuple[str, str], set[str]] = {}
     for fk in document.data_layer.foreign_keys:
@@ -1786,6 +1788,38 @@ def _import_foreign_keys(
             .distinct()
         )
     }
+    new = {pair: n for pair, n in names.items() if pair not in named and n}
+    if not new:
+        return
+    column = s.catalog_column
+    source_col, target_col = column.alias(), column.alias()
+    table_of = {
+        row["id"]: row["table_id"]
+        for row in store().query_read(
+            select(column.c.id, column.c.table_id).where(
+                column.c.id.in_({c for pair in new for c in pair})
+            )
+        )
+    }
+    # A name the warehouse already declares between these tables is its key;
+    # adding a pair to it would amend that declaration for every reader.
+    taken = {
+        (row["source_table"], row["target_table"], row["constraint_name"])
+        for row in store().query_read(
+            select(
+                source_col.c.table_id.label("source_table"),
+                target_col.c.table_id.label("target_table"),
+                member.c.constraint_name,
+            )
+            .select_from(
+                member.join(
+                    source_col, source_col.c.id == member.c.source_column_id
+                ).join(target_col, target_col.c.id == member.c.target_column_id)
+            )
+            .where(member.c.constraint_name.in_({x for n in new.values() for x in n}))
+            .distinct()
+        )
+    }
     _link(
         member,
         [
@@ -1794,9 +1828,9 @@ def _import_foreign_keys(
                 "target_column_id": target,
                 "constraint_name": name,
             }
-            for (source, target), pair_names in names.items()
-            if (source, target) not in named
+            for (source, target), pair_names in new.items()
             for name in sorted(pair_names)
+            if (table_of[source], table_of[target], name) not in taken
         ],
     )
 
