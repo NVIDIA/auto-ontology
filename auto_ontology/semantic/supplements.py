@@ -127,6 +127,16 @@ states the data owner's definitions of it. Keep what the current description \
 says unless a definition contradicts it. One sentence of at most 30 words; \
 nothing beyond the description and the definitions."""
 
+_TABLE_ATTRIBUTES_SYSTEM = """\
+You are given the data owner's definitions for a whole table in a semantic \
+layer, and the current description of each of its columns. Return a new \
+description only for each column whose description a definition changes \
+(for example a unit, a currency, or what a value stands for); leave the \
+others out, and return an empty list when no definition applies to any \
+column. Keep what a current description says unless a definition \
+contradicts it. One sentence of at most 30 words each; nothing beyond the \
+description and the definitions."""
+
 
 class _SqlAttribute(BaseModel):
     name: str = Field(description="Short name of a few words")
@@ -157,6 +167,15 @@ class _Classification(BaseModel):
 
 class _Description(BaseModel):
     description: str
+
+
+class _AttributeRewrite(BaseModel):
+    attribute: str = Field(description="The attribute's name, exactly as listed")
+    description: str
+
+
+class _AttributeRewrites(BaseModel):
+    rewrites: list[_AttributeRewrite] = Field(default_factory=list)
 
 
 @dataclass
@@ -276,17 +295,29 @@ class _Pending:
         self.fk_done += [None] * (len(self.foreign_keys) - len(self.fk_done))
 
     def note_keys(self) -> set[str]:
-        """The table and column ids its notes are on."""
-        return {
+        """What its notes make rewrite, each by its key.
+
+        A table id stands for the table's Terms, a column id for that column's
+        attributes, and :func:`_attributes_key` of a table with a note on the
+        whole table for the attributes of its other columns.
+        """
+        keys = {
             key
             for n in self.notes
             for key in (n["table_id"], n.get("column_id"))
             if key
         }
+        return keys | {
+            _attributes_key(n["table_id"]) for n in self.notes if not n.get("column_id")
+        }
 
     def rewrite_keys(self) -> set[str]:
         """The table and column ids whose descriptions are still to rewrite."""
         return self.note_keys() if self.redo is None else self.redo & self.note_keys()
+
+
+def _attributes_key(table_id: str) -> str:
+    return f"attributes:{table_id}"
 
 
 @dataclass
@@ -752,23 +783,25 @@ def _redescribe(
 ) -> tuple[dict[str, list[str]], set[str]]:
     """Rewrite the descriptions written before the notes existed.
 
-    Those are the Terms of tables the table stage did not revisit and the
-    described attributes of noted columns; a certified attribute gets a
-    suggestion instead, a certified Term is left alone. Returns the names
-    rewritten, by the table id (for a Term) or column id (for an attribute)
-    whose note caused it, and the ids whose rewrite failed or was cancelled.
-    A Supplement resumed from a failed digest only redoes what failed.
+    Those are the Terms of tables the table stage did not revisit, the
+    described attributes of noted columns, and — for a note on a whole table —
+    the described attributes of the table's other columns, rewritten in
+    batches of :data:`_MAX_PROMPT_COLUMNS` where the note changes them. A
+    certified attribute gets a suggestion instead, a certified Term is left
+    alone. Returns the names rewritten, by the key (see
+    :meth:`_Pending.note_keys`) of what caused it, and the keys whose rewrite
+    failed or was cancelled. A Supplement resumed from a failed digest only
+    redoes what failed.
     """
-    noted_tables: set[str] = set()
-    noted_columns: set[str] = set()
-    for pending in digest.pending:
-        keys = pending.rewrite_keys()
-        noted_tables |= keys & {n["table_id"] for n in pending.notes}
-        noted_columns |= keys & {
-            n["column_id"] for n in pending.notes if n.get("column_id")
-        }
-    if not noted_tables and not noted_columns:
+    keys = set().union(*(p.rewrite_keys() for p in digest.pending))
+    if not keys:
         return {}, set()
+    all_noted_columns = {
+        n["column_id"] for p in digest.pending for n in p.notes if n.get("column_id")
+    }
+    noted_tables = keys & catalog.tables.keys()
+    noted_columns = keys & all_noted_columns
+    whole_tables = [t for t in catalog.tables if _attributes_key(t) in keys]
     notes = fetch_notes_for_tables(
         {n["table_id"] for p in digest.pending for n in p.notes}
     )
@@ -781,32 +814,55 @@ def _redescribe(
         ("attribute", attr["column_id"], attr)
         for attr in fetch_attributes_of_columns(noted_columns)
     ]
+    for table_id in whole_tables:
+        others = [
+            attr
+            for attr in fetch_attributes_of_columns(
+                c.id for c in catalog.tables[table_id].columns.values()
+            )
+            if attr["column_id"] not in all_noted_columns
+        ]
+        jobs += [
+            (
+                "attributes",
+                _attributes_key(table_id),
+                others[i : i + _MAX_PROMPT_COLUMNS],
+            )
+            for i in range(0, len(others), _MAX_PROMPT_COLUMNS)
+        ]
     if not jobs:
         return {}, set()
 
-    def run(job: tuple[str, str, Any]) -> tuple[str, str | None, bool]:
-        """The job's key, the name rewritten (``None``: left alone), and whether it finished."""
+    def run(job: tuple[str, str, Any]) -> tuple[str, list[str], bool]:
+        """The job's key, the names rewritten, and whether it finished."""
         kind, key, item = job
         if is_cancelled():
-            return key, None, False
+            return key, [], False
         try:
             if kind == "term":
                 name = _redescribe_term(item, catalog.tables[key], notes.get(key, []))
-            else:
+                names = [name] if name else []
+            elif kind == "attribute":
                 name = _redescribe_attribute(item, notes.get(item["table_id"], []))
+                names = [name] if name else []
+            else:
+                table = catalog.tables[item[0]["table_id"]]
+                names = _redescribe_table_attributes(
+                    item, table, notes.get(table.id, [])
+                )
         except Exception:
             logger.exception("Supplements: rewriting a %s description failed", kind)
-            return key, None, False
-        return key, name, True
+            return key, [], False
+        return key, names, True
 
     rewritten: dict[str, list[str]] = {}
     failed: set[str] = set()
     with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(jobs))) as pool:
-        for key, name, finished in pool.map(run, jobs):
+        for key, names, finished in pool.map(run, jobs):
             if not finished:
                 failed.add(key)
-            elif name:
-                rewritten.setdefault(key, []).append(name)
+            elif names:
+                rewritten.setdefault(key, []).extend(names)
     return rewritten, failed
 
 
@@ -860,6 +916,51 @@ def _redescribe_attribute(
         set_attribute_description_suggestion(attr["attribute_id"], text)
         return None
     return attr["attribute_name"]
+
+
+def _redescribe_table_attributes(
+    attrs: list[dict[str, Any]], table: _Table, notes: list[dict[str, Any]]
+) -> list[str]:
+    """Rewrite the descriptions of *attrs* that the notes on the whole *table* change.
+
+    One model call for all of them; returns the names rewritten. A certified
+    attribute gets a suggestion instead.
+    """
+    table_notes = [n for n in notes if not n.get("column_id")]
+    by_name = {attr["attribute_name"]: attr for attr in attrs}
+    result = invoke_with_structured_output(
+        get_llm_client(temperature=0.0, max_tokens=4096),
+        [
+            SystemMessage(content=_TABLE_ATTRIBUTES_SYSTEM),
+            HumanMessage(
+                content=f"Table: {table.qualified}\n"
+                "Definitions from the data owner:\n"
+                + "\n".join(note_line(n) for n in table_notes)
+                + "\n\nColumns:\n"
+                + "\n".join(
+                    f"- {attr['attribute_name']} ({attr['column_name']}): "
+                    f"{attr['description']}"
+                    for attr in attrs
+                )
+            ),
+        ],
+        _AttributeRewrites,
+    )
+    if result is None:
+        raise _NoRewrite
+    names = []
+    for rewrite in result.rewrites:
+        attr = by_name.get(rewrite.attribute.strip())
+        text = rewrite.description.strip()
+        if attr is None or not text or text == attr["description"]:
+            continue
+        if attr.get("certified") or not set_attribute_description(
+            attr["attribute_id"], text
+        ):
+            set_attribute_description_suggestion(attr["attribute_id"], text)
+            continue
+        names.append(attr["attribute_name"])
+    return names
 
 
 def _rewrite(system: str, prompt: str) -> str:

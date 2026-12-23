@@ -697,3 +697,148 @@ def test_a_retry_drops_notes_on_tables_no_longer_in_the_catalog(dal) -> None:
     assert [n["text"] for n in pending.notes] == ["Kept."]
     assert pending.dropped == ["note on t:gone"]
     dal["invoke_with_structured_output"].assert_not_called()
+
+
+# --------------------------------------------------------------------------
+# a note on a whole table reaches the descriptions of its columns
+# --------------------------------------------------------------------------
+
+_USD = "All amounts use USD."
+
+
+def _attribute(name: str, column: str, *, certified: bool = False) -> dict[str, Any]:
+    return {
+        "attribute_id": f"a:{name}",
+        "attribute_name": name,
+        "description": f"The {column}.",
+        "certified": certified,
+        "column_id": f"c:balance_v.{column}",
+        "column_name": column,
+        "table_id": "t:balance_v",
+        "table_name": "balance_v",
+        "term_name": "Seat Demand",
+        "term_description": None,
+    }
+
+
+def _table_noted(dal: dict[str, MagicMock], attributes: list[dict[str, Any]]) -> None:
+    _classified(dal, _Classification(notes=[_Note(table="gfn.balance_v", text=_USD)]))
+    dal["fetch_table_terms"].return_value = []
+    dal["fetch_notes_for_tables"].return_value = {
+        "t:balance_v": [{"column_id": None, "column_name": None, "text": _USD}]
+    }
+    _attributes_of(dal, attributes)
+
+
+def _attributes_of(dal: dict[str, MagicMock], attributes: list[dict[str, Any]]) -> None:
+    """Every one of *attributes* for any columns asked about; none for none, as the DAL."""
+    dal["fetch_attributes_of_columns"].side_effect = lambda ids: (
+        attributes if list(ids) else []
+    )
+
+
+def _batched(dal: dict[str, MagicMock], *rewrites: tuple[str, str]) -> None:
+    dal["invoke_with_structured_output"].return_value = sup._AttributeRewrites(
+        rewrites=[
+            sup._AttributeRewrite(attribute=name, description=text)
+            for name, text in rewrites
+        ]
+    )
+
+
+def test_a_table_note_rewrites_the_column_descriptions_it_changes(dal) -> None:
+    _table_noted(
+        dal,
+        [
+            _attribute("Zone", "zone"),
+            _attribute("High Seats", "High_SeatsDesired", certified=True),
+            _attribute("Low Seats", "Low_SeatsDesired"),
+        ],
+    )
+    digest = sup.start_supplement_digest("gfn")
+    _batched(
+        dal,
+        ("Low Seats", "Seats wanted in tier Low, priced in USD."),
+        ("High Seats", "Seats wanted in tier High, priced in USD."),
+        ("Nowhere", "Ignored."),
+    )
+
+    counts = sup.finish_supplement_digest(digest)
+
+    (call,) = dal["invoke_with_structured_output"].call_args_list[1:]
+    prompt = call.args[1][1].content
+    assert _USD in prompt and "- Zone (zone): The zone." in prompt
+    dal["set_attribute_description"].assert_called_once_with(
+        "a:Low Seats", "Seats wanted in tier Low, priced in USD."
+    )
+    dal["set_attribute_description_suggestion"].assert_called_once_with(
+        "a:High Seats", "Seats wanted in tier High, priced in USD."
+    )
+    assert counts.redescribed == 1
+    result = dal["mark_supplement_digested"].call_args.args[3]
+    assert result["redescribed"] == ["Low Seats"]
+
+
+def test_columns_with_their_own_note_are_rewritten_once(dal) -> None:
+    _classified(
+        dal,
+        _Classification(
+            notes=[
+                _Note(table="gfn.balance_v", text=_USD),
+                _Note(table="gfn.balance_v", column="zone", text="A zone code."),
+            ]
+        ),
+    )
+    dal["fetch_table_terms"].return_value = []
+    _attributes_of(
+        dal, [_attribute("Zone", "zone"), _attribute("Low Seats", "Low_SeatsDesired")]
+    )
+    digest = sup.start_supplement_digest("gfn")
+    _batched(dal)
+
+    sup.finish_supplement_digest(digest)
+
+    batch = next(
+        c.args[1][1].content
+        for c in dal["invoke_with_structured_output"].call_args_list
+        if "Columns:" in c.args[1][1].content
+    )
+    assert "Low Seats" in batch and "- Zone" not in batch
+
+
+def test_a_wide_table_is_rewritten_in_batches(dal) -> None:
+    _table_noted(dal, [_attribute(f"C{i}", f"c{i}") for i in range(130)])
+    digest = sup.start_supplement_digest("gfn")
+    _batched(dal)
+
+    sup.finish_supplement_digest(digest)
+
+    batches = dal["invoke_with_structured_output"].call_args_list[1:]
+    columns = [c.args[1][1].content.split("Columns:\n")[1] for c in batches]
+    assert [len(block.splitlines()) for block in columns] == [60, 60, 10]
+
+
+def test_a_failed_table_batch_is_retried_without_the_term(dal) -> None:
+    _table_noted(dal, [_attribute("Low Seats", "Low_SeatsDesired")])
+    dal["fetch_table_terms"].return_value = _terms()
+    digest = sup.start_supplement_digest("gfn")
+
+    def rewrite(_llm, messages, schema):
+        if schema is sup._AttributeRewrites:
+            raise RuntimeError("LLM down")
+        return MagicMock(description="new")
+
+    dal["invoke_with_structured_output"].side_effect = rewrite
+    sup.finish_supplement_digest(digest)
+    state = _saved_state(dal)
+    assert state["redo"] == ["attributes:t:balance_v"]
+
+    _retry(dal, state)
+    dal["invoke_with_structured_output"].side_effect = None
+    _batched(dal, ("Low Seats", "Seats wanted in tier Low, in USD."))
+    dal["set_term_description"].reset_mock()
+    sup.finish_supplement_digest(sup.start_supplement_digest("gfn"))
+
+    dal["set_term_description"].assert_not_called()
+    result = dal["mark_supplement_digested"].call_args.args[3]
+    assert result["redescribed"] == ["Low Seats", "Seat Demand", "Zone"]
