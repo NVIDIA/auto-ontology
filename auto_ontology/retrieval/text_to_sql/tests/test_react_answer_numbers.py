@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from auto_ontology.retrieval.text_to_sql.react.answer_numbers import (
@@ -249,96 +251,96 @@ def test_a_figure_from_the_assumptions_is_caught_when_rows_hold_no_numbers() -> 
 
 # Negative values in finance prose --------------------------------------------
 
-NET_LOSS = [{"net_income": -1234.5}]
 
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        "Net income was -$1,234.50.",
-        "The company posted a net loss of $1,234.50.",
-        "Net income was ($1,234.50).",
-        "Net income was \u2212$1,234.50.",
-    ],
-)
-def test_a_negative_value_written_as_a_loss_passes(answer: str) -> None:
-    # A loss, accounting brackets and a typographic minus all state -1,234.50.
-    assert contradicted_numbers(answer, NET_LOSS) == []
-
-
-def test_a_fall_written_as_an_unsigned_percentage_passes() -> None:
-    rows = [{"revenue_change": -0.032}]
-    assert contradicted_numbers("Revenue fell 3.2% year over year.", rows) == []
-
-
-def test_a_typographic_minus_is_a_sign() -> None:
-    assert [q.readings[0][0] for q in numbers_in("\u2212$1,234.50")] == [-1234.5]
-
-
-def test_a_written_sign_must_still_match_the_rows() -> None:
-    # Only an unsigned number may stand for a negative value; a sign the answer
-    # writes is checked as written.
-    assert contradicted_numbers("Net income was -$1,234.50.", [{"x": 1234.5}]) == [
-        "-$1,234.50"
-    ]
-    assert contradicted_numbers("It was \u2212500 units.", [{"x": 500}]) == [
-        "\u2212500"
-    ]
-    assert contradicted_numbers("A loss of $9,999.", NET_LOSS) == ["$9,999"]
-
-
-@pytest.mark.parametrize(
-    ("answer", "rows", "cited"),
-    [
-        ("Net income was +$1,234.50.", NET_LOSS, "+$1,234.50"),
-        ("Revenue moved +3.2%.", [{"revenue_change": -0.032}], "+3.2%"),
-        ("Revenue moved + 3.2%.", [{"revenue_change": -0.032}], "+ 3.2%"),
-        ("Revenue change: + 3.2%.", [{"revenue_change": -0.032}], "+ 3.2%"),
-        ("Revenue moved (+ 3.2%).", [{"revenue_change": -0.032}], "+ 3.2%"),
-        ("**Change:** + 3.2%", [{"revenue_change": -0.032}], "+ 3.2%"),
-        ("**+ 3.2%** growth", [{"revenue_change": -0.032}], "+ 3.2%"),
-        ("Revenue (Q1) + 3.2%", [{"revenue_change": -0.032}], "+ 3.2%"),
-        ("Revenue moved +  3.2%", [{"revenue_change": -0.032}], "+  3.2%"),
-        ("Revenue moved +\t3.2%", [{"revenue_change": -0.032}], "+\t3.2%"),
-        ("Revenue moved +\u00a03.2%", [{"revenue_change": -0.032}], "+\u00a03.2%"),
-    ],
-)
-def test_a_written_plus_does_not_stand_for_a_negative_value(
-    answer: str, rows: list[dict[str, float]], cited: str
-) -> None:
-    assert contradicted_numbers(answer, rows) == [cited]
-
-
-def test_a_written_plus_matches_a_positive_value() -> None:
-    assert contradicted_numbers("Net income was +$1,234.50.", [{"x": 1234.5}]) == []
+def _is_flagged(answer: str, value: Any, **context: str) -> bool:
+    rows = value if isinstance(value, list) else [{"x": value}]
+    return bool(contradicted_numbers(answer, rows, **context))
 
 
 @pytest.mark.parametrize(
     ("answer", "value"),
     [
-        ("The losses were 100 + 200.", -200),
-        ("The losses were **100** + 200.", -200),
-        ("The losses were $5M + $2M.", -2e6),
-        ("The losses were 1.2 billion + 300 million.", -3e8),
-        ("It fell 30 percent + 2.5 percent.", -0.025),
-        ("The losses were (100) + 200.", -200),
-        ("Losses came from Q1 + 200 write-offs.", -200),
-        ("Net loss:\n+ $1,234.50 in total", -1234.5),
-        ("Net loss:\n  + $1,234.50 in total", -1234.5),
+        ("Net income was -$1,234.50.", -1234.5),
+        ("Net income was \u2212$1,234.50.", -1234.5),
+        ("Net income was \u20ac\u2212500.", -500),
+        ("Net income was ($1,234.50).", -1234.5),
+        ("EBITDA was ($1.2M).", -1.2e6),
+        ("Margin was (3.2%).", -0.032),
+        ("The company posted a net loss of $1,234.50.", -1234.5),
+        ("The net loss for the year was $1,234.50.", -1234.5),
+        ("**Net loss:** $1,234.50", -1234.5),
+        ("| Net loss | $1,234.50 |", -1234.5),
+        ("Revenue fell 3.2% year over year.", -0.032),
+        ("Revenue declined by about 3.2%.", -0.032),
+        ("Revenue saw a 3.2% decline.", -0.032),
+        ("Headcount dropped by 200.", -200),
+        ("The losses were $5M + $2M.", [{"a": -5e6, "b": -2e6}]),
+        ("The net loss was $1,234.50.", 1234.5),
+        ("Net income was +$1,234.50.", 1234.5),
     ],
 )
-def test_a_plus_that_adds_or_starts_a_list_item_is_not_a_sign(
-    answer: str, value: float
+def test_a_negative_value_written_as_one_passes(answer: str, value: Any) -> None:
+    assert not _is_flagged(answer, value)
+
+
+@pytest.mark.parametrize(
+    ("answer", "value"),
+    [
+        ("Net income was $1,234.50.", -1234.5),
+        ("Net income was +$1,234.50.", -1234.5),
+        ("Net income was -$1,234.50.", 1234.5),
+        ("A loss of $9,999.", -1234.5),
+        ("EBITDA was (900).", -500),
+        ("Revenue rose 3.2%.", -0.032),
+        ("Revenue moved + 3.2%.", -0.032),
+        ("Revenue fell +3.2%.", -0.032),
+        ("**+ 3.2%** growth", -0.032),
+        ("Revenue fell to 500.", -500),
+        ("Losses narrowed, and revenue was 500.", -500),
+        ("The total is 100 + 200.", -200),
+    ],
+)
+def test_an_unsigned_number_needs_wording_to_be_negative(
+    answer: str, value: Any
 ) -> None:
-    # The number after it is unsigned, so it may stand for a negative value.
-    assert contradicted_numbers(answer, [{"x": value}]) == []
+    assert _is_flagged(answer, value)
 
 
-def test_a_spaced_plus_matches_a_positive_value() -> None:
-    assert contradicted_numbers("Revenue moved + 3.2%.", [{"x": 0.032}]) == []
+@pytest.mark.parametrize(
+    ("answer", "value"),
+    [
+        ("The balance is 800\u2212300.", [{"cost": 300, "net": 500}]),
+        ("The balance is 800 \u2212300.", [{"cost": 300, "net": 500}]),
+        ("The balance is 800 \u2212 300.", [{"cost": 300, "net": 500}]),
+        ("Between 100\u2212200 units.", [{"low": 100, "high": 200}]),
+        ("The balance was \u2212500.", "USD\u2212500"),
+        ("The balance was USD\u2212500.", "USD\u2212500"),
+    ],
+)
+def test_a_typographic_minus_may_be_a_dash(answer: str, value: Any) -> None:
+    assert not _is_flagged(answer, value)
 
 
-def test_a_number_joined_to_a_typographic_minus_is_still_read() -> None:
-    rows = [{"cost": 300, "net": 500}]
-    assert contradicted_numbers("The balance is 800\u2212300.", rows) == []
-    assert contradicted_numbers("It was USD\u2212500.", [{"x": 800}]) == ["500"]
+@pytest.mark.parametrize(
+    "cited", ["The threshold is 500", "A drop of 500 is the limit"]
+)
+def test_a_number_from_the_sql_does_not_vouch_for_a_negative_row(cited: str) -> None:
+    answer = f"{cited}; the result was 900."
+    assert contradicted_numbers(answer, [{"x": -500}], sql="WHERE y > 500") == ["900"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "net", "assumption", "flagged"),
+    [
+        ("A loss of 500, revenue 800.", 0, "Net income was \u2212500", True),
+        ("Net income was \u2212500, revenue 800.", 0, "Net income was -500", True),
+        ("Net income was 500, revenue 800.", -500, "Net income was 500", True),
+        ("A net loss of 500, revenue 800.", -500, "The net loss was 500", False),
+        ("Net income was \u2212500, revenue 800.", -500, "It was \u2212500", False),
+    ],
+)
+def test_a_figure_from_the_assumptions_is_checked_with_its_sign(
+    answer: str, net: int, assumption: str, flagged: bool
+) -> None:
+    rows = [{"net": net, "revenue": 800}]
+    assert _is_flagged(answer, rows, unverified=assumption) is flagged

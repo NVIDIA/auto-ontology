@@ -27,13 +27,14 @@ within about 1%, it equals a value in the rows (a numeric cell, a number inside
 a text cell), the row count, a column's sum, or, for a short result, a
 difference or ratio of two cells in one row or one column, or a cell's share of
 its column. Thousands separators, currency signs, ``K``/``M``/``B``,
-thousand/million/billion and percentages are understood, and so is a minus
-written as U+2212 (the typographic minus). A number written without a sign may
-stand for a negative value, because finance prose carries the sign in words or
-brackets ("a net loss of $1,234.50", "($1,234.50)", "fell 3.2%"); a sign the
-answer writes is checked as written. A ratio that holds for any data cannot
-support a percentage: a cell over itself, the one value that makes up a whole
-column, and the row count.
+thousand/million/billion and percentages are understood. A ratio that holds for
+any data cannot support a percentage: a cell over itself, the one value that
+makes up a whole column, and the row count.
+
+A negative value also supports an unsigned number that the prose marks as
+negative: "a net loss of $1,234.50", "($1,234.50)", "fell 3.2%". Without such
+wording the sign must match. U+2212 may be a minus or a dash, so the number after
+it is read both ways.
 
 Not checked: years, dates and times, numbers the question states, numbers in the
 SQL (IDs, thresholds, ``LIMIT``), numbers in code spans, numbers inside
@@ -73,18 +74,11 @@ _SCALES = {
 
 _NUMBER = re.compile(
     r"(?<![\w.\-/#])(?<!\d:)"
-    r"(?P<sign>\+[^\S\n]*|[-\u2212]?)[$€£]?(?P<digits>\d[\d,]*(?:\.\d+)?)"
+    r"(?P<sign>[-\u2212]?)[$€£]?(?P<digits>\d[\d,]*(?:\.\d+)?)"
     r"(?:(?P<percent>\s?%|\s(?:percent|pct)\b)"
     r"|(?P<scale>\s?(?:[kmb]|bn)\b|\s(?:thousand|million|billion|trillion)\b))?"
     r"(?![\w\-/%]|[.:]\d)",
     re.IGNORECASE,
-)
-# What comes before a "+" that is set apart from its number ("+ 200") and is not
-# its sign: the start of a line (a list bullet), or a number it adds to.
-_NOT_A_SIGN_AFTER = re.compile(
-    r"(?:^|(?:\d(?:\s?(?:%|[kmb]|bn|thousand|million|billion|trillion|percent|pct))?"
-    r"|\([^\w()]*\d[\d,.]*%?\))[*_]*)[^\S\n]*\Z",
-    re.IGNORECASE | re.MULTILINE,
 )
 _MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
@@ -99,6 +93,20 @@ _DAY_OF_MONTH = re.compile(
 # Quoted SQL and identifiers: fenced blocks and inline code spans.
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 _RANK_WORD = re.compile(r"\b(?:top|bottom|first|last|best|worst)\s+$", re.IGNORECASE)
+# Wording that makes an unsigned number negative: "a loss of 5", "fell by 5%",
+# "5% decline". Only these linking words may stand between ("fell to 5" is 5).
+_NEGATIVE_BEFORE = re.compile(
+    r"\b(?:loss(?:es)?|lost|deficit|negative|down|lower|minus|(?:fall|decline|"
+    r"decrease|drop)s?|fell|fallen|falling|declin(?:ed|ing)|decreas(?:ed|ing)|"
+    r"dropp(?:ed|ing)|shrank|shrunk|contracted|reduced)"
+    r"(?:[ \t*_:|]+(?:of|by|was|is|were|an?|about|around|nearly|almost|roughly|only|"
+    r"approximately|(?:for|in)\s+(?:the\s+)?\w+))*[ \t*_:|]+$",
+    re.IGNORECASE,
+)
+_NEGATIVE_AFTER = re.compile(
+    r"[ \t*_]+(?:net\s+)?(?:loss|deficit|decline|decrease|drop|lower)\b(?!-)",
+    re.IGNORECASE,
+)
 # A number in SQL, and what before a ``-`` says whether it is a sign.
 _SQL_NUMBER = re.compile(r"(?<![A-Za-z_\d.])(-?)\s*(\d+(?:\.\d+)?)(?![\w.])")
 _SQL_UNARY_AFTER = re.compile(
@@ -116,11 +124,20 @@ class Quantity:
     # (value, half a unit of its last written digit) per reading.
     readings: tuple[tuple[float, float], ...]
     percent: bool
-    # Written with a plus or minus; without one, a negative value may back it.
-    signed: bool
     bare_integer: bool
     year: bool
     after_rank_word: bool
+    # Written without a sign, but marked as negative by its words or brackets.
+    worded_negative: bool
+
+
+def _worded_negative(before: str, after: str) -> bool:
+    """Whether the text around an unsigned number says that it is negative."""
+    if before.endswith("("):
+        return after.startswith(")")
+    if before.rstrip().endswith("+"):
+        return False
+    return bool(_NEGATIVE_BEFORE.search(before) or _NEGATIVE_AFTER.match(after))
 
 
 def numbers_in(text: str) -> list[Quantity]:
@@ -133,11 +150,7 @@ def numbers_in(text: str) -> list[Quantity]:
         except ValueError:
             continue
         sign = match.group("sign")
-        cited = match.group(0)
-        if len(sign) > 1 and _NOT_A_SIGN_AFTER.search(text[: match.start()]):
-            cited = cited[len(sign) :]
-            sign = ""
-        if sign in ("-", "\u2212"):
+        if sign == "-":
             number = -number
         decimals = len(digits.split(".")[1]) if "." in digits else 0
         raw_suffix = match.group("scale") or ""
@@ -154,17 +167,20 @@ def numbers_in(text: str) -> list[Quantity]:
         readings = [(number * scale, half_unit * scale)]
         if ambiguous:
             readings.append((number, half_unit))
+        if sign == "\u2212":
+            readings += [(-value, half) for value, half in readings]
         found.append(
             Quantity(
-                text=cited.strip().rstrip(","),
+                text=match.group(0).strip().rstrip(","),
                 readings=tuple(readings),
                 percent=percent,
-                signed=bool(sign),
                 bare_integer=bare,
                 year=bare
                 and re.fullmatch(r"\d{4}", digits) is not None
                 and 1900 <= number <= 2100,
                 after_rank_word=_RANK_WORD.search(text[: match.start()]) is not None,
+                worded_negative=not sign
+                and _worded_negative(text[: match.start()], text[match.end() :]),
             )
         )
     return found
@@ -282,11 +298,11 @@ def _supported(
     cells: list[float],
     derived: _Derived,
     relative: float = _RELATIVE,
+    worded: bool = False,
 ) -> bool:
     def near(target: float) -> bool:
-        # "A loss of $1,234.50" states -1,234.50 without writing the sign.
         return _near(cited, target, relative) or (
-            not cited.signed and target < 0 and _near(cited, -target, relative)
+            worded and target < 0 and _near(cited, -target, relative)
         )
 
     if cited.percent:
@@ -355,14 +371,14 @@ def contradicted_numbers(
             if any(_near(q, n, 0) for n in stale)
             # Exact here: 640 is not backed by a 634 in the rows, although the
             # 1% that forgives rounding elsewhere would say so.
-            and not _supported(q, cells, derived, 0)
+            and not _supported(q, cells, derived, 0, q.worded_negative)
         ]
         if leaked:
             return [q.text for q in leaked]
 
     if not cells:
         return []
-    if any(_supported(q, cells, derived) for q in checked):
+    if any(_supported(q, cells, derived, worded=q.worded_negative) for q in checked):
         return []
     plain = _Derived([], [], [])
     if any(
