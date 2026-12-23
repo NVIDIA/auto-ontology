@@ -5,9 +5,11 @@
 """The probe executor's read-only check, in the connector's dialect."""
 
 from types import SimpleNamespace
+from typing import Any
 
 import pandas as pd
 import pytest
+from sqlglot import exp
 
 from auto_ontology.retrieval.text_to_sql.db_probe import (
     ProbeExecutor,
@@ -25,7 +27,7 @@ def test_probe_parser_uses_value_free_diagnostics(
     parse = executor.sqlglot.parse
     seen: list[int | None] = []
 
-    def observe(*args, **kwargs):
+    def observe(*args: Any, **kwargs: Any) -> list[exp.Expression | None]:
         seen.append(kwargs.get("error_message_context"))
         return parse(*args, **kwargs)
 
