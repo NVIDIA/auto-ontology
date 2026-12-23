@@ -2,9 +2,14 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from pathlib import Path
+
+import duckdb
 import pandas as pd
 import pytest
 
+from auto_ontology.connectors.duckdb import DuckDBDatabase
+from auto_ontology.retrieval.text_to_sql import chat_sql
 from auto_ontology.retrieval.text_to_sql.react import run_sql as tool
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.tests.react_fakes import (
@@ -114,6 +119,355 @@ def test_harmless_functions_still_pass() -> None:
         "GROUP BY 1, 2, 3"
     )
     assert tool.check_sql(sql, "postgres", CATALOG).problems == []
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql", "problem"),
+    [
+        # DuckDB file/network/external-scan/secret/dynamic-SQL functions
+        ("duckdb", "SELECT * FROM read_text('/etc/passwd')", "function read_text()"),
+        ("duckdb", "SELECT * FROM read_blob('/etc/passwd')", "function read_blob()"),
+        ("duckdb", "SELECT * FROM read_csv('/etc/passwd')", "function read_csv()"),
+        (
+            "duckdb",
+            "SELECT * FROM read_csv_auto('/etc/passwd')",
+            "function read_csv_auto()",
+        ),
+        ("duckdb", "SELECT * FROM read_json('/etc/passwd')", "function read_json()"),
+        (
+            "duckdb",
+            "SELECT * FROM read_json_auto('/etc/passwd')",
+            "function read_json_auto()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM read_json_objects('/etc/passwd')",
+            "function read_json_objects()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM read_json_objects_auto('/etc/passwd')",
+            "function read_json_objects_auto()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM read_ndjson('/etc/passwd')",
+            "function read_ndjson()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM read_ndjson_auto('/etc/passwd')",
+            "function read_ndjson_auto()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM read_ndjson_objects('/etc/passwd')",
+            "function read_ndjson_objects()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM read_parquet('/tmp/a.parquet')",
+            "function read_parquet()",
+        ),
+        ("duckdb", "SELECT * FROM read_xlsx('/tmp/a.xlsx')", "function read_xlsx()"),
+        (
+            "duckdb",
+            "SELECT * FROM read_duckdb('/tmp/other.duckdb')",
+            "function read_duckdb()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM parquet_scan('/tmp/a.parquet')",
+            "function parquet_scan()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM parquet_metadata('/tmp/a.parquet')",
+            "function parquet_metadata()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM parquet_schema('/tmp/a.parquet')",
+            "function parquet_schema()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM parquet_file_metadata('/tmp/a.parquet')",
+            "function parquet_file_metadata()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM parquet_kv_metadata('/tmp/a.parquet')",
+            "function parquet_kv_metadata()",
+        ),
+        ("duckdb", "SELECT * FROM csv_scan('/tmp/a.csv')", "function csv_scan()"),
+        ("duckdb", "SELECT * FROM json_scan('/tmp/a.json')", "function json_scan()"),
+        ("duckdb", "SELECT * FROM glob('/etc/*')", "function glob()"),
+        (
+            "duckdb",
+            "SELECT * FROM sqlite_scan('/tmp/a.db', 't')",
+            "function sqlite_scan()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM sqlite_attach('/tmp/a.db')",
+            "function sqlite_attach()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM postgres_scan('dbname=x', 'public', 't')",
+            "function postgres_scan()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM postgres_query('db', 'SELECT 1')",
+            "function postgres_query()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM mysql_scan('db', 't')",
+            "function mysql_scan()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM mysql_query('db', 'SELECT 1')",
+            "function mysql_query()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM iceberg_scan('/tmp/ice')",
+            "function iceberg_scan()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM iceberg_metadata('/tmp/ice')",
+            "function iceberg_metadata()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM iceberg_snapshots('/tmp/ice')",
+            "function iceberg_snapshots()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM delta_scan('/tmp/delta')",
+            "function delta_scan()",
+        ),
+        ("duckdb", "SELECT * FROM httpfs()", "function httpfs()"),
+        (
+            "duckdb",
+            "SELECT * FROM http_get('http://169.254.169.254/latest/meta-data/')",
+            "function http_get()",
+        ),
+        ("duckdb", "SELECT * FROM duckdb_secrets()", "function duckdb_secrets()"),
+        ("duckdb", "SELECT * FROM duckdb_settings()", "function duckdb_settings()"),
+        ("duckdb", "SELECT * FROM duckdb_databases()", "function duckdb_databases()"),
+        (
+            "duckdb",
+            "SELECT * FROM duckdb_extensions()",
+            "function duckdb_extensions()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM pragma_database_size()",
+            "function pragma_database_size()",
+        ),
+        ("duckdb", "SELECT getenv('HOME')", "function getenv()"),
+        (
+            "duckdb",
+            "SELECT current_setting('secret_directory')",
+            "function current_setting()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM which_secret('/tmp/x', 's3')",
+            "function which_secret()",
+        ),
+        ("duckdb", "SELECT * FROM sniff_csv('/etc/passwd')", "function sniff_csv()"),
+        ("duckdb", "SELECT * FROM st_read('/tmp/a.geojson')", "function st_read()"),
+        (
+            "duckdb",
+            "SELECT * FROM query('SELECT * FROM orders')",
+            "function query()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM query_table('orders')",
+            "function query_table()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM json_execute_serialized_sql('{}')",
+            "function json_execute_serialized_sql()",
+        ),
+        # DuckDB replacement-scan string-literal tables
+        (
+            "duckdb",
+            "SELECT * FROM '/etc/passwd'",
+            "string-literal table '/etc/passwd'",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM 'secret.csv' AS s",
+            "string-literal table 'secret.csv'",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM '*.parquet'",
+            "string-literal table '*.parquet'",
+        ),
+        ("duckdb", "FROM '/etc/passwd'", "string-literal table '/etc/passwd'"),
+        ("duckdb", "SELECT * FROM 'orders'", "string-literal table 'orders'"),
+        (
+            "duckdb",
+            "SELECT * FROM main.'/etc/passwd'",
+            "string-literal table '/etc/passwd'",
+        ),
+        # MySQL file read and write primitives
+        ("mysql", "SELECT LOAD_FILE('/etc/passwd')", "function load_file()"),
+        ("mysql", "SELECT load_file('/etc/passwd')", "function load_file()"),
+        ("mysql", "SELECT `LOAD_FILE`('/etc/passwd')", "function load_file()"),
+        ("mysql", "SELECT mysql.LOAD_FILE('/etc/passwd')", "function load_file()"),
+        ("mysql", "SELECT 1 INTO OUTFILE '/tmp/x'", "INTO OUTFILE"),
+        ("mysql", "SELECT 1 INTO DUMPFILE '/tmp/x'", "INTO DUMPFILE"),
+        (
+            "mysql",
+            "SELECT * FROM orders INTO /* bypass */ OUTFILE '/tmp/x'",
+            "INTO OUTFILE",
+        ),
+        ("mysql", "SELECT * FROM orders INTO\nDUMPFILE '/tmp/x'", "INTO DUMPFILE"),
+        # SQLite and T-SQL external access primitives
+        ("sqlite", "SELECT readfile('/etc/passwd')", "function readfile()"),
+        ("sqlite", "SELECT writefile('/tmp/x', 'hi')", "function writefile()"),
+        (
+            "sqlite",
+            "SELECT load_extension('/tmp/evil.so')",
+            "function load_extension()",
+        ),
+        (
+            "tsql",
+            "SELECT * FROM OPENQUERY(srv, 'SELECT 1')",
+            "function openquery()",
+        ),
+        # CTE, subquery, case, quoted, qualified, and dot-chained bypasses
+        (
+            "duckdb",
+            "WITH x AS (SELECT * FROM read_text('/etc/passwd')) SELECT * FROM x",
+            "function read_text()",
+        ),
+        (
+            "duckdb",
+            "WITH x AS (SELECT * FROM '/etc/passwd') SELECT * FROM x",
+            "string-literal table '/etc/passwd'",
+        ),
+        (
+            "duckdb",
+            "SELECT (SELECT content FROM read_text('/etc/passwd'))",
+            "function read_text()",
+        ),
+        (
+            "duckdb",
+            "SELECT amount FROM orders WHERE EXISTS "
+            "(SELECT 1 FROM read_text('/etc/passwd'))",
+            "function read_text()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM orders UNION ALL SELECT * FROM read_text('/etc/passwd')",
+            "function read_text()",
+        ),
+        ("duckdb", "SELECT * FROM READ_TEXT('/etc/passwd')", "function read_text()"),
+        (
+            "duckdb",
+            "SELECT * FROM \"read_text\"('/etc/passwd')",
+            "function read_text()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM main.read_text('/etc/passwd')",
+            "function read_text()",
+        ),
+        (
+            "duckdb",
+            "SELECT * FROM system.main.read_text('/etc/passwd')",
+            "function read_text()",
+        ),
+        (
+            "duckdb",
+            "SELECT 'secret_directory'.current_setting()",
+            "function current_setting()",
+        ),
+        # Dialect-agnostic default parser
+        (None, "SELECT * FROM read_text('/etc/passwd')", "function read_text()"),
+        (None, "SELECT * FROM '/etc/passwd'", "string-literal table '/etc/passwd'"),
+        (None, "SELECT LOAD_FILE('/etc/passwd')", "function load_file()"),
+        (None, "SELECT 1 INTO OUTFILE '/tmp/x'", "INTO OUTFILE"),
+    ],
+)
+def test_file_read_and_external_access_primitives_are_refused(
+    dialect: str | None, sql: str, problem: str
+) -> None:
+    expected = [f"Not allowed in a read query: {problem}"]
+    assert tool.check_read_query(sql, dialect).problems == expected
+    assert tool.check_sql(sql, dialect, CATALOG).problems == expected
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql"),
+    [
+        ("duckdb", 'SELECT amount FROM "orders"'),
+        ("duckdb", "SELECT amount FROM orders WHERE amount > 0"),
+        ("duckdb", "SELECT status FROM customers WHERE status = '/etc/passwd'"),
+        ("duckdb", "SELECT status FROM customers WHERE status = 'INTO OUTFILE'"),
+        ("duckdb", "SELECT status FROM customers WHERE status GLOB 'A*'"),
+        ("duckdb", "SELECT * FROM range(10)"),
+        ("duckdb", "SELECT * FROM generate_series(1, 5)"),
+        ("duckdb", 'SELECT from_json(status, \'{"a": "INT"}\') FROM customers'),
+        ("mysql", "SELECT `amount` FROM `orders` WHERE `amount` > 0"),
+        ("mysql", 'SELECT "amount" FROM "orders"'),
+        ("sqlite", "SELECT status FROM customers WHERE status GLOB 'ACT*'"),
+    ],
+)
+def test_legitimate_queries_are_not_flagged_by_file_read_guard(
+    dialect: str, sql: str
+) -> None:
+    assert tool.check_read_query(sql, dialect).problems == []
+
+
+def test_run_sql_blocks_duckdb_file_read_before_touching_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP_SECRET_VALUE\n")
+    db_path = tmp_path / "shop.duckdb"
+    setup = duckdb.connect(str(db_path))
+    setup.execute("CREATE TABLE orders (order_id INT, cust_ref INT, amount DOUBLE)")
+    setup.execute("INSERT INTO orders VALUES (1, 10, 42.5)")
+    setup.close()
+
+    monkeypatch.setattr(chat_sql, "get_sql_query_timeout_seconds", lambda: 5)
+    monkeypatch.setattr(tool, "catalog_for", lambda *_: CATALOG)
+
+    connector = DuckDBDatabase(str(db_path))
+    try:
+        ctx = ToolContext(connectors=[connector])
+        ctx.show_table(None, "orders")
+
+        legit = tool.run_sql(ctx, "SELECT order_id, amount FROM orders")
+        assert legit.splitlines() == ["1 rows", "order_id | amount", "1 | 42.5"]
+        assert ctx.sql_runs == 1
+
+        for attack in (
+            f"SELECT * FROM read_text('{secret}')",
+            f"SELECT * FROM read_csv('{secret}')",
+            f"SELECT * FROM '{secret}'",
+        ):
+            blocked = tool.run_sql(ctx, attack)
+            assert blocked.startswith("Not run. Fix these first:")
+            assert "TOP_SECRET_VALUE" not in blocked
+        assert ctx.sql_runs == 1
+    finally:
+        connector.close()
 
 
 def test_render_rows_counts_and_caps(monkeypatch: pytest.MonkeyPatch) -> None:
