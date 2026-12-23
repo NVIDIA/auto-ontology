@@ -637,6 +637,15 @@ def _keep_persisted_sample(value: Any, *, repeats: bool = False) -> bool:
     return len(text) <= limit
 
 
+def _result_row_cap(connector: "SQLDatabase") -> int | None:
+    """The connector's :attr:`~SQLDatabase.result_row_cap`, if it declares one.
+
+    Checked as an ``int``: a test double answers every attribute with a mock.
+    """
+    cap = getattr(connector, "result_row_cap", None)
+    return cap if isinstance(cap, int) and not isinstance(cap, bool) else None
+
+
 def _distinct_values_if_low_cardinality(
     connector: "SQLDatabase",
     qualified: str,
@@ -651,7 +660,13 @@ def _distinct_values_if_low_cardinality(
     distinct values) or on any error, so the caller falls back to the
     most-common-values behaviour. The ``LIMIT`` keeps the probe cheap even on
     huge, high-cardinality columns (the scan stops after cap + 1 distinct rows).
+
+    A connector that cuts results at *cap* + 1 rows or fewer could hand back a
+    shortened list that reads as complete, so it is not probed.
     """
+    row_cap = _result_row_cap(connector)
+    if row_cap is not None and row_cap <= cap + 1:
+        return None
     dialect = getattr(connector, "dialect", None)
     quoted = quoted_identifier(col_name, dialect)
     # Built outside the ``try``: a query sqlglot cannot rewrite says nothing
@@ -1288,7 +1303,13 @@ def _profile_columns(
             return {}
     # A sample shorter than the cap is the whole table. A percentage sample can
     # fall short of the cap, but is taken only from a table larger than it.
-    sample_is_partial = sampled_share or len(df) >= _PROFILING_SAMPLE_LIMIT
+    # So is one the connector cut at its own row cap.
+    row_cap = _result_row_cap(connector)
+    sample_is_partial = (
+        sampled_share
+        or len(df) >= _PROFILING_SAMPLE_LIMIT
+        or (row_cap is not None and len(df) >= row_cap)
+    )
 
     type_by_column = {
         col.get("name"): col.get("data_type") for col in columns if col.get("name")
@@ -1591,6 +1612,9 @@ def _profile_columns(
                 # a wide-but-not-huge JSONB column doesn't lose keys to a
                 # cap tuned for a narrower column shape seen elsewhere.
                 sample_values[col_name] = json_keys[:20]
+            # Key names, capped, are never all of a column's values; written so
+            # a column that was text and is now JSON loses an old True.
+            samples_complete[col_name] = False
             continue
 
         repeats = distinct_ratio is not None and distinct_ratio < _UNIQUE_RATIO

@@ -42,6 +42,7 @@ from auto_ontology.retrieval.text_to_sql.react.catalog import (
     _name_hits,
     _uncovered_physical_hits,
     resolve_kinds,
+    sample_values_complete,
 )
 from auto_ontology.semantic.constants import LABEL_COLUMN_ATTRIBUTE, LABEL_TERM
 
@@ -271,7 +272,7 @@ def _column_line(ctx: ToolContext, hit: dict[str, Any]) -> str | None:
     elif column.get("description"):
         details.append(_describe(column["description"]))
     if column.get("sample_values") and not ctx.value_anchors_shown:
-        complete = column.get("sample_values_complete")
+        complete = sample_values_complete(column)
         label = {
             True: "values (all when profiled)",
             False: "values (examples, not all)",

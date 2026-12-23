@@ -122,6 +122,12 @@ class SQLDatabase(ABC):
     #: statement, which during ingestion costs far more than the cap saves.
     supports_statement_timeout: bool = False
 
+    #: The most rows :meth:`execute` returns, when the connector cuts a result
+    #: short without raising; ``None`` when it returns every row. A reader that
+    #: judges "fewer rows than I asked for" to mean "that is all of them" has to
+    #: check this first.
+    result_row_cap: int | None = None
+
     #: Whether :meth:`execute` takes ``read_only=True`` and has the engine
     #: refuse writes for that statement. Agent-issued SQL passes it when this is
     #: set; a parse-level check alone cannot see what a called function does.

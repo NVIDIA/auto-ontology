@@ -3559,3 +3559,53 @@ def test_a_category_missing_from_the_first_rows(
     assert cost.reads["sampling"] >= 1
     assert (cost.reads["category"] > 0) == (check_on and tiers <= 25)
     reset_sampling_breaker("acceptance")
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_result_cut_at_the_connectors_row_cap_is_not_complete(
+    store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+    first_rows_sampling: MagicMock,
+) -> None:
+    """ClickHouse with ``max_rows`` of 20 cuts every result there without an
+    error: the sample is not the whole table, and a 26-row category check
+    could come back short, so it is not run."""
+    first_rows_sampling.side_effect = _random_sample
+    db = _date_loaded_orders(2)
+    reset_sampling_breaker("capped")
+    connector = _mock_connector("clickhouse")
+    connector.database_name = "capped"
+    connector.result_row_cap = 20
+    connector.qualify.side_effect = lambda _schema, name: name
+    connector.execute.side_effect = lambda sql, **_: db.execute(sql).df().head(20)
+
+    _profile(_ORDERS, _ORDER_COLUMNS, connector)
+
+    assert store_samples_complete.call_args.args[1]["tier"] is False
+    assert not any(
+        "SELECT DISTINCT" in c.args[0].upper() for c in connector.execute.call_args_list
+    )
+    reset_sampling_breaker("capped")
+
+
+@patch("auto_ontology.semantic.visit_enter.store_column_date_formats")
+@patch("auto_ontology.semantic.visit_enter.store_column_uniqueness")
+@patch("auto_ontology.semantic.visit_enter.store_column_sample_values")
+def test_a_json_columns_key_names_are_not_complete(
+    store_samples: MagicMock,
+    _unique: MagicMock,
+    _dates: MagicMock,
+    store_samples_complete: MagicMock,
+) -> None:
+    # The key names are capped at 20, so they are never the whole list.
+    sample = pd.DataFrame({"tier": [{"plan": "pro"}, {"seats": 3}] * 5})
+    connector = _tier_connector(sample, [])
+
+    _profile(_TIER_TABLE, [{"name": "tier", "data_type": "jsonb"}], connector)
+
+    assert "tier" in store_samples.call_args[0][1]
+    store_samples_complete.assert_called_once_with("t1", {"tier": False})
