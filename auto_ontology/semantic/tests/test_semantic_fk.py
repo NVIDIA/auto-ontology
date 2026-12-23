@@ -2356,7 +2356,9 @@ def _zone_source(table: str, column: str = "ZoneName") -> dict[str, Any]:
     }
 
 
-def _link_zones(duplicate_zone: bool = False) -> list[tuple[str, str]]:
+def _link_zones(
+    duplicate_zone: bool = False, refers: bool = True
+) -> list[tuple[str, str]]:
     """Run the same-name pass over zone_v, three views and a stray one."""
     connector = DuckDBDatabase(":memory:", read_only=False)
     try:
@@ -2394,9 +2396,13 @@ def _link_zones(duplicate_zone: bool = False) -> list[tuple[str, str]]:
                 "auto_ontology.semantic.semantic_fk.merge_semantic_fk",
                 return_value=True,
             ) as merge,
+            patch(
+                "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+                return_value=(refers, "zone names identify zones"),
+            ),
         ):
             semantic_fk.link_same_named_text_keys("database", keys)
-        assert find.call_args.args[1] == ["ZoneName"]  # "Name" is too generic
+        assert sorted(find.call_args.args[1]) == ["Name", "ZoneName"]
         return [(c.args[0], c.args[1]) for c in merge.call_args_list]
     finally:
         connector.close()
@@ -2412,3 +2418,8 @@ def test_views_are_linked_to_a_text_key_they_share_a_name_with() -> None:
 
 def test_a_text_key_with_a_repeated_value_links_nothing() -> None:
     assert _link_zones(duplicate_zone=True) == []
+
+
+def test_matching_values_are_not_linked_when_the_meaning_differs() -> None:
+    # authors.name and users.name can share every first name.
+    assert _link_zones(refers=False) == []

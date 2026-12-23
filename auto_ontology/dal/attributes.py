@@ -630,8 +630,8 @@ def find_named_columns_without_semantic_fk(
     included: a text column the key step read as a description still may name
     another table's key. Not-useful and ``PII``-tagged columns are left out.
 
-    Rows carry ``id``, ``name``, ``data_type``, ``distinct_values``,
-    ``table_id``, ``table_name`` and ``schema_name``.
+    Rows carry ``id``, ``name``, ``description``, ``data_type``,
+    ``distinct_values``, ``table_id``, ``table_name`` and ``schema_name``.
     """
     if not names:
         return []
@@ -639,6 +639,7 @@ def find_named_columns_without_semantic_fk(
         select(
             s.catalog_column.c.id,
             s.catalog_column.c.name,
+            s.catalog_column.c.description,
             s.catalog_column.c.data_type,
             s.catalog_column.c.distinct_values,
             s.catalog_table.c.id.label("table_id"),

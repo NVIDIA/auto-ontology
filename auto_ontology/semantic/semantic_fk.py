@@ -435,28 +435,6 @@ def _resolve_semantic_fks(
     return total
 
 
-#: Text column names too common to say two tables' columns hold the same thing.
-_GENERIC_TEXT_NAMES = frozenset(
-    {
-        "name",
-        "title",
-        "label",
-        "description",
-        "comment",
-        "comments",
-        "note",
-        "notes",
-        "status",
-        "state",
-        "type",
-        "kind",
-        "category",
-        "value",
-        "text",
-    }
-)
-
-
 def link_same_named_text_keys(
     database_name: str,
     keys: _KeyIndex,
@@ -469,16 +447,16 @@ def link_same_named_text_keys(
     and the main pass never sees them. Here each text key column whose name
     only one key in the database carries is matched with every same-named text
     column of another table. An edge is stored only when the key holds every
-    one of the column's values and the join check, including its uniqueness
-    check on the target, passes. Returns the number of edges written.
+    one of the column's values, the join check, including its uniqueness
+    check on the target, passes, and an LLM shown names and descriptions but
+    no values judges that the column refers to the target: two tables of
+    different people can share every first name. Returns the number of edges
+    written.
     """
     by_name: dict[str, list[dict[str, Any]]] = {}
     for row in keys.targets():
-        name = row["column_name"]
-        if is_string_type(row.get("data_type")) and (
-            name.lower() not in _GENERIC_TEXT_NAMES
-        ):
-            by_name.setdefault(name, []).append(row)
+        if is_string_type(row.get("data_type")):
+            by_name.setdefault(row["column_name"], []).append(row)
     # A name two keys carry says nothing about which one a column refers to.
     targets = {name: rows[0] for name, rows in by_name.items() if len(rows) == 1}
     written = 0
@@ -503,11 +481,19 @@ def link_same_named_text_keys(
             continue
         if _join_returns_rows(keys, col, attribute_id) is not True:
             continue
+        accepted, rationale = _judge_by_meaning(col, attribute_id, target)
+        if not accepted:
+            logger.info(
+                "resolve_semantic_fks [same name]: %s not stored by meaning (%s)",
+                label,
+                rationale or "no rationale",
+            )
+            continue
         evidence = SemanticFkEvidence(
             method="value_confirmed",
             containment=1.0,
             join_verified=True,
-            rationale="same name as the only text key that carries it",
+            rationale=(rationale or "").strip() or None,
         )
         if merge_semantic_fk(col["id"], attribute_id, evidence):
             logger.info("resolve_semantic_fks [same name]: %s linked", label)
