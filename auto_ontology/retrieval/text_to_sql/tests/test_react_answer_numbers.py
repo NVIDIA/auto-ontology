@@ -295,6 +295,11 @@ def test_a_written_sign_must_still_match_the_rows() -> None:
         ("Revenue moved + 3.2%.", [{"revenue_change": -0.032}], "+ 3.2%"),
         ("Revenue change: + 3.2%.", [{"revenue_change": -0.032}], "+ 3.2%"),
         ("Revenue moved (+ 3.2%).", [{"revenue_change": -0.032}], "+ 3.2%"),
+        ("**Change:** + 3.2%", [{"revenue_change": -0.032}], "+ 3.2%"),
+        ("Revenue (Q1) + 3.2%", [{"revenue_change": -0.032}], "+ 3.2%"),
+        ("Revenue moved +  3.2%", [{"revenue_change": -0.032}], "+  3.2%"),
+        ("Revenue moved +\t3.2%", [{"revenue_change": -0.032}], "+\t3.2%"),
+        ("Revenue moved +\u00a03.2%", [{"revenue_change": -0.032}], "+\u00a03.2%"),
     ],
 )
 def test_a_written_plus_does_not_stand_for_a_negative_value(
@@ -311,8 +316,11 @@ def test_a_written_plus_matches_a_positive_value() -> None:
     ("answer", "value"),
     [
         ("The losses were 100 + 200.", -200),
+        ("The losses were **100** + 200.", -200),
+        ("The losses were (100) + 200.", -200),
         ("Losses came from Q1 + 200 write-offs.", -200),
         ("Net loss:\n+ $1,234.50 in total", -1234.5),
+        ("Net loss:\n  + $1,234.50 in total", -1234.5),
     ],
 )
 def test_a_plus_that_adds_or_starts_a_list_item_is_not_a_sign(

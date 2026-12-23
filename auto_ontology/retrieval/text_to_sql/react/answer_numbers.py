@@ -71,18 +71,18 @@ _SCALES = {
     "trillion": 1e12,
 }
 
-# A "+" set apart by a space is a sign after a word or an opening mark ("moved
-# + 3.2%"), but not in a sum ("100 + 200") or as a list bullet.
-_SPACED_PLUS = r"(?:(?<=[^\W\d_] )|(?<=[(:|] )|(?<=\())\+ "
-
 _NUMBER = re.compile(
     r"(?<![\w.\-\u2212/#])(?<!\d:)"
-    rf"(?P<sign>{_SPACED_PLUS}|[-+\u2212]?)[$€£]?"
-    r"(?P<digits>\d[\d,]*(?:\.\d+)?)"
+    r"(?P<sign>\+[^\S\n]*|[-\u2212]?)[$€£]?(?P<digits>\d[\d,]*(?:\.\d+)?)"
     r"(?:(?P<percent>\s?%|\s(?:percent|pct)\b)"
     r"|(?P<scale>\s?(?:[kmb]|bn)\b|\s(?:thousand|million|billion|trillion)\b))?"
     r"(?![\w\-/%]|[.:]\d)",
     re.IGNORECASE,
+)
+# What comes before a "+" that is set apart from its number ("+ 200") and is not
+# its sign: the start of a line (a list bullet), or a number it adds to.
+_NOT_A_SIGN_AFTER = re.compile(
+    r"(?:^|\d%?|\([^\w()]*\d[\d,.]*%?\))[*_]*[^\S\n]*\Z", re.MULTILINE
 )
 _MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
@@ -131,6 +131,10 @@ def numbers_in(text: str) -> list[Quantity]:
         except ValueError:
             continue
         sign = match.group("sign")
+        cited = match.group(0)
+        if len(sign) > 1 and _NOT_A_SIGN_AFTER.search(text[: match.start()]):
+            cited = cited[len(sign) :]
+            sign = ""
         if sign in ("-", "\u2212"):
             number = -number
         decimals = len(digits.split(".")[1]) if "." in digits else 0
@@ -150,7 +154,7 @@ def numbers_in(text: str) -> list[Quantity]:
             readings.append((number, half_unit))
         found.append(
             Quantity(
-                text=match.group(0).strip().rstrip(","),
+                text=cited.strip().rstrip(","),
                 readings=tuple(readings),
                 percent=percent,
                 signed=bool(sign),
