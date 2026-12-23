@@ -32,9 +32,9 @@ any data cannot support a percentage: a cell over itself, the one value that
 makes up a whole column, and the row count.
 
 A negative value also supports an unsigned number that the prose marks as
-negative: "a net loss of $1,234.50", "($1,234.50)", "fell 3.2%". Without such
+negative: "a net loss of $1,234.50", "was ($1,234.50)", "fell 3.2%". Without such
 wording the sign must match. U+2212 may be a minus or a dash, so the number after
-it is read both ways.
+it is read both ways, but right after another number it is a dash.
 
 Not checked: years, dates and times, numbers the question states, numbers in the
 SQL (IDs, thresholds, ``LIMIT``), numbers in code spans, numbers inside
@@ -96,7 +96,7 @@ _RANK_WORD = re.compile(r"\b(?:top|bottom|first|last|best|worst)\s+$", re.IGNORE
 # Wording that makes an unsigned number negative: "a loss of 5", "fell by 5%",
 # "5% decline". Only these linking words may stand between ("fell to 5" is 5).
 _NEGATIVE_BEFORE = re.compile(
-    r"\b(?:loss(?:es)?|lost|deficit|negative|down|lower|minus|(?:fall|decline|"
+    r"\b(?<!number of )(?:loss(?:es)?|lost|deficit|negative|down|lower|minus|(?:fall|decline|"
     r"decrease|drop)s?|fell|fallen|falling|declin(?:ed|ing)|decreas(?:ed|ing)|"
     r"dropp(?:ed|ing)|shrank|shrunk|contracted|reduced)"
     r"(?:[ \t*_:|]+(?:of|by|was|is|were|an?|about|around|nearly|almost|roughly|only|"
@@ -107,10 +107,16 @@ _NEGATIVE_BEFORE = re.compile(
 _NEGATIVE_AFTER = re.compile(
     r"[ \t*_]+(?:net\s+)?(?:loss|deficit|decline|decrease|drop|lower)\b"
     r"(?=[\s*_]*(?:$|[^\w\s*-]|(?:in|of|from|for|on|over|than|versus|vs|compared|"
-    r"year|this|last|and|but|or|to|at|during|since)\b))",
+    r"year|this|last|and|but|or|to|at|during|since|due|because|driven|after|amid)\b))",
     re.IGNORECASE,
 )
-_PLUS_BEFORE = re.compile(r"\+[\s*_]*$")
+# A plus that starts a line is a list bullet if a space follows it.
+_PLUS_BEFORE = re.compile(r"(?:\S[ \t]*\+[\s*_]*|\+[*_]*)$")
+# Before a bracketed number that is the value itself: "net income was (500)".
+# Elsewhere a bracket may be an aside, as in "revenue grew strongly (3.2%)".
+_VALUE_BEFORE = re.compile(r"\b(?:was|were|is)[ \t*_]+$", re.IGNORECASE)
+_CELL_BEFORE = re.compile(r"\|[ \t*_]*$")
+_CELL_AFTER = re.compile(r"\)[ \t*_]*\|")
 # A number in SQL, and what before a ``-`` says whether it is a sign.
 _SQL_NUMBER = re.compile(r"(?<![A-Za-z_\d.])(-?)\s*(\d+(?:\.\d+)?)(?![\w.])")
 _SQL_UNARY_AFTER = re.compile(
@@ -138,7 +144,12 @@ class Quantity:
 def _worded_negative(before: str, after: str) -> bool:
     """Whether the text around an unsigned number says that it is negative."""
     if before.endswith("("):
-        return after.startswith(")")
+        before = before[:-1]
+        if _CELL_BEFORE.search(before):
+            return bool(_CELL_AFTER.match(after))
+        return after.startswith(")") and bool(
+            _VALUE_BEFORE.search(before) or _NEGATIVE_BEFORE.search(before)
+        )
     if _PLUS_BEFORE.search(before):
         return False
     return bool(_NEGATIVE_BEFORE.search(before) or _NEGATIVE_AFTER.match(after))
@@ -171,7 +182,7 @@ def numbers_in(text: str) -> list[Quantity]:
         readings = [(number * scale, half_unit * scale)]
         if ambiguous:
             readings.append((number, half_unit))
-        if sign == "\u2212":
+        if sign == "\u2212" and not text[: match.start()].rstrip()[-1:].isdigit():
             readings += [(-value, half) for value, half in readings]
         found.append(
             Quantity(
