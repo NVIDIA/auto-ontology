@@ -103,10 +103,14 @@ _NEGATIVE_BEFORE = re.compile(
     r"approximately|(?:for|in)\s+(?:the\s+)?\w+))*[ \t*_:|]+$",
     re.IGNORECASE,
 )
+# Not when the word describes what is counted ("500 loss claims").
 _NEGATIVE_AFTER = re.compile(
-    r"[ \t*_]+(?:net\s+)?(?:loss|deficit|decline|decrease|drop|lower)\b(?!-)",
+    r"[ \t*_]+(?:net\s+)?(?:loss|deficit|decline|decrease|drop|lower)\b"
+    r"(?=[\s*_]*(?:$|[^\w\s*-]|(?:in|of|from|for|on|over|than|versus|vs|compared|"
+    r"year|this|last|and|but|or|to|at|during|since)\b))",
     re.IGNORECASE,
 )
+_PLUS_BEFORE = re.compile(r"\+[\s*_]*$")
 # A number in SQL, and what before a ``-`` says whether it is a sign.
 _SQL_NUMBER = re.compile(r"(?<![A-Za-z_\d.])(-?)\s*(\d+(?:\.\d+)?)(?![\w.])")
 _SQL_UNARY_AFTER = re.compile(
@@ -135,7 +139,7 @@ def _worded_negative(before: str, after: str) -> bool:
     """Whether the text around an unsigned number says that it is negative."""
     if before.endswith("("):
         return after.startswith(")")
-    if before.rstrip().endswith("+"):
+    if _PLUS_BEFORE.search(before):
         return False
     return bool(_NEGATIVE_BEFORE.search(before) or _NEGATIVE_AFTER.match(after))
 
@@ -322,7 +326,10 @@ def _supported(
 
 
 def _stated(text: str) -> set[float]:
-    return {n for q in numbers_in(text or "") for n, _ in q.readings}
+    # A typographic minus is read as a dash here, so that a range such as
+    # "100 \u2212500" does not exempt -500 from the check.
+    text = (text or "").replace("\u2212", " ")
+    return {n for q in numbers_in(text) for n, _ in q.readings}
 
 
 def _checked(response: str, question: str, sql: str) -> list[Quantity]:

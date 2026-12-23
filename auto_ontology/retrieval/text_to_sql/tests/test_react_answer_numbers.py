@@ -273,6 +273,7 @@ def _is_flagged(answer: str, value: Any, **context: str) -> bool:
         ("Revenue fell 3.2% year over year.", -0.032),
         ("Revenue declined by about 3.2%.", -0.032),
         ("Revenue saw a 3.2% decline.", -0.032),
+        ("Revenue saw a **3.2% decline** in Q1.", -0.032),
         ("Headcount dropped by 200.", -200),
         ("The losses were $5M + $2M.", [{"a": -5e6, "b": -2e6}]),
         ("The net loss was $1,234.50.", 1234.5),
@@ -295,6 +296,8 @@ def test_a_negative_value_written_as_one_passes(answer: str, value: Any) -> None
         ("Revenue moved + 3.2%.", -0.032),
         ("Revenue fell +3.2%.", -0.032),
         ("**+ 3.2%** growth", -0.032),
+        ("Revenue had + **3.2% decline**.", -0.032),
+        ("There were 500 loss claims.", -500),
         ("Revenue fell to 500.", -500),
         ("Losses narrowed, and revenue was 500.", -500),
         ("The total is 100 + 200.", -200),
@@ -344,3 +347,12 @@ def test_a_figure_from_the_assumptions_is_checked_with_its_sign(
 ) -> None:
     rows = [{"net": net, "revenue": 800}]
     assert _is_flagged(answer, rows, unverified=assumption) is flagged
+
+
+def test_a_range_in_the_question_does_not_exempt_a_negative_number() -> None:
+    assert contradicted_numbers(
+        "The balance is -500, revenue 800.",
+        [{"revenue": 800}],
+        question="Accounts with IDs 100 \u2212500?",
+        unverified="The balance is -500",
+    ) == ["-500"]
