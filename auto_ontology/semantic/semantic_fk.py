@@ -1437,8 +1437,10 @@ def _holds_no_number(keys: _KeyIndex, attribute_id: str) -> bool:
     them could still be integers written out. One scan for a short value that
     starts like a number settles that, far cheaper than counting over the full
     columns, which joins the two. It does not look for the FK's own values:
-    those are a prefix as well, and an engine may match 100 to "00100" or
-    " 100 ". False when the target is unknown or the query fails.
+    those are a prefix as well, and an engine may match 100 to "00100",
+    " 100 ", "\\t100" or ".1e3". Text that starts with a zero counts at any
+    length, since padding has no limit. False when the target is unknown or
+    the query fails.
     """
     target = keys.target(attribute_id)
     if target is None:
@@ -1454,9 +1456,13 @@ def _holds_no_number(keys: _KeyIndex, attribute_id: str) -> bool:
     first = exp.Substring(
         this=key.copy(), start=exp.Literal.number(1), length=exp.Literal.number(1)
     )
-    condition = exp.and_(
-        exp.Length(this=key) <= _MAX_INTEGER_TEXT_LEN,
-        first.isin(*(exp.Literal.string(c) for c in "0123456789+-")),
+    condition = exp.or_(
+        first.eq(exp.Literal.string("0")),
+        exp.and_(
+            exp.Length(this=key) <= _MAX_INTEGER_TEXT_LEN,
+            # TRIM removes spaces only, so other whitespace may still lead.
+            first.isin(*(exp.Literal.string(c) for c in "123456789+-.\t\n\r")),
+        ),
     )
 
     def render(expression: exp.Expression) -> str:

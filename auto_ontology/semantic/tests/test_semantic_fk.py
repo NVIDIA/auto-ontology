@@ -309,6 +309,10 @@ def test_a_text_column_holding_the_fk_values_further_on_is_still_counted() -> No
         (["00100"], False),
         ([" 100 "], False),
         (["-5"], False),
+        (["00000000000000000000100"], False),
+        (["\t100"], False),
+        (["\n100"], False),
+        ([".1e3"], False),
         ([], True),
         ([None, "", "n/a"], True),
         # Starts with a number, but is too long to be one.
