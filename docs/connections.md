@@ -52,6 +52,7 @@ The URL scheme selects the connector:
 | Snowflake     | `snowflake://`              | yes           |
 | ClickHouse    | `clickhouse://`             | yes           |
 | Trino         | `trino://`                  | yes           |
+| PrestoDB      | `presto://`                 | yes           |
 | BigQuery      | `bigquery://`               | yes           |
 | Apache Kyuubi | `kyuubi://`                 | yes           |
 | HeavyDB       | `heavydb://`                | yes           |
@@ -62,6 +63,51 @@ The URL scheme selects the connector:
 
 The registry lives in
 [`auto_ontology/connectors/registry.py`](../auto_ontology/connectors/registry.py).
+
+### PrestoDB
+
+Each PrestoDB connection binds one catalog. Add multiple connections to ingest
+multiple catalogs. In the UI, fill in the host, user, and catalog, then select the
+schemas to ingest. You can also enter one schema directly. For deploy-time
+configuration, use `?schema=<name>` to bind the session and ingest that schema.
+
+```dotenv
+CONNECTION_STRINGS=presto://analyst@presto.example.com:8080/hive?schema=analytics
+```
+
+The official PrestoDB Python client uses HTTP on port 8080 by default. For a
+pasted endpoint without a port, `https://` defaults to 443 and `http://` to 80.
+An explicit port overrides the endpoint's port. A password enables HTTP Basic
+authentication and requires HTTPS. When no transport scheme is specified or
+pasted, the connector uses HTTPS for a password or ports 443 and 8443.
+Certificate verification is on by default. For a private CA, provide its PEM
+bundle path on the Auto Ontology server as `ca_bundle` in the URL or **TLS CA
+Bundle** in the UI. The PEM file must be readable by each Auto Ontology service
+that opens the connection. A CA bundle requires HTTPS with certificate verification
+enabled and takes precedence over `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`.
+URL values containing reserved characters must be percent-encoded.
+
+Auto Ontology reads tables, columns, and view definitions from the catalog's
+`information_schema`. PrestoDB does not expose primary or foreign keys through
+that interface, and `system.runtime.queries` is transient coordinator state.
+The connector therefore does not ingest warehouse key metadata or query history.
+Queries use the Presto SQL dialect. The client returns values such as
+`DECIMAL`, `DATE`, and `TIMESTAMP` as strings. Capped queries set PrestoDB's
+`query_max_run_time` for the query session. The connection test checks that
+the configured user can set this property. If the coordinator denies it, ask
+a PrestoDB administrator to grant the user that permission.
+
+#### Rolling back to a release without PrestoDB
+
+A single PrestoDB connection can prevent an older ingestion service from
+loading other connections. Before downgrading:
+
+1. Remove all `presto://` entries from `CONNECTION_STRINGS`.
+2. Avoid downgrading while saved PrestoDB connections exist.
+
+Deleting a saved connection can permanently remove user-authored semantic
+definitions that re-ingestion cannot restore. Cleanup is asynchronous and
+can also affect a replacement connection with the same database name.
 
 ### BigQuery
 

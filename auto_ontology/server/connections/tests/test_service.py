@@ -352,12 +352,39 @@ def _postgres_connection(**changes: object) -> dict[str, object]:
     }
 
 
+def _presto_connection(**changes: object) -> dict[str, object]:
+    return {
+        "type": "presto",
+        "host": "presto.example.com",
+        "user": "svc",
+        "password": "secret",
+        "database": "sales",
+        **changes,
+    }
+
+
 @pytest.mark.parametrize(
     ("stored", "incoming"),
     [
         # A port left out is the connector's default.
         (_postgres_connection(), _postgres_connection(port="5432")),
         (_postgres_connection(port="5432"), _postgres_connection()),
+        (_presto_connection(), _presto_connection(port="8080")),
+        (_presto_connection(port="8080"), _presto_connection()),
+        *[
+            (_presto_connection(host=host, port=port), _presto_connection(host=host))
+            for host, port in [
+                ("https://presto.example.com/", "443"),
+                ("HTTPS://presto.example.com", "443"),
+                ("http://presto.example.com", "80"),
+                ("https://[2001:db8::1]", "443"),
+                ("[2001:db8::1]", "8080"),
+                ("presto.example.com:8080", "8080"),
+                ("presto.example.com:08080", "8080"),
+                ("https://presto.example.com:443", "443"),
+                ("https://[2001:db8::1]:9443", "9443"),
+            ]
+        ],
         # Booleans the form always sends but an older row may lack.
         (
             _fabric_connection(),
@@ -444,6 +471,18 @@ def test_stored_secret_is_reused_when_only_defaults_or_scope_differ(
         (_postgres_connection(ssl_verify="false"), {"ssl_verify": ""}),
         # A host that pastes its own port is not the connector's default port.
         (_clickhouse_connection(host="ch.example.com:9440"), {"port": "8123"}),
+        (_presto_connection(host="https://presto.example.com:9443"), {"port": "8080"}),
+        (_presto_connection(host="https://presto.example.com"), {"port": "8080"}),
+        (
+            _presto_connection(host="https://presto.example.com", port="8080"),
+            {"port": ""},
+        ),
+        (_presto_connection(host="http://presto.example.com"), {"port": "8080"}),
+        (_presto_connection(host="[2001:db8::1]:9443", port="8080"), {"port": ""}),
+        (
+            _presto_connection(host="https://presto.example.com"),
+            {"host": "http://presto.example.com"},
+        ),
         (_postgres_connection(port="5432"), {"port": "5433"}),
         ({**_fabric_connection(), "token_auth": "true"}, {"token_auth": "false"}),
         (_fabric_connection(), {"include_query_history": "true"}),
@@ -865,6 +904,97 @@ def test_fabric_endpoint_injection_is_rejected_before_any_write(
     write_secret.assert_not_called()
     refresh.assert_not_called()
     trigger_ingest.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["create", "edit", "edit_with_stored_secret"])
+@pytest.mark.parametrize("vault", [False, True])
+@pytest.mark.parametrize(
+    ("endpoint", "message"),
+    [
+        (
+            {"host": "cluster.example:9443/memory?verify_ssl=false&probe="},
+            "PrestoDB host",
+        ),
+        ({"port": "9443/memory?verify_ssl=false&probe="}, "PrestoDB port"),
+        ({"http_scheme": "http"}, "requires HTTPS"),
+        ({"host": "http://cluster.example:8080"}, "requires HTTPS"),
+        ({"http_scheme": "ftp"}, "Unsupported PrestoDB http_scheme"),
+    ],
+)
+def test_invalid_presto_connection_is_rejected_before_any_write(
+    operation: str, vault: bool, endpoint: dict[str, str], message: str
+) -> None:
+    stored = {
+        "type": "presto",
+        "host": "cluster.example",
+        "user": "analyst",
+        "password": "secret",
+        "database": "memory",
+    }
+    connection = {**stored, **endpoint}
+    if operation == "edit_with_stored_secret":
+        # A legacy invalid endpoint must also be rejected when saving it with
+        # unchanged destination settings and an inherited password.
+        stored = connection.copy()
+        connection["password"] = ""
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=vault),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "_refresh_connection_caches") as refresh,
+        patch.object(service, "trigger_ingest") as trigger_ingest,
+        patch("prestodb.dbapi.connect") as connect,
+    ):
+        with pytest.raises(ValueError, match=message):
+            if operation != "create":
+                service.update_connection(database_name="memory", connection=connection)
+            else:
+                service.create_connection(connection=connection)
+    insert_connection.assert_not_called()
+    write_secret.assert_not_called()
+    refresh.assert_not_called()
+    trigger_ingest.assert_not_called()
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("editing", [False, True])
+@pytest.mark.parametrize("vault", [False, True])
+@pytest.mark.parametrize("password", ["", "secret"])
+def test_valid_presto_connection_is_saved_without_opening_session(
+    editing: bool, vault: bool, password: str
+) -> None:
+    stored = {
+        "type": "presto",
+        "host": "cluster.example",
+        "user": "analyst",
+        "password": password,
+        "database": "memory",
+        "http_scheme": "" if password else "http",
+    }
+    connection = {**stored, "password": "" if editing else password}
+    with (
+        patch.object(service, "_stored_connection", return_value=stored),
+        patch.object(service, "_database_already_connected", return_value=False),
+        patch.object(service, "is_vault_configured", return_value=vault),
+        patch.object(service, "insert_connection") as insert_connection,
+        patch.object(service, "write_secret") as write_secret,
+        patch.object(service, "_refresh_connection_caches"),
+        patch.object(service, "trigger_ingest"),
+        patch("prestodb.dbapi.connect") as connect,
+    ):
+        if editing:
+            service.update_connection(database_name="memory", connection=connection)
+        else:
+            service.create_connection(connection=connection)
+    if vault:
+        write_secret.assert_called_once_with("memory", stored)
+        assert insert_connection.call_args.kwargs["connection"] == ""
+    else:
+        write_secret.assert_not_called()
+        assert json.loads(insert_connection.call_args.kwargs["connection"]) == stored
+    connect.assert_not_called()
 
 
 @pytest.mark.parametrize("incoming_type", ["postgres", "snowflake"])
