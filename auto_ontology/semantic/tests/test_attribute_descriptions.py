@@ -146,6 +146,39 @@ def test_identical_descriptions_are_not_repeated(dal) -> None:
     assert prompt.endswith("  - note (integer)")
 
 
+@pytest.mark.parametrize("complete", [True, False, None])
+def test_short_categories_reach_the_prompt_only_in_full_when_verified(
+    complete: bool | None,
+) -> None:
+    values = ["a", "b", "c", "d", "e", "f", "rare"]
+    row = _row(
+        "items",
+        "color",
+        data_type="text",
+        sample_values=values,
+        sample_values_complete=complete,
+    )
+    prompt = stage._prompt([row], {}, {})
+    assert "samples: a, b, c, d, e" in prompt
+    assert (", f, rare" in prompt) is (complete is True)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [str(i) for i in range(26)],
+        [str(i) * 25 for i in range(6)],  # separators put this over budget
+        ["a", "b", "c", "d", "e", "x" * 31],
+        [1, 2, 3, 4, 5, 6],
+    ],
+)
+def test_complete_profiles_keep_existing_sample_limits_when_not_short_text(
+    values: list[str] | list[int],
+) -> None:
+    row = _row("items", "value", sample_values=values, sample_values_complete=True)
+    assert stage._samples(row) == [str(value) for value in values[:5]]
+
+
 def test_date_columns_show_their_format_not_their_samples(dal) -> None:
     dal["rows"].return_value = [
         _row(

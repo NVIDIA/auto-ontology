@@ -32,6 +32,7 @@ from auto_ontology.dal.datasources import (
     store_column_distinct_ratios,
     store_column_distinct_values,
     store_column_sample_values,
+    store_column_sample_values_complete,
     store_column_uniqueness,
     store_empty_column_marks,
 )
@@ -78,6 +79,16 @@ logger = logging.getLogger(__name__)
 
 # Row cap for the per-column profiling sample.
 _PROFILING_SAMPLE_LIMIT = 1000
+# Seed for engines that can repeat a random sample, so recompiling an unchanged
+# table profiles the same rows.
+_RANDOM_SAMPLE_SEED = 7
+# A percentage sample aims for this many times the cap, so rounding and block
+# sampling still fill it; the LIMIT keeps it at the cap.
+_RANDOM_SAMPLE_OVERSAMPLING = 2
+# Postgres SYSTEM sampling takes whole pages, and pages hold neighbouring rows
+# (often one day each). 2x the cap is ~10 pages; 20x spreads the sample over
+# ~100 pages and still reads only 20,000 rows.
+_POSTGRES_PAGE_OVERSAMPLING = 20
 # How long a profiling query may run before it is cancelled, on connectors that
 # support a cap. A bounded sample off a healthy warehouse is seconds; anything
 # past this is an engine that cannot get resources, and waiting out the driver's
@@ -106,9 +117,11 @@ _MAX_REPEATED_SAMPLE_VALUE_LEN = 200
 _EXCLUDED_SAMPLE_TYPES = ("date", "time", "timestamp", "datetime", "uuid")
 # A text column with at most this many distinct values is treated as
 # categorical: we capture its full distinct value set (via a DISTINCT probe)
-# instead of only the most-common values from the first-N-row sample. This
-# ensures rare-but-meaningful enum values (e.g. 'Banned', 'Restricted') land in
-# the embedded description even when the dominant value fills the row prefix.
+# instead of only the most-common values from the sample. This ensures
+# rare-but-meaningful enum values (e.g. 'Banned', 'Restricted') land in the
+# description even when the sample holds none of their rows. The sample's own
+# distinct count decides whether to probe: the table holds at least as many, so
+# a sample past this cap rules the column out.
 _LOW_CARDINALITY_MAX = 25
 # Declared data-type substrings whose values ``COUNT(DISTINCT ...)`` cannot
 # compare on every engine (see ``_is_distinct_countable``).
@@ -236,7 +249,13 @@ class _SamplingCircuitBreaker:
 
     The whole-table uniqueness check (``record_failure(..., uniqueness=True)``)
     keeps a third streak for the same reason: a successful sample or empty-column
-    count must not clear its timeouts.
+    count must not clear its timeouts. The random sample
+    (``record_failure(..., random_sample=True)``) keeps a fourth: the
+    ``LIMIT`` sample that replaces a failed one succeeds, and would otherwise
+    clear the streak every time. Tripping it stops random sampling only. The
+    per-column DISTINCT probe (``record_failure(..., distinct=True)``) keeps a
+    fifth, so probes that time out stop the probing and never the row samples
+    of the tables after them.
     """
 
     def __init__(self) -> None:
@@ -247,6 +266,10 @@ class _SamplingCircuitBreaker:
         self._count_tripped: set[str] = set()
         self._unique_failures: dict[str, int] = defaultdict(int)
         self._unique_tripped: set[str] = set()
+        self._random_failures: dict[str, int] = defaultdict(int)
+        self._random_tripped: set[str] = set()
+        self._distinct_failures: dict[str, int] = defaultdict(int)
+        self._distinct_tripped: set[str] = set()
 
     @staticmethod
     def _key(connector: "SQLDatabase") -> str:
@@ -281,6 +304,22 @@ class _SamplingCircuitBreaker:
         with self._lock:
             self._unique_failures.pop(self._key(connector), None)
 
+    def random_is_open(self, connector: "SQLDatabase") -> bool:
+        with self._lock:
+            return self._key(connector) in self._random_tripped
+
+    def record_random_success(self, connector: "SQLDatabase") -> None:
+        with self._lock:
+            self._random_failures.pop(self._key(connector), None)
+
+    def distinct_is_open(self, connector: "SQLDatabase") -> bool:
+        with self._lock:
+            return self._key(connector) in self._distinct_tripped
+
+    def record_distinct_success(self, connector: "SQLDatabase") -> None:
+        with self._lock:
+            self._distinct_failures.pop(self._key(connector), None)
+
     def record_failure(
         self,
         connector: "SQLDatabase",
@@ -288,17 +327,56 @@ class _SamplingCircuitBreaker:
         *,
         counting: bool = False,
         uniqueness: bool = False,
+        random_sample: bool = False,
+        distinct: bool = False,
     ) -> bool:
         """Count *error* against the warehouse. Returns whether it counted.
 
-        *counting* marks a failure of the empty-column count and *uniqueness*
-        one of the whole-table uniqueness check. Each adds to its own streak,
-        which only a success of the same statement resets, and never to the
-        sampling streak, so neither can disable value sampling.
+        *counting* marks a failure of the empty-column count, *uniqueness* one
+        of the whole-table uniqueness check, *random_sample* one of the random
+        sample and *distinct* one of the DISTINCT probe. Each adds to its own
+        streak, which only a success of the same statement resets, and never to
+        the sampling streak, so none can disable value sampling.
         """
         if not isinstance(error, TimeoutError) and not is_infrastructure_error(error):
             return False
         key = self._key(connector)
+        if distinct:
+            with self._lock:
+                self._distinct_failures[key] += 1
+                newly_tripped = (
+                    self._distinct_failures[key] >= _MAX_CONSECUTIVE_SAMPLE_FAILURES
+                    and key not in self._distinct_tripped
+                )
+                if newly_tripped:
+                    self._distinct_tripped.add(key)
+            if newly_tripped:
+                logger.warning(
+                    "Distinct-value probes disabled for %s — %d consecutive "
+                    "probes timed out or could not reach the warehouse. "
+                    "Categories keep the sample's values.",
+                    key,
+                    _MAX_CONSECUTIVE_SAMPLE_FAILURES,
+                )
+            return True
+        if random_sample:
+            with self._lock:
+                self._random_failures[key] += 1
+                newly_tripped = (
+                    self._random_failures[key] >= _MAX_CONSECUTIVE_SAMPLE_FAILURES
+                    and key not in self._random_tripped
+                )
+                if newly_tripped:
+                    self._random_tripped.add(key)
+            if newly_tripped:
+                logger.warning(
+                    "Random sampling disabled for %s — %d consecutive random "
+                    "samples timed out or could not reach the warehouse. "
+                    "Profiling samples the first rows instead.",
+                    key,
+                    _MAX_CONSECUTIVE_SAMPLE_FAILURES,
+                )
+            return True
         if uniqueness:
             with self._lock:
                 self._unique_failures[key] += 1
@@ -360,6 +438,10 @@ class _SamplingCircuitBreaker:
             self._count_tripped.discard(key)
             self._unique_failures.pop(key, None)
             self._unique_tripped.discard(key)
+            self._random_failures.pop(key, None)
+            self._random_tripped.discard(key)
+            self._distinct_failures.pop(key, None)
+            self._distinct_tripped.discard(key)
 
 
 _sampling_breaker = _SamplingCircuitBreaker()
@@ -541,14 +623,16 @@ def _distinct_values_if_low_cardinality(
             "Distinct-value probe on %s.%s skipped: %s", qualified, col_name, exc
         )
         return None
+    if _sampling_breaker.distinct_is_open(connector):
+        return None
     try:
         df = execute_capped(connector, sql)
     except Exception as exc:
         # Falling back to the row sample's top-N is a fine outcome, but a probe
         # that times out is not free: it is a full column scan per text column,
         # and staying silent lets a degrading warehouse burn the cap on every
-        # one of them while the cheap row sample keeps resetting the streak.
-        if _sampling_breaker.record_failure(connector, exc):
+        # one of them. Its own streak, so the row samples of later tables go on.
+        if _sampling_breaker.record_failure(connector, exc, distinct=True):
             logger.warning(
                 "Distinct-value probe on %s.%s failed (%s) — using the row "
                 "sample's most-common values instead",
@@ -557,6 +641,7 @@ def _distinct_values_if_low_cardinality(
                 type(exc).__name__,
             )
         return None
+    _sampling_breaker.record_distinct_success(connector)
     if df is None or df.empty:
         return None
     values = [_json_ready_sample(v) for v in df.iloc[:, 0].tolist()]
@@ -847,6 +932,121 @@ def _unsampled_column_names(
     }
 
 
+def _row_count(connector: "SQLDatabase", qualified: str) -> int | None:
+    """How many rows *qualified* holds, or ``None`` when that is not known.
+
+    Postgres answers from ``pg_class``'s planner estimate, which costs nothing;
+    a relation it has no estimate for is counted only when ``TABLESAMPLE`` can
+    sample it, so a view is never scanned just to be refused. Every other
+    engine counts.
+    """
+    dialect = getattr(connector, "dialect", None)
+    if dialect == "postgres":
+        name = qualified.replace("'", "''")
+        # A partitioned parent holds no estimate of its own (autovacuum never
+        # analyzes one), so its leaves' estimates are added up instead.
+        df = execute_capped(
+            connector,
+            "SELECT CASE WHEN c.relkind = 'p' THEN ("
+            "SELECT SUM(GREATEST(l.reltuples, 0))::bigint "
+            "FROM pg_partition_tree(c.oid) t JOIN pg_class l ON l.oid = t.relid "
+            "WHERE t.isleaf) ELSE c.reltuples::bigint END AS ao_rows "
+            "FROM pg_class c "
+            f"WHERE c.oid = to_regclass('{name}') AND c.relkind IN ('r', 'm', 'p')",
+        )
+        if df is None or df.empty:
+            return None
+        estimate = df.iloc[0, 0]
+        if estimate is not None and int(estimate) >= 0:
+            return int(estimate)
+    df = execute_capped(connector, f"SELECT COUNT(*) AS ao_rows FROM {qualified}")
+    if df is None or df.empty:
+        return None
+    return int(df.iloc[0, 0])
+
+
+def _random_sample_sql(
+    connector: "SQLDatabase", select_list: str, qualified: str
+) -> tuple[str | None, bool]:
+    """A random sample of up to the cap's rows, and whether it samples a share.
+
+    The SQL is ``None`` to read the first rows instead. ``LIMIT`` returns the
+    rows the engine reaches first, which on a table loaded by date are one
+    day's. Engines that sample a fixed number of rows do so directly. The
+    others sample a share of the rows, sized from the row count; a table no
+    larger than the cap is read whole by ``LIMIT`` anyway, so it gets ``None``,
+    as does an engine without a sampling clause.
+    """
+    dialect = getattr(connector, "dialect", None)
+    limit = _PROFILING_SAMPLE_LIMIT
+    head = f"SELECT {select_list} FROM {qualified}"
+    if dialect == "snowflake":
+        return f"{head} SAMPLE ({limit} ROWS)", False
+    if dialect == "duckdb":
+        return (
+            f"{head} USING SAMPLE reservoir({limit} ROWS) "
+            f"REPEATABLE ({_RANDOM_SAMPLE_SEED})"
+        ), False
+    if dialect not in ("databricks", "spark", "postgres", "trino"):
+        return None, False
+    rows = _row_count(connector, qualified)
+    if rows is None or rows <= limit:
+        return None, False
+    factor = (
+        _POSTGRES_PAGE_OVERSAMPLING
+        if dialect == "postgres"
+        else _RANDOM_SAMPLE_OVERSAMPLING
+    )
+    percent = min(100.0, 100.0 * limit * factor / rows)
+    share = f"{percent:.6f}".rstrip("0").rstrip(".")
+    # The sampled rows come back in scan order, so the LIMIT alone would keep
+    # the oversampled share's first rows; shuffling the small set first keeps
+    # the spread. The shuffle is fixed where the sample is, so a repeatable
+    # sample keeps the same rows: Postgres orders by a hash of the row's
+    # address. Trino can seed neither.
+    if dialect == "postgres":
+        clause = f"TABLESAMPLE SYSTEM ({share}) REPEATABLE ({_RANDOM_SAMPLE_SEED})"
+        shuffle = "md5(tableoid::text || ctid::text)"
+    elif dialect == "trino":
+        clause = f"TABLESAMPLE BERNOULLI ({share})"
+        shuffle = "random()"
+    else:
+        clause = f"TABLESAMPLE ({share} PERCENT) REPEATABLE ({_RANDOM_SAMPLE_SEED})"
+        shuffle = f"rand({_RANDOM_SAMPLE_SEED})"
+    return f"{head} {clause} ORDER BY {shuffle} LIMIT {limit}", True
+
+
+def _random_sample(
+    connector: "SQLDatabase", table_name: str, select_list: str, qualified: str
+) -> tuple[pd.DataFrame | None, bool]:
+    """Rows sampled at random across *qualified*, and whether a share was sampled.
+
+    No frame means sample the first rows, and also stands for any failure: the
+    caller then runs the ``LIMIT`` sample it always ran, so a random sample can
+    only improve on it.
+    """
+    if _sampling_breaker.random_is_open(connector):
+        return None, False
+    try:
+        sql, share = _random_sample_sql(connector, select_list, qualified)
+        if sql is None:
+            return None, False
+        df = execute_capped(connector, sql)
+    except Exception as exc:
+        _sampling_breaker.record_failure(connector, exc, random_sample=True)
+        logger.warning(
+            "[%s] random sample failed (%s) — sampling the first rows instead",
+            table_name,
+            type(exc).__name__,
+        )
+        return None, False
+    _sampling_breaker.record_random_success(connector)
+    _sampling_breaker.record_success(connector)
+    if df is None or df.empty:
+        return None, False
+    return df, share
+
+
 def calculate_columns_profiling(
     table: dict[str, Any],
     columns: list[dict[str, Any]],
@@ -880,15 +1080,21 @@ def calculate_columns_profiling(
     the warehouse. They get no profile at all -- no samples, ``is_unique``,
     ratio, or format.
 
-    Runs ``SELECT * ... LIMIT 1000`` and, for every column, computes an
+    Samples up to 1000 rows at random across the table where the engine can
+    (``_random_sample``, under ``probe_distinct_values``), else runs
+    ``SELECT * ... LIMIT 1000``, and, for every column, computes an
     ``is_unique`` flag (at least 95% of non-null values distinct, the measured
     share persisted as ``distinct_ratio``) and the 5 most-common
-    values. When the sample is full (the table may hold more rows than it
+    values. When the sample is partial (the table holds more rows than it
     read) and ``probe_distinct_values`` is on, every column it judged unique is
     measured again over the whole table in one statement
-    (``_table_distinct_ratios``), and that ratio replaces the sample's. For non-unique text columns whose sample yields fewer than 5
-    distinct values, runs a ``SELECT DISTINCT`` probe to capture rare enum
-    values that the row prefix may have missed.
+    (``_table_distinct_ratios``), and that ratio replaces the sample's. A
+    non-unique text column whose sample holds at most ``_LOW_CARDINALITY_MAX``
+    distinct values is a category: it gets its full value set, from the sample
+    when that is the whole table and from a ``SELECT DISTINCT`` probe
+    otherwise, so a value the sample holds no row of is not lost.
+    ``sample_values_complete`` records whether a column's stored values are
+    all it holds.
 
     ``probe_distinct_values`` gates only that second step. The bounded
     ``SELECT * ... LIMIT 1000`` runs whenever one of the three switches above is
@@ -969,27 +1175,40 @@ def calculate_columns_profiling(
     else:
         select_list = "*"
 
-    try:
-        sql = with_row_limit(
-            f"SELECT {select_list} FROM {qualified}",
-            _PROFILING_SAMPLE_LIMIT,
-            getattr(connector, "dialect", None),
-        )
-    except ValueError as exc:
-        logger.warning("[%s] column profiling skipped: %s", table_name, exc)
-        return {}
-    try:
-        df = execute_capped(connector, sql)
-    except Exception as exc:
-        _sampling_breaker.record_failure(connector, exc)
-        logger.warning(
-            "[%s] column profiling query failed — skipping", table_name, exc_info=True
-        )
-        return {}
-    _sampling_breaker.record_success(connector)
+    # A random sample reads the whole table on some engines, so it runs under
+    # the switch that gates the other unbounded reads.
+    df, sampled_share = (
+        _random_sample(connector, table_name, select_list, qualified)
+        if probe_distinct_values
+        else (None, False)
+    )
+    if df is None:
+        try:
+            sql = with_row_limit(
+                f"SELECT {select_list} FROM {qualified}",
+                _PROFILING_SAMPLE_LIMIT,
+                getattr(connector, "dialect", None),
+            )
+        except ValueError as exc:
+            logger.warning("[%s] column profiling skipped: %s", table_name, exc)
+            return {}
+        try:
+            df = execute_capped(connector, sql)
+        except Exception as exc:
+            _sampling_breaker.record_failure(connector, exc)
+            logger.warning(
+                "[%s] column profiling query failed — skipping",
+                table_name,
+                exc_info=True,
+            )
+            return {}
+        _sampling_breaker.record_success(connector)
 
-    if df is None or df.empty:
-        return {}
+        if df is None or df.empty:
+            return {}
+    # A sample shorter than the cap is the whole table. A percentage sample can
+    # fall short of the cap, but is taken only from a table larger than it.
+    sample_is_partial = sampled_share or len(df) >= _PROFILING_SAMPLE_LIMIT
 
     type_by_column = {
         col.get("name"): col.get("data_type") for col in columns if col.get("name")
@@ -997,6 +1216,8 @@ def calculate_columns_profiling(
 
     profiling: dict[str, dict[str, Any]] = {}
     sample_values: dict[str, list] = {}
+    # Whether a column's stored values are all the values it holds.
+    samples_complete: dict[str, bool] = {}
     uniqueness: dict[str, bool] = {}
     distinct_ratios: dict[str, float] = {}
     date_formats: dict[str, str] = {}
@@ -1062,25 +1283,28 @@ def calculate_columns_profiling(
 
         declared_type = type_by_column.get(col_name)
 
-        # For categorical text columns that did not yield a full top-N set from
-        # the first-N-row sample, prefer the full distinct value set. Rare enum
-        # values (e.g. 'Banned') otherwise never make it into the embedded
-        # description when a dominant value fills the sampled row prefix.
-        # Skip the DISTINCT probe when the sample already produced _PROFILING_TOP_N
-        # values — that is enough for embedding and avoids a full-table scan
-        # per column on warehouses where DISTINCT + LIMIT does not early-stop.
+        # A categorical text column gets its full distinct value set, the most
+        # common first, so a tier or status the sample holds no row of (e.g.
+        # 'Banned') still reaches the model. The DISTINCT probe reads the
+        # table; when it is off or fails, a sample of the whole table holds
+        # every value as well.
         col_values = top5
+        distinct_in_sample = len(first_by_key)
+        complete = False
         if (
             capture_sample_values
-            and probe_distinct_values
             and not is_unique
-            and len(top5) < _PROFILING_TOP_N
+            and distinct_in_sample <= _LOW_CARDINALITY_MAX
             and _is_text_sample_type(declared_type)
             and col_name not in empty_set
         ):
-            distinct_vals = _distinct_values_if_low_cardinality(
-                connector, qualified, col_name, _LOW_CARDINALITY_MAX
-            )
+            distinct_vals = None
+            if probe_distinct_values:
+                distinct_vals = _distinct_values_if_low_cardinality(
+                    connector, qualified, col_name, _LOW_CARDINALITY_MAX
+                )
+            if distinct_vals is None and not sample_is_partial:
+                distinct_vals = list(first_by_key.values())
             if distinct_vals is not None:
                 merged = list(top5)
                 seen_keys = {_sample_key(value) for value in merged}
@@ -1090,6 +1314,9 @@ def calculate_columns_profiling(
                         seen_keys.add(key)
                         merged.append(value)
                 col_values = merged
+                complete = True
+        if not sample_is_partial and distinct_in_sample <= len(col_values):
+            complete = True
 
         # SQLite (and other loosely-typed sources) declare dates as TEXT, so the
         # declared type alone misses them: infer from the values as well, which
@@ -1287,6 +1514,12 @@ def calculate_columns_profiling(
 
         repeats = distinct_ratio is not None and distinct_ratio < _UNIQUE_RATIO
         filtered = [v for v in col_values if _keep_persisted_sample(v, repeats=repeats)]
+        # A value dropped for its length leaves the list short of complete. A
+        # column none of whose values can be stored keeps its old samples, so
+        # it is written False: the old list must not still claim to be all.
+        samples_complete[col_name] = (
+            bool(filtered) and complete and len(filtered) == len(col_values)
+        )
         if _is_text_sample_type(declared_type):
             # Checked against the full up-to-1000-row sample, not just the
             # top-5/distinct values kept for display — a minority format can
@@ -1298,6 +1531,8 @@ def calculate_columns_profiling(
                 filtered.append(
                     f"[WARNING mixed date formats observed: {', '.join(shapes)}]"
                 )
+                # The warning is no value, so a list holding it is not all values.
+                samples_complete[col_name] = False
         if filtered:
             sample_values[col_name] = filtered
 
@@ -1308,6 +1543,7 @@ def calculate_columns_profiling(
         # beside the marks of an earlier compilation.
         with write_transaction():
             store_column_sample_values(table_id, sample_values)
+            store_column_sample_values_complete(table_id, samples_complete)
             store_empty_column_marks(
                 table_id,
                 empty_columns,
@@ -1322,7 +1558,7 @@ def calculate_columns_profiling(
         # already holds; a full one only saw the table's first rows.
         # An unbounded read, so it runs under the same switch as the DISTINCT
         # probe and the empty-column count.
-        if probe_distinct_values and len(df) >= _PROFILING_SAMPLE_LIMIT:
+        if probe_distinct_values and sample_is_partial:
             candidates = [
                 name
                 for name, unique in uniqueness.items()
