@@ -29,7 +29,9 @@ One call does three things, all through existing data-access functions:
 2. **Search by name** — :func:`fetch_global_search`, the catalog's substring
    search, which finds codes an embedding misses (``CDSCode``, ``T-BIL``). A
    word that looks copied from a schema is also matched against physical table
-   and column names, which attribute display names do not carry.
+   and column names, which attribute display names do not carry. A name in
+   backticks or double quotes — in the query, or in the question and its
+   evidence — is matched whole.
 3. **Expand one step along the graph** — a term's tables
    (:func:`fetch_term_table_pairs`) and an attribute's owning column
    (:func:`fetch_attr_column_contexts`), each table with its columns, stored
@@ -48,13 +50,17 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 import sqlglot
 from sqlglot import exp
 
 from auto_ontology.catalog.constants import Labels
-from auto_ontology.dal.attributes import fetch_attr_column_contexts, find_join_path
+from auto_ontology.dal.attributes import (
+    fetch_attr_column_contexts,
+    find_join_path,
+    semantic_fk_is_data_backed,
+)
 from auto_ontology.dal.candidates import expand_info
 from auto_ontology.dal.datasources import (
     fetch_schema_ids_for_database,
@@ -62,8 +68,9 @@ from auto_ontology.dal.datasources import (
 )
 from auto_ontology.dal.search import fetch_global_search, search_tokens
 from auto_ontology.dal.terms import fetch_semantic_coverage, fetch_term_table_pairs
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.retrieval.data_access.candidates import _get_candidates_information
-from auto_ontology.retrieval.text_to_sql.react import config
+from auto_ontology.retrieval.text_to_sql.react import config, jsonb_render
 from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
 from auto_ontology.retrieval.text_to_sql.react.siblings import sibling_lines
 from auto_ontology.utils.column_types import is_string_type
@@ -112,34 +119,72 @@ _PHYSICAL_KEEP: dict[str, int] = {Labels.TABLE: 3, Labels.COLUMN: 5}
 _NAME_SEARCH_LIMIT = 10
 _TERM_TABLE_LIMIT = 3
 _JOIN_PAIRS_PER_CALL = 10
-_MAX_DESCRIPTION_CHARS = 160
 _MAX_DEFINITION_CHARS = 500
 _MAX_SAMPLE_VALUES = 5
-
 # A word the model most likely copied from a schema rather than wrote in
 # English: it has an underscore, a hyphen, a digit, or a capital inside it.
 _IDENTIFIER_RE = re.compile(r"^(?=.*[_\-\d]|.+[A-Z]).+$")
 
+# A name quoted the way SQL quotes an identifier, in backticks or double quotes.
+_QUOTED_RE = re.compile(r"`([^`]+)`|\"([^\"]+)\"")
+
+#: What a name quoted in the question or its evidence is searched against.
+_QUOTED_NAME_TYPES = {LABEL_TERM, LABEL_COLUMN_ATTRIBUTE, *_PHYSICAL_LABELS.values()}
+
+#: A word with a piece shorter than this is never searched in pieces: a piece
+#: that short is in most of the catalog's names.
+_MIN_PIECE_CHARS = 2
+
 
 def resolve_kinds(kinds: list[str] | None) -> list[str]:
-    """Labels to search for *kinds*; every label when none or none are known."""
+    """Labels to search for *kinds*; every label when none or none are known.
+
+    Saved custom analyses are left out while ``custom_analysis_enabled`` is off,
+    so the agent is never shown one (asking for ``analysis`` alone falls back to
+    everything else).
+    """
     labels = [
         label for kind in (kinds or []) for label in KIND_LABELS.get(kind.lower(), [])
     ]
-    return labels or [label for labels in KIND_LABELS.values() for label in labels]
+    everything = [label for labels in KIND_LABELS.values() for label in labels]
+    if is_flag_enabled("custom_analysis_enabled"):
+        return labels or everything
+    labels = [label for label in labels if label != Labels.CUSTOM_ANALYSIS]
+    return labels or [label for label in everything if label != Labels.CUSTOM_ANALYSIS]
+
+
+def _quoted_names(text: str) -> list[str]:
+    """The names *text* quotes in backticks or double quotes, as written."""
+    names = (m.group(1) or m.group(2) for m in _QUOTED_RE.finditer(text))
+    return list(dict.fromkeys(n.strip() for n in names if n.strip()))
 
 
 def _identifier_words(query: str) -> list[str]:
-    """Words to search as names: those that look copied from a schema.
+    """Words outside quotes to search as names: those that look copied from a schema.
 
     A query of one word is that word alone, with no sentence around it to tell
     it from English, so it is searched as a name too: ``custref`` has no
     underscore, digit or capital, and would otherwise never reach a column.
     """
-    words = [w for w in (w.strip("\"'`.,;:()[]?") for w in query.split()) if w]
-    if len(words) > 1:
+    rest = _QUOTED_RE.sub(" ", query)
+    words = [w for w in (w.strip("\"'`.,;:()[]?") for w in rest.split()) if w]
+    if len(words) > 1 or _quoted_names(query):
         words = [w for w in words if _IDENTIFIER_RE.match(w)]
     return list(dict.fromkeys(words))
+
+
+def _word_token_lists(word: str) -> list[list[str]]:
+    """Token lists to search *word* by, each tried only when the one before found nothing.
+
+    The word whole first, separators included. Then split at its separators,
+    so the same name written with another separator is still found -- unless a
+    piece is too short to mean anything alone.
+    """
+    whole = [word.lower()]
+    pieces = search_tokens(word)
+    if not pieces or pieces == whole or min(map(len, pieces)) < _MIN_PIECE_CHARS:
+        return [whole]
+    return [whole, pieces]
 
 
 def _meaning_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
@@ -204,12 +249,38 @@ def _name_scopes(
     ]
 
 
+def _names_found(
+    tokens: list[str],
+    object_types: set[str],
+    schema_ids: list[str],
+    *,
+    include_description: bool,
+) -> list[dict]:
+    if not tokens:
+        return []
+    return [
+        row
+        for types, data_ids in _name_scopes(object_types, schema_ids)
+        for row in fetch_global_search(
+            tokens,
+            types,
+            include_description=include_description,
+            data_ids=data_ids,
+            limit=_NAME_SEARCH_LIMIT,
+        )
+    ]
+
+
 def _name_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
-    """Substring hits on names: the whole query, then each identifier in it.
+    """Substring hits on names: the whole query, then each name in it.
 
     The whole query has to match every token in one name or one description,
-    which a sentence rarely does — so a word that looks copied from a schema is
-    also searched alone, by name only, and against physical names too.
+    which a sentence rarely does — so a name the query quotes, and a word that
+    looks copied from a schema, is also searched alone, by name only, and
+    against physical names too. A quoted name is matched whole, and so are the
+    names the question and its evidence quote, on the episode's first call. A
+    word inside a name quoted in the same call is not searched alone: it would
+    add every name sharing that word to the one the quote names exactly.
 
     Physical names are searched in the target database only: the search keeps
     its first rows across the whole catalog, and with many databases sharing a
@@ -221,31 +292,48 @@ def _name_hits(ctx: ToolContext, query: str, labels: list[str]) -> list[dict]:
     physical = semantic | {
         _PHYSICAL_LABELS[lb] for lb in labels if lb in _PHYSICAL_LABELS
     }
-    searches = [(search_tokens(query), True, semantic)]
+    query_quoted = [name.lower() for name in _quoted_names(query)]
+    episode_quoted: list[str] = []
+    if not ctx.quoted_names_searched:
+        ctx.quoted_names_searched = True
+        episode_quoted = [
+            name.lower() for name in _quoted_names(f"{ctx.question}\n{ctx.evidence}")
+        ]
+    quoted = query_quoted + episode_quoted
+    searches = [([search_tokens(query)], True, semantic)]
+    searches += [([[name]], False, physical) for name in query_quoted]
     searches += [
-        (search_tokens(word), False, physical) for word in _identifier_words(query)
+        (_word_token_lists(word), False, physical)
+        for word in _identifier_words(query)
+        if not any(word.lower() in name for name in quoted)
     ]
+    searches += [([[name]], False, _QUOTED_NAME_TYPES) for name in episode_quoted]
     schema_ids = (
         fetch_schema_ids_for_database(ctx.database_name) if ctx.database_name else []
     )
 
     raw: list[dict] = []
-    for tokens, include_description, object_types in searches:
-        if not tokens:
-            continue
-        for types, data_ids in _name_scopes(object_types, schema_ids):
-            raw += fetch_global_search(
+    for token_lists, include_description, object_types in searches:
+        for tokens in token_lists:
+            found = _names_found(
                 tokens,
-                types,
+                object_types,
+                schema_ids,
                 include_description=include_description,
-                data_ids=data_ids,
-                limit=_NAME_SEARCH_LIMIT,
             )
+            raw += found
+            if found:
+                break
     hits = [{"id": h["id"], "label": h["label"], "name": h.get("name")} for h in raw]
     extra = expand_info([{"id": h["id"], "label": h["label"]} for h in hits])
+    enriched: list[dict] = []
     for hit in hits:
-        hit.update(extra.get(hit["id"]) or extra.get(str(hit["id"])) or {})
-    return hits
+        fields = extra.get(hit["id"]) or extra.get(str(hit["id"]))
+        if hit["label"] == LABEL_SQL_ATTRIBUTE and not fields:
+            continue
+        hit.update(fields or {})
+        enriched.append(hit)
+    return enriched
 
 
 def _merge_hits(*searches: list[dict]) -> list[dict]:
@@ -335,22 +423,153 @@ def _in_database(ctx: ToolContext, table: dict) -> bool:
     )
 
 
+def _without_flagged_columns(table: dict) -> dict:
+    """*table* without the columns flagged not useful, except its partition columns.
+
+    The flag says a column carries nothing a question needs; shown, it still
+    invites a filter, and the answer then drops rows the question wanted. A
+    partition column stays even when flagged, so the partition columns take
+    precedence over the flag: the table line names them, and a question that
+    bounds one needs the column for its filter.
+    """
+    columns = table.get("columns") or []
+    partition = _partition_lowered(table)
+    return {
+        **table,
+        "columns": [
+            c
+            for c in columns
+            if not c.get("is_not_useful")
+            or str(c.get("name") or "").lower() in partition
+        ],
+    }
+
+
+def _with_own_descriptions(table: dict) -> dict:
+    """*table* with each column described by its catalog description alone.
+
+    Unless :func:`config.attribute_descriptions_enabled`, in which case the
+    description already chosen between the column's and its attribute's stays.
+    """
+    if config.attribute_descriptions_enabled():
+        return table
+    columns = [
+        {
+            **c,
+            "description": c.get("own_description"),
+            "description_certified": bool(c.get("own_description_certified")),
+        }
+        for c in table.get("columns") or []
+    ]
+    return {**table, "columns": columns}
+
+
+def _holds_no_value(column: dict) -> bool:
+    """Whether profiling proved *column* NULL in every row (``sample_values`` of ``[]``)."""
+    return column.get("sample_values") == []
+
+
+def _without_sample_values(table: dict) -> dict:
+    """*table* without its sample values; a column's "no value" mark is not one."""
+    columns = [
+        {**c, "sample_values": [] if _holds_no_value(c) else None}
+        for c in table.get("columns") or []
+    ]
+    return {**table, "columns": columns}
+
+
 def _qualified(table: dict) -> str:
     return ".".join(p for p in (table.get("schema_name"), table.get("name")) if p)
 
 
+def _partition_names(table: dict) -> list[str]:
+    """The table's recorded partition columns that are still its columns.
+
+    Empty when nothing is recorded. A recorded name the table no longer has is
+    left out everywhere: the record can be older than the columns, and a
+    filter on a column that is gone is not a query.
+    """
+    names = table.get("partition_columns")
+    if not isinstance(names, (list, tuple)):
+        return []
+    current = {str(c.get("name") or "").lower() for c in table.get("columns") or []}
+    return [str(name) for name in names if name and str(name).lower() in current]
+
+
+def _partition_lowered(table: dict) -> frozenset[str]:
+    return frozenset(name.lower() for name in _partition_names(table))
+
+
+def _compact_partition_note(table: dict) -> str:
+    """The short form of :func:`_partition_note`, for a table already explained."""
+    names = _partition_names(table)
+    return f" [partitioned by: {', '.join(names)}]" if names else ""
+
+
+def _partition_note(table: dict) -> str:
+    """What the table line says about partitioning; empty when nothing is recorded.
+
+    Rendered from the stored field, not written into a description, so it is
+    never clipped and its wording can change without a new ingest. It invites
+    a filter only where the question itself bounds the column's own values: a
+    filter the question did not ask for, or a guessed value, drops rows it
+    wanted.
+    """
+    names = _partition_names(table)
+    if not names:
+        return ""
+    if len(names) == 1:
+        return (
+            f" [partition column: {names[0]} — filter on it only when the question "
+            "bounds this column's own values; never invent a filter or guess a "
+            "value]"
+        )
+    return (
+        f" [partition columns: {', '.join(names)} — filter on one only when the "
+        "question bounds that column's own values; never invent a filter or "
+        "guess a value]"
+    )
+
+
 def _clip(text: Any, limit: int) -> str:
     collapsed = " ".join(str(text or "").split())
-    return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
+    if not config.catalog_clipping_enabled() or len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: limit - 1] + "…"
 
 
-def _sample_values(values: Any) -> str:
+def sample_values_complete(column: dict) -> bool | None:
+    """Whether *column*'s stored values are all it holds; ``None`` if not known.
+
+    A JSON column's values are its key names, capped, so never all of it: a
+    flag stored while the column was still text does not carry over.
+    """
+    complete = column.get("sample_values_complete")
+    if complete is True and jsonb_render.is_json_type(column.get("data_type")):
+        return False
+    return complete
+
+
+def _sample_values(values: Any, complete: bool | None = None) -> str:
+    """*values* as the column line shows them, or ``""`` when there are none.
+
+    *complete* is whether they are all the column's values. A full list is
+    shown whole and says so; a partial one says it holds examples, so the model
+    looks a value up rather than conclude one it was not shown does not exist.
+    A full list says when it was full, since rows added after profiling can
+    hold new values. ``None`` (not known) shows the values unlabelled.
+    """
     if not values:
         return ""
     if isinstance(values, str):
         values = [values]
-    shown = [repr(v) for v in list(values)[:_MAX_SAMPLE_VALUES]]
-    return ", ".join(shown)
+    if config.catalog_clipping_enabled() and not complete:
+        values = list(values)[:_MAX_SAMPLE_VALUES]
+    shown = ", ".join(repr(v) for v in values)
+    if complete is None:
+        return f"values: {shown}"
+    label = "all when profiled" if complete else "examples, not all"
+    return f"values ({label}): {shown}"
 
 
 #: Tags a column the search matched, so a table that shows every column still
@@ -358,31 +577,109 @@ def _sample_values(values: Any) -> str:
 _MATCH_MARK = " ← matches the query"
 
 
-def _column_line(column: dict, matched: set[str] | frozenset[str] = frozenset()) -> str:
-    """One column; *matched* is the lowercase names the search matched."""
-    parts = [f"  {column.get('name')} {column.get('data_type') or ''}".rstrip()]
+#: Says a column held no value when it was profiled. It is a snapshot from
+#: compile time: a table loaded afterwards may fill the column, so the line is
+#: a hint to prefer another column and no ban on this one.
+_EMPTY_COLUMN_MARK = (
+    "no values when profiled at compile time; "
+    "prefer another column unless the question needs this one"
+)
+
+
+#: Marks a description or definition a person certified. The model is told to
+#: prefer these over uncertified ones that compete.
+_CERTIFIED_MARK = "[certified]"
+
+
+def _described(text: Any, certified: Any) -> str:
+    """*text* clipped for display, marked when it is certified."""
+    clipped = _clip(text, config.max_description_chars())
+    return f"{_CERTIFIED_MARK} {clipped}" if certified else clipped
+
+
+def _key_marks(table: dict) -> dict[str, str]:
+    """The mark *table*'s primary key column gets, by lowercase name.
+
+    Only a single-column key is marked. A key of several columns is not: named
+    on its columns, it reads as "many rows per entity" and invites a
+    ``COUNT(DISTINCT ...)`` where the question counts rows; and marking any one
+    of them alone would claim it identifies a row.
+    """
+    keys = [str(k) for k in table.get("pk") or []]
+    return {keys[0].lower(): " PRIMARY KEY"} if len(keys) == 1 else {}
+
+
+def _column_head(column: dict, key_marks: dict[str, str]) -> str:
+    head = f"  {column.get('name')} {column.get('data_type') or ''}".rstrip()
+    return head + key_marks.get(str(column.get("name") or "").lower(), "")
+
+
+def _column_line(
+    column: dict,
+    key_marks: dict[str, str],
+    matched: set[str] | frozenset[str] = frozenset(),
+    partition: frozenset[str] = frozenset(),
+) -> str:
+    """One column; *matched* is the lowercase names the search matched.
+
+    A JSON column whose description documents its keys gets one more line per
+    key, with the expression that reads it (:mod:`.jsonb_render`).
+
+    *partition* is the lowercase names of the table's partition columns.
+    """
+    parts = [_column_head(column, key_marks)]
     if str(column.get("name") or "").lower() in matched:
         parts.append(_MATCH_MARK)
+    json_keys = jsonb_render.parse(column.get("description"), column.get("data_type"))
     details = []
-    if column.get("description"):
-        details.append(_clip(column["description"], _MAX_DESCRIPTION_CHARS))
-    if samples := _sample_values(column.get("sample_values")):
-        details.append(f"values: {samples}")
+    if _holds_no_value(column):
+        details.append(_EMPTY_COLUMN_MARK)
+    if str(column.get("name") or "").lower() in partition:
+        details.append("partition column")
+    if json_keys is not None:
+        details.append(
+            _described(json_keys.summary, column.get("description_certified"))
+        )
+    elif column.get("description"):
+        details.append(
+            _described(column["description"], column.get("description_certified"))
+        )
+    if samples := _sample_values(
+        column.get("sample_values"), sample_values_complete(column)
+    ):
+        details.append(samples)
     if column.get("format"):
         details.append(f"format: {column['format']}")
     if column.get("semantic_fk"):
         details.append(f"references {column['semantic_fk']}")
     if details:
         parts.append(" — " + "; ".join(details))
-    return "".join(parts)
+    line = "".join(parts)
+    if json_keys is None:
+        return line
+    keys = jsonb_render.key_lines(
+        str(column.get("name") or ""),
+        column.get("data_type"),
+        json_keys,
+        lambda text: _clip(text, config.max_description_chars()),
+    )
+    return "\n".join([line, *keys])
+
+
+def _is_partition(column: dict, partition: frozenset[str]) -> bool:
+    return str(column.get("name") or "").lower() in partition
 
 
 def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
     """Columns to render for *table*, and how many were left out.
 
     A table at or under the column cap shows every column. A wider one shows
-    the columns the search matched, the key, and the columns that reference
-    another table — the ones a query is most likely to need — up to the cap.
+    the columns a query is most likely to need, up to the cap, taken in this
+    order: the columns the search matched, the key, the partition columns up
+    to half the cap, the columns that reference another table, then the
+    remaining partition columns. The partition columns thus cannot push out a
+    match, the key or a reference, and the table line names every one of them
+    whether shown or not.
     """
     columns = list(table.get("columns") or [])
     cap = config.max_columns_per_table()
@@ -390,25 +687,47 @@ def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
         return columns, 0
     keys = {str(k) for k in table.get("pk") or []}
     lowered = {m.lower() for m in matched}
+    partition = _partition_lowered(table)
 
     def priority(column: dict) -> int:
         name = str(column.get("name") or "")
         if name.lower() in lowered:
             return 0
-        if name in keys:
+        if name in keys or name.lower() in partition:
             return 1
         return 2 if column.get("semantic_fk") else 3
 
-    chosen = sorted((c for c in columns if priority(c) < 3), key=lambda c: priority(c))[
-        :cap
-    ]
+    ranked = sorted((c for c in columns if priority(c) < 3), key=priority)
+    kept: set[int] = set()
+
+    def take(group: list[dict], most: int = cap) -> None:
+        added = 0
+        for column in group:
+            if len(kept) >= cap or added >= most:
+                return
+            if id(column) not in kept:
+                kept.add(id(column))
+                added += 1
+
+    partition_columns = [c for c in ranked if _is_partition(c, partition)]
+    take([c for c in ranked if priority(c) == 0])
+    take([c for c in ranked if str(c.get("name") or "") in keys])
+    take(partition_columns, max(1, cap // 2))
+    take([c for c in ranked if c.get("semantic_fk")])
+    take(partition_columns)
+    chosen = [c for c in ranked if id(c) in kept]
     return chosen, len(columns) - len(chosen)
 
 
 def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
-    header = f"TABLE {_qualified(table)}"
+    note = _compact_partition_note(table) if seen_before else _partition_note(table)
+    header = f"TABLE {_qualified(table)}{note}"
     if table.get("description"):
-        header += f" — {_clip(table['description'], _MAX_DESCRIPTION_CHARS)}"
+        header += (
+            f" — {_described(table['description'], table.get('description_certified'))}"
+        )
+    key_marks = _key_marks(table)
+    partition = _partition_lowered(table)
     if seen_before:
         lowered = {m.lower() for m in matched}
         columns = [
@@ -417,10 +736,12 @@ def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
             if str(c.get("name")).lower() in lowered
         ]
         lines = [header + " (shown earlier; matched columns only)"]
-        return "\n".join(lines + [_column_line(c) for c in columns])
+        return "\n".join(
+            lines + [_column_line(c, key_marks, partition=partition) for c in columns]
+        )
     columns, hidden = _shown_columns(table, matched)
     lowered = {m.lower() for m in matched}
-    lines = [header] + [_column_line(c, lowered) for c in columns]
+    lines = [header] + [_column_line(c, key_marks, lowered, partition) for c in columns]
     if hidden:
         lines.append(
             f"  … {hidden} more columns not shown; retrieve with a narrower query "
@@ -433,49 +754,83 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
     """*table* in a few lines, for when its full block does not fit.
 
     Keeps the description and the columns a query most likely needs -- the
-    matched ones, the key and the foreign keys -- without their descriptions,
-    and says how to see the rest.
+    matched ones, the key, the partition columns and the foreign keys -- without
+    their descriptions, and says how to see the rest.
     """
-    header = f"TABLE {_qualified(table)}"
+    header = f"TABLE {_qualified(table)}{_compact_partition_note(table)}"
     if table.get("description"):
-        header += f" — {_clip(table['description'], _MAX_DESCRIPTION_CHARS)}"
+        header += (
+            f" — {_described(table['description'], table.get('description_certified'))}"
+        )
     keys = {str(k) for k in table.get("pk") or []}
+    key_marks = _key_marks(table)
     lowered = {m.lower() for m in matched}
     columns = list(table.get("columns") or [])
+    partition = _partition_lowered(table)
     kept = [
         c
         for c in columns
         if str(c.get("name") or "").lower() in lowered
         or str(c.get("name")) in keys
+        or str(c.get("name") or "").lower() in partition
         or c.get("semantic_fk")
     ]
     lines = [header + " (shortened to fit)"]
     for column in kept:
-        line = f"  {column.get('name')} {column.get('data_type') or ''}".rstrip()
+        line = _column_head(column, key_marks)
         if str(column.get("name") or "").lower() in lowered:
             line += _MATCH_MARK
         if column.get("semantic_fk"):
             line += f" — references {column['semantic_fk']}"
+        if _holds_no_value(column):
+            line += f" — {_EMPTY_COLUMN_MARK}"
         lines.append(line)
+    tail = []
     if hidden := len(columns) - len(kept):
-        lines.append(
+        tail.append(
             f"  … {hidden} more columns not shown; retrieve {_qualified(table)} "
             "to see all of them"
         )
-    return "\n".join(lines)
+    # The key lists are the only part that can grow without bound, so they get
+    # whatever room the table and column lines leave under the observation limit
+    # (less the separator _cap adds); otherwise _cap would drop the whole table.
+    room = config.max_observation_chars() - 2 - len("\n".join(lines + tail))
+    for column in kept:
+        json_keys = jsonb_render.parse(
+            column.get("description"), column.get("data_type")
+        )
+        if json_keys is None:
+            continue
+        name = str(column.get("name") or "")
+        line = f"  {name} keys: " + jsonb_render.key_names(
+            name, column.get("data_type"), json_keys
+        )
+        if len(line) + 1 > room:
+            if room - 1 > len(f"  {name} keys: ") + 1:
+                lines.append(line[: room - 2] + "…")
+            break
+        lines.append(line)
+        room -= len(line) + 1
+    return "\n".join(lines + tail)
 
 
 def _definition_block(hit: dict) -> str | None:
     """A line for a hit that carries meaning beyond a table: a definition."""
     label = hit.get("label")
     name = hit.get("name") or hit.get("text") or ""
-    description = _clip(hit.get("description"), _MAX_DESCRIPTION_CHARS)
+    description = _clip(hit.get("description"), config.max_description_chars())
     if label == LABEL_SQL_ATTRIBUTE:
         line = f"ATTRIBUTE {name}"
         if hit.get("term_name"):
             line += f" (of {hit['term_name']})"
-        if description:
-            line += f" — {description}"
+        # After the dash: the text before it is read back as the name.
+        detail = " ".join(
+            part
+            for part in (_CERTIFIED_MARK if hit.get("certified") else "", description)
+            if part
+        )
+        if detail:
+            line += f" — {detail}"
         if hit.get("sql"):
             line += f"\n  SQL: {_clip(hit['sql'], _MAX_DEFINITION_CHARS)}"
         return line
@@ -525,6 +880,11 @@ def _join_operand(
 
 
 def _hop_text(hop: dict, dialect: str = "") -> str:
+    """One join crossing; marked ``/* unverified */`` when its edge was found
+    by a method the data does not back. The mark is a SQL comment so a
+    condition copied into a query still runs. A hop with no method is not
+    marked: edges stored before methods were recorded carry none, declared
+    keys included."""
     left = ".".join(p for p in (hop.get("source_schema"), hop.get("source_table")) if p)
     right = ".".join(
         p for p in (hop.get("target_schema"), hop.get("target_table")) if p
@@ -546,6 +906,9 @@ def _hop_text(hop: dict, dialect: str = "") -> str:
         trim=trim,
         dialect=dialect,
     )
+    method = hop.get("method")
+    if method is not None and not semantic_fk_is_data_backed(method):
+        return f"{source} = {target} /* unverified */"
     return f"{source} = {target}"
 
 
@@ -576,8 +939,8 @@ def _sql_tables(sql: str | None) -> set[tuple[str | None, str | None]]:
 def _tables_in_view(sql: str | None) -> set[tuple[str | None, str | None]]:
     """The tables a definition's SQL names *and* the model is shown.
 
-    The SQL is clipped for display (see :func:`_definition_block`), so a table
-    named only past the cut was never seen and must not count as in view.
+    The SQL may be clipped for display (see :func:`_definition_block`), so a
+    table named only past the cut was never seen and must not count as in view.
     """
     shown = _clip(sql, _MAX_DEFINITION_CHARS).lower()
     return {
@@ -587,37 +950,43 @@ def _tables_in_view(sql: str | None) -> set[tuple[str | None, str | None]]:
     }
 
 
-def _join_lines(
-    ctx: ToolContext, new_tables: list[dict]
-) -> list[tuple[str, set[tuple[str | None, str | None]]]]:
-    """Join routes from each new table to every table already in view.
+class _JoinRoute(NamedTuple):
+    pair: frozenset[str]
+    line: str
+    hops: list[dict]
 
-    Each route comes with every table on it, bridges included.
-    """
-    lines: list[tuple[str, set[tuple[str | None, str | None]]]] = []
-    lookups = 0
+
+def _join_lines(
+    ctx: ToolContext, new_tables: list[dict], table_ids: list[str]
+) -> list[_JoinRoute]:
+    """Find routes involving a result table and another visible or new table."""
+    lines: list[_JoinRoute] = []
+    candidates: dict[frozenset[str], tuple[dict, dict]] = {}
     others = list(ctx.seen_tables.values()) + new_tables
-    for table in new_tables:
+    # A later search can retry a clipped route by finding either endpoint.
+    revisit = [ctx.seen_tables[tid] for tid in table_ids if tid in ctx.seen_tables]
+    for table in new_tables + revisit:
         for other in others:
             pair = frozenset((str(table["id"]), str(other["id"])))
-            if len(pair) < 2 or pair in ctx.joined_pairs:
-                continue
-            if lookups >= _JOIN_PAIRS_PER_CALL:
-                return lines
-            lookups += 1
+            if len(pair) == 2 and pair not in ctx.joined_pairs:
+                candidates.setdefault(pair, (table, other))
+    # Prefer untried pairs, then the least-retried clipped pairs. An oversized
+    # prefix must not consume the lookup budget on every search.
+    pairs = sorted(candidates, key=lambda pair: ctx.deferred_join_pairs.get(pair, 0))
+    for pair in pairs[:_JOIN_PAIRS_PER_CALL]:
+        table, other = candidates[pair]
+        anchor = _anchor_column_id(table)
+        dest = _anchor_column_id(other)
+        hops = find_join_path(anchor, dest) if anchor and dest else []
+        if not hops:
             ctx.joined_pairs.add(pair)
-            anchor = _anchor_column_id(table)
-            dest = _anchor_column_id(other)
-            if not anchor or not dest:
-                continue
-            hops = find_join_path(anchor, dest)
-            if hops:
-                ctx.join_paths.append({"path": hops})
-                dialect = _dialect(ctx, table.get("database_name") or ctx.database_name)
-                line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
-                    _hop_text(h, dialect) for h in hops
-                )
-                lines.append((line, _hop_tables(hops)))
+            ctx.deferred_join_pairs.pop(pair, None)
+            continue
+        dialect = _dialect(ctx, table.get("database_name") or ctx.database_name)
+        line = f"JOIN {_qualified(table)} ↔ {_qualified(other)}: " + " → ".join(
+            _hop_text(h, dialect) for h in hops
+        )
+        lines.append(_JoinRoute(pair, line, hops))
     return lines
 
 
@@ -726,7 +1095,12 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     new_ids = [tid for tid in table_ids if tid not in ctx.seen_tables]
     # Filtered before the limit, so a table from another database never takes
     # the place of one from this database.
-    fetched = {str(t["id"]): t for t in fetch_tables_by_ids(new_ids)}
+    fetched = {
+        str(t["id"]): _with_own_descriptions(_without_flagged_columns(t))
+        for t in fetch_tables_by_ids(new_ids)
+    }
+    if ctx.value_anchors_shown:
+        fetched = {tid: _without_sample_values(t) for tid, t in fetched.items()}
     found = [
         fetched[tid]
         for tid in new_ids
@@ -751,27 +1125,43 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         return {(table.get("schema_name"), table.get("name"))}
 
     # Most useful first, since the limit shortens or only names what comes
-    # last: new tables, how they join, definitions that carry SQL, then tables
-    # seen before. Each block carries the tables it names.
+    # last: certified definitions, new tables, how they join, other
+    # definitions that carry SQL, then tables seen before. Each block carries
+    # the tables it names.
     new_blocks = {
         str(t["id"]): _table_block(t, matched.get(str(t["id"]), set()), False)
         for t in new_tables
     }
-    named: list[tuple[str, set[tuple[str | None, str | None]]]] = [
-        (new_blocks[str(t["id"])], own(t)) for t in new_tables
-    ]
-    named += _join_lines(ctx, new_tables)
-    if config.siblings_enabled():
-        named += [
-            (line, set().union(*(own(t) for t in tables)))
-            for line, tables in sibling_lines(ctx, new_tables)
-        ]
-    definitions = [
-        (block, _tables_in_view(hit.get("sql")))
-        for hit in hits
-        if (block := _definition_block(hit)) is not None
+    # Certified definitions lead, ahead of the tables. They are short, and they
+    # are the deployment's reviewed answer to how a measure is calculated:
+    # placed after the tables, the limit cuts them on any catalog wide enough
+    # to fill it. Uncertified definitions keep their place, so a catalog with
+    # nothing certified reads as before.
+    definitions: list[tuple[str, set[tuple[str | None, str | None]]]] = []
+    certified: list[tuple[str, set[tuple[str | None, str | None]]]] = []
+    for hit in hits:
+        if (block := _definition_block(hit)) is not None:
+            entry = (block, _tables_in_view(hit.get("sql")))
+            (certified if hit.get("certified") else definitions).append(entry)
+    named: list[tuple[str, set[tuple[str | None, str | None]]]] = list(certified)
+    named += [(new_blocks[str(t["id"])], own(t)) for t in new_tables]
+    join_routes = _join_lines(ctx, new_tables, table_ids)
+    named += [(route.line, _hop_tables(route.hops)) for route in join_routes]
+    sibling_warnings = (
+        sibling_lines(
+            ctx,
+            new_tables
+            + [ctx.seen_tables[tid] for tid in table_ids if tid in ctx.seen_tables],
+        )
+        if config.siblings_enabled()
+        else []
+    )
+    named += [
+        (warning.line, set().union(*(own(t) for t in warning.tables)))
+        for warning in sibling_warnings
     ]
     named += definitions
+    definitions = certified + definitions
     analysis_by_block = {
         block: hit
         for hit in hits
@@ -811,6 +1201,18 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
             for t in new_tables
             if kept.get(new_blocks[str(t["id"])]) == new_blocks[str(t["id"])]
         }
+    )
+    for route in join_routes:
+        if route.line in kept:
+            ctx.joined_pairs.add(route.pair)
+            ctx.deferred_join_pairs.pop(route.pair, None)
+            ctx.join_paths.append({"path": route.hops})
+        else:
+            ctx.deferred_join_pairs[route.pair] = (
+                ctx.deferred_join_pairs.get(route.pair, 0) + 1
+            )
+    ctx.sibling_pairs.update(
+        warning.pair for warning in sibling_warnings if warning.line in kept
     )
     for block, hit in analysis_by_block.items():
         if kept.get(block) == block:

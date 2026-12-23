@@ -5,12 +5,16 @@
 """Recurring scheduler for data ingestion.
 
 Runs :func:`run_ingest` for every configured connection once at startup, then
-again every 24h measured from the end of the previous run. Connections are
+again every ``INGEST_INTERVAL_HOURS`` whole hours (default 24) measured from the
+end of the previous run. Connections are
 reloaded on every pass so newly added ones are picked up without a restart.
 
 A pass also replays the tagging rules, but only when semantic compilation is
 switched off — with it on, the semantic pass is the better moment and does it
 instead. See ``auto_ontology.ingestion_service.rules``.
+
+*on_finished* is called after every pass, failed or not -- the service uses it
+to bring the memory of app chats up to date with each ingest.
 """
 
 from __future__ import annotations
@@ -18,14 +22,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
+from collections.abc import Callable
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
     get_connectors,
     invalidate_connectors_cache,
 )
-from auto_ontology.ingestion_service.config import is_semantic_compilation_enabled
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.ingestion_service.ingest import run_ingest
 from auto_ontology.ingestion_service.rules import replay_rules_in_thread
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
@@ -37,35 +43,34 @@ logger = logging.getLogger(__name__)
 # it so a deployment that needs more or less frequent refreshes does not
 # have to change code.
 DEFAULT_INGEST_INTERVAL_HOURS = 24
+# One year; keeps the next-run datetime well inside its representable range.
+MAX_INGEST_INTERVAL_HOURS = 24 * 366
 
 
 def _ingest_interval() -> timedelta:
     """Read INGEST_INTERVAL_HOURS from the environment, defaulting to 24h.
 
-    A missing or empty value keeps the default. An unparseable value is
-    logged and falls back to the default rather than crashing the
-    scheduler, because the service should start even with a typo in .env.
+    Only whole hours are supported (``1`` to ``MAX_INGEST_INTERVAL_HOURS``). A
+    missing or empty value keeps the default. Anything else -- fractions,
+    exponent notation, zero, negatives, text, or an out-of-range value -- is
+    logged and falls back to the default rather than crashing the scheduler,
+    because the service should start even with a typo in .env.
     """
     raw = os.environ.get("INGEST_INTERVAL_HOURS", "").strip()
     if not raw:
         return timedelta(hours=DEFAULT_INGEST_INTERVAL_HOURS)
-    try:
-        hours = float(raw)
-    except ValueError:
-        logger.warning(
-            "INGEST_INTERVAL_HOURS=%r is not a number; using default %dh",
-            raw,
-            DEFAULT_INGEST_INTERVAL_HOURS,
-        )
-        return timedelta(hours=DEFAULT_INGEST_INTERVAL_HOURS)
-    if hours <= 0:
-        logger.warning(
-            "INGEST_INTERVAL_HOURS=%s is not positive; using default %dh",
-            raw,
-            DEFAULT_INGEST_INTERVAL_HOURS,
-        )
-        return timedelta(hours=DEFAULT_INGEST_INTERVAL_HOURS)
-    return timedelta(hours=hours)
+    # ASCII digits only: int() alone would also accept "+6", "1_0" and
+    # non-ASCII digits.
+    if re.fullmatch(r"[0-9]+", raw) and 1 <= int(raw) <= MAX_INGEST_INTERVAL_HOURS:
+        return timedelta(hours=int(raw))
+    logger.warning(
+        "INGEST_INTERVAL_HOURS=%r is not a whole number of hours between 1 and "
+        "%d; using default %dh",
+        raw,
+        MAX_INGEST_INTERVAL_HOURS,
+        DEFAULT_INGEST_INTERVAL_HOURS,
+    )
+    return timedelta(hours=DEFAULT_INGEST_INTERVAL_HOURS)
 
 
 # Kept for backwards compatibility with any caller that imports the
@@ -77,15 +82,38 @@ class DataScheduler(IntervalScheduler):
     """Drives data ingestion on startup, on a recurring timer, and on demand.
 
     The interval is read from INGEST_INTERVAL_HOURS at construction time,
-    defaulting to 24h when unset or invalid.
+    defaulting to 24h when unset or invalid (whole hours only).
     """
 
     name = "ingest"
 
-    def __init__(self, interval: timedelta | None = None) -> None:
+    def __init__(
+        self,
+        interval: timedelta | None = None,
+        *,
+        on_finished: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(interval if interval is not None else _ingest_interval())
+        self._on_finished = on_finished
 
     async def _run_once(self) -> None:
+        try:
+            await self._ingest()
+        except Exception:
+            self._notify_finished()
+            raise
+        self._notify_finished()
+
+    def _notify_finished(self) -> None:
+        # A failing callback must not replace the pass's own outcome.
+        if self._on_finished is None:
+            return
+        try:
+            self._on_finished()
+        except Exception:
+            logger.exception("%s: on_finished callback failed", self.name)
+
+    async def _ingest(self) -> None:
         # Reload connectors each pass so newly added connections are picked up
         # without a restart. get_connectors caches, so invalidate first; the
         # returned connectors carry each connection's schema allowlist and are
@@ -119,7 +147,7 @@ class DataScheduler(IntervalScheduler):
         # the only thing left that can put a standing rule's tags on a column
         # ingested tonight -- without it such a deployment labels the catalog
         # once, when each rule is created, and never again.
-        if not is_semantic_compilation_enabled():
+        if not is_flag_enabled("semantic_compilation_enabled"):
             await replay_rules_in_thread(self.name)
 
         # A per-connection failure is caught above so the remaining connections

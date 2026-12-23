@@ -12,4 +12,6 @@ export const PATCH = withPermission({ zone: ['manage'] })((req, { user }) =>
 	proxyToBackend(req, { userId: user.id }),
 );
 // zonesApi.delete — remove a zone (admin only).
-export const DELETE = withPermission({ zone: ['manage'] })((req) => proxyToBackend(req));
+export const DELETE = withPermission({ zone: ['manage'] })((req, { user }) =>
+	proxyToBackend(req, { userId: user.id }),
+);

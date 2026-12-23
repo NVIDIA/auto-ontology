@@ -76,7 +76,7 @@ def withhold_pii_column_values(
     vectors_deleted = 0
     for database_name, rows in attributes_by_database.items():
         try:
-            vdb = get_semantic_vdb(database_name=database_name)
+            vdb = get_semantic_vdb()
             stale = set(
                 vdb.ids_with_content_containing(
                     [row["attribute_id"] for row in rows], SAMPLE_VALUES_MARKER
@@ -113,9 +113,7 @@ def _reembed(stale_by_table: dict[tuple[str, str], set[str]]) -> int:
     written = 0
     for (database_name, table_id), attribute_ids in stale_by_table.items():
         if database_name not in embedders:
-            embedders[database_name] = build_semantic_embedder(
-                database_name, reset=False
-            )
+            embedders[database_name] = build_semantic_embedder(database_name)
         embedder = embedders[database_name]
         if embedder is None:
             logger.warning(

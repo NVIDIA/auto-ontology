@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 import pandas as pd
 
@@ -86,13 +86,13 @@ def _timeout_message(timeout_s: float, elapsed_s: float | None) -> str:
     if elapsed_s is not None and elapsed_s < timeout_s * _OWN_CAP_FRACTION:
         return (
             f"Query cancelled by the database's own statement timeout after "
-            f"{elapsed_s:.0f}s, before the {timeout_s:g}s limit in Agent "
-            "Settings. Simplify the query, or raise the limit configured on the "
-            "database or warehouse; raising it in Agent Settings will not help."
+            f"{elapsed_s:.0f}s, before the {timeout_s:g}s limit in Settings > "
+            "Management. Simplify the query, or raise the limit configured on the "
+            "database or warehouse; raising it in Settings > Management will not help."
         )
     return (
         f"Query cancelled: it ran longer than the {timeout_s:g}s statement "
-        "timeout. Simplify the query or raise the timeout in Agent Settings."
+        "timeout. Simplify the query or raise the timeout in Settings > Management."
     )
 
 
@@ -122,10 +122,29 @@ class SQLDatabase(ABC):
     #: statement, which during ingestion costs far more than the cap saves.
     supports_statement_timeout: bool = False
 
+    #: The most rows :meth:`execute` returns, when the connector cuts a result
+    #: short without raising; ``None`` when it returns every row. A reader that
+    #: judges "fewer rows than I asked for" to mean "that is all of them" has to
+    #: check this first.
+    result_row_cap: int | None = None
+
     #: Whether :meth:`execute` takes ``read_only=True`` and has the engine
     #: refuse writes for that statement. Agent-issued SQL passes it when this is
     #: set; a parse-level check alone cannot see what a called function does.
     supports_read_only: bool = False
+
+    #: The type the semantic FK join check casts both columns to when their
+    #: own types will not compare. It goes to sqlglot, which spells it for
+    #: :attr:`dialect`, so ``TEXT`` is right wherever that spelling can be
+    #: compared with ``=``. Override it where it cannot: Oracle's spelling is
+    #: ``CLOB``, which ``=`` rejects.
+    text_cast_type: str = "TEXT"
+
+    #: Declared column types (upper case, without a length) that profiling
+    #: leaves out of its row sample. The sample is up to 1,000 rows, and a
+    #: driver that reads a large-object column in full would hold every value
+    #: in memory. Empty by default, so existing connectors sample as before.
+    unsampled_column_types: frozenset[str] = frozenset()
 
     #: Optional regex allow/deny filter over relation names, set from the
     #: connection by :func:`auto_ontology.connectors.registry.create_connector`.
@@ -136,6 +155,26 @@ class SQLDatabase(ABC):
 
     @abstractmethod
     def __init__(self, connection_string: str) -> None: ...
+
+    @classmethod
+    def ingest_scope_terms(
+        cls, connection: Mapping[str, Any], schemas: list[str]
+    ) -> list[str]:
+        """Connection inputs beyond the allowlist that decide what is ingested.
+
+        The schema allowlist and the table filter are compared for every
+        connector when a connection is edited; a change to either re-ingests.
+        A connector whose scope also depends on another field returns that
+        field here as ``key=value`` terms, and a change to them re-ingests too.
+
+        Args:
+            connection: The stored connection, as the API saves it.
+            schemas: The cleaned allowlist, empty when there is none.
+
+        Returns:
+            Extra scope terms; none by default.
+        """
+        return []
 
     # ------------------------------------------------------------------
     # Execution
@@ -224,6 +263,23 @@ class SQLDatabase(ABC):
         ``column_name``, ``referenced_schema``, ``referenced_table``,
         ``referenced_column``.
         """
+
+    def get_partition_columns(self) -> pd.DataFrame | None:
+        """Return the partition columns of the tables the extraction read.
+
+        Concrete, like :meth:`qualify`, so that a connector with nothing to
+        say needs no code: ``None`` reports nothing, and the catalog then
+        records nothing. Called by catalog extraction after the other
+        ``get_*`` methods, so an override may answer from what they read.
+
+        Expected columns: ``table_schema``, ``table_name`` and
+        ``partition_columns``, a list of column names in partition order, empty
+        for a table that is not partitioned. A table the connector cannot
+        settle has no row, and the catalog keeps what an earlier ingest
+        stored for it. A frame with no rows settles no table, so every stored
+        table list stays; only the lists of views are cleared.
+        """
+        return None
 
     @property
     @abstractmethod

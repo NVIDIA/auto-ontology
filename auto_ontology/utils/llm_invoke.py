@@ -45,7 +45,22 @@ class StrictLLMOutputModel(BaseModel):
 
 
 RETRY_MAX_ATTEMPTS = 3
-LLM_INVOKE_TIMEOUT_S = int(os.environ.get("LLM_INVOKE_TIMEOUT_S", "120"))
+
+
+def _timeout_from_env() -> int:
+    raw = os.environ.get("LLM_INVOKE_TIMEOUT_S", "120")
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"LLM_INVOKE_TIMEOUT_S must be a whole number of seconds, got {raw!r}"
+        ) from None
+    if value <= 0:
+        raise ValueError(f"LLM_INVOKE_TIMEOUT_S must be positive, got {raw!r}")
+    return value
+
+
+LLM_INVOKE_TIMEOUT_S = _timeout_from_env()
 
 # Concurrent LLM requests are unbounded here by default. A process-wide cap used
 # to live at this call site, defaulting to 6, to stop semantic compilation's
@@ -89,11 +104,15 @@ _INFLIGHT: threading.BoundedSemaphore | None = _ENV_INFLIGHT
 def _refresh_inflight() -> None:
     """Recompute the bound in force. Caller must hold ``_ACTIVE_LOCK``."""
     global _INFLIGHT
-    # The most restrictive active block wins. Only one semaphore is ever
+    # The most restrictive bound wins, and LLM_MAX_INFLIGHT is one of them: a
+    # block may tighten the process-wide bound but never loosen it, or a
+    # deployment that set LLM_MAX_INFLIGHT=1 to stay under a rate limit would
+    # get the compilation default instead. Only one semaphore is ever
     # acquired, so nested blocks cannot deadlock against each other.
-    _INFLIGHT = (
-        min(_ACTIVE, key=lambda entry: entry[0])[1] if _ACTIVE else _ENV_INFLIGHT
-    )
+    bounds = list(_ACTIVE)
+    if _ENV_INFLIGHT is not None:
+        bounds.append((LLM_MAX_INFLIGHT, _ENV_INFLIGHT))
+    _INFLIGHT = min(bounds, key=lambda entry: entry[0])[1] if bounds else None
 
 
 @contextlib.contextmanager
@@ -107,7 +126,8 @@ def limit_inflight(max_inflight: int) -> Iterator[None]:
     The bound is process-wide, because the fan-out it exists to limit spans
     worker threads the caller does not own. While several blocks overlap the
     most restrictive one applies, in any nesting or interleaving; once the last
-    one exits the process returns to ``LLM_MAX_INFLIGHT``.
+    one exits the process returns to ``LLM_MAX_INFLIGHT``. A block never
+    loosens ``LLM_MAX_INFLIGHT``: when that is set and lower, it still applies.
 
     A value of 0 or less registers nothing and leaves any other block's bound
     alone -- "I need no bound" must not mean "remove someone else's".
@@ -143,6 +163,11 @@ _RETRYABLE_TOKENS = (
     "429",
     "Too Many Requests",
     "503",
+    # A reverse proxy in front of a self-hosted model answers 502 while the
+    # model server restarts or reloads. The SDK puts the status in brackets,
+    # so "[502]" does not match a 502 that is only part of the message text.
+    "[502]",
+    "Bad Gateway",
     "ResourceExhausted",
     "Service Unavailable",
     "timed out",
@@ -249,6 +274,9 @@ def _build_client(
         base_url=base_url,
         temperature=temperature,
         max_tokens=max_tokens,
+        # ChatNVIDIA's client passes its own timeout (default 60 s) on every
+        # request, which takes precedence over _TimeoutSession's default below.
+        timeout=LLM_INVOKE_TIMEOUT_S,
     )
     client._client.get_session_fn = lambda: _TimeoutSession(LLM_INVOKE_TIMEOUT_S)
     return client
@@ -573,43 +601,6 @@ def invoke_text(llm: BaseChatModel, prompt: str) -> str:
         return _invoke_text_once(fallback, prompt)
 
 
-def _safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
-    """invoke_text with retry/backoff for 503/429 and the inflight semaphore."""
-    messages = [HumanMessage(content=prompt)]
-    for attempt in range(RETRY_MAX_ATTEMPTS):
-        try:
-            with _inflight_guard():
-                response = llm.invoke(messages)
-            content = getattr(response, "content", response)
-            return content if isinstance(content, str) else str(content)
-        except _requests.exceptions.ReadTimeout:
-            logger.error(
-                "LLM invoke timed out after %ds on attempt %d/%d",
-                LLM_INVOKE_TIMEOUT_S,
-                attempt + 1,
-                RETRY_MAX_ATTEMPTS,
-            )
-            if attempt < RETRY_MAX_ATTEMPTS - 1:
-                time.sleep(2 ** (attempt + 1) + random.uniform(0, 1))
-                continue
-            raise
-        except Exception as e:
-            is_retryable = _is_retryable(e)
-            if is_retryable and attempt < RETRY_MAX_ATTEMPTS - 1:
-                wait = 2 ** (attempt + 1) + random.uniform(0, 1)
-                logger.warning(
-                    "Retryable LLM error on attempt %d/%d — retrying in %.1fs: %s",
-                    attempt + 1,
-                    RETRY_MAX_ATTEMPTS,
-                    wait,
-                    str(e)[:120],
-                )
-                time.sleep(wait)
-                continue
-            raise
-    raise RuntimeError("safe_invoke_text exhausted retries")
-
-
 def invoke_with_retry(
     llm: BaseChatModel,
     messages: list[BaseMessage],
@@ -644,18 +635,6 @@ def invoke_with_retry(
             )
             time.sleep(wait)
     raise RuntimeError("invoke_with_retry exhausted its attempts")
-
-
-def safe_invoke_text(llm: BaseChatModel, prompt: str) -> str:
-    """invoke_text with retry/backoff, then the reasoning model if this client is non-reasoning."""
-    try:
-        return _safe_invoke_text(llm, prompt)
-    except Exception as exc:
-        fallback = _reasoning_fallback_client(llm)
-        if fallback is None:
-            raise
-        _log_non_reasoning_fallback(exc)
-        return _safe_invoke_text(fallback, prompt)
 
 
 def safe_invoke_with_structured_output(
@@ -793,20 +772,6 @@ def invoke_with_structured_output(
             exc_info=True,
         )
         return None
-
-
-def safe_invoke_text_nr(prompt: str) -> str:
-    """Free-text call on the non-reasoning LLM.
-
-    ``safe_invoke_text`` retries, then falls back to the reasoning model for
-    that single call when the non-reasoning endpoint stays down.
-    """
-    try:
-        client = get_non_reasoning_llm_client()
-    except Exception as exc:
-        _log_non_reasoning_fallback(exc)
-        client = _get_reasoning_fallback_client()
-    return safe_invoke_text(client, prompt)
 
 
 def safe_invoke_structured_nr(

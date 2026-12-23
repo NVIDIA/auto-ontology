@@ -14,6 +14,7 @@ not the order a similarity search returns them in.
     hits = search_turns(
         "when does my first sprint end?",
         database_name="beam_100K_1",
+        owner=user_id,
         top_k=10,
         widen=1,
     )

@@ -22,7 +22,22 @@ export type CrumbIconName =
 	| 'database'
 	| 'schema'
 	| 'table'
-	| 'column';
+	| 'column'
+	| 'tag'
+	| 'zone'
+	| 'groups'
+	| 'rules'
+	| 'semantic-input'
+	| 'connection'
+	| 'users'
+	| 'sso'
+	| 'theme'
+	| 'import-export'
+	| 'user'
+	| 'attributes'
+	| 'code-bracket'
+	| 'term'
+	| 'key';
 
 export type BreadcrumbItem = {
 	label: string;
@@ -37,7 +52,7 @@ type BreadcrumbsProps = {
 
 const CRUMB_MAX_WIDTH = 'max-w-64';
 
-const CRUMB_BASE = `flex min-w-0 ${CRUMB_MAX_WIDTH} items-center gap-1 rounded py-1 pl-1 pr-2 text-sm leading-5`;
+const CRUMB_BASE = `flex min-w-0 ${CRUMB_MAX_WIDTH} items-center gap-1 rounded py-1 pl-1 pr-2 text-sm`;
 
 // The icons are the design library's own files, painted through a mask in the
 // text color, so an icon takes the crumb's role colors (primary, secondary,
@@ -60,6 +75,22 @@ const ICON_CLASS: Record<CrumbIconName, string> = {
 	schema: 'size-6 [mask-image:url(/icons/schema.svg)]',
 	table: 'size-6 [mask-image:url(/icons/table.svg)]',
 	column: 'size-6 [mask-image:url(/icons/column.svg)]',
+	tag: 'size-6 [mask-image:url(/icons/tag.svg)]',
+	zone: 'size-6 [mask-image:url(/icons/zone.svg)]',
+	rules: 'size-6 [mask-image:url(/icons/rules.svg)]',
+	'semantic-input': 'size-6 [mask-image:url(/icons/semantic-input.svg)]',
+	connection: 'size-6 [mask-image:url(/icons/connection.svg)]',
+	groups: 'size-6 [mask-image:url(/icons/groups.svg)]',
+	users: 'size-6 [mask-image:url(/icons/users.svg)]',
+	sso: 'size-6 [mask-image:url(/icons/sso.svg)]',
+	theme: 'size-6 [mask-image:url(/icons/theme.svg)]',
+	'import-export': 'size-6 [mask-image:url(/icons/import-export.svg)]',
+	// AO's "User Role, My Profile, Owner" icon, the one the page's own heading wears.
+	user: 'size-6 [mask-image:url(/icons/user-role.svg)]',
+	term: 'size-6 [mask-image:url(/icons/term.svg)]',
+	attributes: 'size-6 [mask-image:url(/icons/attributes.svg)]',
+	'code-bracket': 'size-6 [mask-image:url(/icons/code-bracket.svg)]',
+	key: 'size-6 [mask-image:url(/icons/key.svg)] [mask-size:100%_100%]',
 };
 
 const CrumbIcon = ({ icon }: { icon: CrumbIconName | undefined }) =>
@@ -74,10 +105,10 @@ const CrumbIcon = ({ icon }: { icon: CrumbIconName | undefined }) =>
 // - secondary: the page you are on, quieter because there is nowhere to go;
 // - hover: a clickable crumb under the pointer, in the brand green. Its colors
 //   and its icon change together, with no fade, so the icon never leads.
-const CRUMB_PRIMARY = 'text-[#2b3036] dark:text-[#f0f0f3]';
-const CRUMB_SECONDARY = 'text-[#5a5e64] dark:text-[#b8b8c1]';
+const CRUMB_PRIMARY = 'text-body';
+const CRUMB_SECONDARY = 'text-secondary';
 const CRUMB_HOVER =
-	'hover:rounded-lg hover:bg-[#f1f8e5] hover:text-[#76b900] dark:hover:bg-[rgba(138,210,26,0.12)] dark:hover:text-[#8ad21a]';
+	'hover:rounded-lg hover:bg-action-light-hover hover:text-action-text dark:hover:bg-action-light-hover';
 
 export const Breadcrumbs = ({ items }: BreadcrumbsProps) => {
 	return (

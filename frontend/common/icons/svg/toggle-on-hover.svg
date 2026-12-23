@@ -1,0 +1,13 @@
+<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="AO-IL Toggle">
+<path id="track" d="M6.32353 17.0024H16.6765C19.0853 17.0024 21 14.9858 21 12.3884C21 9.79086 19.0853 8 16.6765 8H6.32353C3.91471 8 2 9.79086 2 12.3884C2 14.9858 3.91471 17.0024 6.32353 17.0024Z" fill-rule="evenodd" clip-rule="evenodd" fill="var(--color-action)"/>
+<g id="knob copy">
+<path d="M15.5 17C13.0147 17 11 14.9853 11 12.5C11 10.0147 13.0147 8 15.5 8C17.9853 8 20 10.0147 20 12.5C20 14.9853 17.9853 17 15.5 17Z" fill-rule="evenodd" clip-rule="evenodd" fill="var(--color-toggle-knob, white)"/>
+<mask id="stroke0_0_7" maskUnits="userSpaceOnUse" x="10" y="7" width="11" height="11" fill="black">
+<rect fill="white" x="10" y="7" width="11" height="11"/>
+<path d="M15.5 17C13.0147 17 11 14.9853 11 12.5C11 10.0147 13.0147 8 15.5 8C17.9853 8 20 10.0147 20 12.5C20 14.9853 17.9853 17 15.5 17Z" fill-rule="evenodd" clip-rule="evenodd"/>
+</mask>
+<path d="M15.5 17C13.0147 17 11 14.9853 11 12.5C11 10.0147 13.0147 8 15.5 8C17.9853 8 20 10.0147 20 12.5C20 14.9853 17.9853 17 15.5 17Z" stroke-width="2" stroke="var(--color-action)" mask="url(#stroke0_0_7)"/>
+</g>
+</g>
+</svg>

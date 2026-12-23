@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -42,7 +43,9 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(
         visit_enter,
         "suggest_potential_foreign_keys",
-        lambda *_a, **_k: SimpleNamespace(suggestions=[], pk_column_names=[]),
+        lambda *_a, **_k: SimpleNamespace(
+            suggestions=[], pk_column_names=[], not_useful_column_names=None
+        ),
     )
     monkeypatch.setattr(
         visit_enter, "fill_missing_column_descriptions", lambda *_a, **_k: []
@@ -57,12 +60,13 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(
         visit_enter, "terms_with_assignments", lambda *_a: [(term, [assignment])]
     )
+    monkeypatch.setattr(visit_enter, "write_transaction", nullcontext)
     monkeypatch.setattr(
         visit_enter,
         "upsert_table_term",
         lambda *_a, **_k: ("term1", "Order"),
     )
-    monkeypatch.setattr(visit_enter, "merge_column_attribute", lambda **_k: None)
+    monkeypatch.setattr(visit_enter, "merge_column_attribute", lambda **_k: "attr1")
     monkeypatch.setattr(visit_enter, "clear_column_values", lambda *_a: None)
     monkeypatch.setattr(
         visit_enter,
@@ -73,7 +77,18 @@ def _stubbed(monkeypatch: MonkeyPatch) -> None:
 
 def _run(embedder: Any = None) -> None:
     visit_enter.process_table(
-        TABLE, CTX, domain_summary=None, embedder=embedder, database_name="mydb"
+        TABLE,
+        CTX,
+        domain_summary=None,
+        embedder=embedder,
+        database_name="mydb",
+        probe_distinct_values=True,
+        profile_uniqueness=True,
+        capture_sample_values=True,
+        detect_date_formats=True,
+        probe_key_values=True,
+        mark_junction_tables=True,
+        generate_descriptions=True,
     )
 
 

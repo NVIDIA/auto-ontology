@@ -20,6 +20,8 @@ export enum ButtonTheme {
 	IconDanger = 'icon-danger',
 	/** Light bordered/tinted brand-accent button (text stays green, background only tints on hover). */
 	Soft = 'soft',
+	/** The design system's "Hyperlink + Outline": a bordered button with link-coloured text and icon. */
+	HyperlinkOutline = 'hyperlink-outline',
 }
 
 export enum Size {

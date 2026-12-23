@@ -160,6 +160,20 @@ def test_an_answer_over_everything_does_not_apologise_for_it() -> None:
     assert "whole population" not in response
 
 
+def test_a_failed_prediction_says_it_did_not_answer() -> None:
+    from auto_ontology.retrieval.kumo.predictor import _format_result
+
+    class Result:
+        success = False
+        error = "no entity matched"
+        pql = PQL
+
+    final = _format_result(Result())
+
+    assert final["answered"] is False
+    assert final["response"].startswith("Prediction could not be completed.")
+
+
 def test_predict_all_refuses_a_population_it_cannot_cover() -> None:
     """``predict_all`` is ported code with no caller in Auto Ontology today.
 

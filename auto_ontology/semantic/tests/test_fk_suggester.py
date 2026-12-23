@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from auto_ontology.semantic.fk_suggester import (
     _format_sample_values,
     suggest_potential_foreign_keys,
 )
-from auto_ontology.semantic.models import FkAndPkResult
+from auto_ontology.semantic.models import FkAndPkResult, PotentialFkSuggestion
 
 
 @patch(
@@ -223,6 +225,59 @@ def test_uuid_without_profiling_not_suggested(
     assert "is_unique:" not in messages[1].content
 
 
+@pytest.mark.parametrize(
+    "nominated", [[], ["tenant_uuid"], ["tenant_uuid", "item_uuid"]]
+)
+def test_declared_uuid_parts_require_explicit_nomination(nominated: list[str]) -> None:
+    """Repeated composite parts stay candidates, but cannot trigger UUID fallback."""
+    table = {"name": "synthetic_items", "pk": ["tenant_uuid", "item_uuid"]}
+    columns = [
+        {"name": name, "data_type": dtype}
+        for name, dtype in [
+            ("tenant_uuid", "uuid"),
+            ("item_uuid", "UUID"),
+            ("owner_uuid", "uuid"),
+            ("unique_uuid", "uuid"),
+            ("unknown_uuid", "uuid"),
+            ("code", "text"),
+            ("known_uuid", "uuid"),
+            ("target_uuid", "uuid"),
+        ]
+    ]
+    columns[-1]["is_foreign_key_target"] = True
+    ctx = {"columns": columns, "fks": [{"source_column": "known_uuid"}]}
+    profiling = {
+        col["name"]: {"is_unique": False}
+        for col in columns
+        if col["name"] not in {"unique_uuid", "unknown_uuid"}
+    }
+    profiling["unique_uuid"] = {"is_unique": True}
+    response = FkAndPkResult(
+        fk_suggestions=[
+            PotentialFkSuggestion(column_name=name, rationale="explicit role")
+            for name in nominated
+        ],
+        pk_column_names=[],
+    )
+    with (
+        patch("auto_ontology.semantic.fk_suggester.get_llm_client"),
+        patch(
+            "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+            return_value=response,
+        ) as invoke,
+    ):
+        result = suggest_potential_foreign_keys(table, ctx, profiling)
+
+    assert [s.column_name for s in result.suggestions] == nominated + ["owner_uuid"]
+    assert all(
+        s.rationale == "explicit role" for s in result.suggestions[: len(nominated)]
+    )
+    candidates = invoke.call_args.args[1][1].content.split("Candidate columns:\n", 1)[1]
+    assert "tenant_uuid" in candidates and "item_uuid" in candidates
+    assert "  - known_uuid (" not in candidates
+    assert "  - target_uuid (" not in candidates
+
+
 def test_format_sample_values_handles_legacy_json_string_and_native_list() -> None:
     # Legacy Column nodes still store sample_values as a JSON string.
     assert _format_sample_values('["a", "b", "b"]') == "samples: a, b, b"
@@ -305,3 +360,193 @@ def test_declared_fk_target_is_not_suggested(
     assert "playerID" in all_columns
     assert "playerID" not in candidates
     assert "team_id" in candidates
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=FkAndPkResult(
+        fk_suggestions=[
+            PotentialFkSuggestion(column_name="legacy_ref"),
+            PotentialFkSuggestion(column_name="customer_id"),
+        ],
+        pk_column_names=["row_key"],
+        not_useful_column_names=[" legacy_ref ", "row_key", "no_such_column"],
+    ),
+)
+def test_not_useful_columns_are_kept_to_real_columns_and_never_keys(
+    mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    table = {"id": "t1", "name": "orders", "schema_name": "public"}
+    ctx = {
+        "columns": [
+            {"name": "row_key", "data_type": "integer"},
+            {"name": "customer_id", "data_type": "integer"},
+            {
+                "name": "legacy_ref",
+                "data_type": "integer",
+                "description": "Not useful.",
+            },
+        ],
+        "fks": [],
+    }
+
+    result = suggest_potential_foreign_keys(table, ctx)
+
+    assert result.not_useful_column_names == ["legacy_ref", "row_key"]
+    assert [s.column_name for s in result.suggestions] == ["customer_id"]
+    assert result.pk_column_names == []
+    system_prompt = mock_invoke.call_args.args[1][0].content
+    assert "not_useful_column_names" in system_prompt
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=None,
+)
+def test_a_failed_call_leaves_not_useful_unknown(
+    _mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    table = {"id": "t1", "name": "orders", "schema_name": "public"}
+    ctx = {
+        "columns": [
+            {"name": "a", "data_type": "integer"},
+            {"name": "b", "data_type": "integer"},
+            {"name": "c", "data_type": "integer"},
+        ],
+        "fks": [],
+    }
+
+    assert suggest_potential_foreign_keys(table, ctx).not_useful_column_names is None
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=FkAndPkResult(
+        not_useful_column_names=["id", "uuid", "set_code", "scryfall_id"],
+    ),
+)
+def test_declared_keys_are_never_flagged_not_useful(
+    _mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    table = {"id": "t1", "name": "cards", "schema_name": "public", "pk": ["id"]}
+    ctx = {
+        "columns": [
+            {"name": "id", "data_type": "integer"},
+            {"name": "uuid", "data_type": "text", "is_foreign_key_target": True},
+            {"name": "set_code", "data_type": "text"},
+            {"name": "scryfall_id", "data_type": "text"},
+        ],
+        "fks": [{"source_column": "set_code", "target_table": "sets"}],
+    }
+
+    result = suggest_potential_foreign_keys(table, ctx)
+
+    assert result.not_useful_column_names == ["scryfall_id"]
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=FkAndPkResult(
+        fk_suggestions=[
+            PotentialFkSuggestion(column_name="raceId", rationale="names races"),
+            PotentialFkSuggestion(column_name="driverId", rationale="names drivers"),
+        ],
+        pk_column_names=[],
+        is_junction_table=False,
+        junction_table_rationale="One row per lap of a driver in a race.",
+    ),
+)
+def test_composite_primary_key_parts_can_be_suggested(
+    mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    """Each part of a composite key may reference another table (#1114)."""
+    table = {
+        "id": "lt",
+        "name": "lapTimes",
+        "schema_name": "main",
+        "pk": ["raceId", "driverId", "lap"],
+    }
+    ctx = {
+        "columns": [
+            {"name": "raceId", "data_type": "integer"},
+            {"name": "driverId", "data_type": "integer"},
+            {"name": "lap", "data_type": "integer"},
+            {"name": "milliseconds", "data_type": "integer"},
+        ],
+        "fks": [],
+    }
+
+    result = suggest_potential_foreign_keys(table, ctx)
+
+    assert [s.column_name for s in result.suggestions] == ["raceId", "driverId"]
+    prompt = mock_invoke.call_args.args[1][1].content
+    assert (
+        "Primary key columns (composite; a part may still be a foreign key): "
+        "driverId, lap, raceId" in prompt
+    )
+    candidates = prompt.split("Candidate columns:\n", 1)[1]
+    assert "raceId" in candidates and "lap" in candidates
+
+
+@patch(
+    "auto_ontology.semantic.fk_suggester.get_llm_client",
+    return_value=MagicMock(),
+)
+@patch(
+    "auto_ontology.semantic.fk_suggester.invoke_with_structured_output",
+    return_value=FkAndPkResult(
+        fk_suggestions=[
+            PotentialFkSuggestion(column_name="customer_id", rationale="own key"),
+            PotentialFkSuggestion(column_name="region_id", rationale="names region"),
+        ],
+        pk_column_names=[],
+        is_junction_table=False,
+        junction_table_rationale="",
+    ),
+)
+def test_single_column_primary_key_is_still_not_a_candidate(
+    mock_invoke: MagicMock,
+    _mock_client: MagicMock,
+) -> None:
+    table = {
+        "id": "c",
+        "name": "customer",
+        "schema_name": "main",
+        "pk": ["customer_id"],
+    }
+    ctx = {
+        "columns": [
+            {"name": "customer_id", "data_type": "integer"},
+            {"name": "region_id", "data_type": "integer"},
+            {"name": "name", "data_type": "text"},
+        ],
+        "fks": [],
+    }
+
+    result = suggest_potential_foreign_keys(table, ctx)
+
+    assert [s.column_name for s in result.suggestions] == ["region_id"]
+    prompt = mock_invoke.call_args.args[1][1].content
+    assert "Primary key columns (exclude from suggestions): customer_id" in prompt
+    candidates = prompt.split("Candidate columns:\n", 1)[1]
+    assert "customer_id" not in candidates

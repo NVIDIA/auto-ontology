@@ -13,6 +13,8 @@ type AppUser = AppSession['user'];
 
 export type User = Pick<AppUser, 'id' | 'name' | 'email'> & {
 	role: Role;
+	/** The photo set on My Profile, when there is one. */
+	image?: string | null;
 };
 
 export type UpdateUserInput = Pick<User, 'name' | 'role'>;

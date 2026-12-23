@@ -12,6 +12,7 @@ import pytest
 
 from auto_ontology.ingestion_service.data_scheduler import (
     DEFAULT_INGEST_INTERVAL_HOURS,
+    MAX_INGEST_INTERVAL_HOURS,
     DataScheduler,
     _ingest_interval,
 )
@@ -38,17 +39,32 @@ class TestIngestInterval:
         result = _ingest_interval()
         assert result == timedelta(hours=6)
 
-    def test_float_value(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("INGEST_INTERVAL_HOURS", "0.5")
-        result = _ingest_interval()
-        assert result == timedelta(minutes=30)
+    @pytest.mark.parametrize(
+        "raw",
+        ["0.5", "6.0", "1e3", "+6", "1_0", "٦", "6h", "not-a-number", "inf", "nan"],
+    )
+    def test_non_integer_falls_back_to_default(
+        self, monkeypatch: pytest.MonkeyPatch, raw: str
+    ) -> None:
+        monkeypatch.setenv("INGEST_INTERVAL_HOURS", raw)
+        assert _ingest_interval() == timedelta(hours=DEFAULT_INGEST_INTERVAL_HOURS)
 
-    def test_invalid_falls_back_to_default(
+    def test_surrounding_whitespace_is_ignored(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("INGEST_INTERVAL_HOURS", "not-a-number")
-        result = _ingest_interval()
-        assert result == timedelta(hours=DEFAULT_INGEST_INTERVAL_HOURS)
+        monkeypatch.setenv("INGEST_INTERVAL_HOURS", " 12 ")
+        assert _ingest_interval() == timedelta(hours=12)
+
+    @pytest.mark.parametrize("raw", [str(MAX_INGEST_INTERVAL_HOURS + 1), "9" * 30])
+    def test_above_maximum_falls_back_to_default(
+        self, monkeypatch: pytest.MonkeyPatch, raw: str
+    ) -> None:
+        monkeypatch.setenv("INGEST_INTERVAL_HOURS", raw)
+        assert _ingest_interval() == timedelta(hours=DEFAULT_INGEST_INTERVAL_HOURS)
+
+    def test_maximum_is_accepted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("INGEST_INTERVAL_HOURS", str(MAX_INGEST_INTERVAL_HOURS))
+        assert _ingest_interval() == timedelta(hours=MAX_INGEST_INTERVAL_HOURS)
 
     def test_zero_falls_back_to_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("INGEST_INTERVAL_HOURS", "0")

@@ -45,6 +45,7 @@ The URL scheme selects the connector:
 | ------------- | --------------------------- | :-----------: |
 | PostgreSQL    | `postgresql://`, `postgres://` | yes        |
 | MySQL         | `mysql://`                  | yes           |
+| Oracle        | `oracle://`                 | yes           |
 | Databricks    | `databricks://`             | yes           |
 | Snowflake     | `snowflake://`              | yes           |
 | ClickHouse    | `clickhouse://`             | yes           |
@@ -52,7 +53,9 @@ The URL scheme selects the connector:
 | BigQuery      | `bigquery://`               | yes           |
 | Apache Kyuubi | `kyuubi://`                 | yes           |
 | HeavyDB       | `heavydb://`                | yes           |
+| Microsoft Fabric | `fabric://`              | yes           |
 | DuckDB        | `duckdb://`                 | no            |
+| ODBC (any driver) | `odbc://`               | optional      |
 | SQLite        | `sqlite://`                 | no            |
 
 The registry lives in
@@ -101,6 +104,442 @@ downgrading:
 2. Remove any `bigquery://` entries from `CONNECTION_STRINGS`.
 
 After upgrading again, recreate the connections and re-ingest them.
+
+### Microsoft Fabric
+
+The `fabric` connector reads a Fabric Warehouse or a Lakehouse SQL analytics
+endpoint. Each connection names one warehouse or lakehouse. The connector runs
+read-only `SELECT` and `WITH` queries. Use `TOP` or `OFFSET/FETCH` for row
+limits. The connector rejects `LIMIT` before sending a query.
+
+#### Driver prerequisite
+
+Install the optional Python dependencies with `uv sync --extra fabric`.
+For containers, build with `docker build --build-arg WITH_FABRIC=true .`.
+For Compose, set `WITH_FABRIC=true` in `.env` before running
+`docker compose up -d --build`.
+
+These commands install `pyodbc` and `azure-identity`. Install Microsoft's
+ODBC Driver 18 for SQL Server separately in every API and ingestion runtime.
+The repository does not bundle or install the driver. Follow Microsoft's
+[driver installation guide](https://learn.microsoft.com/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server).
+
+Connection Test checks the API runtime. Run an ingestion to verify the driver
+and credentials in the ingestion runtime too.
+
+#### Connection fields
+
+In the UI, choose Microsoft Fabric. Enter the SQL endpoint host, warehouse or
+lakehouse name, client ID, client secret, and tenant ID. Copy the host from the
+item's SQL connection string setting. The port defaults to 1433. You can enter
+a schema or select schemas after testing the connection.
+
+```text
+fabric://<client_id>:<client_secret>@<workspace>.datawarehouse.fabric.microsoft.com[:1433]/<warehouse_or_lakehouse>?tenant_id=<tenant_id>
+```
+
+URL-encode the client secret. Connections use TLS with `Encrypt=yes`.
+The optional `driver` parameter defaults to `ODBC Driver 18 for SQL Server`.
+The optional `login_timeout` parameter sets the login timeout in seconds.
+Query timeouts cover lock waits and statement execution. Authentication and
+connection setup have separate timeouts and can extend the call. The connector
+deducts their elapsed time before submitting a query or retry.
+
+A schema allowlist selects exact names first. If no exact name exists, it
+matches without regard to case. Fabric can have distinct `Sales` and `sales`
+schemas. The connector preserves the names returned by Fabric.
+
+#### Authentication
+
+Fabric accepts Microsoft Entra ID identities. Both modes use a service principal
+with a client ID and secret.
+
+- `auth=token` is the default. The connector obtains an Entra token through
+  `azure-identity` and passes it to ODBC. This mode requires `tenant_id`.
+  Leave Fetch Entra Token in Process checked in the UI.
+- `auth=service_principal` lets the ODBC driver sign in with
+  `Authentication=ActiveDirectoryServicePrincipal`. This mode does not require
+  `tenant_id`. Uncheck Fetch Entra Token in Process to select it.
+
+For structured API connections, `token_auth` defaults to `true`. Set it to
+`false` to use driver sign-in.
+
+#### Permissions
+
+Give the service principal the Viewer workspace role, or share the warehouse or
+lakehouse with it and grant ReadData access through the SQL endpoint. Grant
+`SELECT` on any objects restricted by T-SQL permissions. A Fabric administrator
+must enable service-principal access in the tenant settings.
+
+Reading view SQL requires `VIEW DEFINITION` on the view or an enclosing scope.
+Read access alone does not expose `sys.sql_modules.definition`. See Microsoft's
+[definition permissions](https://learn.microsoft.com/sql/t-sql/functions/object-definition-transact-sql?view=fabric).
+The connector returns view definitions, but catalog ingestion does not yet
+retain that SQL.
+
+#### Query history
+
+Query-history ingestion is disabled by default. To enable it, check Ingest Query
+History in the UI, set `"include_query_history": true` in the structured API
+connection, or append `&include_query_history=true` to the URL.
+
+The connector reads recent successful statements from
+`queryinsights.exec_requests_history`. These can include other users' SQL and
+sensitive literal values. The catalog stores this SQL and uses it in embeddings.
+Schema and table filters do not restrict query history.
+
+After changing this option, start an ingestion manually. An ingestion already
+in progress keeps its original settings. Turning history off does not cancel
+that ingestion or remove SQL and embeddings already stored.
+
+Query Insights requires Contributor or higher. Under Viewer, ingestion logs
+one warning and continues without history. Authentication and connection
+failures still fail ingestion.
+
+### Oracle
+
+`oracle://user:password@host:1521/service_name`. The path is the **service
+name** (not a SID), and it is the connection's database name. The connector
+uses `python-oracledb` in thin mode, so no Oracle Instant Client is needed;
+Oracle Database 12.1 or later is required.
+
+Thin mode needs the account to have an 11g or 12c password verifier. An
+account that only has the 10g one is refused with `DPY-3015`; resetting its
+password on a database that allows the newer verifiers fixes that.
+
+Add `?protocol=tcps` to connect over TLS, for example
+`oracle://user:password@host:2484/service_name?protocol=tcps`. The server
+certificate is always verified: it must chain to a trusted CA and name the
+host. There is no option to skip verification, and a TLS connection that fails
+it fails rather than falling back to plain TCP.
+
+| Option | Meaning |
+|---|---|
+| `protocol` | `tcp` (the default) or `tcps`. |
+| `ssl_ca` | Path to a PEM file of CAs to trust instead of the system store. |
+| `ssl_ca_data` | The same CA as base64 PEM or DER bytes; what the connection form's upload sends. |
+| `ssl_server_cert_dn` | Match the certificate subject against this DN instead of the host name. |
+
+The `ssl_*` options need `protocol=tcps`, and an option the connector does not
+recognise is an error, so a typo cannot leave a connection unencrypted.
+
+`CONNECTION_STRINGS` splits entries at commas, so percent-encode the commas in a
+DN, and its `=` signs with them:
+
+```
+oracle://user:password@host:2484/service_name?protocol=tcps&ssl_server_cert_dn=CN%3Ddb.example.com%2CO%3DExample
+```
+Autonomous Database works over one-way TLS with no CA option once its network
+access list allows the host. Mutual TLS (a client wallet) is not supported yet.
+
+Without a schema allowlist only the connecting user's own schema is ingested.
+Pick other schemas in the UI to ingest them instead; the account needs `SELECT`
+on their tables, and reads metadata from the `ALL_*` dictionary views, so no
+DBA privileges are needed. Query history is not collected.
+
+Connect with an account that has only `SELECT` grants. The agent sends only
+`SELECT` and `WITH` queries, but a query can call any function the account can
+execute, and a function declared `AUTONOMOUS_TRANSACTION` can write even from
+inside a query. Only the account's grants rule that out.
+
+#### Rolling back to a release without Oracle
+
+A release without the Oracle connector cannot load an `oracle` connection, and
+one connection it cannot load leaves it with none at all. Before downgrading:
+
+1. Delete every Oracle connection saved through the API with
+   `DELETE /api/connections/{database_name}`. This also removes the catalog
+   ingested from it.
+2. Remove any `oracle://` entries from `CONNECTION_STRINGS`.
+
+After upgrading again, recreate the connections and re-ingest them.
+
+### ODBC (any driver)
+
+The `odbc` connector reads the target DBMS's own metadata through ODBC, so it works
+with any DBMS that has an ODBC driver. A connection uses one of the connection-string
+forms of the ODBC specification (see "Connection forms" below):
+
+```
+odbc://user:password@/?dsn=MyDSN[&catalog=<catalog>][&dialect=<name>]
+odbc://user:password@/?filedsn=/path/to/source.dsn
+odbc://user:password@/?driver=My+Driver&Server=db.example.com&Port=1111
+```
+
+| Parameter | Meaning |
+|---|---|
+| `dsn`, `filedsn` or `driver` | Exactly one is required. `filedsn` and `driver` must be approved by the deployment; see "Approving drivers and File DSNs". |
+| `catalog` | The catalog (qualifier) this connection covers. If omitted, the driver's default (`SQL_DATABASE_NAME`). If the driver lists catalogs and that name is not one of them, its only catalog is used (SQLite: `main`; the driver reports the file's path), and with several the connection asks for `catalog=`. A `catalog` the driver does not list, or will not make the current one (`SQL_ATTR_CURRENT_CATALOG`), is refused: for the latter, use a DSN bound to it. Both are found when the connection is saved, which connects once. |
+| `dialect` | A sqlglot dialect name, overriding the one inferred from the engine. An unknown name (e.g. `postgresql` for `postgres`) is refused when the connection is saved. |
+| `metadata_database` | The connection's name for routing. The UI sets it from "Connection Name". |
+| `login_timeout` | Whole seconds; default 30, 0 for no limit. |
+| `readonly`, `autocommit` | `readonly=true` asks the driver for read-only access (advisory, see below); `autocommit` defaults to true. Both take `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off`; any other value, empty included, is refused, so a typo cannot flip the setting. With `autocommit=false`, a failed statement is rolled back, so it cannot leave the shared connection in an aborted transaction. |
+| `decimal_mode` | How DECIMAL and NUMERIC values are read: `text` (default), `binary` or `locale`. See "Decimals are read as text". |
+| anything else | Passed to the driver verbatim as an ODBC attribute (`Server`, `Port`, `Database`, ...). With a DSN or File DSN, only attributes the deployment allows; see "Approving drivers and File DSNs". |
+
+Each parameter above may appear only once, and so may each driver attribute (ignoring
+case): drivers differ on which of two values they take. In the connection form, the
+"Attributes" field cannot set `dsn`, `filedsn`, `driver`, `catalog`, `dialect` or
+`metadata_database`: those have their own fields, and a second value would change
+what the connection is routed by. It can set `login_timeout`, `readonly`,
+`autocommit` and `decimal_mode`, which have no field of their own. They are the
+connector's settings, not ODBC attributes: they never reach the driver, so they
+cannot override a DSN and `ODBC_DSN_ATTRIBUTES` does not apply to them.
+
+The user name and password go in the URL's userinfo, never in the query string.
+Only the userinfo is redacted from logs, so `PWD=` and `Password=` parameters are
+refused; `UID=` and `User=` are refused too, since a second user name next to the
+userinfo's would leave the driver to pick one.
+Attribute names are checked too:
+
+- A name holds letters, digits, `_`, `.`, `-` and inner spaces only. A `;`, `=`
+  or brace would end the attribute and start another in the native connection
+  string, so it is refused.
+- Names that look like credentials (containing `pwd`, `passw`, `secret`, `token`,
+  `apikey`, `accesskey`, `privatekey` or `credential`) are refused. Attributes are
+  stored and returned in plain text to anyone who can read the connection; put
+  driver-specific secrets in the DSN instead.
+- `SAVEFILE` is refused: the driver manager would write a File DSN to that path.
+
+#### Approving drivers and File DSNs
+
+Both driver managers load whatever `Driver=` names, and unixODBC also accepts a
+path to a shared library there. A File DSN can name any driver. So the deployment,
+not whoever saves a connection, decides which of these are allowed:
+
+| Setting | Effect |
+|---|---|
+| `ODBC_ALLOWED_DRIVERS` | Comma-separated driver names from `odbcinst.ini` (case ignored) that `driver=` may use. Unset: no DSN-less connections. A path to a driver library is refused unless it is listed here exactly. |
+| `ODBC_FILEDSN_DIRS` | Directories (comma- or path-separator-separated) that may hold File DSNs. `filedsn=` must be an absolute path inside one of them. Unset: no File DSNs. |
+| `ODBC_DSN_ATTRIBUTES` | Comma-separated attribute names (case ignored) that a `dsn=` or `filedsn=` connection may add to the DSN. Unset: none. |
+
+A `dsn=` connection needs no approval of its own: the DSN is defined by the operator
+in `odbc.ini`. But any attribute given with a DSN overrides the DSN's own value, and
+the DSN may hold a user name and password: `dsn=Prod&Server=other.example` would send
+Prod's password to `other.example`. Each driver names its host setting differently
+(`Server`, `Host`, `Address`, `Servername`, ...), so no list of forbidden names would
+be complete. Attributes on a DSN connection are therefore refused unless the operator
+lists them in `ODBC_DSN_ATTRIBUTES`; list only ones that cannot redirect the
+connection, such as Virtuoso's `WideAsUTF16`. `driver=` connections may set any
+attribute: they carry their own endpoint and credentials. For the same reason, an edit
+that changes the DSN, File DSN, driver or attributes does not reuse the stored
+password: leave it blank and the save is refused until it is typed again.
+
+The check runs when a connection is saved and again before every
+connect, in the API and the ingestion runtime alike, so set these the same way in
+both.
+
+Install the optional dependency with `uv sync --extra odbc`. A driver manager
+(unixODBC or iODBC) and the DBMS's ODBC driver are system packages, installed
+separately in every API and ingestion runtime.
+
+For containers, build with `docker build --build-arg WITH_ODBC=true .`, or for Compose
+set `WITH_ODBC=true` in `.env` before `docker compose up -d --build`. That installs
+pyodbc and unixODBC into the backend and ingestion images. It does not install any
+DBMS's driver: add the driver package and its `odbcinst.ini` entry in an image built
+on top, and mount the DSNs (`/etc/odbc.ini`, or `ODBCINI`) and File DSNs. Set
+`ODBC_ALLOWED_DRIVERS`, `ODBC_FILEDSN_DIRS` and `ODBC_DSN_ATTRIBUTES` in `.env`; both
+services read them at run time. Mount the same DSN definitions into both, too: each
+resolves `dsn=` on its own, and a User DSN wins over a System DSN of the same name, so
+differing files would put one source's catalog behind another source's queries.
+
+#### Connection forms
+
+pyodbc hands the connection string to the driver manager (`SQLDriverConnectW`) and
+adds nothing of its own, so which forms work is decided by the driver manager and the
+driver. The connector builds the keyword for each; here is what each form did, on
+both driver managers, against OpenLink Virtuoso:
+
+| Form | URL | unixODBC 2.3.14 | iODBC 3.52.16 |
+|---|---|---|---|
+| User DSN | `dsn=Name` | works | works |
+| System DSN | `dsn=Name` | works with `&WideAsUTF16=Yes`\* | works with `&WideAsUTF16=Yes`\* |
+| User and System DSN with one name | `dsn=Name` | the User DSN is used | the User DSN is used |
+| File DSN | `filedsn=/path/x.dsn` | **fails** (`IM002`) | works |
+| Direct, by driver name | `driver=Name&HOST=...` (also `Address=`, `SERVER=`) | works | works |
+| Direct, by driver path | `driver=/path/driver.so&...` | works | fails |
+
+The connector refuses a driver path unless `ODBC_ALLOWED_DRIVERS` lists it exactly (see
+"Approving drivers and File DSNs"), and even a listed path works only where the driver
+manager accepts paths: on iODBC above it fails. The rows record what the driver managers do.
+
+\* Virtuoso-specific, measured on both driver managers: see "A System DSN can lose driver options" under Caveats.
+
+Whether a DSN is a User or a System DSN is the driver manager's business (where it
+searches, and in what order); the URL is the same. A File DSN holds a DSN's keywords
+in a `.dsn` file instead of in `odbc.ini`. `DRIVER=` is, in the specification, the
+driver's registered name; a path is an extension some driver managers accept.
+
+**What is read, and how.** Tables, columns, primary keys and foreign keys come from
+the ODBC catalog calls (`SQLTables`, `SQLColumns`, `SQLPrimaryKeys`,
+`SQLForeignKeys`), not from `information_schema`. The engine's identity, quoting
+and catalog usage come from `SQLGetInfo`. Catalog result sets use ODBC 2 or ODBC 3
+column names depending on the driver and the call, so columns are read by position.
+
+**Catalogs and schemas.** A connection covers one catalog and addresses objects as
+`catalog.schema.table`; engines with several catalogs, such as Virtuoso
+qualifiers, need one connection per catalog. Schema names repeat across catalogs
+(on the Virtuoso instance tested, `DBA` appears in most of 38 catalogs), so the catalog is what tells
+them apart. The schema picker lists the covered catalog's schemas, and the
+`schemas` allowlist is case-insensitive. `INFORMATION_SCHEMA` is never ingested.
+
+**The connector leaves driver-manager settings to the driver manager.** It passes
+pyodbc no encodings, DSN overrides or wide-character options, so a DSN,
+`odbc.ini` and `odbcinst.ini` behave as they do for any other ODBC client.
+
+#### Using iODBC
+
+Stock pyodbc builds link unixODBC. To use iODBC, build pyodbc from source against
+`iODBC.framework`. pyodbc's macOS build asks `odbc_config` for flags, so a stand-in
+that prints iODBC's does the job. This is how it was built and tested here, from a
+local copy of the pyodbc 5.5.0 source (iODBC 3.52's headers predate ODBC 3.8, hence the
+`-D`; pyodbc only uses that constant if a caller asks for `odbcversion = "3.8"`):
+
+```sh
+# a stand-in `odbc_config` in a directory placed first on PATH, printing two lines:
+#   compile: -F/Library/Frameworks -I/Library/Frameworks/iODBC.framework/Headers -DSQL_OV_ODBC3_80=380UL
+#   link:    -F/Library/Frameworks -framework iODBC
+PATH=/path/to/stand-in-dir:$PATH uv pip install --no-binary pyodbc --no-deps --reinstall pyodbc==5.5.0
+otool -L "$(python -c 'import pyodbc; print(pyodbc.__file__)')"   # expect iODBC.framework, not libodbc
+python -c "import pyodbc; print(pyodbc.SQLWCHAR_SIZE)"          # 4 means iODBC's wchar_t
+```
+
+iODBC's `SQLWCHAR` is `wchar_t` (4 bytes on macOS) while pyodbc speaks UTF-16, so
+**tell iODBC that its application speaks UTF-16**, either way:
+
+- the environment variable `ODBC_APP_UNICODE_TYPE=utf16`, or
+- `AppUnicodeType = utf16` in the `[ODBC]` section of `odbcinst.ini`.
+
+Without it iODBC cannot read the DSN and its own error text is garbled. When the
+connector sees that failure with a 4-byte `SQLWCHAR`, it raises
+`ODBCConfigurationError` naming these two settings, and changes nothing itself. This
+is a driver-manager-wide setting. It has no effect in a DSN section, in
+`[Default]` or `[ODBC]` of `odbc.ini`, or in a driver's section of `odbcinst.ini`.
+unixODBC needs nothing. The driver's own `WideAsUTF16` DSN option made no difference
+in testing and is left to the DSN.
+
+#### Testing with both driver managers
+
+The connector is meant to behave identically on unixODBC and iODBC, and the live
+tests are written so that nothing in them depends on which one is loaded. Run them
+once per driver manager against any reachable DBMS:
+
+```sh
+export AUTO_ONTOLOGY_ODBC_TEST_URL='odbc://user:password@/?dsn=MyDSN'
+export AUTO_ONTOLOGY_ODBC_TEST_SLOW_SQL='<a statement that runs for several seconds>'  # optional: timeout test
+# Only if the URL adds attributes to the DSN (e.g. &WideAsUTF16=Yes): allow them
+export ODBC_DSN_ATTRIBUTES=WideAsUTF16
+
+# unixODBC (the default pyodbc build)
+uv run pytest auto_ontology/connectors/tests/test_odbc_live.py
+
+# iODBC (a pyodbc built against it, see above)
+PYTHONPATH=/path/to/iodbc-pyodbc ODBC_APP_UNICODE_TYPE=utf16 \
+  uv run pytest auto_ontology/connectors/tests/test_odbc_live.py
+```
+
+They cover the catalog calls, that every column belongs to an ingested table, that
+keys reference ingested tables, non-ASCII text, that the connection stays usable after
+repeated failed statements, decimal values and the statement timeout. Without the
+URL the whole module is skipped as one test, and CI does not install the extra.
+
+#### Caveats
+
+- **What was tested.** All on macOS (arm64) with pyodbc 5.5.0:
+  - **[OpenLink Virtuoso 8.3](https://virtuoso.openlinksw.com/)**, through its own
+    ODBC driver, with unixODBC 2.3.14 and iODBC 3.52.16: the full live test suite. On both driver managers the same
+    checks gave identical results across 38 catalogs: tables, columns, primary and
+    foreign keys, view text, schemas, queries, decimals, timeouts.
+  - **SQLite**, through the OpenLink SQLite driver: connection, catalog and
+    qualified-name checks.
+  - **[Informix 11](https://www.openlinksw.com/drivers/informix/odbc/),
+    [Oracle 18](https://www.openlinksw.com/drivers/oracle/odbc/),
+    [SQL Server 2017](https://www.openlinksw.com/drivers/sql-server/odbc/),
+    [PostgreSQL 12](https://www.openlinksw.com/drivers/postgresql/odbc/) and
+    [MySQL 8.0](https://www.openlinksw.com/drivers/mysql/odbc/)**,
+    through OpenLink UDA Multi-Tier on iODBC: connection, catalog and
+    qualified-name checks. SQL Server, PostgreSQL and MySQL were also exercised for
+    dialect choice, statement timeouts and view text.
+
+  The full live suite has only been run against Virtuoso. Other drivers, including
+  each engine's own vendor driver, are untested.
+- **Not run through the ingestion pipeline.** Verification was at the connector
+  level. The full ingest (catalog extraction into Postgres plus embeddings) was not
+  run with this connector.
+- **Error codes differ by driver manager.** iODBC reports ODBC 2 SQLSTATEs (`S1T00`,
+  `S1000`, `37000`) where unixODBC reports ODBC 3 (`HYT00`, `HY000`, `42000`). The
+  connector accepts both spellings of a timeout; do not match on one.
+- **A System DSN can lose driver options.** The Virtuoso Unicode driver refuses to
+  connect "without option `wideAsUTF16=Y`". It found that option in a User DSN
+  (the INI named by `ODBCINI`) and in the connection string, but not in a System DSN,
+  on both driver managers. The unixODBC result was measured with the system INI
+  relocated through `ODBCSYSINI`, and the iODBC one with the real
+  `/Library/ODBC/odbc.ini`; an unmodified system INI holding a Unicode-driver DSN was
+  not tried on unixODBC. Put the option in the URL instead:
+  `...?dsn=Name&WideAsUTF16=Yes`, with `WideAsUTF16` listed in `ODBC_DSN_ATTRIBUTES`.
+  This is a driver behaviour, not the connector's or
+  pyodbc's, and the driver also requires the option when it is missing from a User DSN.
+- **File DSNs do not work on unixODBC 2.3.14.** `filedsn=` failed with `IM002` for an
+  absolute path, a bare name and a path without the `.dsn` suffix; naming the driver
+  as well got past the lookup but the file's own keys were not applied. It works on
+  iODBC. Where unixODBC is the driver manager, use a DSN or a direct connection. I did
+  not establish why unixODBC rejects it.
+- **The driver and `WideAsUTF16` must match the driver manager.** With Virtuoso, the
+  Unicode driver with `WideAsUTF16 = Yes` is the pairing for unixODBC. The non-Unicode
+  driver returns UTF-16 bytes in narrow columns when used through unixODBC (names
+  such as `D\x00B\x00`), which breaks catalog and schema discovery. This is a DSN
+  choice, not something the connector can correct.
+- **Statement timeouts** use `SQL_ATTR_QUERY_TIMEOUT` in whole seconds, rounded up,
+  and depend on the driver honouring it. A driver that refuses the attribute (the
+  OpenLink UDA PostgreSQL agent answers `IM001`) has the statement cancelled with
+  `SQLCancel` when the time is up instead, which stops it only where the driver honours
+  the cancel: that agent does while results are fetched, but lets a statement that is
+  still executing (`pg_sleep(20)` with a 5 s limit) run to the end. A lost connection
+  while the timeout is being set is reported as one, not taken for a refusal.
+- **Decimals are read as text.** pyodbc 5.4 reads DECIMAL and NUMERIC into a
+  `SQL_NUMERIC_STRUCT`, and 5.5 keeps that as its default (`decimal_mode = 'binary'`). The Virtuoso ODBC
+  driver 08.03.3321 fills that struct with its own internal numeric format, so every
+  value came back as `Decimal('-0')`, with no error, on both unixODBC and iODBC. The
+  connector therefore sets `decimal_mode` to `text`, which every driver supports and
+  which is how pyodbc read decimals before 5.4; values then come back exact, including
+  ones with more digits than a float holds. Bound `Decimal` parameters were not
+  affected. Set `decimal_mode=binary` for a driver known to fill the struct correctly,
+  or `locale` for one that formats numbers with grouping separators. `decimal_mode`
+  arrived in pyodbc 5.5, so the `odbc` extra requires 5.5; on pyodbc 5.4, which can only
+  read the struct, the connector refuses to connect rather than return wrong numbers.
+- **Read-only is advisory.** `readonly=true` sets `SQL_ATTR_ACCESS_MODE`, which
+  drivers may ignore, so the connector does not claim engine-enforced read-only
+  (`supports_read_only` is false).
+- **No query history.** ODBC has no such call, so `get_queries()` is always empty.
+- **View text needs `information_schema.views`.** Without one, views are ingested
+  with no definition. Where the engine has several catalogs, the catalog-qualified
+  `information_schema` is read first. The lookup is given 30 seconds; past that, views
+  are ingested without text (through the UDA PostgreSQL agent it ran for minutes). On
+  SQL Server the definitions are empty unless the login has `VIEW DEFINITION`.
+- **Foreign keys can depend on the current catalog.** Virtuoso's `SQLForeignKeys`
+  finds nothing for a table outside the session's current catalog, so the connector
+  sets `SQL_ATTR_CURRENT_CATALOG` when `catalog` differs from the driver's default.
+  A driver that refuses the attribute could answer for its default catalog instead,
+  so such a `catalog` is refused when the connection is saved; use a DSN bound to
+  that catalog. Keys are fetched per table, which is slow on very large catalogs.
+- **A schema in the allowlist that does not exist is ignored**, and ingests nothing.
+  The UI's single-schema field is checked when you test the connection.
+- **Linked tables whose source is down.** Metadata is listed (Virtuoso attached
+  tables), but queries against them fail; profiling treats that as no profile.
+- **The SQL dialect is inferred from the engine's name** and overridable with
+  `dialect=`. Engines sqlglot has no dialect for are mapped onto the nearest one:
+  Virtuoso is `tsql` (`TOP n`, not `LIMIT`), and an unrecognised engine defaults to
+  `postgres`. For such engines the text-cast type is read from the driver
+  (`SQLGetTypeInfo`) instead of assuming `TEXT`.
+- **One connection per connector.** Statements are serialised by a lock because
+  pyodbc connections are not thread-safe, so profiling that runs tables in parallel
+  does not run in parallel here.
+- **Turn ODBC tracing off.** Driver-manager tracing (for example unixODBC's
+  `Trace = yes`) can write connection strings, including the password, to a log.
+- **iODBC needs its driver manager configured, unixODBC does not.** The connector
+  works on both, but it deliberately does not configure a driver manager. With an
+  iODBC-linked pyodbc and no `AppUnicodeType`, connecting fails with the
+  `ODBCConfigurationError` described above.
 
 ## Vault
 
