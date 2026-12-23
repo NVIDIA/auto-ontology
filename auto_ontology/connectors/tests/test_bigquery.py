@@ -90,8 +90,16 @@ class _FakeRow:
 
 
 class _FakeRows:
-    def __init__(self, columns: list[str], rows: list[list[Any]]) -> None:
-        self.schema = [SchemaField(name, "STRING") for name in columns]
+    def __init__(
+        self,
+        columns: list[str],
+        rows: list[list[Any]],
+        field_types: list[str] | None = None,
+    ) -> None:
+        types = field_types or ["STRING"] * len(columns)
+        self.schema = [
+            SchemaField(name, kind) for name, kind in zip(columns, types, strict=True)
+        ]
         self._rows = rows
 
     def __iter__(self) -> Any:
@@ -567,6 +575,57 @@ def test_execute_returns_a_frame() -> None:
     frame = database.execute("SELECT a, b FROM t")
 
     assert frame.to_dict("records") == [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]
+
+
+@pytest.mark.parametrize("kind", ["INT64", "INTEGER"])
+def test_an_integer_column_with_a_null_keeps_exact_values(kind: str) -> None:
+    """pandas would read the column as float64, rounding ids above 2**53."""
+    big = 2**53 + 1
+    database = _database()
+    _wire(
+        database,
+        _FakeClient(lambda sql: _FakeRows(["id"], [[big], [None]], field_types=[kind])),
+    )
+
+    frame = database.execute("SELECT id FROM t")
+
+    assert frame.iloc[:, 0].tolist() == [big, None]
+
+
+def test_duplicate_integer_columns_with_nulls_are_each_kept_exact() -> None:
+    big = 2**53 + 1
+    database = _database()
+    _wire(
+        database,
+        _FakeClient(
+            lambda sql: _FakeRows(
+                ["id", "id"],
+                [[big, big + 2], [None, None]],
+                field_types=["INT64", "INT64"],
+            )
+        ),
+    )
+
+    frame = database.execute("SELECT id, id FROM t")
+
+    assert frame.iloc[:, 0].tolist() == [big, None]
+    assert frame.iloc[:, 1].tolist() == [big + 2, None]
+
+
+def test_a_float_column_with_a_null_is_left_alone() -> None:
+    database = _database()
+    _wire(
+        database,
+        _FakeClient(
+            lambda sql: _FakeRows(["score"], [[1.5], [None]], field_types=["FLOAT64"])
+        ),
+    )
+
+    frame = database.execute("SELECT score FROM t")
+
+    assert str(frame.dtypes.iloc[0]) == "float64"
+    assert frame.iloc[0, 0] == 1.5
+    assert pd.isna(frame.iloc[1, 0])
 
 
 def test_a_statement_without_rows_returns_an_empty_frame() -> None:
@@ -2131,6 +2190,23 @@ def test_first_rows_of_named_columns_are_listed_too() -> None:
 
     assert client.listed == [(["id"], 5)]
     assert frame.columns.tolist() == ["id"]
+
+
+def test_listed_integer_rows_with_a_null_keep_exact_values() -> None:
+    """The listing path builds its frame the same way the query path does."""
+    big = 2**53 + 1
+    database, client = _listing()
+
+    def list_rows(*args: Any, **kwargs: Any) -> list[_FakeRow]:
+        return [_FakeRow([big]), _FakeRow([None])]
+
+    client.list_rows = list_rows  # type: ignore[method-assign]
+
+    frame = database.execute(
+        "SELECT `id` FROM `bigquery-public-data.ga.visitors` LIMIT 5"
+    )
+
+    assert frame.iloc[:, 0].tolist() == [big, None]
 
 
 @pytest.mark.parametrize(
