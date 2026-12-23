@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 import pandas as pd
+import pytest
 
 from auto_ontology.catalog.parsers.sqlglot_extractor import (
     extract_tables_and_columns,
@@ -135,6 +136,45 @@ def test_cte_keeps_a_qualified_source_with_the_same_name() -> None:
     assert result.tables["sales.orders"].columns == {"id"}
 
 
+@pytest.mark.parametrize(
+    ("projection", "outer_sql", "expected"),
+    [
+        ("customer_id AS buyer", "SELECT orders.buyer FROM orders", {"customer_id"}),
+        (
+            "customer_id + 1 AS buyer",
+            "SELECT orders.buyer FROM orders",
+            {"customer_id"},
+        ),
+        ("1 AS buyer", "SELECT orders.buyer FROM orders", set()),
+        ("customer_id", "SELECT orders.customer_id FROM orders", {"customer_id"}),
+        ("customer_id", "SELECT orders.buyer FROM orders", {"customer_id"}),
+        ("buyer", "SELECT orders.buyer FROM orders", {"buyer"}),
+        (
+            "customer_id AS buyer",
+            "SELECT orders.buyer FROM orders ORDER BY buyer",
+            {"customer_id"},
+        ),
+        ("1 AS buyer", "SELECT orders.buyer FROM orders ORDER BY 1", set()),
+    ],
+)
+def test_cte_output_name_matching_a_catalog_column(
+    projection: str, outer_sql: str, expected: set[str]
+) -> None:
+    schema = MagicMock()
+    schema.columns_df = pd.DataFrame(
+        [
+            {"table_name": "orders", "column_name": "customer_id"},
+            {"table_name": "orders", "column_name": "buyer"},
+        ]
+    )
+    result = extract_tables_and_columns(
+        f"WITH orders AS (SELECT {projection} FROM sales.orders) {outer_sql}",
+        ["postgres"],
+        {"sales": schema},
+    )
+    assert result.tables["sales.orders"].columns == expected
+
+
 def test_join_through_a_cte_named_after_its_qualified_source() -> None:
     result = extract_tables_and_columns(
         """WITH orders AS (SELECT o.customer_id AS buyer FROM sales.orders o)
@@ -258,6 +298,30 @@ def test_extract_tables_and_columns_cte_qualified_column_uses_schema_lookup() ->
         {"public": schema},
     )
     assert result.tables["orders"].columns == {"id", "amount"}
+
+
+@pytest.mark.parametrize(
+    ("inner_projection", "expected"),
+    [("*", {"id", "amount"}), ("*, 1 AS amount", {"id"})],
+)
+def test_cte_output_names_are_scoped_to_their_definition(
+    inner_projection: str, expected: set[str]
+) -> None:
+    """Only fall back for amount if the inner c leaves it to the unexpanded star."""
+    schema = MagicMock()
+    schema.columns_df = pd.DataFrame(
+        [{"table_name": "orders", "column_name": c} for c in ("id", "buyer", "amount")]
+    )
+    result = extract_tables_and_columns(
+        f"""WITH c AS (SELECT id AS buyer, 1 AS amount FROM sales.orders)
+           SELECT c.buyer FROM c WHERE EXISTS (
+               WITH c AS (SELECT {inner_projection} FROM events)
+               SELECT 1 FROM c WHERE c.amount > 0
+           )""",
+        ["postgres"],
+        {"sales": schema},
+    )
+    assert result.tables["sales.orders"].columns == expected
 
 
 def test_extract_tables_and_columns_nested_derived_alias_shadowing_the_outer_alias() -> (
