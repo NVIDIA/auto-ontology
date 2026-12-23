@@ -2024,6 +2024,16 @@ def _admin_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(owners.postgres_dal, "get_user_role", lambda _user_id: "admin")
 
 
+@pytest.fixture(autouse=True)
+def _no_env_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's CONNECTION_STRINGS (from .env) out of these tests.
+
+    Import paths load connectors from it, which would open connections to the
+    developer's real source database. Tests that need a connector inject one.
+    """
+    monkeypatch.delenv("CONNECTION_STRINGS", raising=False)
+
+
 def _http_client() -> TestClient:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
