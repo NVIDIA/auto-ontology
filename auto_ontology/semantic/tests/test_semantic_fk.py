@@ -15,9 +15,12 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import sqlite3
+
 import pandas as pd
 import pytest
 
+from auto_ontology.connectors.sqlite import SQLiteDatabase
 from auto_ontology.dal.attributes import SemanticFkEvidence
 from auto_ontology.semantic import semantic_fk
 from auto_ontology.semantic.embed import _build_rows
@@ -248,6 +251,139 @@ def test_unconfirmed_pick_falls_to_next_hit_by_distance(
 
     assert selected == "near"
     assert full.call_args.args[2] == "near"
+
+
+_POSTS = [
+    f"\n\n<p>Question {i} about choosing a prior for a hierarchical model</p>"
+    for i in range(20)
+]
+
+
+def test_an_integer_fk_is_not_counted_against_a_text_column() -> None:
+    """``posts.AcceptedAnswerId`` picked ``posts.Body``: unique, but prose."""
+    keys = _keys([_key_row("body", "table-2", _POSTS, column_name="Body")])
+    hits = [_hit("body", "table-2", score=0.1)]
+
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk._holds_no_number", return_value=True
+        ) as probe,
+        patch("auto_ontology.semantic.semantic_fk._full_counts") as full,
+    ):
+        selected = semantic_fk._confirm_by_values(
+            _fk_column([1, 7, 12]), [1, 7, 12], hits, "body", keys
+        )
+
+    assert selected is None
+    assert probe.call_args.args[1:] == ("body",)
+    full.assert_not_called()
+
+
+def test_a_text_column_holding_the_fk_values_further_on_is_still_counted() -> None:
+    """Its lowest values are prose, but numbers written out sort after them."""
+    keys = _keys([_key_row("codes", "table-2", _POSTS, column_name="code")])
+    hits = [_hit("codes", "table-2", score=0.1)]
+
+    with (
+        patch(
+            "auto_ontology.semantic.semantic_fk._holds_no_number", return_value=False
+        ),
+        patch(
+            "auto_ontology.semantic.semantic_fk._full_counts",
+            return_value=semantic_fk._Counts(3, 3),
+        ) as full,
+    ):
+        selected = semantic_fk._confirm_by_values(
+            _fk_column([1, 7, 12]), [1, 7, 12], hits, "codes", keys
+        )
+
+    assert selected == "codes"
+    full.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("later", "no_number"),
+    [
+        (["100"], False),
+        # SQLite compares an integer with these as numbers, or trimmed.
+        (["00100"], False),
+        ([" 100 "], False),
+        (["-5"], False),
+        (["00000000000000000000100"], False),
+        (["\t100"], False),
+        (["\n100"], False),
+        ([".1e3"], False),
+        ([], True),
+        ([None, "", "n/a"], True),
+        # Starts with a number, but is too long to be one.
+        (["100 ways to choose a prior"], True),
+    ],
+)
+def test_the_probe_finds_numbers_written_out_after_the_prose(
+    tmp_path: Any, later: list[str | None], no_number: bool
+) -> None:
+    path = tmp_path / "posts.sqlite"
+    with sqlite3.connect(path) as con:
+        con.execute("CREATE TABLE posts (Body TEXT)")
+        con.executemany("INSERT INTO posts VALUES (?)", [(p,) for p in _POSTS + later])
+    connector = SQLiteDatabase(str(path))
+    keys = _keys(
+        [_key_row("body", "table-2", _POSTS, table_name="posts", column_name="Body")],
+        connector,
+    )
+    keys._rows["body"]["schema_name"] = "main"
+
+    assert semantic_fk._holds_no_number(keys, "body") is no_number
+    connector.close()
+
+
+def test_the_next_hit_is_still_counted_after_a_text_column() -> None:
+    keys = _keys(
+        [
+            _key_row("body", "table-2", _POSTS, column_name="Body"),
+            _key_row("posts-id", "table-3", [100, 101, 102]),
+        ]
+    )
+    hits = [_hit("body", "table-2", score=0.1), _hit("posts-id", "table-3", score=0.2)]
+
+    with (
+        patch("auto_ontology.semantic.semantic_fk._holds_no_number", return_value=True),
+        patch(
+            "auto_ontology.semantic.semantic_fk._full_counts",
+            return_value=semantic_fk._Counts(2, 2),
+        ) as full,
+    ):
+        selected = semantic_fk._confirm_by_values(
+            _fk_column([100, 101]), [100, 101], hits, "body", keys
+        )
+
+    assert selected == "posts-id"
+    assert [c.args[2] for c in full.call_args_list] == ["posts-id"]
+
+
+@pytest.mark.parametrize(
+    ("fk_values", "key_values", "prose"),
+    [
+        ([1, 7], _POSTS, True),
+        # Numbers stored as text can hold an integer FK.
+        ([1, 7], [str(i) for i in range(1, 21)], False),
+        ([1, 7], [*_POSTS[:19], "12"], False),
+        # A number of any type compares as a number, however it prints.
+        ([12345678901234568], [1.2345678901234568e16], False),
+        ([1, 7], [*_POSTS[:19], 12], False),
+        # Short codes are not prose; the full columns still decide.
+        ([1, 7], [f"CODE-{i:04d}" for i in range(20)], False),
+        # Only an integer FK is ruled out this way.
+        (["A-1", "A-7"], _POSTS, False),
+        ([1.5, 7.0], _POSTS, False),
+        ([1, 7], None, False),
+        ([1, 7], [], False),
+    ],
+)
+def test_prose_is_told_apart_from_keys_an_integer_fk_could_match(
+    fk_values: list[Any], key_values: list[Any] | None, prose: bool
+) -> None:
+    assert semantic_fk._is_prose_for_integers(fk_values, key_values) is prose
 
 
 def test_a_hit_overruling_the_llm_needs_the_full_columns() -> None:

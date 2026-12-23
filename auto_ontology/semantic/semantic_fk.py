@@ -171,6 +171,10 @@ _MIN_MATCHED_VALUES = 3
 # Distinct FK values a containment count is capped to once the full count
 # has timed out.
 _CAPPED_FK_VALUES = 1000
+# Characters in the longest integer's text (a signed 64-bit one). A key column
+# whose stored values are mostly longer, none of them an integer, is prose —
+# a post's body, a comment — that happens to be unique, and holds no integer FK.
+_MAX_INTEGER_TEXT_LEN = 20
 # Words every key name may carry; sharing one says nothing about the entity.
 _GENERIC_NAME_WORDS = frozenset(
     {"id", "ids", "key", "pk", "fk", "code", "no", "num", "number", "the", "of"}
@@ -913,6 +917,19 @@ def _confirm_by_values(
             ordered.append(hit_id)
     for attribute_id in ordered:
         key_values = keys.values(attribute_id)
+        if _is_prose_for_integers(fk_values, key_values) and _holds_no_number(
+            keys, attribute_id
+        ):
+            # The values cannot be compared, so the full columns would decide:
+            # a scan of the text column per comparison, to find nothing.
+            logger.info(
+                "resolve_semantic_fks [values]: %s.%s — hit %s holds text, not "
+                "integers; not counted",
+                col.get("table_name"),
+                col.get("name"),
+                attribute_id,
+            )
+            continue
         share = containment(fk_values, key_values, limit=KEY_DISTINCT_VALUES_LIMIT)
         if share is not None and share < MIN_CONTAINMENT:
             # The pick's stored values are only the key's lowest: when they are
@@ -1403,6 +1420,83 @@ def _all_integers(values: list[Any]) -> bool:
     return bool(values) and all(
         isinstance(v, numbers.Integral) and not isinstance(v, bool) for v in values
     )
+
+
+def _is_prose_for_integers(fk_values: list[Any], key_values: list[Any] | None) -> bool:
+    """Whether *key_values* are text no integer FK value can equal.
+
+    True when every FK value is an integer and the key's stored values are
+    mostly longer than any integer's text, none of them an integer. Those are
+    the key's lowest values only, but text that starts long and holds no
+    number in its lowest values is prose, not a column of numeric codes.
+    """
+    if not _all_integers(fk_values) or not key_values:
+        return False
+    # A number, of any type, compares as a number; only text can be prose.
+    if not all(isinstance(v, str) for v in key_values):
+        return False
+    if any(re.fullmatch(r"\s*[-+]?\d+\s*", v) for v in key_values):
+        return False
+    median = _median_length(key_values)
+    return median is not None and median > _MAX_INTEGER_TEXT_LEN
+
+
+def _holds_no_number(keys: _KeyIndex, attribute_id: str) -> bool:
+    """Whether no value of the target text column could be an integer.
+
+    The stored values are only the target's lowest, so text that sorts after
+    them could still be integers written out. One scan for a short value that
+    starts like a number settles that, far cheaper than counting over the full
+    columns, which joins the two. It does not look for the FK's own values:
+    those are a prefix as well, and an engine may match 100 to "00100",
+    " 100 ", "\\t100" or ".1e3". Text that starts with a zero counts at any
+    length, since padding has no limit. False when the target is unknown or
+    the query fails.
+    """
+    target = keys.target(attribute_id)
+    if target is None:
+        return False
+    connector = keys.connector
+    dialect = getattr(connector, "dialect", None) or None
+    key = _compared(
+        exp.Column(this=exp.to_identifier(str(target["column_name"]), quoted=True)),
+        as_text=True,
+        trim=True,
+        cast_type=_text_cast_type(connector),
+    )
+    first = exp.Substring(
+        this=key.copy(), start=exp.Literal.number(1), length=exp.Literal.number(1)
+    )
+    condition = exp.or_(
+        first.eq(exp.Literal.string("0")),
+        exp.and_(
+            exp.Length(this=key) <= _MAX_INTEGER_TEXT_LEN,
+            # TRIM removes spaces only, so other whitespace may still lead.
+            first.isin(*(exp.Literal.string(c) for c in "123456789+-.\t\n\r")),
+        ),
+    )
+
+    def render(expression: exp.Expression) -> str:
+        try:
+            return expression.sql(dialect=dialect)
+        except ValueError:
+            return expression.sql()
+
+    table = connector.qualify(target.get("schema_name"), target["table_name"])
+    try:
+        sql = with_row_limit(
+            f"SELECT 1 AS held FROM {table} WHERE {render(condition)}", 1, dialect
+        )
+        df = execute_capped(connector, sql)
+    except Exception as exc:  # noqa: BLE001 — unknown: let the full columns decide
+        logger.info(
+            "resolve_semantic_fks [values]: probe of %s.%s for numbers failed (%s)",
+            target["table_name"],
+            target["column_name"],
+            type(exc).__name__,
+        )
+        return False
+    return df is not None and len(df) == 0
 
 
 def _median_length(values: list[Any] | None) -> float | None:
