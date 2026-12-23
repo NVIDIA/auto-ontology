@@ -1748,14 +1748,14 @@ def _import_catalog(
 def _import_foreign_keys(
     document: AutoOntologyModelDocument, id_map: dict[str, str]
 ) -> None:
-    """Link the document's foreign keys; a pair already named keeps its names.
+    """Link the document's foreign keys; only a pair this import adds is named.
 
     A pair the document lists once per key it belongs to is stored once, with
-    each name. A stored pair with no name (ingested before names were kept)
-    takes the document's, so its composite key groups again. A stored name is
-    never replaced: it came from the warehouse, the document from a copy of it.
-    Nor is one extended: a name already stored between the same two tables is
-    not given to another pair, which stays linked but unnamed.
+    each name. A stored pair keeps its names, or its lack of them: grouping
+    live pairs into a key changes every join over them, and only ingestion,
+    reading the warehouse, may declare that. Nor is a stored key extended: a
+    name already stored between the same two tables is not given to a new
+    pair, which stays linked but unnamed.
     """
     names: dict[tuple[str, str], set[str]] = {}
     for fk in document.data_layer.foreign_keys:
@@ -1768,27 +1768,26 @@ def _import_foreign_keys(
             pair_names.add(fk.constraint_name)
     if not names:
         return
+    fk_table = s.column__foreign_key
+    existing = {
+        (row["source_column_id"], row["target_column_id"])
+        for row in store().query_read(
+            select(fk_table.c.source_column_id, fk_table.c.target_column_id).where(
+                tuple_(fk_table.c.source_column_id, fk_table.c.target_column_id).in_(
+                    list(names)
+                )
+            )
+        )
+    }
     _link(
-        s.column__foreign_key,
+        fk_table,
         [
             {"source_column_id": source, "target_column_id": target}
             for source, target in names
         ],
     )
     member = s.column__foreign_key_constraint
-    named = {
-        (row["source_column_id"], row["target_column_id"])
-        for row in store().query_read(
-            select(member.c.source_column_id, member.c.target_column_id)
-            .where(
-                tuple_(member.c.source_column_id, member.c.target_column_id).in_(
-                    list(names)
-                )
-            )
-            .distinct()
-        )
-    }
-    new = {pair: n for pair, n in names.items() if pair not in named and n}
+    new = {pair: n for pair, n in names.items() if pair not in existing and n}
     if not new:
         return
     column = s.catalog_column

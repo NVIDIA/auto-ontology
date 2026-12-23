@@ -834,11 +834,11 @@ def test_a_foreign_key_constraint_name_survives_the_round_trip(world: World) -> 
 
 @pytest.mark.parametrize(
     ("stored", "expected"),
-    [(None, "fk_from_document"), ("fk_from_warehouse", "fk_from_warehouse")],
-    ids=["missing-name-filled", "stored-name-kept"],
+    [(None, []), ("fk_from_warehouse", ["fk_from_warehouse"])],
+    ids=["missing-name-stays-missing", "stored-name-kept"],
 )
-def test_importing_onto_a_stored_foreign_key_fills_only_a_missing_name(
-    world: World, stored: str | None, expected: str
+def test_importing_onto_a_stored_foreign_key_never_changes_its_names(
+    world: World, stored: str | None, expected: list[str]
 ) -> None:
     _name_pair(world.customer_ref, "fk_from_document")
     document = _document(world)
@@ -846,7 +846,7 @@ def test_importing_onto_a_stored_foreign_key_fills_only_a_missing_name(
 
     mi.apply_import_model(document, replace=False)
 
-    assert _pair_names(world.customer_ref) == [expected]
+    assert _pair_names(world.customer_ref) == expected
 
 
 def test_a_foreign_key_listed_twice_imports_once(world: World) -> None:
@@ -858,7 +858,7 @@ def test_a_foreign_key_listed_twice_imports_once(world: World) -> None:
 
     mi.apply_import_model(document, replace=False)
 
-    assert _pair_names(world.customer_ref) == ["fk_customer"]
+    assert _pair_names(world.customer_ref) == []
 
 
 def test_an_import_cannot_add_a_pair_to_a_stored_key(world: World) -> None:
