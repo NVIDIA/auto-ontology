@@ -542,6 +542,91 @@ def test_pick_held_as_often_as_chance_is_not_taken() -> None:
     )
 
 
+_CUSTOMER_IDS = [20 * i + 7 for i in range(1, 1001)]
+
+
+def _prospects_or(
+    table: str, column: str, key_values: list
+) -> tuple[semantic_fk._KeyIndex, dict, list[dict]]:
+    """``orders.customer_id``, 3 of its 1,000 values in ``prospects.customer_id``.
+
+    The other hit, ``other``, is *column* of *table*, holding *key_values*.
+    """
+    prospects = _CUSTOMER_IDS[:3] + [20 * i + 17 for i in range(1, 998)]
+    keys, _ = _sqlite_keys(
+        "CREATE TABLE orders (customer_id INTEGER);"
+        + _rows("orders", _CUSTOMER_IDS)
+        + "CREATE TABLE prospects (customer_id INTEGER);"
+        + _rows("prospects", prospects)
+        + f"CREATE TABLE {table} ({column} INTEGER);"
+        + _rows(table, key_values),
+        [
+            _key_row(
+                "prospects",
+                "table-2",
+                sorted(prospects)[:20],
+                table_name="prospects",
+                column_name="customer_id",
+            ),
+            _key_row(
+                "other",
+                "table-3",
+                sorted(key_values)[:20],
+                table_name=table,
+                column_name=column,
+            ),
+        ],
+    )
+    hits = [
+        _hit("prospects", "table-2", score=0.2),
+        _hit("other", "table-3", score=0.4),
+    ]
+    return keys, _fk_column(None, name="customer_id"), hits
+
+
+def test_a_hit_holding_every_value_replaces_a_pick_kept_by_the_chance_check() -> None:
+    keys, column, hits = _prospects_or("customers", "customer_id", _CUSTOMER_IDS)
+    trace = semantic_fk._Trace()
+
+    selected = semantic_fk._confirm_by_values(
+        column, _CUSTOMER_IDS[:20], hits, "prospects", keys, trace=trace
+    )
+
+    assert selected == "other"
+    assert trace.containment == 1.0
+    assert trace.vector_distance == 0.4
+
+
+def test_a_pick_kept_by_the_chance_check_stands_without_a_better_hit() -> None:
+    keys, column, hits = _prospects_or("customers", "customer_id", _CUSTOMER_IDS[:500])
+    trace = semantic_fk._Trace()
+
+    selected = semantic_fk._confirm_by_values(
+        column, _CUSTOMER_IDS[:20], hits, "prospects", keys, trace=trace
+    )
+
+    assert selected == "prospects"
+    assert trace.containment == 0.003
+    assert trace.vector_distance == 0.2
+
+
+@pytest.mark.parametrize(("accepted", "taken"), [(True, "other"), (False, "prospects")])
+def test_a_dense_unrelated_key_replaces_a_low_share_pick_only_by_meaning(
+    accepted: bool, taken: str
+) -> None:
+    """A dense ``visits.id`` holds every ``customer_id`` whatever they refer to."""
+    keys, column, hits = _prospects_or("visits", "id", list(range(1, 20008)))
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(accepted, "reason"),
+    ):
+        selected = semantic_fk._confirm_by_values(
+            column, _CUSTOMER_IDS[:20], hits, "prospects", keys
+        )
+
+    assert selected == taken
+
+
 def test_hits_other_than_the_pick_never_stand_below_the_threshold() -> None:
     keys = _keys([_key_row("case-id", "table-2", list(range(100, 120)))])
     with (

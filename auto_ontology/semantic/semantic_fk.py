@@ -23,9 +23,10 @@ Algorithm
       columns' containment holds. Below that, the LLM's pick alone still stands
       when the names share a word and its values match far more often than
       values that cannot refer to the key do (``_beats_chance``): sampled data
-      drops parent rows. Integers are compared with themselves shifted by a
-      few, text with unrelated key columns of similar length. Text with
-      surrounding whitespace is compared trimmed, here and in the join check.
+      drops parent rows. It gives way to a hit whose containment holds and that
+      passes the coincidence guard (d). Integers are compared with themselves
+      shifted by a few, text with unrelated key columns of similar length. Text
+      with surrounding whitespace is compared trimmed, here and in the join check.
       A count that times out is retried once over a capped set of FK values,
       never as text. When no hit is confirmed, every key column
       whose stored values hold the FK's is shortlisted and the LLM picks from
@@ -898,6 +899,10 @@ def _confirm_by_values(
     (:func:`is_value_search_ambiguous`) — ``votes.VoteTypeId`` in ``1..16``
     is contained in ``comments.Id`` without referring to it.
 
+    A pick that stands only by :func:`_beats_chance` is taken when no other
+    hit is. To replace it, a hit also has to pass the coincidence guard: a hit
+    the guard rejects later would leave the column without any edge.
+
     Hits the full columns reject are added to *rejected*, so the value-only
     search does not offer them again on their stored values.
     """
@@ -911,6 +916,8 @@ def _confirm_by_values(
         hit_id = (hit.get("metadata") or {}).get("id")
         if hit_id and hit_id not in ordered and not _on_own_table(col, hit):
             ordered.append(hit_id)
+    # The pick's share when it is below MIN_CONTAINMENT but beats chance.
+    low_share: float | None = None
     for attribute_id in ordered:
         key_values = keys.values(attribute_id)
         share = containment(fk_values, key_values, limit=KEY_DISTINCT_VALUES_LIMIT)
@@ -950,11 +957,8 @@ def _confirm_by_values(
                     trim=trim,
                 )
             ):
-                if trace is not None:
-                    trace.confirmed(
-                        hits, attribute_id, selected, counts.matched / counts.total
-                    )
-                return attribute_id
+                low_share = full
+                continue
             logger.info(
                 "resolve_semantic_fks [values]: %s.%s — hit %s holds %s of its "
                 "values over %s; not taken",
@@ -968,6 +972,10 @@ def _confirm_by_values(
             )
             if rejected is not None and counts and counts.complete:
                 rejected.add(attribute_id)
+            continue
+        if low_share is not None and not _passes_coincidence_guard(
+            keys, col, attribute_id
+        ):
             continue
         if attribute_id != selected:
             logger.info(
@@ -985,6 +993,10 @@ def _confirm_by_values(
             share = full if counts and counts.complete else None
             trace.confirmed(hits, attribute_id, selected, share)
         return attribute_id
+    if selected and low_share is not None:
+        if trace is not None:
+            trace.confirmed(hits, selected, selected, low_share)
+        return selected
     if selected:
         logger.info(
             "resolve_semantic_fks [values]: %s.%s — no vector-search hit holds "
@@ -1395,7 +1407,7 @@ def _beats_chance(
         share * 100,
         kind,
         "nothing measurable" if best is None else f"up to {best:.1%}",
-        "taken" if beats else "not taken",
+        "beats chance" if beats else "not taken",
     )
     return beats
 
