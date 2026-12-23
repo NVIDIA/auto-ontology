@@ -723,7 +723,11 @@ def extension_db() -> Iterator[str]:
             with psycopg.connect(_admin_dsn(name), autocommit=True) as scratch:
                 try:
                     scratch.execute("CREATE EXTENSION pg_stat_statements")
-                except psycopg.errors.FeatureNotSupported:
+                except (
+                    psycopg.errors.FeatureNotSupported,
+                    psycopg.errors.InsufficientPrivilege,
+                    psycopg.errors.ObjectNotInPrerequisiteState,
+                ):
                     pytest.skip("pg_stat_statements is not installed")
                 scratch.execute("CREATE TABLE orders (id int PRIMARY KEY)")
                 scratch.execute("CREATE VIEW big_orders AS SELECT id FROM orders")

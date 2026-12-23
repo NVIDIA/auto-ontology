@@ -187,9 +187,9 @@ class PostgresDatabase(SQLDatabase):
         catalog description of a relation catalogued for the first time; a
         re-ingest never overwrites a stored description (see ``catalog/diff.py``).
 
-        Relations an extension owns (``pg_depend`` type ``e``) are left out: the
-        views ``pg_stat_statements`` creates in ``public`` are server telemetry,
-        and ingesting them spends LLM calls on them and offers their columns as
+        Views and materialized views an extension owns (``pg_depend`` type ``e``)
+        are left out: the views ``pg_stat_statements`` creates in ``public`` are
+        server telemetry, and ingesting them spends LLM calls on them and offers their columns as
         foreign-key targets. :meth:`get_columns` and :meth:`get_views` apply the
         same rule so the three stay consistent.
         """
@@ -219,11 +219,16 @@ class PostgresDatabase(SQLDatabase):
               AND has_table_privilege(c.oid, 'SELECT')
               -- An extension's own views (pg_stat_statements) live in an
               -- ordinary schema; they are server telemetry, not business data.
-              AND NOT EXISTS (
-                  SELECT 1 FROM pg_depend d
-                  WHERE d.classid = 'pg_class'::regclass
-                    AND d.objid = c.oid
-                    AND d.deptype = 'e'
+              -- Extension *tables* stay: PostGIS's spatial_ref_sys is a real
+              -- join target.
+              AND NOT (
+                  c.relkind IN ('v', 'm')
+                  AND EXISTS (
+                      SELECT 1 FROM pg_depend d
+                      WHERE d.classid = 'pg_class'::regclass
+                        AND d.objid = c.oid
+                        AND d.deptype = 'e'
+                  )
               )
             ORDER BY n.nspname, c.relname
         """)
@@ -283,11 +288,16 @@ class PostgresDatabase(SQLDatabase):
               AND has_table_privilege(c.oid, 'SELECT')
               -- An extension's own views (pg_stat_statements) live in an
               -- ordinary schema; they are server telemetry, not business data.
-              AND NOT EXISTS (
-                  SELECT 1 FROM pg_depend d
-                  WHERE d.classid = 'pg_class'::regclass
-                    AND d.objid = c.oid
-                    AND d.deptype = 'e'
+              -- Extension *tables* stay: PostGIS's spatial_ref_sys is a real
+              -- join target.
+              AND NOT (
+                  c.relkind IN ('v', 'm')
+                  AND EXISTS (
+                      SELECT 1 FROM pg_depend d
+                      WHERE d.classid = 'pg_class'::regclass
+                        AND d.objid = c.oid
+                        AND d.deptype = 'e'
+                  )
               )
               AND a.attnum > 0
               AND NOT a.attisdropped
