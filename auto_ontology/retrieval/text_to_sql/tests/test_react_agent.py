@@ -459,3 +459,175 @@ def test_the_pipeline_has_only_the_agent_and_its_two_outcomes() -> None:
         "format_and_respond",
         "unconstructable_sql_response",
     }
+
+
+def test_information_answer_exposes_checked_citations_in_final_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def episode(_llm: object, ctx: ToolContext, **_k: object) -> EpisodeResult:
+        ctx.citations = Citations(
+            cited=("c1#14", "c1#33", "c1#15", "c1#99"),
+            read=("c1#14",),
+            unread=("c1#15",),
+            unseen=("c1#99",),
+            noted=("c1#33",),
+        )
+        return _episode(Submission("", "The cap is 4,800.", "", None), "submitted")
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+
+    result = agent_module.ReactSQLAgent().execute(_state())
+
+    assert result["decision"] == "information_answer"
+    assert result["path_state"]["final_response"]["citations"] == {
+        "cited": ["c1#14", "c1#33", "c1#15", "c1#99"],
+        "read": ["c1#14"],
+        "noted": ["c1#33"],
+        "unread": ["c1#15"],
+        "unseen": ["c1#99"],
+    }
+
+
+def test_valid_sql_answer_propagates_checked_citations_through_response_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.agents.response import ResponseAgent
+
+    db_response = QueryResponse(result=['[{"total": 4800}]'], sliced=False)
+
+    def episode(_llm: object, ctx: ToolContext, **_k: object) -> EpisodeResult:
+        ctx.citations = Citations(
+            cited=("c1#14", "c1#33"),
+            read=("c1#14",),
+            noted=("c1#33",),
+        )
+        return _episode(
+            Submission("SELECT 4800 AS total", "The cap is 4,800.", "", db_response),
+            "submitted",
+        )
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+
+    state = _state()
+    react_out = agent_module.ReactSQLAgent().execute(state)
+    final = ResponseAgent().execute(
+        {**state, "messages": [], "path_state": react_out["path_state"]}
+    )["path_state"]["final_response"]
+
+    assert final["citations"] == {
+        "cited": ["c1#14", "c1#33"],
+        "read": ["c1#14"],
+        "noted": ["c1#33"],
+        "unread": [],
+        "unseen": [],
+    }
+
+
+def test_unaccepted_and_predicted_replies_never_expose_citations_in_final_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.agents.sql_unconstructable import (
+        SQLUnconstructableAgent,
+    )
+    from auto_ontology.retrieval.text_to_sql.react.predict import Prediction
+
+    def unconstructable_episode(
+        _llm: object, ctx: ToolContext, **_k: object
+    ) -> EpisodeResult:
+        ctx.citations = Citations(("c1#14",), read=("c1#14",))
+        return _episode(None, "budget_exhausted")
+
+    monkeypatch.setattr(agent_module, "run_episode", unconstructable_episode)
+    unanswered = agent_module.ReactSQLAgent().execute(_state())
+    unconstructable_final = SQLUnconstructableAgent().execute(
+        {"messages": [], "path_state": unanswered["path_state"]}
+    )["path_state"]["final_response"]
+    assert "citations" not in unconstructable_final
+
+    def predicted_episode(
+        _llm: object, ctx: ToolContext, **_k: object
+    ) -> EpisodeResult:
+        ctx.citations = Citations(("c1#14",), read=("c1#14",))
+        return EpisodeResult(
+            None,
+            "predicted",
+            1,
+            [],
+            prediction=Prediction(
+                {
+                    "response": "Predicted 12.",
+                    "sql_code": "",
+                    "sql_columns": [],
+                    "sql_response_from_db": None,
+                }
+            ),
+        )
+
+    monkeypatch.setattr(agent_module, "run_episode", predicted_episode)
+    predicted = agent_module.ReactSQLAgent().execute(_state())
+    assert "citations" not in predicted["path_state"]["final_response"]
+
+
+def test_react_error_and_no_citation_reply_clear_stale_incoming_citations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from auto_ontology.retrieval.text_to_sql.base import agent_wrapper
+
+    stale = {
+        "react_citations": {
+            "cited": ("old#1",),
+            "read": ("old#1",),
+            "unread": (),
+            "unseen": (),
+            "noted": (),
+        },
+        "react_unread_refused": ["old#2"],
+        "final_response": {
+            "response": "Old answer",
+            "citations": {
+                "cited": ["old#1"],
+                "read": ["old#1"],
+                "noted": [],
+                "unread": [],
+                "unseen": [],
+            },
+        },
+    }
+
+    def boom(*_a: object, **_k: object) -> EpisodeResult:
+        raise RuntimeError("llm down")
+
+    monkeypatch.setattr(agent_module, "run_episode", boom)
+    state = _state()
+    state["path_state"] |= stale
+
+    failed = agent_wrapper(agent_module.ReactSQLAgent())(state)
+
+    assert failed["decision"] == "unconstructable"
+    assert "react_citations" not in failed["path_state"]
+    assert "react_unread_refused" not in failed["path_state"]
+    assert "final_response" not in failed["path_state"]
+
+    # Input validation failure must also clear stale citation state.
+    invalid_state = {**_state(), "initial_question": ""}
+    invalid_state["path_state"] |= stale
+    invalid = agent_wrapper(agent_module.ReactSQLAgent())(invalid_state)
+    assert invalid["decision"] == "unconstructable"
+    assert "react_citations" not in invalid["path_state"]
+    assert "react_unread_refused" not in invalid["path_state"]
+    assert "final_response" not in invalid["path_state"]
+
+    # An accepted reply without citations must not inherit stale citations.
+    monkeypatch.setattr(
+        agent_module,
+        "run_episode",
+        lambda *a, **k: _episode(
+            Submission("", "Fresh answer.", "", None), "submitted"
+        ),
+    )
+    fresh_state = _state()
+    fresh_state["path_state"] |= stale
+    fresh = agent_module.ReactSQLAgent().execute(fresh_state)
+    assert fresh["decision"] == "information_answer"
+    assert "react_citations" not in fresh["path_state"]
+    assert "citations" not in fresh["path_state"]["final_response"]

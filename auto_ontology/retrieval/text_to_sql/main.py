@@ -14,6 +14,7 @@ from auto_ontology.retrieval.text_to_sql.pipeline import (
     run_steps,
 )
 from auto_ontology.infra import feature_flags
+from auto_ontology.retrieval.evidence import serialize_citations
 from auto_ontology.retrieval.text_to_sql.connector_routing import (
     resolve_target_database_name,
 )
@@ -32,6 +33,15 @@ from auto_ontology.utils.llm_invoke import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Per-turn keys that must not survive from an earlier turn's ``path_state``.
+_STALE_PATH_STATE_KEYS = (
+    "error",
+    "react_citations",
+    "react_unread_refused",
+    "final_response",
+)
+_ACCEPTED_CITATION_DECISIONS = frozenset({"valid_sql", "information_answer"})
 
 
 class AgentRunError(RuntimeError):
@@ -102,6 +112,8 @@ def _build_state(payload: AgentRequest) -> AgentState:
         )
 
     initial_path_state = dict(payload.get("path_state") or {})
+    for stale_key in _STALE_PATH_STATE_KEYS:
+        initial_path_state.pop(stale_key, None)
 
     target_db = payload.get("target_db")
     initial_path_state["target_db_chosen"] = bool(target_db)
@@ -167,8 +179,43 @@ def _extract_answer(final_state: dict) -> dict:
             final_response = ""
 
     if isinstance(final_response, dict):
-        return final_response
+        return dict(final_response)
     return {"response": str(final_response)}
+
+
+def _finalize_answer_citations(
+    answer: dict, final_state: dict, *, answered: bool
+) -> dict:
+    """Attach sanitized checked citations only to accepted answers.
+
+    Failed, unconstructable, errored, partial, and predicted replies never
+    expose conversation citations, even when an earlier refused submission
+    recorded diagnostic ``react_citations`` in ``path_state``.
+    """
+    path_state = final_state.get("path_state") or {}
+    decision = final_state.get("decision") or ""
+    if (
+        not answered
+        or path_state.get("error")
+        or decision in ("predicted", "unconstructable")
+    ):
+        answer.pop("citations", None)
+        return answer
+
+    if "citations" in answer:
+        sanitized = serialize_citations(answer.get("citations"))
+    elif decision in _ACCEPTED_CITATION_DECISIONS and isinstance(
+        path_state.get("final_response"), dict
+    ):
+        sanitized = serialize_citations(path_state.get("react_citations"))
+    else:
+        sanitized = None
+
+    if sanitized is not None:
+        answer["citations"] = sanitized
+    else:
+        answer.pop("citations", None)
+    return answer
 
 
 def _submitted_sql(step_name: str, step_output: dict, step_path_state: dict) -> str:
@@ -178,16 +225,27 @@ def _submitted_sql(step_name: str, step_output: dict, step_path_state: dict) -> 
     return (step_path_state.get("sql_code") or "").strip()
 
 
-def _merge_step_output(final_state: dict, step_output: dict | None) -> None:
+def _merge_step_output(
+    final_state: dict,
+    step_output: dict | None,
+    *,
+    step_name: str | None = None,
+) -> None:
     """Fold one step's output into the accumulated state, in place.
 
     ``path_state`` is merged key-by-key (nodes only ever return the subset
-    they touched); every other top-level key is overwritten outright.
+    they touched); every other top-level key is overwritten outright. When
+    ``react_sql_agent`` finishes without setting a stale per-turn key, drop
+    any prior value so ``.update()`` never resurrects an earlier turn's state.
     """
     if not step_output:
         return
     if "path_state" in step_output:
         final_state.setdefault("path_state", {})
+        if step_name == REACT_STEP:
+            for stale_key in _STALE_PATH_STATE_KEYS:
+                if stale_key not in step_output["path_state"]:
+                    final_state["path_state"].pop(stale_key, None)
         final_state["path_state"].update(step_output["path_state"])
     for key, value in step_output.items():
         if key != "path_state":
@@ -241,7 +299,7 @@ def stream_agent_response(
     logger.info("Text-to-SQL agent started for question: %s", payload["question"])
 
     state = _build_state(payload)
-    final_state = dict(state)
+    final_state = {**state, "path_state": dict(state.get("path_state") or {})}
     last_step: str | None = None
     try:
         for phase, step_name, step_output in run_steps(dict(state), steps):
@@ -281,7 +339,7 @@ def stream_agent_response(
             if step_sql:
                 yield {"type": "sql", "node": step_name, "sql": step_sql}
 
-            _merge_step_output(final_state, step_output)
+            _merge_step_output(final_state, step_output, step_name=step_name)
 
         answer = _extract_answer(final_state)
         final_path_state = final_state.get("path_state") or {}
@@ -289,14 +347,16 @@ def stream_agent_response(
         thoughts_summary = _build_thoughts_summary(thoughts_log)
         if isinstance(answer, dict) and thoughts_summary:
             answer["thoughts"] = thoughts_summary
-        elapsed = time.perf_counter() - t0
-        logger.debug("Final answer (%.2fs):\n%s", elapsed, answer)
         # Read from the final state rather than the request: without a
         # requested database, routing picks one while the run is under way.
         # A run that ended without an answer reports none, so a stored
         # database marks an answered turn. The agent reaches that step both
         # when it gives up and when it raises.
         answered = last_step != UNCONSTRUCTABLE_STEP
+        if isinstance(answer, dict):
+            answer = _finalize_answer_citations(answer, final_state, answered=answered)
+        elapsed = time.perf_counter() - t0
+        logger.debug("Final answer (%.2fs):\n%s", elapsed, answer)
         yield {
             "type": "result",
             "answer": answer,
@@ -333,12 +393,14 @@ def get_agent_response(payload: AgentRequest) -> dict:
 def get_agent_response_with_state(payload: AgentRequest) -> dict:
     """Like get_agent_response but also returns path_state in the result under key 'path_state'."""
     state = _build_state(payload)
-    final_state = dict(state)
+    final_state = {**state, "path_state": dict(state.get("path_state") or {})}
+    last_step: str | None = None
 
     try:
-        for phase, _step_name, step_output in run_steps(dict(state), steps):
+        for phase, step_name, step_output in run_steps(dict(state), steps):
+            last_step = step_name
             if phase == "end":
-                _merge_step_output(final_state, step_output)
+                _merge_step_output(final_state, step_output, step_name=step_name)
     except Exception as exc:
         logger.exception("Error during agent stream in get_agent_response_with_state")
         # Keep whatever SQL the agent had already submitted when a later node
@@ -351,16 +413,16 @@ def get_agent_response_with_state(payload: AgentRequest) -> dict:
             "path_state": interrupted_path_state,
         }
 
-    # merge path_state: start with initial, overlay final accumulated
-    merged_path_state = dict(state.get("path_state") or {})
-    if "path_state" in final_state:
-        merged_path_state.update(final_state["path_state"])
+    merged_path_state = dict(final_state.get("path_state") or {})
 
     answer = _extract_answer(final_state)
     if isinstance(answer, dict):
         result = dict(answer)
     else:
         result = {"response": str(answer)}
+    result = _finalize_answer_citations(
+        result, final_state, answered=last_step != UNCONSTRUCTABLE_STEP
+    )
     result["path_state"] = merged_path_state
     return result
 

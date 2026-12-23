@@ -226,3 +226,95 @@ def test_no_sql_event_leaves_the_turn_unchanged(
     _run_pump([{"type": "error", "message": "boom"}])
 
     assert persisted[0]["sql_code"] is None
+
+
+def test_result_event_streams_checked_citations_over_sse(
+    persisted: list[dict[str, Any]],
+) -> None:
+    import json
+
+    checked = {
+        "cited": ["c1#14", "c1#33", "c1#15", "c1#99"],
+        "read": ["c1#14"],
+        "noted": ["c1#33"],
+        "unread": ["c1#15"],
+        "unseen": ["c1#99"],
+    }
+    slot = _run_pump(
+        [
+            {
+                "type": "result",
+                "answer": {
+                    "response": "The cap is 4,800.",
+                    "sql_code": "",
+                    "citations": checked,
+                },
+                "target_db": "shop",
+            }
+        ]
+    )
+
+    frames = list(router._stream_slot(slot))
+    data_events = [
+        json.loads(frame.removeprefix("data: ").strip())
+        for frame in frames
+        if frame.startswith("data: ") and frame.strip() != "data: [DONE]"
+    ]
+
+    assert len(data_events) == 1
+    assert data_events[0]["type"] == "result"
+    assert data_events[0]["answer"]["citations"] == checked
+    assert frames[-1] == "data: [DONE]\n\n"
+    assert persisted[0]["response"] == "The cap is 4,800."
+
+
+def test_result_event_without_citations_stays_backward_compatible(
+    persisted: list[dict[str, Any]],
+) -> None:
+    import json
+
+    slot = _run_pump(
+        [
+            {
+                "type": "result",
+                "answer": {"response": "42", "sql_code": "SELECT 42"},
+                "target_db": "shop",
+            }
+        ]
+    )
+
+    frames = list(router._stream_slot(slot))
+    data_events = [
+        json.loads(frame.removeprefix("data: ").strip())
+        for frame in frames
+        if frame.startswith("data: ") and frame.strip() != "data: [DONE]"
+    ]
+
+    assert "citations" not in data_events[0]["answer"]
+
+
+def test_error_event_never_streams_citations(
+    persisted: list[dict[str, Any]],
+) -> None:
+    import json
+
+    slot = _run_pump(
+        [
+            {
+                "type": "error",
+                "message": "Agent failed: boom",
+                "partial_answer": {"sql_code": "SELECT 1", "response": "partial"},
+            }
+        ]
+    )
+
+    frames = list(router._stream_slot(slot))
+    data_events = [
+        json.loads(frame.removeprefix("data: ").strip())
+        for frame in frames
+        if frame.startswith("data: ") and frame.strip() != "data: [DONE]"
+    ]
+
+    assert data_events[0]["type"] == "error"
+    assert "citations" not in data_events[0]
+    assert "citations" not in data_events[0]["partial_answer"]

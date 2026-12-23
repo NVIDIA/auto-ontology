@@ -271,3 +271,368 @@ def test_start_precedes_the_nodes_own_update(
 
     assert (first["phase"], first["node"]) == ("start", "react_sql_agent")
     assert order == []  # the node had not returned yet
+
+
+def test_build_state_clears_stale_citations_and_final_response(
+    main: ModuleType,
+) -> None:
+    from types import SimpleNamespace
+
+    state = main._build_state(
+        cast(
+            TextToSQLPayload,
+            {
+                "question": "How many orders?",
+                "connectors": [SimpleNamespace(dialect="sqlite", database_name="shop")],
+                "path_state": {
+                    "target_db": "shop",
+                    "react_citations": {
+                        "cited": ("old#1",),
+                        "read": ("old#1",),
+                        "unread": (),
+                        "unseen": (),
+                        "noted": (),
+                    },
+                    "react_unread_refused": ["old#2"],
+                    "final_response": {
+                        "response": "Old answer",
+                        "citations": {
+                            "cited": ["old#1"],
+                            "read": ["old#1"],
+                            "noted": [],
+                            "unread": [],
+                            "unseen": [],
+                        },
+                    },
+                },
+            },
+        )
+    )
+
+    assert "react_citations" not in state["path_state"]
+    assert "react_unread_refused" not in state["path_state"]
+    assert "final_response" not in state["path_state"]
+    assert state["path_state"]["target_db"] == "shop"
+
+
+def test_stream_result_delivers_checked_citations_without_transcript_text(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from auto_ontology.retrieval.evidence import Citations
+    from auto_ontology.retrieval.text_to_sql.react import agent as agent_module
+    from auto_ontology.retrieval.text_to_sql.react import conversation as conv_module
+    from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+    from auto_ontology.retrieval.text_to_sql.react.loop import (
+        EpisodeResult,
+        Submission,
+    )
+
+    secret_turn = "TOP SECRET TURN TEXT 987654"
+    secret_note = "  - TOP SECRET NOTE SUMMARY. (turn 33)"
+
+    def fake_search(*_a: object, **_k: object) -> object:
+        return SimpleNamespace(
+            note=secret_note,
+            turns=[
+                SimpleNamespace(
+                    conversation_id="c1",
+                    turn_index=1,
+                    session_index=1,
+                    time_anchor=None,
+                    question="q1",
+                    answer=secret_turn,
+                    distance=0.1,
+                ),
+                SimpleNamespace(
+                    conversation_id="c1",
+                    turn_index=2,
+                    session_index=1,
+                    time_anchor=None,
+                    question="q2",
+                    answer="a2",
+                    distance=0.2,
+                ),
+                SimpleNamespace(
+                    conversation_id="c1",
+                    turn_index=3,
+                    session_index=1,
+                    time_anchor=None,
+                    question="q3",
+                    answer="a3",
+                    distance=0.3,
+                ),
+                SimpleNamespace(
+                    conversation_id="c1",
+                    turn_index=4,
+                    session_index=1,
+                    time_anchor=None,
+                    question="previewed question only",
+                    answer="HIDDEN ANSWER",
+                    distance=0.9,
+                ),
+            ],
+            by_relevance=[("c1", 1), ("c1", 2), ("c1", 3)],
+            nodes=[{"conversation_id": "c1"}],
+            withheld_turns=set(),
+            withheld_entries=0,
+        )
+
+    monkeypatch.setattr(conv_module, "search_semantic", fake_search)
+
+    def episode(_llm: object, ctx: ToolContext, **_k: object) -> EpisodeResult:
+        conv_module.conversation(ctx, "rate limit")
+        ctx.citations = conv_module.citations(ctx, ["c1#1", "c1#33", "c1#4", "c1#99"])
+        assert isinstance(ctx.citations, Citations)
+        return EpisodeResult(
+            Submission("", "The cap is 4,800.", "", None), "submitted", 2, []
+        )
+
+    monkeypatch.setattr(agent_module, "run_episode", episode)
+
+    events = list(
+        main.stream_agent_response(
+            cast(
+                TextToSQLPayload,
+                {
+                    "question": "What cap did we agree?",
+                    "calculation": False,
+                    "information": False,
+                    "conversation": True,
+                    "target_db": "shop",
+                    "user_id": "u1",
+                },
+            )
+        )
+    )
+
+    result_event = events[-1]
+    assert result_event["type"] == "result"
+    citations = result_event["answer"]["citations"]
+    assert citations == {
+        "cited": ["c1#1", "c1#33", "c1#4", "c1#99"],
+        "read": ["c1#1"],
+        "noted": ["c1#33"],
+        "unread": ["c1#4"],
+        "unseen": ["c1#99"],
+    }
+    serialized = str(citations)
+    assert secret_turn not in serialized
+    assert "TOP SECRET" not in serialized
+    assert "HIDDEN ANSWER" not in serialized
+
+
+def test_stream_clears_stale_citations_even_when_initial_state_carried_them(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale_citations = {
+        "cited": ("old#1",),
+        "read": ("old#1",),
+        "unread": (),
+        "unseen": (),
+        "noted": (),
+    }
+    monkeypatch.setattr(
+        main,
+        "_build_state",
+        lambda _payload: {"path_state": {"react_citations": stale_citations}},
+    )
+    monkeypatch.setattr(
+        main,
+        "run_steps",
+        lambda _state, _steps: _stream_items(
+            [
+                _answer_step("SELECT 42"),
+                {
+                    "format_and_respond": {
+                        "path_state": {
+                            "final_response": {
+                                "response": "42",
+                                "sql_code": "SELECT 42",
+                            }
+                        }
+                    }
+                },
+            ]
+        ),
+    )
+
+    events = list(
+        main.stream_agent_response(cast(TextToSQLPayload, {"question": "how many?"}))
+    )
+
+    assert events[-1]["type"] == "result"
+    assert "citations" not in events[-1]["answer"]
+
+
+def test_failed_partial_and_unconstructable_streams_never_emit_citations(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Unconstructable step even when react_sql_agent recorded refused citations.
+    events = _run(
+        main,
+        monkeypatch,
+        [
+            {
+                "react_sql_agent": {
+                    "decision": "unconstructable",
+                    "path_state": {
+                        "react_citations": {
+                            "cited": ("c1#15",),
+                            "read": (),
+                            "unread": ("c1#15",),
+                            "unseen": (),
+                            "noted": (),
+                        }
+                    },
+                }
+            },
+            {
+                "unconstructable_sql_response": {
+                    "path_state": {"final_response": {"response": "Could not answer."}}
+                }
+            },
+        ],
+    )
+    assert events[-1]["type"] == "result"
+    assert "citations" not in events[-1]["answer"]
+
+    # 2. format_and_respond recorded an error via handle_error (no final_response).
+    errored = _run(
+        main,
+        monkeypatch,
+        [
+            {
+                "react_sql_agent": {
+                    "decision": "valid_sql",
+                    "path_state": {
+                        "sql_code": "SELECT 1",
+                        "react_citations": {
+                            "cited": ("c1#14",),
+                            "read": ("c1#14",),
+                            "unread": (),
+                            "unseen": (),
+                            "noted": (),
+                        },
+                    },
+                }
+            },
+            {
+                "format_and_respond": {
+                    "path_state": {"error": {"type": "RuntimeError", "message": "boom"}}
+                }
+            },
+        ],
+    )
+    assert errored[-1]["type"] == "result"
+    assert "citations" not in errored[-1]["answer"]
+
+    # 3. Unhandled exception mid-stream -> error event with partial_answer has no citations.
+    def fail_mid_stream(_state: Any, _steps: Any) -> Iterator[tuple[str, str, Any]]:
+        yield ("start", "react_sql_agent", None)
+        yield (
+            "end",
+            "react_sql_agent",
+            {
+                "decision": "valid_sql",
+                "path_state": {
+                    "sql_code": "SELECT 1",
+                    "react_citations": {
+                        "cited": ("c1#14",),
+                        "read": ("c1#14",),
+                        "unread": (),
+                        "unseen": (),
+                        "noted": (),
+                    },
+                },
+            },
+        )
+        raise RuntimeError("downstream crash")
+
+    _use_stream(main, monkeypatch, fail_mid_stream(None, None))
+    error_events = list(
+        main.stream_agent_response(cast(TextToSQLPayload, {"question": "q"}))
+    )
+    assert error_events[-1]["type"] == "error"
+    assert "citations" not in error_events[-1]
+    assert "citations" not in error_events[-1]["partial_answer"]
+
+
+def test_get_agent_response_with_state_drops_stale_citations_on_new_turn(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale = {
+        "cited": ("old#1",),
+        "read": ("old#1",),
+        "unread": (),
+        "unseen": (),
+        "noted": (),
+    }
+    monkeypatch.setattr(
+        main,
+        "_build_state",
+        lambda _payload: {"path_state": {"react_citations": stale}},
+    )
+    monkeypatch.setattr(
+        main,
+        "run_steps",
+        lambda _state, _steps: _stream_items(
+            [
+                _answer_step("SELECT 1"),
+                {
+                    "format_and_respond": {
+                        "path_state": {
+                            "final_response": {"response": "1", "sql_code": "SELECT 1"}
+                        }
+                    }
+                },
+            ]
+        ),
+    )
+
+    result = main.get_agent_response_with_state(
+        cast(TextToSQLPayload, {"question": "how many?"})
+    )
+
+    assert "citations" not in result
+    assert "react_citations" not in result["path_state"]
+
+
+def test_predicted_reply_with_refused_citations_emits_no_citations(
+    main: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = _run(
+        main,
+        monkeypatch,
+        [
+            {
+                "react_sql_agent": {
+                    "decision": "predicted",
+                    "path_state": {
+                        "react_citations": {
+                            "cited": ("c1#14",),
+                            "read": ("c1#14",),
+                            "unread": (),
+                            "unseen": (),
+                            "noted": (),
+                        },
+                        "final_response": {
+                            "response": "Predicted 12.",
+                            "sql_code": "",
+                            "citations": {
+                                "cited": ["c1#14"],
+                                "read": ["c1#14"],
+                                "noted": [],
+                                "unread": [],
+                                "unseen": [],
+                            },
+                        },
+                    },
+                }
+            }
+        ],
+    )
+
+    assert events[-1]["type"] == "result"
+    assert "citations" not in events[-1]["answer"]

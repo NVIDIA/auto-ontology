@@ -92,7 +92,23 @@ def test_ask_question_reports_a_structured_answer() -> None:
     ask = next(tool for tool in _tools() if tool.name == "ask_question")
 
     assert ask.outputSchema is not None
-    assert set(ask.outputSchema["properties"]) >= {"answer", "sql", "rows"}
+    assert set(ask.outputSchema["properties"]) >= {"answer", "sql", "rows", "citations"}
+    citations_schema = ask.outputSchema["properties"]["citations"]
+    variants = citations_schema.get("anyOf") or [citations_schema]
+    object_branch = next(
+        (v for v in variants if v.get("type") == "object" or "$ref" in v), None
+    )
+    assert object_branch is not None
+    if "$ref" in object_branch:
+        ref_name = object_branch["$ref"].rsplit("/", 1)[-1]
+        object_branch = ask.outputSchema["$defs"][ref_name]
+    assert set(object_branch["properties"]) == {
+        "cited",
+        "read",
+        "noted",
+        "unread",
+        "unseen",
+    }
 
 
 def test_handshake_advertises_the_auto_ontology_version() -> None:

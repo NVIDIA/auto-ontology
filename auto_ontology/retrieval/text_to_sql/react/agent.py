@@ -17,6 +17,7 @@ from typing import Any, Dict
 from langchain_core.messages import AIMessage
 
 from auto_ontology.dal.sql_attribute_reviews import incompatible_reviewed_sql
+from auto_ontology.retrieval.evidence import serialize_citations
 from auto_ontology.retrieval.text_to_sql.base import BaseAgent, record_thought
 from auto_ontology.retrieval.text_to_sql.models import (
     SQLGenerationModel,
@@ -50,6 +51,7 @@ _SNAPSHOT = (
     "The SQL reads no table: it states what an earlier query found in the "
     "current data and does not recompute the answer when the data changes."
 )
+_STALE_TURN_KEYS = ("react_citations", "react_unread_refused", "final_response")
 
 
 def _tool_thought(call: dict[str, Any]) -> str:
@@ -107,8 +109,13 @@ class ReactSQLAgent(BaseAgent):
             bool(state.get("connectors")) or not resolve_sources(state)["calculation"]
         )
 
+    def clean_failure_path_state(self, path_state: Dict[str, Any]) -> Dict[str, Any]:
+        for stale_key in _STALE_TURN_KEYS:
+            path_state.pop(stale_key, None)
+        return path_state
+
     def execute(self, state: AgentState) -> Dict[str, Any]:
-        path_state = dict(state.get("path_state") or {})
+        path_state = self.clean_failure_path_state(dict(state.get("path_state") or {}))
         sources = resolve_sources(state)
         ctx = ToolContext(
             connectors=list(state.get("connectors") or []),
@@ -163,10 +170,13 @@ class ReactSQLAgent(BaseAgent):
             markdown = str(response.get("response") or "")
             path_state["formatted_response"] = markdown
             # A prediction runs no SQL, so saved analyses stop at "retrieved".
+            # It also never comes from ``submit(cited=...)``, so it carries no
+            # conversation citations.
             response = {
                 **response,
                 "custom_analyses_used": custom_analyses_used(ctx, None, dialect),
             }
+            response.pop("citations", None)
             path_state["final_response"] = response
             if not result.prediction.answered:
                 path_state["target_db"] = None
@@ -198,13 +208,17 @@ class ReactSQLAgent(BaseAgent):
             if not ctx.database_chosen:
                 path_state["target_db"] = None
             path_state["formatted_response"] = submission.response
-            path_state["final_response"] = {
+            final_response: dict[str, Any] = {
                 "response": submission.response,
                 "sql_code": "",
                 "sql_columns": [],
                 "custom_analyses_used": custom_analyses_used(ctx, None, dialect),
                 "sql_response_from_db": None,
             }
+            checked_citations = serialize_citations(ctx.citations)
+            if checked_citations is not None:
+                final_response["citations"] = checked_citations
+            path_state["final_response"] = final_response
             return {
                 "decision": "information_answer",
                 "messages": list(state.get("messages") or [])
