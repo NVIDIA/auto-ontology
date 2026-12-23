@@ -25,12 +25,11 @@ from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 # unnest(...)`` does not parse on Redshift, which reaches this connector through
 # the same wire protocol and catalog tables. ``max_index_keys`` is INDEX_MAX_KEYS
 # as compiled (32 unless rebuilt), so no key is cut short. A subscript past the
-# end of ``conkey`` is NULL, so the join drops it. No key can be wider than
-# ``max_index_keys``, so no position is cut off. ``array_upper(conkey, 1)``
-# would be a tighter bound, but Redshift rejects a function in FROM that
-# refers to another relation of the same query level. The constraints are
-# filtered by type before the series is joined, so only primary (or foreign)
-# keys are multiplied by it, not every constraint in the database.
+# end of ``conkey`` is NULL, so the join drops it. ``array_upper(conkey, 1)``
+# would be a tighter bound, but Redshift rejects a function in FROM that refers
+# to another relation of the same query level. The constraints are filtered by
+# type before the series is joined, so only primary (or foreign) keys are
+# multiplied by it, not every constraint in the database.
 _KEY_POSITIONS = "current_setting('max_index_keys')::int"
 
 
@@ -231,7 +230,9 @@ class PostgresDatabase(SQLDatabase):
             except psycopg.errors.QueryCanceled as exc:
                 # QueryCanceled also covers pg_cancel_backend(); only the
                 # timeout we set is ours to relabel.
-                if timeout_s is None or not self._is_statement_timeout(exc):
+                if timeout_s is None or not self._is_statement_timeout(
+                    exc, timeout_s, time.monotonic() - started
+                ):
                     raise
                 raise StatementTimeout.since(timeout_s, started) from exc
 
@@ -239,8 +240,18 @@ class PostgresDatabase(SQLDatabase):
         """The ``statement_timeout`` setting for a cap of *timeout_s* seconds."""
         return f"{max(1, int(timeout_s * 1000))}ms"
 
-    def _is_statement_timeout(self, exc: psycopg.errors.QueryCanceled) -> bool:
-        """Whether *exc* is the server enforcing our ``statement_timeout``."""
+    def _is_statement_timeout(
+        self,
+        exc: psycopg.errors.QueryCanceled,
+        timeout_s: float,
+        elapsed_s: float,
+    ) -> bool:
+        """Whether *exc* is the server enforcing our ``statement_timeout`` of
+        *timeout_s*, for a statement cancelled after *elapsed_s* seconds.
+
+        Postgres names the timeout in the message, so the elapsed time is not
+        needed here; an engine whose cancel messages all read alike can use it.
+        """
         return "statement timeout" in str(exc)
 
     # ------------------------------------------------------------------

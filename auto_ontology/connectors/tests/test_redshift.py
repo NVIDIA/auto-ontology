@@ -30,7 +30,7 @@ from auto_ontology.connectors.redshift import (
     RedshiftDatabase,
     to_libpq_url,
 )
-from auto_ontology.connectors.registry import CONNECTOR_REGISTRY
+from auto_ontology.connectors.registry import CONNECTOR_REGISTRY, create_connector
 from auto_ontology.retrieval.text_to_sql.prompts import format_dialect_rules
 
 
@@ -105,6 +105,20 @@ def test_redshift_keeps_an_explicit_ssl_mode() -> None:
     query = parse_qs(urlparse(url).query)
     assert query["sslmode"] == ["verify-full"]
     assert query["sslrootcert"] == ["system"]
+
+
+@pytest.mark.parametrize("mode", ["disable", "allow", "prefer", "PREFER", ""])
+def test_redshift_refuses_an_ssl_mode_that_allows_plaintext(mode: str) -> None:
+    # A URL pasted or set in CONNECTION_STRINGS skips the form's choices.
+    with pytest.raises(ValueError, match="sslmode"):
+        to_libpq_url(f"redshift://u:p@h:5439/dev?sslmode={mode}")
+
+
+@pytest.mark.parametrize("mode", ["require", "verify-ca", "verify-full"])
+def test_redshift_accepts_an_encrypted_ssl_mode(mode: str) -> None:
+    url = to_libpq_url(f"redshift://u:p@h:5439/dev?sslmode={mode}")
+
+    assert parse_qs(urlparse(url).query)["sslmode"] == [mode]
 
 
 def test_redshift_passes_the_query_string_through_unchanged() -> None:
@@ -242,11 +256,29 @@ def test_redshift_connection_string_keeps_a_bracketed_ipv6_host() -> None:
     assert result == "redshift://u:p@[::1]:5439/dev?sslmode=require"
 
 
+@pytest.mark.parametrize(
+    "host", ["cluster.example.com:5439", "10.0.0.1:5439", "[::1]:5439"]
+)
+def test_redshift_connection_string_says_the_port_has_its_own_field(
+    host: str,
+) -> None:
+    with pytest.raises(ValueError, match="Port field"):
+        build_connection_string(
+            {
+                "type": "redshift",
+                "host": host,
+                "user": "u",
+                "password": "p",
+                "database": "dev",
+            }
+        )
+
+
 @pytest.mark.parametrize("host", ["[abc", "[::1]x", "[not-an-ip]", "[::1"])
 def test_redshift_connection_string_rejects_a_malformed_bracketed_host(
     host: str,
 ) -> None:
-    with pytest.raises(ValueError, match="Redshift host"):
+    with pytest.raises(ValueError, match="host name or IP address"):
         build_connection_string(
             {
                 "type": "redshift",
@@ -455,18 +487,38 @@ def test_redshift_tables_leave_out_unresolved_late_binding_views() -> None:
         tables,
         _views(("s", "lbv"), ("s", "gone")),
         _svv_rows(("s", "lbv", "id", "bigint", None, 1)),
-        _attribute_rows(("s", "t", "a", "integer", False)),
     )
 
     listed = recorder.connector.get_tables()
-    described = recorder.connector.get_columns()
 
     # "gone" has no columns anywhere, so it is not listed; listing it would
     # make create_dataframe refuse the whole connection.
     assert list(listed["table_name"]) == ["t", "lbv"]
-    assert set(described["table_name"]) == {"t", "lbv"}
-    # svv_columns is read once per extraction and reused by get_columns.
-    assert sum("FROM svv_columns" in sql for sql, _, _ in recorder.sent) == 1
+
+
+def test_redshift_relations_share_one_late_binding_lookup() -> None:
+    connector = _Connector()
+
+    tables, columns, views = connector.get_relations()
+
+    assert list(tables["table_name"]) == ["t", "lbv"]
+    assert set(columns["table_name"]) == {"t", "lbv"}
+    assert list(views["table_name"]) == ["lbv"]
+    # svv_columns is read once for the three frames, and the lookup is passed
+    # to them rather than kept on the connector.
+    assert connector.reads("FROM svv_columns") == 1
+    assert not [name for name in vars(connector) if "late" in name]
+
+
+def test_redshift_extractions_do_not_share_a_late_binding_lookup() -> None:
+    # Two extractions on one connector (a scheduled ingest overlapping a
+    # manual one, or a retry after a failure): each reads its own lookup.
+    connector = _Connector()
+
+    connector.get_relations()
+    connector.get_relations()
+
+    assert connector.reads("FROM svv_columns") == 2
 
 
 def test_redshift_get_columns_alone_reads_svv_columns_afresh() -> None:
@@ -499,11 +551,17 @@ def test_redshift_get_columns_alone_reads_svv_columns_afresh() -> None:
 class _Connector(RedshiftDatabase):
     """A Redshift connector that answers each statement by what it reads."""
 
-    def __init__(self) -> None:  # no pool
+    def __init__(self, schemas: list[str] | None = None) -> None:  # no pool
         self._database_name = "dev"
+        self._schemas = schemas
+        self.sent: list[tuple[str, Any]] = []
+
+    def reads(self, marker: str) -> int:
+        return sum(marker in sql for sql, _ in self.sent)
 
     def execute(self, sql: str, parameters: Any = None, **kwargs: Any) -> pd.DataFrame:
         flat = _flat(sql)
+        self.sent.append((flat, parameters))
         if "FROM svv_columns" in flat:
             return _svv_rows(("s", "lbv", "id", "bigint", None, 1))
         if "relkind = 'v'" in flat and "NOT EXISTS" in flat:
@@ -535,11 +593,90 @@ def test_redshift_extraction_survives_an_unresolved_late_binding_view() -> None:
     # A healthy table and a resolvable view next to a view svv_columns cannot
     # resolve: the extraction goes through, without the unresolved view in
     # any frame, instead of create_dataframe refusing the connection.
-    tables, columns, views, *_ = create_dataframe(_Connector())
+    connector = _Connector()
+
+    tables, columns, views, *_ = create_dataframe(connector)
 
     assert list(tables["table_name"]) == ["t", "lbv"]
     assert set(columns["table_name"]) == {"t", "lbv"}
     assert list(views["table_name"]) == ["lbv"]
+    # create_dataframe reads the three through get_relations: one lookup.
+    assert connector.reads("FROM svv_columns") == 1
+
+
+def test_redshift_schema_allowlist_scopes_every_catalog_read() -> None:
+    connector = _Connector(schemas=["s"])
+
+    connector.get_relations()
+    connector.get_pks()
+    connector.get_fks()
+
+    catalog_reads = [
+        (sql, params)
+        for sql, params in connector.sent
+        if "FROM sys_query_history" not in sql
+    ]
+    # Tables, columns, both late-binding statements, views and keys: each one
+    # carries the allowlist (the inherited ones through _schema_clause).
+    assert len(catalog_reads) == 7
+    for sql, params in catalog_reads:
+        assert "= ANY(%s)" in sql, sql[:80]
+        assert params == [["s"]]
+
+
+class _FakePool:
+    """Stands in for psycopg_pool.ConnectionPool: records the URL, opens nothing."""
+
+    check_connection = staticmethod(lambda conn: None)
+    urls: list[str] = []
+
+    def __init__(self, url: str, **kwargs: object) -> None:
+        _FakePool.urls.append(url)
+
+    def close(self) -> None:
+        return None
+
+
+@pytest.fixture
+def pool_urls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    _FakePool.urls = []
+    monkeypatch.setattr("auto_ontology.connectors.postgres.ConnectionPool", _FakePool)
+    monkeypatch.setattr(
+        PostgresDatabase,
+        "execute",
+        lambda self, sql, parameters=None, **kw: pd.DataFrame([["dev"]]),
+    )
+    return _FakePool.urls
+
+
+def test_redshift_takes_the_schema_allowlist_from_the_url(
+    pool_urls: list[str],
+) -> None:
+    database = RedshiftDatabase("redshift://u:p@h:5439/dev?schemas=s1,s2")
+
+    assert database._schemas == ["s1", "s2"]
+    # libpq rejects an unknown option, so it is not passed on.
+    assert "schemas" not in pool_urls[0]
+    assert "sslmode=require" in pool_urls[0]
+
+
+def test_redshift_honours_the_schemas_the_registry_passes(
+    pool_urls: list[str],
+) -> None:
+    # The schema picker's selection reaches the connector, as for Postgres.
+    connector = create_connector("redshift://u:p@h:5439/dev", schemas=["sales"])
+
+    assert isinstance(connector, RedshiftDatabase)
+    assert connector._schemas == ["sales"]
+
+
+def test_redshift_schema_list_leaves_out_external_schemas() -> None:
+    recorder = _Recorder(pd.DataFrame([("sales",)], columns=["schema_name"]))
+
+    assert recorder.connector.get_schemas() == ["sales"]
+    sql = recorder.sent[0][0]
+    assert "has_schema_privilege(n.oid, 'USAGE')" in sql
+    assert "pg_external_schema" in sql
 
 
 def test_redshift_skips_svv_columns_without_late_binding_views() -> None:
@@ -562,6 +699,11 @@ def test_redshift_query_history_reads_sys_query_history() -> None:
     assert "FROM sys_query_history" in sql
     assert "pg_stat_activity" not in sql
     assert "query_type = 'SELECT'" in sql and "status = 'success'" in sql
+    # Catalog lookups are dropped by substring, not ILIKE: in a LIKE pattern
+    # '_' is a wildcard, and 'svv_' would also match a table named svvx.
+    assert "ILIKE" not in sql.upper()
+    for name in ("pg_catalog", "information_schema", "svv_"):
+        assert f"STRPOS(lower(query_text), '{name}') = 0" in sql
     assert "ORDER BY end_time DESC" in sql
     assert f"LIMIT {QUERY_HISTORY_LIMIT}" in sql
     # Only the connected database's statements.
@@ -668,6 +810,26 @@ def _with_pool(cls: type[PostgresDatabase], conn: _Connection) -> PostgresDataba
     return database
 
 
+@pytest.fixture
+def cancelled_after(monkeypatch: pytest.MonkeyPatch):
+    """Make the statement run for *seconds* before the server cancels it."""
+
+    def _set(seconds: float) -> None:
+        # One clock for both modules (they share the time module): the first
+        # reading is the statement's start, every later one is *seconds* on.
+        readings: list[float] = []
+
+        def monotonic() -> float:
+            readings.append(1000.0 if not readings else 1000.0 + seconds)
+            return readings[-1]
+
+        monkeypatch.setattr(
+            "auto_ontology.connectors.postgres.time.monotonic", monotonic
+        )
+
+    return _set
+
+
 def test_redshift_statement_timeout_is_plain_integer() -> None:
     conn = _Connection()
 
@@ -701,12 +863,36 @@ def test_postgres_statement_timeout_keeps_its_unit() -> None:
         "Query canceled on user's request",
     ],
 )
-def test_redshift_cancel_is_statement_timeout(message: str) -> None:
+def test_redshift_cancel_at_the_cap_is_statement_timeout(
+    message: str, cancelled_after
+) -> None:
     cancelled = psycopg.errors.QueryCanceled(message)
     database = _with_pool(RedshiftDatabase, _Connection(fail_with=cancelled))
+    cancelled_after(10.2)
 
     with pytest.raises(StatementTimeout):
-        database.execute("SELECT 1", timeout_s=1)
+        database.execute("SELECT 1", timeout_s=10)
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["Query cancelled on user's request", "Query (150) canceled on user's request"],
+)
+def test_redshift_cancel_before_the_cap_is_raised_as_it_is(
+    message: str, cancelled_after
+) -> None:
+    # An administrator's CANCEL or a WLM abort reads exactly like the timeout
+    # (checked on a cluster). Cancelled after 2 s of a 10 s cap, it is not the
+    # timeout, and the agent must not be told the query was too slow.
+    cancelled = psycopg.errors.QueryCanceled(message)
+    database = _with_pool(RedshiftDatabase, _Connection(fail_with=cancelled))
+    cancelled_after(2.0)
+
+    with pytest.raises(psycopg.errors.QueryCanceled) as raised:
+        database.execute("SELECT 1", timeout_s=10)
+
+    assert not isinstance(raised.value, StatementTimeout)
+    assert str(raised.value) == message
 
 
 @pytest.mark.parametrize(
@@ -726,12 +912,26 @@ def test_redshift_cancel_without_our_timeout_is_not_relabelled(message: str) -> 
     "message",
     ["Query cancelled on user's request", "Query (150) canceled on user's request"],
 )
-def test_postgres_does_not_treat_a_user_cancel_as_a_timeout(message: str) -> None:
+def test_postgres_does_not_treat_a_user_cancel_as_a_timeout(
+    message: str, cancelled_after
+) -> None:
     cancelled = psycopg.errors.QueryCanceled(message)
     database = _with_pool(PostgresDatabase, _Connection(fail_with=cancelled))
+    cancelled_after(10.2)
 
     with pytest.raises(psycopg.errors.QueryCanceled):
-        database.execute("SELECT 1", timeout_s=1)
+        database.execute("SELECT 1", timeout_s=10)
+
+
+def test_postgres_timeout_is_still_recognised_by_its_message(cancelled_after) -> None:
+    cancelled = psycopg.errors.QueryCanceled(
+        "canceling statement due to statement timeout"
+    )
+    database = _with_pool(PostgresDatabase, _Connection(fail_with=cancelled))
+    cancelled_after(10.2)
+
+    with pytest.raises(StatementTimeout):
+        database.execute("SELECT 1", timeout_s=10)
 
 
 # ----------------------------------------------------------------------------

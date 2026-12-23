@@ -22,6 +22,7 @@ from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_ORACLE_PORT,
     DEFAULT_POSTGRES_PORT,
     DEFAULT_REDSHIFT_PORT,
+    DEFAULT_REDSHIFT_SSL_MODE,
     DEFAULT_TRINO_PORT,
     build_connection_string,
 )
@@ -152,8 +153,6 @@ _SETTING_DEFAULTS = {
     "token_auth": "true",
     "include_query_history": "false",
     "auth_mode": "service_account",
-    # Redshift's form always sends it; a row stored without it connected with it.
-    "ssl_mode": "require",
 }
 # The spellings the connectors read as a flag, for the settings that are one.
 _BOOLEAN_SETTINGS = frozenset({"token_auth", "include_query_history"})
@@ -196,6 +195,10 @@ def _setting(source: Mapping[str, Any], key: str) -> str:
             return _DEFAULT_PORTS.get(conn_type, "")
         if key == "protocol" and conn_type == "heavydb":
             return DEFAULT_HEAVYDB_PROTOCOL
+        # Redshift's form always sends it; a row stored without it connected
+        # with this. Scoped to Redshift: Postgres's own default is "prefer".
+        if key == "ssl_mode" and conn_type == "redshift":
+            return DEFAULT_REDSHIFT_SSL_MODE
         return _SETTING_DEFAULTS.get(key, "")
     if key in _BOOLEAN_SETTINGS:
         return _BOOLEAN_WORDS.get(text.lower(), text)

@@ -38,8 +38,9 @@ Where the credentials live depends on whether Vault is configured:
 A comma- or newline-separated list of connection URLs supplied at deploy time
 (`.env` for Docker Compose, `--set connectionStrings=...` for Helm). It carries
 no table filters. Some connectors honor a schema scope in the URL during
-ingestion: PostgreSQL with `?schemas=schema1,schema2`, and Snowflake, Trino and
-BigQuery with `?schema=...`. `GET /api/connections/source` reports whether it is set.
+ingestion: PostgreSQL and Redshift with `?schemas=schema1,schema2`, and
+Snowflake, Trino and BigQuery with `?schema=...`. `GET /api/connections/source`
+reports whether it is set.
 
 The URL scheme selects the connector:
 
@@ -202,14 +203,17 @@ failures still fail ingestion.
 ### Amazon Redshift
 
 `redshift://user:password@host:5439/database`, for a provisioned cluster or a
-Serverless workgroup endpoint. Other query parameters go to libpq unchanged.
-Without `sslmode` the connection uses `sslmode=require` (encrypted, certificate
-not checked); set `?sslmode=verify-full&sslrootcert=system` to check the
-certificate and host name against the system CA store, or pick the SSL mode in
-the connection form (Require or Verify full; libpq accepts `sslrootcert=system`
-only with `verify-full`). `verify-full` needs the cluster endpoint as the host: a
-private IP or VPC endpoint fails the host-name check. The connector is the
-Postgres one with Redshift's differences:
+Serverless workgroup endpoint. Other query parameters go to libpq unchanged,
+except `schemas=schema1,schema2`, the ingestion allowlist. Without `sslmode` the
+connection uses `sslmode=require` (encrypted, certificate not checked). An
+`sslmode` that allows plaintext (`disable`, `allow`, `prefer`) is refused, since
+the password would travel unencrypted. Set
+`?sslmode=verify-full&sslrootcert=system` to check the certificate and host name
+against the system CA store, or pick the SSL mode in the connection form
+(Require or Verify full; libpq accepts `sslrootcert=system` only with
+`verify-full`). `verify-full` needs the cluster endpoint as the host: a private
+IP or VPC endpoint fails the host-name check. The connector is the Postgres one
+with Redshift's differences:
 
 - SQL is generated and checked as the `redshift` dialect, and the agent gets
   Redshift-specific rules (no `FILTER`, `DISTINCT ON` or `STRING_AGG`; integer
@@ -223,9 +227,15 @@ Postgres one with Redshift's differences:
   own queries unless it has the `sys:monitor` role or is a superuser.
 - Primary and foreign keys are read as declared. Redshift does not enforce
   them, so they are only as accurate as the DDL.
+- A statement cancelled by the query timeout reports "Query cancelled on user's
+  request", the same words as a cancel by an administrator or a WLM query
+  monitoring rule. It counts as the timeout only once the timeout has run out;
+  an earlier cancel is reported as it is.
 
 Connect with a user that has `USAGE` on the schemas and `SELECT` on the tables
-to catalogue. External (Spectrum) schemas are not catalogued.
+to catalogue. In the UI, select schemas after testing the connection; leave the
+selection empty to ingest every schema. External (Spectrum) schemas are not
+catalogued, and the schema list leaves them out.
 
 A Redshift connection previously added as `postgresql://` keeps working
 through the Postgres connector, without the differences above.

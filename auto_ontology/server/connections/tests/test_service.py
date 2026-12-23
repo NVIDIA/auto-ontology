@@ -465,6 +465,9 @@ def test_stored_secret_is_reused_when_only_defaults_or_scope_differ(
         (_fabric_connection(), {"include_query_history": "true"}),
         (_redshift_connection(), {"port": "5440"}),
         (_redshift_connection(), {"ssl_mode": "verify-full"}),
+        # Redshift's SSL default is not Postgres's: a Postgres row that gains
+        # "require" has changed (its own default is "prefer").
+        (_postgres_connection(), {"ssl_mode": "require"}),
         (_databricks_connection(), {"host": "https://other.databricks.com/"}),
         (
             {

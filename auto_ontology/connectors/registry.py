@@ -189,7 +189,7 @@ def create_connector(
 
     *schemas* is an optional ingestion allowlist. It is only honoured by
     connectors that support schema filtering (currently Databricks, Snowflake,
-    Kyuubi, Trino, BigQuery, PostgreSQL, Fabric, Oracle, and ODBC); for others it is ignored so
+    Kyuubi, Trino, BigQuery, PostgreSQL, Redshift, Fabric, Oracle, and ODBC); for others it is ignored so
     their behaviour is unchanged.
 
     *table_filter* is the connection's regex allow/deny pair. Unlike *schemas*
@@ -217,6 +217,7 @@ def create_connector(
             TrinoDatabase,
             BigQueryDatabase,
             PostgresDatabase,
+            RedshiftDatabase,
             FabricDatabase,
             OracleDatabase,
             ODBCDatabase,
@@ -323,7 +324,7 @@ def get_connectors() -> list[SQLDatabase]:
 
         # Each spec is (connection_string, schema_allowlist, table_filter). The
         # schema filter is honoured only during ingestion introspection
-        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, PostgreSQL, Fabric, Oracle, and ODBC); it is
+        # (Databricks, Snowflake, Kyuubi, Trino, BigQuery, PostgreSQL, Redshift, Fabric, Oracle, and ODBC); it is
         # inert for retrieval, which executes SQL rather than introspecting. The table filter is
         # likewise ingestion-only, but applies to every connector.
         try:

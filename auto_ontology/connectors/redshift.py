@@ -19,9 +19,14 @@ this class changes is what Redshift does differently:
   ordinals are numbered in pandas.
 * **Late-binding views** (``CREATE VIEW ... WITH NO SCHEMA BINDING``) have no
   rows in ``pg_attribute``; their columns are read from ``svv_columns``.
+* **Schemas.** External (Spectrum) schemas are not offered by
+  :meth:`get_schemas`, since nothing in them is catalogued. A schema allowlist
+  (``?schemas=`` or the picker) scopes every introspection query, as for
+  Postgres.
 * **Statement timeout.** The setting takes milliseconds as a plain integer
-  (``'30000ms'`` is rejected), and a fired timeout reports "Query cancelled on
-  user's request".
+  (``'30000ms'`` is rejected). A fired timeout reports "Query cancelled on
+  user's request", the same words as a cancel by an administrator or a WLM
+  rule, so it only counts as the timeout once the cap has run out.
 * **Query history** is in ``sys_query_history``; ``pg_stat_activity`` has no
   ``state_change`` there.
 * **Descriptions** (``COMMENT ON``) are joined from ``pg_description`` rather
@@ -33,13 +38,13 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import pandas as pd
 import psycopg
 
 from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.connectors.base import _OWN_CAP_FRACTION
 from auto_ontology.connectors.postgres import PostgresDatabase
 
 logger = logging.getLogger(__name__)
@@ -61,9 +66,11 @@ QUERY_HISTORY_LIMIT = 10_000
 
 _SCHEMES = ("redshift", "redshift+psycopg")
 
-# How Redshift words a fired statement_timeout: "Query cancelled on user's
-# request" on the clusters tested, "Query (150) canceled on user's request" in
-# the AWS documentation. Both spellings, with or without the query id.
+# How Redshift words a cancelled query: "Query cancelled on user's request" on
+# the clusters tested, "Query (150) canceled on user's request" in the AWS
+# documentation. Both spellings, with or without the query id. A fired
+# statement_timeout, an administrator's CANCEL and a WLM abort all read the
+# same, so the message alone does not say which; see _is_statement_timeout.
 _CANCEL_MESSAGE = re.compile(r"\bquery\s+(?:\(\d+\)\s+)?cancell?ed\b", re.IGNORECASE)
 
 
@@ -75,6 +82,10 @@ _CANCEL_MESSAGE = re.compile(r"\bquery\s+(?:\(\d+\)\s+)?cancell?ed\b", re.IGNORE
 # name, and the connection would fail before anything else could be checked.
 SSL_MODES = ("require", "verify-full")
 DEFAULT_SSL_MODE = "require"
+# Any sslmode libpq accepts that still encrypts. ``disable``, ``allow`` and
+# ``prefer`` can send the password in plaintext, so a URL that asks for one of
+# them (pasted, or in CONNECTION_STRINGS) is refused rather than passed on.
+_ENCRYPTED_SSL_MODES = frozenset({"require", "verify-ca", "verify-full"})
 
 
 def to_libpq_url(connection_string: str) -> str:
@@ -82,7 +93,8 @@ def to_libpq_url(connection_string: str) -> str:
 
     Adds ``client_encoding=UTF8`` and ``sslmode=require`` unless the URL sets
     them; anything else in the query string (``sslrootcert``, ``sslmode``,
-    ...) is passed through unchanged.
+    ...) is passed through unchanged. An ``sslmode`` that allows plaintext
+    (``disable``, ``allow``, ``prefer``) is refused.
     """
     parts = urlsplit(connection_string)
     scheme = parts.scheme.lower()
@@ -95,7 +107,14 @@ def to_libpq_url(connection_string: str) -> str:
     # re-encoding it would turn a percent-encoded space into '+', which libpq
     # does not decode as a space (a certificate path would stop resolving).
     # Names are only read here, to see what is already set.
-    names = {name for name, _ in parse_qsl(parts.query, keep_blank_values=True)}
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    names = {name for name, _ in pairs}
+    for name, value in pairs:
+        if name == "sslmode" and value.strip().lower() not in _ENCRYPTED_SSL_MODES:
+            raise ValueError(
+                f"Redshift sslmode must be one of {sorted(_ENCRYPTED_SSL_MODES)} "
+                f"(got {value!r}): the others can send the password unencrypted"
+            )
     added = []
     if "client_encoding" not in names:
         added.append("client_encoding=UTF8")
@@ -114,11 +133,17 @@ class RedshiftDatabase(PostgresDatabase):
         ``redshift://USER:PASSWORD@HOST:5439/DBNAME``. Query parameters are
         passed to libpq as they are, for example
         ``sslmode=verify-full&sslrootcert=system``; without ``sslmode`` the
-        connection uses ``require``.
+        connection uses ``require``. ``schemas=s1,s2`` is an ingestion
+        allowlist, as for :class:`PostgresDatabase`.
+    schemas:
+        Optional ingestion allowlist. When non-empty, overrides any
+        ``?schemas=...`` query parameter on *connection_string*.
     """
 
-    def __init__(self, connection_string: str) -> None:
-        super().__init__(to_libpq_url(connection_string))
+    def __init__(
+        self, connection_string: str, schemas: list[str] | None = None
+    ) -> None:
+        super().__init__(to_libpq_url(connection_string), schemas=schemas)
 
     @property
     def dialect(self) -> str:
@@ -135,11 +160,23 @@ class RedshiftDatabase(PostgresDatabase):
         # value', so every capped statement would fail before it ran.
         return str(max(1, int(timeout_s * 1000)))
 
-    def _is_statement_timeout(self, exc: psycopg.errors.QueryCanceled) -> bool:
-        # Redshift words a fired statement_timeout as a user cancel. execute()
-        # only asks when it set a timeout itself.
-        return super()._is_statement_timeout(exc) or bool(
-            _CANCEL_MESSAGE.search(str(exc))
+    def _is_statement_timeout(
+        self,
+        exc: psycopg.errors.QueryCanceled,
+        timeout_s: float,
+        elapsed_s: float,
+    ) -> bool:
+        # Redshift words a fired statement_timeout as a user cancel, and an
+        # administrator's CANCEL or a WLM abort the same way (checked on a
+        # cluster: identical text, SQLSTATE 57014, no detail). Only a cancel
+        # that came once the cap had run out is read as the timeout; an earlier
+        # one is raised as it is, so the agent is not told its query was slow.
+        # The margin is the one StatementTimeout uses to tell an engine's own
+        # lower cap from ours. execute() only asks when it set a timeout.
+        if super()._is_statement_timeout(exc, timeout_s, elapsed_s):
+            return True
+        return bool(_CANCEL_MESSAGE.search(str(exc))) and (
+            elapsed_s >= timeout_s * _OWN_CAP_FRACTION
         )
 
     # ------------------------------------------------------------------
@@ -150,21 +187,80 @@ class RedshiftDatabase(PostgresDatabase):
               AND c.relkind IN ('r', 'v', 'm')
               AND has_table_privilege(c.oid, 'SELECT')"""
 
-    # Views with no rows in pg_attribute: late-binding views (``WITH NO SCHEMA
-    # BINDING``). Kept free of leader-node-only functions such as
-    # has_table_privilege, because it is also joined to svv_columns, which runs
-    # on the compute nodes; Redshift rejects a statement that mixes the two.
-    _late_binding_views = """
+    # User schemas, as PostgresDatabase.get_schemas reads them. ``left`` rather
+    # than ``NOT LIKE 'pg\\_%'``: a statement that carries the schema allowlist
+    # as a parameter cannot hold a bare '%', and Redshift reads the backslash
+    # as a string escape, which left '_' a wildcard there.
+    _user_schema = """n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND left(n.nspname, 3) <> 'pg_'"""
+
+    def _late_binding_views(self) -> tuple[str, list | None]:
+        """Views with no rows in ``pg_attribute`` (late-binding views,
+        ``WITH NO SCHEMA BINDING``) in the schema allowlist, and its params.
+
+        Kept free of leader-node-only functions such as
+        ``has_table_privilege``, because it is also joined to ``svv_columns``,
+        which runs on the compute nodes; Redshift rejects a statement that
+        mixes the two.
+        """
+        schema_cond, schema_params = self._schema_clause("n.nspname")
+        sql = f"""
             SELECT n.nspname AS table_schema, c.relname AS table_name
             FROM pg_class c
             JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind = 'v'
-              AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND n.nspname NOT LIKE 'pg\\_%'
+            WHERE {self._user_schema}
+              AND c.relkind = 'v'
               AND NOT EXISTS (
                   SELECT 1 FROM pg_attribute a
                   WHERE a.attrelid = c.oid AND a.attnum > 0
-              )"""
+              )
+              {schema_cond}"""
+        return sql, schema_params
+
+    def get_schemas(self) -> list[str]:
+        """User schemas the user can use, for the schema picker.
+
+        As :meth:`PostgresDatabase.get_schemas`, without external (Spectrum)
+        schemas: their tables are not in ``pg_class``, so nothing in them is
+        catalogued, and picking one would ingest nothing.
+        """
+        frame = self.execute(f"""
+            SELECT n.nspname AS schema_name
+            FROM pg_namespace n
+            WHERE {self._user_schema}
+              AND has_schema_privilege(n.oid, 'USAGE')
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_external_schema e WHERE e.esoid = n.oid
+              )
+            ORDER BY n.nspname
+        """)
+        if frame.empty:
+            return []
+        return [str(name) for name in frame["schema_name"].tolist()]
+
+    def get_relations(
+        self, timeout_s: float | None = None
+    ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Tables, columns and views of one extraction, with one lookup.
+
+        :func:`auto_ontology.catalog.extract.create_dataframe` calls this
+        instead of :meth:`get_tables`, :meth:`get_columns` and
+        :meth:`get_views` when a connector has it. The late-binding views are
+        looked up once and passed to the three reads, so ``svv_columns`` (slow
+        on a large cluster: about 35 s for some 700 views on ~11k tables) is
+        read once per extraction, and nothing is kept on the connector between
+        calls: overlapping extractions on a shared connector, or one that fails
+        halfway, cannot hand a lookup to another call.
+        """
+        tables = self._read_tables()
+        late_bound, unresolved = self._read_late_binding_views(timeout_s)
+        columns = self._read_columns(timeout_s)
+        views = super().get_views()
+        return (
+            self._without_unresolved(tables, unresolved, log=True),
+            self._with_late_bound(columns, late_bound),
+            self._without_unresolved(views, unresolved),
+        )
 
     def get_tables(self) -> pd.DataFrame:
         """Every relation the user can query and describe, one row each.
@@ -177,48 +273,13 @@ class RedshiftDatabase(PostgresDatabase):
         listed relation without columns.
 
         ``description`` is the relation's ``COMMENT ON``, or NULL, as in
-        :meth:`PostgresDatabase.get_tables`.
-
-        Starts an extraction (``create_dataframe`` calls it first): the
-        late-binding view lookup made here is handed once to
-        :meth:`get_columns` and once to :meth:`get_views`, so ``svv_columns``
-        is read once per extraction and never reused by a later call.
+        :meth:`PostgresDatabase.get_tables`. Called on its own, this looks the
+        late-binding views up itself; an extraction reads them once, through
+        :meth:`get_relations`.
         """
-        tables = self.execute(f"""
-            SELECT
-                n.nspname   AS table_schema,
-                c.relname   AS table_name,
-                CASE c.relkind
-                    WHEN 'v' THEN '{TableTypes.VIEW}'
-                    WHEN 'm' THEN '{TableTypes.MATERIALIZED_VIEW}'
-                    ELSE '{TableTypes.BASE_TABLE}'
-                END AS table_type,
-                d.description AS description
-            FROM pg_class c
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            LEFT JOIN pg_description d
-                   ON d.objoid = c.oid
-                  AND d.classoid = 'pg_class'::regclass
-                  AND d.objsubid = 0
-            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND n.nspname NOT LIKE 'pg\\_%'{self._relation_filter}
-            ORDER BY n.nspname, c.relname
-        """)
-        found, unresolved = self._read_late_binding_views()
-        self._late_bound_columns = found
-        self._late_bound_unresolved = unresolved
-        if tables.empty or not unresolved:
-            return tables
-        keys = list(zip(tables["table_schema"], tables["table_name"]))
-        keep = [key not in unresolved for key in keys]
-        dropped = len(keys) - sum(keep)
-        if dropped:
-            logger.info(
-                "%d late-binding view(s) left out: svv_columns cannot resolve "
-                "their columns (source dropped or not readable)",
-                dropped,
-            )
-        return tables[keep].reset_index(drop=True)
+        tables = self._read_tables()
+        _, unresolved = self._read_late_binding_views()
+        return self._without_unresolved(tables, unresolved, log=True)
 
     def get_columns(self, timeout_s: float | None = None) -> pd.DataFrame:
         """Columns for every relation :meth:`get_tables` returns.
@@ -237,6 +298,50 @@ class RedshiftDatabase(PostgresDatabase):
         from ``pg_description``: ``col_description`` per row took 16.7 s
         against 2.4 s for the join on a cluster with about 196,000 columns.
         """
+        columns = self._read_columns(timeout_s)
+        late_bound, _ = self._read_late_binding_views(timeout_s)
+        return self._with_late_bound(columns, late_bound)
+
+    def get_views(self) -> pd.DataFrame:
+        """View definitions, as :meth:`PostgresDatabase.get_views`.
+
+        ``information_schema.views`` lists every view, so the late-binding views
+        :meth:`get_tables` leaves out (no columns anywhere) are left out here
+        too: :func:`auto_ontology.catalog.extract.create_dataframe` refuses a
+        listed relation without columns.
+        """
+        views = super().get_views()
+        _, unresolved = self._read_late_binding_views()
+        return self._without_unresolved(views, unresolved)
+
+    def _read_tables(self) -> pd.DataFrame:
+        schema_cond, schema_params = self._schema_clause("n.nspname")
+        return self.execute(
+            f"""
+            SELECT
+                n.nspname   AS table_schema,
+                c.relname   AS table_name,
+                CASE c.relkind
+                    WHEN 'v' THEN '{TableTypes.VIEW}'
+                    WHEN 'm' THEN '{TableTypes.MATERIALIZED_VIEW}'
+                    ELSE '{TableTypes.BASE_TABLE}'
+                END AS table_type,
+                d.description AS description
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_description d
+                   ON d.objoid = c.oid
+                  AND d.classoid = 'pg_class'::regclass
+                  AND d.objsubid = 0
+            WHERE {self._user_schema}{self._relation_filter}
+              {schema_cond}
+            ORDER BY n.nspname, c.relname
+        """,
+            schema_params,
+        )
+
+    def _read_columns(self, timeout_s: float | None = None) -> pd.DataFrame:
+        schema_cond, schema_params = self._schema_clause("n.nspname")
         frame = self.execute(
             f"""
             SELECT
@@ -253,35 +358,47 @@ class RedshiftDatabase(PostgresDatabase):
                    ON d.objoid = c.oid
                   AND d.classoid = 'pg_class'::regclass
                   AND d.objsubid = a.attnum
-            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-              AND n.nspname NOT LIKE 'pg\\_%'{self._relation_filter}
+            WHERE {self._user_schema}{self._relation_filter}
               AND a.attnum > 0
               AND NOT a.attisdropped
+              {schema_cond}
             ORDER BY n.nspname, c.relname, a.attnum
         """,
+            schema_params,
             timeout_s=timeout_s,
         )
         frame["ordinal_position"] = (
             frame.groupby(["table_schema", "table_name"], sort=False).cumcount() + 1
         )
-        frame = frame.reindex(columns=_COLUMN_FIELDS)
-        late_bound = self._take("_late_bound_columns")
-        if late_bound is None:
-            late_bound, _ = self._read_late_binding_views(timeout_s)
+        return frame.reindex(columns=_COLUMN_FIELDS)
+
+    @staticmethod
+    def _with_late_bound(
+        columns: pd.DataFrame, late_bound: pd.DataFrame
+    ) -> pd.DataFrame:
         if late_bound.empty:
+            return columns
+        return pd.concat([columns, late_bound], ignore_index=True)
+
+    @staticmethod
+    def _without_unresolved(
+        frame: pd.DataFrame, unresolved: set[tuple[str, str]], *, log: bool = False
+    ) -> pd.DataFrame:
+        """*frame* without the late-binding views that have no columns anywhere."""
+        if frame.empty or not unresolved:
             return frame
-        return pd.concat([frame, late_bound], ignore_index=True)
-
-    def _take(self, name: str) -> Any:
-        """The part of the lookup :meth:`get_tables` left under *name*, once.
-
-        Cleared as it is taken, so a later call on a long-lived connector (a
-        per-table refresh, say) reads ``svv_columns`` again instead of reusing
-        an answer from an earlier extraction.
-        """
-        value = getattr(self, name, None)
-        setattr(self, name, None)
-        return value
+        keep = [
+            key not in unresolved
+            for key in zip(frame["table_schema"], frame["table_name"])
+        ]
+        dropped = len(keep) - sum(keep)
+        if log and dropped:
+            logger.info(
+                "%d late-binding view(s) left out: svv_columns cannot resolve "
+                "their columns (source dropped or not readable)",
+                dropped,
+            )
+        return frame[keep].reset_index(drop=True)
 
     def _readable_late_binding_views(
         self, timeout_s: float | None = None
@@ -291,9 +408,10 @@ class RedshiftDatabase(PostgresDatabase):
         A catalog-only statement, so ``has_table_privilege`` runs on the leader
         node with nothing else.
         """
+        sql, params = self._late_binding_views()
         views = self.execute(
-            self._late_binding_views
-            + "\n              AND has_table_privilege(c.oid, 'SELECT')",
+            sql + "\n              AND has_table_privilege(c.oid, 'SELECT')",
+            params,
             timeout_s=timeout_s,
         )
         if views.empty:
@@ -309,15 +427,14 @@ class RedshiftDatabase(PostgresDatabase):
         Two statements, because ``has_table_privilege`` (leader node only) and
         ``svv_columns`` (compute nodes) cannot share one: the readable views
         come from the catalog first, then ``svv_columns`` is joined to the
-        late-binding views on schema and name as separate values, with no
-        parameter, and its rows are kept only for the readable ones.
-        ``svv_columns`` is slow on a large cluster (about 35 s for some 700
-        views on ~11k tables), which is why :meth:`get_tables` hands its answer
-        on instead of each method reading it.
+        late-binding views on schema and name as separate values, and its rows
+        are kept only for the readable ones. Both are scoped by the schema
+        allowlist.
         """
         readable = self._readable_late_binding_views(timeout_s)
         found = pd.DataFrame(columns=_COLUMN_FIELDS)
         if readable:
+            views_sql, views_params = self._late_binding_views()
             found = self.execute(
                 f"""
                 SELECT
@@ -329,12 +446,13 @@ class RedshiftDatabase(PostgresDatabase):
                     s.ordinal_position,
                     s.remarks AS description
                 FROM svv_columns s
-                JOIN ({self._late_binding_views}
+                JOIN ({views_sql}
                 ) v
                   ON v.table_schema = s.table_schema
                  AND v.table_name = s.table_name
                 ORDER BY s.table_schema, s.table_name, s.ordinal_position
                 """,
+                views_params,
                 timeout_s=timeout_s,
             )
         if found.empty:
@@ -357,26 +475,6 @@ class RedshiftDatabase(PostgresDatabase):
             found = found.reindex(columns=_COLUMN_FIELDS)
         described = set(zip(found["table_schema"], found["table_name"]))
         return found, {key for key in readable if key not in described}
-
-    def get_views(self) -> pd.DataFrame:
-        """View definitions, as :meth:`PostgresDatabase.get_views`.
-
-        ``information_schema.views`` lists every view, so the late-binding views
-        :meth:`get_tables` leaves out (no columns anywhere) are left out here
-        too: :func:`auto_ontology.catalog.extract.create_dataframe` refuses a
-        listed relation without columns.
-        """
-        views = super().get_views()
-        unresolved = self._take("_late_bound_unresolved")
-        if unresolved is None:
-            _, unresolved = self._read_late_binding_views()
-        if views.empty or not unresolved:
-            return views
-        keep = [
-            key not in unresolved
-            for key in zip(views["table_schema"], views["table_name"])
-        ]
-        return views[keep].reset_index(drop=True)
 
     def get_queries(self, hours: int = 24) -> pd.DataFrame:
         """Recent successful ``SELECT`` statements from ``sys_query_history``.
@@ -405,9 +503,11 @@ class RedshiftDatabase(PostgresDatabase):
                   AND query_type = 'SELECT'
                   AND status = 'success'
                   AND end_time >= dateadd(hour, -%s, getdate())
-                  AND query_text NOT ILIKE '%%pg_catalog%%'
-                  AND query_text NOT ILIKE '%%information_schema%%'
-                  AND query_text NOT ILIKE '%%svv_%%'
+                  -- A substring test rather than a LIKE pattern, where '_'
+                  -- is a wildcard: 'svv_' would also drop a query on svvx.
+                  AND STRPOS(lower(query_text), 'pg_catalog') = 0
+                  AND STRPOS(lower(query_text), 'information_schema') = 0
+                  AND STRPOS(lower(query_text), 'svv_') = 0
                 ORDER BY end_time DESC
                 LIMIT {QUERY_HISTORY_LIMIT}
                 """,

@@ -45,6 +45,8 @@ export type RedshiftConnectionParams = {
 	database: string;
 	/** require (default) or verify-full. */
 	ssl_mode?: 'require' | 'verify-full';
+	/** Optional ingestion allowlist: only these schemas are ingested. Empty/absent = all. */
+	schemas?: string[];
 };
 
 export type MySqlConnectionParams = {

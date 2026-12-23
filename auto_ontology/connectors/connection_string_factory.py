@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 DEFAULT_POSTGRES_PORT = "5432"
 DEFAULT_REDSHIFT_PORT = "5439"
+DEFAULT_REDSHIFT_SSL_MODE = "require"
 DEFAULT_MYSQL_PORT = "3306"
 DEFAULT_ORACLE_PORT = "1521"
 DEFAULT_HEAVYDB_PORT = "6274"
@@ -139,6 +140,13 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
             try:
                 host = f"[{ipaddress.IPv6Address(inner)}]"
             except ValueError:
+                # "cluster.example.com:5439" or "[::1]:5439": an endpoint
+                # copied with its port, which has a field of its own.
+                if re.fullmatch(r"(?:[^:\[\]]+|\[[^\]]*\]):[0-9]+", host):
+                    raise ValueError(
+                        "Redshift host must not include the port; "
+                        "enter it in the Port field"
+                    ) from None
                 raise ValueError(
                     "Redshift host must be a host name or IP address"
                 ) from None
@@ -148,7 +156,10 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         # CA store, which holds the Amazon roots Redshift certificates chain
         # to. verify-ca is not offered: libpq accepts sslrootcert=system only
         # with verify-full, and a bundled CA file is more than a form field.
-        ssl_mode = str(connection.get("ssl_mode") or "").strip().lower() or "require"
+        ssl_mode = (
+            str(connection.get("ssl_mode") or "").strip().lower()
+            or DEFAULT_REDSHIFT_SSL_MODE
+        )
         if ssl_mode not in ("require", "verify-full"):
             raise ValueError("Redshift SSL mode must be require or verify-full")
         url += f"?sslmode={ssl_mode}"
