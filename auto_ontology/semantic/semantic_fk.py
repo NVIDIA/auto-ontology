@@ -24,9 +24,9 @@ Algorithm
       when the names share a word and its values match far more often than
       values that cannot refer to the key do (``_beats_chance``): sampled data
       drops parent rows. It gives way to a hit whose containment holds and that
-      passes the coincidence guard (d). Integers are compared with themselves
-      shifted by a few, text with unrelated key columns of similar length. Text
-      with surrounding whitespace is compared trimmed, here and in the join check.
+      passes (c) and (d). Integers are compared with themselves shifted by a
+      few, text with unrelated key columns of similar length. Text with
+      surrounding whitespace is compared trimmed, here and in the join check.
       A count that times out is retried once over a capped set of FK values,
       never as text. When no hit is confirmed, every key column
       whose stored values hold the FK's is shortlisted and the LLM picks from
@@ -383,13 +383,13 @@ def _resolve_semantic_fks(
                 col, retriever, database_name, keys, families, trace=trace
             )
             if attr_id and keys is not None:
-                if not _passes_coincidence_guard(keys, col, attr_id, trace=trace):
-                    return None if trace.unchecked else False
-                # The meaning decision can outlive an earlier source's proof.
-                verified = _join_returns_rows(keys, col, attr_id, check_fanout=True)
-                if verified is not True:
-                    return verified
-                trace.join_verified = True
+                outcome = (
+                    trace.join_verified
+                    if trace.edge_checked
+                    else _check_edge(keys, col, attr_id, trace)
+                )
+                if outcome is not True:
+                    return outcome
             # The VDB where-filter already scopes hits to database_name, but
             # it's a query-time filter over a collection shared by every
             # ingested database, not physical isolation -- the same shape of
@@ -1025,6 +1025,10 @@ class _Trace:
     join_verified: bool | None = None
     rationale: str | None = None
     unchecked: bool = False  # An unavailable count is not a negative result.
+    # Whether _check_edge already ran on the chosen attribute, with its outcome
+    # in join_verified. A second run could fail and leave the column without any
+    # edge.
+    edge_checked: bool = False
 
     def evidence(self) -> SemanticFkEvidence | None:
         if self.method is None:
@@ -1187,8 +1191,9 @@ def _confirm_by_values(
     is contained in ``comments.Id`` without referring to it.
 
     A pick that stands only by :func:`_beats_chance` is taken when no other
-    hit is. To replace it, a hit also has to pass the coincidence guard: a hit
-    the guard rejects later would leave the column without any edge.
+    hit is. To replace it, a hit also has to pass :func:`_check_edge`: a hit
+    refused later would leave the column without any edge. A hit whose check did
+    not finish is returned, and the trace defers the column.
 
     Hits the full columns reject are added to *rejected*, so the value-only
     search does not offer them again on their stored values.
@@ -1268,10 +1273,11 @@ def _confirm_by_values(
             if rejected is not None and counts and counts.complete:
                 rejected.add(attribute_id)
             continue
-        if low_share is not None and not _passes_coincidence_guard(
-            keys, col, attribute_id
-        ):
-            continue
+        judged = _Trace()
+        if low_share is not None:
+            judged.edge_checked = True
+            if _check_edge(keys, col, attribute_id, judged) is False:
+                continue
         if attribute_id != selected:
             logger.info(
                 "resolve_semantic_fks [values]: %s.%s confirmed by values on "
@@ -1287,6 +1293,11 @@ def _confirm_by_values(
             # A capped count's share is over an arbitrary subset of the values.
             share = full if counts and counts.complete else None
             trace.confirmed(hits, attribute_id, selected, share)
+            trace.edge_checked = judged.edge_checked
+            trace.join_verified = judged.join_verified
+            if judged.method is not None:
+                trace.method = judged.method
+                trace.rationale = judged.rationale
         return attribute_id
     if selected and low_share is not None:
         if trace is not None:
@@ -1457,6 +1468,23 @@ def _join_returns_rows(
         return False
     logger.info("resolve_semantic_fks [join]: %s could not run; not stored", label)
     return False
+
+
+def _check_edge(
+    keys: _KeyIndex, col: dict[str, Any], attribute_id: str, trace: _Trace
+) -> bool | None:
+    """Whether an inferred edge may be stored, or None to defer the column.
+
+    It has to pass the coincidence guard and the join check. *trace* records
+    what they found.
+    """
+    if not _passes_coincidence_guard(keys, col, attribute_id, trace=trace):
+        return None if trace.unchecked else False
+    # The meaning decision can outlive an earlier source's proof.
+    verified = _join_returns_rows(keys, col, attribute_id, check_fanout=True)
+    if verified is True:
+        trace.join_verified = True
+    return verified
 
 
 def _passes_coincidence_guard(

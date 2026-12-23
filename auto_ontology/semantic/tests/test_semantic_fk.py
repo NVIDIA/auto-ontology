@@ -670,15 +670,54 @@ def test_a_dense_unrelated_key_replaces_a_low_share_pick_only_by_meaning(
 ) -> None:
     """A dense ``visits.id`` holds every ``customer_id`` whatever they refer to."""
     keys, column, hits = _prospects_or("visits", "id", list(range(1, 20008)))
+    trace = semantic_fk._Trace()
+    trace.rationale = "the pick's reason"
     with patch(
         "auto_ontology.semantic.semantic_fk._judge_by_meaning",
-        return_value=(accepted, "reason"),
+        return_value=(accepted, "the judgement's reason"),
     ):
         selected = semantic_fk._confirm_by_values(
-            column, _CUSTOMER_IDS[:20], hits, "prospects", keys
+            column, _CUSTOMER_IDS[:20], hits, "prospects", keys, trace=trace
         )
 
     assert selected == taken
+    assert trace.edge_checked is accepted
+    assert (trace.method, trace.rationale) == (
+        ("meaning_judged", "the judgement's reason")
+        if accepted
+        else ("value_confirmed", "the pick's reason")
+    )
+
+
+def test_a_better_hit_without_a_judgement_defers_the_column() -> None:
+    keys, column, hits = _prospects_or("visits", "id", list(range(1, 20008)))
+    trace = semantic_fk._Trace()
+    with patch(
+        "auto_ontology.semantic.semantic_fk._judge_by_meaning",
+        return_value=(None, "no answer"),
+    ):
+        selected = semantic_fk._confirm_by_values(
+            column, _CUSTOMER_IDS[:20], hits, "prospects", keys, trace=trace
+        )
+
+    assert selected == "other"
+    assert trace.edge_checked
+    assert trace.join_verified is None
+
+
+def test_a_better_hit_that_is_not_unique_leaves_the_low_share_pick() -> None:
+    keys, column, hits = _prospects_or(
+        "customers", "customer_id", _CUSTOMER_IDS + _CUSTOMER_IDS[-1:]
+    )
+    trace = semantic_fk._Trace()
+
+    selected = semantic_fk._confirm_by_values(
+        column, _CUSTOMER_IDS[:20], hits, "prospects", keys, trace=trace
+    )
+
+    assert selected == "prospects"
+    assert trace.containment == 0.003
+    assert not trace.edge_checked
 
 
 def test_hits_other_than_the_pick_never_stand_below_the_threshold() -> None:
@@ -2333,6 +2372,30 @@ def test_inferred_fk_is_dropped_when_the_coincidence_guard_rejects_it() -> None:
     )
 
     assert created == 0
+    merge.assert_not_called()
+
+
+def test_an_fk_that_was_already_checked_is_not_checked_again() -> None:
+    created, _connector, join, merge = _run_inferred_resolution(
+        join_ok=False,
+        guard_ok=False,
+        resolve=_tracing(edge_checked=True, join_verified=True),
+    )
+
+    assert created == 1
+    join.assert_not_called()
+    merge.assert_called_once()
+
+
+def test_an_fk_whose_earlier_check_did_not_finish_defers_the_column() -> None:
+    deferred: set[str] = set()
+    created, _connector, join, merge = _run_inferred_resolution(
+        join_ok=True, resolve=_tracing(edge_checked=True), deferred=deferred
+    )
+
+    assert created == 0
+    assert deferred == {"col-1"}
+    join.assert_not_called()
     merge.assert_not_called()
 
 
