@@ -18,6 +18,7 @@ from typing import Any, Mapping
 from urllib.parse import quote
 
 DEFAULT_POSTGRES_PORT = "5432"
+DEFAULT_REDSHIFT_PORT = "5439"
 DEFAULT_MYSQL_PORT = "3306"
 DEFAULT_ORACLE_PORT = "1521"
 DEFAULT_HEAVYDB_PORT = "6274"
@@ -106,6 +107,54 @@ def build_connection_string(connection: Mapping[str, Any]) -> str:
         return (
             f"postgresql://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
         )
+
+    if conn_type == "redshift":
+        host = _require(connection, "host").rstrip("/")
+        user = _require(connection, "user")
+        password = _require(connection, "password")
+        database = _require(connection, "database")
+        raw_port = connection.get("port")
+        port = (
+            str("" if raw_port is None else raw_port).strip() or DEFAULT_REDSHIFT_PORT
+        )
+        # Host and port go into the URL unencoded, as for Oracle above: a '/',
+        # '?' or '#' in either could start a query string ahead of the sslmode
+        # appended below, which would then be read as part of another value.
+        # The values aren't echoed: a URL pasted into the host field carries
+        # its password.
+        if not (port.isascii() and port.isdigit()):
+            raise ValueError("Redshift port must be a number")
+        if not 0 < int(port) < 65536:
+            raise ValueError("Redshift port must be between 1 and 65535")
+        if any(char in "/?#@" or char.isspace() for char in host):
+            raise ValueError(
+                "Redshift host must be a host name or IP address, "
+                "with no '/', '?', '#', '@' or spaces"
+            )
+        if ":" in host or host.startswith("["):
+            # An IPv6 address, bare or in brackets: checked here, so a
+            # malformed one ("[abc", "[::1]x") fails with this message instead
+            # of a libpq error later.
+            inner = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+            try:
+                host = f"[{ipaddress.IPv6Address(inner)}]"
+            except ValueError:
+                raise ValueError(
+                    "Redshift host must be a host name or IP address"
+                ) from None
+        url = f"redshift://{_enc(user)}:{_enc(password)}@{host}:{port}/{_enc(database)}"
+        # Always explicit, so the stored URL says how the server is checked.
+        # verify-full checks the certificate and host name against the system
+        # CA store, which holds the Amazon roots Redshift certificates chain
+        # to. verify-ca is not offered: libpq accepts sslrootcert=system only
+        # with verify-full, and a bundled CA file is more than a form field.
+        ssl_mode = str(connection.get("ssl_mode") or "").strip().lower() or "require"
+        if ssl_mode not in ("require", "verify-full"):
+            raise ValueError("Redshift SSL mode must be require or verify-full")
+        url += f"?sslmode={ssl_mode}"
+        if ssl_mode == "verify-full":
+            url += "&sslrootcert=system"
+        return url
 
     if conn_type == "mysql":
         host = _require(connection, "host").rstrip("/")

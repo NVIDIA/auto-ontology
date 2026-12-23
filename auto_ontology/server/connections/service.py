@@ -21,6 +21,7 @@ from auto_ontology.connectors.connection_string_factory import (
     DEFAULT_MYSQL_PORT,
     DEFAULT_ORACLE_PORT,
     DEFAULT_POSTGRES_PORT,
+    DEFAULT_REDSHIFT_PORT,
     DEFAULT_TRINO_PORT,
     build_connection_string,
 )
@@ -137,6 +138,7 @@ _NOT_DESTINATION = frozenset(
 _DEFAULT_PORTS = {
     "postgres": DEFAULT_POSTGRES_PORT,
     "postgresql": DEFAULT_POSTGRES_PORT,
+    "redshift": DEFAULT_REDSHIFT_PORT,
     "mysql": DEFAULT_MYSQL_PORT,
     "oracle": DEFAULT_ORACLE_PORT,
     "heavydb": DEFAULT_HEAVYDB_PORT,
@@ -150,6 +152,8 @@ _SETTING_DEFAULTS = {
     "token_auth": "true",
     "include_query_history": "false",
     "auth_mode": "service_account",
+    # Redshift's form always sends it; a row stored without it connected with it.
+    "ssl_mode": "require",
 }
 # The spellings the connectors read as a flag, for the settings that are one.
 _BOOLEAN_SETTINGS = frozenset({"token_auth", "include_query_history"})
