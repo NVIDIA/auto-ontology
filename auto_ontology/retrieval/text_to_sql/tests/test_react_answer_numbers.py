@@ -318,6 +318,9 @@ def test_a_written_plus_matches_a_positive_value() -> None:
     [
         ("The losses were 100 + 200.", -200),
         ("The losses were **100** + 200.", -200),
+        ("The losses were $5M + $2M.", -2e6),
+        ("The losses were 1.2 billion + 300 million.", -3e8),
+        ("It fell 30 percent + 2.5 percent.", -0.025),
         ("The losses were (100) + 200.", -200),
         ("Losses came from Q1 + 200 write-offs.", -200),
         ("Net loss:\n+ $1,234.50 in total", -1234.5),

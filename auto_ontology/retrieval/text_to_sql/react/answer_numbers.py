@@ -82,7 +82,9 @@ _NUMBER = re.compile(
 # What comes before a "+" that is set apart from its number ("+ 200") and is not
 # its sign: the start of a line (a list bullet), or a number it adds to.
 _NOT_A_SIGN_AFTER = re.compile(
-    r"(?:^|(?:\d%?|\([^\w()]*\d[\d,.]*%?\))[*_]*)[^\S\n]*\Z", re.MULTILINE
+    r"(?:^|(?:\d(?:\s?(?:%|[kmb]|bn|thousand|million|billion|trillion|percent|pct))?"
+    r"|\([^\w()]*\d[\d,.]*%?\))[*_]*)[^\S\n]*\Z",
+    re.IGNORECASE | re.MULTILINE,
 )
 _MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
