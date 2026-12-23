@@ -450,8 +450,9 @@ def link_same_named_text_keys(
     one of the column's values, the join check, including its uniqueness
     check on the target, passes, and an LLM shown names and descriptions but
     no values judges that the column refers to the target: two tables of
-    different people can share every first name. Returns the number of edges
-    written.
+    different people can share every first name. As in the main pass, a target
+    that is another family's copy of a table the column's family has is
+    refused (:meth:`_Families.crosses`). Returns the number of edges written.
     """
     by_name: dict[str, list[dict[str, Any]]] = {}
     for row in keys.targets():
@@ -459,6 +460,7 @@ def link_same_named_text_keys(
             by_name.setdefault(row["column_name"], []).append(row)
     # A name two keys carry says nothing about which one a column refers to.
     targets = {name: rows[0] for name, rows in by_name.items() if len(rows) == 1}
+    families = _Families(fetch_table_families(database_name)) if targets else None
     written = 0
     for col in find_named_columns_without_semantic_fk(database_name, list(targets)):
         target = targets[col["name"]]
@@ -468,6 +470,10 @@ def link_same_named_text_keys(
             continue
         if col["table_id"] == target["table_id"] or not is_string_type(
             col.get("data_type")
+        ):
+            continue
+        if families is not None and families.crosses(
+            col["table_id"], target["table_id"]
         ):
             continue
         attribute_id = target["attribute_id"]
@@ -495,7 +501,12 @@ def link_same_named_text_keys(
             join_verified=True,
             rationale=(rationale or "").strip() or None,
         )
-        if merge_semantic_fk(col["id"], attribute_id, evidence):
+        try:
+            merged = merge_semantic_fk(col["id"], attribute_id, evidence)
+        except Exception:
+            logger.exception("resolve_semantic_fks [same name]: %s merge failed", label)
+            continue
+        if merged:
             logger.info("resolve_semantic_fks [same name]: %s linked", label)
             written += 1
     return written

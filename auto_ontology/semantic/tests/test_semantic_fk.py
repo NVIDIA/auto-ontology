@@ -2357,7 +2357,10 @@ def _zone_source(table: str, column: str = "ZoneName") -> dict[str, Any]:
 
 
 def _link_zones(
-    duplicate_zone: bool = False, refers: bool = True
+    duplicate_zone: bool = False,
+    refers: bool = True,
+    families: list[dict[str, Any]] | None = None,
+    merge_effect: Any = None,
 ) -> list[tuple[str, str]]:
     """Run the same-name pass over zone_v, three views and a stray one."""
     connector = DuckDBDatabase(":memory:", read_only=False)
@@ -2395,10 +2398,15 @@ def _link_zones(
             patch(
                 "auto_ontology.semantic.semantic_fk.merge_semantic_fk",
                 return_value=True,
+                side_effect=merge_effect,
             ) as merge,
             patch(
                 "auto_ontology.semantic.semantic_fk._judge_by_meaning",
                 return_value=(refers, "zone names identify zones"),
+            ),
+            patch(
+                "auto_ontology.semantic.semantic_fk.fetch_table_families",
+                return_value=families or [],
             ),
         ):
             semantic_fk.link_same_named_text_keys("database", keys)
@@ -2423,3 +2431,31 @@ def test_a_text_key_with_a_repeated_value_links_nothing() -> None:
 def test_matching_values_are_not_linked_when_the_meaning_differs() -> None:
     # authors.name and users.name can share every first name.
     assert _link_zones(refers=False) == []
+
+
+def test_a_same_name_key_in_another_family_is_refused() -> None:
+    # hosts_v's family has its own zone table, so zone_v is another family's copy.
+    families = [
+        {"table_id": "zone_v", "family_id": "new", "base_name": "zone_v"},
+        {"table_id": "hosts_v", "family_id": "old", "base_name": "hosts_v"},
+        {"table_id": "old_zone_v", "family_id": "old", "base_name": "zone_v"},
+    ]
+
+    assert _link_zones(families=families) == [
+        ("sessions_v.ZoneName", "attr-zone"),
+        ("queue_v.ZoneName", "attr-zone"),
+    ]
+
+
+def test_a_failed_merge_does_not_stop_the_other_links() -> None:
+    def merge(column_id: str, _attribute_id: str, _evidence: Any) -> bool:
+        if column_id == "sessions_v.ZoneName":
+            raise RuntimeError("write failed")
+        return True
+
+    # The failed one is still attempted; the ones after it are not skipped.
+    assert _link_zones(merge_effect=merge) == [
+        ("sessions_v.ZoneName", "attr-zone"),
+        ("hosts_v.ZoneName", "attr-zone"),
+        ("queue_v.ZoneName", "attr-zone"),
+    ]

@@ -628,7 +628,10 @@ def find_named_columns_without_semantic_fk(
 
     Unlike :func:`find_unlinked_fk_columns` a column with a ColumnAttribute is
     included: a text column the key step read as a description still may name
-    another table's key. Not-useful and ``PII``-tagged columns are left out.
+    another table's key. Not-useful and ``PII``-tagged columns are left out, and
+    so is a column with a declared FK: the declaration names its target, and
+    the main resolver leaves it unlinked on purpose when that target is not
+    useful or its table is held for retry.
 
     Rows carry ``id``, ``name``, ``description``, ``data_type``,
     ``distinct_values``, ``table_id``, ``table_name`` and ``schema_name``.
@@ -665,6 +668,9 @@ def find_named_columns_without_semantic_fk(
             ~_is_pii_tagged_column(),
             ~select(s.column__semantic_fk.c.attribute_id)
             .where(s.column__semantic_fk.c.column_id == s.catalog_column.c.id)
+            .exists(),
+            ~select(s.column__foreign_key.c.target_column_id)
+            .where(s.column__foreign_key.c.source_column_id == s.catalog_column.c.id)
             .exists(),
         )
         .order_by(s.catalog_table.c.name, s.catalog_column.c.name)
