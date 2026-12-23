@@ -8,8 +8,8 @@ A Supplement is a statement a data owner wrote on the Semantic Input page
 (``frontend.prompts``). The chat agent reads every Supplement verbatim; the
 digest turns the ones not yet digested into what the layer stores:
 
-- **SQL attributes** — a computation the statement defines (a measure, a
-  filter, which values form a group), written as a query over the tables it
+- **SQL attributes** — a value the statement defines (a measure or a ratio
+  over the values it groups), written as a query over the tables it
   needs — joined when it needs several — and linked to a Term of the table
   whose rows it measures;
 - **notes** — what the statement says a table or column means. They are
@@ -96,6 +96,10 @@ _WORD_RE = re.compile(r"\w+")
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 #: A column name no English word spells: an underscore or an inner capital.
 _IDENTIFIER_RE = re.compile(r"_|[a-z][A-Z]")
+#: A query that only selects rows: what it computes is the filter, a note's job.
+_ROW_FILTER_RE = re.compile(r"^\s*select\s+(distinct\s+)?(\w+\.)?\*\s+from\b", re.I)
+_ALIAS_RE = re.compile(r"\s+as\s+\w+", re.I)
+_PUNCTUATION_SPACE_RE = re.compile(r"\s*([(),=<>+*/-])\s*")
 
 _CLASSIFY_SYSTEM = """\
 You turn a statement a data owner wrote about their database into what a \
@@ -104,10 +108,15 @@ semantic layer found for it (Terms — business concepts — with their \
 attributes and definitions, tables, columns), and the tables it may concern, \
 each with its columns and the Terms already made from it. Return two lists:
 
-- sql_attributes: each computation the statement defines that one SQL query \
-over the listed tables can express — a measure, a ratio, a filter, a \
-comparison, or which values form a group (for example which tiers count as \
-paid). Write the query as a complete SELECT using only listed tables and \
+- sql_attributes: each value the statement defines that one SQL query over \
+the listed tables can compute — a measure or a ratio, per row or \
+aggregated, restricted to the values the statement groups (for example the \
+seats of the tiers it calls paid). A filter alone, a SELECT * with a WHERE, \
+is not one: say which values form the group in a note. Write each value \
+once, at the grain the statement gives; an hourly or daily variant, or a \
+comparison with other days, only when the statement defines that value \
+itself, not when it says to compare or to check something. Write the \
+query as a complete SELECT using only listed tables and \
 columns; when the computation needs several tables, join them on the columns \
 that relate them (a listed reference, or the key columns they share). Give it \
 a short name of a few words and a one-sentence description. Name in table the \
@@ -127,8 +136,12 @@ kind."""
 
 _DEFINE_SYSTEM = """\
 You write the SQL attributes a statement from a data owner defines: each \
-computation one SQL query over the listed tables can express — a measure, a \
-ratio, a filter, a comparison, or which values form a group. You are given \
+value one SQL query over the listed tables can compute — a measure or a \
+ratio, per row or aggregated, restricted to the values the statement \
+groups. A filter alone (a SELECT * with a WHERE) is not one, and each value \
+is written once, at the grain the statement gives: an hourly or daily \
+variant, or a comparison with other days, only when the statement defines \
+that value itself, not when it says to compare or to check. You are given \
 the statement, what a search of the semantic layer found for it (including \
 definitions that already exist, with their SQL), the data owner's notes on \
 the tables involved — from this statement and others — the tables with \
@@ -140,7 +153,7 @@ and with the notes: use the values the notes give for a group (which tiers \
 are paid, for example) and the grain they give for a table (a sum over a \
 table with one row per snapshot counts each thing once per snapshot unless \
 grouped by it). Leave out a draft that repeats a definition the search found \
-or that the statement does not define, and add a value the statement defines \
+or another draft, or that the statement does not define, and add a value the statement defines \
 that the drafts missed — including one computed from several tables \
 together, joined on the columns that relate them (a listed reference, or the \
 key columns they share). Write each query as a complete SELECT using only \
@@ -489,19 +502,31 @@ def digest_supplements(database_name: str) -> SupplementDigestCounts:
         for aid in column.attribute_ids
     )
 
+    written: set[str] = set()
     for pending in pendings:
         if is_cancelled():
             break
-        sql_entries = [
-            done
-            or _attempt(
-                {"name": attr.name, "expression": attr.expression},
-                lambda attr=attr: _write_sql_attribute(
-                    attr, catalog, attribute_terms, database_name
-                ),
-            )
-            for attr, done in zip(pending.sql_attributes, pending.sql_done)
-        ]
+        sql_entries = []
+        for attr, done in zip(pending.sql_attributes, pending.sql_done):
+            query = _query_key(attr.expression)
+            if done:
+                entry = done
+            elif query in written:
+                entry = {
+                    "name": attr.name,
+                    "expression": attr.expression,
+                    "error": "another Supplement's SQL attribute has this query",
+                }
+            else:
+                entry = _attempt(
+                    {"name": attr.name, "expression": attr.expression},
+                    lambda attr=attr: _write_sql_attribute(
+                        attr, catalog, attribute_terms, database_name
+                    ),
+                )
+            if entry.get("id"):
+                written.add(query)
+            sql_entries.append(entry)
         names = set(pending.redescribed_before) | {
             name for key in pending.note_keys() for name in redescribed.get(key, [])
         }
@@ -563,6 +588,12 @@ def _attempt(
     except Exception as exc:
         logger.exception("Supplements: writing %s failed", base)
         return {**base, "error": f"writing failed: {exc}", "retry": True}
+
+
+def _query_key(expression: str) -> str:
+    """*expression* without its column aliases, case or spacing: equal for the same query."""
+    spaced = " ".join(_ALIAS_RE.sub("", expression).lower().split())
+    return _PUNCTUATION_SPACE_RE.sub(r"\1", spaced)
 
 
 def _undone(sql_entries: list[dict[str, Any]], rewrites_left: set[str]) -> list[str]:
@@ -805,15 +836,23 @@ def _resolve(
 def _resolve_sql(
     attrs: list[_SqlAttribute], catalog: _Catalog
 ) -> tuple[list[_SqlAttribute], list[str]]:
-    """The SQL attributes whose tables are all in *catalog*, and the others as dropped."""
-    kept, dropped = [], []
+    """The SQL attributes worth writing, and the others as dropped.
+
+    Dropped are a query reading a table not in *catalog*, one that only
+    selects rows, and one with the name of an earlier one.
+    """
+    kept, dropped, names = [], [], set()
     for attr in attrs:
         tables = [attr.table, *attr.other_tables]
-        if not attr.expression.strip() or any(
-            catalog.table(name) is None for name in tables
-        ):
+        name = attr.name.strip().lower()
+        if not attr.expression.strip() or any(catalog.table(t) is None for t in tables):
             dropped.append(f"SQL attribute {attr.name!r} on {', '.join(tables)}")
+        elif _ROW_FILTER_RE.match(attr.expression):
+            dropped.append(f"SQL attribute {attr.name!r}: a filter, not a value")
+        elif name in names:
+            dropped.append(f"SQL attribute {attr.name!r}: repeated")
         else:
+            names.add(name)
             kept.append(attr)
     return kept, dropped
 

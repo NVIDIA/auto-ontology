@@ -597,7 +597,11 @@ def test_a_term_certified_during_the_digest_is_not_reembedded(dal) -> None:
 def test_a_retry_redoes_only_what_was_left_undone(dal) -> None:
     written = _paid_tiers()
     waiting = _paid_tiers().model_copy(
-        update={"name": "Zone Seats", "table": "gfn.balance_v", "term": "nope"}
+        update={
+            "name": "Zone Seats",
+            "expression": "SELECT SUM(High_SeatsDesired) FROM gfn.balance_v",
+            "term": "nope",
+        }
     )
     _classified(dal, _Classification(sql_attributes=[written, waiting]))
     dal["create_sql_attribute"].side_effect = [{"id": "sa1"}, RuntimeError("lost")]
@@ -911,6 +915,81 @@ def test_an_sql_attribute_reading_an_unknown_table_is_dropped(dal) -> None:
     assert _recorded(dal)["dropped"] == [
         "SQL attribute 'Sessions per zone seat' on gfn.balance_v, gfn.nowhere"
     ]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "SELECT * FROM gfn.balance_v WHERE High_SeatsDesired > 0",
+        "select distinct b.* from gfn.balance_v b",
+    ],
+)
+def test_a_query_that_only_selects_rows_is_dropped(dal, expression) -> None:
+    attr = _paid_tiers().model_copy(update={"expression": expression})
+    _classified(dal, _Classification(sql_attributes=[attr]))
+    _answer(dal, _Definitions, _Definitions(sql_attributes=[attr]))
+
+    sup.digest_supplements("gfn")
+
+    dal["create_sql_attribute"].assert_not_called()
+    assert _recorded(dal)["dropped"][-1] == (
+        f"SQL attribute {attr.name!r}: a filter, not a value"
+    )
+
+
+def test_a_query_computing_per_row_is_kept(dal) -> None:
+    attr = _paid_tiers().model_copy(
+        update={
+            "expression": "SELECT High_SeatsDesired * 2 AS seats FROM gfn.balance_v"
+        }
+    )
+    _classified(dal, _Classification(sql_attributes=[attr]))
+    _answer(dal, _Definitions, _Definitions(sql_attributes=[attr]))
+
+    sup.digest_supplements("gfn")
+
+    dal["create_sql_attribute"].assert_called_once()
+
+
+def test_a_second_query_with_the_same_name_is_dropped(dal) -> None:
+    again = _paid_tiers().model_copy(
+        update={"expression": "SELECT MAX(High_SeatsDesired) FROM gfn.balance_v"}
+    )
+    _classified(dal, _Classification(sql_attributes=[_paid_tiers()]))
+    _answer(dal, _Definitions, _Definitions(sql_attributes=[_paid_tiers(), again]))
+
+    sup.digest_supplements("gfn")
+
+    dal["create_sql_attribute"].assert_called_once()
+    assert _recorded(dal)["dropped"] == [f"SQL attribute {again.name!r}: repeated"]
+
+
+def test_a_query_another_supplement_wrote_is_not_written_again(dal) -> None:
+    dal["fetch_undigested_supplements"].return_value = [
+        {"id": "p1", "content": "a"},
+        {"id": "p2", "content": "b"},
+    ]
+    aliased = _paid_tiers().model_copy(
+        update={
+            "name": "Paid seats",
+            "expression": "select  SUM( High_SeatsDesired+Highest_SeatsDesired ) AS paid "
+            "FROM gfn.balance_v",
+        }
+    )
+
+    def classify(prompt: str) -> _Classification:
+        first = prompt.startswith("Statement:\na\n")
+        return _Classification(sql_attributes=[_paid_tiers() if first else aliased])
+
+    _classified(dal, classify)
+
+    sup.digest_supplements("gfn")
+
+    dal["create_sql_attribute"].assert_called_once()
+    second = dal["mark_supplement_digested"].call_args_list[1].args[3]
+    assert second["sql_attributes"][0]["error"] == (
+        "another Supplement's SQL attribute has this query"
+    )
 
 
 # --------------------------------------------------------------------------
