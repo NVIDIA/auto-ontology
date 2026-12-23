@@ -1003,11 +1003,15 @@ def _row_count(connector: "SQLDatabase", qualified: str) -> int | None:
     if dialect == "postgres":
         name = qualified.replace("'", "''")
         # A partitioned parent holds no estimate of its own (autovacuum never
-        # analyzes one), so its leaves' estimates are added up instead.
+        # analyzes one), so its leaves' estimates are added up instead. A
+        # never-analyzed leaf (-1) leaves the total unknown, and so counted,
+        # unless the known leaves alone already exceed the sample limit.
         df = execute_capped(
             connector,
             "SELECT CASE WHEN c.relkind = 'p' THEN ("
-            "SELECT SUM(GREATEST(l.reltuples, 0))::bigint "
+            "SELECT CASE WHEN bool_or(l.reltuples < 0) AND "
+            f"SUM(GREATEST(l.reltuples, 0)) <= {_PROFILING_SAMPLE_LIMIT} THEN -1 "
+            "ELSE SUM(GREATEST(l.reltuples, 0)) END::bigint "
             "FROM pg_partition_tree(c.oid) t JOIN pg_class l ON l.oid = t.relid "
             "WHERE t.isleaf) ELSE c.reltuples::bigint END AS ao_rows "
             "FROM pg_class c "

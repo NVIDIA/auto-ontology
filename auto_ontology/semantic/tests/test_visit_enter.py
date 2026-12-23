@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
@@ -3609,3 +3611,44 @@ def test_a_json_columns_key_names_are_not_complete(
 
     assert "tier" in store_samples.call_args[0][1]
     store_samples_complete.assert_called_once_with("t1", {"tier": False})
+
+
+def test_a_never_analyzed_partitioned_table_is_counted_not_read_as_empty() -> None:
+    # Its leaves' estimates are -1, which must not add up to an empty table.
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    import sqlalchemy as sa
+
+    from auto_ontology.connectors.postgres import PostgresDatabase
+    from auto_ontology.semantic.visit_enter import _row_count
+
+    url = (
+        f"postgresql://{os.environ['POSTGRES_USER']}:{os.environ['POSTGRES_PASSWORD']}"
+        f"@{os.environ.get('POSTGRES_HOST', 'localhost')}:"
+        f"{os.environ.get('POSTGRES_PORT', '5432')}/"
+        f"{os.environ.get('POSTGRES_DATABASE', 'postgres')}"
+    )
+    table = f"ao_unanalyzed_{uuid.uuid4().hex[:8]}"
+    try:
+        engine = sa.create_engine(url.replace("postgresql://", "postgresql+psycopg://"))
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(f"CREATE TABLE {table} (day int) PARTITION BY RANGE (day)")
+            )
+            for low in (0, 1000, 2000):
+                conn.execute(
+                    sa.text(
+                        f"CREATE TABLE {table}_{low} PARTITION OF {table} "
+                        f"FOR VALUES FROM ({low}) TO ({low + 1000})"
+                    )
+                )
+            conn.execute(
+                sa.text(f"INSERT INTO {table} SELECT generate_series(0, 2999)")
+            )
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"postgres not reachable: {exc}")
+    try:
+        assert _row_count(PostgresDatabase(url), table) == 3000
+    finally:
+        with engine.begin() as conn:
+            conn.execute(sa.text(f"DROP TABLE {table}"))
