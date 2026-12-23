@@ -570,6 +570,8 @@ class AthenaDatabase(SQLDatabase):
             )
 
         self._max_rows = int(self._settings["max_rows"])
+        # ``execute`` stops reading at max_rows without an error.
+        self.result_row_cap = self._max_rows
 
         self._lock = threading.Lock()
         self._athena: Any = None

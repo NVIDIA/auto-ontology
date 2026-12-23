@@ -884,6 +884,13 @@ def test_max_rows_defaults_and_can_be_set() -> None:
     assert _parse_connection_string(f"{URL}?max_rows=10")["max_rows"] == 10
 
 
+def test_the_row_cap_is_declared_for_readers_that_judge_a_short_result() -> None:
+    """Profiling takes fewer rows than it asked for to mean "that is all of
+    them", unless the connector says where it cuts a result."""
+    assert AthenaDatabase(URL).result_row_cap == 50_000
+    assert AthenaDatabase(f"{URL}?max_rows=20").result_row_cap == 20
+
+
 @pytest.mark.parametrize("value", ["0", "-5", "many", "1.5"])
 def test_max_rows_must_be_a_positive_whole_number(value: str) -> None:
     with pytest.raises(ValueError, match="max_rows"):
