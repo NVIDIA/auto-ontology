@@ -189,11 +189,16 @@ def _attach_to_new_term(
         fallback_reason=fallback_reason,
     )
     logger.info(
-        "[%s] had no Term; unmatched FK column(s) %s → Terms %s%s",
+        "[%s] had no Term; unmatched FK column(s) %s → Terms %s%s%s",
         table["name"],
         sorted(spec_by_column),
         term_names,
         (f" — placeholder: {fallback_reason}" if fallback_reason else ""),
+        (
+            f" — unlabelled: {', '.join(term_result.unlabelled_columns)}"
+            if term_result.unlabelled_columns
+            else ""
+        ),
     )
     return len(attr_names)
 

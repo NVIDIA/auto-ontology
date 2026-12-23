@@ -1588,12 +1588,17 @@ def process_table(
             )
 
         logger.info(
-            "[%s] → Terms %s (%d attrs, %d suspected FKs)%s",
+            "[%s] → Terms %s (%d attrs, %d suspected FKs)%s%s",
             table_name,
             result_term_names,
             len(result_attr_names),
             len(all_fk_names),
             (f" — placeholder: {fallback_reason}" if fallback_reason else ""),
+            (
+                f" — {len(term_result.unlabelled_columns)} column(s) unlabelled"
+                if term_result.unlabelled_columns
+                else ""
+            ),
         )
 
         # Fetch persisted terms — used for embedding.
@@ -1654,6 +1659,7 @@ def process_table(
         attr_names=result_attr_names,
         sql_attr_names=result_sql_attr_names,
         sql_attr_failed_terms=sql_attr_failed_terms,
+        unlabelled_columns=list(term_result.unlabelled_columns),
     )
 
 

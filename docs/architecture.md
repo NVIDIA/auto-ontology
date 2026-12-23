@@ -157,7 +157,7 @@ time. All LLM calls in compilation use the `REASONING` model, capped at
 | Infer date formats from samples | Rules (`semantic/date_format.py`) | On | `date_time_format_detection_enabled` flag |
 | Find foreign key candidates; mark junction tables | LLM, merged with declared keys (`semantic/fk_suggester.py`) | On; a table is marked as a junction only when the `junction_tables_enabled` flag is on (on by default; env `JUNCTION_TABLES_ENABLED`) | — |
 | Write column descriptions | LLM (`semantic/deterministic.py`) | When the `description_generation_enabled` flag is on (on by default; env `DESCRIPTION_GENERATION_ENABLED`). Also gates the descriptions written for unmatched foreign key columns | — |
-| Name terms, with descriptions, synonyms, and display names. The first call sees the first `TERM_COLUMN_BATCH_SIZE` (40) columns; each further batch gets a follow-up call that assigns its columns to those terms | LLM (`semantic/term_extractor.py`) | On | `TERM_COLUMN_BATCH_SIZE`, `TERM_MAX_TOKENS` (4,096) |
+| Name terms, with descriptions, synonyms, and display names. The first call sees the first `TERM_COLUMN_BATCH_SIZE` (40) columns; each further batch gets a follow-up call that assigns its columns to those terms. Columns whose follow-up fails, or that it leaves out, keep their column names and are named in the compile log | LLM (`semantic/term_extractor.py`) | On | `TERM_COLUMN_BATCH_SIZE`, `TERM_MAX_TOKENS` (4,096) |
 | Embed terms | `EMBED` (`semantic/embed.py`) | On | — |
 | Propose derived-metric SQL attributes from each term's columns | LLM + rules (`semantic/sql_attribute_extractor.py`) | Off | `table_sql_attributes_enabled` flag (env `TABLE_SQL_ATTRIBUTES_ENABLED`) |
 

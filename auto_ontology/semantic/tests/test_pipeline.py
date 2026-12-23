@@ -289,6 +289,47 @@ def test_sql_attribute_failures_are_summarised(
 @patch("auto_ontology.semantic.pipeline.fetch_table_context")
 @patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
 @patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
+def test_unlabelled_columns_are_summarised(
+    mock_fetch_tables: MagicMock,
+    _mock_summary: MagicMock,
+    mock_fetch_ctx: MagicMock,
+    mock_process: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Columns left under their names are named once, per table, at the end."""
+    mock_fetch_tables.return_value = [
+        {"id": "t1", "name": "vbap", "schema_name": "sap"},
+        {"id": "t2", "name": "vbak", "schema_name": "sap"},
+    ]
+    mock_fetch_ctx.return_value = {"columns": [{"name": "x"}], "fks": []}
+    wide = [f"c{i}" for i in range(1, 13)]
+    unlabelled = {"t1": wide, "t2": []}
+    mock_process.side_effect = lambda table, _ctx, **_k: ProcessTableResult(
+        term_names=["T"], unlabelled_columns=unlabelled[table["id"]]
+    )
+
+    with caplog.at_level(logging.WARNING, logger="auto_ontology.semantic.pipeline"):
+        assert compile_semantic_layer("dbx") == 2
+
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "auto_ontology.semantic.pipeline"
+        and r.levelno == logging.WARNING
+        and "Term labelling" in r.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert "12 column(s) of 1 table(s)" in warnings[0]
+    assert (
+        "sap.vbap (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, and 2 more)" in warnings[0]
+    )
+    assert "sap.vbak" not in warnings[0]
+
+
+@patch("auto_ontology.semantic.pipeline.process_table")
+@patch("auto_ontology.semantic.pipeline.fetch_table_context")
+@patch("auto_ontology.semantic.pipeline.load_domain_summary", return_value=None)
+@patch("auto_ontology.semantic.pipeline.fetch_all_tables_without_term")
 def test_junction_and_description_flags_are_read_once_and_passed_to_every_table(
     mock_fetch_tables: MagicMock,
     _mock_summary: MagicMock,

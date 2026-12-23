@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import random
+
 import pytest
 from langchain_core.messages import BaseMessage
 from pydantic import BaseModel
@@ -320,6 +322,7 @@ def test_a_failed_follow_up_keeps_column_names_and_is_not_a_placeholder(
     assert result.fallback_reason is None
     assert _labels(result)["c3"] == ("Sales Order", "c3")
     assert _labels(result)["c4"] == ("Sales Order", "c4")
+    assert result.unlabelled_columns == ["c3", "c4"]
 
 
 def test_a_follow_up_ignores_unknown_columns_and_terms(
@@ -359,6 +362,194 @@ def test_a_follow_up_ignores_unknown_columns_and_terms(
     # A column outside the batch is not touched, and no column is invented.
     assert labels["c1"] == ("Sales Order", "Order Id")
     assert "zz" not in labels
+
+
+def test_a_failed_follow_up_keeps_the_other_batches_assignments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeModel(
+        [
+            None,
+            RawColumnAssignments(
+                assignments=[
+                    RawColumnAssignment(
+                        source_column="c6", term="Sold To Party", display_name="Region"
+                    ),
+                    RawColumnAssignment(
+                        source_column="c5", term="Sales Order", display_name="Currency"
+                    ),
+                ]
+            ),
+        ]
+    )
+    monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 2)
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
+
+    result = term_extractor.extract_term({"name": "vbak"}, {}, _wide_specs(6))
+
+    labels = _labels(result)
+    assert labels["c5"] == ("Sales Order", "Currency")
+    assert labels["c6"] == ("Sold To Party", "Region")
+    assert labels["c3"] == ("Sales Order", "c3")
+    assert result.fallback_reason is None
+    assert result.unlabelled_columns == ["c3", "c4"]
+
+
+def test_a_column_the_follow_up_leaves_out_is_listed_as_unlabelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeModel(
+        [
+            RawColumnAssignments(
+                assignments=[
+                    RawColumnAssignment(
+                        source_column="c3", term="Sales Order", display_name="Net Value"
+                    )
+                ]
+            )
+        ]
+    )
+    monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 2)
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
+
+    result = term_extractor.extract_term({"name": "vbak"}, {}, _wide_specs(4))
+
+    assert _labels(result)["c3"] == ("Sales Order", "Net Value")
+    assert _labels(result)["c4"] == ("Sales Order", "c4")
+    assert result.unlabelled_columns == ["c4"]
+
+
+def test_a_cancelled_pass_makes_no_follow_up_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeModel([])
+    monkeypatch.setattr(term_extractor, "TERM_COLUMN_BATCH_SIZE", 2)
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
+    monkeypatch.setattr(term_extractor, "is_cancelled", lambda: True)
+
+    result = term_extractor.extract_term({"name": "vbak"}, {}, _wide_specs(6))
+
+    assert [name for name, _, _ in fake.calls] == ["RawTableTermsResult"]
+    assert result.fallback_reason is None
+    assert result.unlabelled_columns == ["c3", "c4", "c5", "c6"]
+
+
+# --------------------------------------------------------------------------
+# Acceptance: a join key and a measure past the first batch
+# --------------------------------------------------------------------------
+
+
+def _word(i: int) -> str:
+    """A label word for filler column *i*: Aa, Ab, ... (labels start with letters)."""
+    return chr(65 + (i - 1) // 26) + chr(97 + (i - 1) % 26)
+
+
+# Every column of a 45-column sales-order table, with the Term and label a
+# model would give it. The join key and the measure sit past the first 40.
+_INTENDED = {
+    **{f"misc_{i:02}": ("Sales Order", f"Misc {_word(i)}") for i in range(1, 43)},
+    "sold_to_customer_id": ("Customer", "Sold To Customer Id"),
+    "misc_43": ("Sales Order", "Misc Extra"),
+    "net_amount": ("Sales Order", "Net Amount"),
+}
+_KEY, _MEASURE = "sold_to_customer_id", "net_amount"
+
+
+class _IntendedModel:
+    """Labels whatever columns a prompt lists by their intended Term and label.
+
+    Answers follow-ups in reverse order, so nothing can depend on position.
+    """
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def client(self, **kwargs: object) -> dict[str, object]:
+        return kwargs
+
+    def invoke(
+        self,
+        llm: dict[str, object],
+        messages: list[BaseMessage],
+        schema: type[BaseModel],
+    ) -> RawTableTermsResult | RawColumnAssignments:
+        prompt = str(messages[-1].content)
+        self.prompts.append(prompt)
+        columns = [
+            line.split("source_column=", 1)[1].split(" ", 1)[0]
+            for line in prompt.splitlines()
+            if "source_column=" in line
+        ]
+        if schema is RawTableTermsResult:
+            return RawTableTermsResult(
+                terms=[
+                    RawTermProposal(
+                        name=term,
+                        description="",
+                        attributes=[
+                            TermColumnRef(source_column=c, display_name=_INTENDED[c][1])
+                            for c in columns
+                            if _INTENDED[c][0] == term
+                        ],
+                    )
+                    for term in ("Sales Order", "Customer")
+                ]
+            )
+        return RawColumnAssignments(
+            assignments=[
+                RawColumnAssignment(
+                    source_column=c, term=_INTENDED[c][0], display_name=_INTENDED[c][1]
+                )
+                for c in reversed(columns)
+            ]
+        )
+
+
+def _ordered(order: str) -> list[str]:
+    names = list(_INTENDED)
+    if order == "reversed":
+        return names[::-1]
+    if order == "shuffled":
+        random.Random(7).shuffle(names)
+        return names
+    if order == "measure_before_key":
+        names.remove(_MEASURE)
+        names.insert(names.index(_KEY), _MEASURE)
+    return names
+
+
+@pytest.mark.parametrize(
+    "order", ["as_listed", "measure_before_key", "reversed", "shuffled"]
+)
+def test_a_late_join_key_and_measure_get_their_names_and_terms_in_any_order(
+    monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    fake = _IntendedModel()
+    monkeypatch.setattr(term_extractor, "get_llm_client", fake.client)
+    monkeypatch.setattr(term_extractor, "invoke_with_structured_output", fake.invoke)
+    names = _ordered(order)
+    specs = [
+        ColumnAttributeSpec(source_column=n, name=n, datatype="text") for n in names
+    ]
+
+    result = term_extractor.extract_term({"name": "sales_order"}, {}, specs)
+
+    assert term_extractor.TERM_COLUMN_BATCH_SIZE == 40
+    labels = _labels(result)
+    assert labels[_KEY] == ("Customer", "Sold To Customer Id")
+    assert labels[_MEASURE] == ("Sales Order", "Net Amount")
+    assert labels == _INTENDED
+    assert result.unlabelled_columns == []
+    spec_names = {spec.source_column: spec.display_name for spec in specs}
+    assert spec_names[_KEY] == "Sold To Customer Id"
+    assert spec_names[_MEASURE] == "Net Amount"
+    if order in ("as_listed", "measure_before_key"):
+        # Both really were past the first batch: the Term call never saw them.
+        assert f"source_column={_KEY} " not in fake.prompts[0]
+        assert f"source_column={_MEASURE} " not in fake.prompts[0]
 
 
 def test_narrow_tables_make_one_call_with_the_configured_token_cap(

@@ -13,6 +13,7 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.deterministic import _is_word_char, to_term_name
 from auto_ontology.semantic.domain import DomainSummary
 from auto_ontology.utils.llm_invoke import (
@@ -308,8 +309,11 @@ def _label_remaining_columns(
     ``_sanitize_result`` has already put every such column on the first Term
     under its column name. Each follow-up call sees one batch and the proposed
     Terms; a column it labels moves to the Term it names (the first Term when
-    the name matches none) with the label it gives. A batch whose call fails
-    keeps its column names, as before. Returns how many columns were labelled.
+    the name matches none) with the label it gives. Columns are matched by name,
+    so their order does not matter. A column keeps its column name when its
+    batch's call fails, when the call leaves it out, or when the pass is
+    cancelled before its batch; it is listed in ``unlabelled_columns`` and the
+    other batches' assignments stand. Returns how many columns were labelled.
     """
     terms_by_name = {term.name: term for term in table_result.terms}
     owner = {
@@ -323,8 +327,15 @@ def _label_remaining_columns(
     )
     labelled = 0
     failed_batches = 0
+    cancelled = False
     for start in range(0, len(specs), TERM_COLUMN_BATCH_SIZE):
         batch = specs[start : start + TERM_COLUMN_BATCH_SIZE]
+        # A stop request ends the follow-ups here rather than after the last
+        # one, so a wide table holds a reset no longer than the first call did.
+        if cancelled or is_cancelled():
+            cancelled = True
+            table_result.unlabelled_columns.extend(s.source_column for s in batch)
+            continue
         prompt = (
             f"Table: {table['name']}\n"
             f"Description: {description}\n"
@@ -341,6 +352,7 @@ def _label_remaining_columns(
         )
         if result is None:
             failed_batches += 1
+            table_result.unlabelled_columns.extend(s.source_column for s in batch)
             continue
         by_column = {spec.source_column: spec for spec in batch}
         done: set[str] = set()
@@ -361,13 +373,19 @@ def _label_remaining_columns(
                 target.attributes.append(attr)
                 owner[column] = target
             labelled += 1
-    if failed_batches:
+        table_result.unlabelled_columns.extend(
+            s.source_column for s in batch if s.source_column not in done
+        )
+    if table_result.unlabelled_columns:
         logger.warning(
-            "Term extraction for table %s: %d of %d follow-up call(s) failed; "
-            "those columns keep their column names",
+            "Term extraction for table %s: %d column(s) past the first %d keep "
+            "their column names (%d of %d follow-up call(s) failed%s)",
             table["name"],
+            len(table_result.unlabelled_columns),
+            TERM_COLUMN_BATCH_SIZE,
             failed_batches,
             -(-len(specs) // TERM_COLUMN_BATCH_SIZE),
+            ", the rest stopped by cancellation" if cancelled else "",
         )
     logger.info(
         "Term extraction for table %s: labelled %d of %d column(s) past the first %d",

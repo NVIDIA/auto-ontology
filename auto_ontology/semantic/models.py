@@ -19,6 +19,9 @@ class ProcessTableResult:
     attr_names: list[str] = field(default_factory=list)
     sql_attr_names: list[str] = field(default_factory=list)
     sql_attr_failed_terms: list[str] = field(default_factory=list)
+    # Columns that kept their column names because their Term follow-up call
+    # failed, skipped them, or was not made after a cancellation.
+    unlabelled_columns: list[str] = field(default_factory=list)
 
 
 class TermColumnRef(BaseModel):
@@ -130,6 +133,10 @@ class TableTermsResult(BaseModel):
     # Why these Terms are a deterministic placeholder rather than the model's
     # proposal; ``None`` when the model produced them.
     fallback_reason: str | None = None
+    # Columns past the first batch that keep their column names because their
+    # follow-up call failed, skipped them, or was not made after a cancellation.
+    # The other assignments, and the Terms, are still the model's.
+    unlabelled_columns: list[str] = Field(default_factory=list)
 
 
 class SeedSelectionResult(BaseModel):
