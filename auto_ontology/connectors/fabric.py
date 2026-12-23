@@ -131,6 +131,7 @@ _FK_SCHEMA = [
     "referenced_schema",
     "referenced_table",
     "referenced_column",
+    "constraint_name",
 ]
 _QUERY_SCHEMA = ["end_time", "query_text"]
 
