@@ -281,7 +281,7 @@ def test_a_join_on_padded_values_is_marked_to_trim(world) -> None:
     assert [hop["trim"] for hop in hops] == [True]
 
 
-def _superstore_keys(world, constraint_name: str | None = "fk_1") -> None:
+def _superstore_keys(world: World, constraint_name: str | None = "fk_1") -> None:
     """``orders`` declares ``(product_id, region) REFERENCES product``; the
     route crosses it over ``product_id`` alone, as a semantic FK."""
     world.table("product", pk=["product_id", "region"])
@@ -301,7 +301,9 @@ def _superstore_keys(world, constraint_name: str | None = "fk_1") -> None:
         )
 
 
-def test_a_hop_over_a_declared_composite_key_carries_its_other_columns(world) -> None:
+def test_a_hop_over_a_declared_composite_key_carries_its_other_columns(
+    world: World,
+) -> None:
     _superstore_keys(world)
 
     hops = a.find_join_path(
@@ -320,7 +322,9 @@ def test_a_hop_over_a_declared_composite_key_carries_its_other_columns(world) ->
     ]
 
 
-def test_a_route_crossing_a_composite_key_backwards_is_oriented_too(world) -> None:
+def test_a_route_crossing_a_composite_key_backwards_is_oriented_too(
+    world: World,
+) -> None:
     _superstore_keys(world)
 
     hops = a.find_join_path(
@@ -332,7 +336,7 @@ def test_a_route_crossing_a_composite_key_backwards_is_oriented_too(world) -> No
     ]
 
 
-def test_unnamed_foreign_key_pairs_are_not_taken_for_one_key(world) -> None:
+def test_unnamed_foreign_key_pairs_are_not_taken_for_one_key(world: World) -> None:
     """Two keys to one table (``from_airport``, ``to_airport``) look the same
     as one composite key unless the source names the constraint."""
     _superstore_keys(world, constraint_name=None)
