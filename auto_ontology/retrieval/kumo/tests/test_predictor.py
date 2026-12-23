@@ -4,8 +4,13 @@
 
 from dataclasses import dataclass
 
+import pandas as pd
+import pytest
+
 from auto_ontology.retrieval.kumo.predictor import (
+    TableUnavailable,
     _deduplicate_inferred_links,
+    _load_relevant_frames,
 )
 
 
@@ -53,3 +58,27 @@ def test_deduplicate_inferred_links_prefers_destination_primary_key_name() -> No
         _Edge("JOB_OUTCOMES", "job_id", "JOBS"),
         _Edge("JOBS", "project_id", "PROJECTS"),
     ]
+
+
+class _Spend:
+    def check_deadline(self, _stage: str) -> None:
+        pass
+
+
+class _Connector:
+    def __init__(self, database_name: str) -> None:
+        self.database_name = database_name
+        self.statements: list[str] = []
+
+    def execute(self, sql: str) -> pd.DataFrame:
+        self.statements.append(sql)
+        return pd.DataFrame({"id": [1]})
+
+
+def test_a_table_whose_database_has_no_connector_is_refused() -> None:
+    other = _Connector("sales")
+    table = {"name": "orders", "schema_name": "public", "database_name": "gone"}
+
+    with pytest.raises(TableUnavailable):
+        _load_relevant_frames([other], [table], _Spend())
+    assert other.statements == []
