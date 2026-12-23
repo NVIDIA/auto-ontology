@@ -674,6 +674,13 @@ def test_composite_key_lines_quote_names_that_need_it() -> None:
         '  FOREIGN KEY ("Customer ID", Region) REFERENCES Customers '
         '("Customer ID", Region)',
     ]
+    # On MySQL double quotes make a string, so the connector's quote is used.
+    table.update(name="Orders", columns=[])
+    for block in (
+        tool._table_block(table, set(), False, dialect="mysql"),
+        tool._short_table_block(table, set(), dialect="mysql"),
+    ):
+        assert "  PRIMARY KEY (`Order ID`, Line)" in block
 
 
 def test_each_composite_key_pair_is_trimmed_by_its_own_padding() -> None:

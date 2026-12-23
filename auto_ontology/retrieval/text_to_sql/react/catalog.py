@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 import sqlglot
@@ -635,7 +636,7 @@ def _composite_key_lines(table: dict, dialect: str = "") -> list[str]:
     """
     lines = []
 
-    def names(columns) -> str:
+    def names(columns: Iterable[str]) -> str:
         return ", ".join(_sql_name(c, dialect=dialect) for c in columns)
 
     keys = [str(k) for k in table.get("pk") or []]
@@ -764,7 +765,9 @@ def _shown_columns(table: dict, matched: set[str]) -> tuple[list[dict], int]:
     return chosen, len(columns) - len(chosen)
 
 
-def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
+def _table_block(
+    table: dict, matched: set[str], seen_before: bool, *, dialect: str = ""
+) -> str:
     note = _compact_partition_note(table) if seen_before else _partition_note(table)
     header = f"TABLE {_qualified(table)}{note}"
     if table.get("description"):
@@ -787,7 +790,7 @@ def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
     columns, hidden = _shown_columns(table, matched)
     lowered = {m.lower() for m in matched}
     lines = [header] + [_column_line(c, key_marks, lowered, partition) for c in columns]
-    lines += _composite_key_lines(table)
+    lines += _composite_key_lines(table, dialect)
     if hidden:
         lines.append(
             f"  … {hidden} more columns not shown; retrieve with a narrower query "
@@ -796,7 +799,7 @@ def _table_block(table: dict, matched: set[str], seen_before: bool) -> str:
     return "\n".join(lines)
 
 
-def _short_table_block(table: dict, matched: set[str]) -> str:
+def _short_table_block(table: dict, matched: set[str], *, dialect: str = "") -> str:
     """*table* in a few lines, for when its full block does not fit.
 
     Keeps the description and the columns a query most likely needs -- the
@@ -831,7 +834,7 @@ def _short_table_block(table: dict, matched: set[str]) -> str:
         if _holds_no_value(column):
             line += f" — {_EMPTY_COLUMN_MARK}"
         lines.append(line)
-    lines += _composite_key_lines(table)
+    lines += _composite_key_lines(table, dialect)
     tail = []
     if hidden := len(columns) - len(kept):
         tail.append(
@@ -1200,12 +1203,17 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     def own(table: dict) -> set[tuple[str | None, str | None]]:
         return {(table.get("schema_name"), table.get("name"))}
 
+    def dialect_of(table: dict) -> str:
+        return _dialect(ctx, table.get("database_name") or ctx.database_name)
+
     # Most useful first, since the limit shortens or only names what comes
     # last: certified definitions, new tables, how they join, other
     # definitions that carry SQL, then tables seen before. Each block carries
     # the tables it names.
     new_blocks = {
-        str(t["id"]): _table_block(t, matched.get(str(t["id"]), set()), False)
+        str(t["id"]): _table_block(
+            t, matched.get(str(t["id"]), set()), False, dialect=dialect_of(t)
+        )
         for t in new_tables
     }
     # Certified definitions lead, ahead of the tables. They are short, and they
@@ -1245,7 +1253,10 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         and hit.get("id")
         and (block := _definition_block(hit)) is not None
     }
-    earlier = [(_table_block(t, matched[str(t["id"])], True), t) for t in revisited]
+    earlier = [
+        (_table_block(t, matched[str(t["id"])], True, dialect=dialect_of(t)), t)
+        for t in revisited
+    ]
     named += [(block, own(t)) for block, t in earlier]
     block_names = {
         **{new_blocks[str(t["id"])]: _qualified(t) for t in new_tables},
@@ -1258,7 +1269,7 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
         )
     short_blocks = {
         new_blocks[str(t["id"])]: _short_table_block(
-            t, matched.get(str(t["id"]), set())
+            t, matched.get(str(t["id"]), set()), dialect=dialect_of(t)
         )
         for t in new_tables
     }
