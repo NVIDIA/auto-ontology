@@ -84,6 +84,15 @@ _Spec = tuple[str | None, list[str] | None, TableFilter, Mapping[str, Any] | Non
 # the cost and the log noise of a permanently misconfigured connection,
 # which would otherwise be rebuilt on every call.
 _rejected_specs: list[_Spec] = []
+# The cache was built from CONNECTION_STRINGS because the catalog read
+# failed, so it is provisional: the env entries serve during the outage,
+# but the background retry also probes the catalog, and once it reads
+# again the fallback cache is dropped so the next caller reloads the
+# catalog-first way. Without this, a partial env fallback (or an
+# all-rejected one) would pin the process to the env set until an
+# invalidation or restart, where the old raising load re-read the
+# catalog on the next call.
+_catalog_unread = False
 _rejected_retry_after: float = 0.0
 _REJECTED_RETRY_INTERVAL_S = 60.0
 _connectors_lock = threading.RLock()
@@ -247,7 +256,7 @@ def _table_filter(connection: dict) -> TableFilter:
 def invalidate_connectors_cache() -> None:
     """Drop cached connectors so the next :func:`get_connectors` reloads."""
     global _connectors, _rejected_specs, _rejected_retry_after, _cache_generation
-    global _retry_in_progress, _retry_token
+    global _retry_in_progress, _retry_token, _catalog_unread
     with _connectors_lock:
         _cache_generation += 1
         # A retry still building for the old cache must not block
@@ -266,6 +275,7 @@ def invalidate_connectors_cache() -> None:
                     )
         _connectors = None
         _rejected_specs = []
+        _catalog_unread = False
         _rejected_retry_after = 0.0
 
 
@@ -468,8 +478,19 @@ def _start_retry(job: Any) -> None:
     threading.Thread(target=job, daemon=True, name="connector-rejected-retry").start()
 
 
-def _retry_rejected(snapshot: list[_Spec], generation: int, token: int) -> None:
+def _retry_rejected(
+    snapshot: list[_Spec], generation: int, token: int, catalog_unread: bool = False
+) -> None:
     """Retry rejected connections in the background, building outside the lock.
+
+    When the cache is a provisional env fallback (*catalog_unread*), the
+    catalog is probed first. If it reads again, the fallback cache is
+    dropped (when it is still the current cache) and the next caller
+    does a normal catalog-first load; the rejected env specs are not
+    retried, because that load re-derives the set either way. If the
+    catalog is still unreadable, the rejected env entries are retried
+    as usual and the cache stays provisional, so healing every env
+    entry does not end catalog recovery.
 
     The scheduling caller has marked the retry in progress, set the
     next retry time, and already been served from cache. Successes
@@ -483,7 +504,48 @@ def _retry_rejected(snapshot: list[_Spec], generation: int, token: int) -> None:
     interval. Only the first, uncached load propagates transient
     errors, and it stays on its caller's path.
     """
-    global _rejected_specs, _rejected_retry_after, _retry_in_progress
+    global _connectors, _rejected_specs, _rejected_retry_after, _retry_in_progress
+    global _cache_generation, _retry_token, _catalog_unread
+    if catalog_unread:
+        from auto_ontology.dal.connections import list_connections
+
+        try:
+            list_connections()
+        except Exception:
+            # No exception text: this runs every interval during an
+            # outage, and the first load already logged the failure.
+            logger.warning(
+                "Catalog still unreadable; serving the CONNECTION_STRINGS "
+                "fallback until the next probe"
+            )
+        else:
+            to_close: list[SQLDatabase] = []
+            with _connectors_lock:
+                if token == _retry_token:
+                    _retry_in_progress = False
+                if (
+                    generation == _cache_generation
+                    and _connectors is not None
+                    and _catalog_unread
+                ):
+                    # Drop the fallback rather than merging the catalog
+                    # into it: which source wins is the normal load's
+                    # existing catalog-first rule, not a merge invented
+                    # here. Detach under the lock, close outside it.
+                    to_close = _connectors
+                    _connectors = None
+                    _rejected_specs = []
+                    _catalog_unread = False
+                    _rejected_retry_after = 0.0
+                    _cache_generation += 1
+                    _retry_token += 1
+                    logger.info(
+                        "Catalog readable again; dropping the "
+                        "CONNECTION_STRINGS fallback cache"
+                    )
+            for connector in to_close:
+                _close_quietly(connector)
+            return
     healed: list[tuple[SQLDatabase, str]] = []
     still_rejected: list[_Spec] = []
     try:
@@ -529,7 +591,9 @@ def _retry_rejected(snapshot: list[_Spec], generation: int, token: int) -> None:
         with _connectors_lock:
             if token == _retry_token:
                 _retry_in_progress = False
-                if generation == _cache_generation and _rejected_specs:
+                if generation == _cache_generation and (
+                    _rejected_specs or _catalog_unread
+                ):
                     _rejected_retry_after = (
                         time.monotonic() + _REJECTED_RETRY_INTERVAL_S
                     )
@@ -563,7 +627,7 @@ def _retry_rejected(snapshot: list[_Spec], generation: int, token: int) -> None:
             # what keeps the throttle if the thread fails to start.
             _rejected_retry_after = (
                 time.monotonic() + _REJECTED_RETRY_INTERVAL_S
-                if _rejected_specs
+                if _rejected_specs or _catalog_unread
                 else 0.0
             )
     # Closing can tear down a pool and its sessions; do it after
@@ -576,6 +640,7 @@ def _retry_rejected(snapshot: list[_Spec], generation: int, token: int) -> None:
 def _initial_load() -> tuple[list[SQLDatabase], int]:
     """Load every configured connection; the caller holds the lock."""
     global _connectors, _rejected_specs, _rejected_retry_after, _cache_generation
+    global _catalog_unread
     from auto_ontology.dal.connections import list_connections
 
     # Each spec is (connection_string, schema_allowlist, table_filter,
@@ -584,17 +649,22 @@ def _initial_load() -> tuple[list[SQLDatabase], int]:
     # BigQuery, Fabric, and Oracle); it is inert for retrieval, which
     # executes SQL rather than introspecting. The table filter is
     # likewise ingestion-only, but applies to every connector.
+    catalog_unread = False
     try:
         connections = list_connections()
     except Exception:
-        # A catalog read failure falls back to CONNECTION_STRINGS and is
-        # cached like any load, until the next invalidation. This was
-        # already true before connection isolation when every env entry
-        # loaded. Isolation extends it to a partial env fallback, which
-        # now serves its healthy entries instead of failing every call.
-        # Recovering to the catalog afterwards is tracked in #1210.
+        # A catalog read failure falls back to CONNECTION_STRINGS, but
+        # the result is provisional, not a normal cache: healthy env
+        # entries serve during the outage, and the background retry
+        # probes the catalog until it reads again, then drops this
+        # cache for a catalog-first reload. Caching it as final would
+        # pin the process to the env set, where the old raising load
+        # re-read the catalog on the next call. A catalog that reads
+        # empty because Vault swallowed its error still looks like an
+        # empty catalog here; telling unreadable from empty is #1210.
         logger.exception("Failed to load connection strings from the catalog")
         connections = []
+        catalog_unread = True
     specs: list[_Spec] = []
     rejected: list[_Spec] = []
     for conn in connections:
@@ -633,6 +703,9 @@ def _initial_load() -> tuple[list[SQLDatabase], int]:
             "No connections configured. Add CONNECTION_STRINGS to your .env "
             "or create a connection in Settings → Connections."
         )
+        # Nothing is cached, provisional or otherwise, so the next
+        # call re-reads the catalog either way.
+        _catalog_unread = False
         return [], 0
 
     loaded: list[SQLDatabase] = []
@@ -666,8 +739,11 @@ def _initial_load() -> tuple[list[SQLDatabase], int]:
         raise
     _connectors = loaded
     _rejected_specs = rejected
+    _catalog_unread = catalog_unread
     _rejected_retry_after = (
-        time.monotonic() + _REJECTED_RETRY_INTERVAL_S if rejected else 0.0
+        time.monotonic() + _REJECTED_RETRY_INTERVAL_S
+        if rejected or catalog_unread
+        else 0.0
     )
     _cache_generation += 1
     return list(_connectors), len(rejected)
@@ -690,7 +766,7 @@ def get_connectors_and_rejected_count() -> tuple[list[SQLDatabase], int]:
             # is the recurring path and builds outside the lock.
             return _initial_load()
         if (
-            not _rejected_specs
+            (not _rejected_specs and not _catalog_unread)
             or _retry_in_progress
             or time.monotonic() < _rejected_retry_after
         ):
@@ -700,10 +776,13 @@ def get_connectors_and_rejected_count() -> tuple[list[SQLDatabase], int]:
         token = _retry_token
         _rejected_retry_after = time.monotonic() + _REJECTED_RETRY_INTERVAL_S
         snapshot = list(_rejected_specs)
+        catalog_unread = _catalog_unread
         generation = _cache_generation
         pair = (list(_connectors), len(_rejected_specs))
     try:
-        _start_retry(lambda: _retry_rejected(snapshot, generation, token))
+        _start_retry(
+            lambda: _retry_rejected(snapshot, generation, token, catalog_unread)
+        )
     except Exception:
         # The cache can serve this caller either way; clear the flag
         # so a later call can schedule the retry again instead of it
@@ -745,7 +824,13 @@ def get_connectors() -> list[SQLDatabase]:
     propagates and nothing is cached, so the next call retries the
     whole load. On a rejected retry, errors are logged in the
     background job, so a call that could already be answered never
-    starts failing or waiting on a slow connection.
+    starts failing or waiting on a slow connection. A load that fell
+    back to ``CONNECTION_STRINGS`` because the catalog read failed is
+    provisional the same way: it serves during the outage, the
+    background job probes the catalog each interval, and once the
+    catalog reads again the fallback is dropped and the next caller
+    reloads catalog-first, whether the env entries all loaded, some
+    were rejected, or all were.
     """
     connectors, _ = get_connectors_and_rejected_count()
     return connectors

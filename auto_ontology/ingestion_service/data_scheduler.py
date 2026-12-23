@@ -145,6 +145,11 @@ class DataScheduler(IntervalScheduler):
                 failed += 1
                 logger.exception("ingest: failed for connection %s", database_name)
 
+        # Only a pass that resolved a connection to ingest replays the
+        # rules. An all-rejected pass ingested nothing; replaying then
+        # would relabel the existing catalog (and could remove labels
+        # it cannot reapply) on the authority of a failed pass.
+        #
         # Rules are replayed at the end of the *semantic* pass when compilation
         # is on, because a rule labels both layers and the end of that pass is
         # the only point at which both are current. With compilation off there
@@ -152,7 +157,7 @@ class DataScheduler(IntervalScheduler):
         # the only thing left that can put a standing rule's tags on a column
         # ingested tonight -- without it such a deployment labels the catalog
         # once, when each rule is created, and never again.
-        if not is_flag_enabled("semantic_compilation_enabled"):
+        if connectors and not is_flag_enabled("semantic_compilation_enabled"):
             await replay_rules_in_thread(self.name)
 
         # A per-connection failure is caught above so the remaining connections

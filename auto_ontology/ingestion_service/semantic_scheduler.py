@@ -253,10 +253,16 @@ class SemanticScheduler(IntervalScheduler):
                     outcome = None
                 return
 
-            # Before the rules, so a rule matching on the PII tag sees the
-            # attributes compilation just created already labelled.
-            await run_pii_propagation_in_thread(self.name)
-            await self._reapply_rules()
+            # Only a pass that resolved a database to compile does the
+            # post-compilation work. An all-rejected pass compiled
+            # nothing; PII propagation and rule replay then would
+            # relabel the existing catalog on the authority of a
+            # failed pass, which recording RUN_FAILED does not grant.
+            if databases:
+                # Before the rules, so a rule matching on the PII tag
+                # sees the attributes compilation just created labelled.
+                await run_pii_propagation_in_thread(self.name)
+                await self._reapply_rules()
         finally:
             # A no-op when outcome is None (stop/disable) — see
             # record_run_finish's docstring on why that leaves the row NULL

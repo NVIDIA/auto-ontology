@@ -115,6 +115,7 @@ def _reset_registry(monkeypatch: pytest.MonkeyPatch) -> list:
 
     jobs: list = []
     monkeypatch.setattr(registry, "_connectors", None)
+    monkeypatch.setattr(registry, "_catalog_unread", False)
     monkeypatch.setattr(registry, "_rejected_specs", [])
     monkeypatch.setattr(registry, "_rejected_retry_after", 0.0)
     monkeypatch.setattr(registry, "_retry_in_progress", False)
@@ -614,6 +615,7 @@ def test_obsolete_retry_closes_healed_connectors_outside_the_lock(
     _drain(jobs)
     assert lock_was_free == [True]
 
+
 def test_parse_connection_strings_keeps_comma_separated_schemas_inside_uri() -> None:
     raw = (
         "postgresql://user:pass@localhost:5432/pagila?schemas=public,analytics,"
@@ -659,3 +661,141 @@ def test_get_connectors_loads_multi_schema_postgres_from_env(
         assert connectors[0]._schemas == ["public", "analytics"]
     finally:
         invalidate_connectors_cache()
+
+
+def _catalog_outage(monkeypatch: MonkeyPatch, env: str) -> tuple[list, dict]:
+    """Catalog read fails; env serves. Returns (retry jobs, mutable state)."""
+    from auto_ontology.connectors import registry
+
+    jobs = _reset_registry(monkeypatch)
+    monkeypatch.setattr(registry, "_REJECTED_RETRY_INTERVAL_S", 0.0)
+    monkeypatch.setenv("CONNECTION_STRINGS", env)
+    state: dict = {"catalog": None, "reads": 0, "heal_bad": False}
+
+    def list_connections() -> list:
+        state["reads"] += 1
+        if state["catalog"] is None:
+            raise RuntimeError("catalog unavailable")
+        return state["catalog"]
+
+    monkeypatch.setattr(
+        "auto_ontology.dal.connections.list_connections", list_connections
+    )
+    monkeypatch.setattr(
+        registry,
+        "build_connection_string",
+        lambda connection: f"clickhouse://ch.example.com:8443/{connection['database']}",
+    )
+
+    def create(connection_string: str, **kwargs: object) -> _FakeConnector:
+        name = connection_string.rsplit("/", 1)[-1]
+        if name == "bad" and not state["heal_bad"]:
+            raise ValueError("misconfigured")
+        return _FakeConnector(name)
+
+    monkeypatch.setattr(registry, "create_connector", create)
+    return jobs, state
+
+
+def test_catalog_outage_fallback_recovers_to_the_catalog(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A partial env fallback must not pin the process after recovery.
+
+    The catalog read fails, one env entry loads and one is rejected.
+    Healthy env entries serve during the outage, but once the catalog
+    is readable again a later call must reload from it instead of
+    retrying only the rejected env entry forever.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(
+        monkeypatch,
+        "bogus://db.example/bad,clickhouse://ch.example.com:8443/good",
+    )
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["good"]
+    assert rejected == 1
+
+    state["catalog"] = [{"database": "catalog"}]
+    # Served from the fallback cache; the probe runs in the background.
+    connectors, _ = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["good"]
+    _drain(jobs)
+
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["catalog"]
+    assert rejected == 0
+
+
+def test_catalog_outage_all_rejected_recovers_to_the_catalog(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """All env entries rejected during an outage is not a pinned cache."""
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(monkeypatch, "bogus://db.example/bad")
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert connectors == []
+    assert rejected == 1
+
+    state["catalog"] = [{"database": "catalog"}]
+    registry.get_connectors()
+    _drain(jobs)
+
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["catalog"]
+    assert rejected == 0
+
+
+def test_catalog_outage_healthy_env_recovers_to_the_catalog(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Even a fully healthy env fallback is provisional, not pinned."""
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(monkeypatch, "clickhouse://ch.example.com:8443/good")
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+
+    state["catalog"] = [{"database": "catalog"}]
+    registry.get_connectors()
+    _drain(jobs)
+
+    assert [c.database_name for c in registry.get_connectors()] == ["catalog"]
+
+
+def test_catalog_probe_continues_after_rejected_env_entry_heals(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Healing the env entry does not end catalog recovery.
+
+    While the catalog is still down the rejected entry heals and joins
+    the fallback. The fallback stays provisional, so a later recovery
+    still reloads from the catalog; and once the catalog reads empty,
+    the env fallback is a normal load and probing stops.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(
+        monkeypatch,
+        "bogus://db.example/bad,clickhouse://ch.example.com:8443/good",
+    )
+    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+
+    state["heal_bad"] = True
+    registry.get_connectors()
+    _drain(jobs)
+    assert [c.database_name for c in registry.get_connectors()] == ["good", "bad"]
+    _drain(jobs)
+
+    state["catalog"] = []
+    registry.get_connectors()
+    _drain(jobs)
+    # Catalog readable and empty: normal env fallback, rebuilt once.
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["bad", "good"]
+    assert rejected == 0
+    reads = state["reads"]
+    registry.get_connectors()
+    _drain(jobs)
+    assert state["reads"] == reads

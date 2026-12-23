@@ -757,9 +757,9 @@ def test_data_scheduler_all_rejected_is_not_no_connections(
 
     text = _messages(caplog)
     assert ran == []
-    # The pass still replays the tagging rules over the existing
-    # catalog, as a pass with loaded connections does.
-    assert rules_ran == [True]
+    # Nothing resolved to ingest, so the failed pass must not replay the tagging
+    # rules over the existing catalog and change its labels.
+    assert rules_ran == []
     assert "no connections configured" not in text
     assert "finished successfully" not in text
     assert "finished with errors — 0 of 2 connection(s) succeeded, 2 failed" in text
@@ -786,7 +786,7 @@ def test_semantic_scheduler_all_rejected_is_not_no_connections(
     import auto_ontology.ingestion_service.semantic_scheduler as mod
     from auto_ontology.dal.schema import RUN_FAILED
 
-    _patch_semantic_scheduler(monkeypatch, [], lambda db: 7, rejected=2)
+    rules_ran = _patch_semantic_scheduler(monkeypatch, [], lambda db: 7, rejected=2)
     finished: list[tuple[int | None, str | None]] = []
     monkeypatch.setattr(mod, "record_run_start", lambda: 7)
     monkeypatch.setattr(
@@ -799,6 +799,11 @@ def test_semantic_scheduler_all_rejected_is_not_no_connections(
         asyncio.run(SemanticScheduler()._run_once())
 
     text = _messages(caplog)
+    # Nothing resolved to compile, so no PII propagation or rule
+    # replay either: recording the failed pass does not authorize
+    # relabelling the existing catalog.
+    assert _PROPAGATED == []
+    assert rules_ran == []
     assert finished == [(7, RUN_FAILED)]
     assert "no connections configured" not in text
     assert "finished successfully" not in text
