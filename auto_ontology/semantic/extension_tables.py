@@ -97,6 +97,10 @@ def _core_tokens(name: str) -> tuple[str, ...]:
             continue
         if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
             token = token[:-1]
+        # "categories" -> "categorie" must meet "category", and "movie" must
+        # still meet "movies": both sides of an "ie" ending read as "y".
+        if token.endswith("ie"):
+            token = token[:-2] + "y"
         core.append(token)
     return tuple(core)
 
