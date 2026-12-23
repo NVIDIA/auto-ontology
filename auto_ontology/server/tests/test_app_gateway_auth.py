@@ -58,3 +58,24 @@ def test_a_route_that_checks_identity_is_reached_with_the_token(
     response = client.get("/api/groups", headers=gateway_headers())
     assert response.status_code == 401
     assert response.json()["detail"] == "Authenticated user required"
+
+
+def test_the_server_listens_on_the_port_the_image_sets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The image and Helm chart set ``PORT`` and the healthcheck probes it."""
+    from auto_ontology.server import __main__ as server_main
+
+    started: dict[str, object] = {}
+    monkeypatch.setattr(server_main, "create_app", lambda: None)
+    monkeypatch.setattr(
+        server_main.uvicorn, "run", lambda app, **kwargs: started.update(kwargs)
+    )
+
+    monkeypatch.setenv("PORT", "8080")
+    server_main.main()
+    assert started["port"] == 8080
+
+    monkeypatch.delenv("PORT")
+    server_main.main()
+    assert started["port"] == 3001
