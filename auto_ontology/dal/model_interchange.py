@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from sqlalchemy import Table, any_, case, func, literal, select, tuple_, update
@@ -1292,16 +1292,12 @@ def _resolve_entities_batch(
             .values(imported_id=imported_id)
         )
 
-    if to_create:
+    new_rows = [
+        {**props, "imported_id": imported_id} for imported_id, props in to_create
+    ]
+    for chunk in _insert_chunks(new_rows):
         rows = store().query_write(
-            insert(table)
-            .values(
-                [
-                    {**props, "imported_id": imported_id}
-                    for imported_id, props in to_create
-                ]
-            )
-            .returning(table.c.id, table.c.imported_id)
+            insert(table).values(chunk).returning(table.c.id, table.c.imported_id)
         )
         for row in rows:
             result[row["imported_id"]] = (row["id"], True)
@@ -1311,9 +1307,29 @@ def _resolve_entities_batch(
 
 def _link(table, rows: list[dict[str, Any]]) -> None:
     """Idempotent link-table insert; ``[]`` is a no-op, not an empty INSERT."""
+    for chunk in _insert_chunks(rows):
+        store().query_write(insert(table).values(chunk).on_conflict_do_nothing())
+
+
+#: psycopg / libpq reject a statement with more than 65535 bind parameters.
+_MAX_BIND_PARAMETERS = 65_535
+
+
+def _insert_chunks(
+    rows: list[dict[str, Any]],
+) -> Iterator[list[dict[str, Any]]]:
+    """*rows* in slices whose multi-row ``INSERT`` stays under the parameter cap.
+
+    A multi-row ``INSERT ... VALUES`` binds one parameter per row per column,
+    so a wide table (thousands of columns, as a spreadsheet sheet can have)
+    would otherwise exceed the cap in a single statement. ``[]`` yields nothing.
+    """
     if not rows:
         return
-    store().query_write(insert(table).values(rows).on_conflict_do_nothing())
+    width = max(len(row) for row in rows)
+    size = max(1, _MAX_BIND_PARAMETERS // max(1, width))
+    for start in range(0, len(rows), size):
+        yield rows[start : start + size]
 
 
 def _payload_identity(table):
