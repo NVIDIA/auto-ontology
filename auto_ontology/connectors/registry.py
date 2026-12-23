@@ -93,6 +93,14 @@ _rejected_specs: list[_Spec] = []
 # pin the process to the env set until an invalidation or restart,
 # where the old raising load re-read the catalog on the next call.
 _catalog_unread = False
+# Catalog connections known to be rejected while a provisional env
+# fallback is retained because no catalog connection loaded. These
+# are accounting only, not retry specs: the catalog is rebuilt from
+# a fresh read on every probe, while _rejected_specs holds the env
+# entries the retry rebuilds. Keeping the count separate stops
+# list-only consumers treating the fallback as the only configured
+# database, without double-counting either source.
+_catalog_rejected_count = 0
 # Superseded fallback connectors. Callers may still hold them, so a
 # recovery swap retires rather than closes them; they close on the
 # next invalidation, like the current cache. Recovery does not revoke
@@ -264,6 +272,7 @@ def invalidate_connectors_cache() -> None:
     """Drop cached connectors so the next :func:`get_connectors` reloads."""
     global _connectors, _rejected_specs, _rejected_retry_after, _cache_generation
     global _retry_in_progress, _retry_token, _catalog_unread, _retired_connectors
+    global _catalog_rejected_count
     with _connectors_lock:
         _cache_generation += 1
         # A retry still building for the old cache must not block
@@ -281,6 +290,7 @@ def invalidate_connectors_cache() -> None:
         _retired_connectors = []
         _rejected_specs = []
         _catalog_unread = False
+        _catalog_rejected_count = 0
         _rejected_retry_after = 0.0
 
 
@@ -508,7 +518,10 @@ def _retry_rejected(
     closed, because callers may still hold it. If the catalog is
     still unreadable, the rejected env entries are retried as usual
     and the cache stays provisional, so healing every env entry does
-    not end catalog recovery.
+    not end catalog recovery. The same env retry runs when the
+    catalog reads but its replacement cannot be used yet and the
+    fallback is retained, and the catalog rejections from that
+    attempt keep counting as unloaded until a swap succeeds.
 
     The scheduling caller has marked the retry in progress, set the
     next retry time, and already been served from cache. Successes
@@ -524,6 +537,7 @@ def _retry_rejected(
     """
     global _connectors, _rejected_specs, _rejected_retry_after, _retry_in_progress
     global _cache_generation, _retry_token, _catalog_unread, _retired_connectors
+    global _catalog_rejected_count
     if catalog_unread:
         from auto_ontology.dal.connections import list_connections
 
@@ -573,79 +587,90 @@ def _retry_rejected(
                     "until the next probe",
                     type(exc).__name__,
                 )
+                # Fall through to the env retry below: retaining the
+                # fallback must not starve its rejected env entries
+                # while the catalog stays unusable. The merge there
+                # clears the in-progress flag and sets the next
+                # probe time. The failed build published nothing,
+                # so every catalog connection it read is unloaded
+                # and counts as rejected until a swap succeeds.
                 with _connectors_lock:
-                    if token == _retry_token:
-                        _retry_in_progress = False
-                        if generation == _cache_generation and _catalog_unread:
+                    if generation == _cache_generation and _catalog_unread:
+                        _catalog_rejected_count = len(connections)
+            else:
+                retained = False
+                to_close: list[SQLDatabase] = []
+                with _connectors_lock:
+                    if (
+                        generation == _cache_generation
+                        and _connectors
+                        and _catalog_unread
+                        and replacement is not None
+                        and not replacement[0]
+                        and replacement[1]
+                    ):
+                        # Readable but unusable: every stored connection
+                        # was rejected, so the replacement would withdraw
+                        # a serving fallback for an empty set. Keep the
+                        # fallback provisional and probe again next
+                        # interval; a Settings edit invalidates anyway,
+                        # and a recoverable rejection heals into a swap.
+                        # An empty fallback has nothing to protect, so it
+                        # still swaps and retries the catalog specs.
+                        retained = True
+                        _catalog_rejected_count = len(replacement[1])
+                        logger.info(
+                            "Catalog readable but no stored connection "
+                            "loaded; keeping the CONNECTION_STRINGS "
+                            "fallback until the next probe"
+                        )
+                    elif (
+                        generation == _cache_generation
+                        and _connectors is not None
+                        and _catalog_unread
+                    ):
+                        # Swap, do not merge: which source wins is the
+                        # normal load's existing catalog-first rule, not a
+                        # merge invented here. The fallback is retired
+                        # rather than closed, because callers may still
+                        # hold it; it closes on the next invalidation.
+                        _retired_connectors.extend(_connectors)
+                        if replacement is None:
+                            _connectors = None
+                            _rejected_specs = []
+                            _rejected_retry_after = 0.0
+                        else:
+                            _connectors, _rejected_specs = replacement
                             _rejected_retry_after = (
                                 time.monotonic() + _REJECTED_RETRY_INTERVAL_S
+                                if _rejected_specs
+                                else 0.0
                             )
-                return
-            to_close: list[SQLDatabase] = []
-            with _connectors_lock:
-                if token == _retry_token:
-                    _retry_in_progress = False
-                if (
-                    generation == _cache_generation
-                    and _connectors
-                    and _catalog_unread
-                    and replacement is not None
-                    and not replacement[0]
-                    and replacement[1]
-                ):
-                    # Readable but unusable: every stored connection
-                    # was rejected, so the replacement would withdraw
-                    # a serving fallback for an empty set. Keep the
-                    # fallback provisional and probe again next
-                    # interval; a Settings edit invalidates anyway,
-                    # and a recoverable rejection heals into a swap.
-                    # An empty fallback has nothing to protect, so it
-                    # still swaps and retries the catalog specs.
-                    _rejected_retry_after = (
-                        time.monotonic() + _REJECTED_RETRY_INTERVAL_S
-                    )
-                    logger.info(
-                        "Catalog readable but no stored connection "
-                        "loaded; keeping the CONNECTION_STRINGS "
-                        "fallback until the next probe"
-                    )
-                elif (
-                    generation == _cache_generation
-                    and _connectors is not None
-                    and _catalog_unread
-                ):
-                    # Swap, do not merge: which source wins is the
-                    # normal load's existing catalog-first rule, not a
-                    # merge invented here. The fallback is retired
-                    # rather than closed, because callers may still
-                    # hold it; it closes on the next invalidation.
-                    _retired_connectors.extend(_connectors)
-                    if replacement is None:
-                        _connectors = None
-                        _rejected_specs = []
-                        _rejected_retry_after = 0.0
-                    else:
-                        _connectors, _rejected_specs = replacement
-                        _rejected_retry_after = (
-                            time.monotonic() + _REJECTED_RETRY_INTERVAL_S
-                            if _rejected_specs
-                            else 0.0
+                        _catalog_unread = False
+                        _catalog_rejected_count = 0
+                        if token == _retry_token:
+                            _retry_in_progress = False
+                        _cache_generation += 1
+                        _retry_token += 1
+                        logger.info(
+                            "Catalog readable again; replaced the "
+                            "CONNECTION_STRINGS fallback cache"
                         )
-                    _catalog_unread = False
-                    _cache_generation += 1
-                    _retry_token += 1
-                    logger.info(
-                        "Catalog readable again; replaced the "
-                        "CONNECTION_STRINGS fallback cache"
-                    )
-                elif replacement is not None:
-                    # Invalidated or reloaded while building: this
-                    # replacement was never published, so nobody
-                    # holds it and it can close now.
-                    to_close = replacement[0]
-            for connector in to_close:
-                _close_quietly(connector)
-            return
+                    elif replacement is not None:
+                        # Invalidated or reloaded while building: this
+                        # replacement was never published, so nobody
+                        # holds it and it can close now.
+                        if token == _retry_token:
+                            _retry_in_progress = False
+                        to_close = replacement[0]
+                    elif token == _retry_token:
+                        _retry_in_progress = False
+                for connector in to_close:
+                    _close_quietly(connector)
+                if not retained:
+                    return
+                # Retained: fall through to the env retry below,
+                # which clears the in-progress flag at its merge.
     healed: list[tuple[SQLDatabase, str]] = []
     still_rejected: list[_Spec] = []
     try:
@@ -839,7 +864,7 @@ def _build_load(
 def _initial_load() -> tuple[list[SQLDatabase], int]:
     """Load every configured connection; the caller holds the lock."""
     global _connectors, _rejected_specs, _rejected_retry_after, _cache_generation
-    global _catalog_unread
+    global _catalog_unread, _catalog_rejected_count
     from auto_ontology.dal.connections import list_connections
 
     catalog_unread = False
@@ -863,16 +888,18 @@ def _initial_load() -> tuple[list[SQLDatabase], int]:
         # Nothing is cached, provisional or otherwise, so the next
         # call re-reads the catalog either way.
         _catalog_unread = False
+        _catalog_rejected_count = 0
         return [], 0
     _connectors, _rejected_specs = built
     _catalog_unread = catalog_unread
+    _catalog_rejected_count = 0
     _rejected_retry_after = (
         time.monotonic() + _REJECTED_RETRY_INTERVAL_S
         if _rejected_specs or catalog_unread
         else 0.0
     )
     _cache_generation += 1
-    return list(_connectors), len(_rejected_specs)
+    return list(_connectors), len(_rejected_specs) + _catalog_rejected_count
 
 
 def get_connectors_and_rejected_count() -> tuple[list[SQLDatabase], int]:
@@ -896,7 +923,7 @@ def get_connectors_and_rejected_count() -> tuple[list[SQLDatabase], int]:
             or _retry_in_progress
             or time.monotonic() < _rejected_retry_after
         ):
-            return list(_connectors), len(_rejected_specs)
+            return list(_connectors), len(_rejected_specs) + _catalog_rejected_count
         _retry_in_progress = True
         _retry_token += 1
         token = _retry_token
@@ -904,7 +931,7 @@ def get_connectors_and_rejected_count() -> tuple[list[SQLDatabase], int]:
         snapshot = list(_rejected_specs)
         catalog_unread = _catalog_unread
         generation = _cache_generation
-        pair = (list(_connectors), len(_rejected_specs))
+        pair = (list(_connectors), len(_rejected_specs) + _catalog_rejected_count)
     try:
         _start_retry(
             lambda: _retry_rejected(snapshot, generation, token, catalog_unread)

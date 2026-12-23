@@ -118,6 +118,7 @@ def _reset_registry(monkeypatch: pytest.MonkeyPatch) -> list:
     monkeypatch.setattr(registry, "_connectors", None)
     monkeypatch.setattr(registry, "_retired_connectors", [])
     monkeypatch.setattr(registry, "_catalog_unread", False)
+    monkeypatch.setattr(registry, "_catalog_rejected_count", 0)
     monkeypatch.setattr(registry, "_rejected_specs", [])
     monkeypatch.setattr(registry, "_rejected_retry_after", 0.0)
     monkeypatch.setattr(registry, "_retry_in_progress", False)
@@ -700,6 +701,8 @@ def _catalog_outage(monkeypatch: MonkeyPatch, env: str) -> tuple[list, dict]:
         name = connection_string.rsplit("/", 1)[-1]
         if name == "bad" and not state["heal_bad"]:
             raise ValueError("misconfigured")
+        if name == "catalogbad" and not state.get("heal_catalogbad"):
+            raise ValueError("misconfigured")
         if name == "catalog" and state["catalog_build_fails"]:
             raise OSError("catalog connector unreachable")
         if name == "catalog" and state["invalidate_on_catalog_build"]:
@@ -837,7 +840,11 @@ def test_catalog_recovery_build_failure_keeps_the_fallback(
     # Still the healthy fallback, not a raising empty cache, and
     # still provisional so probing continues.
     assert registry._catalog_unread is True
-    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+    # The unreachable catalog connection counts as unloaded, so the
+    # fallback is not treated as the only configured database.
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["good"]
+    assert rejected == 1
     _drain(jobs)
 
     state["catalog_build_fails"] = False
@@ -865,13 +872,54 @@ def test_catalog_recovery_all_rejected_keeps_the_fallback(
     registry.get_connectors()
     _drain(jobs)
     assert registry._catalog_unread is True
-    assert [c.database_name for c in registry.get_connectors()] == ["good"]
+    # The rejected catalog connection still counts as unloaded, so
+    # list-only consumers do not treat the fallback as the only
+    # configured database.
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["good"]
+    assert rejected == 1
     _drain(jobs)
 
     state["heal_bad"] = True
     registry.get_connectors()
     _drain(jobs)
     assert [c.database_name for c in registry.get_connectors()] == ["bad"]
+
+
+def test_env_rejected_entry_retries_while_catalog_unusable(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A retained fallback still retries its rejected env entries.
+
+    The catalog reads but its only connection is rejected, so the
+    env fallback stays. That must not starve the rejected env
+    entry: fixing its cause joins it to the fallback on the next
+    probe, and the catalog rejection keeps counting as unloaded.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(
+        monkeypatch,
+        "bogus://db.example/bad,clickhouse://ch.example.com:8443/good",
+    )
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["good"]
+    assert rejected == 1
+
+    state["catalog"] = [{"database": "catalogbad"}]
+    registry.get_connectors()
+    _drain(jobs)
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["good"]
+    assert rejected == 2
+    _drain(jobs)
+
+    state["heal_bad"] = True
+    registry.get_connectors()
+    _drain(jobs)
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in connectors] == ["good", "bad"]
+    assert rejected == 1
 
 
 def test_catalog_recovery_stops_building_after_invalidation(
