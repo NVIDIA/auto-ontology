@@ -435,6 +435,10 @@ def fetch_parent_table_id_for_column(column_id: str) -> str | None:
     return rows[0]["table_id"] if rows else None
 
 
+#: Ids bound to one ``IN``; PostgreSQL refuses a statement with over 65,535 parameters.
+MAX_BIND_IDS = 30_000
+
+
 def fetch_col_table_contexts(col_ids: list[str]) -> dict[str, dict[str, str]]:
     """Column id → its database/schema/table identity (ids + names).
 
@@ -450,19 +454,25 @@ def fetch_col_table_contexts(col_ids: list[str]) -> dict[str, dict[str, str]]:
     if not col_ids:
         return {}
     try:
-        rows = store().query_read(
-            select(
-                s.catalog_column.c.id.label("col_id"),
-                s.catalog_table.c.id.label("table_id"),
-                s.catalog_table.c.name.label("table_name"),
-                s.catalog_schema.c.id.label("schema_id"),
-                s.catalog_schema.c.name.label("schema_name"),
-                s.catalog_database.c.id.label("database_id"),
-                s.catalog_database.c.name.label("database_name"),
+        rows = []
+        for start in range(0, len(col_ids), MAX_BIND_IDS):
+            rows += store().query_read(
+                select(
+                    s.catalog_column.c.id.label("col_id"),
+                    s.catalog_table.c.id.label("table_id"),
+                    s.catalog_table.c.name.label("table_name"),
+                    s.catalog_schema.c.id.label("schema_id"),
+                    s.catalog_schema.c.name.label("schema_name"),
+                    s.catalog_database.c.id.label("database_id"),
+                    s.catalog_database.c.name.label("database_name"),
+                )
+                .select_from(_catalog_join())
+                .where(
+                    s.catalog_column.c.id.in_(
+                        list(col_ids[start : start + MAX_BIND_IDS])
+                    )
+                )
             )
-            .select_from(_catalog_join())
-            .where(s.catalog_column.c.id.in_(list(col_ids)))
-        )
     except Exception:
         logger.warning("fetch_col_table_contexts: query failed", exc_info=True)
         return {}

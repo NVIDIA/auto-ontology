@@ -177,7 +177,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(
         tool, "fetch_tables_by_ids", lambda ids: [TABLES[i] for i in ids if i in TABLES]
     )
-    monkeypatch.setattr(tool, "find_join_path", join_path)
+    monkeypatch.setattr(
+        tool, "find_join_paths", lambda pairs: [join_path(a, d) for a, d in pairs]
+    )
     monkeypatch.setattr(
         tool,
         "fetch_attr_column_contexts",
@@ -1225,12 +1227,15 @@ def test_a_bridge_on_a_join_route_is_in_view(
     hop = {"source_column": "id", "target_column": "id"}
     monkeypatch.setattr(
         tool,
-        "find_join_path",
-        lambda _a, _d: [
-            {**hop, "source_schema": "sales", "source_table": "orders"}
-            | {"target_schema": "sales", "target_table": "order_links"},
-            {**hop, "source_schema": "sales", "source_table": "order_links"}
-            | {"target_schema": "crm", "target_table": "customers"},
+        "find_join_paths",
+        lambda pairs: [
+            [
+                {**hop, "source_schema": "sales", "source_table": "orders"}
+                | {"target_schema": "sales", "target_table": "order_links"},
+                {**hop, "source_schema": "sales", "source_table": "order_links"}
+                | {"target_schema": "crm", "target_table": "customers"},
+            ]
+            for _ in pairs
         ],
     )
     ctx = _ctx()
@@ -1602,15 +1607,17 @@ def test_a_clipped_pair_does_not_starve_another_join_route(
     monkeypatch.setattr(tool, "_JOIN_PAIRS_PER_CALL", 1)
     monkeypatch.setattr(tool.config, "max_observation_chars", lambda: 250)
     monkeypatch.setattr(tool, "_resolve_tables", lambda *_: (["t-customers"], {}))
-    find_path = tool.find_join_path
+    find_paths = tool.find_join_paths
 
-    def path_with_one_oversized_route(anchor: str, dest: str) -> list[dict]:
-        hops = find_path(anchor, dest)
-        if dest == "c-order-id":
-            return [{**hops[0], "source_column": "x" * 500}]
-        return hops
+    def paths_with_one_oversized_route(
+        pairs: list[tuple[str, str]],
+    ) -> list[list[dict]]:
+        return [
+            [{**hops[0], "source_column": "x" * 500}] if dest == "c-order-id" else hops
+            for (_, dest), hops in zip(pairs, find_paths(pairs))
+        ]
 
-    monkeypatch.setattr(tool, "find_join_path", path_with_one_oversized_route)
+    monkeypatch.setattr(tool, "find_join_paths", paths_with_one_oversized_route)
 
     assert "not shown" in tool.retrieve(ctx, "customers")
     assert len(calls["join"]) == 1
