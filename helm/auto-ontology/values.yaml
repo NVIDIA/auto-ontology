@@ -47,6 +47,9 @@ defaultModelsModel: ""
 nvidiaApiKey: ""
 baseUrl: ""
 modelName: ""
+# Non-hosted NVIDIA NIMs only. "response_format" (default) or "guided_json"
+# for self-hosted NIMs that accept only guided_json.
+llmNvidiaStructuredFormat: response_format
 # KumoRFM (predictions). Set the URL to a Universal TFM NIM serving the
 # 'kumo-rfm' model; leave it empty to disable the prediction tool. NIMs are
 # unauthenticated by contract, so the key is only needed when a deployment
