@@ -315,7 +315,7 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             # over precision quoted from another step. A prohibition on the
             # inputs still allows an independent final rounding request.
             if prohibition := re.search(
-                r"\b(?:without rounding|(?:not|never|don['’]t) round(?:ed)?)\b",
+                r"\b(?:without rounding|(?:not|never|don['’]t) round(?:ed)?)(?: off)?\b",
                 instruction,
             ):
                 # "Do not round the amounts used for the final total"
