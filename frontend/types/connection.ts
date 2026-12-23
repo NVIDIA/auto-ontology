@@ -45,6 +45,24 @@ export type MySqlConnectionParams = {
 	database: string;
 };
 
+export type OracleConnectionParams = {
+	type: ConnectionType.ORACLE;
+	host: string;
+	port: string;
+	user: string;
+	password: string;
+	/** The service name; it is also the connection's identity. */
+	database: string;
+	/** `tcps` for TLS; empty or `tcp` for a plain connection. */
+	protocol?: string;
+	/** Base64 bytes of an uploaded CA certificate (PEM or DER); tcps only. */
+	ssl_ca_file?: string;
+	/** Expected server certificate subject DN, when it does not name the host; tcps only. */
+	ssl_server_cert_dn?: string;
+	/** Optional ingestion allowlist. Empty/absent = only the connecting user's schema. */
+	schemas?: string[];
+};
+
 export type SnowflakeConnectionParams = {
 	type: ConnectionType.SNOWFLAKE;
 	account: string;
@@ -91,6 +109,28 @@ export type BigQueryConnectionParams = {
 	location?: string;
 };
 
+export type OdbcConnectionParams = {
+	type: ConnectionType.ODBC;
+	/** Unique connection identity; becomes the connector's database name. */
+	database: string;
+	/** An ODBC data source name. Exactly one of `dsn`, `filedsn` and `driver` is set. */
+	dsn?: string;
+	/** The path of an ODBC File DSN (`FILEDSN=`). */
+	filedsn?: string;
+	/** An installed ODBC driver name, for a DSN-less connection. */
+	driver?: string;
+	/** The catalog (qualifier) this connection covers; the driver's default when absent. */
+	catalog?: string;
+	/** `KEY=VALUE` lines passed to the driver verbatim (never the password). */
+	attributes?: string | Record<string, string>;
+	user?: string;
+	password?: string;
+	/** sqlglot dialect override; inferred from the driver's DBMS name when absent. */
+	dialect?: string;
+	/** Optional ingestion allowlist. Empty/absent = every schema in the catalog. */
+	schemas?: string[];
+};
+
 /**
  * Ingestion filters offered on every connector, regardless of type.
  *
@@ -110,9 +150,11 @@ export type ConnectionParams = (
 	| DatabricksConnectionParams
 	| PostgresConnectionParams
 	| MySqlConnectionParams
+	| OracleConnectionParams
 	| SnowflakeConnectionParams
 	| HeavyDBConnectionParams
 	| BigQueryConnectionParams
+	| OdbcConnectionParams
 ) &
 	TableFilterParams;
 

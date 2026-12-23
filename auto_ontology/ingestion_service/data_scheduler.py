@@ -11,6 +11,9 @@ reloaded on every pass so newly added ones are picked up without a restart.
 A pass also replays the tagging rules, but only when semantic compilation is
 switched off — with it on, the semantic pass is the better moment and does it
 instead. See ``auto_ontology.ingestion_service.rules``.
+
+*on_finished* is called after every pass, failed or not -- the service uses it
+to bring the memory of app chats up to date with each ingest.
 """
 
 from __future__ import annotations
@@ -18,13 +21,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from datetime import timedelta
 
 from auto_ontology.connectors.registry import (
     get_connectors,
     invalidate_connectors_cache,
 )
-from auto_ontology.ingestion_service.config import is_semantic_compilation_enabled
+from auto_ontology.infra.feature_flags import is_flag_enabled
 from auto_ontology.ingestion_service.ingest import run_ingest
 from auto_ontology.ingestion_service.rules import replay_rules_in_thread
 from auto_ontology.ingestion_service.scheduler import IntervalScheduler
@@ -41,10 +45,33 @@ class DataScheduler(IntervalScheduler):
 
     name = "ingest"
 
-    def __init__(self, interval: timedelta = INGEST_INTERVAL) -> None:
+    def __init__(
+        self,
+        interval: timedelta = INGEST_INTERVAL,
+        *,
+        on_finished: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(interval)
+        self._on_finished = on_finished
 
     async def _run_once(self) -> None:
+        try:
+            await self._ingest()
+        except Exception:
+            self._notify_finished()
+            raise
+        self._notify_finished()
+
+    def _notify_finished(self) -> None:
+        # A failing callback must not replace the pass's own outcome.
+        if self._on_finished is None:
+            return
+        try:
+            self._on_finished()
+        except Exception:
+            logger.exception("%s: on_finished callback failed", self.name)
+
+    async def _ingest(self) -> None:
         # Reload connectors each pass so newly added connections are picked up
         # without a restart. get_connectors caches, so invalidate first; the
         # returned connectors carry each connection's schema allowlist and are
@@ -78,7 +105,7 @@ class DataScheduler(IntervalScheduler):
         # the only thing left that can put a standing rule's tags on a column
         # ingested tonight -- without it such a deployment labels the catalog
         # once, when each rule is created, and never again.
-        if not is_semantic_compilation_enabled():
+        if not is_flag_enabled("semantic_compilation_enabled"):
             await replay_rules_in_thread(self.name)
 
         # A per-connection failure is caught above so the remaining connections

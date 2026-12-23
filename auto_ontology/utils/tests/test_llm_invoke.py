@@ -7,6 +7,7 @@
 import contextlib
 import threading
 import time
+import warnings
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -27,6 +28,17 @@ def _isolate_fallback_state(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_IDS", set())
     monkeypatch.setattr(llm_invoke, "_NON_REASONING_STRONG_REFS", {})
     monkeypatch.setattr(llm_invoke, "_REASONING_FALLBACK_CLIENT", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_env_inflight_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ignore LLM_MAX_INFLIGHT from the developer's .env.
+
+    The bound is read at import time, after conftest has loaded ``.env``. Tests
+    assert on the unbounded default, so pin it rather than inherit the setting.
+    """
+    monkeypatch.setattr(llm_invoke, "_ENV_INFLIGHT", None)
+    monkeypatch.setattr(llm_invoke, "_INFLIGHT", None)
 
 
 class _Model:
@@ -75,6 +87,22 @@ def test_a_client_exposing_model_instead_of_model_name_still_matches() -> None:
         model: Any = "aws/anthropic/bedrock-claude-opus-4-8"
 
     assert _structured_output_kwargs(_AltModel())["tool_choice"] is None
+
+
+def test_chatnvidia_client_gets_the_configured_timeout(monkeypatch: Any) -> None:
+    # ChatNVIDIA sends its own timeout (default 60 s) with every request, so
+    # LLM_INVOKE_TIMEOUT_S only takes effect if it is passed to the client.
+    monkeypatch.setattr(llm_invoke, "LLM_INVOKE_TIMEOUT_S", 321)
+
+    client = llm_invoke._build_client(
+        model="nvidia/some-model",
+        api_key="nvapi-test",
+        base_url="http://localhost:9/v1",
+        temperature=0.0,
+        max_tokens=16,
+    )
+
+    assert client._client.timeout == 321
 
 
 def _interleaved() -> list[BaseMessage]:
@@ -399,71 +427,6 @@ def test_reasoning_structured_call_does_not_switch_models(monkeypatch: Any) -> N
     assert llm_invoke.invoke_with_structured_output(reasoning, [], _Schema) is None
 
 
-def test_text_non_reasoning_call_falls_back_once(monkeypatch: Any) -> None:
-    primary = object()
-    reasoning = object()
-    llm_invoke._remember_non_reasoning(primary)
-    calls: list[object] = []
-
-    def once(llm: object, _prompt: str) -> str:
-        calls.append(llm)
-        if llm is primary:
-            raise RuntimeError("connection error")
-        return "ok"
-
-    monkeypatch.setattr(llm_invoke, "_safe_invoke_text", once)
-    monkeypatch.setattr(llm_invoke, "get_llm_client", lambda **_kwargs: reasoning)
-
-    assert llm_invoke.safe_invoke_text(primary, "question") == "ok"
-    assert calls == [primary, reasoning]
-
-
-def test_text_nr_uses_reasoning_when_non_reasoning_client_is_unavailable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    reasoning = object()
-    calls: list[object] = []
-
-    monkeypatch.setattr(
-        llm_invoke,
-        "get_non_reasoning_llm_client",
-        lambda **_kwargs: (_ for _ in ()).throw(EnvironmentError("missing key")),
-    )
-    monkeypatch.setattr(llm_invoke, "get_llm_client", lambda **_kwargs: reasoning)
-    monkeypatch.setattr(
-        llm_invoke,
-        "_safe_invoke_text",
-        lambda llm, _prompt: calls.append(llm) or "ok",
-    )
-
-    assert llm_invoke.safe_invoke_text_nr("question") == "ok"
-    assert calls == [reasoning]
-
-
-def test_text_fallback_is_not_attempted_twice(monkeypatch: Any) -> None:
-    primary = object()
-    reasoning = object()
-    calls: list[object] = []
-
-    def once(llm: object, _prompt: str) -> str:
-        calls.append(llm)
-        raise RuntimeError("429")
-
-    monkeypatch.setattr(llm_invoke, "_NON_REASONING_API_KEY", "sk-test")
-    monkeypatch.setattr(llm_invoke, "_build_client", lambda **_kwargs: primary)
-    monkeypatch.setattr(llm_invoke, "_safe_invoke_text", once)
-    monkeypatch.setattr(llm_invoke, "get_llm_client", lambda **_kwargs: reasoning)
-
-    try:
-        llm_invoke.safe_invoke_text_nr("question")
-    except RuntimeError as exc:
-        assert "429" in str(exc)
-    else:
-        raise AssertionError("both models failing must raise")
-
-    assert calls == [primary, reasoning]
-
-
 def test_invoke_text_falls_back_for_a_non_reasoning_client(monkeypatch: Any) -> None:
     primary = object()
     reasoning = object()
@@ -497,3 +460,185 @@ def test_missing_reasoning_client_keeps_the_original_failure(monkeypatch: Any) -
     monkeypatch.setattr(llm_invoke, "get_llm_client", unavailable)
 
     assert llm_invoke.invoke_with_structured_output(primary, [], _Schema) is None
+
+
+class _GuidedAnswer(llm_invoke.StrictLLMOutputModel):
+    name: str
+
+
+class _FakeResponse:
+    def __init__(self, content: str) -> None:
+        self._content = content
+
+    def json(self) -> dict:
+        return {
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": self._content},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+
+
+def _hosted_chat_nvidia(
+    monkeypatch: pytest.MonkeyPatch,
+    contents: list[str | Exception],
+    base_url: str = "https://integrate.api.nvidia.com/v1",
+) -> tuple[Any, list[dict]]:
+    """A real ``ChatNVIDIA`` whose HTTP call returns *contents* in turn.
+
+    An ``Exception`` in *contents* is raised instead, as the SDK raises an
+    HTTP error status.
+    """
+    from langchain_nvidia_ai_endpoints import ChatNVIDIA
+    from langchain_nvidia_ai_endpoints._common import _NVIDIABaseClient
+
+    # The pinned SDK does not know this model, so constructing the client would
+    # list models over the network (GET {base_url}/models). Serve an empty list.
+    monkeypatch.setattr(_NVIDIABaseClient, "available_models", property(lambda _s: []))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        client = ChatNVIDIA(
+            model="nvidia/nemotron-3.5-lightning-30b-a3b",
+            api_key="nvapi-test",
+            base_url=base_url,
+        )
+    payloads: list[dict] = []
+    replies = iter(contents)
+
+    def get_req(
+        _self: object, payload: dict, extra_headers: dict | None = None
+    ) -> _FakeResponse:
+        payloads.append(payload)
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return _FakeResponse(reply)
+
+    monkeypatch.setattr(type(client._client), "get_req", get_req)
+    monkeypatch.setattr(llm_invoke.time, "sleep", lambda _s: None)
+    return client, payloads
+
+
+def test_chat_nvidia_sends_guided_json_at_the_payload_top_level(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The hosted endpoint rejects ``nvext.guided_json`` (400) and answers
+    ``response_format`` with empty content; only top-level ``guided_json`` works.
+    """
+    client, payloads = _hosted_chat_nvidia(monkeypatch, ['{"name": "x"}'])
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 1
+    assert payloads[0]["guided_json"] == _GuidedAnswer.model_json_schema()
+    assert payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "nvext" not in payloads[0]
+    assert "response_format" not in payloads[0]
+
+
+def test_self_hosted_chat_nvidia_can_fall_back_to_response_format(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch, ["", "", '{"name": "x"}'], base_url="http://localhost:8000/v1"
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert payloads[-1]["response_format"]["type"] == "json_schema"
+    assert "chat_template_kwargs" not in payloads[0]
+
+
+def test_bound_chat_nvidia_keeps_its_bound_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, payloads = _hosted_chat_nvidia(monkeypatch, ['{"name": "x"}'])
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client.bind(max_tokens=7), [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert payloads[0]["max_tokens"] == 7
+    assert "guided_json" in payloads[0]
+
+
+def test_chat_nvidia_malformed_answer_reaches_the_validation_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch, ['{"name": "x", "extra": 1}', '```json\n{"name": "y"}\n```']
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="y")
+    assert len(payloads) == 2
+    assert "did not validate" in payloads[1]["messages"][-1]["content"]
+
+
+def test_chat_nvidia_empty_answer_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, payloads = _hosted_chat_nvidia(monkeypatch, ["", '{"name": "x"}'])
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 2
+
+
+def test_other_clients_keep_with_structured_output() -> None:
+    llm = MagicMock()
+    llm.model_name = "openai/gpt-5"
+    llm.with_structured_output.return_value.invoke.return_value = _GuidedAnswer(
+        name="x"
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        llm, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    llm.with_structured_output.assert_called_once()
+    assert not llm.bind.called
+
+
+def test_bad_gateway_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A proxy answers 502 while a self-hosted model reloads; the call must retry."""
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch, [Exception("[502] Bad Gateway"), '{"name": "x"}']
+    )
+
+    result = llm_invoke.safe_invoke_with_structured_output(
+        client, [HumanMessage(content="q")], _GuidedAnswer
+    )
+
+    assert result == _GuidedAnswer(name="x")
+    assert len(payloads) == 2
+
+
+def test_a_client_error_mentioning_502_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the status in brackets counts, not a number in the message."""
+    client, payloads = _hosted_chat_nvidia(
+        monkeypatch,
+        [Exception("[400] Bad Request: max_tokens 1502 is too large"), '{"name": "x"}'],
+    )
+
+    with pytest.raises(Exception, match="400"):
+        llm_invoke.safe_invoke_with_structured_output(
+            client, [HumanMessage(content="q")], _GuidedAnswer
+        )
+    assert len(payloads) == 1

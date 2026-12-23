@@ -15,7 +15,7 @@ from openai import APIConnectionError, APIStatusError
 
 from auto_ontology.utils.embedding import EmbedParams, embed_texts, get_embed_params
 from auto_ontology.vdb import get_data_vdb, get_semantic_vdb
-from auto_ontology.vdb.postgres import PostgresVDB
+from auto_ontology.vdb.postgres import PostgresVDB, dispose_engine
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +161,7 @@ def close_retrievers() -> None:
 
     ``PGEngine`` keeps a background asyncio loop and ThreadPoolExecutor workers,
     so a process that never disposes them exits later than it should. Calling
-    this explicitly is the tidy path; ``PostgresVDB.close`` bounds the wait and
+    this explicitly is the tidy path; ``dispose_engine`` bounds the wait and
     skips it outright once the loop thread is gone, so neither route can wedge
     at shutdown the way it once did.
     """
@@ -170,3 +170,5 @@ def close_retrievers() -> None:
     _close_retriever_vdb(_semantic_retriever)
     _data_retriever = None
     _semantic_retriever = None
+    # The stores share the process's one pool; closing them releases handles.
+    dispose_engine()

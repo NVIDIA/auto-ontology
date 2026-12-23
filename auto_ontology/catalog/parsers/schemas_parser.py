@@ -45,7 +45,7 @@ def parse_df(tables_df, columns_df, database_name: str, database_node=None):
         logger.info(f"Started parsing schema {schema_name}.")
         schema = Schema(database_node, schema_tables_df, schema_columns_df)
         schema.create_schema_node(schema_name)
-        schemas.update({schema.get_schema_name().lower(): schema})
+        schemas.update({schema.get_schema_name(): schema})
         logger.info(f"Finished parsing schema {schema.get_schema_name()}.")
 
     return schemas, database_node

@@ -4,33 +4,47 @@
 
 'use client';
 
+import { CertificationFileIcon, type CertificationIconFile } from '@/common/CertificationBadge';
 import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
+import { OwnerLabel } from '@/common/OwnerLabel';
+
 import { Button, SelectButton } from '@/common/Button';
-import {
-	SEARCH_TYPE_ICON,
-	SEARCH_TYPE_TAB_LABEL,
-	SEARCH_TYPE_TAB_ORDER,
-} from '@/common/globalSearchMeta';
+import { Checkbox } from '@/common/Checkbox';
+import { SEARCH_TYPE_TAB_LABEL, SEARCH_TYPE_TAB_ORDER } from '@/common/globalSearchMeta';
 import { Icon, IconName } from '@/common/icons';
 import { Popover } from '@/common/Popover';
-import { SearchInput } from '@/common/SearchInput';
-import { Toggle } from '@/common/Toggle';
+import { InputsSearch } from '@/common/InputsSearch';
+import { MenuAllRow } from '@/common/MenuAllRow';
 import { DEFAULT_DISCOVERY_FILTERS } from '@/constants/discovery';
-import { UNTAGGED_TAG_FILTER } from '@/constants/search';
+import { UNASSIGNED_OWNER_FILTER, UNTAGGED_TAG_FILTER } from '@/constants/search';
 import { ButtonTheme, SelectButtonTheme, Size } from '@/enums/button';
 import { PopoverAlign } from '@/enums/popover';
-import type { SearchObjectType } from '@/enums/search';
+import { SearchObjectType } from '@/enums/search';
+import { ownerQueries } from '@/lib/queries/owners';
 import { tagQueries } from '@/lib/queries/tags';
 import type { DiscoveryFilters } from '@/types/discovery';
 import { DataFilter } from './DataFilter';
+import {
+	CountFilterField,
+	MultiSelectFilter,
+	SingleSelectFilter,
+	selectionSummary,
+	type MultiOption,
+} from './FilterControls';
+import { FilterMenuHeader } from './FilterMenuHeader';
 
 export type DiscoveryFiltersPanelProps = {
 	/** The filters being edited, which are not yet the ones a search ran with. */
 	filters: DiscoveryFilters;
 	onChange: (filters: DiscoveryFilters) => void;
 	onReset: () => void;
+	/** Runs the search with the filters as they now stand. */
+	onApply: () => void;
+	/** Whether the filters differ from the ones the results on screen came from. */
+	dirty: boolean;
+	hiddenTypes?: readonly SearchObjectType[];
 };
 
 /**
@@ -41,11 +55,48 @@ export type DiscoveryFiltersPanelProps = {
  * `DEFAULT_DISCOVERY_FILTERS` — so that object is the only definition of
  * untouched there needs to be.
  */
-export const changedDiscoveryFilterCount = (filters: DiscoveryFilters): number =>
-	(filters.objects === null ? 0 : 1) +
-	(filters.tags === null ? 0 : 1) +
-	(filters.data === null ? 0 : 1) +
-	(filters.description === DEFAULT_DISCOVERY_FILTERS.description ? 0 : 1);
+export const changedDiscoveryFilterCount = (filters: DiscoveryFilters): number => {
+	// Compared field by field against the defaults, so a filter added to
+	// `DiscoveryFilters` is counted by adding it here and nowhere else. The
+	// nullable ones are untouched at null; the two flags at their default.
+	const nullable: (keyof DiscoveryFilters)[] = [
+		'objects',
+		'tags',
+		'data',
+		'owners',
+		'modified',
+		'documentation',
+		'dataTypes',
+		'columnsCount',
+		'certification',
+		'attributesCount',
+	];
+	const flags: (keyof DiscoveryFilters)[] = ['description', 'tagNames'];
+	return (
+		nullable.filter((key) => filters[key] !== null).length +
+		flags.filter((key) => filters[key] !== DEFAULT_DISCOVERY_FILTERS[key]).length
+	);
+};
+
+/**
+ * Whether any filter narrows which objects come back, as opposed to how the
+ * text is matched (Search In Tags, Search In Description).
+ *
+ * Those are enough to search on with no text at all: the search then browses
+ * by filter alone. A panel holding only the matching options has nothing to
+ * search for, and stays on the empty page.
+ */
+export const discoveryFiltersNarrow = (filters: DiscoveryFilters): boolean =>
+	filters.objects !== null ||
+	filters.tags !== null ||
+	filters.data !== null ||
+	filters.owners !== null ||
+	filters.modified !== null ||
+	filters.documentation !== null ||
+	filters.dataTypes !== null ||
+	filters.columnsCount !== null ||
+	filters.certification !== null ||
+	filters.attributesCount !== null;
 
 /**
  * Whether these filters exclude everything, so there is nothing to search for.
@@ -56,35 +107,23 @@ export const changedDiscoveryFilterCount = (filters: DiscoveryFilters): number =
  * search itself, since the request has no way to ask for nothing.
  */
 export const discoveryFiltersMatchNothing = (filters: DiscoveryFilters): boolean =>
-	filters.objects?.length === 0 || filters.tags?.length === 0 || filters.data?.length === 0;
-
-/**
- * The bulk button's two states, shared by both pickers so they cannot drift.
- *
- * It is one button rather than two because the two are never both useful:
- * with everything ticked there is nothing left to select, and with nothing
- * ticked nothing left to clear.
- */
-const bulkActionLabel = (allSelected: boolean): string =>
-	allSelected ? 'Deselect All' : 'Select All';
-
-/** What the closed select field says about a selection. */
-const selectionSummary = (selected: string[] | null): string => {
-	if (selected === null) return 'All';
-	if (selected.length === 0) return 'None';
-	return `Selected (${selected.length})`;
-};
+	filters.objects?.length === 0 ||
+	filters.tags?.length === 0 ||
+	filters.data?.length === 0 ||
+	filters.owners?.length === 0 ||
+	filters.dataTypes?.length === 0 ||
+	filters.certification?.length === 0;
 
 /**
  * The width every filter's control is laid out in.
  *
- * Fixed rather than fitted so the controls line up down the panel instead of
- * each one ending wherever its label left off. It also bounds the select
- * fields, whose summary grows with the selection — "Selected (10)" is wider
- * than "All", and a field that resized as boxes were ticked would shunt its
- * own label around.
+ * Fixed, and the panel's own width fixed with it (see `DiscoveryView`), so
+ * nothing in the panel moves whatever is chosen: "Selected (12)" and
+ * "Selected (100)" fit where "All" sits, a folded section does not narrow the
+ * label column, and the Reset link appearing does not shift the footer. The
+ * controls line up down the panel because they are one width.
  */
-const CONTROL_WIDTH = 'w-32';
+const CONTROL_WIDTH = 'w-40';
 
 type FilterRowProps = {
 	icon: IconName;
@@ -96,24 +135,120 @@ type FilterRowProps = {
 /**
  * One filter: what it is on the left, the control for it on the right.
  *
+ * Every row the same height — a select field's, 44px with its padding — so a
+ * checkbox row is spaced from its neighbours exactly as a select row is.
  * Every row the same way round, whether its control is a select field or a
  * toggle, so the panel reads as one list of settings rather than as a form
  * whose fields happen to sit near some switches.
  */
 const FilterRow = ({ icon, title, changed, children }: FilterRowProps) => (
-	<div className="flex items-center justify-between gap-2 px-4 py-1">
+	<div className="col-span-2 grid min-h-11 grid-cols-subgrid items-center gap-x-2 px-4 py-1">
 		<span className="flex min-w-0 items-center gap-1.5">
-			<Icon name={icon} className="h-4 w-4 shrink-0 text-secondary dark:text-zinc-400" />
-			<span className="truncate text-sm text-body dark:text-zinc-300">{title}</span>
+			<Icon name={icon} className="h-6 w-6 shrink-0 text-secondary" />
+			<span className="truncate text-sm text-body">{title}</span>
 			{changed && (
 				<span
-					className="h-1.5 w-1.5 shrink-0 self-start rounded-full bg-red-500"
+					className="h-1.5 w-1.5 shrink-0 self-start rounded-full bg-error"
 					aria-hidden
 				/>
 			)}
 		</span>
-		<span className={`flex shrink-0 justify-end ${CONTROL_WIDTH}`}>{children}</span>
+		<span className={`flex justify-end ${CONTROL_WIDTH}`}>{children}</span>
 	</div>
+);
+
+/**
+ * A titled group of filters that folds away, as the design's panel groups them.
+ *
+ * Open to begin with: every filter is one a person may be looking for, and a
+ * panel that opened folded would hide them behind a click each. Folding only
+ * hides the rows — their values stay held by the panel, so a filter in a
+ * closed section still narrows the search.
+ */
+const FilterSection = ({ title, children }: { title: string; children: ReactNode }) => {
+	const [open, setOpen] = useState(true);
+	return (
+		<section className="col-span-2 grid grid-cols-subgrid content-start border-b border-divider py-1 last:border-b-0">
+			<button
+				type="button"
+				onClick={() => setOpen((value) => !value)}
+				aria-expanded={open}
+				className="group col-span-2 flex w-full cursor-pointer items-center justify-between px-4 py-2 text-sm text-secondary transition-colors hover:bg-action-light-hover hover:text-action-text focus-visible:bg-action-light-hover focus-visible:text-action-text focus-visible:outline-none"
+			>
+				<span>{title}</span>
+				<Icon
+					name={IconName.ArrowDownFull}
+					className={`h-6 w-6 shrink-0 text-secondary transition-colors group-hover:text-action-text group-focus-visible:text-action-text ${open ? '' : '-rotate-90'}`}
+					aria-hidden
+				/>
+			</button>
+			{open && (
+				<div className="col-span-2 grid grid-cols-subgrid gap-y-1 pb-2">{children}</div>
+			)}
+		</section>
+	);
+};
+
+/**
+ * The object list's sections, in the order the design system lays them out.
+ *
+ * Only kinds the search can send are listed: the design's BI objects, queries
+ * and documents have no `SearchObjectType`, so offering them would narrow the
+ * panel without narrowing the query.
+ */
+const OBJECT_FILTER_GROUPS: { title: string; types: SearchObjectType[] }[] = [
+	{
+		title: 'All Semantic Objects',
+		types: [
+			SearchObjectType.Term,
+			SearchObjectType.Attribute,
+			SearchObjectType.SqlAttribute,
+			SearchObjectType.Analysis,
+			SearchObjectType.PqlAnalysis,
+		],
+	},
+	{
+		title: 'All Data Objects',
+		types: [
+			SearchObjectType.Db,
+			SearchObjectType.Schema,
+			SearchObjectType.Table,
+			SearchObjectType.View,
+			SearchObjectType.Column,
+		],
+	},
+	{ title: 'System', types: [SearchObjectType.Tag] },
+];
+
+const OBJECT_FILTER_ICON: Record<SearchObjectType, IconName> = {
+	[SearchObjectType.Term]: IconName.Terms,
+	[SearchObjectType.Attribute]: IconName.Attributes,
+	[SearchObjectType.SqlAttribute]: IconName.SystemQuery,
+	[SearchObjectType.Analysis]: IconName.Analyses,
+	[SearchObjectType.PqlAnalysis]: IconName.SystemMetric,
+	[SearchObjectType.Db]: IconName.Database,
+	[SearchObjectType.Schema]: IconName.Schema,
+	[SearchObjectType.Table]: IconName.Table,
+	[SearchObjectType.View]: IconName.View,
+	[SearchObjectType.Column]: IconName.Column,
+	[SearchObjectType.Tag]: IconName.Tag,
+};
+
+type ObjectOptionProps = {
+	type: SearchObjectType;
+	checked: boolean;
+	onToggle: () => void;
+};
+
+const ObjectOption = ({ type, checked, onToggle }: ObjectOptionProps) => (
+	<label className="flex w-full cursor-pointer items-center justify-between gap-2 py-1 pr-2 pl-3 text-sm leading-5 text-body hover:bg-action-light-hover hover:text-action-text has-focus-visible:bg-action-light-hover has-focus-visible:text-action-text">
+		<input type="checkbox" checked={checked} onChange={onToggle} className="sr-only" />
+		<span className="flex min-w-0 items-center gap-1">
+			<Icon name={OBJECT_FILTER_ICON[type]} className="h-6 w-6 shrink-0" aria-hidden />
+			<span className="truncate">{SEARCH_TYPE_TAB_LABEL[type]}</span>
+		</span>
+		{checked && <Icon name={IconName.Checked} className="h-6 w-6 shrink-0" aria-hidden />}
+	</label>
 );
 
 /**
@@ -131,19 +266,25 @@ const FilterRow = ({ icon, title, changed, children }: FilterRowProps) => (
 const ObjectsFilter = ({
 	selected,
 	onChange,
+	types,
 }: {
 	selected: SearchObjectType[] | null;
 	onChange: (selected: SearchObjectType[] | null) => void;
+	types: readonly SearchObjectType[];
 }) => {
-	const effective = selected ?? SEARCH_TYPE_TAB_ORDER;
+	const effective = selected ?? types;
 	const allSelected = selected === null;
+	const groups = OBJECT_FILTER_GROUPS.map((group) => ({
+		...group,
+		types: group.types.filter((type) => types.includes(type)),
+	})).filter((group) => group.types.length > 0);
 
 	const toggleType = (type: SearchObjectType) => {
 		const next = effective.includes(type)
 			? effective.filter((item) => item !== type)
 			: [...effective, type];
 
-		onChange(SEARCH_TYPE_TAB_ORDER.every((item) => next.includes(item)) ? null : next);
+		onChange(types.every((item) => next.includes(item)) ? null : next);
 	};
 
 	return (
@@ -153,7 +294,9 @@ const ObjectsFilter = ({
 			// stretched to it: the field is sized to the panel's column and a
 			// list of ten object names is not.
 			align={PopoverAlign.Right}
-			panelClassName="w-56 max-h-80 overflow-y-auto p-1"
+			panelClassName="max-h-[70vh] w-[220px] overflow-y-auto py-1.5"
+			placement="auto"
+			restoreFocus
 			trigger={({ open, toggle }) => (
 				<SelectButton
 					theme={SelectButtonTheme.SelectField}
@@ -164,47 +307,35 @@ const ObjectsFilter = ({
 					<span className="truncate">{selectionSummary(selected)}</span>
 					<Icon
 						name={IconName.ChevronRight}
-						className="h-4 w-4 shrink-0 rotate-90 text-secondary dark:text-zinc-400"
+						className="h-6 w-6 shrink-0 rotate-90 text-secondary transition-colors group-hover:text-action-dark-hover"
 					/>
 				</SelectButton>
 			)}
 		>
 			{() => (
 				<div className="flex flex-col">
-					<div className="flex items-center justify-between gap-2 px-2 py-1">
-						<span className="text-xs font-medium text-secondary dark:text-zinc-400">
-							Filter By
-						</span>
-						<Button
-							theme={ButtonTheme.Minimal}
-							size={Size.SMALL}
-							type="button"
-							onClick={() => onChange(allSelected ? [] : null)}
-						>
-							{bulkActionLabel(allSelected)}
-						</Button>
+					<FilterMenuHeader
+						allSelected={allSelected}
+						onBulk={() => onChange(allSelected ? [] : null)}
+					/>
+					<div className="py-1.5" role="separator">
+						<div className="h-px bg-(--color-menu-divider)" />
 					</div>
-					{SEARCH_TYPE_TAB_ORDER.map((type) => {
-						const checked = effective.includes(type);
-						return (
-							<label
-								key={type}
-								className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-body hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
-							>
-								<input
-									type="checkbox"
-									checked={checked}
-									onChange={() => toggleType(type)}
-									className="h-4 w-4 shrink-0 accent-[#76b900]"
+					{groups.map((group) => (
+						<div key={group.title} role="group" aria-label={group.title}>
+							<p className="py-1.5 pl-4 text-xs leading-[18px] text-secondary">
+								{group.title}
+							</p>
+							{group.types.map((type) => (
+								<ObjectOption
+									key={type}
+									type={type}
+									checked={effective.includes(type)}
+									onToggle={() => toggleType(type)}
 								/>
-								<Icon
-									name={SEARCH_TYPE_ICON[type]}
-									className="h-4 w-4 shrink-0 text-secondary dark:text-zinc-400"
-								/>
-								<span className="truncate">{SEARCH_TYPE_TAB_LABEL[type]}</span>
-							</label>
-						);
-					})}
+							))}
+						</div>
+					))}
 				</div>
 			)}
 		</Popover>
@@ -218,15 +349,17 @@ type TagOptionProps = {
 };
 
 const TagOption = ({ label, checked, onToggle }: TagOptionProps) => (
-	<label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-body hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800">
-		<input
-			type="checkbox"
-			checked={checked}
-			onChange={onToggle}
-			className="h-4 w-4 shrink-0 accent-[#76b900]"
-		/>
+	// The design system's menu item: the label, and a check at the far end while it is chosen.
+	<button
+		type="button"
+		role="menuitemcheckbox"
+		aria-checked={checked}
+		onClick={onToggle}
+		className="flex w-full cursor-pointer items-center justify-between gap-1 py-1 pr-2 pl-3 text-left text-sm leading-5 text-body transition-colors hover:bg-action-light-hover hover:text-action-text"
+	>
 		<span className="truncate">{label}</span>
-	</label>
+		{checked && <Icon name={IconName.Checked} className="h-6 w-6 shrink-0" />}
+	</button>
 );
 
 /**
@@ -306,7 +439,7 @@ const TagsFilter = ({
 		<Popover
 			className="w-full"
 			align={PopoverAlign.Right}
-			panelClassName="w-56 p-1"
+			panelClassName="w-[220px] overflow-hidden !border-0 !shadow-menu pb-1.5"
 			trigger={({ open, toggle: togglePanel }) => (
 				<SelectButton
 					theme={SelectButtonTheme.SelectField}
@@ -317,36 +450,26 @@ const TagsFilter = ({
 					<span className="truncate">{summary}</span>
 					<Icon
 						name={IconName.ChevronRight}
-						className="h-4 w-4 shrink-0 rotate-90 text-secondary dark:text-zinc-400"
+						className="h-6 w-6 shrink-0 rotate-90 text-secondary transition-colors group-hover:text-action-dark-hover"
 					/>
 				</SelectButton>
 			)}
 		>
 			{() => (
 				<div className="flex flex-col">
-					<div className="flex items-center justify-between gap-2 px-2 py-1">
-						<span className="text-xs font-medium text-secondary dark:text-zinc-400">
-							Filter By
-						</span>
-						<Button
-							theme={ButtonTheme.Minimal}
-							size={Size.SMALL}
-							type="button"
-							onClick={() => onChange(allSelected ? [] : null)}
-							disabled={!ready}
-						>
-							{bulkActionLabel(allSelected)}
-						</Button>
-					</div>
-					<div className="px-1 pb-1">
-						<SearchInput
-							value={search}
-							onChange={setSearch}
-							placeholder="Search tags…"
-							aria-label="Search tags"
-							className="h-8 w-full"
-						/>
-					</div>
+					<InputsSearch
+						borderless
+						value={search}
+						onChange={setSearch}
+						placeholder="Search tags…"
+						aria-label="Search tags"
+						className="mb-1.5 w-full"
+					/>
+					<MenuAllRow
+						label="All Tags"
+						active={allSelected}
+						onClick={() => onChange(null)}
+					/>
 					<div className="max-h-56 overflow-y-auto [scrollbar-gutter:stable]">
 						{untaggedMatches && (
 							<TagOption
@@ -365,9 +488,7 @@ const TagsFilter = ({
 								/>
 							))}
 						{emptyMessage !== null && (
-							<p className="px-2 py-1.5 text-xs text-secondary dark:text-zinc-400">
-								{emptyMessage}
-							</p>
+							<p className="px-2 py-1.5 text-xs text-secondary">{emptyMessage}</p>
 						)}
 					</div>
 				</div>
@@ -376,78 +497,287 @@ const TagsFilter = ({
 	);
 };
 
+const MODIFIED_OPTIONS = [
+	{ value: null, label: 'Anytime' },
+	{ value: 'never', label: 'Never' },
+	{ value: 'today', label: 'Today' },
+	{ value: 'week', label: 'This Week' },
+	{ value: 'month', label: 'This Month' },
+	{ value: 'year', label: 'This Year' },
+] as const;
+
+const DOCUMENTATION_OPTIONS = [
+	{ value: null, label: 'All' },
+	{ value: 'documented', label: 'Documented Only' },
+	{ value: 'undocumented', label: 'Not Documented' },
+] as const;
+
+const DATA_TYPE_OPTIONS: MultiOption[] = [
+	{ value: 'text', label: 'Text' },
+	{ value: 'integer', label: 'Integer' },
+	{ value: 'decimal', label: 'Decimal' },
+	{ value: 'datetime', label: 'Date & Time' },
+	{ value: 'boolean', label: 'Boolean' },
+	{ value: 'unrecognized', label: 'Unrecognized' },
+];
+
+// "Partially certified" is a Term's middle state; "Error" is an attribute
+// whose last review found it incompatible. Each kind answers only the states
+// it can be in, so a pick of one the kind lacks simply finds none of it.
+const certificationOption = (value: CertificationIconFile, label: string): MultiOption => ({
+	value,
+	label,
+	content: (
+		<span className="flex items-center gap-1">
+			<CertificationFileIcon file={value} />
+			{label}
+		</span>
+	),
+});
+
+const CERTIFICATION_OPTIONS: MultiOption[] = [
+	certificationOption('certified', 'Certified'),
+	certificationOption('partial', 'Partially Certified'),
+	certificationOption('pending', 'Pending Approval'),
+	certificationOption('error', 'Error'),
+];
+
+const queryStatus = (pending: boolean, failed: boolean): 'ready' | 'loading' | 'error' =>
+	failed ? 'error' : pending ? 'loading' : 'ready';
+
 /**
- * The filters Discovery offers.
+ * Who owns a hit. The directory is the one the owner pickers use, so it lists
+ * the users and groups an object can actually belong to, each with its avatar.
+ */
+const OwnersFilter = ({
+	selected,
+	onChange,
+}: {
+	selected: string[] | null;
+	onChange: (selected: string[] | null) => void;
+}) => {
+	const { data: owners = [], isPending, error } = useQuery(ownerQueries.all());
+	const options: MultiOption[] = [
+		// First, as "(Blanks)" is in the tag menu: the question this
+		// most often answers is which objects nobody owns yet.
+		{
+			value: UNASSIGNED_OWNER_FILTER,
+			label: 'Unassigned',
+			content: <OwnerLabel owner={null} inheritColor />,
+		},
+		...owners.map((owner) => ({
+			value: owner.id,
+			label: owner.name,
+			content: <OwnerLabel owner={owner} inheritColor />,
+		})),
+	];
+	return (
+		<MultiSelectFilter
+			label="Owners"
+			selected={selected}
+			onChange={onChange}
+			options={options}
+			status={queryStatus(isPending, error !== null)}
+			emptyText="No owners exist yet"
+			searchPlaceholder="Search owners…"
+			allLabel="All Owners"
+			panelClassName="w-[241px] overflow-hidden !border-0 !shadow-menu pb-1.5"
+		/>
+	);
+};
+
+/**
+ * The filters Discovery offers: every one in the design that the search can
+ * act on.
  *
- * Owner, usage, documentation, zones, status and the count filters the
- * equivalent screen elsewhere shows are deliberately absent: nothing in this
- * deployment's search request carries them, so each would be a control that
- * changes what the panel reports and not what the query matches.
- *
- * Synonym matching is the other way round — the request carries it, but it is
- * left on rather than offered, so it is not a filter this panel holds.
+ * Absent on purpose: Zones (hidden from the UI app-wide), Usage, Queries Count, Status, Visuals Count, Duplicated Only and
+ * Calculated Only. The catalog holds no data for them (or, for Usage, no
+ * definition of High / Medium / Low), so each would be a control that changes
+ * nothing.
  */
 export const DiscoveryFiltersPanel = ({
 	filters,
 	onChange,
 	onReset,
+	onApply,
+	dirty,
+	hiddenTypes = [],
 }: DiscoveryFiltersPanelProps) => {
 	const changedCount = changedDiscoveryFilterCount(filters);
+	const types = SEARCH_TYPE_TAB_ORDER.filter((type) => !hiddenTypes.includes(type));
 
 	return (
 		<div className="flex h-full min-h-0 flex-col">
-			<div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+			{/* Filters are edited freely and searched on Apply, so a person setting
+			    several does not run a search per click. Reset goes back to the
+			    defaults and searches at once, as it always has. */}
+			<div className="flex h-[60px] shrink-0 items-center justify-between gap-3 border-b border-divider px-4">
 				<span className="flex items-center gap-1.5">
-					<span className="text-base font-semibold text-heading dark:text-zinc-100">
-						Filters
-					</span>
-					<Icon name={IconName.Filter} className="h-4 w-4 text-body dark:text-zinc-300" />
+					<span className="text-base font-semibold text-heading">Filters</span>
+					<Icon name={IconName.Filter} className="h-6 w-6 text-body" />
 				</span>
 				{changedCount > 0 && (
-					<Button
-						theme={ButtonTheme.Minimal}
-						size={Size.SMALL}
+					<button
 						type="button"
 						onClick={onReset}
+						className="cursor-pointer truncate text-xs text-link transition-colors hover:text-link-hover focus-visible:text-link-hover focus-visible:outline-none"
 					>
-						Reset All ({changedCount})
-					</Button>
+						Reset All ({changedCount} {changedCount === 1 ? 'filter' : 'filters'})
+					</button>
 				)}
 			</div>
-			<div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto py-3">
-				<FilterRow
-					icon={IconName.Exploration}
-					title="Objects"
-					changed={filters.objects !== null}
+			{/* One grid for every section, so the controls of all of them share a column. */}
+			<div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_auto] content-start overflow-y-auto">
+				<FilterSection title="General">
+					<FilterRow
+						icon={IconName.Exploration}
+						title="Objects"
+						changed={filters.objects !== null}
+					>
+						<ObjectsFilter
+							selected={filters.objects}
+							onChange={(objects) => onChange({ ...filters, objects })}
+							types={types}
+						/>
+					</FilterRow>
+					<FilterRow icon={IconName.Tag} title="Tags" changed={filters.tags !== null}>
+						<TagsFilter
+							selected={filters.tags}
+							onChange={(tags) => onChange({ ...filters, tags })}
+						/>
+					</FilterRow>
+					<FilterRow
+						icon={IconName.UserRole}
+						title="Owners"
+						changed={filters.owners !== null}
+					>
+						<OwnersFilter
+							selected={filters.owners}
+							onChange={(owners) => onChange({ ...filters, owners })}
+						/>
+					</FilterRow>
+					<FilterRow
+						icon={IconName.Date}
+						title="Last Modified"
+						changed={filters.modified !== null}
+					>
+						<SingleSelectFilter
+							label="Last modified"
+							value={filters.modified}
+							onChange={(modified) => onChange({ ...filters, modified })}
+							options={MODIFIED_OPTIONS}
+						/>
+					</FilterRow>
+					<FilterRow
+						icon={IconName.Description}
+						title="Documentation"
+						changed={filters.documentation !== null}
+					>
+						<SingleSelectFilter
+							label="Documentation"
+							value={filters.documentation}
+							onChange={(documentation) => onChange({ ...filters, documentation })}
+							options={DOCUMENTATION_OPTIONS}
+						/>
+					</FilterRow>
+					<FilterRow
+						icon={IconName.Tag}
+						title="Search In Tags"
+						changed={filters.tagNames !== DEFAULT_DISCOVERY_FILTERS.tagNames}
+					>
+						<Checkbox
+							checked={filters.tagNames}
+							onChange={(tagNames) => onChange({ ...filters, tagNames })}
+							aria-label="Search in tags"
+						/>
+					</FilterRow>
+					<FilterRow
+						icon={IconName.Pencil}
+						title="Search In Description"
+						changed={filters.description !== DEFAULT_DISCOVERY_FILTERS.description}
+					>
+						<Checkbox
+							checked={filters.description}
+							onChange={(description) => onChange({ ...filters, description })}
+							aria-label="Search in description"
+						/>
+					</FilterRow>
+				</FilterSection>
+				<FilterSection title="Data">
+					<FilterRow icon={IconName.Table} title="Data" changed={filters.data !== null}>
+						<DataFilter
+							selected={filters.data}
+							onChange={(data) => onChange({ ...filters, data })}
+						/>
+					</FilterRow>
+					<FilterRow
+						icon={IconName.DataObjects}
+						title="Data Types"
+						changed={filters.dataTypes !== null}
+					>
+						<MultiSelectFilter
+							label="Data types"
+							selected={filters.dataTypes}
+							onChange={(dataTypes) => onChange({ ...filters, dataTypes })}
+							options={DATA_TYPE_OPTIONS}
+							emptyText="No data types"
+							panelClassName="w-[185px] py-1.5"
+						/>
+					</FilterRow>
+					<FilterRow
+						icon={IconName.Column}
+						title="Columns Count"
+						changed={filters.columnsCount !== null}
+					>
+						<CountFilterField
+							label="Columns count"
+							value={filters.columnsCount}
+							onChange={(columnsCount) => onChange({ ...filters, columnsCount })}
+						/>
+					</FilterRow>
+				</FilterSection>
+				<FilterSection title="Semantic">
+					<FilterRow
+						icon={IconName.Certification}
+						title="Certification"
+						changed={filters.certification !== null}
+					>
+						<MultiSelectFilter
+							label="Certification"
+							selected={filters.certification}
+							onChange={(certification) => onChange({ ...filters, certification })}
+							options={CERTIFICATION_OPTIONS}
+							allLabel="All Status"
+							emptyText="No statuses"
+							panelClassName="w-[197px] overflow-hidden !border-0 !shadow-menu py-1.5"
+						/>
+					</FilterRow>
+					<FilterRow
+						icon={IconName.Attributes}
+						title="Attributes Count"
+						changed={filters.attributesCount !== null}
+					>
+						<CountFilterField
+							label="Attributes count"
+							value={filters.attributesCount}
+							onChange={(attributesCount) =>
+								onChange({ ...filters, attributesCount })
+							}
+						/>
+					</FilterRow>
+				</FilterSection>
+			</div>
+			{/* Pinned under the scrolling list, so Apply is always in reach. */}
+			<div className="flex shrink-0 items-center justify-end gap-3 border-t border-divider bg-surface-default px-4 py-3">
+				<Button
+					theme={ButtonTheme.Primary}
+					size={Size.REGULAR}
+					type="button"
+					onClick={onApply}
+					disabled={!dirty}
 				>
-					<ObjectsFilter
-						selected={filters.objects}
-						onChange={(objects) => onChange({ ...filters, objects })}
-					/>
-				</FilterRow>
-				<FilterRow icon={IconName.Tag} title="Tags" changed={filters.tags !== null}>
-					<TagsFilter
-						selected={filters.tags}
-						onChange={(tags) => onChange({ ...filters, tags })}
-					/>
-				</FilterRow>
-				<FilterRow icon={IconName.Table} title="Data" changed={filters.data !== null}>
-					<DataFilter
-						selected={filters.data}
-						onChange={(data) => onChange({ ...filters, data })}
-					/>
-				</FilterRow>
-				<FilterRow
-					icon={IconName.Pencil}
-					title="Search In Description"
-					changed={filters.description !== DEFAULT_DISCOVERY_FILTERS.description}
-				>
-					<Toggle
-						checked={filters.description}
-						onChange={(description) => onChange({ ...filters, description })}
-						aria-label="Search in description"
-					/>
-				</FilterRow>
+					Apply Filters
+				</Button>
 			</div>
 		</div>
 	);

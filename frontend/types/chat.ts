@@ -65,6 +65,8 @@ export type ResultEvent = {
 		sql_response_from_db?: SqlResult;
 		thoughts?: string;
 	};
+	/** Catalog database the run was scoped to, or null when it had none. */
+	target_db?: string | null;
 };
 
 export type ErrorEvent = {

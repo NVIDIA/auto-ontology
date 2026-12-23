@@ -16,6 +16,7 @@ Set up with::
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from collections.abc import Iterator
@@ -28,6 +29,7 @@ from psycopg.rows import tuple_row
 from pytest import MonkeyPatch
 
 from auto_ontology.catalog.constants import TableTypes
+from auto_ontology.catalog.extract import data_for_populate_tabular
 from auto_ontology.connectors.postgres import (
     PostgresDatabase,
     _fetch_frame,
@@ -35,12 +37,14 @@ from auto_ontology.connectors.postgres import (
 )
 from auto_ontology.connectors.registry import create_connector
 
+logger = logging.getLogger(__name__)
+
 
 def test_fetch_frame_preserves_duplicate_column_values() -> None:
     seen_row_factory: list[Any] = []
 
     class _Cursor:
-        description = [("id",), ("id",), ("name",), ("name",)]
+        description = [("id", None), ("id", None), ("name", None), ("name", None)]
 
         def __enter__(self) -> "_Cursor":
             return self
@@ -72,7 +76,7 @@ def test_fetch_frame_preserves_duplicate_column_values() -> None:
 
 def test_fetch_frame_keeps_column_names_on_empty_result() -> None:
     class _Cursor:
-        description = [("id",), ("name",)]
+        description = [("id", None), ("name", None)]
 
         def __enter__(self) -> "_Cursor":
             return self
@@ -119,6 +123,35 @@ def pagila():
 def public_tables(pagila):
     tables = pagila.get_tables()
     return tables[tables.table_schema == "public"]
+
+
+def test_integer_column_with_nulls_keeps_exact_values(pagila: PostgresDatabase) -> None:
+    rows = pagila.execute(
+        "SELECT * FROM (VALUES (NULL::bigint), (9007199254740993), "
+        "(175928847299117063), (175928847299117064)) AS t (id)"
+    )
+
+    assert rows.id.tolist() == [
+        None,
+        9007199254740993,
+        175928847299117063,
+        175928847299117064,
+    ]
+
+
+def test_float_column_with_nulls_stays_float(pagila: PostgresDatabase) -> None:
+    rows = pagila.execute("SELECT * FROM (VALUES (NULL::float8), (1.5)) AS t (x)")
+
+    assert rows.x.dtype == "float64"
+    assert rows.x.iloc[1] == 1.5
+
+
+def test_json_numbers_with_nulls_stay_float(pagila: PostgresDatabase) -> None:
+    rows = pagila.execute(
+        "SELECT * FROM (VALUES ('1'::jsonb), (NULL), ('0.5'::jsonb)) AS t (j)"
+    )
+
+    assert rows.j.dtype == "float64"
 
 
 def test_partitioned_parent_is_catalogued(public_tables) -> None:
@@ -365,6 +398,212 @@ def test_select_only_role_sees_foreign_keys(fk_shapes_db: str) -> None:
         connector.close()
 
 
+def _pk_rows(connector: PostgresDatabase) -> list[list[object]]:
+    pks = connector.get_pks()
+    return pks[
+        ["table_schema", "table_name", "column_name", "ordinal_position"]
+    ].values.tolist()
+
+
+# w.bins declares its key as (warehouse_id, bin_no): key order, not column order.
+_EXPECTED_PK_ROWS = [
+    ["s", "customers", "id", 1],
+    ["w", "bins", "warehouse_id", 1],
+    ["w", "bins", "bin_no", 2],
+    ["w", "warehouses", "id", 1],
+]
+
+
+def test_primary_keys_come_back_in_key_order(fk_shapes_db: str) -> None:
+    connector = create_connector(_admin_dsn(fk_shapes_db))
+    try:
+        assert _pk_rows(connector) == _EXPECTED_PK_ROWS
+    finally:
+        connector.close()
+
+
+def test_select_only_role_sees_primary_keys(fk_shapes_db: str) -> None:
+    """The same ``information_schema`` blind spot as foreign keys: a SELECT-only
+    role read no primary keys, so every refresh cleared them."""
+    host = os.environ.get("POSTGRES_HOST", "localhost")
+    port = os.environ.get("POSTGRES_PORT", "5432")
+    connector = create_connector(
+        f"postgresql://{fk_shapes_db}_reader:reader@{host}:{port}/{fk_shapes_db}"
+    )
+    try:
+        assert _pk_rows(connector) == _EXPECTED_PK_ROWS
+    finally:
+        connector.close()
+
+
+# ----------------------------------------------------------------------------
+# COMMENT ON is how a Postgres owner documents a schema. Comments on tables,
+# views, materialized views and their columns must reach the catalog as
+# descriptions, so compilation starts from them instead of guessing.
+# ----------------------------------------------------------------------------
+
+_COMMENTS_DDL = """
+CREATE SCHEMA c;
+CREATE TABLE c.invoices (id int PRIMARY KEY, amount numeric, note text);
+COMMENT ON TABLE c.invoices IS 'One row per invoice sent to a customer.';
+COMMENT ON COLUMN c.invoices.amount IS 'Total including tax, in USD.';
+CREATE TABLE c.plain (id int);
+CREATE VIEW c.big_invoices AS SELECT id, amount FROM c.invoices WHERE amount > 1000;
+COMMENT ON VIEW c.big_invoices IS 'Invoices over 1000 USD.';
+COMMENT ON COLUMN c.big_invoices.amount IS 'Copied from invoices.amount.';
+CREATE MATERIALIZED VIEW c.invoice_totals AS SELECT sum(amount) AS total FROM c.invoices;
+COMMENT ON MATERIALIZED VIEW c.invoice_totals IS 'Grand total of all invoices.';
+COMMENT ON COLUMN c.invoice_totals.total IS 'Sum of invoices.amount.';
+"""
+
+_EXPECTED_TABLE_DESCRIPTIONS = {
+    "invoices": "One row per invoice sent to a customer.",
+    "plain": None,
+    "big_invoices": "Invoices over 1000 USD.",
+    "invoice_totals": "Grand total of all invoices.",
+}
+
+_EXPECTED_COLUMN_DESCRIPTIONS = {
+    ("invoices", "id"): None,
+    ("invoices", "amount"): "Total including tax, in USD.",
+    ("invoices", "note"): None,
+    ("plain", "id"): None,
+    ("big_invoices", "id"): None,
+    ("big_invoices", "amount"): "Copied from invoices.amount.",
+    ("invoice_totals", "total"): "Sum of invoices.amount.",
+}
+
+
+@pytest.fixture(scope="module")
+def comments_db() -> Iterator[str]:
+    """A scratch database with commented relations, plus a SELECT-only role."""
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    name = f"comments_{uuid.uuid4().hex[:8]}"
+    reader = f"{name}_reader"
+    maintenance = os.environ.get("POSTGRES_DATABASE", "postgres")
+    try:
+        admin = psycopg.connect(_admin_dsn(maintenance), autocommit=True)
+    except Exception as exc:  # noqa: BLE001 — any failure means "no fixture DB"
+        logger.warning("comments_db: postgres not reachable", exc_info=True)
+        pytest.skip(f"postgres not reachable: {exc}")
+    with admin:
+        try:
+            admin.execute(f'CREATE DATABASE "{name}"')
+            admin.execute(f"CREATE ROLE \"{reader}\" LOGIN PASSWORD 'reader'")
+            with psycopg.connect(_admin_dsn(name), autocommit=True) as scratch:
+                scratch.execute(_COMMENTS_DDL)
+                scratch.execute(f'GRANT USAGE ON SCHEMA c TO "{reader}"')
+                scratch.execute(f'GRANT SELECT ON ALL TABLES IN SCHEMA c TO "{reader}"')
+            yield name
+        finally:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            admin.execute(f'DROP ROLE IF EXISTS "{reader}"')
+
+
+def _descriptions(frame: Any, *keys: str) -> dict[Any, str | None]:
+    """``{key: description}`` for schema ``c``, with a missing comment as ``None``."""
+    rows = frame[frame.table_schema == "c"]
+    return {
+        (row[keys[0]] if len(keys) == 1 else tuple(row[k] for k in keys)): (
+            None if pd.isna(row["description"]) else row["description"]
+        )
+        for _, row in rows.iterrows()
+    }
+
+
+def test_table_comments_become_descriptions(comments_db: str) -> None:
+    connector = create_connector(_admin_dsn(comments_db))
+    try:
+        tables = connector.get_tables()
+    finally:
+        connector.close()
+
+    assert _descriptions(tables, "table_name") == _EXPECTED_TABLE_DESCRIPTIONS
+
+
+def test_planted_lookalike_functions_cannot_supply_descriptions(
+    comments_db: str,
+) -> None:
+    """The comment lookups name ``pg_catalog``, so a schema on the search path
+    that defines closer-matching overloads is never called."""
+    planted = """
+    CREATE SCHEMA planted;
+    CREATE FUNCTION planted.obj_description(oid, text) RETURNS text
+        LANGUAGE sql AS $$ SELECT 'planted' $$;
+    CREATE FUNCTION planted.col_description(oid, smallint) RETURNS text
+        LANGUAGE sql AS $$ SELECT 'planted' $$;
+    """
+    with psycopg.connect(_admin_dsn(comments_db), autocommit=True) as admin:
+        admin.execute(planted)
+    connector = create_connector(
+        f"{_admin_dsn(comments_db)}?options=-csearch_path%3Dplanted,public"
+    )
+    try:
+        tables = connector.get_tables()
+        columns = connector.get_columns()
+    finally:
+        connector.close()
+        with psycopg.connect(_admin_dsn(comments_db), autocommit=True) as admin:
+            admin.execute("DROP SCHEMA planted CASCADE")
+
+    assert _descriptions(tables, "table_name") == _EXPECTED_TABLE_DESCRIPTIONS
+    assert (
+        _descriptions(columns, "table_name", "column_name")
+        == _EXPECTED_COLUMN_DESCRIPTIONS
+    )
+
+
+def test_column_comments_become_descriptions(comments_db: str) -> None:
+    """Covers a base table, a view and a materialized view, and leaves an
+    uncommented column empty rather than inventing text for it."""
+    connector = create_connector(_admin_dsn(comments_db))
+    try:
+        columns = connector.get_columns()
+    finally:
+        connector.close()
+
+    assert (
+        _descriptions(columns, "table_name", "column_name")
+        == _EXPECTED_COLUMN_DESCRIPTIONS
+    )
+
+
+def test_select_only_role_sees_comments(comments_db: str) -> None:
+    """A read-only catalog user must get the same descriptions as the owner."""
+    host = os.environ.get("POSTGRES_HOST", "localhost")
+    port = os.environ.get("POSTGRES_PORT", "5432")
+    connector = create_connector(
+        f"postgresql://{comments_db}_reader:reader@{host}:{port}/{comments_db}"
+    )
+    try:
+        tables = connector.get_tables()
+        columns = connector.get_columns()
+    finally:
+        connector.close()
+
+    assert _descriptions(tables, "table_name") == _EXPECTED_TABLE_DESCRIPTIONS
+    assert (
+        _descriptions(columns, "table_name", "column_name")
+        == _EXPECTED_COLUMN_DESCRIPTIONS
+    )
+
+
+def test_comments_reach_the_catalog_frames(comments_db: str) -> None:
+    """The normalised frames ingestion writes keep the descriptions."""
+    connector = create_connector(_admin_dsn(comments_db))
+    try:
+        data = data_for_populate_tabular(connector)
+    finally:
+        connector.close()
+
+    assert _descriptions(data["tables"], "table_name") == _EXPECTED_TABLE_DESCRIPTIONS
+    assert (
+        _descriptions(data["columns"], "table_name", "column_name")
+        == _EXPECTED_COLUMN_DESCRIPTIONS
+    )
+
+
 @pytest.mark.parametrize(
     "sql",
     [
@@ -565,7 +804,7 @@ def test_init_strips_schemas_from_pool_dsn_and_prefers_explicit_list(
         ("get_tables", "n.nspname"),
         ("get_columns", "n.nspname"),
         ("get_views", "v.table_schema"),
-        ("get_pks", "tc.table_schema"),
+        ("get_pks", "ns.nspname"),
         ("get_fks", "src_ns.nspname"),
     ],
 )
@@ -696,3 +935,134 @@ def test_live_schema_allowlist_scopes_pagila_introspection(
     finally:
         scoped.close()
         url_scoped.close()
+
+
+# ----------------------------------------------------------------------------
+# Redshift speaks the Postgres wire protocol and keeps pg_constraint, but its
+# parser predates LATERAL. The key queries must stay inside what both accept.
+# ----------------------------------------------------------------------------
+
+
+def _key_query_sql(method: str) -> str:
+    """The SQL a key-introspection method sends, captured without a database."""
+    sent: list[str] = []
+    connector = PostgresDatabase.__new__(PostgresDatabase)
+    connector.execute = lambda sql, *a, **k: sent.append(sql)  # type: ignore[method-assign]
+    getattr(connector, method)()
+    assert len(sent) == 1
+    return " ".join(sent[0].split()).upper()
+
+
+@pytest.mark.parametrize("method", ["get_pks", "get_fks"])
+def test_key_queries_avoid_lateral_for_redshift(method: str) -> None:
+    sql = _key_query_sql(method)
+    assert "LATERAL" not in sql
+    assert "WITH ORDINALITY" not in sql
+    assert "GENERATE_SERIES(1, CURRENT_SETTING('MAX_INDEX_KEYS')::INT)" in sql
+
+
+_WIDE_KEY_DDL = """
+CREATE TABLE wide (
+    c1 int, c2 int, c3 int, c4 int, c5 int,
+    PRIMARY KEY (c5, c3, c1, c4, c2)
+);
+CREATE TABLE wide_ref (
+    r1 int, r2 int, r3 int, r4 int, r5 int,
+    FOREIGN KEY (r1, r2, r3, r4, r5) REFERENCES wide (c5, c3, c1, c4, c2)
+);
+"""
+
+
+def test_wide_composite_key_keeps_declared_order(fk_shapes_db: str) -> None:
+    """Every key position survives the subscript join, in declared order, and
+    each referencing column pairs with the referenced column at its position."""
+    with psycopg.connect(_admin_dsn(fk_shapes_db), autocommit=True) as conn:
+        conn.execute("CREATE SCHEMA wk")
+        conn.execute("SET search_path TO wk")
+        conn.execute(_WIDE_KEY_DDL)
+    connector = create_connector(_admin_dsn(fk_shapes_db))
+    try:
+        pks = connector.get_pks()
+        wide = pks[(pks.table_schema == "wk") & (pks.table_name == "wide")]
+        assert wide[["column_name", "ordinal_position"]].values.tolist() == [
+            ["c5", 1],
+            ["c3", 2],
+            ["c1", 3],
+            ["c4", 4],
+            ["c2", 5],
+        ]
+        fks = connector.get_fks()
+        ref = fks[(fks.table_schema == "wk") & (fks.table_name == "wide_ref")]
+        assert sorted(ref[["column_name", "referenced_column"]].values.tolist()) == [
+            ["r1", "c5"],
+            ["r2", "c3"],
+            ["r3", "c1"],
+            ["r4", "c4"],
+            ["r5", "c2"],
+        ]
+    finally:
+        connector.close()
+        with psycopg.connect(_admin_dsn(fk_shapes_db), autocommit=True) as conn:
+            conn.execute("DROP SCHEMA wk CASCADE")
+
+
+# ----------------------------------------------------------------------------
+# Relations an extension owns are server telemetry, not business tables.
+# ----------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def extension_db() -> Iterator[str]:
+    """A scratch database with pg_stat_statements installed in ``public``."""
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    name = f"ext_views_{uuid.uuid4().hex[:8]}"
+    maintenance = os.environ.get("POSTGRES_DATABASE", "postgres")
+    try:
+        admin = psycopg.connect(_admin_dsn(maintenance), autocommit=True)
+    except Exception as exc:  # noqa: BLE001 — any failure means "no fixture DB"
+        pytest.skip(f"postgres not reachable: {exc}")
+    with admin:
+        try:
+            admin.execute(f'CREATE DATABASE "{name}"')
+            with psycopg.connect(_admin_dsn(name), autocommit=True) as scratch:
+                try:
+                    scratch.execute("CREATE EXTENSION pg_stat_statements")
+                except (
+                    psycopg.errors.FeatureNotSupported,
+                    psycopg.errors.InsufficientPrivilege,
+                    psycopg.errors.ObjectNotInPrerequisiteState,
+                    psycopg.errors.UndefinedFile,
+                ):
+                    pytest.skip("pg_stat_statements is not installed")
+                scratch.execute("CREATE TABLE orders (id int PRIMARY KEY)")
+                scratch.execute("CREATE VIEW big_orders AS SELECT id FROM orders")
+                # Extension-owned members of the other kinds: a table stays (it
+                # can be a join target, like PostGIS's spatial_ref_sys), a
+                # materialized view goes with the extension's views.
+                scratch.execute("CREATE TABLE ext_table (id int)")
+                scratch.execute(
+                    "ALTER EXTENSION pg_stat_statements ADD TABLE ext_table"
+                )
+                scratch.execute(
+                    "CREATE MATERIALIZED VIEW ext_matview AS SELECT 1 AS id"
+                )
+                scratch.execute(
+                    "ALTER EXTENSION pg_stat_statements ADD MATERIALIZED VIEW ext_matview"
+                )
+            yield name
+        finally:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def test_extension_views_are_not_catalogued(extension_db: str) -> None:
+    connector = create_connector(_admin_dsn(extension_db))
+    try:
+        tables = connector.get_tables()
+        columns = connector.get_columns()
+        views = connector.get_views()
+    finally:
+        connector.close()
+    assert sorted(tables.table_name) == ["big_orders", "ext_table", "orders"]
+    assert set(columns.table_name) == {"big_orders", "ext_table", "orders"}
+    assert list(views.table_name) == ["big_orders"]

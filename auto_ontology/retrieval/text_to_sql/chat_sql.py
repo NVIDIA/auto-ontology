@@ -17,9 +17,14 @@ Only agent-issued SQL reaches the calls here.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import pandas as pd
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
+from sqlglot.tokens import TokenType
 
 from auto_ontology.infra.feature_flags import get_sql_query_timeout_seconds
 
@@ -28,6 +33,171 @@ logger = logging.getLogger(__name__)
 # Generated SQL is normally short, but a pathological statement shouldn't flood
 # the log; keep enough to be recognisable and say how much was cut.
 _MAX_LOGGED_SQL_CHARS = 4000
+
+
+class ReadOnlyViolation(ValueError):
+    """Agent SQL was refused because it is not a single read-only query."""
+
+
+_ROOTS: tuple[type[exp.Expression], ...] = tuple(
+    getattr(exp, name)
+    for name in ("Select", "SetOperation", "Union", "Subquery", "Paren", "With")
+    if hasattr(exp, name)
+)
+_WRITE_NODES: tuple[type[exp.Expression], ...] = tuple(
+    getattr(exp, name)
+    for name in (
+        "Insert",
+        "Update",
+        "Delete",
+        "Merge",
+        "Create",
+        "Drop",
+        "Alter",
+        "AlterTable",
+        "TruncateTable",
+        "Command",
+        "Copy",
+        "Into",
+        "Lock",
+        "Grant",
+        "Revoke",
+        "Set",
+        "Use",
+        "Pragma",
+        "Attach",
+        "Detach",
+        "LoadData",
+        "Transaction",
+        "Commit",
+        "Rollback",
+    )
+    if hasattr(exp, name)
+)
+
+
+# Comments and quoted text, blanked before the fallback's keyword checks so a
+# ``;`` or ``delete`` inside a literal neither hides nor fakes a statement.
+_COMMENTS_AND_LITERALS = re.compile(
+    r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", re.DOTALL
+)
+_FALLBACK_WRITE_WORDS = re.compile(
+    r"\b(insert|update|delete|merge|into|drop|alter|create|replace|truncate|grant"
+    r"|revoke|call|exec|execute|copy|attach|detach|pragma|set|use|lock|commit"
+    r"|rollback|begin)\b",
+    re.IGNORECASE,
+)
+
+
+# Only MySQL-family servers execute the body of a ``/*! ... */`` comment, and
+# sqlglot drops it, so the parsed tree never shows what the server will run.
+# Scanning for the marker "outside quotes" needs each engine's comment and
+# quoting rules, which is how it got bypassed; refusing the marker anywhere in
+# these dialects (and when the dialect is unknown) needs none of them.
+_EXECUTABLE_COMMENT_DIALECTS = frozenset(
+    {"mysql", "starrocks", "doris", "singlestore", "tidb", "mariadb"}
+)
+
+
+# Keywords that start a write statement. sqlglot can fold a ``;``-less batch
+# (T-SQL ``SELECT 1 DELETE FROM t``) into one SELECT, so the token stream is
+# checked as well as the tree. As a function (``INSERT(...)``, ``REPLACE(...)``)
+# they are harmless and allowed.
+_WRITE_TOKENS = frozenset(
+    getattr(TokenType, name)
+    for name in (
+        "DELETE",
+        "INSERT",
+        "UPDATE",
+        "DROP",
+        "ALTER",
+        "CREATE",
+        "MERGE",
+        "TRUNCATE",
+        "GRANT",
+        "EXECUTE",
+    )
+    if hasattr(TokenType, name)
+)
+
+
+def _find_write_token(sql: str, dialect: str | None) -> str | None:
+    """Return the first write keyword in *sql*'s token stream, if any."""
+    tokens = sqlglot.tokenize(sql, read=dialect or None)
+    for previous, token, following in zip([None, *tokens], tokens, [*tokens[1:], None]):
+        if token.token_type not in _WRITE_TOKENS:
+            continue
+        # ``AS update`` / ``t.update`` name something; ``INSERT(...)`` is a call.
+        if previous is not None and previous.token_type in (
+            TokenType.ALIAS,
+            TokenType.DOT,
+        ):
+            continue
+        # ``INSERT(...)`` is a call; ``OPTION (MERGE UNION | JOIN)`` is a hint.
+        if following is not None and following.token_type in (
+            TokenType.L_PAREN,
+            TokenType.UNION,
+            TokenType.JOIN,
+        ):
+            continue
+        return token.text.upper()
+    return None
+
+
+def assert_read_only_sql(sql: str, dialect: str | None = None) -> None:
+    """Raise :class:`ReadOnlyViolation` unless *sql* is one read-only query.
+
+    Deterministic and independent of the LLM: exactly one statement, rooted at
+    a ``SELECT``/set operation, with no write, DDL or session node anywhere in
+    the tree (so DML inside a CTE and ``SELECT ... INTO`` are caught too).
+
+    SQL sqlglot cannot parse (some Oracle syntax, for one) falls back to a
+    conservative text check -- one statement starting with ``SELECT``/``WITH``
+    and containing no write keyword outside comments and literals -- and the connector's own read-only mode remains the backstop. It cannot
+    see what a called function does, so the database account should be
+    read-only as well.
+    """
+    if not sql or not sql.strip().strip(";").strip():
+        raise ReadOnlyViolation("Empty SQL statement.")
+    if ("/*!" in sql or "/*M!" in sql) and (
+        dialect is None or dialect in _EXECUTABLE_COMMENT_DIALECTS
+    ):
+        raise ReadOnlyViolation(
+            "MySQL/MariaDB executable comments (/*! ... */) are refused."
+        )
+    try:
+        trees = [t for t in sqlglot.parse(sql, read=dialect or None) if t is not None]
+    except SqlglotError:
+        stripped = _COMMENTS_AND_LITERALS.sub(" ", sql).strip().rstrip(";").strip()
+        if (
+            ";" in stripped
+            or not stripped.lstrip("( \n\t").lower().startswith(("select", "with"))
+            or _FALLBACK_WRITE_WORDS.search(stripped)
+        ):
+            raise ReadOnlyViolation(
+                "Only a single read-only SELECT statement is allowed."
+            ) from None
+        return
+    if len(trees) != 1:
+        raise ReadOnlyViolation("Only a single SQL statement is allowed.")
+    tree = trees[0]
+    if not isinstance(tree, _ROOTS):
+        raise ReadOnlyViolation(
+            f"Only read-only SELECT statements are allowed, got {type(tree).__name__}."
+        )
+    try:
+        keyword = _find_write_token(sql, dialect)
+    except SqlglotError:
+        keyword = None
+    if keyword is not None:
+        raise ReadOnlyViolation(
+            f"Read-only SELECT statements only; found {keyword} keyword."
+        )
+    bad = tree.find(*_WRITE_NODES)
+    if bad is not None:
+        raise ReadOnlyViolation(
+            f"Read-only SELECT statements only; found {type(bad).__name__}."
+        )
 
 
 def truncate_sql(sql: str) -> str:
@@ -67,7 +237,7 @@ def execute_chat_sql(
 
     A user is waiting on the answer and the pipeline allows one stream at a
     time, so a runaway query would pin the slot. The cap is *timeout_s*, or
-    when that is ``None`` the SQL Query Timeout from Settings > Agent Settings
+    when that is ``None`` the SQL Query Timeout from Settings > Management
     (30s unless an admin changed it, and always 30s without the frontend).
     Connecting and warehouse scheduling may sit outside it, so expect roughly
     the cap plus a couple of seconds of wall clock.
@@ -77,10 +247,23 @@ def execute_chat_sql(
     that doesn't advertise ``supports_statement_timeout`` is called unchanged,
     so the cap never breaks a connector with no way to honour it.
 
-    The statement also runs read-only on connectors advertising
+    The statement must first pass :func:`assert_read_only_sql` on every
+    connector, and also runs read-only on connectors advertising
     ``supports_read_only``: the SQL is model-written, and no parse-level check
     can see what a function it calls does.
     """
+    dialect = getattr(connector, "dialect", None)
+    try:
+        assert_read_only_sql(sql, dialect if isinstance(dialect, str) else None)
+    except ReadOnlyViolation as exc:
+        logger.warning(
+            "[%s] Refused %s (%s):\n%s",
+            getattr(connector, "database_name", None) or "unknown",
+            kind,
+            exc,
+            truncate_sql(sql),
+        )
+        raise
     log_chat_sql(connector, sql, kind=kind)
 
     kwargs: dict[str, Any] = {}

@@ -1,3 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
-  <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 18 9 11.25l4.306 4.307a11.95 11.95 0 0 1 5.814-5.519l2.74-1.22m0 0-5.94-2.28m5.94 2.28-2.28 5.941" />
+<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="AO-IL System / Visualization, Stats">
+<g id="Union">
+<path d="M17.8536 4.14645C18.0488 4.34171 18.0488 4.65829 17.8536 4.85355L14.3632 8.3439C13.9067 8.80044 13.2092 8.91362 12.6317 8.62488L9.82918 7.22361C9.65979 7.13891 9.45708 7.15719 9.30557 7.27082L5.8 9.9C5.57909 10.0657 5.26569 10.0209 5.1 9.8C4.93431 9.57909 4.97909 9.26569 5.2 9.1L8.70557 6.47082C9.1601 6.12993 9.76822 6.07509 10.2764 6.32918L13.0789 7.73045C13.2714 7.8267 13.5039 7.78897 13.6561 7.63679L17.1464 4.14645C17.3417 3.95118 17.6583 3.95118 17.8536 4.14645Z" fill="currentColor"/>
+<path d="M4 14V20H7V14H4ZM6 15H5V19H6V15Z" fill-rule="evenodd" clip-rule="evenodd" fill="currentColor"/>
+<path d="M8 11H11V20H8V11ZM9 12H10V19H9V12Z" fill-rule="evenodd" clip-rule="evenodd" fill="currentColor"/>
+<path d="M12 13V20H15V13H12ZM14 14H13V19H14V14Z" fill-rule="evenodd" clip-rule="evenodd" fill="currentColor"/>
+<path d="M16 9H19V20H16V9ZM17 10H18V19H17V10Z" fill-rule="evenodd" clip-rule="evenodd" fill="currentColor"/>
+</g>
+</g>
 </svg>

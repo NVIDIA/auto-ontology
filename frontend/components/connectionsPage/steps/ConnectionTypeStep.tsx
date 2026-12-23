@@ -12,6 +12,11 @@ export type ConnectionTypeStepProps = {
 	onSelect: (type: ConnectionType) => void;
 };
 
+/** Connectors with an icon of their own; every other one shows the generic database icon. */
+const CONNECTOR_ICONS: Partial<Record<ConnectionType, IconName>> = {
+	[ConnectionType.ODBC]: IconName.Odbc,
+};
+
 const CONNECTOR_TYPES = Object.values(ConnectionType).sort((a, b) =>
 	connectionDisplayName[a].localeCompare(connectionDisplayName[b]),
 );
@@ -22,10 +27,10 @@ export const ConnectionTypeStep = ({ onSelect }: ConnectionTypeStepProps) => (
 			{CONNECTOR_TYPES.map((type) => (
 				<OptionCard key={type} onClick={() => onSelect(type)}>
 					<Icon
-						name={IconName.Database}
-						className="h-8 w-8 text-body dark:text-zinc-300"
+						name={CONNECTOR_ICONS[type] ?? IconName.Database}
+						className="h-6 w-6 text-body"
 					/>
-					<span className="text-sm font-medium text-heading dark:text-zinc-100">
+					<span className="text-sm font-semibold text-heading">
 						{connectionDisplayName[type]}
 					</span>
 				</OptionCard>
