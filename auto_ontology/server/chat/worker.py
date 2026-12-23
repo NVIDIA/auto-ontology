@@ -174,6 +174,29 @@ def _worker_loop(
             else:
                 ask_connectors = connectors
 
+            # Fail closed on the snapshot that will actually execute.
+            # The router admits a tokenless request from its own cached
+            # federation check, which can predate a catalog recovery;
+            # this worker re-resolves connectors per request, so it can
+            # adopt a recovered connection that authenticates as the
+            # signed-in user while the router still says no token is
+            # needed. A shared connector built from such a connection
+            # carries the stored credential and is tagged at build
+            # time; never put it in a chat payload. The exchanged
+            # per-user connector is built outside the registry and is
+            # untagged, so a token-carrying request is unaffected.
+            if any(
+                getattr(connector, "requires_sso_federation", False)
+                for connector in ask_connectors
+            ):
+                raise RuntimeError(
+                    "This connection authenticates as the signed-in user, "
+                    "but the request carried no SSO token"
+                    if subject_token is None
+                    else "This connection authenticates as the signed-in "
+                    "user, and its stored credential cannot serve this chat"
+                )
+
             is_follow_up, processing_question = resolve_follow_up(
                 question=question,
                 history=conversation_history,

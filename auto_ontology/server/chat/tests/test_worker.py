@@ -35,6 +35,8 @@ def _run_loop(
     evidence: str | None = None,
     rejected: int = 0,
     user_id: str | None = "u1",
+    subject_token: str | None = None,
+    exchange_connectors: list | None = None,
 ) -> dict:
     """Drive one ASK through ``_worker_loop`` and return the agent payload it built.
 
@@ -82,10 +84,23 @@ def _run_loop(
         "auto_ontology.retrieval.text_to_sql.main.stream_agent_response", fake_stream
     )
 
+    if exchange_connectors is not None:
+        monkeypatch.setattr(
+            "auto_ontology.connectors.registry.get_connectors_for_subject_token",
+            lambda _token: exchange_connectors,
+        )
+
     in_q = _FakeQueue(
-        [(worker_module._MSG_ASK, ("q", None, None, None, [], evidence, user_id))]
+        [
+            (
+                worker_module._MSG_ASK,
+                ("q", None, None, subject_token, [], evidence, user_id),
+            )
+        ]
     )
-    worker_module._worker_loop(in_q, _FakeQueue())
+    out_q = _FakeQueue()
+    worker_module._worker_loop(in_q, out_q)
+    captured["_puts"] = out_q.puts
     return captured
 
 
@@ -470,3 +485,56 @@ def test_worker_returned_after_shutdown_is_not_kept(
 
     assert pool._standby is None
     assert not worker.is_alive()
+
+
+class _FlaggedConnector:
+    """Shared-cache connector built from a federated connection."""
+
+    requires_sso_federation = True
+
+
+def test_worker_refuses_a_recovered_federated_connector_without_a_token(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Recovery must not let a tokenless request run under the stored PAT.
+
+    The router admits from its own cached federation check, which can
+    predate the catalog recovery this worker just adopted. The guard
+    binds to the snapshot that would execute: no payload is built.
+    """
+    payload = _run_loop(
+        monkeypatch,
+        connector_batches=[["env-connector"], [_FlaggedConnector()]],
+    )
+
+    assert "connectors" not in payload
+    errors = [item for tag, item in payload["_puts"] if tag == worker_module._TAG_ERROR]
+    assert errors and "no SSO token" in errors[0]
+
+
+def test_worker_refuses_a_flagged_connector_from_the_exchange_path(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A token does not bless a shared PAT connector either.
+
+    If the exchange path's fresh catalog read misses the federation and
+    hands back the shared connector, it is still tagged and refused. An
+    untagged exchanged connector proceeds.
+    """
+    payload = _run_loop(
+        monkeypatch,
+        connector_batches=[["env-connector"], ["env-connector"]],
+        subject_token="jwt",
+        exchange_connectors=[_FlaggedConnector()],
+    )
+    assert "connectors" not in payload
+    errors = [item for tag, item in payload["_puts"] if tag == worker_module._TAG_ERROR]
+    assert errors and "stored credential cannot serve" in errors[0]
+
+    payload = _run_loop(
+        monkeypatch,
+        connector_batches=[["env-connector"], ["env-connector"]],
+        subject_token="jwt",
+        exchange_connectors=["exchanged-connector"],
+    )
+    assert payload["connectors"] == ["exchanged-connector"]

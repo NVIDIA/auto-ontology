@@ -678,8 +678,10 @@ def _catalog_outage(monkeypatch: MonkeyPatch, env: str) -> tuple[list, dict]:
         "reads": 0,
         "heal_bad": False,
         "catalog_build_fails": False,
+        "fail_good": False,
         "invalidate_on_catalog_build": False,
         "created": [],
+        "attempts": [],
     }
 
     def list_connections() -> list:
@@ -699,7 +701,10 @@ def _catalog_outage(monkeypatch: MonkeyPatch, env: str) -> tuple[list, dict]:
 
     def create(connection_string: str, **kwargs: object) -> _FakeConnector:
         name = connection_string.rsplit("/", 1)[-1]
+        state["attempts"].append(name)
         if name == "bad" and not state["heal_bad"]:
+            raise ValueError("misconfigured")
+        if name == "good" and state["fail_good"]:
             raise ValueError("misconfigured")
         if name == "catalogbad" and not state.get("heal_catalogbad"):
             raise ValueError("misconfigured")
@@ -809,9 +814,11 @@ def test_catalog_probe_continues_after_rejected_env_entry_heals(
     state["catalog"] = []
     registry.get_connectors()
     _drain(jobs)
-    # Catalog readable and empty: normal env fallback, rebuilt once.
+    # Catalog readable and empty: the env fallback already is that
+    # load, so it is kept in place (healed entries stay appended)
+    # rather than rebuilt, and probing stops.
     connectors, rejected = registry.get_connectors_and_rejected_count()
-    assert [c.database_name for c in connectors] == ["bad", "good"]
+    assert [c.database_name for c in connectors] == ["good", "bad"]
     assert rejected == 0
     reads = state["reads"]
     registry.get_connectors()
@@ -920,6 +927,70 @@ def test_env_rejected_entry_retries_while_catalog_unusable(
     connectors, rejected = registry.get_connectors_and_rejected_count()
     assert [c.database_name for c in connectors] == ["good", "bad"]
     assert rejected == 1
+
+
+def test_recovered_federated_connector_carries_its_requirement(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """The federation requirement travels with the connector object.
+
+    A catalog connection that authenticates as the signed-in user is
+    built with its stored credential in the shared cache. Tagging it at
+    build time lets the chat worker refuse that snapshot even when the
+    router admitted the request tokenless from a stale check.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(monkeypatch, "clickhouse://ch.example.com:8443/good")
+    fallback = registry.get_connectors()
+    assert [c.requires_sso_federation for c in fallback] == [False]
+
+    state["catalog"] = [{"database": "catalog", "sso_federation": True}]
+    registry.get_connectors()
+    _drain(jobs)
+
+    recovered = registry.get_connectors()
+    assert [c.database_name for c in recovered] == ["catalog"]
+    assert [c.requires_sso_federation for c in recovered] == [True]
+
+
+def test_empty_catalog_probe_retries_each_env_entry_once(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A readable empty catalog does not rebuild the env fallback.
+
+    The fallback already is the env load an empty catalog selects, so
+    the probe only ends the provisional state and retries the rejected
+    env entries once. Rebuilding them as a "replacement" attempted the
+    rejected entry twice in one probe and counted the env rejections
+    again as catalog rejections.
+    """
+    from auto_ontology.connectors import registry
+
+    jobs, state = _catalog_outage(
+        monkeypatch,
+        "bogus://db.example/bad,clickhouse://ch.example.com:8443/good",
+    )
+    held, rejected = registry.get_connectors_and_rejected_count()
+    assert [c.database_name for c in held] == ["good"]
+    assert rejected == 1
+
+    state["catalog"] = []
+    state["fail_good"] = True
+    state["attempts"] = []
+    registry.get_connectors()
+    _drain(jobs)
+
+    assert state["attempts"] == ["bad"]
+    assert registry._catalog_unread is False
+    connectors, rejected = registry.get_connectors_and_rejected_count()
+    assert connectors == held
+    assert rejected == 1
+    _drain(jobs)
+    reads = state["reads"]
+    registry.get_connectors()
+    _drain(jobs)
+    assert state["reads"] == reads
 
 
 def test_catalog_recovery_stops_building_after_invalidation(

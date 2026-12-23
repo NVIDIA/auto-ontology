@@ -71,11 +71,16 @@ CONNECTOR_REGISTRY: dict[str, type[SQLDatabase]] = {
 _connectors: list[SQLDatabase] | None = None
 
 # One configured connection, ready to build: (connection_string,
-# schema_allowlist, table_filter, stored_connection). The string is None
-# only for a stored connection whose string could not be built. Building
-# is deterministic on the stored dict, so those are not retried; they
-# heal when the connection is edited, which invalidates this cache.
-_Spec = tuple[str | None, list[str] | None, TableFilter, Mapping[str, Any] | None]
+# schema_allowlist, table_filter, stored_connection,
+# requires_sso_federation). The string is None only for a stored
+# connection whose string could not be built. Building is deterministic
+# on the stored dict, so those are not retried; they heal when the
+# connection is edited, which invalidates this cache. The federation
+# flag travels with the spec so a connector healed or swapped in later
+# still carries the requirement of the connection that built it, instead
+# of the chat path re-deriving it from a separate catalog read that can
+# disagree with the snapshot that executes.
+_Spec = tuple[str | None, list[str] | None, TableFilter, Mapping[str, Any] | None, bool]
 
 # Connections rejected with ValueError at load time. They are remembered,
 # not forgotten: a rejection can be recoverable (an Oracle ssl_ca file
@@ -433,17 +438,19 @@ def _load_spec(spec: _Spec) -> SQLDatabase:
     connection whose string could not be built is rejected without a
     construction attempt and is not retried.
     """
-    connection_string, schemas, table_filter, _ = spec
+    connection_string, schemas, table_filter, _, requires_sso_federation = spec
     if connection_string is None:
         raise ValueError("Connection spec has no connection string")
-    return create_connector(
+    connector = create_connector(
         connection_string, schemas=schemas, table_filter=table_filter
     )
+    connector.requires_sso_federation = requires_sso_federation
+    return connector
 
 
 def _describe_spec(spec: _Spec) -> str:
     """Name a spec for a log line without leaking its credentials."""
-    connection_string, _, _, connection = spec
+    connection_string, _, _, connection, _ = spec
     if connection_string is not None:
         return redact_connection_string(connection_string)
     return f"database {(connection or {}).get('database')!r}"
@@ -558,119 +565,141 @@ def _retry_rejected(
                 "fallback until the next probe"
             )
         else:
-            # Build the replacement before touching the fallback. A
-            # transient failure here (one catalog connector raising
-            # OSError) must not discard the healthy env set and leave
-            # the next caller facing a raising empty cache.
-            try:
-                replacement = _build_load(
-                    connections,
-                    should_continue=lambda: (
-                        generation == _cache_generation and token == _retry_token
-                    ),
-                )
-            except _StaleBuild:
-                # Settings changed mid-build; entries not yet started
-                # were never built from the captured settings, and
-                # the builder closed the unpublished attempt. The
-                # invalidation already reset the retry state.
-                with _connectors_lock:
-                    if token == _retry_token:
-                        _retry_in_progress = False
-                return
-            except Exception as exc:
-                # Type only: the construction failure was already
-                # logged scrubbed by create_connector.
-                logger.warning(
-                    "Catalog readable but its connectors failed to load "
-                    "(%s); keeping the CONNECTION_STRINGS fallback "
-                    "until the next probe",
-                    type(exc).__name__,
-                )
-                # Fall through to the env retry below: retaining the
-                # fallback must not starve its rejected env entries
-                # while the catalog stays unusable. The merge there
-                # clears the in-progress flag and sets the next
-                # probe time. The failed build published nothing,
-                # so every catalog connection it read is unloaded
-                # and counts as rejected until a swap succeeds.
-                with _connectors_lock:
-                    if generation == _cache_generation and _catalog_unread:
-                        _catalog_rejected_count = len(connections)
-            else:
-                retained = False
-                to_close: list[SQLDatabase] = []
+            if not connections:
+                # Readable and empty: the env fallback already is the
+                # load an empty catalog selects, so there is no
+                # replacement to build. Rebuilding it here attempted
+                # each rejected env entry a second time in this probe
+                # (once as the "replacement", once in the retry below)
+                # and counted those env rejections again as catalog
+                # rejections. End the provisional state and fall
+                # through to the single env retry.
                 with _connectors_lock:
                     if (
                         generation == _cache_generation
-                        and _connectors
                         and _catalog_unread
-                        and replacement is not None
-                        and not replacement[0]
-                        and replacement[1]
-                    ):
-                        # Readable but unusable: every stored connection
-                        # was rejected, so the replacement would withdraw
-                        # a serving fallback for an empty set. Keep the
-                        # fallback provisional and probe again next
-                        # interval; a Settings edit invalidates anyway,
-                        # and a recoverable rejection heals into a swap.
-                        # An empty fallback has nothing to protect, so it
-                        # still swaps and retries the catalog specs.
-                        retained = True
-                        _catalog_rejected_count = len(replacement[1])
-                        logger.info(
-                            "Catalog readable but no stored connection "
-                            "loaded; keeping the CONNECTION_STRINGS "
-                            "fallback until the next probe"
-                        )
-                    elif (
-                        generation == _cache_generation
                         and _connectors is not None
-                        and _catalog_unread
                     ):
-                        # Swap, do not merge: which source wins is the
-                        # normal load's existing catalog-first rule, not a
-                        # merge invented here. The fallback is retired
-                        # rather than closed, because callers may still
-                        # hold it; it closes on the next invalidation.
-                        _retired_connectors.extend(_connectors)
-                        if replacement is None:
-                            _connectors = None
-                            _rejected_specs = []
-                            _rejected_retry_after = 0.0
-                        else:
-                            _connectors, _rejected_specs = replacement
-                            _rejected_retry_after = (
-                                time.monotonic() + _REJECTED_RETRY_INTERVAL_S
-                                if _rejected_specs
-                                else 0.0
-                            )
                         _catalog_unread = False
                         _catalog_rejected_count = 0
-                        if token == _retry_token:
-                            _retry_in_progress = False
-                        _cache_generation += 1
-                        _retry_token += 1
                         logger.info(
-                            "Catalog readable again; replaced the "
-                            "CONNECTION_STRINGS fallback cache"
+                            "Catalog readable and empty; keeping the "
+                            "CONNECTION_STRINGS fallback as the load"
                         )
-                    elif replacement is not None:
-                        # Invalidated or reloaded while building: this
-                        # replacement was never published, so nobody
-                        # holds it and it can close now.
+            else:
+                # Build the replacement before touching the fallback. A
+                # transient failure here (one catalog connector raising
+                # OSError) must not discard the healthy env set and leave
+                # the next caller facing a raising empty cache.
+                try:
+                    replacement = _build_load(
+                        connections,
+                        should_continue=lambda: (
+                            generation == _cache_generation and token == _retry_token
+                        ),
+                    )
+                except _StaleBuild:
+                    # Settings changed mid-build; entries not yet started
+                    # were never built from the captured settings, and
+                    # the builder closed the unpublished attempt. The
+                    # invalidation already reset the retry state.
+                    with _connectors_lock:
                         if token == _retry_token:
                             _retry_in_progress = False
-                        to_close = replacement[0]
-                    elif token == _retry_token:
-                        _retry_in_progress = False
-                for connector in to_close:
-                    _close_quietly(connector)
-                if not retained:
                     return
-                # Retained: fall through to the env retry below,
-                # which clears the in-progress flag at its merge.
+                except Exception as exc:
+                    # Type only: the construction failure was already
+                    # logged scrubbed by create_connector.
+                    logger.warning(
+                        "Catalog readable but its connectors failed to load "
+                        "(%s); keeping the CONNECTION_STRINGS fallback "
+                        "until the next probe",
+                        type(exc).__name__,
+                    )
+                    # Fall through to the env retry below: retaining the
+                    # fallback must not starve its rejected env entries
+                    # while the catalog stays unusable. The merge there
+                    # clears the in-progress flag and sets the next
+                    # probe time. The failed build published nothing,
+                    # so every catalog connection it read is unloaded
+                    # and counts as rejected until a swap succeeds.
+                    with _connectors_lock:
+                        if generation == _cache_generation and _catalog_unread:
+                            _catalog_rejected_count = len(connections)
+                else:
+                    retained = False
+                    to_close: list[SQLDatabase] = []
+                    with _connectors_lock:
+                        if (
+                            generation == _cache_generation
+                            and _connectors
+                            and _catalog_unread
+                            and replacement is not None
+                            and not replacement[0]
+                            and replacement[1]
+                        ):
+                            # Readable but unusable: every stored connection
+                            # was rejected, so the replacement would withdraw
+                            # a serving fallback for an empty set. Keep the
+                            # fallback provisional and probe again next
+                            # interval; a Settings edit invalidates anyway,
+                            # and a recoverable rejection heals into a swap.
+                            # An empty fallback has nothing to protect, so it
+                            # still swaps and retries the catalog specs.
+                            retained = True
+                            _catalog_rejected_count = len(replacement[1])
+                            logger.info(
+                                "Catalog readable but no stored connection "
+                                "loaded; keeping the CONNECTION_STRINGS "
+                                "fallback until the next probe"
+                            )
+                        elif (
+                            generation == _cache_generation
+                            and _connectors is not None
+                            and _catalog_unread
+                        ):
+                            # Swap, do not merge: which source wins is the
+                            # normal load's existing catalog-first rule, not a
+                            # merge invented here. The fallback is retired
+                            # rather than closed, because callers may still
+                            # hold it; it closes on the next invalidation.
+                            _retired_connectors.extend(_connectors)
+                            if replacement is None:
+                                _connectors = None
+                                _rejected_specs = []
+                                _rejected_retry_after = 0.0
+                            else:
+                                _connectors, _rejected_specs = replacement
+                                _rejected_retry_after = (
+                                    time.monotonic() + _REJECTED_RETRY_INTERVAL_S
+                                    if _rejected_specs
+                                    else 0.0
+                                )
+                            _catalog_unread = False
+                            _catalog_rejected_count = 0
+                            if token == _retry_token:
+                                _retry_in_progress = False
+                            _cache_generation += 1
+                            _retry_token += 1
+                            logger.info(
+                                "Catalog readable again; replaced the "
+                                "CONNECTION_STRINGS fallback cache"
+                            )
+                        elif replacement is not None:
+                            # Invalidated or reloaded while building: this
+                            # replacement was never published, so nobody
+                            # holds it and it can close now.
+                            if token == _retry_token:
+                                _retry_in_progress = False
+                            to_close = replacement[0]
+                        elif token == _retry_token:
+                            _retry_in_progress = False
+                    for connector in to_close:
+                        _close_quietly(connector)
+                    if not retained:
+                        return
+                    # Retained: fall through to the env retry below,
+                    # which clears the in-progress flag at its merge.
     healed: list[tuple[SQLDatabase, str]] = []
     still_rejected: list[_Spec] = []
     try:
@@ -782,11 +811,13 @@ def _build_load(
     cancellation.
     """
     # Each spec is (connection_string, schema_allowlist, table_filter,
-    # stored_connection). The schema filter is honoured only during
-    # ingestion introspection (Databricks, Snowflake, Kyuubi, Trino,
+    # stored_connection, requires_sso_federation). The schema filter is
+    # honoured only during ingestion introspection (Databricks, Snowflake, Kyuubi, Trino,
     # BigQuery, Fabric, and Oracle); it is inert for retrieval, which
     # executes SQL rather than introspecting. The table filter is
     # likewise ingestion-only, but applies to every connector.
+    from auto_ontology.connectors.databricks_oauth import uses_sso_federation
+
     specs: list[_Spec] = []
     rejected: list[_Spec] = []
     for conn in connections:
@@ -798,13 +829,16 @@ def _build_load(
                 schema_filter(conn),
                 _table_filter(conn),
                 None,
+                uses_sso_federation(conn),
             )
         except Exception as exc:
             # Isolate this stored connection like a construction
             # failure below. Falling through to CONNECTION_STRINGS
             # here would silently swap the configured catalog for
             # whatever the environment holds.
-            spec = (None, None, TableFilter(), conn)
+            # No string, so this spec is never built or tagged; the
+            # flag is irrelevant here.
+            spec = (None, None, TableFilter(), conn, False)
             logger.warning(
                 "Skipping misconfigured connection: %s (%s)",
                 _describe_spec(spec),
@@ -817,7 +851,7 @@ def _build_load(
         # CONNECTION_STRINGS carries no connection dict, so an env-configured
         # connection cannot express a table filter.
         specs = [
-            (connection_string, None, TableFilter(), None)
+            (connection_string, None, TableFilter(), None, False)
             for connection_string in configured_connection_strings()
         ]
     if not specs and not rejected:
