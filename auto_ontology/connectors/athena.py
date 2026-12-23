@@ -24,8 +24,9 @@ the SQL, and those differences shape this connector:
 * **Metered scans.** Athena bills by bytes scanned and has no per-statement
   cap. The cap is a workgroup setting, so run this connector in a dedicated
   workgroup with a per-query data usage limit. The bounded profiling sample is
-  cheap; the ``SELECT DISTINCT`` probes read whole columns, which is what the
-  Distinct Column Sample Values setting turns off.
+  cheap; the queries after it read whole columns, which is what the Distinct
+  Column Sample Values and Validate Semantic Foreign Keys Relations settings
+  turn off.
 * **Query history from the API, opt-in.** Unlike Trino, Athena keeps each
   workgroup's recent executions, so :meth:`AthenaDatabase.get_queries` can
   return real history. A workgroup is shared, so that history is other users'
@@ -410,7 +411,7 @@ def _timestamp_text(value: datetime) -> str:
     was read from, and a comparison with it would match nothing. Only a pandas
     ``Timestamp`` goes down to nanoseconds, and it keeps them for that reason.
     """
-    if getattr(value, "nanosecond", 0):
+    if isinstance(value, pd.Timestamp) and value.nanosecond:
         return value.isoformat(sep=" ", timespec="nanoseconds")
     precision = "microseconds" if value.microsecond % 1000 else "milliseconds"
     return value.isoformat(sep=" ", timespec=precision)

@@ -187,19 +187,22 @@ a connection at another account's catalog: delete it, and create the new one
 only once its ingested catalog has been removed. That happens in the background
 after the connection has already left the list, so the UI does not show when it
 is done: the ingestion service logs `delete_all_data: removed ... for database
-<name>` when it is, or `Background delete-ingest failed` if it did not. A
-connection recreated under the same name before then can lose what it has just
-ingested.
+<name>` when it is, or `Background delete-ingest failed` if it did not. If the
+API server logs `Failed to trigger reset`, the request never reached the
+ingestion service and neither line appears. A connection recreated under the
+same name before the delete is done can lose what it has just ingested.
 
 **Cost.** Athena bills by bytes scanned and has no per-query cap a client can
 set. Run the connection in a dedicated workgroup with a per-query data usage
 limit; a query over the limit is cancelled. A cancelled `SELECT DISTINCT` probe
-leaves the column with the values found in the row sample; a cancelled sample
-query leaves the whole table unprofiled. The profiling sample
-(`SELECT ... LIMIT 1000`) is cheap, but the `SELECT DISTINCT` probes read whole
-columns, so consider turning off **Distinct Column Sample Values** under
-**Settings → Configurations** on large tables. A dedicated workgroup has no
-analyst queries in its own history, which is what `history_workgroup` is for.
+leaves the column with only its most common values from the row sample; a
+cancelled sample query leaves the whole table unprofiled. The profiling sample
+(`SELECT ... LIMIT 1000`) is cheap, but the queries that follow it read whole
+columns. On large tables, consider turning off two settings under
+**Settings → Configurations**: **Distinct Column Sample Values** (the distinct
+values of each column) and **Validate Semantic Foreign Keys Relations** (value
+probes on key columns and join checks). A dedicated workgroup has no analyst
+queries in its own history, which is what `history_workgroup` is for.
 When the connection is limited to certain schemas, history keeps only queries
 run with one of them (or none) as the current database; a query run from any
 other database is left out even if it names an ingested table in full.
