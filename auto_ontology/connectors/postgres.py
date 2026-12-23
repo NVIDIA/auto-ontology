@@ -186,6 +186,12 @@ class PostgresDatabase(SQLDatabase):
         ``description`` is the relation's ``COMMENT ON``, or NULL. It seeds the
         catalog description of a relation catalogued for the first time; a
         re-ingest never overwrites a stored description (see ``catalog/diff.py``).
+
+        Relations an extension owns (``pg_depend`` type ``e``) are left out: the
+        views ``pg_stat_statements`` creates in ``public`` are server telemetry,
+        and ingesting them spends LLM calls on them and offers their columns as
+        foreign-key targets. :meth:`get_columns` and :meth:`get_views` apply the
+        same rule so the three stay consistent.
         """
         view_type = TableTypes.VIEW
         materialized_view_type = TableTypes.MATERIALIZED_VIEW
@@ -211,6 +217,14 @@ class PostgresDatabase(SQLDatabase):
               -- text-to-SQL will offer it and every query dies with
               -- "permission denied".
               AND has_table_privilege(c.oid, 'SELECT')
+              -- An extension's own views (pg_stat_statements) live in an
+              -- ordinary schema; they are server telemetry, not business data.
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_depend d
+                  WHERE d.classid = 'pg_class'::regclass
+                    AND d.objid = c.oid
+                    AND d.deptype = 'e'
+              )
             ORDER BY n.nspname, c.relname
         """)
 
@@ -267,6 +281,14 @@ class PostgresDatabase(SQLDatabase):
               AND c.relispartition = false
               AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
               AND has_table_privilege(c.oid, 'SELECT')
+              -- An extension's own views (pg_stat_statements) live in an
+              -- ordinary schema; they are server telemetry, not business data.
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_depend d
+                  WHERE d.classid = 'pg_class'::regclass
+                    AND d.objid = c.oid
+                    AND d.deptype = 'e'
+              )
               AND a.attnum > 0
               AND NOT a.attisdropped
             ORDER BY n.nspname, c.relname, a.attnum
@@ -307,6 +329,13 @@ class PostgresDatabase(SQLDatabase):
                 v.view_definition  AS view_definition
             FROM information_schema.views v
             WHERE v.table_schema NOT IN ('pg_catalog', 'information_schema')
+              -- Skip views an extension owns (see get_tables).
+              AND NOT EXISTS (
+                  SELECT 1 FROM pg_depend d
+                  WHERE d.classid = 'pg_class'::regclass
+                    AND d.objid = format('%I.%I', v.table_schema, v.table_name)::regclass
+                    AND d.deptype = 'e'
+              )
             ORDER BY v.table_schema, v.table_name
         """)
 

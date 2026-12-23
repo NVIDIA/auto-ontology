@@ -699,3 +699,47 @@ def test_wide_composite_key_keeps_declared_order(fk_shapes_db: str) -> None:
         connector.close()
         with psycopg.connect(_admin_dsn(fk_shapes_db), autocommit=True) as conn:
             conn.execute("DROP SCHEMA wk CASCADE")
+
+
+# ----------------------------------------------------------------------------
+# Relations an extension owns are server telemetry, not business tables.
+# ----------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def extension_db() -> Iterator[str]:
+    """A scratch database with pg_stat_statements installed in ``public``."""
+    if not os.environ.get("POSTGRES_USER"):
+        pytest.skip("POSTGRES_* not set")
+    name = f"ext_views_{uuid.uuid4().hex[:8]}"
+    maintenance = os.environ.get("POSTGRES_DATABASE", "postgres")
+    try:
+        admin = psycopg.connect(_admin_dsn(maintenance), autocommit=True)
+    except Exception as exc:  # noqa: BLE001 — any failure means "no fixture DB"
+        pytest.skip(f"postgres not reachable: {exc}")
+    with admin:
+        try:
+            admin.execute(f'CREATE DATABASE "{name}"')
+            with psycopg.connect(_admin_dsn(name), autocommit=True) as scratch:
+                try:
+                    scratch.execute("CREATE EXTENSION pg_stat_statements")
+                except psycopg.errors.FeatureNotSupported:
+                    pytest.skip("pg_stat_statements is not installed")
+                scratch.execute("CREATE TABLE orders (id int PRIMARY KEY)")
+                scratch.execute("CREATE VIEW big_orders AS SELECT id FROM orders")
+            yield name
+        finally:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def test_extension_views_are_not_catalogued(extension_db: str) -> None:
+    connector = create_connector(_admin_dsn(extension_db))
+    try:
+        tables = connector.get_tables()
+        columns = connector.get_columns()
+        views = connector.get_views()
+    finally:
+        connector.close()
+    assert sorted(tables.table_name) == ["big_orders", "orders"]
+    assert set(columns.table_name) == {"big_orders", "orders"}
+    assert list(views.table_name) == ["big_orders"]
