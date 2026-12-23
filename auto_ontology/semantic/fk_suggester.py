@@ -151,6 +151,14 @@ def name_rule_target(
     forms = {stem, f"{stem}s", f"{stem}es"}
     if stem.endswith("y"):
         forms.add(f"{stem[:-1]}ies")
+    # Reverse the simple plural spellings too, without treating common
+    # singular endings (business, status, analysis) as a trailing plural s.
+    if stem.endswith("ies") and len(stem) > 3:
+        forms.add(f"{stem[:-3]}y")
+    if stem.endswith(("ches", "shes", "xes", "zes", "sses", "uses")):
+        forms.add(stem[:-2])
+    if stem.endswith("s") and not stem.endswith(("ss", "us", "is")):
+        forms.add(stem[:-1])
     own = (table.get("schema_name") or "", table.get("name") or "")
     matches = sorted(
         {match for form in forms for match in key_tables.get(form, []) if match != own}

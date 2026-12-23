@@ -68,6 +68,65 @@ def test_name_rule_leaves_other_columns_alone(column: str) -> None:
     assert name_rule_target(column, _LOAN, _KEYED) is None
 
 
+@pytest.mark.parametrize(
+    ("column", "target"),
+    [
+        ("customers_id", "customer"),
+        ("CustomersID", "customer"),
+        ("companies_id", "company"),
+        ("branches_id", "branch"),
+        ("statuses_id", "status"),
+        ("status_id", "status"),
+        ("business_id", "business"),
+        ("analysis_id", "analysis"),
+    ],
+)
+def test_reverse_plural(column: str, target: str) -> None:
+    keyed = build_key_table_index(
+        [{"name": target, "schema_name": "main", "pk": ["id"]}]
+    )
+    assert name_rule_target(column, _LOAN, keyed) == f"main.{target}"
+
+
+@pytest.mark.parametrize(
+    ("column", "target"),
+    [("status_id", "statu"), ("business_id", "busines"), ("analysis_id", "analysi")],
+)
+def test_singular_s_is_not_stripped(column: str, target: str) -> None:
+    keyed = build_key_table_index(
+        [{"name": target, "schema_name": "main", "pk": ["id"]}]
+    )
+    assert name_rule_target(column, _LOAN, keyed) is None
+
+
+@pytest.mark.parametrize(
+    ("targets", "source", "expected"),
+    [
+        (["main.customer", "main.customers"], _LOAN, None),
+        (["sales.customer", "hr.customer"], _LOAN, None),
+        (["sales.customer", "main.customer"], _LOAN, "main.customer"),
+        (["main.customer"], {"name": "customer", "schema_name": "main"}, None),
+    ],
+)
+def test_reverse_plural_preserves_exclusions(
+    targets: list[str], source: dict[str, str], expected: str | None
+) -> None:
+    keyed = build_key_table_index(
+        [
+            {"name": name, "schema_name": schema, "pk": ["id"]}
+            for schema, name in (target.split(".") for target in targets)
+        ]
+    )
+    assert name_rule_target("customers_id", source, keyed) == expected
+
+
+def test_reverse_plural_requires_single_column_key() -> None:
+    keyed = build_key_table_index(
+        [{"name": "customer", "schema_name": "main", "pk": ["id", "tenant"]}]
+    )
+    assert name_rule_target("customers_id", _LOAN, keyed) is None
+
+
 def test_name_rule_prefers_the_tables_own_schema() -> None:
     staff = {"name": "staff", "schema_name": "hr"}
 
