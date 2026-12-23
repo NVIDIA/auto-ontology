@@ -286,6 +286,30 @@ def test_an_unknown_sort_is_refused(
     listing["page_uploads"].assert_not_called()
 
 
+def test_an_unknown_state_is_refused(
+    client: TestClient, listing: dict[str, MagicMock]
+) -> None:
+    response = client.get(
+        "/api/conversation-uploads", params={"states": "ready,readyy"}
+    )
+
+    assert response.status_code == 422
+    assert "readyy" in response.json()["detail"]
+    listing["page_uploads"].assert_not_called()
+
+
+def test_file_types_are_read_in_upper_case(
+    client: TestClient, listing: dict[str, MagicMock]
+) -> None:
+    client.get("/api/conversation-uploads", params={"file_types": "csv,none,Json"})
+
+    assert listing["page_uploads"].call_args.kwargs["file_types"] == [
+        "CSV",
+        "none",
+        "JSON",
+    ]
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [

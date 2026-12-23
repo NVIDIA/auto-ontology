@@ -22,16 +22,6 @@ export const canRebuild = (upload: ConversationUpload): boolean =>
 	(upload.status === ConversationUploadStatus.Ready ||
 		upload.status === ConversationUploadStatus.Failed);
 
-/** Why Rebuild Graph is unavailable for an upload; undefined when it is available. */
-export const rebuildBlockedReason = (upload: ConversationUpload): string | undefined => {
-	if (canRebuild(upload)) return undefined;
-	// An ingest still running has no turns yet either; it is waited for, not redone.
-	if (isProcessing(upload)) return 'Available once the current step has finished.';
-	if (upload.turns === 0)
-		return 'Nothing to rebuild: no turns were ingested from this file. Delete it and upload it again.';
-	return 'Available once the current step has finished.';
-};
-
 /** The Status filter's options are these states, which the backend filters by. */
 export const STATE_LABEL: Record<ConversationUploadState, string> = {
 	ingesting: 'Ingesting',
@@ -59,6 +49,18 @@ export const uploadState = (upload: ConversationUpload): ConversationUploadState
 };
 
 export const statusLabel = (upload: ConversationUpload): string => STATE_LABEL[uploadState(upload)];
+
+/** Why Rebuild Graph is unavailable for an upload; undefined when it is available. */
+export const rebuildBlockedReason = (upload: ConversationUpload): string | undefined => {
+	if (canRebuild(upload)) return undefined;
+	if (uploadState(upload) === 'delete_failed')
+		return 'The delete stopped with an error. Delete the file again.';
+	// An ingest still running has no turns yet either; it is waited for, not redone.
+	if (isProcessing(upload)) return 'Available once the current step has finished.';
+	if (upload.turns === 0)
+		return 'Nothing to rebuild: no turns were ingested from this file. Delete it and upload it again.';
+	return 'Available once the current step has finished.';
+};
 
 /** How the backend names each order the Sort menu offers. */
 export const SORT_PARAM: Record<FileSortField, ConversationUploadSort> = {

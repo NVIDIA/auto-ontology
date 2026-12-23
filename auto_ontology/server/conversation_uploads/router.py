@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
@@ -210,9 +210,7 @@ def list_conversation_uploads(
             "only files in any of them."
         ),
     ),
-    sort_by: Literal[
-        "name", "type", "status", "size", "uploaded_by", "uploaded_at"
-    ] = Query(
+    sort_by: uploads_dal.UploadSort = Query(
         default="uploaded_at",
         description=(
             "What to order the files by. ``name`` leaves the extension out, "
@@ -237,10 +235,18 @@ def list_conversation_uploads(
     listed: it is kept in step with the chats, not uploaded.
     """
     enforce_edit(request, _READ)
+    wanted_states = _csv(states)
+    unknown = sorted(set(wanted_states) - set(uploads_dal.UPLOAD_STATES))
+    if unknown:
+        raise HTTPException(
+            status_code=422, detail=f"Unknown states: {', '.join(unknown)}"
+        )
     filters = {
         "search": query,
-        "file_types": _csv(file_types),
-        "states": _csv(states),
+        "file_types": [
+            t if t == uploads_dal.NO_FILE_TYPE else t.upper() for t in _csv(file_types)
+        ],
+        "states": wanted_states,
     }
     rows = uploads_dal.page_uploads(
         **filters, sort_by=sort_by, descending=descending, skip=skip, limit=limit

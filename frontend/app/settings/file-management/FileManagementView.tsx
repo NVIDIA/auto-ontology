@@ -49,6 +49,7 @@ import {
 	STATE_LABEL,
 	statusLabel,
 	uploaderName,
+	uploadState,
 	type FileSortField,
 } from './files';
 import { FileUploadModal, type UploadOutcome } from './FileUploadModal';
@@ -103,7 +104,7 @@ const StatusCell = ({ upload }: { upload: ConversationUpload }) => (
 		className={`inline-flex h-6 items-center gap-1.5 rounded-lg px-2 text-sm ${statusPillClass(upload)}`}
 		title={
 			upload.error ??
-			(statusLabel(upload) === 'Ingest stalled'
+			(uploadState(upload) === 'ingest_stalled'
 				? 'This ingest has run for over an hour and will not finish. Delete the file and upload it again.'
 				: undefined)
 		}
@@ -160,6 +161,9 @@ export const FileManagementView = () => {
 	const listing = uploadsQuery.data;
 	const uploads = listing?.data ?? [];
 	const total = listing?.total ?? 0;
+	const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+	// Files can leave this listing between reads: deleted elsewhere, or out of a Status filter.
+	if (listing && !uploadsQuery.isPlaceholderData && page > lastPage) setPage(lastPage);
 	// The file types ignore the filters, so they say whether anything was uploaded at all.
 	const hasFiles = (listing?.file_types.length ?? 0) > 0;
 
@@ -211,14 +215,11 @@ export const FileManagementView = () => {
 
 	const remove = async (upload: ConversationUpload) => {
 		const res = await conversationUploadsApi.delete(upload.id);
+		refresh();
 		if (res.error) {
-			refresh();
 			setToast(errorToast(res.message ?? 'The file could not be deleted.'));
 			return;
 		}
-		// The last file on a later page takes the list back a page rather than leave it empty.
-		if (uploads.length === 1 && page > 1) setPage(page - 1);
-		refresh();
 		setToast({ message: `"${upload.file_name}" deleted`, variant: ToastVariant.Success });
 	};
 

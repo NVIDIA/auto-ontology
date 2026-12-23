@@ -40,7 +40,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal, get_args
 
 from sqlalchemy import (
     ColumnElement,
@@ -800,7 +800,8 @@ def list_uploads() -> list[dict[str, Any]]:
 
 
 #: What the uploaded-files page can be ordered by.
-UPLOAD_SORTS = ("name", "type", "status", "size", "uploaded_by", "uploaded_at")
+UploadSort = Literal["name", "type", "status", "size", "uploaded_by", "uploaded_at"]
+UPLOAD_SORTS: tuple[str, ...] = get_args(UploadSort)
 
 #: The file-type filter's value for a name without an extension. Types are
 #: upper case, so no extension can be mistaken for it.
