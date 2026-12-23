@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from auto_ontology.semantic.deterministic import (
     column_attribute_specs,
+    describe_columns,
     fill_missing_column_descriptions,
     fk_source_columns,
     fk_target_table_names,
@@ -21,6 +22,30 @@ from auto_ontology.semantic.deterministic import (
 )
 
 _MODULE = "auto_ontology.semantic.deterministic"
+
+
+def test_description_binding_accepts_only_exact_names_or_prompt_annotations() -> None:
+    from auto_ontology.semantic.models import ColumnDescriptionResult
+
+    rows = [
+        ("id_other", "not the id"),
+        ("id (derived)", "not the id either"),
+        ("id (integer)", "alias appears before the exact name"),
+        ("id", "the identifier"),
+        ("id", "later exact duplicate"),
+        ("credits (total)", "  "),
+        ("credits (total) (decimal(8,2))", "the credits"),
+    ]
+    reply = ColumnDescriptionResult.model_validate(
+        {"descriptions": [{"column_name": n, "description": d} for n, d in rows]}
+    )
+    with (
+        patch(f"{_MODULE}.get_llm_client"),
+        patch(f"{_MODULE}.invoke_with_structured_output", return_value=reply),
+    ):
+        assert describe_columns(
+            "system", "input", {"id": "integer", "credits (total)": "decimal(8,2)"}
+        ) == {"id": "the identifier", "credits (total)": "the credits"}
 
 
 def test_excludes_suggested_fk_columns() -> None:
