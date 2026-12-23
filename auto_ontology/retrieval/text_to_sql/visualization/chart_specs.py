@@ -162,6 +162,11 @@ def _aggregate(
     if work.empty:
         return [], []
 
+    # Averages and percentages can't be added up, so leave these to the table.
+    if work.duplicated([c for c in (x_col, hue_col) if c]).any():
+        logger.info("aggregate: more than one row per point for %r — skip", x_col)
+        return [], []
+
     y_numeric = pd.to_numeric(work[y_col], errors="coerce")
     if not bool(y_numeric.notna().all()):
         logger.info("aggregate: %r holds no numeric measure — skip", y_col)

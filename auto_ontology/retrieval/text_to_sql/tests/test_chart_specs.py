@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 import pandas as pd
+import pytest
 
 from auto_ontology.retrieval.text_to_sql.visualization.chart_specs import (
     build_chart_spec,
@@ -100,6 +101,20 @@ def test_time_series_line_aggregation_preserves_ascending_order_for_ordered_type
         "2026-02-01",
         "2026-03-01",
     ]
+
+
+@pytest.mark.parametrize("hue", [None, "store", "rating"])
+def test_no_chart_when_rows_share_a_point(hue: str | None) -> None:
+    df = pd.DataFrame(
+        {
+            "month": ["2022-02"] * 4,
+            "store": ["1", "1", "2", "2"],
+            "rating": ["G", "PG", "G", "PG"],
+            "avg_payment": [3.88, 2.49, 5.29, 3.87],
+        }
+    )
+    plot = _plot(x="month", y="avg_payment", hue=hue, plot_type="line")
+    assert build_chart_spec(df, plot) is None
 
 
 # --- results with no numeric measure are listings, not charts ----------------
@@ -423,16 +438,15 @@ def test_native_number_and_zero_padded_text_remain_distinct_categories() -> None
     df = _parsed(
         [
             {"zip_code": 2134, "orders": 3},
-            {"zip_code": "2134", "orders": 5},
             {"zip_code": "02134", "orders": 5},
         ]
     )
-    assert df["zip_code"].tolist() == ["2134", "2134", "02134"]
+    assert df["zip_code"].tolist() == ["2134", "02134"]
 
     spec = build_chart_spec(df, _plot(x="zip_code", y="orders"))
 
     assert spec is not None
     assert spec["data"] == [
-        {"zip_code": "2134", "orders": 8},
+        {"zip_code": "2134", "orders": 3},
         {"zip_code": "02134", "orders": 5},
     ]
