@@ -315,15 +315,27 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             # over precision quoted from another step. A prohibition on the
             # inputs still allows an independent final rounding request.
             if prohibition := re.search(
-                r"\b(?:without rounding|(?:not|never|don['’]t) round(?:ed)?)(?: off)?\b",
+                r"\b(?:without rounding|(?:not|never|cannot|\w+n['’]t) "
+                r"(?:(?P<passive>(?:(?:to )?be )?rounded)|round))(?: off)?\b",
                 instruction,
             ):
                 # "Do not round the amounts used for the final total"
                 # targets the amounts. Check direct and coordinated objects,
                 # or the earlier subject in "the final total without rounding".
                 obj = instruction[prohibition.end() :].strip()
-                if not obj or re.match(r"(?:to|it|them)\b", obj):
-                    if re.search(r"\bfinal\b", instruction[: prohibition.start()]):
+                if (
+                    prohibition["passive"]
+                    or not obj
+                    or re.match(r"(?:to|it|them)\b", obj)
+                ):
+                    # In "amounts used for the final total must not be rounded"
+                    # the subject is the amounts, not the total.
+                    subject = re.split(
+                        r"\b(?:used|included) (?:for|in|to)\b",
+                        instruction[: prohibition.start()],
+                        maxsplit=1,
+                    )[0]
+                    if re.search(r"\bfinal\b", subject):
                         return False
                 elif re.search(
                     r"(?:^|\b(?:and|or) )(?:(?:the|a|an|any|your) )?final\b", obj
