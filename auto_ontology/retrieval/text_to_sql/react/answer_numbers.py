@@ -71,9 +71,14 @@ _SCALES = {
     "trillion": 1e12,
 }
 
+# A "+" set apart by a space is a sign after a word or an opening mark ("moved
+# + 3.2%"), but not in a sum ("100 + 200") or as a list bullet.
+_SPACED_PLUS = r"(?:(?<=[^\W\d_] )|(?<=[(:|] )|(?<=\())\+ "
+
 _NUMBER = re.compile(
     r"(?<![\w.\-\u2212/#])(?<!\d:)"
-    r"(?P<sign>[-+\u2212]?)[$€£]?(?P<digits>\d[\d,]*(?:\.\d+)?)"
+    rf"(?P<sign>{_SPACED_PLUS}|[-+\u2212]?)[$€£]?"
+    r"(?P<digits>\d[\d,]*(?:\.\d+)?)"
     r"(?:(?P<percent>\s?%|\s(?:percent|pct)\b)"
     r"|(?P<scale>\s?(?:[kmb]|bn)\b|\s(?:thousand|million|billion|trillion)\b))?"
     r"(?![\w\-/%]|[.:]\d)",
