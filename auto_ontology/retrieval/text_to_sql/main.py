@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 # Per-turn keys that must not survive from an earlier turn's ``path_state``.
 _STALE_PATH_STATE_KEYS = (
+    "error",
     "react_citations",
     "react_unread_refused",
     "final_response",
