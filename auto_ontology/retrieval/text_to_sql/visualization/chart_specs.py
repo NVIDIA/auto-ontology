@@ -205,8 +205,10 @@ def _aggregate(
         safe_keys: list[str] = []
         for i, key in enumerate(series_keys):
             safe = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in key)
-            if not safe or safe in safe_keys or safe == x_col:
-                safe = f"series_{i}"
+            suffix = i
+            while not safe or safe in safe_keys or safe == x_col:
+                safe = f"series_{suffix}"
+                suffix += 1
             safe_keys.append(safe)
 
         # The pivot fills combinations the result has no value for with 0, which

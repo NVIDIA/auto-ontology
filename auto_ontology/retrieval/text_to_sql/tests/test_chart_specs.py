@@ -291,6 +291,23 @@ def test_a_series_named_like_the_x_column_does_not_replace_the_axis() -> None:
     assert [row[key] for row in spec["data"]] == [5, None]
 
 
+def test_a_generated_series_key_does_not_reuse_another_series_key() -> None:
+    """ "series_1" comes first, so "zz" cannot take that key as its fallback."""
+    df = pd.DataFrame(
+        [("Q1", "series_1", 5), ("Q1", "zz", 3), ("Q2", "series_1", 4)],
+        columns=["zz", "segment", "value"],
+    )
+    spec = build_chart_spec(
+        df, _plot(plot_type="line", x="zz", y="value", hue="segment")
+    )
+
+    assert spec is not None
+    keys = {s["label"]: s["key"] for s in spec["series"]}
+    assert [row["zz"] for row in spec["data"]] == ["Q1", "Q2"]
+    assert [row[keys["series_1"]] for row in spec["data"]] == [5, 4]
+    assert [row[keys["zz"]] for row in spec["data"]] == [3, None]
+
+
 def test_no_chart_when_the_kept_rows_hold_no_value_at_all() -> None:
     """Six large series on day one push the only recent series past the cap."""
     rows: list[tuple[str, str, float | int | None]] = [
