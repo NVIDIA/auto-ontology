@@ -559,6 +559,53 @@ def test_precision_hold_does_not_suppress_empty_result_diagnostic(
         ("Round sales to two decimals or three decimals before aggregation.", False),
         ("Do not return the total even if rounded to two decimals.", False),
         (
+            "Report the final average to two decimals even if inputs are unrounded.",
+            True,
+        ),
+        (
+            "The final total is not rounded. Round each sale to two decimals.",
+            False,
+        ),
+        (
+            "Do not report a result if inputs are missing or the final total "
+            "is rounded to two decimals.",
+            False,
+        ),
+        (
+            "Never show a result when input values are missing and the final "
+            "average is rounded to two decimals.",
+            False,
+        ),
+        (
+            "Do not report a result if inputs are missing. "
+            "Report the final total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round the source amounts used for the final total. "
+            "Return the final total to two decimals.",
+            True,
+        ),
+        (
+            "Do not round individual sales used in the final average. "
+            "Give the final average to two decimals.",
+            True,
+        ),
+        (
+            "Never round line items included in the final total. "
+            "Report the result to two decimals.",
+            True,
+        ),
+        (
+            "Do not round individual sales or the final total. "
+            "Return the final total to two decimals.",
+            False,
+        ),
+        (
+            "Return the final total without rounding. Round each sale to two decimals.",
+            False,
+        ),
+        (
             "Do not round the input amounts used for the final total. "
             "Return the final total to two decimals.",
             True,

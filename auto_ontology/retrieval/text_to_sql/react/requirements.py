@@ -273,15 +273,12 @@ def _grounded(requirement: Requirement, question: str) -> bool:
     if kind == "precision":
         # A quote may omit "do not round". A new verb starts a new
         # instruction, but two objects can share the same prohibition.
-        # An input clause with its own verb ("inputs were rounded ...")
-        # does not change which value the preceding precision applies to.
         instructions = re.split(
             r"[.!?;,]|\bbut\b|"
-            r"(?=\binputs?(?: \w+)? (?:is|are|was|were|have been|had been)\b)|"
             r"\band\s+(?=(?:then )?(?:round|return|report|show|give|keep|leave|do|never)\b)",
             _normalized(question),
         )
-        final = []
+        clauses = []
         for instruction in instructions:
             # A negated output verb covers all its alternatives, but
             # "do not return X unless rounded" requires the rounding.
@@ -293,6 +290,16 @@ def _grounded(requirement: Requirement, question: str) -> bool:
                 " ",
                 instruction,
             )
+            # Split off input descriptions only after removing the entire
+            # negated output, including "if inputs are missing or ...".
+            clauses.extend(
+                re.split(
+                    r"(?=\binputs?(?: \w+)? (?:is|are|was|were|have been|had been)\b)",
+                    instruction,
+                )
+            )
+        final = []
+        for instruction in clauses:
             # Precision used before computing a measure belongs to its inputs.
             # A later instruction may give the result a different precision.
             targets = [
@@ -307,11 +314,20 @@ def _grounded(requirement: Requirement, question: str) -> bool:
             # An explicit prohibition on the final answer takes precedence
             # over precision quoted from another step. A prohibition on the
             # inputs still allows an independent final rounding request.
-            if re.search(
+            if prohibition := re.search(
                 r"\b(?:without rounding|(?:not|never|don['’]t) round(?:ed)?)\b",
                 instruction,
             ):
-                if any(re.search(r"\bfinal\b", part) for part in targets):
+                # "Do not round the amounts used for the final total"
+                # targets the amounts. Check direct and coordinated objects,
+                # or the earlier subject in "the final total without rounding".
+                obj = instruction[prohibition.end() :].strip()
+                if not obj or re.match(r"(?:to|it|them)\b", obj):
+                    if re.search(r"\bfinal\b", instruction[: prohibition.start()]):
+                        return False
+                elif re.search(
+                    r"(?:^|\b(?:and|or) )(?:(?:the|a|an|any|your) )?final\b", obj
+                ):
                     return False
                 continue
             final.extend(targets)
