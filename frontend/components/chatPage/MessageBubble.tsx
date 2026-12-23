@@ -276,7 +276,7 @@ export const MessageBubble = ({
 					)}
 					<div
 						ref={cardRef}
-						className="relative flex flex-col gap-4 rounded-[20px] rounded-tl-md bg-surface-default p-4"
+						className="relative flex flex-col gap-4 rounded-[20px] rounded-tl-md bg-surface-default p-4 text-body"
 					>
 						{answerTable && (
 							<div
