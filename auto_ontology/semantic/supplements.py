@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Digest Supplements into the semantic layer — the first stage of a compile.
+"""Digest Supplements into the semantic layer — the last stage of a compile.
 
 A Supplement is a statement a data owner wrote on the Semantic Input page
 (``frontend.prompts``). The chat agent reads every Supplement verbatim; the
@@ -13,22 +13,26 @@ digest turns the ones not yet digested into what the layer stores:
   needs — joined when it needs several — and linked to a Term of the table
   whose rows it measures;
 - **notes** — what the statement says a table or column means. They are
-  stored as ``supplement_note`` rows and handed to every prompt that writes a
-  Term or ColumnAttribute description, so a Term made later states them too;
+  stored as ``supplement_note`` rows; the digest rewrites the descriptions
+  they change, and every later prompt that writes a Term or ColumnAttribute
+  description reads them, so a table compiled again states them too;
 - **foreign keys** — a column the statement says refers to another table's
   column, stored as a semantic FK when the target holds the column's values.
 
-:func:`start_supplement_digest` runs before the table stage: it classifies
-each Supplement against the database's catalog and stores its notes, so the
-Terms the table stage writes read them. :func:`finish_supplement_digest` runs
-right after the table stage, when every table has its Terms and attributes:
-it writes the SQL attributes and foreign keys, rewrites the descriptions the
-table stage wrote before the notes existed, and records each Supplement as
-digested by this database.
+:func:`digest_supplements` runs once the rest of the compile is done, so
+every table has its Terms, descriptions and embeddings. It finds what a
+Supplement is about the way the SQL agent would, through the information
+view of ``retrieve``, and works in two phases. The first classifies each
+Supplement, stores its notes and rewrites the descriptions they change. The
+second writes each Supplement's SQL attributes over what the catalog shows
+after that, with every Supplement's notes on the tables involved, so one
+Supplement's definitions (which tiers are paid, a table's grain) reach the
+queries another one defines. Then the foreign keys are written and each
+Supplement is recorded as digested by this database.
 
 Each database digests a Supplement once per text, so one naming tables of
 two databases is digested by the compile of each. A Supplement whose digest
-left something undone — an SQL attribute whose table has no Term yet, a
+left something undone — an SQL attribute whose table has no Term, a
 reference whose values could not be compared, a description rewrite that
 failed — is recorded as failed instead, with its classification and what it
 finished, and the next compile resumes from there: it asks the model nothing
@@ -37,6 +41,8 @@ and redoes only what was left undone.
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import logging
 import re
 from collections import Counter
@@ -69,6 +75,8 @@ from auto_ontology.dal.supplements import (
     set_term_description,
 )
 from auto_ontology.infra.feature_flags import is_flag_enabled
+from auto_ontology.retrieval.text_to_sql.react.context import ToolContext
+from auto_ontology.retrieval.text_to_sql.react.information import information
 from auto_ontology.semantic.cancellation import is_cancelled
 from auto_ontology.semantic.constants import SQL_ATTR_SOURCE_SUPPLEMENT
 from auto_ontology.semantic.fk_values import MIN_CONTAINMENT
@@ -92,16 +100,19 @@ _MAX_WORKERS = 4
 _MAX_PROMPT_TABLES = 200
 _MAX_PROMPT_COLUMNS = 60
 _MAX_PROMPT_DESCRIPTION_CHARS = 200
-_MAX_JOIN_TABLES = 12
+#: What the information view shows a Supplement, all searches together.
+_MAX_LOOKUP_CHARS = 12000
 _WORD_RE = re.compile(r"\w+")
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 #: A column name no English word spells: an underscore or an inner capital.
 _IDENTIFIER_RE = re.compile(r"_|[a-z][A-Z]")
 
 _CLASSIFY_SYSTEM = """\
 You turn a statement a data owner wrote about their database into what a \
-semantic layer stores. You are given the statement and the database's tables, \
-each with its columns and the Terms (business concepts) already made from it. \
-Return three lists:
+semantic layer stores. You are given the statement, what a search of the \
+semantic layer found for it (Terms — business concepts — with their \
+attributes and definitions, tables, columns), and the tables it may concern, \
+each with its columns and the Terms already made from it. Return three lists:
 
 - sql_attributes: each computation the statement defines that one SQL query \
 over the listed tables can express — a measure, a ratio, a filter, a \
@@ -123,20 +134,34 @@ column (holds its values), both written as schema.table.column.
 
 One statement can give several items: a definition that is also a \
 computation gives both a note and an SQL attribute. Only use names from the \
-list. Return empty lists when the statement states nothing of a kind."""
+list of tables. Return empty lists when the statement states nothing of a \
+kind."""
 
-_JOIN_SYSTEM = """\
-A data owner wrote a statement about the tables listed below. Decide whether \
-it defines a value computed from two or more of them together — a measure, \
-a ratio, a comparison or a filter that needs a join. If it does, write each \
-such value as one SQL query joining those tables on the columns that relate \
-them (a listed reference, or the key columns they share), using only listed \
-tables and columns; give it a short name of a few words and a one-sentence \
-description, name in table the table whose rows it measures and in \
-other_tables the others it reads, as schema.table, and name a Term listed \
-under its table (empty when none fits). A statement that only says what to \
-check, how to read a table, or which column refers to which defines no such \
-value: return an empty list then, as you should whenever in doubt."""
+_DEFINE_SYSTEM = """\
+You write the SQL attributes a statement from a data owner defines: each \
+computation one SQL query over the listed tables can express — a measure, a \
+ratio, a filter, a comparison, or which values form a group. You are given \
+the statement, what a search of the semantic layer found for it (including \
+definitions that already exist, with their SQL), the data owner's notes on \
+the tables involved — from this statement and others — the tables with \
+their columns, Terms and references, and drafts from a first reading of the \
+statement (possibly none).
+
+Return the final list. Correct each draft so it agrees with the statement \
+and with the notes: use the values the notes give for a group (which tiers \
+are paid, for example) and the grain they give for a table (a sum over a \
+table with one row per snapshot counts each thing once per snapshot unless \
+grouped by it). Leave out a draft that repeats a definition the search found \
+or that the statement does not define, and add a value the statement defines \
+that the drafts missed — including one computed from several tables \
+together, joined on the columns that relate them (a listed reference, or the \
+key columns they share). Write each query as a complete SELECT using only \
+listed tables and columns; give it a short name of a few words and a \
+one-sentence description; name in table the table whose rows it measures \
+and in other_tables every other table it reads, as schema.table, and the \
+Term it belongs to exactly as listed under its table (empty when none fits). \
+A statement that only says what to check or how to read a table defines no \
+query: return an empty list then, as you should whenever in doubt."""
 
 _TERM_SYSTEM = """\
 You rewrite the description of a Term (a business concept) in a semantic \
@@ -195,7 +220,7 @@ class _Description(BaseModel):
     description: str
 
 
-class _Joins(BaseModel):
+class _Definitions(BaseModel):
     sql_attributes: list[_SqlAttribute] = Field(default_factory=list)
 
 
@@ -317,6 +342,17 @@ class _Catalog:
             if len(ids) == 1 and name in words
         }
 
+    def named_in(self, text: str) -> set[str]:
+        """Ids of the tables *text* writes as ``schema.table``, alone or before a column."""
+        lowered = text.lower()
+        return {
+            table.id
+            for table in self.tables.values()
+            if re.search(
+                rf"(?<![\w.]){re.escape(table.qualified.lower())}(?!\w)", lowered
+            )
+        }
+
     def prompt(self, text: str, only: set[str] | None = None) -> str:
         """The catalog as the classifier reads it, tables *text* names first.
 
@@ -347,7 +383,7 @@ class _Catalog:
 
 @dataclass
 class _Pending:
-    """One classified Supplement, waiting for the table stage.
+    """One classified Supplement, waiting to be written.
 
     A Supplement resumed from a failed digest carries what that digest
     finished: the entry of each item it wrote or refused (``None`` for one
@@ -398,17 +434,6 @@ def _attributes_key(table_id: str) -> str:
 
 
 @dataclass
-class SupplementDigest:
-    """What :func:`start_supplement_digest` hands :func:`finish_supplement_digest`."""
-
-    database_name: str
-    pending: list[_Pending] = field(default_factory=list)
-    #: Terms that existed before the table stage, by table id: the table
-    #: stage does not revisit their tables, so the notes never reached them.
-    terms_before: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-
-
-@dataclass
 class SupplementDigestCounts:
     supplements: int = 0
     notes: int = 0
@@ -417,26 +442,23 @@ class SupplementDigestCounts:
     redescribed: int = 0
 
 
-def start_supplement_digest(database_name: str) -> SupplementDigest:
-    """Classify the Supplements *database_name* has not digested and store their notes.
+def digest_supplements(database_name: str) -> SupplementDigestCounts:
+    """Digest the Supplements *database_name* has not digested, and record each one.
 
     One whose last digest here failed after its classification resumes from
     it, without asking the model again.
     """
-    digest = SupplementDigest(database_name)
+    counts = SupplementDigestCounts()
     if removed := delete_orphan_supplement_notes():
         logger.info("Supplements: removed %d note(s) of deleted Supplements", removed)
     supplements = fetch_undigested_supplements(database_name)
     if not supplements:
         logger.info("Supplements: none to digest")
-        return digest
+        return counts
     catalog = _Catalog.load(database_name)
     if not catalog.tables:
         logger.info("Supplements: %r has no tables yet", database_name)
-        return digest
-    digest.terms_before = {
-        table.id: list(table.terms) for table in catalog.tables.values() if table.terms
-    }
+        return counts
     logger.info("Supplements: digesting %d into %r", len(supplements), database_name)
 
     def classify(supplement: dict[str, Any]) -> _Pending | None:
@@ -446,7 +468,7 @@ def start_supplement_digest(database_name: str) -> SupplementDigest:
         try:
             if state is not None:
                 return _resume(supplement, state, catalog)
-            return _classify(supplement, catalog)
+            return _classify(supplement, catalog, database_name)
         except Exception as exc:
             logger.exception("Supplements: classifying %s failed", supplement["id"])
             mark_supplement_failed(
@@ -457,34 +479,40 @@ def start_supplement_digest(database_name: str) -> SupplementDigest:
             )
             return None
 
-    with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(supplements))) as pool:
-        classified = list(pool.map(classify, supplements))
-
-    for pending in classified:
-        if pending is None:
-            continue
+    pendings = [p for p in _map(classify, supplements) if p is not None]
+    for pending in pendings:
         replace_supplement_notes(pending.prompt_id, catalog.tables, pending.notes)
-        digest.pending.append(pending)
-    return digest
-
-
-def finish_supplement_digest(digest: SupplementDigest) -> SupplementDigestCounts:
-    """Write what the classified Supplements state, then record each one."""
-    counts = SupplementDigestCounts()
-    if not digest.pending or is_cancelled():
+    if not pendings or is_cancelled():
         return counts
-    database_name = digest.database_name
-    catalog = _Catalog.load(database_name)
+    redescribed, not_redescribed = _redescribe(pendings, catalog)
+
+    def define(pending: _Pending) -> _Pending | None:
+        if pending.redo is not None or is_cancelled():
+            return pending
+        if not pending.sql_attributes and len(_touched(pending, catalog)) < 2:
+            return pending
+        try:
+            return _define(pending, catalog, database_name)
+        except Exception as exc:
+            logger.exception("Supplements: defining %s failed", pending.prompt_id)
+            mark_supplement_failed(
+                pending.prompt_id,
+                database_name,
+                pending.content,
+                f"writing its SQL attributes failed: {exc}",
+            )
+            return None
+
+    pendings = [p for p in _map(define, pendings) if p is not None]
     attribute_terms = fetch_attribute_terms(
         aid
         for table in catalog.tables.values()
         for column in table.columns.values()
         for aid in column.attribute_ids
     )
-    redescribed, not_redescribed = _redescribe(digest, catalog)
     validate_fks = is_flag_enabled("semantic_fk_validation_enabled")
 
-    for pending in digest.pending:
+    for pending in pendings:
         if is_cancelled():
             break
         sql_entries = [
@@ -663,34 +691,116 @@ def _resume(
     )
 
 
-def _classify(supplement: dict[str, Any], catalog: _Catalog) -> _Pending:
-    text = supplement["content"].strip()
+def _map(work: Callable[[Any], Any], items: list[Any]) -> list[Any]:
+    if not items:
+        return []
+    with ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(items))) as pool:
+        return list(pool.map(work, items))
+
+
+def _look_up(text: str, database_name: str) -> str:
+    """What the information view of ``retrieve`` shows for *text*.
+
+    Searched whole and then sentence by sentence — one search over a
+    paragraph blurs what each sentence is about — with the repeats left out
+    and the whole cut to :data:`_MAX_LOOKUP_CHARS`.
+    """
+    ctx = ToolContext(
+        connectors=[],
+        database_name=database_name,
+        calculation_answers=False,
+        question=text,
+    )
+    sentences = [s.strip() for s in _SENTENCE_RE.split(text) if s.strip()]
+    blocks: list[str] = []
+    for query in dict.fromkeys([text, *sentences]):
+        found = information(ctx, query)
+        if found.startswith("No matches"):
+            continue
+        for block in found.split("\n\n"):
+            if block not in blocks and not block.startswith("… "):
+                blocks.append(block)
+    shown = "\n\n".join(blocks)
+    if len(shown) > _MAX_LOOKUP_CHARS:
+        shown = shown[: shown.rfind("\n\n", 0, _MAX_LOOKUP_CHARS)] + "\n\n…"
+    return shown
+
+
+def _ask(system: str, sections: dict[str, str], schema: type[BaseModel]) -> Any:
     result = invoke_with_structured_output(
         get_llm_client(temperature=0.0, max_tokens=4096),
         [
-            SystemMessage(content=_CLASSIFY_SYSTEM),
+            SystemMessage(content=system),
             HumanMessage(
-                content=f"Statement:\n{text}\n\nTables:\n{catalog.prompt(text)}"
+                content="\n\n".join(
+                    f"{title}:\n{body}" for title, body in sections.items()
+                )
             ),
         ],
-        _Classification,
+        schema,
     )
     if result is None:
         raise RuntimeError("the model returned no structured result")
-    pending = _resolve(supplement, result, catalog)
-    touched = _touched(pending, text, catalog)
-    if len(touched) < 2 or any(
-        len(_tables_read(attr, catalog) & touched) >= 2
-        for attr in pending.sql_attributes
-    ):
-        return pending
-    joined = [
-        attr for attr in _ask_for_joins(text, touched, catalog) if attr.other_tables
-    ]
-    if not joined:
-        return pending
-    result.sql_attributes += joined
+    return result
+
+
+def _classify(
+    supplement: dict[str, Any], catalog: _Catalog, database_name: str
+) -> _Pending:
+    """The first phase: what the Supplement says, read against what the catalog shows for it."""
+    text = supplement["content"].strip()
+    found = _look_up(text, database_name)
+    tables = catalog.mentioned(text) | catalog.named_in(found)
+    result = _ask(
+        _CLASSIFY_SYSTEM,
+        {
+            "Statement": text,
+            "What a search of the semantic layer found": found or "(nothing)",
+            "Tables": catalog.prompt(text, tables or None),
+        },
+        _Classification,
+    )
     return _resolve(supplement, result, catalog)
+
+
+def _define(pending: _Pending, catalog: _Catalog, database_name: str) -> _Pending:
+    """The second phase: the Supplement's SQL attributes, over every note stored now.
+
+    Asked for a Supplement whose first phase drafted a query or that is about
+    several tables, where a computation across them is easily read as
+    guidance. The search runs again: the first phase rewrote descriptions.
+    """
+    text = pending.content.strip()
+    found = _look_up(text, database_name)
+    tables = catalog.named_in(found) | _touched(pending, catalog)
+    notes = fetch_notes_for_tables(tables)
+    result = _ask(
+        _DEFINE_SYSTEM,
+        {
+            "Statement": text,
+            "What a search of the semantic layer found": found or "(nothing)",
+            "Notes from the data owner": "\n".join(
+                f"{catalog.tables[table_id].qualified} {note_line(note)}"
+                for table_id, table_notes in sorted(notes.items())
+                if table_id in catalog.tables
+                for note in table_notes
+            )
+            or "(none)",
+            "Tables": catalog.prompt(text, tables),
+            "Drafts": "\n".join(
+                json.dumps(attr.model_dump()) for attr in pending.sql_attributes
+            )
+            or "(none)",
+        },
+        _Definitions,
+    )
+    kept, dropped = _resolve_sql(result.sql_attributes, catalog)
+    return dataclasses.replace(
+        pending,
+        sql_attributes=kept,
+        sql_done=[],
+        dropped=pending.dropped + dropped,
+    )
 
 
 def _tables_read(attr: _SqlAttribute, catalog: _Catalog) -> set[str]:
@@ -701,9 +811,11 @@ def _tables_read(attr: _SqlAttribute, catalog: _Catalog) -> set[str]:
     }
 
 
-def _touched(pending: _Pending, text: str, catalog: _Catalog) -> set[str]:
+def _touched(pending: _Pending, catalog: _Catalog) -> set[str]:
     """Ids of the tables a Supplement is about: those it names and those its items are on."""
-    touched = catalog.mentioned(text) | {n["table_id"] for n in pending.notes}
+    touched = catalog.mentioned(pending.content) | {
+        n["table_id"] for n in pending.notes
+    }
     for attr in pending.sql_attributes:
         touched |= _tables_read(attr, catalog)
     for fk in pending.foreign_keys:
@@ -711,31 +823,6 @@ def _touched(pending: _Pending, text: str, catalog: _Catalog) -> set[str]:
             if found := catalog.column(name):
                 touched.add(found[0].id)
     return touched
-
-
-def _ask_for_joins(
-    text: str, touched: set[str], catalog: _Catalog
-) -> list[_SqlAttribute]:
-    """Ask once more, over just *touched*, for values the statement computes across them.
-
-    For a Supplement about several tables whose classification read no two
-    of them in one query: a computation that spans tables is easily read as
-    guidance. The model may well find none.
-    """
-    only = set(sorted(touched)[:_MAX_JOIN_TABLES])
-    result = invoke_with_structured_output(
-        get_llm_client(temperature=0.0, max_tokens=4096),
-        [
-            SystemMessage(content=_JOIN_SYSTEM),
-            HumanMessage(
-                content=f"Statement:\n{text}\n\nTables:\n{catalog.prompt(text, only)}"
-            ),
-        ],
-        _Joins,
-    )
-    if result is None:
-        raise RuntimeError("the model returned no structured result")
-    return result.sql_attributes
 
 
 def _resolve(
@@ -765,15 +852,8 @@ def _resolve(
                 "text": text,
             }
 
-    sql_attributes = []
-    for attr in result.sql_attributes:
-        tables = [attr.table, *attr.other_tables]
-        if not attr.expression.strip() or any(
-            catalog.table(name) is None for name in tables
-        ):
-            dropped.append(f"SQL attribute {attr.name!r} on {', '.join(tables)}")
-        else:
-            sql_attributes.append(attr)
+    sql_attributes, sql_dropped = _resolve_sql(result.sql_attributes, catalog)
+    dropped += sql_dropped
 
     foreign_keys = []
     for fk in result.foreign_keys:
@@ -790,6 +870,22 @@ def _resolve(
         foreign_keys,
         dropped,
     )
+
+
+def _resolve_sql(
+    attrs: list[_SqlAttribute], catalog: _Catalog
+) -> tuple[list[_SqlAttribute], list[str]]:
+    """The SQL attributes whose tables are all in *catalog*, and the others as dropped."""
+    kept, dropped = [], []
+    for attr in attrs:
+        tables = [attr.table, *attr.other_tables]
+        if not attr.expression.strip() or any(
+            catalog.table(name) is None for name in tables
+        ):
+            dropped.append(f"SQL attribute {attr.name!r} on {', '.join(tables)}")
+        else:
+            kept.append(attr)
+    return kept, dropped
 
 
 def _term_for(
@@ -833,7 +929,7 @@ def _write_sql_attribute(
         return entry
     term = _term_for(attr, table, attribute_terms)
     if term is None:
-        entry["error"] = f"{attr.table} has no Term yet"
+        entry["error"] = f"{attr.table} has no Term"
         entry["retry"] = True
         return entry
     entry["term"] = term["term_name"]
@@ -921,11 +1017,11 @@ def _write_foreign_key(
 
 
 def _redescribe(
-    digest: SupplementDigest, catalog: _Catalog
+    pendings: list[_Pending], catalog: _Catalog
 ) -> tuple[dict[str, list[str]], set[str]]:
-    """Rewrite the descriptions written before the notes existed.
+    """Rewrite the descriptions the compile wrote without the notes.
 
-    Those are the Terms of tables the table stage did not revisit, the
+    Those are the Terms of noted tables, the
     described attributes of noted columns, and — for a note on a whole table —
     the described attributes of the table's other columns, rewritten in
     batches of :data:`_MAX_PROMPT_COLUMNS` where the note changes them. A
@@ -935,22 +1031,20 @@ def _redescribe(
     failed or was cancelled. A Supplement resumed from a failed digest only
     redoes what failed.
     """
-    keys = set().union(*(p.rewrite_keys() for p in digest.pending))
+    keys = set().union(*(p.rewrite_keys() for p in pendings))
     if not keys:
         return {}, set()
     all_noted_columns = {
-        n["column_id"] for p in digest.pending for n in p.notes if n.get("column_id")
+        n["column_id"] for p in pendings for n in p.notes if n.get("column_id")
     }
     noted_tables = keys & catalog.tables.keys()
     noted_columns = keys & all_noted_columns
     whole_tables = [t for t in catalog.tables if _attributes_key(t) in keys]
-    notes = fetch_notes_for_tables(
-        {n["table_id"] for p in digest.pending for n in p.notes}
-    )
+    notes = fetch_notes_for_tables({n["table_id"] for p in pendings for n in p.notes})
     jobs: list[tuple[str, str, Any]] = [
         ("term", table_id, term)
-        for table_id in noted_tables & digest.terms_before.keys()
-        for term in digest.terms_before[table_id]
+        for table_id in noted_tables
+        for term in catalog.tables[table_id].terms
     ]
     jobs += [
         ("attribute", attr["column_id"], attr)

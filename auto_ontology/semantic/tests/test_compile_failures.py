@@ -46,10 +46,9 @@ def stages(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
     monkeypatch.setattr(
         suggester, "suggest_sql_attributes", mocks["suggest_sql_attributes"]
     )
-    monkeypatch.setattr(compile_mod, "start_supplement_digest", MagicMock())
     monkeypatch.setattr(
         compile_mod,
-        "finish_supplement_digest",
+        "digest_supplements",
         MagicMock(return_value=SupplementDigestCounts()),
     )
     monkeypatch.setattr(compile_mod, "load_domain_summary", lambda db: None)

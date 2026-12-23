@@ -19,10 +19,7 @@ from auto_ontology.semantic.domain import DomainSummary, load_domain_summary
 from auto_ontology.semantic.embed import build_semantic_embedder
 from auto_ontology.semantic.extension_tables import resolve_extension_tables
 from auto_ontology.semantic.semantic_fk import resolve_semantic_fks
-from auto_ontology.semantic.supplements import (
-    finish_supplement_digest,
-    start_supplement_digest,
-)
+from auto_ontology.semantic.supplements import digest_supplements
 from auto_ontology.semantic.term_families import resolve_term_families
 from auto_ontology.semantic.unmatched_fks import attach_unmatched_fk_columns
 
@@ -97,11 +94,6 @@ def _run_semantic_compilation(
     )
     logger.info("=" * 60)
 
-    # Supplements come first: their notes must be stored before the table
-    # stage writes the descriptions that read them.
-    logger.info("Digesting Supplements…")
-    digest = start_supplement_digest(database_name)
-
     # A failed table must fail the pass, but the stages below still run: they
     # build on the tables that did compile. The error is re-raised once those
     # stages are done (or skipped by a cancellation). A failed table is retried
@@ -130,8 +122,8 @@ def _run_semantic_compilation(
         _report_fallback_terms(database_name)
         logger.info(
             "Semantic compilation cancelled (database=%r) — skipping the "
-            "Supplement digest, term family, extension-table, FK, unmatched-FK, SqlAttribute, bridge-table and "
-            "attribute-description stages; "
+            "term family, extension-table, FK, unmatched-FK, SqlAttribute, bridge-table, "
+            "attribute-description and Supplement digest stages; "
             "%d table(s) "
             "compiled in %.1fs",
             database_name,
@@ -142,12 +134,7 @@ def _run_semantic_compilation(
             raise table_failure
         return count
 
-    later_stage = "Supplement digest"
     try:
-        # Needs the table stage's Terms and attributes; precedes FK resolution,
-        # which leaves a column a Supplement already linked alone.
-        supplements = finish_supplement_digest(digest)
-
         later_stage = "term family resolution"
         family_count = 0
         if is_flag_enabled("term_families_enabled"):
@@ -231,6 +218,14 @@ def _run_semantic_compilation(
                 "Skipping ColumnAttribute descriptions — "
                 "description_generation_enabled is off"
             )
+
+        later_stage = "Supplement digest"
+        # Last: it searches the layer the stages above finished, and rewrites
+        # the descriptions they wrote without its notes.
+        logger.info("=" * 60)
+        logger.info("Digesting Supplements…")
+        logger.info("=" * 60)
+        supplements = digest_supplements(database_name)
     except Exception as later_error:
         if table_failure is not None:
             logger.exception(

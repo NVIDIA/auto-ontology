@@ -18,10 +18,9 @@ from auto_ontology.semantic.supplements import SupplementDigestCounts
 def _every_stage_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run every stage unless a test says otherwise, without reading Postgres."""
     monkeypatch.setattr(semantic_compile, "is_flag_enabled", lambda key: True)
-    monkeypatch.setattr(semantic_compile, "start_supplement_digest", MagicMock())
     monkeypatch.setattr(
         semantic_compile,
-        "finish_supplement_digest",
+        "digest_supplements",
         MagicMock(return_value=SupplementDigestCounts()),
     )
 
@@ -37,14 +36,11 @@ def _stub_stages(events: list[str]) -> list[object]:
         patch.object(
             semantic_compile, "build_semantic_embedder", return_value=MagicMock()
         ),
-        patch.object(
-            semantic_compile, "start_supplement_digest", stage("digest start", "d")
-        ),
         patch.object(semantic_compile, "compile_semantic_layer", stage("tables", 1)),
         patch.object(
             semantic_compile,
-            "finish_supplement_digest",
-            stage("digest finish", SupplementDigestCounts(supplements=2)),
+            "digest_supplements",
+            stage("digest", SupplementDigestCounts(supplements=2)),
         ),
         patch.object(semantic_compile, "resolve_term_families", stage("families")),
         patch.object(semantic_compile, "resolve_extension_tables", stage("extensions")),
@@ -66,7 +62,7 @@ def _stub_stages(events: list[str]) -> list[object]:
     ]
 
 
-def test_supplements_are_pulled_before_the_tables_and_written_before_fks(
+def test_supplements_are_digested_after_every_other_stage(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     events: list[str] = []
@@ -79,13 +75,13 @@ def test_supplements_are_pulled_before_the_tables_and_written_before_fks(
             p.start()
         try:
             semantic_compile._run_semantic_compilation("dbx")
-            semantic_compile.finish_supplement_digest.assert_called_once_with("d")
+            semantic_compile.digest_supplements.assert_called_once_with("dbx")
         finally:
             for p in patches:
                 p.stop()
 
-    assert events[:4] == ["digest start", "tables", "digest finish", "families"]
-    assert events.index("digest finish") < events.index("fks")
+    assert events[0] == "tables" and events[-1] == "digest"
+    assert events.index("describe") < events.index("digest")
     assert "2 Supplement(s) digested" in caplog.text
 
 
@@ -101,7 +97,7 @@ def test_a_cancelled_compilation_leaves_supplements_undigested() -> None:
             for p in patches:
                 p.stop()
 
-    assert events == ["digest start", "tables"]
+    assert events == ["tables"]
 
 
 def test_fallback_report_runs_after_unmatched_fk_can_create_a_term(
