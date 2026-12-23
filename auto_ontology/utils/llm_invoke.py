@@ -45,7 +45,24 @@ class StrictLLMOutputModel(BaseModel):
 
 
 RETRY_MAX_ATTEMPTS = 3
-LLM_INVOKE_TIMEOUT_S = int(os.environ.get("LLM_INVOKE_TIMEOUT_S", "120"))
+
+
+def _timeout_from_env() -> float:
+    raw = os.environ.get("LLM_INVOKE_TIMEOUT_S", "120")
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(
+            f"LLM_INVOKE_TIMEOUT_S must be a number of seconds, got {raw!r}"
+        ) from None
+    if not value > 0 or value == float("inf"):
+        raise ValueError(
+            f"LLM_INVOKE_TIMEOUT_S must be positive and finite, got {raw!r}"
+        )
+    return value
+
+
+LLM_INVOKE_TIMEOUT_S = _timeout_from_env()
 
 # Concurrent LLM requests are unbounded here by default. A process-wide cap used
 # to live at this call site, defaulting to 6, to stop semantic compilation's
