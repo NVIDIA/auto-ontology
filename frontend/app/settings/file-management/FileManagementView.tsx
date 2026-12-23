@@ -163,7 +163,9 @@ export const FileManagementView = () => {
 	const total = listing?.total ?? 0;
 	const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
 	// Files can leave this listing between reads: deleted elsewhere, or out of a Status filter.
-	if (listing && !uploadsQuery.isPlaceholderData && page > lastPage) setPage(lastPage);
+	// A cached page shows its old total while it refetches, so only a settled read clamps.
+	if (listing && !uploadsQuery.isPlaceholderData && !uploadsQuery.isFetching && page > lastPage)
+		setPage(lastPage);
 	// The file types ignore the filters, so they say whether anything was uploaded at all.
 	const hasFiles = (listing?.file_types.length ?? 0) > 0;
 
