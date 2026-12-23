@@ -37,10 +37,9 @@ Where the credentials live depends on whether Vault is configured:
 
 A comma- or newline-separated list of connection URLs supplied at deploy time
 (`.env` for Docker Compose, `--set connectionStrings=...` for Helm). It carries
-no table filters; connectors that support URL-level schema scoping (such as
-PostgreSQL with `?schemas=schema1,schema2`, Snowflake, Trino, and BigQuery with
-`?schema=...`) honor those query parameters during ingestion. `GET /api/connections/source`
-reports whether it is set.
+no table filters. Some connectors honor a schema scope in the URL during
+ingestion: PostgreSQL with `?schemas=schema1,schema2`, and Snowflake, Trino and
+BigQuery with `?schema=...`. `GET /api/connections/source` reports whether it is set.
 
 The URL scheme selects the connector:
 
