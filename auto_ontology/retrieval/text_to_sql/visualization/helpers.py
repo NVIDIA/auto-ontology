@@ -91,17 +91,21 @@ def map_column(name: str | None, columns: list[str]) -> str | None:
     return normalized.get(_norm_col(name))
 
 
-def parse_sql_response_to_dataframe(sql_response_from_db: Any) -> pd.DataFrame | None:
+def parse_sql_response_to_dataframe(
+    sql_response_from_db: Any, *, clean: bool = True
+) -> pd.DataFrame | None:
     """Parse ``path_state["sql_response_from_db"]`` into a DataFrame.
 
     Execution stores a list with one JSON-records string, e.g. ``['[{...}]']``.
-    Also accepts a raw list of row dicts or a DataFrame.
+    Also accepts a raw list of row dicts or a DataFrame. ``clean=False`` skips
+    :func:`clean_dataframe`, keeping every row as the database returned it
+    (``clean_dataframe`` drops all-NULL rows, which suits charts only).
     """
     if sql_response_from_db is None:
         return None
 
     if isinstance(sql_response_from_db, pd.DataFrame):
-        return clean_dataframe(sql_response_from_db)
+        return clean_dataframe(sql_response_from_db) if clean else sql_response_from_db
 
     rows: Any = sql_response_from_db
 
@@ -121,6 +125,10 @@ def parse_sql_response_to_dataframe(sql_response_from_db: Any) -> pd.DataFrame |
             return None
 
     if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+        if not clean:
+            # object dtype keeps each value as returned: a NULL in an integer
+            # column would otherwise turn the whole column into floats.
+            return pd.DataFrame(rows, dtype=object)
         return clean_dataframe(pd.DataFrame(rows))
 
     if isinstance(rows, list) and not rows:

@@ -41,6 +41,7 @@ export const ChatView = () => {
 		messages,
 		setMessages,
 		steps,
+		llmLogs,
 		liveSql,
 		isLoading,
 		sendMessage,
@@ -258,6 +259,7 @@ export const ChatView = () => {
 							messages={messages}
 							isLoading={isLoading}
 							steps={steps}
+							llmLogs={llmLogs}
 							liveSql={liveSql}
 							messageListLoading={messageListLoading}
 						/>

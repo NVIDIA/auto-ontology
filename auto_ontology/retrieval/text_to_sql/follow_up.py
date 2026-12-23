@@ -16,7 +16,7 @@ from auto_ontology.retrieval.text_to_sql.models import FollowUpResolutionModel
 from auto_ontology.retrieval.text_to_sql.prompts import (
     create_follow_up_resolution_prompt,
 )
-from auto_ontology.utils.llm_invoke import invoke_with_structured_output
+from auto_ontology.utils.llm_invoke import invoke_with_structured_output, llm_stage
 
 logger = logging.getLogger(__name__)
 
@@ -52,9 +52,10 @@ def resolve_follow_up(
         conversation_history=_format_history(history),
     )
     try:
-        result = invoke_with_structured_output(
-            llm, [HumanMessage(content=prompt)], FollowUpResolutionModel
-        )
+        with llm_stage("follow_up", "Checking conversation follow-up context"):
+            result = invoke_with_structured_output(
+                llm, [HumanMessage(content=prompt)], FollowUpResolutionModel
+            )
     except Exception:  # noqa: BLE001 — context is optional; chat must still run
         logger.exception("Follow-up resolution failed; using original question")
         return False, question

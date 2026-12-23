@@ -7,8 +7,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { cancelChat, streamChat, watchChat } from '@/api/chat';
 import { conversationsApi, toConversation } from '@/api/conversations';
-import { GENERIC_ANSWER_ERROR, buildSqlAnswerMessage, isResultMessage } from '@/lib/answerMessages';
-import type { ChartsEvent, ChatMessage, GraphStep, ResultEvent, StepEvent } from '@/types/chat';
+import {
+	GENERIC_ANSWER_ERROR,
+	buildSqlAnswerMessage,
+	isExplanationAfterResult,
+	isResultMessage,
+} from '@/lib/answerMessages';
+import type {
+	ChartsEvent,
+	ChatMessage,
+	ExplanationEvent,
+	GraphStep,
+	LlmLogEntry,
+	LlmLogEvent,
+	ResultEvent,
+	StepEvent,
+} from '@/types/chat';
 
 let nextId = 0;
 const uid = () => `msg-${Date.now()}-${nextId++}`;
@@ -52,9 +66,47 @@ const applyStepEvent = (prev: GraphStep[], event: StepEvent): GraphStep[] => {
 	];
 };
 
+const applyLlmLogEvent = (prev: LlmLogEntry[], event: LlmLogEvent): LlmLogEntry[] => {
+	const nextStatus =
+		event.phase === 'start' ? 'running' : event.phase === 'end' ? 'done' : 'error';
+	const index = prev.findIndex((entry) => entry.id === event.id);
+	if (index >= 0) {
+		const existing = prev[index];
+		const updated: LlmLogEntry = {
+			...existing,
+			stage: event.stage || existing.stage,
+			action: event.action || existing.action,
+			model: event.model ?? existing.model,
+			schema: event.schema ?? existing.schema,
+			detail: event.detail ?? existing.detail,
+			durationMs: event.duration_ms ?? existing.durationMs,
+			status: nextStatus,
+			timestamp: event.timestamp ?? existing.timestamp,
+		};
+		return [...prev.slice(0, index), updated, ...prev.slice(index + 1)];
+	}
+	return [
+		...prev,
+		{
+			id: event.id,
+			stage: event.stage,
+			action: event.action,
+			model: event.model,
+			schema: event.schema,
+			detail: event.detail,
+			durationMs: event.duration_ms,
+			status: nextStatus,
+			timestamp: event.timestamp,
+		},
+	];
+};
+
 export const useChat = () => {
 	const [messages, setMessages] = useState<ChatMessage[]>([]);
 	const [steps, setSteps] = useState<GraphStep[]>([]);
+	const [llmLogs, setLlmLogs] = useState<LlmLogEntry[]>([]);
+	const llmLogsRef = useRef<LlmLogEntry[]>([]);
+	const answerMsgIdRef = useRef<string | null>(null);
 	// The validated query the running agent is executing, rendered inside the
 	// thinking bubble so the user can read it while it runs instead of only
 	// seeing it arrive with the answer. Replaced in place if execution fails
@@ -96,22 +148,70 @@ export const useChat = () => {
 		setLiveSql(sql);
 	}, []);
 
+	const resetLlmLogs = useCallback(() => {
+		llmLogsRef.current = [];
+		answerMsgIdRef.current = null;
+		setLlmLogs([]);
+	}, []);
+
+	// Ends the calls still marked running when the run stops or its stream
+	// fails: no terminal event will arrive for them once the reader is gone.
+	// Applied to the live panel and to the answer the entries are attached to;
+	// completed entries are kept as they are.
+	const settleLlmLogs = useCallback(() => {
+		if (!llmLogsRef.current.some((entry) => entry.status === 'running')) return;
+		const next = llmLogsRef.current.map((entry) =>
+			entry.status === 'running' ? { ...entry, status: 'stopped' as const } : entry,
+		);
+		llmLogsRef.current = next;
+		setLlmLogs(next);
+		const targetMsgId = answerMsgIdRef.current;
+		if (targetMsgId) {
+			setMessages((prev) =>
+				prev.map((m) => (m.id === targetMsgId ? { ...m, llmLogs: next } : m)),
+			);
+		}
+	}, []);
+
+	const pushLlmLog = useCallback((event: LlmLogEvent) => {
+		const next = applyLlmLogEvent(llmLogsRef.current, event);
+		llmLogsRef.current = next;
+		setLlmLogs(next);
+		const targetMsgId = answerMsgIdRef.current;
+		if (targetMsgId) {
+			setMessages((prev) =>
+				prev.map((m) => (m.id === targetMsgId ? { ...m, llmLogs: next } : m)),
+			);
+		}
+	}, []);
+
 	// Purely local UI state — the chat proxy route persists both the user's
 	// and the assistant's turns to the conversation server-side (so history
 	// stays correct even if this component unmounts mid-stream), so there is
 	// no DB write to do here.
 	const appendAssistantMessage = useCallback(
-		(content: string, extras?: { sql?: string; sqlResponse?: string; thoughts?: string }) => {
+		(
+			content: string,
+			extras?: {
+				sql?: string;
+				sqlResponse?: string;
+				thoughts?: string;
+				llmLogs?: LlmLogEntry[];
+			},
+		): string => {
+			const id = uid();
 			const assistantMsg: ChatMessage = {
-				id: uid(),
+				id,
 				role: 'assistant',
 				content,
 				sql: extras?.sql,
 				sqlResponse: extras?.sqlResponse,
 				thoughts: extras?.thoughts,
+				llmLogs: extras?.llmLogs?.length ? [...extras.llmLogs] : undefined,
 				timestamp: Date.now(),
 			};
 			setMessages((prev) => [...prev, assistantMsg]);
+			return id;
 		},
 		[],
 	);
@@ -122,7 +222,13 @@ export const useChat = () => {
 	const appendSqlAnswerMessage = useCallback(
 		(answer: ResultEvent['answer']) => {
 			const msg = buildSqlAnswerMessage(answer);
-			if (msg) appendAssistantMessage(msg.content, { sql: msg.sql, thoughts: msg.thoughts });
+			if (msg) {
+				answerMsgIdRef.current = appendAssistantMessage(msg.content, {
+					sql: msg.sql,
+					thoughts: msg.thoughts,
+					llmLogs: llmLogsRef.current,
+				});
+			}
 		},
 		[appendAssistantMessage],
 	);
@@ -143,6 +249,17 @@ export const useChat = () => {
 		[appendAssistantMessage],
 	);
 
+	// Message 3 — analytical explanation of the chart/table results, streamed
+	// right after Message 2.
+	const appendExplanationMessage = useCallback(
+		(event: ExplanationEvent, requestId: number) => {
+			if (requestId !== requestIdRef.current) return;
+			if (!event.content.trim()) return;
+			appendAssistantMessage(event.content);
+		},
+		[appendAssistantMessage],
+	);
+
 	// Picks up the assistant turn a run that finished just before we attached
 	// left behind. Adopts every snapshot it reads, so the prose shows up as soon
 	// as it is committed, but keeps polling until the turn is complete: Message 1
@@ -150,21 +267,31 @@ export const useChat = () => {
 	// in Message 1 may still be waiting on Message 2. Turns without an executed
 	// result have no Message 2 at all, and simply run out of attempts with the
 	// transcript already up to date.
+	//
+	// `requestId` is the generation the poll belongs to. The watch has already
+	// let go of its controller, so New Chat, Stop or another conversation
+	// cannot abort the poll: it bails out instead once the generation moves
+	// on, so it never writes an old transcript over the new one.
 	const pollForPersistedAssistant = useCallback(
-		async (conversationId: string, watchController: AbortController) => {
+		async (conversationId: string, watchController: AbortController, requestId: number) => {
+			const superseded = () =>
+				watchController.signal.aborted ||
+				controllerRef.current !== null ||
+				requestIdRef.current !== requestId;
 			for (let attempt = 0; attempt < REFETCH_ATTEMPTS; attempt += 1) {
-				if (watchController.signal.aborted || controllerRef.current) return;
+				if (superseded()) return;
 				await sleep(REFETCH_DELAY_MS);
-				if (watchController.signal.aborted || controllerRef.current) return;
+				if (superseded()) return;
 
 				try {
 					const detail = await conversationsApi.get(conversationId);
+					if (superseded()) return;
 					const conv = toConversation(detail);
 					const last = conv.messages[conv.messages.length - 1];
 					if (last?.role !== 'assistant') continue;
 
 					setMessages(conv.messages);
-					if (isResultMessage(last)) return;
+					if (isExplanationAfterResult(conv.messages)) return;
 				} catch {
 					// ignore fetch errors and retry
 				}
@@ -187,28 +314,32 @@ export const useChat = () => {
 	// server-side, which is what the Stop button wants: the agent holds the
 	// conversation's slot until it finishes, so merely dropping the stream
 	// would leave the next question rejected with 409.
-	const stopGeneration = useCallback((cancel = true) => {
-		requestIdRef.current += 1;
-		controllerRef.current?.abort();
-		controllerRef.current = null;
-		resumeControllerRef.current?.abort();
-		resumeControllerRef.current = null;
+	const stopGeneration = useCallback(
+		(cancel = true) => {
+			requestIdRef.current += 1;
+			controllerRef.current?.abort();
+			controllerRef.current = null;
+			resumeControllerRef.current?.abort();
+			resumeControllerRef.current = null;
 
-		const conversationId = activeRunConvIdRef.current;
-		activeRunConvIdRef.current = null;
-		if (cancel && conversationId) {
-			const pending = cancelChat(conversationId).catch(() => {});
-			cancelInFlightRef.current = pending;
-			void pending.finally(() => {
-				if (cancelInFlightRef.current === pending) {
-					cancelInFlightRef.current = null;
-				}
-			});
-		}
+			const conversationId = activeRunConvIdRef.current;
+			activeRunConvIdRef.current = null;
+			if (cancel && conversationId) {
+				const pending = cancelChat(conversationId).catch(() => {});
+				cancelInFlightRef.current = pending;
+				void pending.finally(() => {
+					if (cancelInFlightRef.current === pending) {
+						cancelInFlightRef.current = null;
+					}
+				});
+			}
 
-		setSteps((prev) => prev.map((s) => ({ ...s, status: 'completed' as const })));
-		setIsLoading(false);
-	}, []);
+			settleLlmLogs();
+			setSteps((prev) => prev.map((s) => ({ ...s, status: 'completed' as const })));
+			setIsLoading(false);
+		},
+		[settleLlmLogs],
+	);
 
 	// Reattaches to a run already in progress for `conversationId`, if any —
 	// e.g. after a page reload or reopening the browser mid-response. The
@@ -224,6 +355,7 @@ export const useChat = () => {
 
 			resumeControllerRef.current?.abort();
 			setSteps([]);
+			resetLlmLogs();
 			updateLiveSql(null);
 			// Supersedes any charts event still pending from this tab's own
 			// previous send, so its bubble can't land on top of this run.
@@ -236,6 +368,13 @@ export const useChat = () => {
 					activeRunConvIdRef.current = conversationId;
 					setIsLoading(true);
 					setSteps((prev) => applyStepEvent(prev, event));
+				},
+
+				onLlmLog(event) {
+					sawActivity = true;
+					activeRunConvIdRef.current = conversationId;
+					setIsLoading(true);
+					pushLlmLog(event);
 				},
 
 				// The buffered stream replays every event from the start, so a
@@ -290,6 +429,20 @@ export const useChat = () => {
 				onCharts(event) {
 					appendChartsMessage(event, requestId);
 					if (requestId === requestIdRef.current) {
+						setSteps((prev) => [
+							...prev.map((s) => ({ ...s, status: 'completed' as const })),
+							{
+								node: 'explain_results',
+								label: 'Explaining results',
+								status: 'active' as const,
+							},
+						]);
+					}
+				},
+
+				onExplanation(event) {
+					appendExplanationMessage(event, requestId);
+					if (requestId === requestIdRef.current) {
 						setSteps((prev) =>
 							prev.map((s) => ({ ...s, status: 'completed' as const })),
 						);
@@ -317,10 +470,14 @@ export const useChat = () => {
 						return;
 					}
 					const message = event.message.trim() || GENERIC_ANSWER_ERROR;
+					settleLlmLogs();
 					// Keep the query that failed attached to the error bubble —
 					// the backend persists it the same way, so a reload shows the
 					// same thing.
-					appendAssistantMessage(message, { sql: liveSqlRef.current ?? undefined });
+					appendAssistantMessage(message, {
+						sql: liveSqlRef.current ?? undefined,
+						llmLogs: llmLogsRef.current,
+					});
 					updateLiveSql(null);
 					setSteps((prev) => prev.map((s) => ({ ...s, status: 'completed' as const })));
 					setIsLoading(false);
@@ -338,6 +495,7 @@ export const useChat = () => {
 						// failed to produce one — without this, the UI would be
 						// stuck on "Building charts" forever.
 						if (requestId === requestIdRef.current) {
+							settleLlmLogs();
 							setSteps((prev) =>
 								prev.map((s) => ({ ...s, status: 'completed' as const })),
 							);
@@ -349,10 +507,12 @@ export const useChat = () => {
 					// Watch closed with nothing to replay. If the loaded history ends
 					// on a user turn, the run most likely just finished and the
 					// completions route's `after()` hook hasn't committed the assistant
-					// row yet — poll briefly before giving up.
+					// row yet — poll briefly before giving up. A history ending on the
+					// chart/table message may likewise still be missing the explanation
+					// written right after it.
 					const last = messagesRef.current[messagesRef.current.length - 1];
-					if (last?.role === 'user') {
-						void pollForPersistedAssistant(conversationId, controller);
+					if (last?.role === 'user' || (last && isResultMessage(last))) {
+						void pollForPersistedAssistant(conversationId, controller, requestId);
 					}
 				},
 			});
@@ -364,7 +524,11 @@ export const useChat = () => {
 			appendSqlAnswerMessage,
 			appendAssistantMessage,
 			appendChartsMessage,
+			appendExplanationMessage,
 			pollForPersistedAssistant,
+			pushLlmLog,
+			settleLlmLogs,
+			resetLlmLogs,
 			updateLiveSql,
 		],
 	);
@@ -393,12 +557,14 @@ export const useChat = () => {
 			// roll it back so the transcript still matches what was persisted.
 			setMessages((prev) => [...prev, userMsg]);
 			setSteps([]);
+			resetLlmLogs();
 			updateLiveSql(null);
 			setIsLoading(true);
 			const requestId = (requestIdRef.current += 1);
 			activeRunConvIdRef.current = conversationId;
 
 			const finishRun = () => {
+				settleLlmLogs();
 				setSteps((prev) => prev.map((s) => ({ ...s, status: 'completed' as const })));
 				setIsLoading(false);
 				activeRunConvIdRef.current = null;
@@ -425,6 +591,10 @@ export const useChat = () => {
 
 					onStep(event) {
 						setSteps((prev) => applyStepEvent(prev, event));
+					},
+
+					onLlmLog(event) {
+						pushLlmLog(event);
 					},
 
 					onSql(event) {
@@ -458,6 +628,20 @@ export const useChat = () => {
 
 					onCharts(event) {
 						appendChartsMessage(event, requestId);
+						if (requestId === requestIdRef.current) {
+							setSteps((prev) => [
+								...prev.map((s) => ({ ...s, status: 'completed' as const })),
+								{
+									node: 'explain_results',
+									label: 'Explaining results',
+									status: 'active' as const,
+								},
+							]);
+						}
+					},
+
+					onExplanation(event) {
+						appendExplanationMessage(event, requestId);
 						if (requestId === requestIdRef.current) finishRun();
 					},
 
@@ -489,6 +673,7 @@ export const useChat = () => {
 						// the backend persists it the same way, so a reload matches.
 						appendAssistantMessage(message, {
 							sql: liveSqlRef.current ?? undefined,
+							llmLogs: llmLogsRef.current,
 						});
 						updateLiveSql(null);
 						settle(true);
@@ -503,6 +688,10 @@ export const useChat = () => {
 			appendAssistantMessage,
 			appendSqlAnswerMessage,
 			appendChartsMessage,
+			appendExplanationMessage,
+			pushLlmLog,
+			settleLlmLogs,
+			resetLlmLogs,
 			resumeIfRunning,
 			updateLiveSql,
 		],
@@ -514,13 +703,15 @@ export const useChat = () => {
 		stopGeneration(false);
 		setMessages([]);
 		setSteps([]);
+		resetLlmLogs();
 		updateLiveSql(null);
-	}, [stopGeneration, updateLiveSql]);
+	}, [resetLlmLogs, stopGeneration, updateLiveSql]);
 
 	return {
 		messages,
 		setMessages,
 		steps,
+		llmLogs,
 		liveSql,
 		isLoading,
 		sendMessage,

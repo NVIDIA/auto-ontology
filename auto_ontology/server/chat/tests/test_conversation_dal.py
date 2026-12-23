@@ -4,7 +4,10 @@
 
 """Unit tests for shaping persisted messages into safe agent context."""
 
-from auto_ontology.server.chat.conversation_dal import _rows_to_history
+from auto_ontology.server.chat.conversation_dal import (
+    _has_stored_answer,
+    _rows_to_history,
+)
 
 
 def _row(
@@ -87,3 +90,31 @@ def test_one_large_turn_is_bounded() -> None:
 
     turn = history[0]
     assert len(turn.question) + len(turn.response) + len(turn.sql_code or "") <= 12_000
+
+
+def test_history_does_not_duplicate_turn_with_explanation_bubble() -> None:
+    rows = [
+        _row("user", "Top revenue regions?"),
+        _row(
+            "assistant", "Top 2 are North and South.", sql_code="SELECT region FROM t"
+        ),
+        _row("assistant", "", sql_response='[{"region": "North"}]'),
+        _row("assistant", "**Result explanation:**\n- North leads."),
+        _row("user", "How about South?"),
+    ]
+
+    history = _rows_to_history(rows)
+
+    assert len(history) == 1
+    assert history[0].question == "Top revenue regions?"
+    assert history[0].response == "Top 2 are North and South."
+
+
+def test_a_chart_or_table_row_is_not_the_stored_answer() -> None:
+    chart = ("assistant", "```chart\n{}\n```", None, None)
+    table = ("assistant", "", None, '[{"x": 1}]')
+    answer = ("assistant", "x = 1.", "SELECT 1 AS x", None)
+
+    assert not _has_stored_answer([])
+    assert not _has_stored_answer([chart, table])
+    assert _has_stored_answer([answer, chart])

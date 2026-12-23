@@ -6,9 +6,11 @@ import type {
 	ChatRequest,
 	ChatStreamEvent,
 	StepEvent,
+	LlmLogEvent,
 	SqlEvent,
 	ResultEvent,
 	ChartsEvent,
+	ExplanationEvent,
 	ErrorEvent,
 } from '@/types/chat';
 
@@ -26,10 +28,12 @@ const getResponseErrorMessage = async (res: Response): Promise<string> => {
 
 export type ChatEventCallbacks = {
 	onStep: (event: StepEvent) => void;
+	onLlmLog?: (event: LlmLogEvent) => void;
 	/** The SQL the agent is about to run (or has just rewritten). */
 	onSql?: (event: SqlEvent) => void;
 	onResult: (event: ResultEvent) => void;
 	onCharts?: (event: ChartsEvent) => void;
+	onExplanation?: (event: ExplanationEvent) => void;
 	onError: (event: ErrorEvent) => void;
 	onDone?: () => void;
 };
@@ -90,6 +94,9 @@ const consumeSseStream = async (res: Response, callbacks: ChatEventCallbacks): P
 					case 'step':
 						callbacks.onStep(event);
 						break;
+					case 'llm_log':
+						callbacks.onLlmLog?.(event);
+						break;
 					case 'sql':
 						callbacks.onSql?.(event);
 						break;
@@ -98,6 +105,9 @@ const consumeSseStream = async (res: Response, callbacks: ChatEventCallbacks): P
 						break;
 					case 'charts':
 						callbacks.onCharts?.(event);
+						break;
+					case 'explanation':
+						callbacks.onExplanation?.(event);
 						break;
 					case 'error':
 						streamCompleted = true;

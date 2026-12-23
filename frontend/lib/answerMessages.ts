@@ -57,6 +57,28 @@ export const isResultMessage = (message: {
 }): boolean =>
 	message.role === 'assistant' && (message.sqlResponse != null || hasChartFence(message.content));
 
+/**
+ * True when Message 3 (post-result analytical explanation) has landed right
+ * after Message 2, so reload polling can stop immediately.
+ */
+export const isExplanationAfterResult = (
+	messages: ReadonlyArray<{
+		role: string;
+		content: string;
+		sqlResponse?: string | null;
+	}>,
+): boolean => {
+	if (messages.length < 2) return false;
+	const last = messages[messages.length - 1];
+	const prev = messages[messages.length - 2];
+	return (
+		isResultMessage(prev) &&
+		last.role === 'assistant' &&
+		!isResultMessage(last) &&
+		Boolean(last.content.trim())
+	);
+};
+
 /** Message 1 — prose + SQL, ready the moment the agent's answer lands. */
 export const buildSqlAnswerMessage = (answer: AgentAnswer): AnswerMessage | null => {
 	const { response, sql_code: sqlCode, thoughts } = answer;
